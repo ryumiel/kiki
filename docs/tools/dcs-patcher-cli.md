@@ -68,7 +68,7 @@ subcommand.
 Status exit codes are intentional:
 
 - exit `0` for `Vanilla` and `Patched`
-- exit `1` for `Partial`, `Drifted`, `UnmanagedPatched`, `Preparing`, and
+- exit `1` for `UpdateAvailable`, `Partial`, `Drifted`, `UnmanagedPatched`, `Preparing`, and
   `Unknown`
 
 This makes `status` suitable for scripting when a non-healthy patch state
@@ -91,11 +91,14 @@ If Kiki-managed state already exists, `apply` no longer treats every mixed state
 as a hard failure. Instead it evaluates the DCS Root and Saved Games scopes
 independently:
 
-- `Root` files that still match the recorded patched bytes are left alone
+- validated installed files are compared with the current bundle; differing
+  desired bytes are reported as `UpdateAvailable` and upgraded by `apply`
+- files already matching the desired bytes are left alone
 - `Root` files that match the recorded pre-patch baseline are repaired in place
 - `Saved Games` append blocks are treated as present-or-absent managed content,
   not as a baseline repair target
-- `Saved Games` managed files that are already present are left alone
+- `Saved Games` managed blocks are replaced in place during upgrades, preserving
+  surrounding user hooks; managed whole files such as KikiExport are replaced
 - `Saved Games` managed files that are absent are applied again
 - files with partial or drifted managed content still block safe automation
 
@@ -112,6 +115,20 @@ The patcher state is now a managed subset, not an all-files snapshot. If only
 one scope is patched, the state records only that owned scope. A later apply on
 the other scope extends the same install-scoped state with new managed entries
 instead of rebuilding the rollback baseline from scratch.
+
+### Upgrades and interrupted updates
+
+After installing a newer patcher binary, close DCS and run `status`, then `apply`.
+There is no separate upgrade command. The patcher preserves its original rollback
+backups and saves exact pre-update snapshots before changing managed files.
+DCS-BIOS is outside its managed file set.
+
+If a managed update is interrupted, run `apply` or `revert` with every scope that
+participated in that update (normally `--scope all`). That invocation restores the
+pre-update installation and reports recovery. Run `apply` again to install the
+current bundle, or `revert` again to remove the managed installation. Recovery
+uses the saved journal and snapshots; the previous binary is unnecessary.
+Unknown live changes or corrupt recovery data block recovery before writes.
 
 ### Revert
 
@@ -135,7 +152,8 @@ instead of rebuilding the rollback baseline from scratch.
 
 - `--scope root` drops only Root ownership and restores the Root rollback baseline
 - `--scope saved-games` removes only Saved Games managed content and leaves Root alone
-- `--scope all` fully returns the install to vanilla and removes all managed state
+- `--scope all` restores captured baselines, removes managed hooks, and removes
+  all managed state; a baseline adopted from VAICOM still contains VAICOM
 
 Revert now drops ownership for the entire selected scope, not only for the
 files that still needed live writes. If some selected files were already back at
@@ -159,6 +177,13 @@ when you still want to restore the exact Kiki-captured Root baseline.
   Kiki-owned state
 - `apply` refuses blind adoption by default
 - `revert` refuses because no Kiki-managed restore baseline exists
+
+The bounded exception is an exact external VAICOM fingerprint recognized by the
+patcher. It appears as `UpdateAvailable`; `apply` captures its original bytes and
+adopts it. The current compatibility set comes from the captured DCS
+2.9.30.28738 / VAICOM 3.0.9.2 installation. Recognition uses file content, not
+reported product versions. Other external revisions or edits require inspection
+before support can be added; a matching version number alone is insufficient.
 
 ## Scope-Aware Repair Model
 

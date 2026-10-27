@@ -16,7 +16,7 @@ use super::status::{
 use crate::error::{
     PatcherOperationError, PlanResolutionTarget, SavedGamesMarkerFault, StateMismatchField,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -82,6 +82,8 @@ pub enum ApplyMode {
     FreshInstall,
     ManagedExtend,
     ManagedRepair,
+    ManagedUpgrade,
+    RecoverUpdate,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,6 +218,7 @@ impl PatchOperation {
             }
         };
 
+        let preflight = self.preview_apply_selection(&plan, selection);
         match preflight {
             ApplyPreflight::Blocked { message, .. } => vec![transaction_failure("apply", &message)],
             ApplyPreflight::Noop { message, .. } => vec![PatchResult {
@@ -232,11 +235,33 @@ impl PatchOperation {
                     ApplyMode::FreshInstall => {
                         self.apply_fresh_install(&plan, state_file, &indices)
                     }
-                    ApplyMode::ManagedExtend => {
-                        self.apply_managed_extend(&plan, state_file, &pending)
-                    }
-                    ApplyMode::ManagedRepair => {
-                        self.apply_managed_repair(&plan, state_file, &indices)
+                    ApplyMode::ManagedExtend
+                    | ApplyMode::ManagedRepair
+                    | ApplyMode::ManagedUpgrade
+                    | ApplyMode::RecoverUpdate => {
+                        let result = load_expected_install_state(&plan)
+                            .map_err(std::io::Error::other)
+                            .and_then(|state| {
+                                if mode == ApplyMode::RecoverUpdate {
+                                    super::upgrade::recover(&plan, state_file, state, selection)
+                                } else {
+                                    super::upgrade::apply(&plan, state_file, state, &indices)
+                                }
+                            });
+                        match result {
+                            Ok(()) => vec![PatchResult {
+                                file_name: "__apply__".into(),
+                                success: true,
+                                message: match mode {
+                                    ApplyMode::RecoverUpdate => "Interrupted update recovered to its pre-update state; run apply again to install the selected bundle.",
+                                    ApplyMode::ManagedUpgrade => "Selected scripts upgraded to the current bundle and verified.",
+                                    ApplyMode::ManagedExtend => "Selected scripts added to the managed installation and verified.",
+                                    ApplyMode::ManagedRepair => "Selected scripts repaired and verified.",
+                                    ApplyMode::FreshInstall => unreachable!(),
+                                }.into(),
+                            }],
+                            Err(error) => vec![transaction_failure("apply", &error.to_string())],
+                        }
                     }
                 }
             }
@@ -291,6 +316,17 @@ impl PatchOperation {
             }
         };
 
+        let preflight = self.preview_revert_selection(&plan, selection, safety);
+        if matches!(preflight, RevertPreflight::Ready { .. }) {
+            if let Ok(state) = load_expected_install_state(&plan) {
+                if state.pending_update.is_some() {
+                    return match super::upgrade::recover(&plan, state_file, state, selection) {
+                        Ok(()) => vec![PatchResult { file_name: "__revert__".into(), success: true, message: "Interrupted update restored to its pre-update state; run revert again to remove patches.".into() }],
+                        Err(error) => vec![transaction_failure("revert", &error.to_string())],
+                    };
+                }
+            }
+        }
         match preflight {
             RevertPreflight::Blocked { message, .. } => {
                 vec![transaction_failure("revert", &message)]
@@ -339,10 +375,27 @@ impl PatchOperation {
 
         match report.transaction_state {
             None => preview_unmanaged_apply_selection(plan, report, selection),
-            Some(TransactionState::Preparing) => ApplyPreflight::Blocked {
-                report,
-                message: "apply refused: an interrupted managed patch transaction is still recorded. Inspect status and recover or revert before applying again.".to_string(),
-            },
+            Some(TransactionState::Preparing) => {
+                let recovery = load_expected_install_state(plan)
+                    .map_err(std::io::Error::other)
+                    .and_then(|state| {
+                        super::upgrade::recovery_indices(plan, &state, selection)
+                            .map(|indices| (state, indices))
+                    });
+                match recovery {
+                    Ok((state, indices)) => ApplyPreflight::Ready {
+                        report,
+                        pending: pending_write_plan(plan, &indices, Some(&state)),
+                        mode: ApplyMode::RecoverUpdate,
+                    },
+                    Err(error) => ApplyPreflight::Blocked {
+                        report,
+                        message: format!(
+                            "apply refused: interrupted transaction requires recovery: {error}"
+                        ),
+                    },
+                }
+            }
             Some(TransactionState::Committed) => {
                 let state = match load_expected_install_state(plan) {
                     Ok(state) => state,
@@ -371,6 +424,7 @@ impl PatchOperation {
                     }
                 };
                 let mut needs_state_extension = false;
+                let mut needs_upgrade = false;
                 for (index, diagnostic) in report.files.iter().enumerate() {
                     if diagnostic.is_internal {
                         continue;
@@ -382,7 +436,7 @@ impl PatchOperation {
                     let is_managed = state_index.contains_key(planned.file_id);
                     match diagnostic.state {
                         super::status::PatchFileState::Patched => {
-                            if !is_managed {
+                            if !is_managed && planned.scope == PatchScope::Root {
                                 return ApplyPreflight::Blocked {
                                     report,
                                     message: format!(
@@ -392,6 +446,11 @@ impl PatchOperation {
                                     ),
                                 };
                             }
+                        }
+                        super::status::PatchFileState::UpdateAvailable => {
+                            indices.push(index);
+                            needs_upgrade = true;
+                            needs_state_extension |= !is_managed;
                         }
                         super::status::PatchFileState::Vanilla
                         | super::status::PatchFileState::Missing => {
@@ -420,20 +479,21 @@ impl PatchOperation {
                 if indices.is_empty() {
                     return ApplyPreflight::Noop {
                         report,
-                        message: "apply skipped: this installation is already managed and patched.".to_string(),
+                        message: "apply skipped: this installation is already managed and patched."
+                            .to_string(),
                     };
                 }
 
                 // Only validate root entries that already have state records
                 // (repair candidates). Extension candidates (new files not yet
-                // in state) will have backups captured during apply_managed_extend.
+                // in state) have backups captured by the managed update transaction.
                 let repair_indices: Vec<usize> = indices
                     .iter()
                     .copied()
                     .filter(|&i| state_index.contains_key(plan.files[i].file_id))
                     .collect();
                 if let Err(error) =
-                    validate_selected_root_entries(plan, &state.entries, &repair_indices, RevertSafety::Strict)
+                    validate_selected_root_entries(plan, &state.entries, &repair_indices)
                 {
                     return ApplyPreflight::Blocked {
                         report,
@@ -446,7 +506,9 @@ impl PatchOperation {
                 ApplyPreflight::Ready {
                     report,
                     pending: pending_write_plan(plan, &indices, Some(&state)),
-                    mode: if needs_state_extension {
+                    mode: if needs_upgrade {
+                        ApplyMode::ManagedUpgrade
+                    } else if needs_state_extension {
                         ApplyMode::ManagedExtend
                     } else {
                         ApplyMode::ManagedRepair
@@ -478,7 +540,7 @@ impl PatchOperation {
                     report,
                     message: "revert skipped: this installation is already vanilla and has no managed patch state.".to_string(),
                 },
-                PatchStatus::Partial | PatchStatus::UnmanagedPatched | PatchStatus::Patched => {
+                PatchStatus::Partial | PatchStatus::UnmanagedPatched | PatchStatus::Patched | PatchStatus::UpdateAvailable => {
                     RevertPreflight::Blocked {
                         report,
                         message: "revert refused: no Kiki-managed rollback baseline exists for the current installation state.".to_string(),
@@ -508,6 +570,13 @@ impl PatchOperation {
                     };
                 }
 
+                if state.pending_update.is_some() {
+                    return match super::upgrade::recovery_indices(plan, &state, selection) {
+                        Ok(indices) => RevertPreflight::Ready { report, pending: pending_write_plan(plan, &indices, Some(&state)), cleanup_state_only: false },
+                        Err(error) => RevertPreflight::Blocked { report, message: format!("update recovery refused: {error}") },
+                    };
+                }
+
                 let mut indices = Vec::new();
                 let state_index = match build_state_entry_index(&state) {
                     Ok(index) => index,
@@ -531,7 +600,7 @@ impl PatchOperation {
                         continue;
                     }
                     match diagnostic.state {
-                        super::status::PatchFileState::Patched => indices.push(index),
+                        super::status::PatchFileState::Patched | super::status::PatchFileState::UpdateAvailable => indices.push(index),
                         super::status::PatchFileState::Vanilla
                         | super::status::PatchFileState::Missing => {}
                         super::status::PatchFileState::Drifted => {
@@ -551,9 +620,10 @@ impl PatchOperation {
                             };
                         }
                         super::status::PatchFileState::Error => {
+                            let message = format!("revert refused: invalid managed install state: {}", diagnostic.detail);
                             return RevertPreflight::Blocked {
                                 report,
-                                message: "revert refused: dcs-patcher could not validate the current managed install state.".to_string(),
+                                message,
                             };
                         }
                     }
@@ -574,7 +644,7 @@ impl PatchOperation {
                 }
 
                 if let Err(error) =
-                    validate_selected_root_entries(plan, &state.entries, &indices, safety)
+                    validate_selected_root_entries(plan, &state.entries, &indices)
                 {
                     return RevertPreflight::Blocked {
                         report,
@@ -740,217 +810,6 @@ impl PatchOperation {
         results
     }
 
-    fn apply_managed_repair(
-        &self,
-        plan: &PatchPlan,
-        state_file: &Path,
-        indices: &[usize],
-    ) -> Vec<PatchResult> {
-        let state = match load_install_state(state_file) {
-            Ok(state) => state,
-            Err(error) => {
-                return vec![transaction_failure(
-                    "apply",
-                    &format!("failed to load managed patch state: {error}"),
-                )];
-            }
-        };
-        if let Err(error) = verify_state_matches_plan(&state, plan) {
-            return vec![transaction_failure("apply", &error.to_string())];
-        }
-        let state_index = match build_state_entry_index(&state) {
-            Ok(index) => index,
-            Err(error) => return vec![transaction_failure("apply", &error.to_string())],
-        };
-        if let Err(error) =
-            validate_selected_root_entries(plan, &state.entries, indices, RevertSafety::Strict)
-        {
-            return vec![transaction_failure("apply", &error.to_string())];
-        }
-
-        let backups_dir = match plan_backups_dir(plan, "apply") {
-            Ok(path) => path,
-            Err(result) => return vec![result],
-        };
-        let mut results = Vec::with_capacity(indices.len());
-        for &index in indices {
-            let file = &plan.files[index];
-            let Some(&state_entry_index) = state_index.get(file.file_id) else {
-                return vec![transaction_failure(
-                    "apply",
-                    &format!(
-                        "managed patch state did not contain an entry for '{}' during repair",
-                        file.file_id
-                    ),
-                )];
-            };
-            match apply_planned_file(
-                file,
-                &state.entries[state_entry_index],
-                backups_dir,
-                plan.override_dir.as_deref(),
-            ) {
-                Ok(message) => results.push(PatchResult {
-                    file_name: file.file_id.to_string(),
-                    success: true,
-                    message,
-                }),
-                Err(error) => {
-                    results.push(PatchResult {
-                        file_name: file.file_id.to_string(),
-                        success: false,
-                        message: error.to_string(),
-                    });
-                    return results;
-                }
-            }
-        }
-
-        results
-    }
-
-    fn apply_managed_extend(
-        &self,
-        plan: &PatchPlan,
-        state_file: &Path,
-        pending: &PendingWritePlan,
-    ) -> Vec<PatchResult> {
-        let mut state = match load_install_state(state_file) {
-            Ok(state) => state,
-            Err(error) => {
-                return vec![transaction_failure(
-                    "apply",
-                    &format!("failed to load managed patch state: {error}"),
-                )];
-            }
-        };
-        if let Err(error) = verify_state_matches_plan(&state, plan) {
-            return vec![transaction_failure("apply", &error.to_string())];
-        }
-
-        let pending_indices = match pending_file_indices(plan, pending) {
-            Ok(indices) => indices,
-            Err(error) => return vec![transaction_failure("apply", &error.to_string())],
-        };
-        let adoption_indices = pending
-            .files
-            .iter()
-            .filter(|file| !file.state_entry_exists)
-            .map(|file| file.plan_index)
-            .collect::<Vec<_>>();
-
-        // Only validate files that already have state entries (repair).
-        // Adoption candidates will have backups captured below.
-        let adoption_set: BTreeSet<usize> = adoption_indices.iter().copied().collect();
-        let repair_indices: Vec<usize> = pending_indices
-            .iter()
-            .copied()
-            .filter(|i| !adoption_set.contains(i))
-            .collect();
-        if let Err(error) = validate_selected_root_entries(
-            plan,
-            &state.entries,
-            &repair_indices,
-            RevertSafety::Strict,
-        ) {
-            return vec![transaction_failure("apply", &error.to_string())];
-        }
-
-        // Remove orphaned backup files left by a prior scope-limited revert
-        // so that create_new in capture will not fail on pre-existing files.
-        if let Err(error) = super::backup::remove_orphaned_backups(plan, &adoption_indices) {
-            return vec![backup_failure("apply", error)];
-        }
-
-        let new_entries = match capture_selected_backups(plan, &adoption_indices) {
-            Ok(entries) => entries,
-            Err(error) => return vec![backup_failure("apply", error)],
-        };
-        if let Err(error) = validate_captured_backups(plan, &new_entries) {
-            return vec![backup_failure("apply", error)];
-        }
-
-        state.transaction_state = TransactionState::Preparing;
-        for entry in new_entries {
-            upsert_state_entry(&mut state, entry);
-        }
-        if let Err(error) = write_install_state_atomic(state_file, &state) {
-            return vec![transaction_failure(
-                "apply",
-                &format!("failed to persist preparing state: {error}"),
-            )];
-        }
-
-        let state_index = match build_state_entry_index(&state) {
-            Ok(index) => index,
-            Err(error) => return vec![transaction_failure("apply", &error.to_string())],
-        };
-        let backups_dir = match plan_backups_dir(plan, "apply") {
-            Ok(path) => path,
-            Err(result) => return vec![result],
-        };
-        let mut results = Vec::with_capacity(pending.files.len());
-        for file in &pending.files {
-            let planned = &plan.files[file.plan_index];
-            let Some(&state_entry_index) = state_index.get(planned.file_id) else {
-                return vec![transaction_failure(
-                    "apply",
-                    &format!(
-                        "managed patch state did not contain an entry for '{}' during extension",
-                        planned.file_id
-                    ),
-                )];
-            };
-            match apply_planned_file(
-                planned,
-                &state.entries[state_entry_index],
-                backups_dir,
-                plan.override_dir.as_deref(),
-            ) {
-                Ok(message) => {
-                    state.entries[state_entry_index].patch_applied = true;
-                    if planned.operation == super::lua_files::LuaFileType::Append {
-                        state.entries[state_entry_index].marker_format = Some(MarkerFormat::KikiV1);
-                    }
-                    if let Err(error) = write_install_state_atomic(state_file, &state) {
-                        results.push(PatchResult {
-                            file_name: planned.file_id.to_string(),
-                            success: false,
-                            message: format!(
-                                "patched target but failed to persist patch state: {error}"
-                            ),
-                        });
-                        return results;
-                    }
-                    results.push(PatchResult {
-                        file_name: planned.file_id.to_string(),
-                        success: true,
-                        message,
-                    });
-                }
-                Err(error) => {
-                    results.push(PatchResult {
-                        file_name: planned.file_id.to_string(),
-                        success: false,
-                        message: error.to_string(),
-                    });
-                    return results;
-                }
-            }
-        }
-
-        state.transaction_state = TransactionState::Committed;
-        if let Err(error) = write_install_state_atomic(state_file, &state) {
-            results.push(transaction_failure(
-                "apply",
-                &format!("patches were written but commit state could not be finalized: {error}"),
-            ));
-            return results;
-        }
-
-        results
-    }
-
     // This operation coordinates plan, state file, pending writes, indices,
     // cleanup mode, scope selection, and safety flags at a single transaction
     // boundary; grouping them here avoids introducing an intermediate struct
@@ -980,9 +839,7 @@ impl PatchOperation {
             return vec![transaction_failure("revert", &error.to_string())];
         }
         if !cleanup_state_only {
-            if let Err(error) =
-                validate_selected_root_entries(plan, &state.entries, indices, safety)
-            {
+            if let Err(error) = validate_selected_root_entries(plan, &state.entries, indices) {
                 return vec![transaction_failure("revert", &error.to_string())];
             }
         }
@@ -1158,13 +1015,20 @@ fn plan_backups_dir<'a>(plan: &'a PatchPlan, operation: &str) -> Result<&'a Path
 
 fn dry_run_apply_results(preflight: ApplyPreflight) -> Vec<PatchResult> {
     match preflight {
-        ApplyPreflight::Ready { pending, .. } => pending
+        ApplyPreflight::Ready { pending, mode, .. } => pending
             .files
             .into_iter()
             .map(|file| PatchResult {
                 file_name: file.file_id,
                 success: true,
-                message: format!("[DRY RUN] Would patch {:?}", file.target_path),
+                message: if mode == ApplyMode::RecoverUpdate {
+                    format!(
+                        "[DRY RUN] Would restore pre-update snapshot for {:?}",
+                        file.target_path
+                    )
+                } else {
+                    format!("[DRY RUN] Would patch {:?}", file.target_path)
+                },
             })
             .collect(),
         ApplyPreflight::Noop { message, .. } => vec![PatchResult {
@@ -1238,7 +1102,7 @@ fn preview_unmanaged_apply_selection(
         }
         match planned.scope {
             PatchScope::Root => match diagnostic.state {
-                super::status::PatchFileState::Vanilla | super::status::PatchFileState::Missing => {
+                super::status::PatchFileState::Vanilla | super::status::PatchFileState::Missing | super::status::PatchFileState::UpdateAvailable => {
                     indices.push(index)
                 }
                 super::status::PatchFileState::Patched => {
@@ -1261,7 +1125,7 @@ fn preview_unmanaged_apply_selection(
                 }
             },
             PatchScope::SavedGames => match diagnostic.state {
-                super::status::PatchFileState::Vanilla | super::status::PatchFileState::Missing => {
+                super::status::PatchFileState::Vanilla | super::status::PatchFileState::Missing | super::status::PatchFileState::UpdateAvailable => {
                     indices.push(index)
                 }
                 super::status::PatchFileState::Patched => {}
@@ -1306,7 +1170,6 @@ fn validate_selected_root_entries(
     plan: &PatchPlan,
     entries: &[ManagedFileState],
     indices: &[usize],
-    safety: RevertSafety,
 ) -> Result<(), PatcherOperationError> {
     let entry_index = entries
         .iter()
@@ -1333,10 +1196,7 @@ fn validate_selected_root_entries(
         })?;
         selected.push(entries[entry_index].clone());
     }
-    match safety {
-        RevertSafety::Strict => validate_captured_backups(plan, &selected)?,
-        RevertSafety::ForceRootWithBackup => validate_root_revert_backups(plan, &selected)?,
-    }
+    validate_root_revert_backups(plan, &selected)?;
     Ok(())
 }
 
@@ -1602,10 +1462,12 @@ fn apply_saved_games_file(
                 if bytes == expected.as_slice() {
                     return Ok(format!("Already applied {:?}", file.target_path));
                 }
-                return Err(PatcherOperationError::saved_games_marker(
-                    &file.target_path,
-                    SavedGamesMarkerFault::ContentDiffersFromExpected,
-                ));
+                if !super::compatibility::recognized(file, bytes) {
+                    return Err(PatcherOperationError::saved_games_marker(
+                        &file.target_path,
+                        SavedGamesMarkerFault::ContentDiffersFromExpected,
+                    ));
+                }
             }
 
             if let Some(parent) = file.target_path.parent() {
@@ -1711,11 +1573,10 @@ fn revert_saved_games_file(
             Ok(format!("Already removed {:?}", file.target_path))
         }
         super::lua_files::LuaFileType::Replace => {
-            let expected = expected_patched_bytes(file, None, override_dir)?;
             let Some(bytes) = current_bytes.as_deref() else {
                 return Ok(format!("Already removed {:?}", file.target_path));
             };
-            if bytes != expected.as_slice() {
+            if entry.sha256_after.as_deref() != Some(sha256_hex(bytes).as_str()) {
                 return Err(PatcherOperationError::saved_games_marker(
                     &file.target_path,
                     SavedGamesMarkerFault::ContentDiffersFromExpected,
@@ -1781,7 +1642,7 @@ fn read_target_bytes(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
     }
 }
 
-fn verify_state_matches_plan(
+pub(crate) fn verify_state_matches_plan(
     state: &InstallState,
     plan: &PatchPlan,
 ) -> Result<(), PatcherOperationError> {
@@ -1867,21 +1728,6 @@ fn prune_selected_entries(state: &mut InstallState, plan: &PatchPlan, selection:
             .map(|planned| selection.includes(planned.scope))
             .unwrap_or(false)
     });
-}
-
-fn upsert_state_entry(state: &mut InstallState, entry: ManagedFileState) {
-    if let Some(existing_index) = state
-        .entries
-        .iter()
-        .position(|existing| existing.file_id == entry.file_id)
-    {
-        state.entries[existing_index] = entry;
-    } else {
-        state.entries.push(entry);
-        state
-            .entries
-            .sort_by(|left, right| left.file_id.cmp(&right.file_id));
-    }
 }
 
 fn scope_label(scope: PatchScope) -> &'static str {
@@ -2979,6 +2825,406 @@ mod tests {
 
         let report = op.status_report();
         assert_eq!(report.status, crate::patcher::PatchStatus::Patched);
+    }
+
+    struct UpgradeFixture {
+        _guard: EnvGuard,
+        _data: TempDir,
+        _root: TempDir,
+        _saved: TempDir,
+        sources: TempDir,
+        plan: PatchPlan,
+        op: PatchOperation,
+    }
+
+    impl UpgradeFixture {
+        fn new() -> Self {
+            let data = TempDir::new().unwrap();
+            let guard = EnvGuard::set("KIKI_DATA_DIR", data.path().to_str().unwrap());
+            let root = TempDir::new().unwrap();
+            let saved = TempDir::new().unwrap();
+            let sources = TempDir::new().unwrap();
+            write_patch_sources(sources.path());
+            let config = sample_config(root.path(), saved.path(), sources.path());
+            let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+            write_root_targets(&plan);
+            write_target(
+                &plan.file("Export").unwrap().target_path,
+                "-- user export hook\n",
+            );
+            let op = PatchOperation::new(config);
+            let results = op.apply();
+            assert!(results.iter().all(|r| r.success), "{results:?}");
+            Self {
+                _guard: guard,
+                _data: data,
+                _root: root,
+                _saved: saved,
+                sources,
+                plan,
+                op,
+            }
+        }
+
+        fn change_sources(&self) {
+            for name in ["RadioCommandDialogsPanel", "Export", "VAICOMPRO.export"] {
+                let path = self
+                    .sources
+                    .path()
+                    .join("VAICOM/Resources/Files")
+                    .join(format!("Append.Core.{name}.lua"));
+                let old = fs::read_to_string(&path).unwrap();
+                fs::write(path, format!("{old}\n-- revision two\n")).unwrap();
+            }
+        }
+
+        fn state(&self) -> InstallState {
+            load_install_state(self.plan.state_file.as_ref().unwrap()).unwrap()
+        }
+
+        fn targets(&self) -> Vec<Option<Vec<u8>>> {
+            self.plan
+                .files
+                .iter()
+                .map(|f| super::read_target_bytes(&f.target_path).unwrap())
+                .collect()
+        }
+
+        fn interrupt_update(&self) {
+            self.change_sources();
+            let pending = match self.op.preview_apply() {
+                ApplyPreflight::Ready {
+                    pending,
+                    mode: ApplyMode::ManagedUpgrade,
+                    ..
+                } => pending,
+                other => panic!("expected upgrade: {other:?}"),
+            };
+            let indices = pending
+                .files
+                .iter()
+                .map(|f| f.plan_index)
+                .collect::<Vec<_>>();
+            let mut writes = 0;
+            let result = crate::patcher::upgrade::apply_with_writer(
+                &self.plan,
+                self.plan.state_file.as_ref().unwrap(),
+                self.state(),
+                &indices,
+                |path, bytes| {
+                    writes += 1;
+                    if writes == 2 {
+                        return Err(std::io::Error::other("injected interrupted write"));
+                    }
+                    crate::patcher::state::write_file_atomic(path, bytes)
+                },
+            );
+            assert!(result.is_err());
+            assert_eq!(writes, 2);
+            assert!(self.state().pending_update.is_some());
+        }
+    }
+
+    #[test]
+    #[serial]
+    fn upgrades_changed_content_preserves_originals_and_is_idempotent() {
+        let f = UpgradeFixture::new();
+        let original_state = f.state();
+        let old_targets = f.targets();
+        let export = &f.plan.file("Export").unwrap().target_path;
+        let mut user_export = fs::read(export).unwrap();
+        user_export.extend_from_slice(b"\n-- later user hook\n");
+        fs::write(export, &user_export).unwrap();
+        f.change_sources();
+        assert_eq!(
+            f.op.check_status(),
+            crate::patcher::PatchStatus::UpdateAvailable
+        );
+        let results = f.op.apply();
+        assert!(results.iter().all(|r| r.success), "{results:?}");
+        assert_eq!(f.op.check_status(), crate::patcher::PatchStatus::Patched);
+        let state = f.state();
+        for before in &original_state.entries {
+            let after = state
+                .entries
+                .iter()
+                .find(|e| e.file_id == before.file_id)
+                .unwrap();
+            assert_eq!(before.sha256_before, after.sha256_before);
+            assert_eq!(before.backup_rel_path, after.backup_rel_path);
+        }
+        for name in ["RadioCommandDialogsPanel", "Export", "VAICOMPRO.export"] {
+            let text = fs::read_to_string(&f.plan.file(name).unwrap().target_path).unwrap();
+            assert_eq!(text.matches("-- revision two").count(), 1);
+        }
+        let text = fs::read_to_string(export).unwrap();
+        assert!(text.starts_with("-- user export hook\n"));
+        assert!(text.ends_with("\n-- later user hook\n"));
+        let journal_path = fs::read_dir(f.plan.backups_dir.as_ref().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().is_some_and(|e| e == "json"))
+            .unwrap();
+        let journal: crate::patcher::upgrade::UpdateJournal =
+            serde_json::from_slice(&fs::read(journal_path).unwrap()).unwrap();
+        for entry in journal.files {
+            let snapshot = fs::read(
+                f.plan
+                    .backups_dir
+                    .as_ref()
+                    .unwrap()
+                    .join(entry.snapshot.unwrap()),
+            )
+            .unwrap();
+            let index = f
+                .plan
+                .files
+                .iter()
+                .position(|p| p.file_id == entry.file_id)
+                .unwrap();
+            let expected = if entry.file_id == "Export" {
+                &user_export
+            } else {
+                old_targets[index].as_ref().unwrap()
+            };
+            assert_eq!(&snapshot, expected);
+        }
+        let upgraded = f.targets();
+        assert!(matches!(f.op.preview_apply(), ApplyPreflight::Noop { .. }));
+        assert!(f.op.apply().iter().all(|r| r.success));
+        assert_eq!(upgraded, f.targets());
+        // Newer sources do not invalidate rollback of the installed revision.
+        f.change_sources();
+        let results = f.op.revert();
+        assert!(results.iter().all(|r| r.success), "{results:?}");
+        assert_eq!(
+            fs::read_to_string(&f.plan.file("RadioCommandDialogsPanel").unwrap().target_path)
+                .unwrap(),
+            "root-placeholder"
+        );
+        assert!(fs::read_to_string(export)
+            .unwrap()
+            .contains("-- later user hook"));
+    }
+
+    #[test]
+    #[serial]
+    fn upgrade_scope_and_drift_preflight_prevent_unselected_or_partial_writes() {
+        let f = UpgradeFixture::new();
+        f.change_sources();
+        let before = f.targets();
+        let results = f.op.apply_for_selection(super::ScopeSelection::root_only());
+        assert!(results.iter().all(|r| r.success), "{results:?}");
+        for (i, file) in f.plan.files.iter().enumerate() {
+            if file.scope == super::PatchScope::SavedGames {
+                assert_eq!(
+                    before[i],
+                    super::read_target_bytes(&file.target_path).unwrap()
+                );
+            }
+        }
+        let replace = &f.plan.file("VAICOMPRO.export").unwrap().target_path;
+        fs::write(replace, "unknown user edit").unwrap();
+        let drifted = f.targets();
+        assert!(matches!(
+            f.op.preview_apply(),
+            ApplyPreflight::Blocked { .. }
+        ));
+        assert!(f.op.apply().iter().any(|r| !r.success));
+        assert_eq!(drifted, f.targets());
+    }
+
+    #[test]
+    #[serial]
+    fn interrupted_upgrade_recovers_exact_previous_files_then_can_upgrade() {
+        let f = UpgradeFixture::new();
+        let previous = f.targets();
+        let previous_entries = f.state().entries;
+        f.interrupt_update();
+        assert_ne!(previous, f.targets());
+        assert!(matches!(
+            f.op.preview_apply_for_selection(super::ScopeSelection::root_only()),
+            ApplyPreflight::Blocked { .. }
+        ));
+        let result = f.op.apply();
+        assert!(result.iter().all(|r| r.success), "{result:?}");
+        assert_eq!(previous, f.targets());
+        assert_eq!(previous_entries, f.state().entries);
+        let result = f.op.apply();
+        assert!(result.iter().all(|r| r.success), "{result:?}");
+        assert_eq!(f.op.check_status(), crate::patcher::PatchStatus::Patched);
+    }
+
+    #[test]
+    #[serial]
+    fn interrupted_upgrade_refuses_tampered_snapshot_before_any_recovery_write() {
+        let f = UpgradeFixture::new();
+        f.interrupt_update();
+        let state = f.state();
+        let journal = state.pending_update.unwrap();
+        let snapshot = f
+            .plan
+            .backups_dir
+            .as_ref()
+            .unwrap()
+            .join(journal.files[1].snapshot.as_ref().unwrap());
+        fs::write(snapshot, "corrupted snapshot").unwrap();
+        let before = f.targets();
+        assert!(matches!(
+            f.op.preview_revert(),
+            RevertPreflight::Blocked { .. }
+        ));
+        assert!(f.op.apply().iter().any(|r| !r.success));
+        assert_eq!(before, f.targets());
+    }
+
+    #[test]
+    #[serial]
+    fn interrupted_upgrade_revert_restores_previous_installation() {
+        let f = UpgradeFixture::new();
+        let previous = f.targets();
+        f.interrupt_update();
+        let result = f.op.revert();
+        assert!(result.iter().all(|r| r.success), "{result:?}");
+        assert_eq!(previous, f.targets());
+        let result = f.op.revert();
+        assert!(result.iter().all(|r| r.success), "{result:?}");
+    }
+
+    #[test]
+    #[serial]
+    fn upgrade_refuses_corrupt_original_and_recovery_refuses_external_edits() {
+        let f = UpgradeFixture::new();
+        f.change_sources();
+        let entry = f
+            .state()
+            .entries
+            .into_iter()
+            .find(|e| e.file_id == "RadioCommandDialogsPanel")
+            .unwrap();
+        let backup = f
+            .plan
+            .backups_dir
+            .as_ref()
+            .unwrap()
+            .join(entry.backup_rel_path.unwrap());
+        let original = fs::read(&backup).unwrap();
+        fs::write(&backup, "corrupt original").unwrap();
+        let before = f.targets();
+        assert!(f.op.apply().iter().any(|r| !r.success));
+        assert_eq!(before, f.targets());
+        fs::write(backup, original).unwrap();
+        f.interrupt_update();
+        fs::write(
+            &f.plan.file("Export").unwrap().target_path,
+            "external edit after interruption",
+        )
+        .unwrap();
+        let interrupted = f.targets();
+        assert!(f.op.revert().iter().any(|r| !r.success));
+        assert_eq!(interrupted, f.targets());
+    }
+
+    #[test]
+    #[serial]
+    fn recovery_refuses_changed_rollback_ownership() {
+        let f = UpgradeFixture::new();
+        f.interrupt_update();
+        let mut state = f.state();
+        state
+            .pending_update
+            .as_mut()
+            .unwrap()
+            .previous_entries
+            .pop();
+        write_install_state_atomic(f.plan.state_file.as_ref().unwrap(), &state).unwrap();
+        let before = f.targets();
+        assert!(f.op.apply().iter().any(|r| !r.success));
+        assert_eq!(before, f.targets());
+    }
+
+    /// Exercises the exact compatibility fingerprints without distributing DCS source.
+    #[test]
+    #[ignore = "requires KIKI_TEST_DCS_BASELINE pointing at a captured snapshot directory"]
+    #[serial]
+    fn captured_vaicom_baseline_adopts_and_reverts_exactly() {
+        let snapshot =
+            PathBuf::from(std::env::var("KIKI_TEST_DCS_BASELINE").expect("baseline snapshot path"));
+        let data = TempDir::new().unwrap();
+        let _guard = EnvGuard::set("KIKI_DATA_DIR", data.path().to_str().unwrap());
+        let root = TempDir::new().unwrap();
+        let saved = TempDir::new().unwrap();
+        let mut config = sample_config(root.path(), saved.path(), root.path());
+        config.vaicom_source = None;
+        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+        let mut originals = Vec::new();
+        for file in &plan.files {
+            let (base, folder) = if file.scope == super::PatchScope::Root {
+                (root.path(), "dcs-scripts")
+            } else {
+                (saved.path(), "saved-games-scripts")
+            };
+            let relative = file.target_path.strip_prefix(base.join("Scripts")).unwrap();
+            let bytes = fs::read(snapshot.join(folder).join(relative)).unwrap();
+            fs::create_dir_all(file.target_path.parent().unwrap()).unwrap();
+            fs::write(&file.target_path, &bytes).unwrap();
+            if [
+                "RadioCommandDialogsPanel",
+                "TabSheetBar",
+                "speech",
+                "common",
+                "VAICOMPRO.export",
+            ]
+            .contains(&file.file_id)
+            {
+                assert!(
+                    crate::patcher::compatibility::recognized(file, &bytes),
+                    "{}",
+                    file.file_id
+                );
+                let mut edited = bytes.clone();
+                edited.push(b' ');
+                assert!(!crate::patcher::compatibility::recognized(file, &edited));
+            }
+            originals.push(bytes);
+        }
+        let op = PatchOperation::new(config);
+        let results = op.apply();
+        assert!(results.iter().all(|r| r.success), "{results:?}");
+        assert_eq!(op.check_status(), crate::patcher::PatchStatus::Patched);
+        let preview = op.preview_apply();
+        assert!(
+            matches!(preview, ApplyPreflight::Noop { .. }),
+            "{preview:?}"
+        );
+        let state = load_install_state(plan.state_file.as_ref().unwrap()).unwrap();
+        for entry in &state.entries {
+            let index = plan
+                .files
+                .iter()
+                .position(|f| f.file_id == entry.file_id)
+                .unwrap();
+            assert_eq!(
+                fs::read(
+                    plan.backups_dir
+                        .as_ref()
+                        .unwrap()
+                        .join(entry.backup_rel_path.as_ref().unwrap())
+                )
+                .unwrap(),
+                originals[index]
+            );
+        }
+        let results = op.revert();
+        assert!(results.iter().all(|r| r.success), "{results:?}");
+        for (file, original) in plan.files.iter().zip(originals) {
+            assert_eq!(
+                fs::read(&file.target_path).unwrap(),
+                original,
+                "{}",
+                file.file_id
+            );
+        }
     }
 
     fn dummy_managed_entry(file_id: &str) -> ManagedFileState {

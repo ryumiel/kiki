@@ -554,7 +554,10 @@ pub(crate) fn expected_patched_bytes(
     match file.operation {
         super::lua_files::LuaFileType::Append => {
             let mut out = match target_before {
-                Some(target_before) => strip_utf8_bom(target_before).to_vec(),
+                Some(target_before) => {
+                    strip_utf8_bom(super::compatibility::append_baseline(file, target_before))
+                        .to_vec()
+                }
                 None if file.definition.is_root => {
                     return Err(BackupStoreError::io(
                         "DCS root file missing — installation may be incomplete",
@@ -587,10 +590,18 @@ pub(crate) fn expected_patched_bytes(
                 // Check marker existence BEFORE legacy strip — legacy byte
                 // search would match the payload inside an existing marker
                 // envelope and corrupt it.
-                if markers::parse_marker_blocks(&out)
+                if let Some(existing) = markers::parse_marker_blocks(&out)
                     .iter()
-                    .any(|b| b.block_id == *block_id)
+                    .find(|b| b.block_id == *block_id)
                 {
+                    if !markers::verify_marker_hash(&out, existing) {
+                        return Err(saved_games_append_error(
+                            file,
+                            "managed block hash is invalid",
+                        ));
+                    }
+                    let wrapped = markers::wrap_block_with_markers(block_id, block);
+                    out.splice(existing.full_span.clone(), wrapped);
                     continue;
                 }
 
@@ -771,7 +782,7 @@ fn open_existing_backup_file(path: &Path) -> Result<File, BackupStoreError> {
         .map_err(|source| BackupStoreError::io("failed to open captured backup", path, source))
 }
 
-fn write_backup_file(
+pub(crate) fn write_backup_file(
     backups_dir: &Path,
     rel_path: &Path,
     path: &Path,
