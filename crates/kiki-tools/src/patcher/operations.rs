@@ -606,6 +606,7 @@ impl PatchOperation {
                         super::status::PatchFileState::Drifted => {
                             if safety == RevertSafety::ForceRootWithBackup
                                 && planned.scope == PatchScope::Root
+                                && state_index.get(planned.file_id).is_some_and(|&entry_index| state.entries[entry_index].existed_before)
                             {
                                 indices.push(index);
                                 continue;
@@ -2858,6 +2859,10 @@ mod tests {
 
     impl UpgradeFixture {
         fn new() -> Self {
+            Self::with_missing_root_replace(false)
+        }
+
+        fn with_missing_root_replace(missing: bool) -> Self {
             let data = TempDir::new().unwrap();
             let guard = EnvGuard::set("KIKI_DATA_DIR", data.path().to_str().unwrap());
             let root = TempDir::new().unwrap();
@@ -2867,6 +2872,9 @@ mod tests {
             let config = sample_config(root.path(), saved.path(), sources.path());
             let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
             write_root_targets(&plan);
+            if missing {
+                fs::remove_file(&plan.file("gameMessages").unwrap().target_path).unwrap();
+            }
             write_target(
                 &plan.file("Export").unwrap().target_path,
                 "-- user export hook\n",
@@ -3298,6 +3306,83 @@ mod tests {
                 file.file_id
             );
         }
+    }
+
+    #[test]
+    #[serial]
+    fn created_root_replace_can_upgrade_and_revert_without_original_backup() {
+        for selection in [
+            super::ScopeSelection::root_only(),
+            super::ScopeSelection::all(),
+        ] {
+            let f = UpgradeFixture::with_missing_root_replace(true);
+            let target = &f.plan.file("gameMessages").unwrap().target_path;
+            let entry = f
+                .state()
+                .entries
+                .into_iter()
+                .find(|e| e.file_id == "gameMessages")
+                .unwrap();
+            assert!(!entry.existed_before);
+            assert!(entry.backup_rel_path.is_none());
+            assert!(entry.sha256_before.is_none());
+            assert!(matches!(
+                f.op.preview_revert_for_selection(selection, super::RevertSafety::Strict),
+                RevertPreflight::Ready { .. }
+            ));
+            let source = f
+                .sources
+                .path()
+                .join("VAICOM/Resources/Files/Append.Core.gameMessages.lua");
+            let old = fs::read_to_string(&source).unwrap();
+            fs::write(source, format!("{old}\n-- new gameMessages revision\n")).unwrap();
+            let result = f.op.apply_for_selection(selection);
+            assert!(result.iter().all(|r| r.success), "{result:?}");
+            assert!(fs::read_to_string(target)
+                .unwrap()
+                .contains("-- new gameMessages revision"));
+            let result =
+                f.op.revert_for_selection(selection, super::RevertSafety::Strict);
+            assert!(result.iter().all(|r| r.success), "{result:?}");
+            assert!(!target.exists());
+        }
+    }
+
+    #[test]
+    #[serial]
+    fn created_root_replace_rejects_inconsistent_metadata_and_forced_drift() {
+        let f = UpgradeFixture::with_missing_root_replace(true);
+        let original_state = f.state();
+        for field in ["backup", "before"] {
+            let mut state = original_state.clone();
+            let entry = state
+                .entries
+                .iter_mut()
+                .find(|e| e.file_id == "gameMessages")
+                .unwrap();
+            if field == "backup" {
+                entry.backup_rel_path = Some(PathBuf::from("unexpected.bak"));
+            } else {
+                entry.sha256_before = Some("unexpected original hash".into());
+            }
+            write_install_state_atomic(f.plan.state_file.as_ref().unwrap(), &state).unwrap();
+            let before = f.targets();
+            assert!(f.op.revert().iter().any(|r| !r.success));
+            assert_eq!(before, f.targets());
+        }
+        write_install_state_atomic(f.plan.state_file.as_ref().unwrap(), &original_state).unwrap();
+        fs::write(
+            &f.plan.file("gameMessages").unwrap().target_path,
+            "external edits",
+        )
+        .unwrap();
+        let before = f.targets();
+        let result = f.op.revert_for_selection(
+            super::ScopeSelection::root_only(),
+            super::RevertSafety::ForceRootWithBackup,
+        );
+        assert!(result.iter().any(|r| !r.success));
+        assert_eq!(before, f.targets());
     }
 
     fn dummy_managed_entry(file_id: &str) -> ManagedFileState {

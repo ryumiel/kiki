@@ -198,6 +198,11 @@ fn validate_root_revert_backup(
     entry: &ManagedFileState,
 ) -> Result<(), BackupStoreError> {
     let (rel_path, expected_before_hash) = match (&entry.backup_rel_path, &entry.sha256_before) {
+        (None, None) if !entry.existed_before && entry.sha256_after.is_some() => {
+            // A created target rolls back to absence. Its recorded installed
+            // hash, rather than the current bundle, guards target removal.
+            return Ok(());
+        }
         (Some(rel_path), Some(expected_before_hash)) if entry.existed_before => {
             (rel_path, expected_before_hash)
         }
