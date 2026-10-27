@@ -191,7 +191,8 @@ when you still want to restore the exact Kiki-captured Root baseline.
 The bounded exception is an exact external VAICOM fingerprint recognized by the
 patcher. It appears as `UpdateAvailable`; `apply` captures its original bytes and
 adopts it. The current compatibility set comes from the captured DCS
-2.9.30.28738 / VAICOM 3.0.9.2 installation. Recognition uses file content, not
+2.9.30.28738 / VAICOM 3.0.9.2 installation, including its pre-lifecycle-fix
+KikiExport file. Recognition uses file content, not
 reported product versions. Other external revisions or edits require inspection
 before support can be added; a matching version number alone is insufficient.
 

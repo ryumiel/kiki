@@ -145,6 +145,7 @@ local kiki = {
     server = nil,
     client = nil,
     connected = false,
+    active = false,
     reconnect_interval = 5,
     last_reconnect = 0
 }
@@ -197,9 +198,7 @@ function kiki.send(msg)
     local ok, sendErr = kiki.client:send(json .. "\n")
     if not ok then
         kikiLog(log.WARNING, "Send failed: " .. tostring(sendErr))
-        kiki.client:close()
-        kiki.client = nil
-        kiki.connected = false
+        kiki.disconnect()
         return false, sendErr
     end
 
@@ -207,33 +206,28 @@ function kiki.send(msg)
 end
 
 function kiki.startServer()
-    kiki.server = socket.tcp()
-
-    local ok, err = kiki.server:bind("*", kiki.port)
+    local server
+    local ok, err = pcall(function()
+        server = socket.try(socket.tcp())
+        socket.try(server:bind("*", kiki.port))
+        socket.try(server:listen(1))
+        socket.try(server:settimeout(0))
+    end)
     if not ok then
-        kikiLog(log.ERROR, "Failed to bind port " .. kiki.port .. ": " .. tostring(err))
-        kiki.server:close()
-        kiki.server = nil
+        if server then pcall(function() server:close() end) end
+        kikiLog(log.ERROR, "Failed to start port " .. kiki.port .. ": " .. tostring(err))
         return false
     end
-
-    ok, err = kiki.server:listen(1)
-    if not ok then
-        kikiLog(log.ERROR, "Failed to listen on port " .. kiki.port .. ": " .. tostring(err))
-        kiki.server:close()
-        kiki.server = nil
-        return false
-    end
-
-    kiki.server:settimeout(0)
+    kiki.server = server
     kikiLog(log.INFO, "KikiExport TCP server listening on port " .. kiki.port)
     return true
 end
 
 function kiki.disconnect()
     if kiki.client then
-        kiki.client:close()
+        local client = kiki.client
         kiki.client = nil
+        pcall(function() client:close() end)
     end
     kiki.connected = false
     kikiLog(log.INFO, "Disconnected from Kiki Core")
@@ -353,15 +347,49 @@ end
 -- Chain with any previously-registered export hooks (e.g. DCS-BIOS, Tacview)
 local _prevLuaExportAfterNextFrame = LuaExportAfterNextFrame
 local _prevLuaExportStop = LuaExportStop
+local _prevLuaExportStart = LuaExportStart
 
-function LuaExportAfterNextFrame()
+local function closeServer()
+    kiki.disconnect()
+    local server = kiki.server
+    kiki.server = nil
+    if server then pcall(function() server:close() end) end
+end
+
+local function startMission()
+    closeServer()
+    kiki.active = true
+    mp_caps.ownship = nil
+    last_send_time = 0
+    kiki.last_reconnect = socket.gettime()
+    kiki.startServer()
+end
+
+local function chain(hook, name, ...)
+    if hook then
+        local ok, err = pcall(hook, ...)
+        if not ok then kikiLog(log.ERROR, name .. ': ' .. tostring(err)) end
+    end
+end
+
+function LuaExportStart(...)
+    chain(startMission, 'KikiExport start')
+    chain(_prevLuaExportStart, 'chained LuaExportStart', ...)
+end
+
+local function afterNextFrame()
+    if not kiki.active then return end
+    if not kiki.server and socket.gettime() - kiki.last_reconnect >= kiki.reconnect_interval then
+        kiki.last_reconnect = socket.gettime()
+        kiki.startServer()
+    end
     -- Always try accept — handles initial connect AND reconnect after Core restart
     if kiki.server then
         local newclient = kiki.server:accept()
         if newclient then
             -- Close any old client
             if kiki.client then
-                kiki.client:close()
+                kiki.disconnect()
             end
             kiki.client = newclient
             kiki.client:settimeout(0)
@@ -391,35 +419,19 @@ function LuaExportAfterNextFrame()
         end
     end
 
-    -- Chain to previous hook (DCS-BIOS, etc.)
-    if _prevLuaExportAfterNextFrame then
-        local status, result = pcall(_prevLuaExportAfterNextFrame)
-        if not status then
-            kikiLog(log.ERROR, "Error in chained LuaExportAfterNextFrame: " .. tostring(result))
-        end
-    end
 end
 
-function LuaExportStop()
-    if kiki.client then
-        kiki.client:close()
-        kiki.client = nil
-    end
-    if kiki.server then
-        kiki.server:close()
-        kiki.server = nil
-    end
-    kiki.connected = false
-    kikiLog(log.INFO, "KikiExport stopped")
+function LuaExportAfterNextFrame(...)
+    chain(afterNextFrame, 'KikiExport frame')
+    chain(_prevLuaExportAfterNextFrame, 'chained LuaExportAfterNextFrame', ...)
+end
 
-    -- Chain to previous hook (DCS-BIOS, etc.)
-    if _prevLuaExportStop then
-        local status, result = pcall(_prevLuaExportStop)
-        if not status then
-            kikiLog(log.ERROR, "Error in chained LuaExportStop: " .. tostring(result))
-        end
-    end
+function LuaExportStop(...)
+    kiki.active = false
+    closeServer()
+    kikiLog(log.INFO, "KikiExport stopped")
+    chain(_prevLuaExportStop, 'chained LuaExportStop', ...)
 end
 
 -- Start server on load
-kiki.startServer()
+startMission()

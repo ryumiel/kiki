@@ -74,8 +74,9 @@ local function serialize_payload(payload)
 end
 
 -- Socket utility function
-local function create_udp_socket(address, port, timeout, is_server)
+local function create_udp_socket(address, port, timeout, is_server, pending, name)
     local sock = socket.try(socket.udp())
+    pending[name] = sock
     if is_server then
         socket.try(sock:setsockname(address, port))
     else
@@ -85,7 +86,41 @@ local function create_udp_socket(address, port, timeout, is_server)
     return sock
 end
 
-vaicom = {}
+-- A reload must close the previous owner before replacing its table.
+local hooks = vaicom and vaicom.hooks or {}
+if vaicom and vaicom.insert then pcall(function() vaicom.insert:Stop() end) end
+vaicom = { hooks = hooks }
+
+local function close_sockets()
+    vaicom.ready = false
+    for _, name in ipairs({'sendtoradio', 'receivefromclient', 'sendtoclient'}) do
+        local sock = vaicom[name]
+        vaicom[name] = nil
+        if sock then pcall(function() sock:close() end) end
+    end
+end
+
+local function open_sockets()
+    local now = socket.gettime()
+    if vaicom.nextRetry and now < vaicom.nextRetry then return false end
+    vaicom.nextRetry = now + 1
+    local pending = {}
+    local ok, err = pcall(function()
+        for _, name in ipairs({'sendtoradio', 'receivefromclient', 'sendtoclient'}) do
+            local config = vaicom.config[name]
+            create_udp_socket(config.address, config.port, config.timeout,
+                name == 'receivefromclient', pending, name)
+        end
+    end)
+    if not ok then
+        for _, sock in pairs(pending) do pcall(function() sock:close() end) end
+        base.print('[VAICOM] Socket setup failed; retrying: ' .. tostring(err))
+        return false
+    end
+    for name, sock in pairs(pending) do vaicom[name] = sock end
+    vaicom.ready = true
+    return true
+end
 
 vaicom.config = {
     sendtoradio = { address = "127.0.0.1", port = 33334, timeout = 0 },
@@ -445,31 +480,20 @@ vaicom.insert = {
 
     Start = function(self)
         log("Initializing sockets")
-        vaicom.sendtoradio = create_udp_socket(
-            vaicom.config.sendtoradio.address,
-            vaicom.config.sendtoradio.port,
-            vaicom.config.sendtoradio.timeout,
-            false
-        )
-
-        vaicom.receivefromclient = create_udp_socket(
-            vaicom.config.receivefromclient.address,
-            vaicom.config.receivefromclient.port,
-            vaicom.config.receivefromclient.timeout,
-            true
-        )
-
-        vaicom.sendtoclient = create_udp_socket(
-            vaicom.config.sendtoclient.address,
-            vaicom.config.sendtoclient.port,
-            vaicom.config.sendtoclient.timeout,
-            false
-        )
-
+        close_sockets()
+        self:CloseProbe()
+        self.probe.lastPoll = 0
+        self.probe.lastState = nil
+        self.probe.lastWeaponState = nil
+        vaicom.active = true
+        vaicom.nextRetry = nil
+        open_sockets()
         self:InitProbe()
     end,
 
     BeforeNextFrame = function(self)
+        if not vaicom.active then return end
+        if not vaicom.ready and not open_sockets() then return end
         self:PollProbe()
 
         if vaicom.receivefromclient then
@@ -493,8 +517,8 @@ vaicom.insert = {
 
     Stop = function(self)
         log("Stopping sockets")
-
-        self:CloseProbe()
+        vaicom.active = false
+        pcall(function() self:CloseProbe() end)
 
         -- Send beacon close message to the client
         if vaicom.sendtoclient then
@@ -507,25 +531,29 @@ vaicom.insert = {
         end
 
         -- Close all sockets
-        for _, sock in ipairs({"sendtoradio", "receivefromclient", "sendtoclient"}) do
-            if vaicom[sock] then
-                local ok, err = pcall(function() socket.try(vaicom[sock]:close()) end)
-                if not ok then
-                    log("Error closing socket " .. sock .. ": " .. tostring(err))
-                end
-                vaicom[sock] = nil
-            end
-        end
+        close_sockets()
     end
 }
 
 -- Safe export hook integration
 local function append_export_hook(hook_name, fn)
+    local owner = vaicom
     local existing = _G[hook_name]
-    _G[hook_name] = function(...)
-        fn(vaicom.insert)
-        if existing then existing(...) end
+    if hooks[hook_name] and existing == hooks[hook_name].wrapper then
+        existing = hooks[hook_name].previous
     end
+    local wrapper = function(...)
+        if owner == vaicom then
+            local ok, err = pcall(fn, owner.insert)
+            if not ok then base.print('[VAICOM] ' .. hook_name .. ': ' .. tostring(err)) end
+        end
+        if existing then
+            local prior_ok, prior_err = pcall(existing, ...)
+            if not prior_ok then base.print('[VAICOM] chained ' .. hook_name .. ': ' .. tostring(prior_err)) end
+        end
+    end
+    hooks[hook_name] = { wrapper = wrapper, previous = existing }
+    _G[hook_name] = wrapper
 end
 
 append_export_hook("LuaExportStart", function(self) self:Start() end)
