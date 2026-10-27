@@ -434,6 +434,14 @@ impl PatchOperation {
                         continue;
                     }
                     let is_managed = state_index.contains_key(planned.file_id);
+                    if !is_managed {
+                        if let Err(error) = validate_new_replacement_target(plan, planned) {
+                            return ApplyPreflight::Blocked {
+                                report,
+                                message: format!("apply refused: {error}"),
+                            };
+                        }
+                    }
                     match diagnostic.state {
                         super::status::PatchFileState::Patched => {
                             if !is_managed && planned.scope == PatchScope::Root {
@@ -525,14 +533,14 @@ impl PatchOperation {
         safety: RevertSafety,
     ) -> RevertPreflight {
         if selection.is_empty() {
-            let report = build_status_report_from_plan(plan.clone());
+            let report = super::status::build_revert_report_from_plan(plan.clone());
             return RevertPreflight::Blocked {
                 report,
                 message: "revert refused: no patch scope was selected.".to_string(),
             };
         }
 
-        let report = build_status_report_from_plan(plan.clone());
+        let report = super::status::build_revert_report_from_plan(plan.clone());
 
         match report.transaction_state {
             None => match report.status {
@@ -1085,6 +1093,39 @@ fn load_expected_install_state(plan: &PatchPlan) -> Result<InstallState, Patcher
     Ok(load_install_state(state_file)?)
 }
 
+/// Admission applies only to new ownership; managed revisions use integrity checks.
+pub(crate) fn validate_new_replacement(
+    file: &PlannedPatchFile,
+    current: Option<&[u8]>,
+    override_dir: Option<&Path>,
+) -> Result<(), PatcherOperationError> {
+    if file.scope != PatchScope::SavedGames
+        || file.operation != super::lua_files::LuaFileType::Replace
+    {
+        return Ok(());
+    }
+    let desired = expected_patched_bytes(file, None, override_dir)?;
+    if let Some(bytes) = current {
+        if bytes != desired && !super::compatibility::recognized(file, bytes) {
+            return Err(PatcherOperationError::saved_games_marker(
+                &file.target_path,
+                SavedGamesMarkerFault::ContentDiffersFromExpected,
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_new_replacement_target(
+    plan: &PatchPlan,
+    file: &PlannedPatchFile,
+) -> Result<(), PatcherOperationError> {
+    let current = read_target_bytes(&file.target_path).map_err(|source| {
+        PatcherOperationError::io("failed to read current target", &file.target_path, source)
+    })?;
+    validate_new_replacement(file, current.as_deref(), plan.override_dir.as_deref())
+}
+
 fn preview_unmanaged_apply_selection(
     plan: &PatchPlan,
     report: PatchStatusReport,
@@ -1100,6 +1141,12 @@ fn preview_unmanaged_apply_selection(
         let planned = &plan.files[index];
         if !selection.includes(planned.scope) {
             continue;
+        }
+        if let Err(error) = validate_new_replacement_target(plan, planned) {
+            return ApplyPreflight::Blocked {
+                report,
+                message: format!("apply refused: {error}"),
+            };
         }
         match planned.scope {
             PatchScope::Root => match diagnostic.state {
@@ -2970,6 +3017,250 @@ mod tests {
             assert!(result.is_err());
             assert_eq!(writes, 2);
             assert!(self.state().pending_update.is_some());
+        }
+    }
+
+    fn backup_tree(path: &Path) -> std::collections::BTreeMap<PathBuf, Option<Vec<u8>>> {
+        fn visit(
+            root: &Path,
+            path: &Path,
+            out: &mut std::collections::BTreeMap<PathBuf, Option<Vec<u8>>>,
+        ) {
+            for entry in fs::read_dir(path).unwrap() {
+                let path = entry.unwrap().path();
+                let bytes = if path.is_dir() {
+                    None
+                } else {
+                    Some(fs::read(&path).unwrap())
+                };
+                out.insert(path.strip_prefix(root).unwrap().to_path_buf(), bytes);
+                if path.is_dir() {
+                    visit(root, &path, out);
+                }
+            }
+        }
+        let mut out = std::collections::BTreeMap::new();
+        visit(path, path, &mut out);
+        out
+    }
+
+    #[test]
+    #[serial]
+    fn extension_rejects_unknown_replacements_before_any_mutation() {
+        for id in ["VAICOMPRO.export", "KikiExport"] {
+            for content in [b"-- custom user script\n".as_slice(), b"".as_slice()] {
+                let f = UpgradeFixture::new();
+                let result = f.op.revert_for_selection(
+                    super::ScopeSelection::saved_games_only(),
+                    super::RevertSafety::Strict,
+                );
+                assert!(result.iter().all(|r| r.success), "{result:?}");
+                write_target(
+                    &f.plan.file(id).unwrap().target_path,
+                    std::str::from_utf8(content).unwrap(),
+                );
+                let targets = f.targets();
+                let state = fs::read(f.plan.state_file.as_ref().unwrap()).unwrap();
+                let backups = backup_tree(f.plan.backups_dir.as_ref().unwrap());
+                // Exercise the transaction boundary too: bypassing preflight
+                // must still reject the last replacement before capturing Export.
+                let indices = f
+                    .plan
+                    .files
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, file)| file.scope == super::PatchScope::SavedGames)
+                    .map(|(index, _)| index)
+                    .collect::<Vec<_>>();
+                assert!(crate::patcher::upgrade::apply(
+                    &f.plan,
+                    f.plan.state_file.as_ref().unwrap(),
+                    f.state(),
+                    &indices
+                )
+                .is_err());
+                assert!(
+                    matches!(f.op.preview_apply(), ApplyPreflight::Blocked { .. }),
+                    "unknown {id} must fail preflight"
+                );
+                let result = f.op.apply();
+                assert!(result.iter().any(|r| !r.success), "{result:?}");
+                assert_eq!(targets, f.targets());
+                assert_eq!(
+                    state,
+                    fs::read(f.plan.state_file.as_ref().unwrap()).unwrap()
+                );
+                assert_eq!(backups, backup_tree(f.plan.backups_dir.as_ref().unwrap()));
+            }
+        }
+    }
+
+    #[test]
+    #[serial]
+    fn extension_accepts_missing_and_exact_output_replacements() {
+        for exact_output in [false, true] {
+            let f = UpgradeFixture::new();
+            let installed = f.targets();
+            let result = f.op.revert_for_selection(
+                super::ScopeSelection::saved_games_only(),
+                super::RevertSafety::Strict,
+            );
+            assert!(result.iter().all(|r| r.success), "{result:?}");
+            if exact_output {
+                for file in f.plan.files.iter().filter(|file| {
+                    file.scope == super::PatchScope::SavedGames
+                        && file.operation == crate::patcher::LuaFileType::Replace
+                }) {
+                    let desired =
+                        super::expected_patched_bytes(file, None, f.plan.override_dir.as_deref())
+                            .unwrap();
+                    fs::create_dir_all(file.target_path.parent().unwrap()).unwrap();
+                    fs::write(&file.target_path, desired).unwrap();
+                }
+            }
+            assert!(matches!(f.op.preview_apply(), ApplyPreflight::Ready { .. }));
+            let result = f.op.apply();
+            assert!(result.iter().all(|r| r.success), "{result:?}");
+            for (index, file) in f.plan.files.iter().enumerate() {
+                if file.scope == super::PatchScope::Root
+                    || file.operation == crate::patcher::LuaFileType::Replace
+                {
+                    assert_eq!(
+                        installed[index],
+                        super::read_target_bytes(&file.target_path).unwrap(),
+                        "{}",
+                        file.file_id
+                    );
+                }
+            }
+            assert_eq!(f.op.check_status(), crate::patcher::PatchStatus::Patched);
+            assert!(
+                fs::read_to_string(&f.plan.file("Export").unwrap().target_path)
+                    .unwrap()
+                    .starts_with("-- user export hook\n")
+            );
+        }
+    }
+
+    #[test]
+    #[serial]
+    fn invalid_desired_source_does_not_bypass_root_rollback_safety() {
+        for fault in ["drift", "backup", "metadata"] {
+            let f = UpgradeFixture::new();
+            let panel = f.plan.file("RadioCommandDialogsPanel").unwrap();
+            let mut state = f.state();
+            let entry = state
+                .entries
+                .iter_mut()
+                .find(|entry| entry.file_id == panel.file_id)
+                .unwrap();
+            match fault {
+                "drift" => fs::write(&panel.target_path, "-- external edit").unwrap(),
+                "backup" => fs::write(
+                    f.plan
+                        .backups_dir
+                        .as_ref()
+                        .unwrap()
+                        .join(entry.backup_rel_path.as_ref().unwrap()),
+                    "corrupt original",
+                )
+                .unwrap(),
+                "metadata" => {
+                    entry.target_path = f._root.path().join("wrong-target.lua");
+                    write_install_state_atomic(f.plan.state_file.as_ref().unwrap(), &state)
+                        .unwrap();
+                }
+                _ => unreachable!(),
+            }
+            fs::write(
+                f.sources
+                    .path()
+                    .join("VAICOM/Resources/Files/Append.Core.RadioCommandDialogsPanel.lua"),
+                "",
+            )
+            .unwrap();
+            let targets = f.targets();
+            let state = fs::read(f.plan.state_file.as_ref().unwrap()).unwrap();
+            let backups = backup_tree(f.plan.backups_dir.as_ref().unwrap());
+            assert!(matches!(
+                f.op.preview_revert_for_selection(
+                    super::ScopeSelection::root_only(),
+                    super::RevertSafety::Strict
+                ),
+                super::RevertPreflight::Blocked { .. }
+            ));
+            let result = f.op.revert_for_selection(
+                super::ScopeSelection::root_only(),
+                super::RevertSafety::Strict,
+            );
+            assert!(result.iter().any(|r| !r.success), "{result:?}");
+            assert_eq!(targets, f.targets());
+            assert_eq!(
+                state,
+                fs::read(f.plan.state_file.as_ref().unwrap()).unwrap()
+            );
+            assert_eq!(backups, backup_tree(f.plan.backups_dir.as_ref().unwrap()));
+        }
+    }
+
+    #[test]
+    #[serial]
+    fn root_revert_ignores_invalid_desired_append_sources() {
+        for unreadable in [false, true] {
+            for missing_replace in [false, true] {
+                let f = UpgradeFixture::with_missing_root_replace(missing_replace);
+                let state = f.state();
+                let originals = state
+                    .entries
+                    .iter()
+                    .filter(|e| f.plan.file(&e.file_id).unwrap().scope == super::PatchScope::Root)
+                    .map(|e| {
+                        (
+                            e.target_path.clone(),
+                            e.backup_rel_path.as_ref().map(|p| {
+                                fs::read(f.plan.backups_dir.as_ref().unwrap().join(p)).unwrap()
+                            }),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                let source = f
+                    .sources
+                    .path()
+                    .join("VAICOM/Resources/Files/Append.Core.RadioCommandDialogsPanel.lua");
+                if unreadable {
+                    fs::remove_file(&source).unwrap();
+                    fs::create_dir(&source).unwrap();
+                } else {
+                    fs::write(&source, "").unwrap();
+                }
+                let report = f.op.status_report();
+                assert_eq!(
+                    report.files[0].state,
+                    crate::patcher::status::PatchFileState::Error
+                );
+                assert!(matches!(
+                    f.op.preview_apply_for_selection(super::ScopeSelection::root_only()),
+                    ApplyPreflight::Blocked { .. }
+                ));
+                assert!(matches!(
+                    f.op.preview_revert_for_selection(
+                        super::ScopeSelection::root_only(),
+                        super::RevertSafety::Strict
+                    ),
+                    super::RevertPreflight::Ready { .. }
+                ));
+                let result = f.op.revert_for_selection(
+                    super::ScopeSelection::root_only(),
+                    super::RevertSafety::Strict,
+                );
+                assert!(result.iter().all(|r| r.success), "{result:?}");
+                for (target, original) in originals {
+                    assert_eq!(super::read_target_bytes(&target).unwrap(), original);
+                }
+                assert!(f.state().entries.iter().all(
+                    |e| f.plan.file(&e.file_id).unwrap().scope == super::PatchScope::SavedGames
+                ));
+            }
         }
     }
 

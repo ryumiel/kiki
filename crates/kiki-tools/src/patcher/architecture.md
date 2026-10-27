@@ -218,6 +218,14 @@ merging, stripping an arbitrary VAICOM suffix, or accepting an edited file.
 No target file should be modified until all required backups exist and the
 transaction state is durably recorded.
 
+Before fresh apply or scope extension, every newly owned Saved Games replacement
+must be absent, match the desired output exactly, or match an explicit external
+compatibility fingerprint. An existing empty file is unknown content unless it
+matches valid desired output. Admission covers the entire selected new-ownership
+set before target or state writes, orphan-backup removal, backup capture, or
+journal creation. Already managed replacements use installed-integrity checks
+and may upgrade from older recorded content.
+
 ### Revert
 
 1. Resolve install or locate install-scoped state.
@@ -240,6 +248,12 @@ transaction state is durably recorded.
     surface manual repair guidance.
 13. Remove install-scoped state after successful full revert, or prune only the
   selected managed entries after a scope-limited revert.
+
+Root revert validates recorded live hashes and original backup metadata without
+rendering desired patch sources. Empty or unreadable developer override sources
+still surface errors in status and block apply, but do not prevent exact Root
+restore or removal of a recorded created file. Drift, corrupt backups, and unsafe
+state still refuse rollback; the force rules below remain unchanged.
 
 ### Force Root Revert
 
@@ -281,7 +295,8 @@ The installation-level status is backed by two scope-level summaries:
 - `Root`
 - `Saved Games`
 
-Those scope summaries are the planning boundary for `apply` and `revert`.
+Those scope summaries guide write planning. Root revert uses installed-integrity
+diagnostics independently of desired-content rendering.
 
 Rules:
 

@@ -116,6 +116,12 @@ one scope is patched, the state records only that owned scope. A later apply on
 the other scope extends the same install-scoped state with new managed entries
 instead of rebuilding the rollback baseline from scratch.
 
+Before fresh apply or scope extension, each newly owned Saved Games whole-file
+replacement must be absent, match the current output exactly, or match a
+recognized external fingerprint. Unknown existing files, including empty files,
+block the complete selection before targets, state, or backups change. Already
+managed replacements can upgrade from their recorded older content.
+
 ### Upgrades and interrupted updates
 
 After installing a newer patcher binary, close DCS and run `status`, then `apply`.
@@ -143,6 +149,10 @@ Unknown live changes or corrupt recovery data block recovery before writes.
 `Root` and `Saved Games` do not revert the same way:
 
 - `Root` reverts to the Kiki-captured rollback baseline
+  using recorded installed hashes and validated originals, without requiring the
+  current bundle or developer override sources to render. Empty or unreadable
+  override sources still cause status errors and block apply; they do not block
+  an otherwise safe Root revert
 - `Saved Games` append scripts remove the managed VAICOM block while preserving
   unrelated user content
 - `Saved Games` managed files under `Scripts\VAICOMPRO` are removed when they are

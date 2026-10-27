@@ -127,10 +127,25 @@ pub(crate) fn apply_with_writer(
         .as_ref()
         .ok_or_else(|| invalid("missing backup directory"))?;
     let previous_entries = state.entries.clone();
-    let mut writes = Vec::new();
+    // Admit the complete new-ownership set before orphan cleanup, backup
+    // capture, or journal creation can mutate rollback material.
+    let mut admitted = Vec::new();
     for &index in indices {
         let file = &plan.files[index];
         let before = read_target(&file.target_path)?;
+        if !state.entries.iter().any(|e| e.file_id == file.file_id) {
+            super::operations::validate_new_replacement(
+                file,
+                before.as_deref(),
+                plan.override_dir.as_deref(),
+            )
+            .map_err(io::Error::other)?;
+        }
+        admitted.push((index, before));
+    }
+    let mut writes = Vec::new();
+    for (index, before) in admitted {
+        let file = &plan.files[index];
         let entry = match state.entries.iter().position(|e| e.file_id == file.file_id) {
             Some(i) => i,
             None => {

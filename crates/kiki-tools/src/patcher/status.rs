@@ -63,6 +63,15 @@ pub fn build_status_report(config: &PatcherConfig) -> PatchStatusReport {
 }
 
 pub(crate) fn build_status_report_from_plan(plan: PatchPlan) -> PatchStatusReport {
+    build_report(plan, true)
+}
+
+/// Rollback checks installed integrity without requiring the desired bundle.
+pub(crate) fn build_revert_report_from_plan(plan: PatchPlan) -> PatchStatusReport {
+    build_report(plan, false)
+}
+
+fn build_report(plan: PatchPlan, compare_desired: bool) -> PatchStatusReport {
     let (install_state, state_load_error) = load_optional_install_state(&plan);
     let override_dir = plan.override_dir.as_deref();
     let mut files: Vec<PatchFileDiagnostic> = match install_state.as_ref() {
@@ -71,7 +80,9 @@ pub(crate) fn build_status_report_from_plan(plan: PatchPlan) -> PatchStatusRepor
             .iter()
             .map(|planned| {
                 let mut result = inspect_managed_file(&plan, planned, state, override_dir);
-                if result.state == PatchFileState::Patched {
+                if (compare_desired || planned.scope != PatchScope::Root)
+                    && result.state == PatchFileState::Patched
+                {
                     if let Some(entry) = state.entries.iter().find(|e| e.file_id == planned.file_id)
                     {
                         let current = super::upgrade::read_target(&planned.target_path);
