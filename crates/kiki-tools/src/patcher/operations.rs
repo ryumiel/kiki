@@ -493,12 +493,12 @@ impl PatchOperation {
                     .filter(|&i| state_index.contains_key(plan.files[i].file_id))
                     .collect();
                 if let Err(error) =
-                    validate_selected_root_entries(plan, &state.entries, &repair_indices)
+                    validate_selected_rollback_entries(plan, &state.entries, &repair_indices)
                 {
                     return ApplyPreflight::Blocked {
                         report,
                         message: format!(
-                            "apply refused: managed Root repair requires intact rollback data for the files that need repair: {error}"
+                            "apply refused: managed repair requires intact rollback data for the files that need repair: {error}"
                         ),
                     };
                 }
@@ -644,12 +644,12 @@ impl PatchOperation {
                 }
 
                 if let Err(error) =
-                    validate_selected_root_entries(plan, &state.entries, &indices)
+                    validate_selected_rollback_entries(plan, &state.entries, &indices)
                 {
                     return RevertPreflight::Blocked {
                         report,
                         message: format!(
-                            "revert refused: managed Root rollback data for the files that still need revert is incomplete or invalid: {error}"
+                            "revert refused: managed rollback data for the files that still need revert is incomplete or invalid: {error}"
                         ),
                     };
                 }
@@ -839,7 +839,7 @@ impl PatchOperation {
             return vec![transaction_failure("revert", &error.to_string())];
         }
         if !cleanup_state_only {
-            if let Err(error) = validate_selected_root_entries(plan, &state.entries, indices) {
+            if let Err(error) = validate_selected_rollback_entries(plan, &state.entries, indices) {
                 return vec![transaction_failure("revert", &error.to_string())];
             }
         }
@@ -1166,7 +1166,7 @@ fn build_state_entry_index(
     Ok(index)
 }
 
-fn validate_selected_root_entries(
+fn validate_selected_rollback_entries(
     plan: &PatchPlan,
     entries: &[ManagedFileState],
     indices: &[usize],
@@ -1185,16 +1185,24 @@ fn validate_selected_root_entries(
                 plan_index: index,
                 context: "subset validation",
             })?;
-        if file.scope != PatchScope::Root {
-            continue;
-        }
         let entry_index = entry_index.get(file.file_id).copied().ok_or_else(|| {
             PatcherOperationError::state_mismatch(
                 StateMismatchField::MissingEntry,
                 Some(file.file_id.to_string()),
             )
         })?;
-        selected.push(entries[entry_index].clone());
+        let entry = &entries[entry_index];
+        if file.scope == PatchScope::Root {
+            selected.push(entry.clone());
+        } else if file.operation == super::lua_files::LuaFileType::Replace && entry.existed_before {
+            let backups =
+                plan.backups_dir
+                    .as_deref()
+                    .ok_or_else(|| BackupStoreError::MissingBackupsDir {
+                        reason: "selected rollback has no backups directory".into(),
+                    })?;
+            read_backup_bytes(backups, entry)?;
+        }
     }
     validate_root_revert_backups(plan, &selected)?;
     Ok(())
@@ -1628,8 +1636,19 @@ fn read_backup_bytes(
     match &entry.backup_rel_path {
         Some(rel_path) => {
             let backup_path = resolve_existing_backup_path(backups_dir, rel_path)?;
-            read_existing_backup_bytes(&backup_path).map(Some)
+            let bytes = read_existing_backup_bytes(&backup_path)?;
+            if entry.sha256_before.as_deref() != Some(sha256_hex(&bytes).as_str()) {
+                return Err(BackupStoreError::InvalidBackupMetadata {
+                    path: backup_path,
+                    reason: "backup hash does not match recorded sha256_before".into(),
+                });
+            }
+            Ok(Some(bytes))
         }
+        None if entry.existed_before => Err(BackupStoreError::InvalidBackupMetadata {
+            path: entry.target_path.clone(),
+            reason: "existing original has no recorded backup path".into(),
+        }),
         None => Ok(None),
     }
 }
@@ -2882,6 +2901,27 @@ mod tests {
             load_install_state(self.plan.state_file.as_ref().unwrap()).unwrap()
         }
 
+        fn record_adopted_export_original(&self) -> PathBuf {
+            // Model the persisted result of exact external adoption; the
+            // captured-baseline test separately exercises fingerprint matching.
+            let mut state = self.state();
+            let entry = state
+                .entries
+                .iter_mut()
+                .find(|e| e.file_id == "VAICOMPRO.export")
+                .unwrap();
+            let original = b"-- original external VAICOM export\n";
+            let relative = PathBuf::from("adopted-export-original.bak");
+            let backup = self.plan.backups_dir.as_ref().unwrap().join(&relative);
+            fs::write(&backup, original).unwrap();
+            entry.existed_before = true;
+            entry.backup_written = true;
+            entry.backup_rel_path = Some(relative);
+            entry.sha256_before = Some(crate::patcher::backup::sha256_hex(original));
+            write_install_state_atomic(self.plan.state_file.as_ref().unwrap(), &state).unwrap();
+            backup
+        }
+
         fn targets(&self) -> Vec<Option<Vec<u8>>> {
             self.plan
                 .files
@@ -3141,6 +3181,39 @@ mod tests {
         let before = f.targets();
         assert!(f.op.apply().iter().any(|r| !r.success));
         assert_eq!(before, f.targets());
+    }
+
+    #[test]
+    #[serial]
+    fn adopted_export_revert_refuses_corrupt_backup_before_any_target_write() {
+        let f = UpgradeFixture::new();
+        let backup = f.record_adopted_export_original();
+        fs::write(&backup, "corrupt original").unwrap();
+        let before = f.targets();
+        let state_before = f.state();
+        let results = f.op.revert();
+        assert!(results.iter().any(|r| !r.success), "{results:?}");
+        assert_eq!(before, f.targets());
+        assert_eq!(state_before, f.state());
+        assert!(backup.exists());
+    }
+
+    #[test]
+    #[serial]
+    fn adopted_export_revert_resumes_after_original_was_restored() {
+        let f = UpgradeFixture::new();
+        let backup = f.record_adopted_export_original();
+        let original = fs::read(&backup).unwrap();
+        let export = &f.plan.file("VAICOMPRO.export").unwrap().target_path;
+        let mut state = f.state();
+        state.transaction_state = TransactionState::Preparing;
+        write_install_state_atomic(f.plan.state_file.as_ref().unwrap(), &state).unwrap();
+        fs::write(export, &original).unwrap();
+        // Revert may stop after any restored target, before ownership cleanup.
+        let results = f.op.revert();
+        assert!(results.iter().all(|r| r.success), "{results:?}");
+        assert_eq!(fs::read(export).unwrap(), original);
+        assert!(!f.plan.state_file.as_ref().unwrap().exists());
     }
 
     /// Exercises the exact compatibility fingerprints without distributing DCS source.

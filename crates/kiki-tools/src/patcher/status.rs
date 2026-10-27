@@ -635,6 +635,16 @@ fn inspect_managed_saved_games_replace_file(
             PatchFileState::Patched,
             "Saved Games managed file matches expected content",
         ),
+        Some(_)
+            if entry.existed_before
+                && entry.sha256_before.as_deref() == Some(current_hash.as_str()) =>
+        {
+            diagnostic(
+                planned,
+                PatchFileState::Vanilla,
+                "Saved Games managed file matches its original rollback baseline",
+            )
+        }
         Some(_) => diagnostic(
             planned,
             PatchFileState::Drifted,
