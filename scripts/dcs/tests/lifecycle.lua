@@ -82,65 +82,91 @@ local function loadPanel(h)
     h:load(panel)
 end
 
+test('panel creates no inheritable sockets until simulation time advances', function()
+    local h = harness(); loadPanel(h); h.env.vaicom.init.start()
+    for _ = 1, 3 do h:tick() end
+    eq(#h.sockets, 0, 'loading-time child processes must not inherit panel sockets')
+    h.model = h.model + 1; h:tick()
+    assert(h.env.vaicom.receiver)
+    local receiver = h.env.vaicom.receiver
+    for _ = 1, 3 do h:tick() end
+    eq(h.env.vaicom.receiver, receiver, 'established sockets survive pause')
+    h.env.vaicom.init.stop(); h:closed()
+end)
+
+test('KikiExport creates no inheritable listener while Export.lua is loading', function()
+    local h = harness(); h:load(kiki); h.env.LuaExportAfterNextFrame()
+    eq(#h.sockets, 0, 'Export.lua autostarts must not inherit the listener')
+    h.env.LuaExportStart(); eq(#h.sockets, 1)
+    h.env.LuaExportStop(); h:closed()
+end)
+
+local function startPanel(h)
+    h.env.vaicom.init.start()
+    h:tick()
+    h.model = h.model + 0.01
+    h:tick()
+end
+
 test('panel startup failure closes every partial socket and retries', function()
     for failure = 1, 9 do
         local h = harness(); loadPanel(h); h.fail = failure
-        assert(pcall(h.env.vaicom.init.start), 'setup error escaped')
+        assert(pcall(startPanel, h), 'setup error escaped')
         eq(h.env.vaicom.receiver, nil); h:closed(); eq(#h.callbacks, 1)
-        h.fail = nil; h.wall = h.wall + 2; h:tick()
+        h.fail = nil; h.wall = h.wall + 2; h.model = h.model + 1; h:tick()
         assert(h.env.vaicom.sender and h.env.vaicom.receiver and h.env.vaicom.relay)
         h.env.vaicom.init.stop(); h:closed(); eq(#h.callbacks, 0)
     end
 end)
 test('panel duplicate starts and reload replace callback ownership', function()
     local h = harness(); loadPanel(h)
-    h.env.vaicom.init.start(); h.env.vaicom.init.start(); eq(#h.callbacks, 1)
-    loadPanel(h); h.env.vaicom.init.start(); eq(#h.callbacks, 1)
+    startPanel(h); startPanel(h); eq(#h.callbacks, 1)
+    loadPanel(h); startPanel(h); eq(#h.callbacks, 1)
     h.env.vaicom.init.stop(); h.env.vaicom.init.stop(); eq(#h.callbacks, 0); h:closed()
 end)
 test('panel cleanup continues after thrown and returned close failures', function()
     for _, field in ipairs({'closeThrows', 'closeFails'}) do
-        local h = harness(); loadPanel(h); h.env.vaicom.init.start(); h:queue(); h[field] = true
+        local h = harness(); loadPanel(h); startPanel(h); h:queue(); h[field] = true
         assert(pcall(h.env.vaicom.init.stop)); h:closed()
         eq(h.env.vaicom.sender, nil); eq(h.env.vaicom.receiver, nil); eq(h.env.vaicom.relay, nil)
         eq(#h.env.vaicom.devicecontrol.queue, 0); eq(h.env.vaicom.devicecontrol.busy, false)
     end
 end)
 test('panel reload preserves the current native release function', function()
-    local h = harness(); loadPanel(h); h.env.vaicom.init.start()
+    local h = harness(); loadPanel(h); startPanel(h)
     local released = 0
     h.env.release = function() released = released + 1 end
-    loadPanel(h); h.env.vaicom.init.start(); h.env.release()
+    loadPanel(h); startPanel(h); h.env.release()
     eq(released, 1); h:closed(); eq(#h.callbacks, 0)
 end)
 test('panel readiness loss cancels actions before device access and resumes', function()
-    local h = harness(); loadPanel(h); h.env.vaicom.init.start(); h:queue()
+    local h = harness(); loadPanel(h); startPanel(h); h:queue()
     h.env.data.initialized = false; h.model = 100; h:tick()
     eq(h.calls, 0); eq(h.sends, 0); eq(#h.env.vaicom.devicecontrol.queue, 0); h:closed()
     eq(#h.callbacks, 1)
-    h.env.data.initialized = true; h.wall = h.wall + 2; h:tick()
+    h.env.data.initialized = true; h.wall = h.wall + 2; h:tick(); h.model = h.model + 1; h:tick()
     assert(h.env.vaicom.receiver); h:queue(); h.model = 110; h:tick(); eq(h.calls, 1)
 end)
 test('panel model-time reset and release discard pending work', function()
-    local h = harness(); loadPanel(h); h.env.vaicom.init.start(); h:tick(); h:queue()
+    local h = harness(); loadPanel(h); startPanel(h); h:tick(); h:queue()
     h.model = 0; h:tick(); h.model = 100; h:tick(); eq(h.calls, 0); eq(h.sends, 0)
     h:queue(); h.env.release(); eq(#h.callbacks, 0); h:closed()
     eq(#h.env.vaicom.devicecontrol.queue, 0)
 end)
 test('panel bind retry is throttled', function()
-    local h = harness(); loadPanel(h); h.failName = 'setsockname'; h.env.vaicom.init.start()
-    local count = #h.sockets; for _ = 1, 10 do h:tick() end; eq(#h.sockets, count)
-    h.failName = nil; h.wall = h.wall + 2; h:tick(); assert(h.env.vaicom.receiver)
+    local h = harness(); loadPanel(h); h.failName = 'setsockname'; startPanel(h)
+    local count = #h.sockets; for _ = 1, 10 do h.model = h.model + 0.01; h:tick() end; eq(#h.sockets, count)
+    h.failName = nil; h.wall = h.wall + 2; h.model = h.model + 1; h:tick(); assert(h.env.vaicom.receiver)
 end)
 test('panel unit replacement discards pending commands and buffered input', function()
-    local h = harness(); loadPanel(h); h.env.vaicom.init.start(); h:tick(); h:queue()
+    local h = harness(); loadPanel(h); startPanel(h); h:tick(); h:queue()
     local receiver = h.env.vaicom.receiver; receiver.inputs = {'old command'}
     h.env.data.pUnit = {}; h.model = 100; h:tick()
     eq(h.calls, 0); eq(h.sends, 0); assert(receiver.closed)
     assert(h.env.vaicom.receiver ~= receiver)
 end)
 test('panel callback survives a frame exception without replaying queued actions', function()
-    local h = harness(); loadPanel(h); h.env.vaicom.init.start(); h:queue()
+    local h = harness(); loadPanel(h); startPanel(h); h:queue()
     h.env.vaicom.receiver.receive = function() error('receive failure') end
     h:tick(); h:closed(); eq(#h.callbacks, 1); eq(#h.env.vaicom.devicecontrol.queue, 0)
     h.wall = h.wall + 2; h.model = 100; h:tick(); eq(h.calls, 0)
@@ -219,7 +245,7 @@ test('KikiExport cleans all setup failures and preserves previous hooks on error
         local h = harness(); local stops = 0
         h.env.LuaExportStart = function() error('previous start error') end
         h.env.LuaExportStop = function() stops = stops + 1; error('previous stop error') end
-        h.fail = failure; h:load(kiki); h:closed()
+        h.fail = failure; h:load(kiki); h.env.LuaExportStart(); h:closed()
         h.fail = nil; h.env.LuaExportStart(); h.closeThrows = true
         h.env.LuaExportStop(); eq(stops, 1); h:closed()
     end
@@ -228,12 +254,12 @@ test('lifecycle logs preserve LuaSocket errors and failed cleanup in DCS log', f
     for _, path in ipairs({panel, exporter, kiki}) do
         local h = harness(); h.tableErrors = true
         h.failName = path == kiki and 'bind' or 'setsockname'
-        if path == panel then loadPanel(h); h.env.vaicom.init.start()
+        if path == panel then loadPanel(h); startPanel(h)
         elseif path == exporter then loadExport(h); h.env.LuaExportStart()
-        else h:load(kiki) end
+        else h:load(kiki); h.env.LuaExportStart() end
         assert(table.concat(h.logs, '\n'):find('injected ' .. h.failName, 1, true), 'missing actual socket error: ' .. path)
         h.failName = nil; h.wall = h.wall + 6
-        if path == panel then h.env.vaicom.init.start() else h.env.LuaExportStart() end
+        if path == panel then startPanel(h) else h.env.LuaExportStart() end
         h.closeFails = true
         if path == panel then h.env.vaicom.init.stop() else h.env.LuaExportStop() end
         assert(table.concat(h.logs, '\n'):find('injected close return', 1, true), 'missing close failure: ' .. path)

@@ -445,5 +445,5 @@ function LuaExportStop(...)
     chain(_prevLuaExportStop, 'chained LuaExportStop', ...)
 end
 
--- Start server on load
-startMission()
+-- Export.lua can launch child processes that inherit open Windows sockets.
+-- Open only from LuaExportStart, after the loader has finished those launches.

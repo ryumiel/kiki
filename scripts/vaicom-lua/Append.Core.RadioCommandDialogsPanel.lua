@@ -945,6 +945,7 @@ local function processVaicomFrame()
 		return
 	end
 	local now = base.Export.LoGetModelTime and base.Export.LoGetModelTime() or 0
+	local previousModelTime = lifecycle.lastModelTime
 	if (lifecycle.lastModelTime and now < lifecycle.lastModelTime)
 		or (lifecycle.lastUnit and lifecycle.lastUnit ~= data.pUnit) then
 		cancelPendingCommands()
@@ -953,7 +954,12 @@ local function processVaicomFrame()
 	end
 	lifecycle.lastModelTime = now
 	lifecycle.lastUnit = data.pUnit
-	if not lifecycle.ready and not openSockets() then return end
+	if not lifecycle.ready then
+		-- Panel initialization precedes Export.lua autostarts. Wait for actual
+		-- simulation progress so child processes cannot inherit these sockets.
+		if not previousModelTime or now <= previousModelTime then return end
+		if not openSockets() then return end
+	end
 	if base.vaicom and base.vaicom.devicecontrol and base.vaicom.devicecontrol.busy then
 		local now = base.Export.LoGetModelTime and base.Export.LoGetModelTime() or 0
 		while #base.vaicom.devicecontrol.queue > 0 and base.vaicom.devicecontrol.queue[1].executeAt <= now do
@@ -1908,7 +1914,6 @@ base.vaicom.init = {
 		Gui.SetupApplicationUpdateCallback()
 		Gui.EnableHighSpeedUpdate(true)
 		Gui.AddUpdateCallback(vaicom_loop)
-		if data.initialized and data.pUnit then openSockets() end
 end,
 	stop = function(self)
 		if lifecycle.active then lifecycleLog('Stopping panel callback and sockets') end

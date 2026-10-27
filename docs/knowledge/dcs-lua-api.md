@@ -380,9 +380,11 @@ In the hook environment, these functions are exposed under `Export.Lo*`. In `Exp
 
 ### Capability gates
 
-KikiExport opens its TCP listener on `LuaExportStart` as well as initial script
-load, closes it on `LuaExportStop`, and retries failed startup every five seconds
-while active. Mission start resets its ownship capability cache and send throttle.
+KikiExport opens its TCP listener on `LuaExportStart`; initial script load only
+registers hooks, avoiding socket inheritance by Export.lua autostart processes on
+Windows. It closes the listener on `LuaExportStop` and retries failed startup every
+five seconds while active. Mission start resets its ownship capability cache and
+send throttle.
 Its export callbacks isolate failures from previously registered callbacks so
 other exporters continue running. The VAICOM panel and Export lifecycle ownership
 and regression command are described in the
