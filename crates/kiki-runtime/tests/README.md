@@ -47,6 +47,12 @@ further 400 ms after the first action for duplicates, or 400 ms for rejected
 requests. The manager is shut down and joined even after an assertion failure;
 an abort-on-drop guard also covers setup failure.
 
+A carrier regression replaces the second fixture recipient with an exported
+`unknown` callsign and `John C. Stennis` fullname. It checks that the normalized
+`Stennis` name accepted by validation reaches command execution with the same
+unit ID, including case-insensitive requests. This exercises identity consistency
+across the shared registry lookup without qualifying a carrier approach flight.
+
 This is a command-boundary test, not live simulator qualification. It injects
 assembled state rather than testing UDP state-chunk ingestion, does not
 capture physical audio, and cannot prove DCS received or acted on a command.

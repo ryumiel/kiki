@@ -72,6 +72,10 @@ Representative entry points are listed below; [the module exports](mod.rs) own t
   loading into a single conversion boundary.
 - `RecipientRegistry::to_domain_map()` converts protocol `Recipient` entries
   into `CommsRecipient` (kiki-core) with normalized callsigns and frequencies.
+- `RecipientRegistry::find_exact()` accepts both raw callsigns and the same
+  normalized callsigns used by domain conversion. Raw exact matches take
+  precedence; lookup returns the original recipient so execution retains its
+  unit ID, radio frequency, and VAICOM category.
 
 ## Key Constraints
 

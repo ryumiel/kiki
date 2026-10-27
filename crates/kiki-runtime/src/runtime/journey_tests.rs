@@ -117,12 +117,20 @@ impl CommandHarness {
     }
 
     async fn dispatch(&mut self, recipient: serde_json::Value) -> ToolResponse {
+        self.dispatch_intent(TAXI_INTENT, recipient).await
+    }
+
+    async fn dispatch_intent(
+        &mut self,
+        intent: &str,
+        recipient: serde_json::Value,
+    ) -> ToolResponse {
         let context = self.world.read().await.validation_context();
         self.runtime.process_tool_request(
             &context,
             ToolRequest {
                 version: "1".into(),
-                intent: TAXI_INTENT.into(),
+                intent: intent.into(),
                 payload: Some(serde_json::json!({ "recipient": recipient, "input": "radio" })),
                 context_id: "f14b-parked-journey".into(),
                 trace_id: Some("taxi-command-test".into()),
@@ -298,4 +306,65 @@ async fn parked_taxi_implicit_recipient_keeps_default_selection() {
     run_case(serde_json::Value::Null, false, None, ("", 0)).await;
     run_case(serde_json::json!(""), false, None, ("", 0)).await;
     run_case(serde_json::json!(42), false, None, ("", 0)).await;
+}
+
+#[tokio::test]
+#[serial_test::serial(vaicom_command_port)]
+async fn normalized_carrier_recipient_reaches_command_execution() {
+    let mut fixture = fixture();
+    let carrier = &mut fixture
+        .vaicom
+        .chunk5
+        .as_mut()
+        .unwrap()
+        .availablerecipients
+        .as_mut()
+        .unwrap()
+        .get_mut("ATC")
+        .unwrap()[1];
+    carrier.id = 100;
+    carrier.callsign = "unknown".into();
+    carrier.fullname = Some("John C. Stennis".into());
+    carrier.unit_type = Some("CVN-74".into());
+    let mut harness = CommandHarness::start(fixture).await;
+    let result = AssertUnwindSafe(async {
+        for name in ["Stennis", "sTeNnIs"] {
+            let response = harness
+                .dispatch_intent("COMMS.CARRIER_APPROACH_CHECK_IN", serde_json::json!(name))
+                .await;
+            assert!(
+                response.executed,
+                "normalized carrier must validate: {response:?}"
+            );
+            let actions = harness.actions(true).await;
+            assert_eq!(
+                actions.len(),
+                1,
+                "accepted carrier request must emit one action: {actions:?}"
+            );
+            match &actions[0] {
+                VaicomCommand::AiComms {
+                    command,
+                    dcsid,
+                    selectunit,
+                    selectrecipient,
+                    reccat,
+                    ..
+                } => {
+                    assert_eq!(*command, 4194);
+                    assert_eq!(dcsid, "wMsgLeaderCheckingIn");
+                    assert_eq!(*selectunit, 100);
+                    assert_eq!(selectrecipient, name);
+                    assert_eq!(reccat, "ATC");
+                }
+                other => panic!("expected carrier AiComms, got {other:?}"),
+            }
+        }
+    })
+    .catch_unwind()
+    .await;
+    harness.stop().await;
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
 }
