@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod journey_tests;
 mod lua_task;
 mod monitor_tasks;
 pub mod simulation;
@@ -550,8 +552,16 @@ impl CoreRuntime {
             }
         } else if response.executed {
             if intent.starts_with("COMMS.") {
-                let cmd =
-                    kiki_dcs::dcs_lua::commands::DcsCommandBuilder::comm_send_intent(&intent, None);
+                // Match ToolBridge's explicit-recipient interpretation; absent,
+                // non-string, and empty values retain DCS's default selection.
+                let recipient = payload
+                    .as_ref()
+                    .and_then(|payload| payload.get("recipient"))
+                    .and_then(|value| value.as_str())
+                    .filter(|value| !value.is_empty());
+                let cmd = kiki_dcs::dcs_lua::commands::DcsCommandBuilder::comm_send_intent(
+                    &intent, recipient,
+                );
                 if let kiki_dcs::dcs_lua::protocol::DcsCommand::CommSend { id, .. } = &cmd {
                     debug!("Enqueued command {}", id);
                 }

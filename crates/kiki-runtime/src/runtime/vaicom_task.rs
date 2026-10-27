@@ -111,13 +111,18 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
                         let registry = current_state.as_ref()
                             .map(RecipientRegistry::from_state)
                             .unwrap_or_default();
+                        // Resolve the validated callsign against execution-time
+                        // state so VAICOM receives the matching unit as well.
+                        let recipient_unit_id = payload.recipient.as_deref()
+                            .and_then(|name| registry.find_exact(name))
+                            .map(|recipient| recipient.id);
 
                         match kiki_dcs::vaicom::execute_comm_intent(
                             &vaicom_client,
                             &catalog,
                             intent_id,
                             payload.recipient.clone(),
-                            None,
+                            recipient_unit_id,
                             &radio_state,
                             &registry,
                         ).await {

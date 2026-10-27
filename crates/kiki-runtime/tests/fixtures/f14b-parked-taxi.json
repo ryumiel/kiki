@@ -1,0 +1,43 @@
+{
+  "vaicom": {
+    "chunk1": { "client": "KIKI", "easycomms": false, "theatre": "Caucasus" },
+    "chunk2": {
+      "id": "F-14B",
+      "playercallsign": "Colt 1-1",
+      "playerunitid": 1001,
+      "airborne": false,
+      "radios": [
+        {
+          "name": "AN/ARC-159",
+          "freq": 250000000.0,
+          "on": true,
+          "intercom": false,
+          "deviceid": 2
+        }
+      ]
+    },
+    "chunk3": { "missiontitle": "Synthetic F-14B parked taxi journey" },
+    "chunk5": {
+      "availablerecipients": {
+        "ATC": [
+          { "id_": 2001, "callsign": "Alpha Tower", "freq": 250000000.0 },
+          { "id_": 2002, "callsign": "Bravo Tower", "freq": 250000000.0 }
+        ]
+      }
+    }
+  },
+  "bios": {
+    "EXT_WOW_NOSE": true,
+    "EXT_WOW_LEFT": true,
+    "EXT_WOW_RIGHT": true,
+    "PLT_GEAR_LEVER": true,
+    "PLT_GUN_RATE_HIGH": true
+  },
+  "lua": {
+    "ias_kts": 0.0,
+    "engine_rpm_pct_l": 65.0,
+    "engine_rpm_pct_r": 65.0,
+    "weapon_stations": []
+  },
+  "expected_phase": "Startup"
+}

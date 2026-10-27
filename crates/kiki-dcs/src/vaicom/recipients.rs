@@ -68,16 +68,18 @@ impl RecipientRegistry {
     }
 
     /// Find recipient by exact callsign match (case-insensitive).
+    /// Raw matches take precedence over normalized domain callsigns.
     pub fn find_exact(&self, callsign: &str) -> Option<&Recipient> {
         let callsign_lower = callsign.to_lowercase();
-        for recs in self.recipients.values() {
-            for rec in recs {
-                if rec.callsign.to_lowercase() == callsign_lower {
-                    return Some(rec);
-                }
-            }
-        }
-        None
+        self.all_recipients()
+            .find(|rec| rec.callsign.to_lowercase() == callsign_lower)
+            .or_else(|| {
+                self.all_recipients().find(|rec| {
+                    normalize_recipient_callsign(&rec.callsign, rec.fullname.as_deref())
+                        .to_lowercase()
+                        == callsign_lower
+                })
+            })
     }
 
     /// Find recipients by fuzzy match above threshold (0.0-1.0).
@@ -402,6 +404,40 @@ mod tests {
 
         // Not found
         assert!(registry.find_exact("Unknown").is_none());
+    }
+
+    #[test]
+    fn test_find_exact_normalized_carrier_preserves_raw_identity() {
+        for raw_callsign in ["unknown", ""] {
+            let mut registry = RecipientRegistry {
+                recipients: HashMap::from([(
+                    "ATC".to_string(),
+                    vec![Recipient {
+                        id: 100,
+                        callsign: raw_callsign.to_string(),
+                        fullname: Some("John C. Stennis".to_string()),
+                        unit_type: Some("CVN-74".to_string()),
+                        freq: Some(250.0),
+                        ..Default::default()
+                    }],
+                )]),
+            };
+
+            for name in ["Stennis", "sTeNnIs", raw_callsign] {
+                let recipient = registry.find_exact(name).expect("carrier must resolve");
+                assert_eq!(recipient.id, 100);
+                assert_eq!(recipient.callsign, raw_callsign);
+                assert_eq!(recipient.freq, Some(250.0));
+            }
+            assert_eq!(registry.find_by_category("ATC").len(), 1);
+            assert!(registry.find_exact("Vinson").is_none());
+            registry.recipients.get_mut("ATC").unwrap().push(Recipient {
+                id: 101,
+                callsign: "Stennis".to_string(),
+                ..Default::default()
+            });
+            assert_eq!(registry.find_exact("Stennis").unwrap().id, 101);
+        }
     }
 
     #[test]
