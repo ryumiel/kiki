@@ -58,7 +58,7 @@ describe("queue admission feedback", () => {
       />,
     );
     expect(screen.getByText("BLOCKED")).toBeDefined();
-    expect(screen.getByText(reason.replaceAll("_", " "))).toBeDefined();
+    expect(screen.getByText(reason.replace(/_/g, " "))).toBeDefined();
     expect(screen.queryByText("SENT")).toBeNull();
   });
 });
