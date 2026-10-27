@@ -9,7 +9,7 @@ local function eq(actual, expected, message)
     assert(actual == expected, (message or 'mismatch') .. ': ' .. tostring(actual) .. ' ~= ' .. tostring(expected))
 end
 local function harness()
-    local h = { wall = 10, model = 50, sockets = {}, callbacks = {}, calls = 0, sends = 0, step = 0 }
+    local h = { wall = 10, model = 50, sockets = {}, callbacks = {}, calls = 0, sends = 0, step = 0, logs = {} }
     local function operation(name)
         h.step = h.step + 1
         if h.fail == h.step or h.failName == name then return nil, 'injected ' .. name end
@@ -37,12 +37,12 @@ local function harness()
     end
     h.socket = { udp = function() return create('udp') end, tcp = function() return create('tcp') end,
         gettime = function() return h.wall end,
-        try = function(ok, err) if not ok then error(err) end; return ok end }
+        try = function(ok, err) if not ok then error(h.tableErrors and {err} or err) end; return ok end }
     local e = setmetatable({}, {__index = _G})
     e._G, e.base = e, e
     e.package = {path = '', cpath = ''}
     e.print = function() end
-    e.log = {INFO = 1, WARNING = 2, ERROR = 3, write = function() end}
+    e.log = {INFO = 1, WARNING = 2, ERROR = 3, write = function(_, _, message) h.logs[#h.logs + 1] = message end}
     e.require = function(name)
         if name == 'socket' then return h.socket end
         if name == 'JSON' then return {encode = function() return '{}' end} end
@@ -222,6 +222,22 @@ test('KikiExport cleans all setup failures and preserves previous hooks on error
         h.fail = failure; h:load(kiki); h:closed()
         h.fail = nil; h.env.LuaExportStart(); h.closeThrows = true
         h.env.LuaExportStop(); eq(stops, 1); h:closed()
+    end
+end)
+test('lifecycle logs preserve LuaSocket errors and failed cleanup in DCS log', function()
+    for _, path in ipairs({panel, exporter, kiki}) do
+        local h = harness(); h.tableErrors = true
+        h.failName = path == kiki and 'bind' or 'setsockname'
+        if path == panel then loadPanel(h); h.env.vaicom.init.start()
+        elseif path == exporter then loadExport(h); h.env.LuaExportStart()
+        else h:load(kiki) end
+        assert(table.concat(h.logs, '\n'):find('injected ' .. h.failName, 1, true), 'missing actual socket error: ' .. path)
+        h.failName = nil; h.wall = h.wall + 6
+        if path == panel then h.env.vaicom.init.start() else h.env.LuaExportStart() end
+        h.closeFails = true
+        if path == panel then h.env.vaicom.init.stop() else h.env.LuaExportStop() end
+        assert(table.concat(h.logs, '\n'):find('injected close return', 1, true), 'missing close failure: ' .. path)
+        h:closed()
     end
 end)
 print(string.format('%d passed; %d failed', passed, failures))

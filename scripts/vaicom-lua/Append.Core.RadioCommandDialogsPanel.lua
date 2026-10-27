@@ -872,6 +872,22 @@ local lifecycle = base.vaicom.lifecycle or {}
 base.vaicom.lifecycle = lifecycle
 if base.vaicom.init then base.vaicom.init.stop() end
 
+local function errorMessage(err)
+	return base.tostring(base.type(err) == 'table' and err[1] or err)
+end
+local function lifecycleLog(message, isError)
+	if base.log and base.log.write then
+		base.log.write('KIKI_VAICOM_PANEL', isError and base.log.ERROR or base.log.INFO, message)
+	else base.print(message) end
+end
+local function closeSocket(sock, name)
+	if not sock then return end
+	local ok, result, err = base.pcall(function() return sock:close() end)
+	if not ok or not result then
+		lifecycleLog(name .. ' close failed: ' .. errorMessage(ok and err or result), true)
+	end
+end
+
 local function cancelPendingCommands()
 	base.vaicom.devicecontrol = { queue = {}, busy = false }
 	base.vaicom.flags.remote = false
@@ -884,7 +900,7 @@ local function closeSockets()
 	for _, name in base.ipairs({"sender", "receiver", "relay"}) do
 		local sock = base.vaicom[name]
 		base.vaicom[name] = nil
-		if sock then base.pcall(function() sock:close() end) end
+		closeSocket(sock, name)
 	end
 end
 
@@ -909,8 +925,8 @@ local function openSockets()
 		end
 	end)
 	if not ok then
-		for _, sock in base.pairs(pending) do base.pcall(function() sock:close() end) end
-		base.print("VAICOM socket setup failed; retrying: " .. base.tostring(err))
+		for name, sock in base.pairs(pending) do closeSocket(sock, name) end
+		lifecycleLog("Socket setup failed; retrying: " .. errorMessage(err), true)
 		return false
 	end
 	for name, sock in base.pairs(pending) do base.vaicom[name] = sock end
@@ -972,7 +988,7 @@ local function vaicom_loop()
 		cancelPendingCommands()
 		closeSockets()
 		lifecycle.nextRetry = socket.gettime() + 1
-		base.print("VAICOM frame failed; restarting sockets: " .. base.tostring(err))
+		lifecycleLog("Frame failed; restarting sockets: " .. errorMessage(err), true)
 	end
 end
 base.vaicom.config = {
@@ -1885,6 +1901,7 @@ base.vaicom.devicecontrol = {
 base.vaicom.init = {
 	start = function(self)	 
 		base.vaicom.init.stop()
+		lifecycleLog('Starting panel callback and sockets')
 		lifecycle.active = true
 		lifecycle.nextRetry = nil
 		lifecycle.callback = vaicom_loop
@@ -1894,6 +1911,7 @@ base.vaicom.init = {
 		if data.initialized and data.pUnit then openSockets() end
 end,
 	stop = function(self)
+		if lifecycle.active then lifecycleLog('Stopping panel callback and sockets') end
 		lifecycle.active = false
 		if lifecycle.callback then
 			Gui.RemoveUpdateCallback(lifecycle.callback)

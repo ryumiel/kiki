@@ -16,6 +16,22 @@ local function log(msg)
     end
 end
 
+local function error_message(err)
+    return tostring(type(err) == 'table' and err[1] or err)
+end
+local function lifecycle_log(message, is_error)
+    if base.log and base.log.write then
+        base.log.write('KIKI_VAICOM_EXPORT', is_error and base.log.ERROR or base.log.INFO, message)
+    else base.print(message) end
+end
+local function close_socket(sock, name)
+    if not sock then return end
+    local ok, result, err = pcall(function() return sock:close() end)
+    if not ok or not result then
+        lifecycle_log(name .. ' close failed: ' .. error_message(ok and err or result), true)
+    end
+end
+
 local function safe_tostring(v)
     if v == nil then return "nil" end
     return tostring(v)
@@ -96,7 +112,7 @@ local function close_sockets()
     for _, name in ipairs({'sendtoradio', 'receivefromclient', 'sendtoclient'}) do
         local sock = vaicom[name]
         vaicom[name] = nil
-        if sock then pcall(function() sock:close() end) end
+        close_socket(sock, name)
     end
 end
 
@@ -113,8 +129,8 @@ local function open_sockets()
         end
     end)
     if not ok then
-        for _, sock in pairs(pending) do pcall(function() sock:close() end) end
-        base.print('[VAICOM] Socket setup failed; retrying: ' .. tostring(err))
+        for name, sock in pairs(pending) do close_socket(sock, name) end
+        lifecycle_log('Socket setup failed; retrying: ' .. error_message(err), true)
         return false
     end
     for name, sock in pairs(pending) do vaicom[name] = sock end
@@ -479,7 +495,7 @@ vaicom.insert = {
     end,
 
     Start = function(self)
-        log("Initializing sockets")
+        lifecycle_log('Starting export sockets')
         close_sockets()
         self:CloseProbe()
         self.probe.lastPoll = 0
@@ -516,7 +532,7 @@ vaicom.insert = {
     end,
 
     Stop = function(self)
-        log("Stopping sockets")
+        lifecycle_log('Stopping export sockets')
         vaicom.active = false
         pcall(function() self:CloseProbe() end)
 
@@ -545,11 +561,11 @@ local function append_export_hook(hook_name, fn)
     local wrapper = function(...)
         if owner == vaicom then
             local ok, err = pcall(fn, owner.insert)
-            if not ok then base.print('[VAICOM] ' .. hook_name .. ': ' .. tostring(err)) end
+            if not ok then lifecycle_log(hook_name .. ': ' .. error_message(err), true) end
         end
         if existing then
             local prior_ok, prior_err = pcall(existing, ...)
-            if not prior_ok then base.print('[VAICOM] chained ' .. hook_name .. ': ' .. tostring(prior_err)) end
+            if not prior_ok then lifecycle_log('chained ' .. hook_name .. ': ' .. error_message(prior_err), true) end
         end
     end
     hooks[hook_name] = { wrapper = wrapper, previous = existing }

@@ -174,6 +174,18 @@ local function kikiLog(level, message)
     end
 end
 
+local function errorMessage(err)
+    return tostring(type(err) == 'table' and err[1] or err)
+end
+
+local function closeSocket(sock, name)
+    if not sock then return end
+    local ok, result, err = pcall(function() return sock:close() end)
+    if not ok or not result then
+        kikiLog(log.ERROR, name .. ' close failed: ' .. errorMessage(ok and err or result))
+    end
+end
+
 local function jsonEncode(data)
     local ok, result = pcall(function()
         return JSON.encode(data)
@@ -214,8 +226,8 @@ function kiki.startServer()
         socket.try(server:settimeout(0))
     end)
     if not ok then
-        if server then pcall(function() server:close() end) end
-        kikiLog(log.ERROR, "Failed to start port " .. kiki.port .. ": " .. tostring(err))
+        closeSocket(server, 'partial listener')
+        kikiLog(log.ERROR, "Failed to start port " .. kiki.port .. ": " .. errorMessage(err))
         return false
     end
     kiki.server = server
@@ -227,7 +239,7 @@ function kiki.disconnect()
     if kiki.client then
         local client = kiki.client
         kiki.client = nil
-        pcall(function() client:close() end)
+        closeSocket(client, 'client')
     end
     kiki.connected = false
     kikiLog(log.INFO, "Disconnected from Kiki Core")
@@ -353,7 +365,7 @@ local function closeServer()
     kiki.disconnect()
     local server = kiki.server
     kiki.server = nil
-    if server then pcall(function() server:close() end) end
+    closeSocket(server, 'listener')
 end
 
 local function startMission()
@@ -368,7 +380,7 @@ end
 local function chain(hook, name, ...)
     if hook then
         local ok, err = pcall(hook, ...)
-        if not ok then kikiLog(log.ERROR, name .. ': ' .. tostring(err)) end
+        if not ok then kikiLog(log.ERROR, name .. ': ' .. errorMessage(err)) end
     end
 end
 
