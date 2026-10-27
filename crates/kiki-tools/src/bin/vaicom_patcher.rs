@@ -260,7 +260,7 @@ fn main() -> ExitCode {
             Commands::Apply,
             |op| op.apply_for_selection(cli.scope.into_selection()),
             "Applying DCS patches...",
-            "DCS is now patched.",
+            "DCS patch operation completed.",
         ),
         Commands::Revert => run_write_command(
             &cli,
@@ -268,7 +268,7 @@ fn main() -> ExitCode {
             Commands::Revert,
             |op| op.revert_for_selection(cli.scope.into_selection(), revert_safety_for_cli(&cli)),
             "Reverting to vanilla DCS...",
-            "DCS is now vanilla.",
+            "DCS revert operation completed.",
         ),
     }
 }
@@ -276,8 +276,14 @@ fn main() -> ExitCode {
 fn emit_status_result(report: &PatchStatusReport) -> ExitCode {
     match report.status {
         PatchStatus::Patched => {
-            println!("DCS is PATCHED with VAICOM Lua code.");
+            println!("DCS patches are UP TO DATE.");
             ExitCode::SUCCESS
+        }
+        PatchStatus::UpdateAvailable => {
+            println!("DCS patch UPDATE AVAILABLE. Run dcs-patcher apply with DCS closed.");
+            print_scope_summary(report);
+            print_status_details(report);
+            ExitCode::from(1)
         }
         PatchStatus::Vanilla => {
             println!("DCS is VANILLA (not patched).");

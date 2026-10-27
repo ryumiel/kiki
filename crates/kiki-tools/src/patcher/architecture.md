@@ -165,6 +165,30 @@ the canonical rollback source.
 
 Apply and revert are explicit transactions, not best-effort loops.
 
+### Desired content and upgrades
+
+`apply` converges the selected scope to the bundled Lua (or explicit developer
+override). Recorded installed hashes establish integrity; they do not establish
+that content is up to date. A validated file whose desired bytes differ is
+`UpdateAvailable`. Unknown edits remain `Drifted` and block the selected write.
+Managed append blocks are replaced without changing unrelated content. Root
+outputs are derived from the verified original backup. KikiExport is a managed
+whole file; DCS-BIOS remains outside patcher ownership.
+
+An upgrade retains the original rollback backups. Before any target write, it
+also saves exact pre-update target snapshots and a durable update journal with
+the previous state and expected output hashes. Interrupted updates are recovered
+to their pre-update state before another apply; recovery refuses unknown live
+bytes or invalid snapshots. Recovery and ordinary revert must not require the
+previous patcher binary or its Lua bundle. Completed update snapshots remain
+available in the installation's backup directory until full revert removes its
+managed state.
+
+External VAICOM adoption is limited to explicitly recognized content
+fingerprints. It captures exact originals before replacing identified VAICOM
+append content or owned export files. Recognition never authorizes generic
+merging, stripping an arbitrary VAICOM suffix, or accepting an edited file.
+
 ### Apply
 
 1. Resolve install, Saved Games, and VAICOM source.
@@ -181,9 +205,10 @@ Apply and revert are explicit transactions, not best-effort loops.
 10. If the selected scope includes files that are not yet managed, capture
   backups only for those newly adopted files and extend the install-scoped
   state.
-11. For `Saved Games`, treat managed content as present-or-absent: already-present
-    managed content is left alone, absent managed content is applied again, and
-    partial or malformed managed content blocks automation.
+11. Compare validated installed bytes with desired content. Upgrade differing
+    files through the update journal; leave matching files alone. For Saved
+    Games, preserve unrelated append content and reapply missing managed files.
+    Partial or malformed managed content blocks automation.
 12. Manage `Export.lua` as a block set so VAICOM and Kiki export hooks can be
   inspected and repaired independently while still sharing one target file.
 13. Apply writes while updating durable progress when a new baseline is being
@@ -192,6 +217,14 @@ Apply and revert are explicit transactions, not best-effort loops.
 
 No target file should be modified until all required backups exist and the
 transaction state is durably recorded.
+
+Before fresh apply or scope extension, every newly owned Saved Games replacement
+must be absent, match the desired output exactly, or match an explicit external
+compatibility fingerprint. An existing empty file is unknown content unless it
+matches valid desired output. Admission covers the entire selected new-ownership
+set before target or state writes, orphan-backup removal, backup capture, or
+journal creation. Already managed replacements use installed-integrity checks
+and may upgrade from older recorded content.
 
 ### Revert
 
@@ -216,6 +249,12 @@ transaction state is durably recorded.
 13. Remove install-scoped state after successful full revert, or prune only the
   selected managed entries after a scope-limited revert.
 
+Root revert validates recorded live hashes and original backup metadata without
+rendering desired patch sources. Empty or unreadable developer override sources
+still surface errors in status and block apply, but do not prevent exact Root
+restore or removal of a recorded created file. Drift, corrupt backups, and unsafe
+state still refuse rollback; the force rules below remain unchanged.
+
 ### Force Root Revert
 
 `revert --force-root-revert` is a deliberate escape hatch for Root only.
@@ -238,6 +277,7 @@ Status remains non-elevated. The intended installation-level states are:
 
 - `Vanilla`
 - `Patched`
+- `UpdateAvailable`
 - `Drifted`
 - `Partial`
 - `UnmanagedPatched`
@@ -255,12 +295,13 @@ The installation-level status is backed by two scope-level summaries:
 - `Root`
 - `Saved Games`
 
-Those scope summaries are the planning boundary for `apply` and `revert`.
+Those scope summaries guide write planning. Root revert uses installed-integrity
+diagnostics independently of desired-content rendering.
 
 Rules:
 
-- unmanaged installs still refuse blind adoption when any scope contains
-  foreign patch signatures
+- unmanaged installs refuse foreign patch signatures unless each affected file
+  matches an explicit compatibility fingerprint
 - managed installs may be `Partial` without being unsafe if every unpatched file
   still matches the correct safety model for its scope:
   - `Root`: recorded pre-patch hash
@@ -278,10 +319,9 @@ the DCS installation root. It is user-owned script space. The patcher therefore
 treats Saved Games as apply/remove managed content rather than as a product
 baseline that should be restored byte-for-byte during repair.
 
-`adopt` is intentionally not part of this design. If Kiki finds a foreign or
-previously unmanaged patched installation, the safe default is to refuse
-blind adoption and require an explicit force path that first captures the exact
-current bytes as the rollback baseline.
+There is no separate `adopt` command. Recognized external content enters through
+`apply`, which captures its exact bytes as the rollback baseline. Unknown foreign
+content remains blocked and requires inspection before adding compatibility.
 
 ## Marker-Based Append Management
 

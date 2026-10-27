@@ -11,6 +11,7 @@ use std::io;
 pub enum PatchStatus {
     Vanilla,
     Patched,
+    UpdateAvailable,
     Drifted,
     Partial,
     UnmanagedPatched,
@@ -22,6 +23,7 @@ pub enum PatchStatus {
 pub enum PatchFileState {
     Vanilla,
     Patched,
+    UpdateAvailable,
     Drifted,
     Missing,
     Error,
@@ -61,13 +63,49 @@ pub fn build_status_report(config: &PatcherConfig) -> PatchStatusReport {
 }
 
 pub(crate) fn build_status_report_from_plan(plan: PatchPlan) -> PatchStatusReport {
+    build_report(plan, true)
+}
+
+/// Rollback checks installed integrity without requiring the desired bundle.
+pub(crate) fn build_revert_report_from_plan(plan: PatchPlan) -> PatchStatusReport {
+    build_report(plan, false)
+}
+
+fn build_report(plan: PatchPlan, compare_desired: bool) -> PatchStatusReport {
     let (install_state, state_load_error) = load_optional_install_state(&plan);
     let override_dir = plan.override_dir.as_deref();
     let mut files: Vec<PatchFileDiagnostic> = match install_state.as_ref() {
         Some(state) => plan
             .files
             .iter()
-            .map(|planned| inspect_managed_file(&plan, planned, state, override_dir))
+            .map(|planned| {
+                let mut result = inspect_managed_file(&plan, planned, state, override_dir);
+                if (compare_desired || planned.scope != PatchScope::Root)
+                    && result.state == PatchFileState::Patched
+                {
+                    if let Some(entry) = state.entries.iter().find(|e| e.file_id == planned.file_id)
+                    {
+                        let current = super::upgrade::read_target(&planned.target_path);
+                        match current.and_then(|bytes| {
+                            super::upgrade::desired_bytes(&plan, planned, entry, bytes.as_deref())
+                                .map(|desired| (bytes, desired))
+                        }) {
+                            Ok((Some(bytes), desired)) if bytes != desired => {
+                                result.state = PatchFileState::UpdateAvailable;
+                                result.detail =
+                                    "installed content is intact; a bundled update is available"
+                                        .into();
+                            }
+                            Err(error) => {
+                                result.state = PatchFileState::Error;
+                                result.detail = error.to_string();
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                result
+            })
             .collect(),
         None => plan
             .files
@@ -158,6 +196,13 @@ fn inspect_file(
             };
         }
     };
+    if super::compatibility::recognized(planned, &target_bytes) {
+        return diagnostic(
+            planned,
+            PatchFileState::UpdateAvailable,
+            "recognized external VAICOM baseline; apply will back up and adopt it",
+        );
+    }
     let target_content = String::from_utf8_lossy(&target_bytes);
 
     let signature_content = match read_signature_bytes(planned, override_dir) {
@@ -601,6 +646,16 @@ fn inspect_managed_saved_games_replace_file(
             PatchFileState::Patched,
             "Saved Games managed file matches expected content",
         ),
+        Some(_)
+            if entry.existed_before
+                && entry.sha256_before.as_deref() == Some(current_hash.as_str()) =>
+        {
+            diagnostic(
+                planned,
+                PatchFileState::Vanilla,
+                "Saved Games managed file matches its original rollback baseline",
+            )
+        }
         Some(_) => diagnostic(
             planned,
             PatchFileState::Drifted,
@@ -804,6 +859,14 @@ fn summarize_scope_status(
         })
         .count();
 
+    if transaction_state != Some(TransactionState::Preparing)
+        && drifted_count == 0
+        && files
+            .iter()
+            .any(|f| f.state == PatchFileState::UpdateAvailable)
+    {
+        return PatchStatus::UpdateAvailable;
+    }
     match transaction_state {
         Some(TransactionState::Committed) => {
             if patched_count == files.len() {
@@ -850,6 +913,11 @@ fn summarize_install_status(
         return PatchStatus::Drifted;
     }
 
+    if root_status == PatchStatus::UpdateAvailable
+        || saved_games_status == PatchStatus::UpdateAvailable
+    {
+        return PatchStatus::UpdateAvailable;
+    }
     if root_status == PatchStatus::Patched && saved_games_status == PatchStatus::Patched {
         return PatchStatus::Patched;
     }

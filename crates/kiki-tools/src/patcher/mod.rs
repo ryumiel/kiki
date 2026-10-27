@@ -11,6 +11,7 @@
 //! allowing kiki to be tested independently.
 
 mod backup;
+mod compatibility;
 mod config;
 mod detection;
 mod lua_files;
@@ -19,6 +20,7 @@ mod operations;
 mod plan;
 mod state;
 mod status;
+mod upgrade;
 
 pub use backup::{capture_plan_backups, validate_captured_backups, BackupStoreError};
 pub use config::{DcsInstallation, DcsVersion, PatcherConfig};

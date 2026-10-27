@@ -113,6 +113,8 @@ pub struct InstallState {
     pub tool_version: Option<String>,
     pub created_at_unix_seconds: u64,
     pub entries: Vec<ManagedFileState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_update: Option<super::upgrade::UpdateJournal>,
 }
 
 impl InstallState {
@@ -132,6 +134,7 @@ impl InstallState {
                 .unwrap_or_default()
                 .as_secs(),
             entries: Vec::new(),
+            pending_update: None,
         }
     }
 }
