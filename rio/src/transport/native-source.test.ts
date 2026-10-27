@@ -323,6 +323,15 @@ net.Socket.prototype.connect = function(...args) {
   if (!(typeof options === "string" || options?.path || (Array.isArray(options) && options[0]?.path))) deny("tcp");
   return connect.apply(this, args);
 };
+// Windows child.kill("SIGTERM") bypasses JavaScript handlers. This test-only
+// channel invokes the production handler and then stops keeping Node alive.
+if (process.platform === "win32") {
+  process.once("message", (message) => {
+    if (message !== "test:shutdown") throw new Error("Unexpected test message");
+    if (!process.emit("SIGTERM")) throw new Error("Missing shutdown handler");
+    process.disconnect();
+  });
+}
 `,
       );
       const child = spawn(
@@ -346,10 +355,17 @@ net.Socket.prototype.connect = function(...args) {
             CORE_AUDIO_WS_URL: "ws://127.0.0.1:1",
             AUDIO_WS_PORT: "invalid-unused",
           },
-          stdio: "pipe",
+          stdio: [
+            "pipe",
+            "pipe",
+            "pipe",
+            process.platform === "win32" ? "ipc" : "ignore",
+          ],
         },
       );
       let diagnostics = "";
+      if (!child.stdout || !child.stderr)
+        throw new Error("Expected piped child output");
       child.stdout.on("data", (bytes) => {
         diagnostics += bytes.toString();
       });
@@ -378,6 +394,8 @@ net.Socket.prototype.connect = function(...args) {
           ? net.createConnection({ host: "127.0.0.1", port })
           : net.createConnection(endpoint);
       cleanup.push(() => attachment.destroy());
+      const socketErrors: Error[] = [];
+      attachment.on("error", (error) => socketErrors.push(error));
       const messages: any[] = [];
       let partial = "";
       attachment.on("data", (bytes) => {
@@ -435,9 +453,13 @@ net.Socket.prototype.connect = function(...args) {
         }),
       );
       const exit = once(child, "exit");
-      child.kill("SIGTERM");
-      await exit;
+      const attachmentClosed = once(attachment, "close");
+      if (process.platform === "win32") child.send("test:shutdown");
+      else child.kill("SIGTERM");
+      await Promise.all([exit, attachmentClosed]);
       expect(child.exitCode, diagnostics).toBe(0);
+      expect(child.signalCode, diagnostics).toBeNull();
+      expect(socketErrors, diagnostics).toEqual([]);
       if (transport === "tcp") expect(existsSync(endpoint)).toBe(false);
       expect(readFileSync(audit, "utf8")).toBe("");
       expect(diagnostics).not.toMatch(
