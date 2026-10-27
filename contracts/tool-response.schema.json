@@ -25,6 +25,11 @@
     "timestamp": {
       "type": ["string", "null"],
       "format": "date-time"
+    },
+    "outcome": {
+      "type": "string",
+      "enum": ["queued", "executed", "blocked"],
+      "description": "Queue admission, synchronous completion, or rejection. Legacy executed is true for queued and executed; queued does not confirm transport or simulator execution."
     }
   },
   "required": ["version", "executed"]

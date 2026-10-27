@@ -958,8 +958,12 @@ mod vosk_integration {
     // because we have no live DCS connection. The purpose is to prove the
     // full pipeline connects without panics.
 
-    fn build_dispatcher() -> (PttDispatcher, RadioContext) {
-        let (cmd_tx, _cmd_rx) = tokio::sync::mpsc::channel(8);
+    fn build_dispatcher() -> (
+        PttDispatcher,
+        RadioContext,
+        tokio::sync::mpsc::Receiver<kiki_dcs::dcs_lua::protocol::DcsCommand>,
+    ) {
+        let (cmd_tx, cmd_rx) = tokio::sync::mpsc::channel(8);
         let (overlay_tx, _) = tokio::sync::broadcast::channel(8);
         let runtime = Arc::new(tokio::sync::RwLock::new(CoreRuntime::new(
             cmd_tx, false, overlay_tx, None, None, None,
@@ -975,7 +979,11 @@ mod vosk_integration {
             recipients_on_frequency: vec![("Kutaisi Tower".to_string(), "ATC".to_string())],
             is_intercom: false,
         };
-        (PttDispatcher::new(runtime, world_model, "cli"), radio_ctx)
+        (
+            PttDispatcher::new(runtime, world_model, "cli"),
+            radio_ctx,
+            cmd_rx,
+        )
     }
 
     #[test]
@@ -988,9 +996,9 @@ mod vosk_integration {
             RecipientClass::ATC,
             "atc_request_takeoff_24k",
         );
-        let (dispatcher, radio_ctx) = build_dispatcher();
+        let (dispatcher, radio_ctx, _command_rx) = build_dispatcher();
         let outcome = run_async(dispatcher.dispatch(&result, &radio_ctx));
-        // Without a live DCS connection the request will be blocked, but the
+        // Keep the receiver alive so admission can succeed without live DCS; the
         // pipeline must not panic and must return a terminal outcome.
         assert!(
             matches!(
@@ -1013,7 +1021,7 @@ mod vosk_integration {
             RecipientClass::Carrier,
             "carrier_request_inbound_24k",
         );
-        let (dispatcher, mut radio_ctx) = build_dispatcher();
+        let (dispatcher, mut radio_ctx, _command_rx) = build_dispatcher();
         radio_ctx.frequency_mhz = Some(127.5);
         radio_ctx.recipient = Some("Stennis".to_string());
         radio_ctx.recipient_category = Some("Carrier".to_string());

@@ -70,6 +70,13 @@ impl Overlay {
 }
 
 impl OverlayCard {
+    pub fn queued(recipient: &str, intent: &str) -> Self {
+        Self {
+            status: OverlayStatus::Queued,
+            ..Self::executed(recipient, intent)
+        }
+    }
+
     pub fn executed(recipient: &str, intent: &str) -> Self {
         Self {
             recipient: recipient.to_string(),

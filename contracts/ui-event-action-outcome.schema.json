@@ -3,20 +3,40 @@
   "title": "UiEventActionOutcome",
   "description": "Tool execution lifecycle events emitted on the action-outcome channel",
   "oneOf": [
-    { "$ref": "#/$defs/toolDispatched" },
-    { "$ref": "#/$defs/toolBlocked" },
-    { "$ref": "#/$defs/toolCompleted" }
+    {
+      "$ref": "#/$defs/toolDispatched"
+    },
+    {
+      "$ref": "#/$defs/toolBlocked"
+    },
+    {
+      "$ref": "#/$defs/toolCompleted"
+    },
+    {
+      "$ref": "#/$defs/toolQueued"
+    }
   ],
   "$defs": {
     "toolDispatched": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "kind": { "const": "tool_dispatched" },
-        "observed_at": { "type": "string", "format": "date-time" },
-        "trace_id": { "type": "string" },
-        "intent_id": { "type": "string" },
-        "session_id": { "type": ["string", "null"] }
+        "kind": {
+          "const": "tool_dispatched"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "trace_id": {
+          "type": "string"
+        },
+        "intent_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": ["string", "null"]
+        }
       },
       "required": ["kind", "observed_at", "trace_id", "intent_id"]
     },
@@ -24,12 +44,25 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "kind": { "const": "tool_blocked" },
-        "observed_at": { "type": "string", "format": "date-time" },
-        "trace_id": { "type": "string" },
-        "intent_id": { "type": "string" },
-        "blocked_reason": { "type": "string" },
-        "session_id": { "type": ["string", "null"] }
+        "kind": {
+          "const": "tool_blocked"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "trace_id": {
+          "type": "string"
+        },
+        "intent_id": {
+          "type": "string"
+        },
+        "blocked_reason": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": ["string", "null"]
+        }
       },
       "required": [
         "kind",
@@ -43,11 +76,45 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "kind": { "const": "tool_completed" },
-        "observed_at": { "type": "string", "format": "date-time" },
-        "trace_id": { "type": "string" },
-        "intent_id": { "type": "string" },
-        "session_id": { "type": ["string", "null"] }
+        "kind": {
+          "const": "tool_completed"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "trace_id": {
+          "type": "string"
+        },
+        "intent_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": ["string", "null"]
+        }
+      },
+      "required": ["kind", "observed_at", "trace_id", "intent_id"]
+    },
+    "toolQueued": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "tool_queued"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "trace_id": {
+          "type": "string"
+        },
+        "intent_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": ["string", "null"]
+        }
       },
       "required": ["kind", "observed_at", "trace_id", "intent_id"]
     }

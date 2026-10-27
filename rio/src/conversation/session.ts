@@ -21,6 +21,7 @@ import {
   CONVERSATION_TOOLS,
   dispatchProposal,
   type ToolDispatcher,
+  toolOutcome,
   validateProposal,
 } from "./tools";
 
@@ -33,7 +34,7 @@ type OutcomeRecord = {
   trace_id: string;
   operation_id: string;
   intent_id: string;
-  result: "executed" | "rejected" | "unknown";
+  result: "queued" | "executed" | "rejected" | "unknown";
   reason: string;
 };
 type NativeInput = {
@@ -1235,24 +1236,21 @@ export class ConversationSession {
         this.outcomes.delete(reservation);
         return;
       }
-      const result =
-        response?.outcome === "unknown" || !response
-          ? "unknown"
-          : response.executed
-            ? "executed"
-            : "rejected";
+      const result = response ? toolOutcome(response) : "unknown";
+      let reason: string;
+      if (result === "queued") reason = "QUEUED";
+      else if (result === "executed") reason = "EXECUTED";
+      else
+        reason = boundedReason(
+          response?.blocked_reason ??
+            (result === "unknown" ? "DISPATCH_FAILED" : "CORE_REJECTED"),
+        );
       const record: OutcomeRecord = {
         trace_id: trace,
         operation_id: op.id,
         intent_id: validated.intent,
         result,
-        reason:
-          result === "executed"
-            ? "EXECUTED"
-            : boundedReason(
-                response?.blocked_reason ??
-                  (result === "unknown" ? "DISPATCH_FAILED" : "CORE_REJECTED"),
-              ),
+        reason,
       };
       const expires = setTimeout(
         () => this.outcomes.delete(reservation),
@@ -1302,9 +1300,7 @@ export class ConversationSession {
             finish({
               output: JSON.stringify({
                 success: response.executed,
-                outcome: response.executed
-                  ? "executed"
-                  : (response.outcome ?? "rejected"),
+                outcome: toolOutcome(response),
                 reason: response.blocked_reason,
                 trace_id: response.trace_id,
               }),

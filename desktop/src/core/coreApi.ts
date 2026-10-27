@@ -38,6 +38,8 @@ export interface SessionEventRecord {
   /** ToolExecuted only */
   intent?: string;
   /** ToolExecuted only */
+  outcome?: "queued" | "executed" | "blocked" | null;
+  blocked_reason?: string | null;
   executed?: boolean;
   /** ToolExecuted only — links to UX events by traceId */
   trace_id?: string | null;

@@ -2691,3 +2691,60 @@ it.each([
     expect(session.nativeOperationId()).toBeNull();
   }
 });
+
+it.each([
+  "queued",
+  "COMMAND_QUEUE_FULL",
+  "COMMAND_QUEUE_CLOSED",
+] as const)("preserves admission outcome in provider and native records: %s", async (admission) => {
+  const queued = admission === "queued";
+  const send = vi.fn(
+    async (
+      _intent: Intent,
+      _payload?: Record<string, unknown>,
+      authority?: DispatchAuthority,
+    ): Promise<InternalToolResponse> => {
+      authority?.onSent?.("admission-trace");
+      return {
+        version: CONTRACT_VERSION,
+        executed: queued,
+        outcome: queued ? "queued" : "blocked",
+        blocked_reason: queued ? null : admission,
+        trace_id: "admission-trace",
+      };
+    },
+  );
+  const { provider, session } = fixture(send);
+  const op = await start(session, provider);
+  commit(session, op);
+  provider.emitNativeResponse(op, "admission-response");
+  const result = await provider.proposeNative({
+    operationId: op,
+    responseId: "admission-response",
+    callId: "admission-call",
+    name: "execute_comm",
+    arguments: { intent: "COMMS.TANKER_REQUEST_REFUEL" },
+  });
+  expect(JSON.parse(result!.output)).toMatchObject({
+    success: queued,
+    outcome: queued ? "queued" : "rejected",
+    trace_id: "admission-trace",
+  });
+  const snapshot = session.nativeOutcomes(op);
+  expect(snapshot.records).toMatchObject([
+    {
+      result: queued ? "queued" : "rejected",
+      reason: queued ? "QUEUED" : admission,
+    },
+  ]);
+  expect(() =>
+    encodeNativeClient("server", {
+      type: "outcomes_snapshot",
+      request_id: 1,
+      operation_id: op,
+      retention: snapshot.status,
+      records: snapshot.records,
+    }),
+  ).not.toThrow();
+  expect(send).toHaveBeenCalledTimes(1);
+});

@@ -414,7 +414,8 @@ fixtures exercise these rules; future Rust consumers must pass the same fixtures
 Rio keeps a bounded in-memory map of actually observed Core results. Reserve room
 before dispatch; if capacity is unavailable, do not dispatch an untrackable action.
 An in-flight reservation is internal and is neither emitted as an outcome nor
-included in snapshots. Publish `executed` or `rejected` on an observed Core result,
+included in snapshots. Publish `queued`, `executed` or `rejected` on an observed Core result,
+preserving queue admission separately from synchronous completion,
 or `unknown` when timeout, connection loss or lost correlation prevents observing
 the result. End alone does not settle a dispatched action; its reservation remains
 until the existing correlation path settles it. A snapshot with no settled records
@@ -429,7 +430,7 @@ The settled-record expiry timer does not by itself keep Rio running after End.
 
 Snapshots contain only records for the requested operation, with unique trace IDs.
 `retained` has at least one record; `not_retained` has none and covers empty,
-expired, unknown operations and restart. Keep executed, rejected and unknown
+expired, unknown operations and restart. Keep queued, executed, rejected and unknown
 results distinct. The session's retention and capacity are stated above;
 the gateway must serialize snapshots within the wire limits. Reasons are bounded
 sanitized codes or summaries, never raw payloads or credentials.

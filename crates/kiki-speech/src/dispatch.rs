@@ -26,7 +26,7 @@ pub trait IntentExecutor: Send + Sync {
 pub struct ToolDispatchResult {
     /// The intent id that was dispatched.
     pub intent_id: String,
-    /// Whether the tool bridge executed the intent.
+    /// Legacy success flag: true for queue admission or synchronous completion.
     pub executed: bool,
     /// Reason the request was blocked, if it was not executed.
     pub blocked_reason: Option<String>,
@@ -104,6 +104,7 @@ mod tests {
         ) -> ToolResponse {
             self.captured_request = Some(request);
             ToolResponse {
+                outcome: None,
                 version: CONTRACT_VERSION.to_string(),
                 executed: true,
                 blocked_reason: None,

@@ -1023,6 +1023,7 @@ mod tests {
             request: kiki_core::contracts::ToolRequest,
         ) -> kiki_core::contracts::ToolResponse {
             kiki_core::contracts::ToolResponse {
+                outcome: None,
                 version: request.version,
                 executed: false,
                 blocked_reason: Some("STUB".to_string()),

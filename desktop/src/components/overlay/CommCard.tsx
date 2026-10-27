@@ -23,7 +23,7 @@ function CommCard({
         <span
           className={`comm-card-status ${isBlocked ? "status-blocked" : "status-executed"}`}
         >
-          {isBlocked ? "BLOCKED" : "SENT"}
+          {isBlocked ? "BLOCKED" : status === "queued" ? "QUEUED" : "SENT"}
         </span>
       </div>
       {correctedLine && (

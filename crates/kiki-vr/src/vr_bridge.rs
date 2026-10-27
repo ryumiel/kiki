@@ -778,6 +778,7 @@ fn severity_to_vr(severity: OverlaySeverity) -> Severity {
 
 fn status_to_vr(status: OverlayStatus) -> CommsStatus {
     match status {
+        OverlayStatus::Queued => CommsStatus::Queued,
         OverlayStatus::Executed => CommsStatus::Executed,
         OverlayStatus::Blocked => CommsStatus::Blocked,
     }
@@ -796,7 +797,7 @@ fn checklist_status_to_vr(status: ChecklistStatus) -> VrChecklistStatus {
 fn comms_status_to_severity(status: &OverlayStatus) -> Severity {
     match status {
         OverlayStatus::Blocked => Severity::Warning,
-        OverlayStatus::Executed => Severity::Info,
+        OverlayStatus::Queued | OverlayStatus::Executed => Severity::Info,
     }
 }
 
@@ -942,6 +943,11 @@ mod tests {
 
     #[test]
     fn status_mapping_is_correct() {
+        assert_eq!(status_to_vr(OverlayStatus::Queued), CommsStatus::Queued);
+        assert_eq!(
+            comms_status_to_severity(&OverlayStatus::Queued),
+            Severity::Info
+        );
         assert_eq!(status_to_vr(OverlayStatus::Executed), CommsStatus::Executed);
         assert_eq!(status_to_vr(OverlayStatus::Blocked), CommsStatus::Blocked);
     }

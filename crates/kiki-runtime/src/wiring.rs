@@ -872,7 +872,11 @@ impl RuntimeWiring {
                                 } => Some(SfxId::EarconBlocked),
                                 // Invariant: Subtitle earcons are handled exclusively by the PTT earcon
                                 // projector via feedback_tx. This arm forwards to VR only — no earcon.
-                                P::Subtitle { .. } => None,
+                                P::CommsCard {
+                                    status: OverlayStatus::Queued,
+                                    ..
+                                }
+                                | P::Subtitle { .. } => None,
                                 P::Checklist { .. } => Some(SfxId::EarconConfirmed),
                             };
                             if let Some(id) = sfx_id {

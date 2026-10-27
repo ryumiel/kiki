@@ -4,6 +4,7 @@ use serde::Serialize;
 pub struct ToolLog<'a> {
     pub intent: &'a str,
     pub executed: bool,
+    pub outcome: Option<crate::contracts::ToolOutcome>,
     pub blocked_reason: Option<&'a str>,
     pub trace_id: Option<&'a str>,
 }
@@ -47,6 +48,8 @@ pub enum SessionEventKind {
     ToolExecuted {
         intent: String,
         executed: bool,
+        outcome: Option<crate::contracts::ToolOutcome>,
+        blocked_reason: Option<String>,
         trace_id: Option<String>,
     },
     Error {

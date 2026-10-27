@@ -38,8 +38,11 @@ export interface DispatchAuthority {
  */
 export type FatalLatchCallback = (reason: string) => void;
 
-export type InternalToolResponse = Omit<ToolResponse, "blocked_reason"> & {
-  outcome?: "rejected" | "unknown";
+export type InternalToolResponse = Omit<
+  ToolResponse,
+  "blocked_reason" | "outcome"
+> & {
+  outcome?: ToolResponse["outcome"] | "rejected" | "unknown";
   blocked_reason?:
     | BlockedReason
     | "CORE_UNAVAILABLE"

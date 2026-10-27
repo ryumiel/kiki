@@ -13,8 +13,10 @@ pub struct SessionEventDto {
     pub kind: String,
     /// For ToolExecuted: the intent ID string.
     pub intent: Option<String>,
-    /// For ToolExecuted: whether the intent was actually executed.
+    /// Legacy success flag: also true for queued admission. Prefer outcome.
     pub executed: Option<bool>,
+    pub outcome: Option<String>,
+    pub blocked_reason: Option<String>,
     /// For ToolExecuted: optional trace ID linking to UX events.
     pub trace_id: Option<String>,
     /// For Error: the error message.
@@ -192,6 +194,14 @@ fn read_session_events(
                 kind,
                 intent,
                 executed,
+                outcome: val
+                    .get("outcome")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                blocked_reason: val
+                    .get("blocked_reason")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
                 trace_id,
                 message,
             });
@@ -515,6 +525,7 @@ mod tests {
             logger.record_tool(ToolLog {
                 intent: "COMMS.REQUEST_TAKEOFF",
                 executed: true,
+                outcome: Some(kiki_core::contracts::ToolOutcome::Queued),
                 blocked_reason: None,
                 trace_id: Some("trace-alpha"),
             });
@@ -526,6 +537,7 @@ mod tests {
         assert_eq!(events.len(), 2);
         assert_eq!(events[0].intent.as_deref(), Some("COMMS.REQUEST_TAKEOFF"));
         assert_eq!(events[0].trace_id.as_deref(), Some("trace-alpha"));
+        assert_eq!(events[0].outcome.as_deref(), Some("queued"));
         assert_eq!(events[1].message.as_deref(), Some("radio unavailable"));
     }
 

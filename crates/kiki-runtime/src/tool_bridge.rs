@@ -85,6 +85,7 @@ impl ToolBridge {
         let executed = blocked_reason.is_none();
 
         contracts::ToolResponse {
+            outcome: None,
             version: request.version,
             executed,
             blocked_reason,

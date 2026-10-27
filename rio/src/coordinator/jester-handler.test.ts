@@ -58,6 +58,35 @@ describe("JesterHandler", () => {
     expect(result.message).toBe("Jester command executed successfully");
   });
 
+  it("reports admission without claiming Jester execution", async () => {
+    vi.mocked(mockCoordinator.sendToolRequest).mockResolvedValue({
+      version: "1",
+      executed: true,
+      outcome: "queued",
+    });
+    const result = await handler.execute("JESTER.TEST_INTENT");
+    expect(result.success).toBe(true);
+    expect(result.message).toBe("Jester command queued");
+    expect(result.voiceFeedback).toBe("Jester command queued");
+  });
+
+  it.each([
+    "COMMAND_QUEUE_FULL",
+    "COMMAND_QUEUE_CLOSED",
+  ] as const)("does not acknowledge rejected commands: %s", async (reason) => {
+    vi.mocked(mockCoordinator.sendToolRequest).mockResolvedValue({
+      version: "1",
+      executed: false,
+      outcome: "blocked",
+      blocked_reason: reason,
+    });
+    const result = await handler.execute("JESTER.TEST_INTENT");
+    expect(result.success).toBe(false);
+    expect(result.message).toContain(reason);
+    expect(result.voiceFeedback).toBeUndefined();
+    expect(mockCoordinator.sendToolRequest).toHaveBeenCalledTimes(1);
+  });
+
   it("returns error for unknown intent", async () => {
     const result = await handler.execute("UNKNOWN_INTENT");
 

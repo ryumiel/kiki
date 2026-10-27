@@ -67,6 +67,49 @@ function sendCoreHandshake(socket: import("ws").WebSocket): void {
 }
 
 describe("WsTestClient authentication handshake", () => {
+  test.each([
+    "queued",
+    "COMMAND_QUEUE_FULL",
+    "COMMAND_QUEUE_CLOSED",
+  ] as const)("preserves queue admission through the response wire: %s", async (admission) => {
+    const queued = admission === "queued";
+    const server = await startLoopbackServer((socket) => {
+      sendCoreHandshake(socket);
+      socket.on("message", (data) => {
+        const message = JSON.parse(data.toString());
+        if (message.type !== "tool_request") return;
+        socket.send(
+          JSON.stringify({
+            type: "tool_response",
+            payload: {
+              version: CONTRACT_VERSION,
+              executed: queued,
+              outcome: queued ? "queued" : "blocked",
+              blocked_reason: queued ? null : admission,
+              trace_id: message.payload.trace_id,
+            },
+          }),
+        );
+      });
+    });
+    const client = new WsTestClient(server.url, { authToken: FIXTURE_TOKEN });
+    try {
+      await client.connect();
+      const response = await client.sendToolRequest(
+        "COMMS.ATC_REQUEST_TAXI_TO_RUNWAY",
+      );
+      expect(response).toMatchObject({
+        executed: queued,
+        outcome: queued ? "queued" : "blocked",
+        blocked_reason: queued ? null : admission,
+      });
+      expect(response.trace_id).toBeTruthy();
+    } finally {
+      client.disconnect();
+      await server.close();
+    }
+  });
+
   test("sends the configured IPC token in its client handshake", async () => {
     let receivedHandshake: Record<string, unknown> | undefined;
     let receiveHandshake!: () => void;

@@ -69,3 +69,12 @@ response correlation are later journey units.
 
 - Default features enable audio, gamepad, and local speech surfaces; `--no-default-features` is the quickest compile-time boundary check for headless-safe builds.
 - These tests use runtime-local fakes and mocks; they do not require DCS, the desktop frontend, or a running Rio instance.
+
+### Queue admission regressions
+
+The parked journey module also holds a bounded command receiver to force full
+queues and closes/drops it to prove closed-consumer rejection for COMMS and
+Jester. It checks response, overlay, correlated action events and persisted logs,
+exactly-once admission, explicit recovery without replay, and validation before
+enqueue. These tests need no UDP ports. Production UDP journey tests remain the
+separate command-boundary proof; queue admission alone is not DCS execution.

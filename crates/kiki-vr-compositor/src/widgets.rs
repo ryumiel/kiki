@@ -27,6 +27,7 @@ pub fn severity_to_shape(severity: Severity) -> ShapeIndicator {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommsStatus {
+    Queued,
     Executed,
     Blocked,
 }

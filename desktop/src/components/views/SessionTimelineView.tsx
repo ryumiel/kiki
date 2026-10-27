@@ -131,14 +131,15 @@ function actionOutcomeEventToEntry(
         raw: evt,
       };
     }
+    case "tool_queued":
     case "tool_completed": {
       const e = evt as ToolCompletedEvent;
       return {
         id: `action-${evt.kind}-${ts}-${idx}`,
         timestamp: ts,
         category: "actions",
-        kind: "tool_completed",
-        summary: `Completed: ${e.intent_id}`,
+        kind: evt.kind,
+        summary: `${evt.kind === "tool_queued" ? "Queued" : "Completed"}: ${e.intent_id}`,
         traceId: e.trace_id,
         isHistorical: false,
         raw: evt,
@@ -209,7 +210,7 @@ function historicalToEntry(
 ): TimelineEntry {
   const summary =
     rec.kind === "ToolExecuted"
-      ? `[Historical] ${rec.executed ? "Executed" : "Blocked"}: ${rec.intent ?? "?"}`
+      ? `[Historical] ${rec.outcome === "queued" ? "Queued" : rec.executed ? "Executed" : "Blocked"}: ${rec.intent ?? "?"}`
       : `[Historical] Error: ${rec.message ?? ""}`;
   return {
     id: `hist-${rec.timestamp_ms}-${rec.kind}-${idx}`,
@@ -235,13 +236,17 @@ function historicalTerminalIsLive(
   return liveActions.some((live) => {
     if (
       live.traceId !== historical.traceId ||
-      (live.kind !== "tool_completed" && live.kind !== "tool_blocked")
+      (live.kind !== "tool_queued" &&
+        live.kind !== "tool_completed" &&
+        live.kind !== "tool_blocked")
     ) {
       return false;
     }
     const outcome = live.raw as ActionOutcomeEvent;
     const hasSameTerminalMeaning =
-      (record.executed && live.kind === "tool_completed") ||
+      (record.outcome === "queued"
+        ? live.kind === "tool_queued"
+        : record.executed && live.kind === "tool_completed") ||
       (!record.executed && live.kind === "tool_blocked");
     return outcome.intent_id === record.intent && hasSameTerminalMeaning;
   });
@@ -271,6 +276,7 @@ function kindClass(entry: TimelineEntry): string {
     case "fallback_engaged":
     case "audio_backpressure":
       return "warning";
+    case "tool_queued":
     case "tool_dispatched":
       return "info";
     case "Error":

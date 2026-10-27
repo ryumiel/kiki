@@ -154,6 +154,22 @@ describe("SessionTimelineView — live events", () => {
     expect(screen.getByText(/Dispatched: COMMS.REQUEST_TAKEOFF/)).toBeDefined();
   });
 
+  it("renders queued admission without completion", async () => {
+    await act(async () => {
+      useSessionStore.setState({
+        actionOutcomeEvents: [
+          makeActionEvent("tool_queued", {
+            trace_id: "queue-trace",
+            intent_id: "COMMS.REQUEST_TAKEOFF",
+          }),
+        ],
+      });
+    });
+    render(<SessionTimelineView />);
+    expect(screen.getByText(/Queued: COMMS.REQUEST_TAKEOFF/)).toBeDefined();
+    expect(screen.queryByText(/Completed:/)).toBeNull();
+  });
+
   it("renders tool_completed event", async () => {
     const evt = makeActionEvent("tool_completed", {
       trace_id: "trace-002",
@@ -401,6 +417,26 @@ describe("SessionTimelineView — historical events", () => {
     render(<SessionTimelineView />);
     await act(async () => {});
     expect(coreApi.getSessionEvents).toHaveBeenCalled();
+  });
+
+  it("renders historical queued admission without executed wording", async () => {
+    const { getSessionEvents } = await import("../core/coreApi");
+    vi.mocked(getSessionEvents).mockResolvedValueOnce([
+      {
+        timestamp_ms: 1000,
+        kind: "ToolExecuted",
+        intent: "COMMS.REQUEST_LANDING",
+        executed: true,
+        outcome: "queued",
+        trace_id: "queued-history",
+      },
+    ]);
+    render(<SessionTimelineView />);
+    await act(async () => {});
+    expect(
+      screen.getByText(/Historical.*Queued: COMMS.REQUEST_LANDING/),
+    ).toBeDefined();
+    expect(screen.queryByText(/Historical.*Executed:/)).toBeNull();
   });
 
   it("renders historical ToolExecuted events", async () => {
