@@ -30,11 +30,19 @@ impl VaicomRadioState {
         self.radios.first().map(|r| normalize_freq_to_mhz(r.freq))
     }
 
-    /// Check if ANY radio is tuned to the exact frequency (MHz).
+    /// Check whether any radio matches the frequency (MHz) at integer-kHz
+    /// precision, as used by WorldModel recipient and command validation.
     pub fn is_tuned_to(&self, freq_mhz: f64) -> bool {
-        self.radios
-            .iter()
-            .any(|r| normalize_freq_to_mhz(r.freq) == freq_mhz)
+        if !freq_mhz.is_finite() || freq_mhz <= 0.0 {
+            return false;
+        }
+        let target_khz = (freq_mhz * 1000.0).round() as u32;
+        self.radios.iter().any(|radio| {
+            let radio_mhz = normalize_freq_to_mhz(radio.freq);
+            radio_mhz.is_finite()
+                && radio_mhz > 0.0
+                && (radio_mhz * 1000.0).round() as u32 == target_khz
+        })
     }
 
     /// Get all radio frequencies in MHz.
@@ -110,7 +118,7 @@ mod tests {
     }
 
     #[test]
-    fn test_is_tuned_to_exact() {
+    fn test_is_tuned_to_channel() {
         let chunk2 = make_test_chunk2();
         let radio_state = VaicomRadioState::from_chunk2(&chunk2);
 
@@ -121,7 +129,7 @@ mod tests {
         // Not tuned
         assert!(!radio_state.is_tuned_to(265.0));
 
-        // Slightly off - must be exact, no tolerance
+        // Different channels remain rejected.
         assert!(!radio_state.is_tuned_to(251.1));
         assert!(!radio_state.is_tuned_to(250.9));
     }
@@ -132,6 +140,30 @@ mod tests {
         let radio_state = VaicomRadioState::from_chunk2(&chunk2);
         let freqs = radio_state.get_all_frequencies();
         assert_eq!(freqs, vec![251.0, 127.5]);
+    }
+
+    #[test]
+    fn live_atc_frequency_matches_integer_khz_in_hz_and_mhz() {
+        for frequency in [125.00021660513, 125_000_216.605_13] {
+            let mut chunk = make_test_chunk2();
+            chunk.radios.as_mut().unwrap()[0].freq = frequency;
+            let state = VaicomRadioState::from_chunk2(&chunk);
+            assert!(state.is_tuned_to(125.00003904843));
+            assert!(!state.is_tuned_to(125.001));
+            assert!(!state.is_tuned_to(125.025));
+        }
+    }
+
+    #[test]
+    fn invalid_or_intercom_frequencies_do_not_match_a_radio() {
+        let mut chunk = make_test_chunk2();
+        for frequency in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            chunk.radios.as_mut().unwrap()[0].freq = frequency;
+            let state = VaicomRadioState::from_chunk2(&chunk);
+            assert!(!state.is_tuned_to(frequency));
+            assert!(!state.is_tuned_to(0.0));
+            assert!(!state.is_tuned_to(125.0));
+        }
     }
 
     #[test]

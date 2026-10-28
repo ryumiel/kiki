@@ -274,7 +274,13 @@ impl CommandHarness {
         assert!(context.phase_confidence >= 0.5);
         assert!(context.phase_gate_has_finite_lua_ias);
         assert_eq!(context.weight_on_wheels, Some(true));
-        assert_eq!(context.all_recipients.len(), 2);
+        // Validation includes an entry for each alternate frequency.
+        let recipients: std::collections::HashSet<_> = context
+            .all_recipients
+            .iter()
+            .map(|(name, category, _)| (name, category))
+            .collect();
+        assert_eq!(recipients.len(), 2);
         harness
     }
 
@@ -423,6 +429,112 @@ async fn parked_taxi_preserves_explicit_recipient() {
         ("Bravo Tower", 2002),
     )
     .await;
+}
+
+async fn run_takeoff_frequency_case(primary: Option<f64>, alternates: Vec<f64>, tuned: bool) {
+    let mut fixture = fixture();
+    let radio = &mut fixture
+        .vaicom
+        .chunk2
+        .as_mut()
+        .unwrap()
+        .radios
+        .as_mut()
+        .unwrap()[0];
+    radio.freq = if tuned {
+        125_000_216.605_13
+    } else {
+        126_000_000.0
+    };
+    let recipient = &mut fixture
+        .vaicom
+        .chunk5
+        .as_mut()
+        .unwrap()
+        .availablerecipients
+        .as_mut()
+        .unwrap()
+        .get_mut("ATC")
+        .unwrap()[1];
+    recipient.callsign = "Khanskaya".into();
+    recipient.id = 5_000_010;
+    recipient.freq = primary;
+    recipient.altfreq = Some(alternates);
+    let mut harness = CommandHarness::start(fixture).await;
+    let result = AssertUnwindSafe(async {
+        let response = harness
+            .dispatch_intent("COMMS.ATC_REQUEST_TAKEOFF", serde_json::json!("Khanskaya"))
+            .await;
+        assert_eq!(response.executed, tuned, "{response:?}");
+        assert_eq!(
+            response.blocked_reason.as_deref(),
+            if tuned { None } else { Some("RADIO_NOT_TUNED") }
+        );
+        let actions = harness.actions(tuned).await;
+        if !tuned {
+            assert!(
+                actions.is_empty(),
+                "wrong frequency emitted actions: {actions:?}"
+            );
+            return;
+        }
+        assert_eq!(
+            actions.len(),
+            1,
+            "admitted takeoff must reach the command socket: {actions:?}"
+        );
+        let VaicomCommand::AiComms {
+            command,
+            dcsid,
+            reccat,
+            selectunit,
+            selectrecipient,
+            ..
+        } = &actions[0]
+        else {
+            panic!("expected takeoff AiComms: {:?}", actions[0]);
+        };
+        assert_eq!(*command, 4102);
+        assert_eq!(dcsid, "wMsgLeaderRequestTakeOff");
+        assert_eq!(reccat, "ATC");
+        assert_eq!(*selectunit, 5_000_010);
+        assert_eq!(selectrecipient, "Khanskaya");
+    })
+    .catch_unwind()
+    .await;
+    harness.stop().await;
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial(vaicom_command_port)]
+async fn parked_takeoff_matches_noisy_primary_frequency() {
+    run_takeoff_frequency_case(Some(125_000_039.048_43), vec![], true).await;
+}
+
+#[tokio::test]
+#[serial_test::serial(vaicom_command_port)]
+async fn parked_takeoff_matches_live_alternate_frequency() {
+    run_takeoff_frequency_case(
+        Some(3_950_011.078_218_9),
+        vec![125_000_039.048_43, 39_200_061.983_094, 254_000_062.623_99],
+        true,
+    )
+    .await;
+}
+
+#[tokio::test]
+#[serial_test::serial(vaicom_command_port)]
+async fn parked_takeoff_matches_alternate_without_primary() {
+    run_takeoff_frequency_case(None, vec![125_000_039.048_43], true).await;
+}
+
+#[tokio::test]
+#[serial_test::serial(vaicom_command_port)]
+async fn parked_takeoff_rejects_wrong_primary_and_alternate_frequency() {
+    run_takeoff_frequency_case(Some(3_950_011.078_218_9), vec![125_000_039.048_43], false).await;
 }
 
 #[tokio::test]

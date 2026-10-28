@@ -206,7 +206,7 @@ impl ToolBridge {
             .iter()
             .find(|(callsign, _, _)| callsign.eq_ignore_ascii_case(recipient_name));
 
-        let (_, recipient_category, recipient_freq_khz) = match recipient {
+        let (_, recipient_category, _) = match recipient {
             Some(recipient) => recipient,
             None => return Some("RECIPIENT_NOT_AVAILABLE".to_string()),
         };
@@ -215,10 +215,21 @@ impl ToolBridge {
             return Some("RECIPIENT_MISMATCH".to_string());
         }
 
-        if let Some(freq_khz) = recipient_freq_khz {
-            if !ctx.any_radio_tuned_to_khz(*freq_khz) {
-                return Some("RADIO_NOT_TUNED".to_string());
-            }
+        // WorldModel provides one entry per primary/alternate frequency.
+        // Keep the resolved recipient category and inspect all its channels.
+        let mut frequencies = ctx
+            .all_recipients
+            .iter()
+            .filter(|(name, category, _)| {
+                name.eq_ignore_ascii_case(recipient_name)
+                    && category.eq_ignore_ascii_case(recipient_category)
+            })
+            .filter_map(|(_, _, frequency)| *frequency)
+            .peekable();
+        if frequencies.peek().is_some()
+            && !frequencies.any(|frequency| ctx.any_radio_tuned_to_khz(frequency))
+        {
+            return Some("RADIO_NOT_TUNED".to_string());
         }
 
         None
@@ -620,6 +631,41 @@ mod tests {
 
         assert!(response.executed);
         assert!(response.blocked_reason.is_none());
+    }
+
+    #[test]
+    fn recipient_alternate_frequency_admission_stays_category_scoped() {
+        for primary in [Some(3_950), None] {
+            for (radio, allowed) in [(125_000, true), (126_000, false)] {
+                let mut bridge = make_bridge();
+                let ctx = test_ctx_with_phase(
+                    ActiveTx::None,
+                    &[radio],
+                    &[],
+                    &[
+                        ("Khanskaya", "ATC", primary),
+                        ("KHANSKAYA", "ATC", Some(125_000)),
+                        ("Khanskaya", "AWACS", Some(126_000)),
+                    ],
+                    Some(true),
+                    FlightPhase::Taxi,
+                    0.8,
+                );
+                let mut request = make_request("COMMS.ATC_REQUEST_TAKEOFF");
+                request.payload =
+                    Some(serde_json::json!({"recipient":"khanskaya", "input":"radio"}));
+                let response = bridge.execute(&ctx, request);
+                assert_eq!(response.executed, allowed, "{response:?}");
+                assert_eq!(
+                    response.blocked_reason.as_deref(),
+                    if allowed {
+                        None
+                    } else {
+                        Some("RADIO_NOT_TUNED")
+                    }
+                );
+            }
+        }
     }
 
     #[test]

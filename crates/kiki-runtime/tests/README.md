@@ -53,6 +53,13 @@ A carrier regression replaces the second fixture recipient with an exported
 unit ID, including case-insensitive requests. This exercises identity consistency
 across the shared registry lookup without qualifying a carrier approach flight.
 
+The takeoff cases replace the second recipient with Khanskaya and use captured
+radio/export frequency values to exercise primary, alternate, and alternate-only
+matching with sub-kHz noise. They require an admitted request to reach the
+socket as message `4102` / `wMsgLeaderRequestTakeOff` with Khanskaya's unit ID,
+and retain a wrong-frequency case that must emit no action. The fixture remains
+synthetic; these cases do not prove an audible DCS response.
+
 This is a command-boundary test, not live simulator qualification. It injects
 assembled state rather than testing UDP state-chunk ingestion, does not
 capture physical audio, and cannot prove DCS received or acted on a command.

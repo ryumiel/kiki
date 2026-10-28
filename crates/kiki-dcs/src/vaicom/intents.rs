@@ -41,13 +41,19 @@ pub async fn execute_comm_intent(
 
             match recipient {
                 Some(rec) => {
-                    if let Some(freq) = rec.freq {
-                        if !radio_state.is_tuned_to(freq) {
-                            return Ok(CommResult::Blocked {
-                                reason: "FREQ_MISMATCH".to_string(),
-                                suggestions: vec![],
-                            });
-                        }
+                    let mut frequencies = rec
+                        .freq
+                        .iter()
+                        .chain(rec.altfreq.iter().flatten())
+                        .copied()
+                        .peekable();
+                    if frequencies.peek().is_some()
+                        && !frequencies.any(|frequency| radio_state.is_tuned_to(frequency))
+                    {
+                        return Ok(CommResult::Blocked {
+                            reason: "FREQ_MISMATCH".to_string(),
+                            suggestions: vec![],
+                        });
                     }
                 }
                 None => {
@@ -286,6 +292,43 @@ mod tests {
 
         let recipient = registry.find_exact("Texaco").unwrap();
         assert!(radio_state.is_tuned_to(recipient.freq.unwrap()));
+    }
+
+    #[tokio::test]
+    async fn alternate_only_frequency_mismatch_is_blocked_at_execution() {
+        let state = VaicomState {
+            chunk4: Some(Chunk4Payload {
+                availablerecipients: Some(HashMap::from([(
+                    "ATC".into(),
+                    vec![Recipient {
+                        id: 5_000_010,
+                        callsign: "Khanskaya".into(),
+                        freq: None,
+                        altfreq: Some(vec![125_000_039.048_43]),
+                        ..Default::default()
+                    }],
+                )])),
+            }),
+            ..Default::default()
+        };
+        let registry = RecipientRegistry::from_state(&state);
+        let catalog = IntentCatalog::load_default().unwrap();
+        let client = VaicomClient::new().await.unwrap();
+        let result = execute_comm_intent(
+            &client,
+            &catalog,
+            "COMMS.ATC_REQUEST_TAKEOFF",
+            Some("Khanskaya".into()),
+            Some(5_000_010),
+            &make_radio_state(vec![126.0]),
+            &registry,
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(result, CommResult::Blocked { ref reason, .. } if reason == "FREQ_MISMATCH"),
+            "{result:?}"
+        );
     }
 
     #[test]
