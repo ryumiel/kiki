@@ -74,6 +74,69 @@ The current Rust adapter always includes the `debug` field on
 `mission.player.requestupdate` so the VAICOM Lua side does not trip its own
 settings path.
 
+### Numeric command parameters
+
+The shared [parameter builder](../../crates/kiki-dcs/src/vaicom/intent_map.rs)
+serves both validated execution and the direct troubleshooting CLI. The
+[Lua adapter](../../scripts/vaicom-lua/Append.Core.RadioCommandDialogsPanel.lua)
+prepends a recipient communicator only when `insert` is true, then appends
+the JSON `parameters` array in order.
+
+Distance-specific reconnaissance commands in the
+[flight catalog](../../contracts/intents/common/flight.json) address the whole
+flight: `insert=false`, with `[5, distance_metres]`. The first value is DCS's
+whole-flight selector. A selected unit supplies radio targeting, not an
+individual wingman slot. The existing mile phrases mean nautical miles;
+one nautical mile is 1852 metres. Exported recipient list positions are not
+used as wingman selectors because missing units can compact that list.
+
+Duration-specific check-ins in the
+[JTAC catalog](../../contracts/intents/common/jtac.json) send `[duration_seconds]`
+with `insert=true`; Lua produces `[recipient_communicator, duration_seconds]`.
+Generic check-in retains an empty JSON parameter array.
+
+Units and whole-flight selection were checked against DCS 2.9.30.28738's
+F-14 `Entry/comm.lua` and `Config/Common/JTAC.lua`. The pinned
+[VAICOM parameter construction](https://github.com/Penecruz/VAICOM-Community/blob/4fecc4b5dd51269b2c3ee9c21f6eabf376ad23a4/VAICOM/Client/Message%20construction/SetParameters.cs)
+and [flight-number insertion](https://github.com/Penecruz/VAICOM-Community/blob/4fecc4b5dd51269b2c3ee9c21f6eabf376ad23a4/VAICOM/Client/Message%20construction/ConstructMessage.cs)
+establish wire ordering. Upstream VAICOM's mile-labelled reconnaissance entries
+use kilometre-sized values; Kiki uses the F-14 nautical-mile conversion instead.
+Offline [packet tests](../../crates/kiki-dcs/src/vaicom/intents.rs) check every
+distance and duration variant through both execution paths. These tests prove
+serialization, not simulator acceptance.
+
+### Carrier message identity
+
+Bolter, waveoff, emergency, and taxi-to-catapult remain recognized voice
+intents, but have no verified outgoing pilot-message mapping in the inspected
+sources. Their catalog entries omit VAICOM message metadata. Capabilities and
+dispatch return `NOT_IMPLEMENTED`; these requests never enter the command queue
+or emit a UDP packet, including through CLI and direct adapter paths. This
+describes Kiki's mapping coverage, not a claim that DCS cannot support these
+actions through another mechanism.
+
+The [carrier catalog](../../contracts/intents/common/carrier.json) retains
+Kiki intent IDs while mapping verified actions to DCS symbolic message names.
+For example, commencing uses `wMsgLeaderCommencing`, platform uses
+`wMsgLeaderPlatform`, and F-14 ball calls use `wMsgLeaderHornetBall`; the latter
+is the simulator's shared message name, not an aircraft-selection instruction.
+Lua resolves `dcsid` through DCS's `Message` table before using the numeric
+fallback. Numeric IDs come from the pinned
+[VAICOM message table](https://github.com/Penecruz/VAICOM-Community/blob/4fecc4b5dd51269b2c3ee9c21f6eabf376ad23a4/VAICOM/Database/DcsMessageTable.cs),
+whose recorded DCS baseline is 2.9.15.9408. Symbolic actions were also checked
+against the installed DCS 2.9.30.28738 radio menus. These are source checks,
+not a claim of compatibility with every DCS release.
+
+Carrier takeoff and abort use ordinary ATC messages, as in DCS's legacy ship
+departure menu; actual availability depends on the simulator's carrier mode.
+The carrier-named launch intent is a compatibility alias for the existing
+ground-crew launch command. Its phrase belongs to the GroundCrew speech class
+so `chief request carrier launch` is available on ICS. Its routing requires ground
+validation, and sends `insert=false` with `[true]`, as specified by the F-14
+ground-crew menu. Requesting marshal instructions uses the carrier inbound
+message. Phrase-to-packet regressions and existing catalog/adapter parity
+checks live in the [command tests](../../crates/kiki-dcs/src/vaicom/intents.rs).
+
 ### State Chunks (Port 33492)
 
 VAICOM broadcasts state in **11 chunks**, each with a `cid` (chunk ID):

@@ -23,6 +23,12 @@ pub async fn execute_comm_intent(
         .ok_or_else(|| CommError::UnknownIntent {
             intent_id: intent_id.to_string(),
         })?;
+    if entry.vaicom_message_key.is_none() || entry.vaicom_message_id.is_none() {
+        return Ok(CommResult::Blocked {
+            reason: "NOT_IMPLEMENTED".into(),
+            suggestions: vec![],
+        });
+    }
     let category = entry
         .routing_category
         .ok_or_else(|| CommError::UnknownIntent {
@@ -96,6 +102,12 @@ pub async fn send_intent_direct(
         .ok_or_else(|| CommError::UnknownIntent {
             intent_id: intent_id.to_string(),
         })?;
+    if entry.vaicom_message_key.is_none() || entry.vaicom_message_id.is_none() {
+        return Ok(CommResult::Blocked {
+            reason: "NOT_IMPLEMENTED".into(),
+            suggestions: vec![],
+        });
+    }
     let category = entry
         .routing_category
         .ok_or_else(|| CommError::UnknownIntent {
@@ -197,6 +209,26 @@ mod tests {
             .filter(|i| i.id.starts_with("COMMS."))
         {
             let mapping = INTENT_TO_VAICOM.iter().find(|(id, _, _)| *id == intent.id);
+            if intent.vaicom_message_key.is_none() && intent.vaicom_message_id.is_none() {
+                assert!(
+                    mapping.is_none(),
+                    "Unimplemented intent {} has a fallback",
+                    intent.id
+                );
+                assert!(
+                    matches!(
+                        intent.id.as_str(),
+                        "COMMS.CARRIER_BOLTER"
+                            | "COMMS.CARRIER_WAVEOFF"
+                            | "COMMS.CARRIER_DECLARE_EMERGENCY"
+                            | "COMMS.CARRIER_REQUEST_TAXI_TO_CAT"
+                    ),
+                    "Unexpected unmapped intent {}",
+                    intent.id
+                );
+                assert!(intent.vaicom_slug.is_none());
+                continue;
+            }
             assert!(
                 mapping.is_some(),
                 "Intent {} is missing VAICOM mapping",
@@ -221,8 +253,10 @@ mod tests {
     #[test]
     fn test_vaicom_mapping_parity_with_catalog_metadata() {
         let catalog = IntentCatalog::load_default().expect("Failed to load intent catalog");
+        let mut ids = std::collections::HashSet::new();
 
         for (id, expected_key, expected_msg_id) in INTENT_TO_VAICOM {
+            assert!(ids.insert(id), "Duplicate VAICOM mapping for {id}");
             let entry = catalog
                 .find_by_id(id)
                 .unwrap_or_else(|| panic!("missing intent in catalog: {}", id));
@@ -250,6 +284,305 @@ mod tests {
                 );
             }
         }
+    }
+
+    // Expectations come from DCS F-14 comm.lua (NM -> metres, flight selector 5)
+    // and Common/JTAC.lua (minutes -> seconds), not the production mapping table.
+    #[tokio::test]
+    async fn numeric_variants_survive_production_udp_serialization() {
+        let catalog = IntentCatalog::load_default().unwrap();
+        let capture = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let client = VaicomClient::with_target(capture.local_addr().unwrap())
+            .await
+            .unwrap();
+        let radio = make_radio_state(vec![265.0]);
+        let registry = make_registry_with_recipients(vec![("Test Recipient", Some(265.0))]);
+        let mut cases = Vec::new();
+        for (suffix, metres) in [
+            ("1_MILE", 1852),
+            ("2_MILES", 3704),
+            ("3_MILES", 5556),
+            ("5_MILES", 9260),
+            ("8_MILES", 14816),
+            ("10_MILES", 18520),
+        ] {
+            cases.push((
+                format!("COMMS.FLIGHT_MAKE_RECON_{suffix}"),
+                "wMsgLeaderMakeRecon",
+                4041,
+                "Flight",
+                false,
+                serde_json::json!([5, metres]),
+            ));
+        }
+        for (minutes, seconds) in [
+            (5, 300),
+            (10, 600),
+            (15, 900),
+            (20, 1200),
+            (25, 1500),
+            (30, 1800),
+            (35, 2100),
+            (40, 2400),
+            (45, 2700),
+            (50, 3000),
+            (55, 3300),
+            (60, 3600),
+        ] {
+            cases.push((
+                format!("COMMS.JTAC_CHECK_IN_{minutes}_MINUTES"),
+                "wMsgLeaderCheckIn",
+                4131,
+                "JTAC",
+                true,
+                serde_json::json!([seconds]),
+            ));
+        }
+        cases.push((
+            "COMMS.JTAC_CHECK_IN".into(),
+            "wMsgLeaderCheckIn",
+            4131,
+            "JTAC",
+            true,
+            serde_json::json!([]),
+        ));
+        for id in ["COMMS.GROUND_CAT_LAUNCH", "COMMS.CARRIER_REQUEST_LAUNCH"] {
+            cases.push((
+                id.into(),
+                "wMsgLeaderGroundRequestLaunch",
+                4182,
+                "Crew",
+                false,
+                serde_json::json!([true]),
+            ));
+        }
+
+        for (id, key, command, category, insert, parameters) in cases {
+            for direct in [false, true] {
+                let result = if direct {
+                    send_intent_direct(&client, &catalog, &id).await
+                } else {
+                    execute_comm_intent(
+                        &client,
+                        &catalog,
+                        &id,
+                        Some("Test Recipient".into()),
+                        Some(12345),
+                        &radio,
+                        &registry,
+                    )
+                    .await
+                };
+                assert_eq!(result.unwrap(), CommResult::Executed, "{id}");
+                let mut buffer = [0; 8192];
+                let (size, _) = tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    capture.recv_from(&mut buffer),
+                )
+                .await
+                .expect("command did not reach test socket")
+                .unwrap();
+                let packet: serde_json::Value = serde_json::from_slice(&buffer[..size]).unwrap();
+                assert_eq!(packet["type"], "mission.player.aicomms", "{id}");
+                assert_eq!(packet["dcsid"], key, "{id}");
+                assert_eq!(packet["command"], command, "{id}");
+                assert_eq!(packet["reccat"], category, "{id}");
+                assert_eq!(packet["insert"], insert, "{id}");
+                assert_eq!(packet["parameters"], parameters, "{id}");
+                assert_eq!(packet["selectunit"], if direct { 0 } else { 12345 }, "{id}");
+                assert_eq!(
+                    packet["selectrecipient"],
+                    if direct { "" } else { "Test Recipient" },
+                    "{id}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn carrier_phrases_send_the_evidenced_message() {
+        use kiki_core::intents::catalog::RecipientClass;
+
+        let catalog = IntentCatalog::load_default().unwrap();
+        let capture = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let client = VaicomClient::with_target(capture.local_addr().unwrap())
+            .await
+            .unwrap();
+        // Pinned VAICOM DcsMessageTable.cs and Aliases/Commands.cs expectations;
+        // these must not be generated from the catalog under test.
+        for (phrase, id, key, command) in [
+            (
+                "commencing",
+                "COMMS.CARRIER_COMMENCING",
+                "wMsgLeaderCommencing",
+                4193,
+            ),
+            (
+                "platform",
+                "COMMS.CARRIER_PLATFORM",
+                "wMsgLeaderPlatform",
+                4195,
+            ),
+            (
+                "needles",
+                "COMMS.CARRIER_SAY_NEEDLES",
+                "wMsgLeaderSayNeedle",
+                4196,
+            ),
+            (
+                "up and left",
+                "COMMS.CARRIER_SAY_NEEDLES",
+                "wMsgLeaderSayNeedle",
+                4196,
+            ),
+            (
+                "see you at ten",
+                "COMMS.CARRIER_SEE_YOU_AT_TEN",
+                "wMsgLeaderSeeYouAtTen",
+                4197,
+            ),
+            (
+                "tomcat ball",
+                "COMMS.BALL_CALL",
+                "wMsgLeaderHornetBall",
+                4198,
+            ),
+            (
+                "clara ball",
+                "COMMS.CARRIER_CLARA_BALL",
+                "wMsgLeaderCLARA",
+                4199,
+            ),
+            (
+                "request inbound",
+                "COMMS.CARRIER_REQUEST_INBOUND",
+                "wMsgLeaderInboundCarrier",
+                4188,
+            ),
+            (
+                "marshal check in",
+                "COMMS.MARSHAL_CHECKIN",
+                "wMsgLeaderInboundCarrier",
+                4188,
+            ),
+            (
+                "fuel state report",
+                "COMMS.CARRIER_FUEL_STATE",
+                "wMsgLeaderConfirmRemainingFuel",
+                4190,
+            ),
+            (
+                "established marshal",
+                "COMMS.CARRIER_MARSHALL_AT_ANGELS",
+                "wMsgLeaderEstablished",
+                4192,
+            ),
+            (
+                "request marshall",
+                "COMMS.CARRIER_REQUEST_MARSHALL",
+                "wMsgLeaderInboundCarrier",
+                4188,
+            ),
+            (
+                "request carrier takeoff",
+                "COMMS.CARRIER_REQUEST_TAKEOFF",
+                "wMsgLeaderRequestTakeOff",
+                4102,
+            ),
+            (
+                "abort carrier takeoff",
+                "COMMS.CARRIER_ABORT_TAKEOFF",
+                "wMsgLeaderAbortTakeoff",
+                4103,
+            ),
+            (
+                "overhead",
+                "COMMS.CARRIER_OVERHEAD",
+                "wMsgLeaderTowerOverhead",
+                4201,
+            ),
+        ] {
+            assert_eq!(
+                catalog.resolve_phrase(RecipientClass::Carrier, phrase),
+                Some(id)
+            );
+            assert_eq!(
+                send_intent_direct(&client, &catalog, id).await.unwrap(),
+                CommResult::Executed
+            );
+            let mut buffer = [0; 8192];
+            let (size, _) = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                capture.recv_from(&mut buffer),
+            )
+            .await
+            .expect("carrier command did not reach test socket")
+            .unwrap();
+            let packet: serde_json::Value = serde_json::from_slice(&buffer[..size]).unwrap();
+            assert_eq!(packet["dcsid"], key, "{phrase}");
+            assert_eq!(packet["command"], command, "{phrase}");
+            assert_eq!(packet["reccat"], "ATC", "{phrase}");
+            assert_eq!(packet["insert"], true, "{phrase}");
+            assert_eq!(packet["parameters"], serde_json::json!([]), "{phrase}");
+        }
+    }
+
+    #[tokio::test]
+    async fn recognized_unmapped_carrier_commands_emit_no_packet() {
+        use kiki_core::intents::catalog::RecipientClass;
+        let catalog = IntentCatalog::load_default().unwrap();
+        let capture = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let client = VaicomClient::with_target(capture.local_addr().unwrap())
+            .await
+            .unwrap();
+        for (phrase, id) in [
+            ("bolter", "COMMS.CARRIER_BOLTER"),
+            ("wave off", "COMMS.CARRIER_WAVEOFF"),
+            ("declare emergency", "COMMS.CARRIER_DECLARE_EMERGENCY"),
+            ("taxi to cat", "COMMS.CARRIER_REQUEST_TAXI_TO_CAT"),
+        ] {
+            assert_eq!(
+                catalog.resolve_phrase(RecipientClass::Carrier, phrase),
+                Some(id)
+            );
+            assert!(
+                find_vaicom_mapping(id).is_err(),
+                "{id} retains an executable fallback"
+            );
+            for direct in [false, true] {
+                let result = if direct {
+                    send_intent_direct(&client, &catalog, id).await
+                } else {
+                    execute_comm_intent(
+                        &client,
+                        &catalog,
+                        id,
+                        None,
+                        None,
+                        &VaicomRadioState::default(),
+                        &RecipientRegistry::default(),
+                    )
+                    .await
+                };
+                assert_eq!(
+                    result.unwrap(),
+                    CommResult::Blocked {
+                        reason: "NOT_IMPLEMENTED".into(),
+                        suggestions: vec![],
+                    }
+                );
+            }
+        }
+        let mut buffer = [0; 8192];
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(100),
+                capture.recv_from(&mut buffer)
+            )
+            .await
+            .is_err(),
+            "blocked command emitted a packet"
+        );
     }
 
     #[test]

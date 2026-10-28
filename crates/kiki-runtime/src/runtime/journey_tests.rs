@@ -175,6 +175,40 @@ fn validation_rejection_does_not_enter_command_queue() {
     }
 }
 
+#[test]
+fn unimplemented_carrier_commands_never_enter_command_queue() {
+    for intent in [
+        "COMMS.CARRIER_BOLTER",
+        "COMMS.CARRIER_WAVEOFF",
+        "COMMS.CARRIER_DECLARE_EMERGENCY",
+        "COMMS.CARRIER_REQUEST_TAXI_TO_CAT",
+    ] {
+        for context_id in ["voice", "cli"] {
+            let (tx, mut rx) = mpsc::channel(1);
+            let (overlay_tx, _) = broadcast::channel(4);
+            let mut runtime = CoreRuntime::new(tx, true, overlay_tx, None, None, None);
+            let response = runtime.process_tool_request(
+                &WorldModel::default().validation_context(),
+                ToolRequest {
+                    version: "1".into(),
+                    intent: intent.into(),
+                    payload: None,
+                    context_id: context_id.into(),
+                    trace_id: None,
+                    timestamp: None,
+                },
+            );
+            assert!(!response.executed);
+            assert_eq!(response.blocked_reason.as_deref(), Some("NOT_IMPLEMENTED"));
+            assert_eq!(
+                serde_json::to_value(response).unwrap()["outcome"],
+                "blocked"
+            );
+            assert!(rx.try_recv().is_err());
+        }
+    }
+}
+
 #[derive(serde::Deserialize)]
 struct ParkedFixture {
     vaicom: VaicomState,

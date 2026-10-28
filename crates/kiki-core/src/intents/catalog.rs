@@ -760,9 +760,12 @@ mod tests {
         let ground = catalog.get_by_category(RoutingCategory::Ground);
         assert_eq!(
             ground.len(),
-            15,
-            "crew.json should provide 15 ground intents"
+            16,
+            "15 crew intents plus the carrier launch alias should route to ground"
         );
+        assert!(ground
+            .iter()
+            .any(|intent| intent.id == "COMMS.CARRIER_REQUEST_LAUNCH"));
     }
 
     #[test]

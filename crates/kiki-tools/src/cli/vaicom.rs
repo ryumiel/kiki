@@ -6,7 +6,7 @@ use kiki_dcs::vaicom::intents::INTENT_TO_VAICOM;
 use kiki_dcs::vaicom::protocol::StateChunk;
 use kiki_dcs::vaicom::recipients::RecipientRegistry;
 use kiki_dcs::vaicom::state::{StateBuffer, VaicomState};
-use kiki_dcs::vaicom::{send_intent_direct, VaicomClient, VAICOM_STATE_PORT};
+use kiki_dcs::vaicom::{send_intent_direct, CommResult, VaicomClient, VAICOM_STATE_PORT};
 use std::collections::BTreeMap;
 use std::net::UdpSocket;
 use std::time::{Duration, Instant};
@@ -107,11 +107,27 @@ async fn run_vaicom_send_intent(
     recipient: Option<String>,
     unit_id: Option<u64>,
 ) -> Result<(), CliError> {
-    let client = VaicomClient::new().await?;
     let catalog = IntentCatalog::load_default()?;
+    let entry = catalog
+        .find_by_id(&intent_id)
+        .ok_or_else(|| CliError::UnknownIntent {
+            intent_id: intent_id.clone(),
+        })?;
+    if entry.vaicom_message_key.is_none() || entry.vaicom_message_id.is_none() {
+        return Err(CliError::InvalidArgument {
+            message: format!("Intent {intent_id} blocked: NOT_IMPLEMENTED"),
+        });
+    }
+    let client = VaicomClient::new().await?;
 
     if recipient.is_none() && unit_id.is_none() {
-        send_intent_direct(&client, &catalog, &intent_id).await?;
+        if let CommResult::Blocked { reason, .. } =
+            send_intent_direct(&client, &catalog, &intent_id).await?
+        {
+            return Err(CliError::InvalidArgument {
+                message: format!("Intent {intent_id} blocked: {reason}"),
+            });
+        }
 
         println!("Sent intent {}", intent_id);
         return Ok(());
@@ -137,11 +153,6 @@ async fn run_vaicom_send_intent(
 
     use kiki_dcs::vaicom::intents::{command_insert_and_parameters, find_vaicom_mapping};
 
-    let entry = catalog
-        .find_by_id(&intent_id)
-        .ok_or_else(|| CliError::UnknownIntent {
-            intent_id: intent_id.clone(),
-        })?;
     let rc = entry
         .routing_category
         .ok_or_else(|| CliError::IntentMissingRoutingCategory {
