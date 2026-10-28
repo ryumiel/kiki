@@ -27,9 +27,9 @@ and still returns the response. Passing therefore does not establish full reques
 conformance or exhaustive intent/checklist execution.
 
 **Execution limits**:
-The client waits for Core's server-first handshake, then sends its `rio` handshake. When
-`KIKI_IPC_TOKEN` is set, that client handshake carries the token; otherwise the field is omitted
-and Core decides whether tokenless IPC is permitted. There is no authentication acknowledgement:
+The client waits for Core's server-first handshake, then sends its `rio` handshake with
+an explicit token: the generated fixture token in ordinary tests, or `KIKI_IPC_TOKEN`
+for deliberately selected live IPC. There is no authentication acknowledgement:
 `connect()` only means the client handshake was sent, while each correlated tool response proves
 an authenticated round trip.
 
