@@ -519,8 +519,10 @@ installed Core reachability never enables live mode automatically. Independent
 fixture instances can run concurrently. See the
 [runtime test guide](../crates/kiki-runtime/tests/README.md#parked-f-14b-taxi-command-bench)
 for the isolated command bench and controlled port-occupancy qualification.
-Live simulator qualification remains explicitly invoked through the
-[VAICOM live-test tool](tools/vaicom-live-test.md).
+For communication commands, follow the
+[offline verification policy](../CONTRIBUTING.md#communication-command-verification).
+The [VAICOM live-test tool](tools/vaicom-live-test.md) is available for optional
+troubleshooting.
 
 Run these commands from the repository root:
 

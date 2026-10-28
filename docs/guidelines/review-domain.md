@@ -121,3 +121,18 @@ The following paths are performance-sensitive:
 Review changes in these paths for performance regressions: unnecessary
 allocations, blocking I/O, or algorithmic complexity increases. This is a nit
 unless the regression is clearly measurable.
+
+---
+
+## 10) Communication command verification — P1
+
+Apply the [communication command verification policy](../../CONTRIBUTING.md#communication-command-verification):
+
+- Check offline evidence for the layers affected by the change, including
+  phrase recognition, recipient selection, rejection behavior, and outgoing
+  message keys, IDs, and parameters where relevant.
+- Distinguish catalog consistency, recognition tests, and command-boundary
+  tests from observed simulator behavior; record gaps without claiming live
+  execution from a successful send or mock response.
+- Do not require live DCS testing for development, audit completion, or merge.
+  Keep live tools available for optional troubleshooting.

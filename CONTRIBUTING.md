@@ -95,6 +95,20 @@ Every PR should answer:
 - **Rule changed in [AGENTS.md](AGENTS.md), this file, or `docs/guidelines/`?**
   - The rule change is this PR's subject; its check or checklist item is updated in the same PR (AFDS §7.2).
 
+## Communication Command Verification
+
+Communication command development, audits, and merge checks use offline
+verification; live DCS testing is not required. Review the affected catalog,
+recognition, routing, validation, and serialized command behavior using the
+[offline test guidance](docs/getting-started.md#running-tests).
+Report which layers were checked and any untested behavior. Offline evidence
+does not establish that DCS accepted a command or produced an in-mission effect.
+
+The [VAICOM live-test tool](docs/tools/vaicom-live-test.md) remains available
+for optional troubleshooting. The communication verification item in the
+[domain review checklist](docs/guidelines/review-domain.md#10-communication-command-verification--p1)
+checks this policy. Existing local validation requirements still apply.
+
 ## Post-Merge
 
 After a PR is merged, verify the linked issue is closed and handle any

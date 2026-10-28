@@ -36,8 +36,11 @@ The `vaicom-live-test` harness validates:
 
 ### When to Use
 
-- After VAICOM adapter or `kiki-tools` CLI changes
-- Before deploying to live voice assistant testing
+This tool is optional troubleshooting under the
+[communication command verification policy](../../CONTRIBUTING.md#communication-command-verification).
+Use it when investigating simulator behavior:
+
+- To investigate VAICOM adapter or `kiki-tools` CLI behavior in a loaded mission
 - To diagnose "comms not working" issues
 - To capture evidence of VAICOM protocol behavior
 
