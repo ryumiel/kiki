@@ -46,6 +46,45 @@ command_tests: []
 }
 
 #[test]
+fn unsupported_direct_intents_report_failure_in_both_clis() {
+    let catalog = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/intents");
+    for intent in [
+        "COMMS.CARRIER_BOLTER",
+        "COMMS.CARRIER_WAVEOFF",
+        "COMMS.CARRIER_DECLARE_EMERGENCY",
+        "COMMS.CARRIER_REQUEST_TAXI_TO_CAT",
+    ] {
+        for (binary, args) in [
+            (
+                env!("CARGO_BIN_EXE_kiki-cli"),
+                vec!["vaicom", "send-intent", intent],
+            ),
+            (
+                env!("CARGO_BIN_EXE_kiki-cli"),
+                vec!["vaicom", "send-intent", intent, "--unit-id", "42"],
+            ),
+            (
+                env!("CARGO_BIN_EXE_kiki-cli"),
+                vec!["vaicom", "send-intent", intent, "--recipient", "Stennis"],
+            ),
+            (
+                env!("CARGO_BIN_EXE_vaicom-live-test"),
+                vec!["--send-intent", intent],
+            ),
+        ] {
+            let output = Command::new(binary)
+                .args(args)
+                .env("INTENT_DEFINITIONS_DIR", &catalog)
+                .output()
+                .expect("run unsupported command offline");
+            assert!(!output.status.success(), "{binary}: {intent}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains("NOT_IMPLEMENTED"));
+            assert!(!String::from_utf8_lossy(&output.stdout).contains("Sent"));
+        }
+    }
+}
+
+#[test]
 fn test_binary_help_output() {
     let output = Command::new(env!("CARGO_BIN_EXE_vaicom-live-test"))
         .arg("--help")

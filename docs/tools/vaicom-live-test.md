@@ -205,6 +205,11 @@ The workflow examples elsewhere in this guide show representative uses of those 
 
 > **Note**: Both CLIs use the same workspace intent table and VAICOM command path. `vaicom-live-test --send-intent` delegates to the shared Rust `send_intent_direct()` flow rather than duplicating logic.
 
+Recognized commands without a verified mapping report `NOT_IMPLEMENTED` and
+exit unsuccessfully without sending a command. The targeted `kiki-cli` forms
+also reject these commands before requesting simulator state. See
+[carrier mapping coverage](../ipc/vaicom-dcs-udp.md#carrier-message-identity).
+
 ### Exit Codes
 
 | Code | Meaning | Action |

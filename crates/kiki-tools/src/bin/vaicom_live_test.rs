@@ -165,9 +165,13 @@ fn run_send_intent(args: Args) -> ExitCode {
     });
 
     match result {
-        Ok(_) => {
+        Ok(kiki_dcs::vaicom::CommResult::Executed) => {
             println!("Sent {} via VAICOM", intent_id);
             ExitCode::SUCCESS
+        }
+        Ok(kiki_dcs::vaicom::CommResult::Blocked { reason, .. }) => {
+            eprintln!("Intent {} blocked: {}", intent_id, reason);
+            ExitCode::from(1)
         }
         Err(e) => {
             eprintln!("Failed to send {}: {}", intent_id, e);
