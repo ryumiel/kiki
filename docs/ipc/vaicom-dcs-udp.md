@@ -120,6 +120,9 @@ field schema restatement.
 Normalization rules that callers should expect:
 
 - frequencies arrive on the wire in Hz and are normalized to MHz inside Kiki
+- command admission and execution check both the recipient's primary and alternate
+  frequencies against the radios at rounded integer-kHz precision, matching
+  WorldModel validation; sub-kHz export noise does not reject the same channel
 - fields such as `id`, `sortie`, and related identity values may arrive as
   strings or numbers
 - payload shapes use aliases such as `displayName` versus `name` and
