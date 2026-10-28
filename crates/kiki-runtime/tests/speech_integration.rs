@@ -200,6 +200,58 @@ mod vosk_integration {
         (orchestrator, grammar_manager)
     }
 
+    #[test]
+    fn f14_atc_role_wav_uses_live_radio_grammar_and_recipient() {
+        let (mut orchestrator, grammar) = build_orchestrator(&model_path());
+        let context = RadioContext {
+            radio_index: 2,
+            radio_name: Some("AN/ARC-182".into()),
+            frequency_mhz: Some(125.0),
+            player_callsign: Some("Enfield 1-1".into()),
+            recipient: Some("Khanskaya".into()),
+            recipient_category: Some("ATC".into()),
+            recipients_on_frequency: vec![("Khanskaya".into(), "ATC".into())],
+            is_intercom: false,
+        };
+        let resolver = kiki_speech::recipient_resolver::RecipientResolver::load(
+            &kiki_core::paths::resolve_intent_definitions_dir(),
+        )
+        .unwrap();
+        let config = kiki_speech::radio_session::build_radio_session_start_config(
+            &context,
+            &grammar,
+            &[],
+            &resolver,
+        )
+        .unwrap();
+        orchestrator
+            .on_ptt_start_structured(
+                config.fallback_class,
+                config.grammar_json,
+                config.parser_config,
+                config.require_explicit_recipient,
+            )
+            .unwrap();
+        let samples = load_wav_fixture("dynamic_atc_tower_enfield_one_one_request_takeoff_24k");
+        orchestrator.on_audio_24k_only(&samples);
+        for chunk in resample_24k_to_16k(&samples).chunks(1600) {
+            orchestrator.on_audio_16k(chunk.to_vec());
+        }
+        let result = orchestrator.on_ptt_release();
+        let RecognitionResult::DispatchedStructured { ref intent_id, .. } = result else {
+            panic!("expected local structured dispatch, got {result:?}");
+        };
+        assert_eq!(intent_id, "COMMS.ATC_REQUEST_TAKEOFF");
+        let dispatch =
+            kiki_speech::structured_payload::build_dispatch_payload(&result, &context).unwrap();
+        assert!(!dispatch.skip_dispatch);
+        let payload = dispatch.payload.unwrap();
+        assert_eq!(payload["recipient"], "Khanskaya");
+        assert_eq!(payload["recipient_token"], "tower");
+        assert_eq!(payload["sender_token"], "enfield");
+        assert_eq!(payload["sender_suffix"], "11");
+    }
+
     /// Run a full recognition pipeline: PTT start → feed WAV audio → PTT release.
     /// Uses dual-path: 24k stored in ring buffer, resampled 16k drives recognition.
     fn recognize_wav(

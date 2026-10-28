@@ -105,26 +105,37 @@ pub(super) fn build_recipient_prefixes(
     // the recipient callsign, but GroundCrew commands must be addressed as
     // "chief"/"sarge".  We filter out any callsign token whose *base word* does
     // not resolve to one of the candidate classes, then inject role/nickname
-    // tokens only for classes that have no surviving callsign-derived prefixes.
+    // tokens when no callsign prefix survives, or when one ATC can be addressed
+    // unambiguously by role.
     grammar_prefixes.retain(|token| {
         resolve_prefix_class(token, prefix_class_map, resolver)
             .is_some_and(|cls| classes_to_resolve.contains(&cls))
     });
 
-    // Inject class-appropriate tokens only for classes that have NO surviving
-    // callsign-derived prefixes.  For example, on an ICS GroundCrew session the
+    // Normally inject tokens only when no callsign-derived prefix survives.
+    // For example, on an ICS GroundCrew session the
     // callsign "Jester" is filtered out above (resolves to Jester, not
     // GroundCrew), so we inject "chief"/"sarge".  But for a Tanker session with
     // "Arco1-1", "arco" survives the filter, so we do NOT inject
     // "shell"/"texaco"/"tanker".
     for class in classes_to_resolve {
+        // Airfield names may be absent from Vosk's vocabulary. A role such as
+        // "tower" still addresses the sole live ATC recipient unambiguously.
+        let unique_atc = *class == RecipientClass::ATC
+            && context.recipients_on_frequency.len() == 1
+            && RecipientClass::from_category(&context.recipients_on_frequency[0].1)
+                == Some(RecipientClass::ATC);
         let has_surviving_prefix = grammar_prefixes.iter().any(|token| {
             resolve_prefix_class(token, prefix_class_map, resolver).is_some_and(|cls| cls == *class)
         });
-        if !has_surviving_prefix {
+        if unique_atc {
+            parser_tokens.extend(resolver.tokens_for_class(*class));
+        }
+        if !has_surviving_prefix || unique_atc {
             grammar_prefixes.extend(resolver.tokens_for_class(*class));
         }
     }
+    dedupe_preserve_order(&mut parser_tokens);
     dedupe_preserve_order(&mut grammar_prefixes);
 
     (parser_tokens, grammar_prefixes)

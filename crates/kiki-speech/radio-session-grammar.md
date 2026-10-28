@@ -16,7 +16,8 @@ For radio PTT sessions, `SpeechHandle` builds a structured session config with
 `radio_session::build_radio_session_start_config()` and starts recognition
 through the structured session path in the orchestrator.
 
-The live session grammar includes these forms:
+The live session grammar selects from these forms according to each recipient
+class's `AddressingPolicy`:
 
 - `<message>`
 - `<recipient> <message>`
@@ -26,6 +27,12 @@ The live session grammar includes these forms:
 Message phrases come from the active recipient class grammar. Recipient and
 sender prefixes are derived from live radio context rather than a static global
 vocabulary.
+
+ATC uses `<recipient> <sender> <message>`, including sender suffix variants.
+For a single ATC recipient such as Khanskaya, the grammar also accepts existing
+ATC role tokens: "Tower, Enfield one one, request takeoff" addresses Khanskaya.
+This supports airfield names missing from Vosk's vocabulary while retaining the
+live callsign forms. Bare "request takeoff" is not an ATC session phrase.
 
 ## Prefix Sources
 
@@ -48,6 +55,10 @@ Rules:
 tokens such as Ground Crew address words. Dynamic callsigns therefore survive
 prefix filtering without requiring every live recipient to be predeclared in
 `_recipient_map.json`.
+
+When the frequency has exactly one recipient and it is ATC, resolver ATC tokens
+are added to both grammar prefixes and parser-known recipients even when a live
+callsign prefix survives. Multiple recipients keep callsign-specific addressing.
 
 ## Numbered Callsign Normalization
 
@@ -87,14 +98,10 @@ over-broad free-for-all.
 
 ## Explicit Recipient Requirements
 
-When more than one recipient is available on the tuned frequency, the session
-requires an explicit recipient token.
-
-Rule:
-
-$$
-require\_explicit\_recipient = recipients\_on\_frequency.len() > 1
-$$
+The session requires an explicit recipient when any active class's
+`AddressingPolicy` requires it for the current recipient count. ATC requires
+explicit addressing even with only one recipient; other classes may allow a
+bare message when their policy permits it.
 
 If the utterance omits a recipient in a multi-recipient context, structured
 finalization does not guess. It falls back so the runtime can preserve the
@@ -113,6 +120,9 @@ Implications:
   execution, as long as `payload.recipient` stays stable
 - ambiguous numbered suffixes remain safe because dispatch routes on the fully
   resolved recipient string rather than on internal suffix formatting
+- an ATC role address resolves to the sole live ATC recipient; if the dispatch
+  context has no recipient, multiple recipients, or a different class, dispatch
+  is withheld instead of using a cached first recipient
 
 ## Validation Surfaces
 

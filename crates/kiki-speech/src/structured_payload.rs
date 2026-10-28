@@ -55,10 +55,21 @@ pub fn build_structured_payload(
         command.recipient_token.as_deref(),
         command.recipient_suffix.as_deref(),
     );
-    let recipient_ambiguous = recipient_resolution.is_ambiguous;
+    let mut recipient_ambiguous = recipient_resolution.is_ambiguous;
 
     if let Some(recipient) = recipient_resolution.callsign {
         payload.insert("recipient".to_string(), json!(recipient));
+    } else if resolved_class == RecipientClass::ATC && command.recipient_token.is_some() {
+        // Resolve a generic ATC address from the release context, never its
+        // cached first-recipient field. The frequency may have changed mid-PTT.
+        match context.recipients_on_frequency.as_slice() {
+            [(recipient, category)]
+                if RecipientClass::from_category(category) == Some(RecipientClass::ATC) =>
+            {
+                payload.insert("recipient".to_string(), json!(recipient));
+            }
+            _ => recipient_ambiguous = true,
+        }
     } else if command.recipient_token.is_none() {
         if let Some(recipient) = context.recipient.as_ref() {
             payload.insert("recipient".to_string(), json!(recipient));
@@ -116,7 +127,7 @@ pub fn build_dispatch_payload(
             ..
         } => {
             let structured = build_structured_payload(radio_context, *resolved_class, command);
-            if structured.recipient_ambiguous && radio_context.recipients_on_frequency.len() > 1 {
+            if structured.recipient_ambiguous {
                 skip_dispatch = true;
                 ambiguous_candidates = Some(
                     radio_context
