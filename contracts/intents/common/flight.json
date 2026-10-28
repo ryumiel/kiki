@@ -601,7 +601,7 @@
     },
     {
       "id": "COMMS.FLIGHT_MAKE_RECON_10_MILES",
-      "description": "Make Recon 10 Miles",
+      "description": "Request whole-flight reconnaissance 10 nautical miles ahead",
       "phrases": ["kick out to one zero miles", "recon one zero miles"],
       "vaicom_slug": "wMsgLeaderMakeRecon",
       "vaicom_message_key": "wMsgLeaderMakeRecon",
@@ -609,7 +609,7 @@
     },
     {
       "id": "COMMS.FLIGHT_MAKE_RECON_1_MILE",
-      "description": "Make Recon 1 Mile",
+      "description": "Request whole-flight reconnaissance 1 nautical miles ahead",
       "phrases": ["kick out to one mile", "recon one mile"],
       "vaicom_slug": "wMsgLeaderMakeRecon",
       "vaicom_message_key": "wMsgLeaderMakeRecon",
@@ -617,7 +617,7 @@
     },
     {
       "id": "COMMS.FLIGHT_MAKE_RECON_2_MILES",
-      "description": "Make Recon 2 Miles",
+      "description": "Request whole-flight reconnaissance 2 nautical miles ahead",
       "phrases": ["kick out to two miles", "recon two miles"],
       "vaicom_slug": "wMsgLeaderMakeRecon",
       "vaicom_message_key": "wMsgLeaderMakeRecon",
@@ -625,7 +625,7 @@
     },
     {
       "id": "COMMS.FLIGHT_MAKE_RECON_3_MILES",
-      "description": "Make Recon 3 Miles",
+      "description": "Request whole-flight reconnaissance 3 nautical miles ahead",
       "phrases": ["kick out to tree miles", "recon tree miles"],
       "vaicom_slug": "wMsgLeaderMakeRecon",
       "vaicom_message_key": "wMsgLeaderMakeRecon",
@@ -633,7 +633,7 @@
     },
     {
       "id": "COMMS.FLIGHT_MAKE_RECON_5_MILES",
-      "description": "Make Recon 5 Miles",
+      "description": "Request whole-flight reconnaissance 5 nautical miles ahead",
       "phrases": ["kick out to fife miles", "recon fife miles"],
       "vaicom_slug": "wMsgLeaderMakeRecon",
       "vaicom_message_key": "wMsgLeaderMakeRecon",
@@ -641,7 +641,7 @@
     },
     {
       "id": "COMMS.FLIGHT_MAKE_RECON_8_MILES",
-      "description": "Make Recon 8 Miles",
+      "description": "Request whole-flight reconnaissance 8 nautical miles ahead",
       "phrases": ["kick out to eight miles", "recon eight miles"],
       "vaicom_slug": "wMsgLeaderMakeRecon",
       "vaicom_message_key": "wMsgLeaderMakeRecon",

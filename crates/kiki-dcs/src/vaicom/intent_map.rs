@@ -79,66 +79,46 @@ pub static INTENT_TO_VAICOM: &[(&str, &str, u32)] = &[
         "wMsgLeaderApproachInstrument",
         4114,
     ),
-    ("COMMS.MARSHAL_CHECKIN", "wMsgATCMarshallCheckIn", 4188),
-    ("COMMS.BALL_CALL", "wMsgATCLSOBallCall", 4198),
-    (
-        "COMMS.CARRIER_CONFIRM_LANDING",
-        "wMsgLeaderConfirmLandingOnCarrier",
-        4189,
-    ),
+    ("COMMS.MARSHAL_CHECKIN", "wMsgLeaderInboundCarrier", 4188),
+    ("COMMS.BALL_CALL", "wMsgLeaderHornetBall", 4198),
+    ("COMMS.CARRIER_CONFIRM_LANDING", "wMsgLeaderConfirm", 4189),
     (
         "COMMS.CARRIER_REQUEST_LAUNCH",
-        "wMsgLeaderRequestLaunchCarrier",
-        4190,
+        "wMsgLeaderGroundRequestLaunch",
+        4182,
     ),
     (
         "COMMS.CARRIER_REQUEST_INBOUND",
-        "wMsgLeaderRequestInboundCarrier",
-        4191,
-    ),
-    (
-        "COMMS.CARRIER_DECLARE_EMERGENCY",
-        "wMsgLeaderDeclareEmergencyCarrier",
-        4192,
+        "wMsgLeaderInboundCarrier",
+        4188,
     ),
     (
         "COMMS.CARRIER_FUEL_STATE",
-        "wMsgLeaderFuelStateCarrier",
-        4193,
+        "wMsgLeaderConfirmRemainingFuel",
+        4190,
     ),
     (
         "COMMS.CARRIER_REQUEST_MARSHALL",
-        "wMsgLeaderRequestMarshallCarrier",
-        4194,
+        "wMsgLeaderInboundCarrier",
+        4188,
     ),
     (
         "COMMS.CARRIER_MARSHALL_AT_ANGELS",
-        "wMsgLeaderMarshallAtAngelsCarrier",
-        4195,
+        "wMsgLeaderEstablished",
+        4192,
     ),
-    (
-        "COMMS.CARRIER_COMMENCING",
-        "wMsgLeaderCommencingCarrier",
-        4196,
-    ),
-    ("COMMS.CARRIER_PLATFORM", "wMsgLeaderPlatformCarrier", 4197),
-    ("COMMS.CARRIER_CLARA_BALL", "wMsgLeaderClaraBall", 4199),
-    ("COMMS.CARRIER_WAVEOFF", "wMsgLeaderWaveoffCarrier", 4200),
-    ("COMMS.CARRIER_BOLTER", "wMsgLeaderBolterCarrier", 4201),
-    (
-        "COMMS.CARRIER_REQUEST_TAXI_TO_CAT",
-        "wMsgLeaderRequestTaxiToCatCarrier",
-        4202,
-    ),
+    ("COMMS.CARRIER_COMMENCING", "wMsgLeaderCommencing", 4193),
+    ("COMMS.CARRIER_PLATFORM", "wMsgLeaderPlatform", 4195),
+    ("COMMS.CARRIER_CLARA_BALL", "wMsgLeaderCLARA", 4199),
     (
         "COMMS.CARRIER_REQUEST_TAKEOFF",
-        "wMsgLeaderRequestTakeoffCarrier",
-        4203,
+        "wMsgLeaderRequestTakeOff",
+        4102,
     ),
     (
         "COMMS.CARRIER_ABORT_TAKEOFF",
-        "wMsgLeaderAbortTakeoffCarrier",
-        4204,
+        "wMsgLeaderAbortTakeoff",
+        4103,
     ),
     ("COMMS.WINGMAN_ATTACK", "wMsgLeaderEngageMyTarget", 4003),
     ("COMMS.WINGMAN_COVER", "wMsgLeaderCoverMe", 4020),
@@ -635,6 +615,7 @@ pub(super) const GROUND_BOOL_PARAMETERS: &[(&str, bool)] = &[
     ("COMMS.GROUND_AIR_DISCONNECT", false),
     ("COMMS.GROUND_SALUTE", true),
     ("COMMS.GROUND_CAT_LAUNCH", true),
+    ("COMMS.CARRIER_REQUEST_LAUNCH", true),
 ];
 
 pub fn find_vaicom_mapping(
@@ -653,6 +634,41 @@ pub fn command_insert_and_parameters(
     intent_id: &str,
     category: RoutingCategory,
 ) -> (bool, Vec<serde_json::Value>) {
+    // DCS F-14 comm.lua uses flight selector 5, followed by range in metres.
+    // These catalog commands address the whole flight, not an individual slot.
+    let recon_nautical_miles = match intent_id {
+        "COMMS.FLIGHT_MAKE_RECON_1_MILE" => Some(1),
+        "COMMS.FLIGHT_MAKE_RECON_2_MILES" => Some(2),
+        "COMMS.FLIGHT_MAKE_RECON_3_MILES" => Some(3),
+        "COMMS.FLIGHT_MAKE_RECON_5_MILES" => Some(5),
+        "COMMS.FLIGHT_MAKE_RECON_8_MILES" => Some(8),
+        "COMMS.FLIGHT_MAKE_RECON_10_MILES" => Some(10),
+        _ => None,
+    };
+    if let Some(miles) = recon_nautical_miles {
+        return (false, vec![5.into(), (miles * 1852).into()]);
+    }
+
+    // Lua inserts the recipient communicator before the duration in seconds.
+    let jtac_minutes = match intent_id {
+        "COMMS.JTAC_CHECK_IN_5_MINUTES" => Some(5),
+        "COMMS.JTAC_CHECK_IN_10_MINUTES" => Some(10),
+        "COMMS.JTAC_CHECK_IN_15_MINUTES" => Some(15),
+        "COMMS.JTAC_CHECK_IN_20_MINUTES" => Some(20),
+        "COMMS.JTAC_CHECK_IN_25_MINUTES" => Some(25),
+        "COMMS.JTAC_CHECK_IN_30_MINUTES" => Some(30),
+        "COMMS.JTAC_CHECK_IN_35_MINUTES" => Some(35),
+        "COMMS.JTAC_CHECK_IN_40_MINUTES" => Some(40),
+        "COMMS.JTAC_CHECK_IN_45_MINUTES" => Some(45),
+        "COMMS.JTAC_CHECK_IN_50_MINUTES" => Some(50),
+        "COMMS.JTAC_CHECK_IN_55_MINUTES" => Some(55),
+        "COMMS.JTAC_CHECK_IN_60_MINUTES" => Some(60),
+        _ => None,
+    };
+    if let Some(minutes) = jtac_minutes {
+        return (true, vec![(minutes * 60).into()]);
+    }
+
     if !category.requires_ics() {
         return (true, vec![]);
     }

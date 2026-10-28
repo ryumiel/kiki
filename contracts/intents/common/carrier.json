@@ -19,8 +19,8 @@
         "tomcat ball",
         "viking ball"
       ],
-      "vaicom_slug": "wMsgATCLSOBallCall",
-      "vaicom_message_key": "wMsgATCLSOBallCall",
+      "vaicom_slug": "wMsgLeaderHornetBall",
+      "vaicom_message_key": "wMsgLeaderHornetBall",
       "vaicom_message_id": 4198,
       "key_sequence": [8, 4, 4],
       "cooldown_seconds": 10,
@@ -31,9 +31,9 @@
       "id": "COMMS.CARRIER_ABORT_TAKEOFF",
       "description": "Abort carrier takeoff",
       "phrases": ["abort carrier takeoff"],
-      "vaicom_slug": "wMsgLeaderAbortTakeoffCarrier",
-      "vaicom_message_key": "wMsgLeaderAbortTakeoffCarrier",
-      "vaicom_message_id": 4204
+      "vaicom_slug": "wMsgLeaderAbortTakeoff",
+      "vaicom_message_key": "wMsgLeaderAbortTakeoff",
+      "vaicom_message_id": 4103
     },
     {
       "id": "COMMS.CARRIER_AIRBORNE",
@@ -53,11 +53,8 @@
     },
     {
       "id": "COMMS.CARRIER_BOLTER",
-      "description": "Report bolter",
-      "phrases": ["overhead", "tower overhead"],
-      "vaicom_slug": "wMsgLeaderBolterCarrier",
-      "vaicom_message_key": "wMsgLeaderBolterCarrier",
-      "vaicom_message_id": 4201
+      "description": "Report bolter (not implemented)",
+      "phrases": ["bolter", "report bolter"]
     },
     {
       "id": "COMMS.CARRIER_CALL_BALL",
@@ -80,17 +77,17 @@
       "id": "COMMS.CARRIER_CLARA_BALL",
       "description": "Clara ball call (no visual)",
       "phrases": ["clara ball", "no ball"],
-      "vaicom_slug": "wMsgLeaderClaraBall",
-      "vaicom_message_key": "wMsgLeaderClaraBall",
+      "vaicom_slug": "wMsgLeaderCLARA",
+      "vaicom_message_key": "wMsgLeaderCLARA",
       "vaicom_message_id": 4199
     },
     {
       "id": "COMMS.CARRIER_COMMENCING",
       "description": "Commencing carrier approach",
-      "phrases": ["needles", "up and left", "up and on", "up and right"],
-      "vaicom_slug": "wMsgLeaderCommencingCarrier",
-      "vaicom_message_key": "wMsgLeaderCommencingCarrier",
-      "vaicom_message_id": 4196
+      "phrases": ["commencing", "commencing approach"],
+      "vaicom_slug": "wMsgLeaderCommencing",
+      "vaicom_message_key": "wMsgLeaderCommencing",
+      "vaicom_message_id": 4193
     },
     {
       "id": "COMMS.CARRIER_CONFIRM",
@@ -104,8 +101,8 @@
       "id": "COMMS.CARRIER_CONFIRM_LANDING",
       "description": "Confirm landing on carrier",
       "phrases": ["confirm landing", "confirmed to land"],
-      "vaicom_slug": "wMsgLeaderConfirmLandingOnCarrier",
-      "vaicom_message_key": "wMsgLeaderConfirmLandingOnCarrier",
+      "vaicom_slug": "wMsgLeaderConfirm",
+      "vaicom_message_key": "wMsgLeaderConfirm",
       "vaicom_message_id": 4189
     },
     {
@@ -118,11 +115,8 @@
     },
     {
       "id": "COMMS.CARRIER_DECLARE_EMERGENCY",
-      "description": "Declare emergency to carrier",
-      "phrases": ["declare emergency", "emergency"],
-      "vaicom_slug": "wMsgLeaderDeclareEmergencyCarrier",
-      "vaicom_message_key": "wMsgLeaderDeclareEmergencyCarrier",
-      "vaicom_message_id": 4192
+      "description": "Declare emergency to carrier (not implemented)",
+      "phrases": ["declare emergency", "emergency"]
     },
     {
       "id": "COMMS.CARRIER_ESTABLISHED",
@@ -143,10 +137,10 @@
     {
       "id": "COMMS.CARRIER_FUEL_STATE",
       "description": "Report fuel state to carrier",
-      "phrases": ["commencing", "fuel state report"],
-      "vaicom_slug": "wMsgLeaderFuelStateCarrier",
-      "vaicom_message_key": "wMsgLeaderFuelStateCarrier",
-      "vaicom_message_id": 4193
+      "phrases": ["fuel state report"],
+      "vaicom_slug": "wMsgLeaderConfirmRemainingFuel",
+      "vaicom_message_key": "wMsgLeaderConfirmRemainingFuel",
+      "vaicom_message_id": 4190
     },
     {
       "id": "COMMS.CARRIER_INBOUND_FOR_CARRIER",
@@ -167,15 +161,20 @@
     {
       "id": "COMMS.CARRIER_MARSHALL_AT_ANGELS",
       "description": "Report marshall at angels",
-      "phrases": ["platform"],
-      "vaicom_slug": "wMsgLeaderMarshallAtAngelsCarrier",
-      "vaicom_message_key": "wMsgLeaderMarshallAtAngelsCarrier",
-      "vaicom_message_id": 4195
+      "phrases": ["established marshal", "marshal at angels"],
+      "vaicom_slug": "wMsgLeaderEstablished",
+      "vaicom_message_key": "wMsgLeaderEstablished",
+      "vaicom_message_id": 4192
     },
     {
       "id": "COMMS.CARRIER_OVERHEAD",
       "description": "Overhead",
-      "phrases": ["reporting overhead", "going overhead"],
+      "phrases": [
+        "overhead",
+        "tower overhead",
+        "reporting overhead",
+        "going overhead"
+      ],
       "vaicom_slug": "wMsgLeaderTowerOverhead",
       "vaicom_message_key": "wMsgLeaderTowerOverhead",
       "vaicom_message_id": 4201
@@ -191,10 +190,10 @@
     {
       "id": "COMMS.CARRIER_PLATFORM",
       "description": "Report platform",
-      "phrases": ["see you at ten"],
-      "vaicom_slug": "wMsgLeaderPlatformCarrier",
-      "vaicom_message_key": "wMsgLeaderPlatformCarrier",
-      "vaicom_message_id": 4197
+      "phrases": ["platform", "report platform"],
+      "vaicom_slug": "wMsgLeaderPlatform",
+      "vaicom_message_key": "wMsgLeaderPlatform",
+      "vaicom_message_id": 4195
     },
     {
       "id": "COMMS.CARRIER_REFERENCE_BALL",
@@ -208,46 +207,51 @@
       "id": "COMMS.CARRIER_REQUEST_INBOUND",
       "description": "Request inbound to carrier",
       "phrases": ["request inbound", "inbound to carrier"],
-      "vaicom_slug": "wMsgLeaderRequestInboundCarrier",
-      "vaicom_message_key": "wMsgLeaderRequestInboundCarrier",
-      "vaicom_message_id": 4191
+      "vaicom_slug": "wMsgLeaderInboundCarrier",
+      "vaicom_message_key": "wMsgLeaderInboundCarrier",
+      "vaicom_message_id": 4188
     },
     {
       "id": "COMMS.CARRIER_REQUEST_LAUNCH",
-      "description": "Request carrier launch",
+      "description": "Request catapult launch from ground crew over ICS",
       "phrases": ["request launch", "request carrier launch"],
-      "vaicom_slug": "wMsgLeaderRequestLaunchCarrier",
-      "vaicom_message_key": "wMsgLeaderRequestLaunchCarrier",
-      "vaicom_message_id": 4190
+      "vaicom_slug": "wMsgLeaderGroundRequestLaunch",
+      "vaicom_message_key": "wMsgLeaderGroundRequestLaunch",
+      "vaicom_message_id": 4182,
+      "routing_category": "ground"
     },
     {
       "id": "COMMS.CARRIER_REQUEST_MARSHALL",
-      "description": "Request marshall instructions",
+      "description": "Request carrier inbound and marshal instructions",
       "phrases": ["request marshall", "request marshall instructions"],
-      "vaicom_slug": "wMsgLeaderRequestMarshallCarrier",
-      "vaicom_message_key": "wMsgLeaderRequestMarshallCarrier",
-      "vaicom_message_id": 4194
+      "vaicom_slug": "wMsgLeaderInboundCarrier",
+      "vaicom_message_key": "wMsgLeaderInboundCarrier",
+      "vaicom_message_id": 4188
     },
     {
       "id": "COMMS.CARRIER_REQUEST_TAKEOFF",
       "description": "Request carrier takeoff",
       "phrases": ["request carrier takeoff", "ready for carrier takeoff"],
-      "vaicom_slug": "wMsgLeaderRequestTakeoffCarrier",
-      "vaicom_message_key": "wMsgLeaderRequestTakeoffCarrier",
-      "vaicom_message_id": 4203
+      "vaicom_slug": "wMsgLeaderRequestTakeOff",
+      "vaicom_message_key": "wMsgLeaderRequestTakeOff",
+      "vaicom_message_id": 4102
     },
     {
       "id": "COMMS.CARRIER_REQUEST_TAXI_TO_CAT",
-      "description": "Request taxi to catapult",
-      "phrases": ["request taxi to catapult", "taxi to cat"],
-      "vaicom_slug": "wMsgLeaderRequestTaxiToCatCarrier",
-      "vaicom_message_key": "wMsgLeaderRequestTaxiToCatCarrier",
-      "vaicom_message_id": 4202
+      "description": "Request taxi to catapult (not implemented)",
+      "phrases": ["request taxi to catapult", "taxi to cat"]
     },
     {
       "id": "COMMS.CARRIER_SAY_NEEDLES",
       "description": "Say needles",
-      "phrases": ["say needles", "report needles"],
+      "phrases": [
+        "say needles",
+        "report needles",
+        "needles",
+        "up and left",
+        "up and on",
+        "up and right"
+      ],
       "vaicom_slug": "wMsgLeaderSayNeedle",
       "vaicom_message_key": "wMsgLeaderSayNeedle",
       "vaicom_message_id": 4196
@@ -255,25 +259,22 @@
     {
       "id": "COMMS.CARRIER_SEE_YOU_AT_TEN",
       "description": "See you at ten",
-      "phrases": ["see you at ten miles", "at ten miles"],
+      "phrases": ["see you at ten", "see you at ten miles", "at ten miles"],
       "vaicom_slug": "wMsgLeaderSeeYouAtTen",
       "vaicom_message_key": "wMsgLeaderSeeYouAtTen",
       "vaicom_message_id": 4197
     },
     {
       "id": "COMMS.CARRIER_WAVEOFF",
-      "description": "Acknowledge waveoff",
-      "phrases": ["wave off", "waving off"],
-      "vaicom_slug": "wMsgLeaderWaveoffCarrier",
-      "vaicom_message_key": "wMsgLeaderWaveoffCarrier",
-      "vaicom_message_id": 4200
+      "description": "Acknowledge waveoff (not implemented)",
+      "phrases": ["wave off", "waving off"]
     },
     {
       "id": "COMMS.MARSHAL_CHECKIN",
       "description": "Check in with carrier marshal",
       "phrases": ["marshal check in", "checking in with marshal"],
-      "vaicom_slug": "wMsgATCMarshallCheckIn",
-      "vaicom_message_key": "wMsgATCMarshallCheckIn",
+      "vaicom_slug": "wMsgLeaderInboundCarrier",
+      "vaicom_message_key": "wMsgLeaderInboundCarrier",
       "vaicom_message_id": 4188,
       "key_sequence": [8, 4, 1],
       "cooldown_seconds": 30,

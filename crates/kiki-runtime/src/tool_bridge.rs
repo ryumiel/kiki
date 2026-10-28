@@ -164,6 +164,12 @@ impl ToolBridge {
             None => return Some("INTENT_UNKNOWN".to_string()),
         };
 
+        // Recognized commands without a verified wire mapping must not enter
+        // the execution queue, including through the CLI validation bypass.
+        if intent.vaicom_message_key.is_none() || intent.vaicom_message_id.is_none() {
+            return Some("NOT_IMPLEMENTED".to_string());
+        }
+
         if request.context_id == "cli" {
             return None;
         }
@@ -530,6 +536,28 @@ mod tests {
 
         assert!(!response.executed);
         assert_eq!(response.blocked_reason, Some("INTENT_UNKNOWN".to_string()));
+    }
+
+    #[test]
+    fn recognized_unmapped_commands_are_blocked_for_requests_and_capabilities() {
+        let mut bridge = make_bridge();
+        let ctx = test_ctx(ActiveTx::None, &[], &[], &[], Some(false));
+        for intent in [
+            "COMMS.CARRIER_BOLTER",
+            "COMMS.CARRIER_WAVEOFF",
+            "COMMS.CARRIER_DECLARE_EMERGENCY",
+            "COMMS.CARRIER_REQUEST_TAXI_TO_CAT",
+        ] {
+            assert_eq!(
+                bridge.blocked_reason_for_intent(&ctx, intent).as_deref(),
+                Some("NOT_IMPLEMENTED")
+            );
+            for context in ["test", "cli"] {
+                let response = bridge.execute(&ctx, make_request_with_context(intent, context));
+                assert!(!response.executed, "{intent}");
+                assert_eq!(response.blocked_reason.as_deref(), Some("NOT_IMPLEMENTED"));
+            }
+        }
     }
 
     #[test]
