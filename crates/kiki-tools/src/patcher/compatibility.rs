@@ -14,6 +14,8 @@ pub(crate) fn recognized(file: &PlannedPatchFile, bytes: &[u8]) -> bool {
         "speech" => "87a2a1e571950360b8058fca7051ed5cb3a999003e91891a252fe7c1cfdb59d1",
         "common" => "6518b98e49e3135c4abdd3ef85692171d5dae5bc008707618bb48c59b91f3370",
         "VAICOMPRO.export" => "a552c3738c73c4cb7fe34e66f92736dc32d0d7bea64b8847000e23a3dcf78224",
+        // Exact KikiExport from the same captured installation, before lifecycle repair.
+        "KikiExport" => "ff19b94b1aa90cd5f330387c6b7c2bdc481d0cc7fc466e03cab42a82f6da900a",
         _ => return false,
     };
     sha256_hex(bytes) == expected

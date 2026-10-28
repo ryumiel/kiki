@@ -843,7 +843,7 @@ function onMsgStart(pMessage, pRecepient, text)
 	sendtbl.parameters 		= pMessage:getTable().parameters
 	sendtbl.speech 			= base.vaicom.state.currentspeech
 	sendtbl.fsm				= base.tostring(base.fsm.state)
-	socket.try(base.vaicom.relay:send(JSON:encode(sendtbl)))
+	if base.vaicom.relay then base.pcall(function() socket.try(base.vaicom.relay:send(JSON:encode(sendtbl))) end) end
 end
 function onMsgFinish(pMessage, pRecepient, text)
 	if not data.initialized then
@@ -863,12 +863,103 @@ function onMsgFinish(pMessage, pRecepient, text)
 	sendtbl = {}
 	sendtbl.domsg			= false
 	sendtbl.fsm				= base.tostring(base.fsm.state)
-	socket.try(base.vaicom.relay:send(JSON:encode(sendtbl)))
+	if base.vaicom.relay then base.pcall(function() socket.try(base.vaicom.relay:send(JSON:encode(sendtbl))) end) end
 end
 
 base.vaicom = base.vaicom or {}
-local function vaicom_loop()
-	local 	JSON    	= base.require('JSON') -- is it really needed? had a weird error, maybe it was something else causing a issue
+-- Keep the callback owner across panel reloads, so a new module cannot leak it.
+local lifecycle = base.vaicom.lifecycle or {}
+base.vaicom.lifecycle = lifecycle
+if base.vaicom.init then base.vaicom.init.stop() end
+
+local function errorMessage(err)
+	return base.tostring(base.type(err) == 'table' and err[1] or err)
+end
+local function lifecycleLog(message, isError)
+	if base.log and base.log.write then
+		base.log.write('KIKI_VAICOM_PANEL', isError and base.log.ERROR or base.log.INFO, message)
+	else base.print(message) end
+end
+local function closeSocket(sock, name)
+	if not sock then return end
+	local ok, result, err = base.pcall(function() return sock:close() end)
+	if not ok or not result then
+		lifecycleLog(name .. ' close failed: ' .. errorMessage(ok and err or result), true)
+	end
+end
+
+local function cancelPendingCommands()
+	base.vaicom.devicecontrol = { queue = {}, busy = false }
+	base.vaicom.flags.remote = false
+	base.vaicom.state.rawcommand = base.vaicom.flags.raw
+	base.vaicom.state.activemessage = {}
+end
+
+local function closeSockets()
+	lifecycle.ready = false
+	for _, name in base.ipairs({"sender", "receiver", "relay"}) do
+		local sock = base.vaicom[name]
+		base.vaicom[name] = nil
+		closeSocket(sock, name)
+	end
+end
+
+local function openSockets()
+	local now = socket.gettime()
+	if lifecycle.nextRetry and now < lifecycle.nextRetry then return false end
+	lifecycle.nextRetry = now + 1
+	local pending = {}
+	local ok, err = base.pcall(function()
+		local config = base.vaicom.config
+		for _, name in base.ipairs({"sender", "receiver", "relay"}) do
+			local sock = socket.try(socket.udp())
+			pending[name] = sock
+			if name == "receiver" then
+				socket.try(sock:setsockname(config.receiveaddress, config.receiveport))
+			elseif name == "sender" then
+				socket.try(sock:setpeername(config.sendaddress, config.sendport))
+			else
+				socket.try(sock:setpeername(config.relayaddress, config.relayport))
+			end
+			socket.try(sock:settimeout(0))
+		end
+	end)
+	if not ok then
+		for name, sock in base.pairs(pending) do closeSocket(sock, name) end
+		lifecycleLog("Socket setup failed; retrying: " .. errorMessage(err), true)
+		return false
+	end
+	for name, sock in base.pairs(pending) do base.vaicom[name] = sock end
+	lifecycle.ready = true
+	return true
+end
+
+local function processVaicomFrame()
+	if not lifecycle.active then return end
+	-- Validate the mission before touching the device queue or receiving input.
+	if not data.initialized or not data.pUnit then
+		cancelPendingCommands()
+		closeSockets()
+		lifecycle.lastModelTime = nil
+		lifecycle.lastUnit = nil
+		return
+	end
+	local now = base.Export.LoGetModelTime and base.Export.LoGetModelTime() or 0
+	local previousModelTime = lifecycle.lastModelTime
+	if (lifecycle.lastModelTime and now < lifecycle.lastModelTime)
+		or (lifecycle.lastUnit and lifecycle.lastUnit ~= data.pUnit) then
+		cancelPendingCommands()
+		closeSockets()
+		lifecycle.nextRetry = nil
+	end
+	lifecycle.lastModelTime = now
+	lifecycle.lastUnit = data.pUnit
+	if not lifecycle.ready then
+		-- Panel initialization precedes Export.lua autostarts. Wait for actual
+		-- simulation progress so child processes cannot inherit these sockets.
+		if not previousModelTime or now <= previousModelTime then return end
+		if not openSockets() then return end
+	end
 	if base.vaicom and base.vaicom.devicecontrol and base.vaicom.devicecontrol.busy then
 		local now = base.Export.LoGetModelTime and base.Export.LoGetModelTime() or 0
 		while #base.vaicom.devicecontrol.queue > 0 and base.vaicom.devicecontrol.queue[1].executeAt <= now do
@@ -895,11 +986,16 @@ local function vaicom_loop()
 				end
 			end
 		end
-	else
-		base.print("KILL VAICOM LOOP")
-		Gui.EnableHighSpeedUpdate(true) -- default = false Pene WIP run high speed true for testing
-		Gui.RemoveUpdateCallback(vaicom_loop)
-		end
+	end
+end
+local function vaicom_loop()
+	local ok, err = base.pcall(processVaicomFrame)
+	if not ok then
+		cancelPendingCommands()
+		closeSockets()
+		lifecycle.nextRetry = socket.gettime() + 1
+		lifecycleLog("Frame failed; restarting sockets: " .. errorMessage(err), true)
+	end
 end
 base.vaicom.config = {
 	sendaddress 		= "127.0.0.1", 
@@ -1810,31 +1906,35 @@ base.vaicom.devicecontrol = {
 }
 base.vaicom.init = {
 	start = function(self)	 
+		base.vaicom.init.stop()
+		lifecycleLog('Starting panel callback and sockets')
+		lifecycle.active = true
+		lifecycle.nextRetry = nil
+		lifecycle.callback = vaicom_loop
 		Gui.SetupApplicationUpdateCallback()
 		Gui.EnableHighSpeedUpdate(true)
 		Gui.AddUpdateCallback(vaicom_loop)
-		base.vaicom.sender = socket.try(socket.udp()) 
-		socket.try(base.vaicom.sender:setpeername(base.vaicom.config.sendaddress,base.vaicom.config.sendport))
-		socket.try(base.vaicom.sender:settimeout(base.vaicom.config.sendtimeout))
-		base.vaicom.receiver = socket.try(socket.udp()) 
-		socket.try(base.vaicom.receiver:setsockname(base.vaicom.config.receiveaddress,base.vaicom.config.receiveport))
-		socket.try(base.vaicom.receiver:settimeout(base.vaicom.config.receivetimeout))	
-		base.vaicom.relay = socket.try(socket.udp()) 
-		socket.try(base.vaicom.relay:setpeername(base.vaicom.config.relayaddress,base.vaicom.config.relayport))
-		socket.try(base.vaicom.relay:settimeout(base.vaicom.config.relaytimeout))
 end,
 	stop = function(self)
-		if base.vaicom.sender then
-			socket.try(base.vaicom.sender:close())
-			base.vaicom.sender = nil
+		if lifecycle.active then lifecycleLog('Stopping panel callback and sockets') end
+		lifecycle.active = false
+		if lifecycle.callback then
+			Gui.RemoveUpdateCallback(lifecycle.callback)
+			lifecycle.callback = nil
 		end
-		if base.vaicom.receiver then
-			socket.try(base.vaicom.receiver:close())
-			base.vaicom.receiver = nil
-		end
-		if base.vaicom.relay then
-			socket.try(base.vaicom.relay:close())
-			base.vaicom.relay = nil
-		end
+		closeSockets()
+		cancelPendingCommands()
+		lifecycle.lastModelTime = nil
+		lifecycle.lastUnit = nil
 	end,
 }
+
+-- DCS owns native panel teardown; release our resources before it clears data.
+local originalRelease = release
+if originalRelease == lifecycle.releaseWrapper then originalRelease = lifecycle.originalRelease end
+lifecycle.originalRelease = originalRelease
+function release(...)
+	base.vaicom.init.stop()
+	if originalRelease then return originalRelease(...) end
+end
+lifecycle.releaseWrapper = release

@@ -3546,6 +3546,7 @@ mod tests {
                 "speech",
                 "common",
                 "VAICOMPRO.export",
+                "KikiExport",
             ]
             .contains(&file.file_id)
             {
