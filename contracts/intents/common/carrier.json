@@ -212,15 +212,6 @@
       "vaicom_message_id": 4188
     },
     {
-      "id": "COMMS.CARRIER_REQUEST_LAUNCH",
-      "description": "Request catapult launch from ground crew over ICS",
-      "phrases": ["request launch", "request carrier launch"],
-      "vaicom_slug": "wMsgLeaderGroundRequestLaunch",
-      "vaicom_message_key": "wMsgLeaderGroundRequestLaunch",
-      "vaicom_message_id": 4182,
-      "routing_category": "ground"
-    },
-    {
       "id": "COMMS.CARRIER_REQUEST_MARSHALL",
       "description": "Request carrier inbound and marshal instructions",
       "phrases": ["request marshall", "request marshall instructions"],

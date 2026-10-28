@@ -3,6 +3,15 @@
   "routing_category": "ground",
   "intents": [
     {
+      "id": "COMMS.CARRIER_REQUEST_LAUNCH",
+      "description": "Request catapult launch from ground crew over ICS",
+      "phrases": ["request carrier launch"],
+      "vaicom_slug": "wMsgLeaderGroundRequestLaunch",
+      "vaicom_message_key": "wMsgLeaderGroundRequestLaunch",
+      "vaicom_message_id": 4182,
+      "routing_category": "ground"
+    },
+    {
       "id": "COMMS.GROUND_AIR_CONNECT",
       "description": "Request ground crew connect air supply",
       "phrases": ["ground air on", "connect air supply", "connect ground air"],

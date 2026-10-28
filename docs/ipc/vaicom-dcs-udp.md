@@ -130,7 +130,8 @@ not a claim of compatibility with every DCS release.
 Carrier takeoff and abort use ordinary ATC messages, as in DCS's legacy ship
 departure menu; actual availability depends on the simulator's carrier mode.
 The carrier-named launch intent is a compatibility alias for the existing
-ground-crew launch command. Its routing override requires ICS and ground
+ground-crew launch command. Its phrase belongs to the GroundCrew speech class
+so `chief request carrier launch` is available on ICS. Its routing requires ground
 validation, and sends `insert=false` with `[true]`, as specified by the F-14
 ground-crew menu. Requesting marshal instructions uses the carrier inbound
 message. Phrase-to-packet regressions and existing catalog/adapter parity

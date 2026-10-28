@@ -346,6 +346,52 @@ mod tests {
     }
 
     #[test]
+    fn ics_launch_alias_is_in_grammar_and_resolves_to_ground_crew() {
+        for (phrase, expected_intent) in [
+            (
+                "chief request carrier launch",
+                "COMMS.CARRIER_REQUEST_LAUNCH",
+            ),
+            ("chief request launch", "COMMS.GROUND_CAT_LAUNCH"),
+        ] {
+            let gm = test_grammar_manager();
+            let resolver = test_resolver();
+            let config = build_radio_session_start_config(
+                &ics_intercom_context(),
+                &gm,
+                &resolver.all_tokens(),
+                &resolver,
+            )
+            .unwrap();
+            assert!(
+                config.grammar_phrases.iter().any(|p| p == phrase),
+                "{phrase}"
+            );
+            let catalog = Arc::new(
+                IntentCatalog::load(&kiki_core::paths::resolve_intent_definitions_dir()).unwrap(),
+            );
+            let universal = crate::universal_resolver::UniversalResolver::new(resolver, catalog);
+            let result = universal.resolve(
+                phrase,
+                config.fallback_class,
+                Some(config.parser_config),
+                &gm,
+                config.require_explicit_recipient,
+            );
+            let crate::universal_resolver::UniversalResolveResult::Resolved {
+                intent_id,
+                resolved_class,
+                ..
+            } = result
+            else {
+                panic!("ICS launch phrase must resolve: {phrase}: {result:?}");
+            };
+            assert_eq!(intent_id, expected_intent);
+            assert_eq!(resolved_class, RecipientClass::GroundCrew);
+        }
+    }
+
+    #[test]
     fn ics_grammar_includes_jester_and_ground_crew() {
         let gm = test_grammar_manager();
         let resolver = test_resolver();
