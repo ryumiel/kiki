@@ -79,6 +79,18 @@ a separate change under
 
 ## Current Windows Build Strategy
 
+### DCS/VAICOM test isolation
+
+Ordinary Rust checks use test-owned loopback endpoints for VAICOM commands,
+state and events. DCS and VoiceAttack need not stop on the Windows runner,
+and fixture suites do not serialize around installed simulator ports.
+The [runtime test guide](../../crates/kiki-runtime/tests/README.md#parked-f-14b-taxi-command-bench)
+links the explicit controlled port-occupancy qualification command. Run that
+command on a host where it can own the sentinel ports; it fails on bind errors
+or test traffic reaching those sentinels and runs independent suite copies
+concurrently. These fixture results do not replace explicit live simulator
+qualification. The workflow file continues to own the required CI commands.
+
 ### Why Rust validation stays in one job
 
 Clippy, tests, the CLI build, OpenXR verification, and IPC verification all

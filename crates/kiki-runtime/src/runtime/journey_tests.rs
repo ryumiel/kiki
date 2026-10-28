@@ -200,9 +200,9 @@ impl CommandHarness {
     async fn start(fixture: ParkedFixture) -> Self {
         // Own the socket directly so malformed packets fail the test and there
         // is no detached capture worker. Bind before the production sender.
-        let capture = UdpSocket::bind(("127.0.0.1", kiki_dcs::vaicom::VAICOM_DEFAULT_PORT))
+        let capture = UdpSocket::bind("127.0.0.1:0")
             .await
-            .expect("command bench requires exclusive UDP 33491; stop DCS/other Kiki instances");
+            .expect("bind isolated command capture");
         let (command_tx, command_rx) = mpsc::channel(32);
         let (overlay_tx, _) = broadcast::channel(64);
         let runtime = CoreRuntime::new(command_tx, true, overlay_tx, None, None, None);
@@ -219,9 +219,9 @@ impl CommandHarness {
         let (radio_tx, _radio_rx) = mpsc::channel(32);
         let (shutdown, shutdown_rx) = broadcast::channel(1);
         let client = Arc::new(
-            VaicomClient::new()
+            VaicomClient::with_target(capture.local_addr().expect("capture address"))
                 .await
-                .expect("create production VAICOM client"),
+                .expect("create isolated VAICOM client"),
         );
         let stream = StreamBroadcaster::new(
             Box::new(kiki_dcs::dcs_bios::DcsBiosParser::new()),
@@ -414,7 +414,6 @@ async fn run_case(
 }
 
 #[tokio::test]
-#[serial_test::serial(vaicom_command_port)]
 async fn parked_taxi_preserves_explicit_recipient() {
     run_case(
         serde_json::json!("Bravo Tower"),
@@ -426,7 +425,6 @@ async fn parked_taxi_preserves_explicit_recipient() {
 }
 
 #[tokio::test]
-#[serial_test::serial(vaicom_command_port)]
 async fn parked_taxi_resolves_unit_for_case_insensitive_recipient() {
     run_case(
         serde_json::json!("bRaVo ToWeR"),
@@ -438,7 +436,6 @@ async fn parked_taxi_resolves_unit_for_case_insensitive_recipient() {
 }
 
 #[tokio::test]
-#[serial_test::serial(vaicom_command_port)]
 async fn parked_taxi_unknown_recipient_emits_no_command() {
     run_case(
         serde_json::json!("Missing Tower"),
@@ -450,7 +447,6 @@ async fn parked_taxi_unknown_recipient_emits_no_command() {
 }
 
 #[tokio::test]
-#[serial_test::serial(vaicom_command_port)]
 async fn parked_taxi_wrong_frequency_emits_no_command() {
     run_case(
         serde_json::json!("Bravo Tower"),
@@ -462,7 +458,6 @@ async fn parked_taxi_wrong_frequency_emits_no_command() {
 }
 
 #[tokio::test]
-#[serial_test::serial(vaicom_command_port)]
 async fn parked_taxi_implicit_recipient_keeps_default_selection() {
     // Existing no-explicit-target semantics: DCS selects the target (empty/0).
     run_case(serde_json::Value::Null, false, None, ("", 0)).await;
@@ -471,7 +466,6 @@ async fn parked_taxi_implicit_recipient_keeps_default_selection() {
 }
 
 #[tokio::test]
-#[serial_test::serial(vaicom_command_port)]
 async fn normalized_carrier_recipient_reaches_command_execution() {
     let mut fixture = fixture();
     let carrier = &mut fixture
@@ -528,5 +522,20 @@ async fn normalized_carrier_recipient_reaches_command_execution() {
     harness.stop().await;
     if let Err(panic) = result {
         std::panic::resume_unwind(panic);
+    }
+}
+
+#[tokio::test]
+async fn concurrent_command_harnesses_keep_recipient_packets_separate() {
+    for _ in 0..2 {
+        tokio::join!(
+            run_case(
+                serde_json::json!("Bravo Tower"),
+                false,
+                None,
+                ("Bravo Tower", 2002)
+            ),
+            run_case(serde_json::Value::Null, false, None, ("", 0)),
+        );
     }
 }

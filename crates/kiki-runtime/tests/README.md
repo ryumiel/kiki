@@ -11,17 +11,31 @@ cargo check -p kiki-runtime --no-default-features
 
 ## Parked F-14B Taxi Command Bench
 
-Stop DCS and other Kiki instances, then run from the repository root:
+Run from the repository root; DCS and VoiceAttack may remain running:
 
 ```powershell
-cargo test -p kiki-runtime --no-default-features --lib journey_tests --locked -- --test-threads=1
+cargo test -p kiki-runtime --no-default-features --lib journey_tests --locked
 ```
 
-The bench binds the production command destination, localhost UDP 33491,
-before creating the VAICOM client. A port conflict fails with a prerequisite
-message; it never skips a test. Tests also serialize access within this test
-binary. Run this command separately from other suites/processes that send
-VAICOM commands. No DCS, microphone, Vosk model, Rio, or desktop UI is needed.
+Each harness retains a loopback UDP listener bound to port `0` and passes its
+actual address to the VAICOM client. Tests and independent processes can run
+concurrently without sharing command destinations. Setup errors fail the test
+and never fall back to installed simulator endpoints. No DCS, microphone,
+Vosk model, Rio, or desktop UI is needed for this command.
+
+For controlled production-port occupancy and concurrent suite qualification,
+run [test-vaicom-isolation.ps1](../../../scripts/test-vaicom-isolation.ps1):
+
+```powershell
+pwsh -NoProfile -File scripts/test-vaicom-isolation.ps1
+```
+
+This explicit qualification command owns sentinel listeners and therefore needs
+the installed VAICOM ports free before it starts. Ordinary automated tests do
+not have that prerequisite. The sentinels remain bound while two copies of each
+affected suite run, fail on any received datagram, and release their sockets
+and owned child processes on failure. This proves transport isolation; it does
+not qualify live taxi, takeoff, or mission restart.
 
 `fixtures/f14b-parked-taxi.json` describes synthetic hot, parked F-14B state
 with two ATC recipients sharing a frequency. Frequencies in its VAICOM fields

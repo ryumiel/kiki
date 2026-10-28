@@ -13,9 +13,9 @@ pub use scenario::{Scenario, ScenarioLoadError, ScenarioLoader};
 pub use state_emitter::StateEmitter;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::Mutex;
 use tokio::net::UdpSocket;
-use tokio::sync::Notify;
+use tokio::task::JoinHandle;
 
 use log::warn;
 
@@ -26,8 +26,8 @@ use crate::vaicom::{VAICOM_DEFAULT_PORT, VAICOM_EVENTS_PORT, VAICOM_STATE_PORT};
 /// Mock VAICOM server for integration testing.
 pub struct VaicomMockServer {
     config: MockServerConfig,
-    running: Arc<AtomicBool>,
-    shutdown_notify: Arc<Notify>,
+    running: AtomicBool,
+    tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
 /// Configuration for the mock server.
@@ -58,8 +58,8 @@ impl VaicomMockServer {
     pub fn with_config(config: MockServerConfig) -> Self {
         Self {
             config,
-            running: Arc::new(AtomicBool::new(false)),
-            shutdown_notify: Arc::new(Notify::new()),
+            running: AtomicBool::new(false),
+            tasks: Mutex::new(Vec::new()),
         }
     }
 
@@ -69,30 +69,49 @@ impl VaicomMockServer {
     }
 
     pub async fn start(&self) -> Result<(), MockServerError> {
+        // Establish the socket before publishing readiness or spawning a task.
+        let socket = UdpSocket::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| MockServerError::BindFailed(e.to_string()))?;
+        let mut tasks = self.tasks.lock().unwrap();
         if self.running.swap(true, Ordering::SeqCst) {
             return Err(MockServerError::AlreadyRunning);
         }
-
         let scenario = self.config.scenario.clone().unwrap_or_default();
         let state_port = self.config.state_port;
         let heartbeat_interval = scenario.metadata.heartbeat_interval_ms;
-        let running = self.running.clone();
-        let shutdown = self.shutdown_notify.clone();
-
-        tokio::spawn(async move {
-            if let Err(e) =
-                run_state_sender(state_port, scenario, heartbeat_interval, running, shutdown).await
+        tasks.push(tokio::spawn(async move {
+            if let Err(e) = run_state_sender(socket, state_port, scenario, heartbeat_interval).await
             {
                 warn!("State sender error: {}", e);
             }
-        });
-
+        }));
         Ok(())
     }
 
+    /// Stops sending immediately. Use shutdown to also join owned tasks.
     pub fn stop(&self) {
-        if self.running.swap(false, Ordering::SeqCst) {
-            self.shutdown_notify.notify_waiters();
+        let tasks = self.tasks.lock().unwrap();
+        self.running.store(false, Ordering::SeqCst);
+        for task in tasks.iter() {
+            task.abort();
+        }
+    }
+
+    /// Stops and joins all sender tasks, including prior synchronous stops.
+    pub async fn shutdown(&self) {
+        let tasks = {
+            let mut tasks = self.tasks.lock().unwrap();
+            self.running.store(false, Ordering::SeqCst);
+            for task in tasks.iter() {
+                task.abort();
+            }
+            std::mem::take(&mut *tasks)
+        };
+        for task in tasks {
+            if let Err(error) = task.await {
+                assert!(error.is_cancelled(), "state sender failed: {error}");
+            }
         }
     }
 
@@ -114,37 +133,28 @@ impl Drop for VaicomMockServer {
 }
 
 async fn run_state_sender(
+    socket: UdpSocket,
     state_port: u16,
     scenario: Scenario,
     heartbeat_interval_ms: u64,
-    running: Arc<AtomicBool>,
-    shutdown: Arc<Notify>,
 ) -> Result<(), DcsError> {
-    let socket = UdpSocket::bind("0.0.0.0:0")
-        .await
-        .map_err(|source| DcsError::VaicomBind {
-            addr: "0.0.0.0:0".into(),
-            source,
-        })?;
     let target = format!("127.0.0.1:{}", state_port);
     let mut interval =
         tokio::time::interval(std::time::Duration::from_millis(heartbeat_interval_ms));
-
     loop {
-        tokio::select! {
-            _ = interval.tick() => {
-                if !running.load(Ordering::SeqCst) { break; }
-                for cid in 1..=12 {
-                    let chunk = build_chunk(cid, &scenario);
-                    if let Ok(json) = serde_json::to_vec(&chunk) {
-                        let _ = socket.send_to(&json, &target).await;
-                    }
-                }
-            }
-            _ = shutdown.notified() => { break; }
+        interval.tick().await;
+        for cid in 1..=12 {
+            let chunk = build_chunk(cid, &scenario);
+            let json = serde_json::to_vec(&chunk)?;
+            socket
+                .send_to(&json, &target)
+                .await
+                .map_err(|source| DcsError::VaicomSend {
+                    target: target.clone(),
+                    source,
+                })?;
         }
     }
-    Ok(())
 }
 
 fn build_chunk(cid: u32, scenario: &Scenario) -> StateChunk {

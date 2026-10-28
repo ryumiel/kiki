@@ -6,14 +6,21 @@ use kiki_dcs::vaicom::mock::{
 };
 use kiki_dcs::vaicom::protocol::VaicomCommand;
 use kiki_dcs::vaicom::state::VaicomState;
-use kiki_dcs::vaicom::{VAICOM_DEFAULT_PORT, VAICOM_EVENTS_PORT};
 
-use serial_test::serial;
 use tokio::net::UdpSocket;
 
-const TEST_STATE_PORT: u16 = 34492;
-const TEST_CMD_PORT: u16 = 34491;
-const TEST_EVENT_PORT: u16 = 45111;
+async fn state_fixture(
+    scenario: Option<kiki_dcs::vaicom::mock::Scenario>,
+) -> (VaicomMockServer, UdpSocket) {
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let config = MockServerConfig {
+        state_port: socket.local_addr().unwrap().port(),
+        cmd_port: 0,
+        event_port: 0,
+        scenario,
+    };
+    (VaicomMockServer::with_config(config), socket)
+}
 
 async fn load_scenario(name: &str) -> kiki_dcs::vaicom::mock::Scenario {
     let path = format!("tests/scenarios/{}.yaml", name);
@@ -21,23 +28,11 @@ async fn load_scenario(name: &str) -> kiki_dcs::vaicom::mock::Scenario {
 }
 
 #[tokio::test]
-#[serial]
 async fn test_state_freshness_with_heartbeat() {
     let scenario = load_scenario("minimal").await;
 
-    let config = MockServerConfig {
-        state_port: TEST_STATE_PORT,
-        cmd_port: TEST_CMD_PORT,
-        event_port: TEST_EVENT_PORT,
-        scenario: Some(scenario),
-    };
-
-    let server = VaicomMockServer::with_config(config);
+    let (server, socket) = state_fixture(Some(scenario)).await;
     server.start().await.expect("Failed to start mock server");
-
-    let socket = UdpSocket::bind(format!("127.0.0.1:{}", TEST_STATE_PORT))
-        .await
-        .expect("Failed to bind state listener");
 
     let mut buffer = [0u8; 65535];
     let mut state_buffer = StateBuffer::new();
@@ -58,7 +53,9 @@ async fn test_state_freshness_with_heartbeat() {
         }
     });
 
-    timeout.await.expect("Timeout waiting for heartbeat");
+    let result = timeout.await;
+    server.shutdown().await;
+    result.expect("Timeout waiting for heartbeat");
 
     assert!(
         received_heartbeat,
@@ -72,11 +69,10 @@ async fn test_state_freshness_with_heartbeat() {
         "State should not be stale after heartbeat"
     );
 
-    server.stop();
+    server.shutdown().await;
 }
 
 #[tokio::test]
-#[serial]
 async fn test_state_staleness_without_heartbeat() {
     let state = VaicomState::default();
     assert!(state.is_stale(), "Default state should be stale");
@@ -84,16 +80,15 @@ async fn test_state_staleness_without_heartbeat() {
 }
 
 #[tokio::test]
-#[serial]
 async fn test_command_capture() {
-    let receiver = CommandReceiver::start()
+    let mut receiver = CommandReceiver::start_on_port(0)
         .await
         .expect("Failed to start command receiver");
 
     let sender_socket = UdpSocket::bind("127.0.0.1:0")
         .await
         .expect("Failed to bind sender socket");
-    let target = format!("127.0.0.1:{}", VAICOM_DEFAULT_PORT);
+    let target = format!("127.0.0.1:{}", receiver.port());
 
     let cmd = VaicomCommand::RequestUpdate {
         client: "TEST_INTEGRATION".to_string(),
@@ -105,11 +100,18 @@ async fn test_command_capture() {
         .await
         .expect("Failed to send command");
 
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    let captured = tokio::time::timeout(Duration::from_secs(2), async {
+        while receiver.received_commands().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    receiver.shutdown().await;
+    captured.expect("command capture readiness");
 
     let received = receiver.received_commands();
     assert!(
-        !received.is_empty(),
+        received.len() == 1,
         "Should have received at least one command"
     );
 
@@ -123,16 +125,15 @@ async fn test_command_capture() {
 }
 
 #[tokio::test]
-#[serial]
 async fn test_command_capture_aicomms() {
-    let receiver = CommandReceiver::start()
+    let mut receiver = CommandReceiver::start_on_port(0)
         .await
         .expect("Failed to start command receiver");
 
     let sender_socket = UdpSocket::bind("127.0.0.1:0")
         .await
         .expect("Failed to bind sender socket");
-    let target = format!("127.0.0.1:{}", VAICOM_DEFAULT_PORT);
+    let target = format!("127.0.0.1:{}", receiver.port());
 
     let cmd = VaicomCommand::AiComms {
         command: 4105,
@@ -150,11 +151,18 @@ async fn test_command_capture_aicomms() {
         .await
         .expect("Failed to send command");
 
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    let captured = tokio::time::timeout(Duration::from_secs(2), async {
+        while receiver.received_commands().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    receiver.shutdown().await;
+    captured.expect("command capture readiness");
 
     let received = receiver.received_commands();
     assert!(
-        !received.is_empty(),
+        received.len() == 1,
         "Should have received the AiComms command"
     );
 
@@ -182,7 +190,6 @@ async fn test_command_capture_aicomms() {
 }
 
 #[tokio::test]
-#[serial]
 async fn test_event_injection() {
     let listener = UdpSocket::bind("127.0.0.1:0")
         .await
@@ -222,13 +229,12 @@ async fn test_event_injection() {
 }
 
 #[tokio::test]
-#[serial]
-async fn test_event_injection_default_port() {
-    let listener = UdpSocket::bind(format!("127.0.0.1:{}", VAICOM_EVENTS_PORT))
+async fn test_event_injection_explicit_destination() {
+    let listener = UdpSocket::bind("127.0.0.1:0")
         .await
-        .expect("Failed to bind event listener on default port");
+        .expect("Failed to bind isolated event listener");
 
-    let emitter = EventEmitter::new();
+    let emitter = EventEmitter::with_port(listener.local_addr().unwrap().port());
     let event = inject_radio_message(4162, "Tower, Victory 1-1, inbound", 100003, 300001);
 
     emitter
@@ -252,7 +258,6 @@ async fn test_event_injection_default_port() {
 }
 
 #[tokio::test]
-#[serial]
 async fn test_scenario_loading_minimal() {
     let scenario = load_scenario("minimal").await;
 
@@ -266,7 +271,6 @@ async fn test_scenario_loading_minimal() {
 }
 
 #[tokio::test]
-#[serial]
 async fn test_scenario_loading_carrier_approach() {
     let scenario = load_scenario("carrier_approach").await;
 
@@ -285,7 +289,6 @@ async fn test_scenario_loading_carrier_approach() {
 }
 
 #[tokio::test]
-#[serial]
 async fn test_scenario_loading_tanker_refuel() {
     let scenario = load_scenario("tanker_refuel").await;
 
@@ -302,36 +305,26 @@ async fn test_scenario_loading_tanker_refuel() {
 }
 
 #[tokio::test]
-#[serial]
 async fn test_mock_server_lifecycle() {
-    let server = VaicomMockServer::new();
+    let (server, _listener) = state_fixture(None).await;
 
     assert!(!server.is_running());
 
     server.start().await.expect("Failed to start");
     assert!(server.is_running());
 
-    server.stop();
+    server.shutdown().await;
     assert!(!server.is_running());
 }
 
 #[tokio::test]
-#[serial]
 async fn test_mock_server_double_start() {
-    let config = MockServerConfig {
-        state_port: TEST_STATE_PORT + 100,
-        cmd_port: TEST_CMD_PORT + 100,
-        event_port: TEST_EVENT_PORT + 100,
-        scenario: None,
-    };
-
-    let server = VaicomMockServer::with_config(config);
+    let (server, _listener) = state_fixture(None).await;
     server.start().await.expect("First start should succeed");
 
     let result = server.start().await;
+    server.shutdown().await;
     assert!(result.is_err(), "Second start should fail");
-
-    server.stop();
 }
 
 struct StateBuffer {
@@ -354,5 +347,103 @@ impl StateBuffer {
             last_update: self.last_heartbeat,
             ..Default::default()
         }
+    }
+}
+
+/// Each pair overlaps socket lifetimes and verifies all three VAICOM paths.
+#[tokio::test]
+async fn concurrent_fixtures_capture_only_their_own_packets() {
+    async fn run(identity: &str) {
+        let mut receiver = CommandReceiver::start_on_port(0).await.unwrap();
+        let address = (std::net::Ipv4Addr::LOCALHOST, receiver.port()).into();
+        let client = kiki_dcs::vaicom::VaicomClient::with_target(address)
+            .await
+            .unwrap();
+        let events = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let emitter = EventEmitter::with_port(events.local_addr().unwrap().port());
+        let mut scenario = kiki_dcs::vaicom::mock::Scenario::default();
+        scenario.chunk1.client = identity.into();
+        let (server, states) = state_fixture(Some(scenario)).await;
+        server.start().await.unwrap();
+        // Assertions run in an owned child so even a panic joins both workers.
+        let owned_identity = identity.to_string();
+        let assertions = tokio::spawn(async move {
+            client
+                .send_command(VaicomCommand::RequestUpdate {
+                    client: owned_identity.clone(),
+                    debug: false,
+                })
+                .await
+                .unwrap();
+            emitter
+                .inject_event(&inject_radio_message(4162, &owned_identity, 1, 2))
+                .await
+                .unwrap();
+            let mut bytes = [0; 65535];
+            let len = tokio::time::timeout(Duration::from_secs(2), events.recv(&mut bytes))
+                .await
+                .unwrap()
+                .unwrap();
+            let event: kiki_dcs::vaicom::protocol::RadioEvent =
+                serde_json::from_slice(&bytes[..len]).unwrap();
+            assert_eq!(event.text, owned_identity);
+            let len = tokio::time::timeout(Duration::from_secs(2), states.recv(&mut bytes))
+                .await
+                .unwrap()
+                .unwrap();
+            let chunk: serde_json::Value = serde_json::from_slice(&bytes[..len]).unwrap();
+            assert_eq!(chunk["client"], owned_identity);
+        })
+        .await;
+        let captured = tokio::time::timeout(Duration::from_secs(2), async {
+            while receiver.received_commands().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        server.shutdown().await;
+        receiver.shutdown().await;
+        assertions.unwrap();
+        captured.unwrap();
+        let packets = receiver.received_commands();
+        assert_eq!(packets.len(), 1);
+        assert!(
+            matches!(&packets[0], VaicomCommand::RequestUpdate { client, .. } if client == identity)
+        );
+    }
+    for _ in 0..3 {
+        tokio::join!(run("isolated-first"), run("isolated-second"));
+    }
+}
+
+#[tokio::test]
+async fn receiver_setup_failure_and_joined_shutdown_release_the_socket() {
+    for _ in 0..3 {
+        let mut receiver = CommandReceiver::start_on_port(0).await.unwrap();
+        let port = receiver.port();
+        assert!(CommandReceiver::start_on_port(port).await.is_err());
+        receiver.shutdown().await;
+        receiver.shutdown().await;
+        // Rebinding a released fixture port is a cleanup assertion, not discovery.
+        let socket = UdpSocket::bind(("127.0.0.1", port)).await.unwrap();
+        drop(socket);
+    }
+}
+
+#[tokio::test]
+async fn mock_shutdown_before_first_poll_and_restart_are_joined() {
+    let (server, listener) = state_fixture(None).await;
+    for _ in 0..3 {
+        server.start().await.unwrap();
+        server.stop();
+        server.start().await.unwrap();
+        server.shutdown().await;
+        assert!(!server.is_running());
+        let mut bytes = [0; 65535];
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), listener.recv(&mut bytes))
+                .await
+                .is_err()
+        );
     }
 }
