@@ -23,8 +23,20 @@ This is a **separate WebSocket pathway** from the Core-Rio IPC (port 7200). Kiki
 |-----------|-------|
 | Protocol | WebSocket (JSON + Binary) |
 | Endpoint | `ws://localhost:8080/audio` |
+| Runtime fallback endpoint | `ws://127.0.0.1:8080/` |
 | Direction | Desktop -> Rio |
 | Trigger | PTT joystick button press, plus fallback handoff on local-recognition miss |
+
+The fallback URL includes an explicit `/` before the authentication query.
+Omitting it can produce an invalid WebSocket HTTP request target when the token
+is appended. Rio accepts both the root and `/audio` paths.
+
+The Rust request-line regression runs in the normal suite. To additionally test
+the production sender against Rio's authenticated audio server on an ephemeral
+port, run `npm ci --prefix rio`, then
+`cargo test -p kiki-runtime --lib fallback_authenticated_sender_reaches_real_rio_transport -- --ignored`.
+This explicit integration test checks metadata, PCM bytes, and the final sentinel
+without connecting to a cloud provider; it requires Node and Rio dependencies.
 
 ## Message Format
 

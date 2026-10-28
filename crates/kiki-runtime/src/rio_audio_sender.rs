@@ -19,7 +19,7 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::RuntimeError;
 
 /// Default Rio WebSocket URL for audio fallback.
-pub const DEFAULT_RIO_URL: &str = "ws://127.0.0.1:8080";
+pub const DEFAULT_RIO_URL: &str = "ws://127.0.0.1:8080/";
 
 /// Fire-and-forget sender that forwards audio to Rio
 /// when local Vosk recognition fails or is unavailable.
@@ -385,5 +385,104 @@ mod tests {
         assert_eq!(&encoded[1..5], &24000u32.to_le_bytes());
         assert_eq!(encoded[5], 0x01);
         assert_eq!(&encoded[6..], &payload);
+    }
+
+    #[test]
+    fn fallback_authenticated_request_has_root_path() {
+        use tokio_tungstenite::tungstenite::{
+            client::IntoClientRequest, handshake::client::generate_request,
+        };
+        let url =
+            kiki_core::ipc_token::append_token_query(DEFAULT_RIO_URL, Some("fallback-test-token"));
+        let (bytes, _) = generate_request(url.into_client_request().unwrap()).unwrap();
+        let request = String::from_utf8(bytes).unwrap();
+        assert!(
+            request.starts_with("GET /?token=fallback-test-token HTTP/1.1\r\n"),
+            "{request}"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Node and npm ci --prefix rio; run explicitly with --ignored"]
+    async fn fallback_authenticated_sender_reaches_real_rio_transport() {
+        use std::process::Stdio;
+        use tokio::io::{AsyncBufReadExt, BufReader};
+
+        let rio = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rio");
+        let mut child = tokio::process::Command::new("node")
+            .args([
+                "-r",
+                "ts-node/register",
+                "tests/fixtures/fallback-audio-server.ts",
+            ])
+            .current_dir(rio)
+            .env("CORE_BIND_ADDR", "127.0.0.1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("Rio regression requires node and npm ci --prefix rio");
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let ready = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            while let Some(line) = lines.next_line().await.unwrap() {
+                if let Some(json) = line.strip_prefix("KIKI_TEST ") {
+                    let value: serde_json::Value = serde_json::from_str(json).unwrap();
+                    if value["kind"] == "ready" {
+                        return value;
+                    }
+                }
+            }
+            panic!("Rio fixture exited before listening");
+        })
+        .await
+        .expect("Rio fixture must start in time");
+        // Preserve the production default URL shape, changing only the port.
+        let url =
+            DEFAULT_RIO_URL.replace(":8080", &format!(":{}", ready["port"].as_u64().unwrap()));
+        let sender = RioAudioSender::new(url, Some(Arc::from("fallback-test-token")));
+        sender
+            .send_audio_for_recognition(
+                vec![123, -456, 789, -1024],
+                FallbackContext {
+                    session_id: "f14-fallback".into(),
+                    recipient_class: RecipientClass::ATC,
+                },
+            )
+            .unwrap();
+        let (metadata, audio) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let mut metadata = None;
+            let mut audio = None;
+            while let Some(line) = lines.next_line().await.unwrap() {
+                let Some(json) = line.strip_prefix("KIKI_TEST ") else {
+                    continue;
+                };
+                let value: serde_json::Value = serde_json::from_str(json).unwrap();
+                match value["kind"].as_str() {
+                    Some("metadata") => metadata = Some(value["value"].clone()),
+                    Some("audio") => audio = Some(value),
+                    _ => {}
+                }
+                if metadata.is_some() && audio.is_some() {
+                    break;
+                }
+            }
+            (metadata.unwrap(), audio.unwrap())
+        })
+        .await
+        .expect("authenticated production fallback must deliver its frames to Rio");
+        assert_eq!(metadata["type"], "fallback_audio");
+        assert_eq!(metadata["session_id"], "f14-fallback");
+        assert_eq!(metadata["recipient_class"], "ATC");
+        assert_eq!(audio["hex"], "7b0038fe150300fc");
+        assert_eq!(audio["final"], true);
+        assert_eq!(audio["context"]["is_fallback"], true);
+        assert_eq!(audio["context"]["recipient_category"], "ATC");
+        drop(child.stdin.take());
+        let status = tokio::time::timeout(std::time::Duration::from_secs(5), child.wait())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(status.success());
     }
 }

@@ -61,6 +61,7 @@ $fixtures = [ordered]@{
     "flight attack air defenses"   = "structured_flight_attack_air_defenses_24k"
 
     # Dynamic radio-session grammar fixtures (recipient + optional sender + message)
+    "tower enfield one one request takeoff" = "dynamic_atc_tower_enfield_one_one_request_takeoff_24k"
     "arco approaching for refuel"      = "dynamic_tanker_arco_approaching_for_refuel_24k"
     "arco colt approaching for refuel" = "dynamic_tanker_arco_colt_approaching_for_refuel_24k"
     "arco one one approaching for refuel" = "dynamic_tanker_arco_one_one_approaching_for_refuel_24k"

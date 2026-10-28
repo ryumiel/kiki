@@ -208,6 +208,125 @@ mod tests {
             .expect("recipient resolver should load")
     }
 
+    fn parked_f14_atc_context() -> RadioContext {
+        RadioContext {
+            radio_index: 2,
+            radio_name: Some("VHF/UHF ARC-182".into()),
+            frequency_mhz: Some(125.0),
+            player_callsign: Some("Enfield11".into()),
+            recipient: Some("Khanskaya".into()),
+            recipient_category: Some("ATC".into()),
+            recipients_on_frequency: vec![("Khanskaya".into(), "ATC".into())],
+            is_intercom: false,
+        }
+    }
+
+    #[test]
+    fn f14_atc_role_address_keeps_live_recipient_and_sender() {
+        let gm = test_grammar_manager();
+        let resolver = test_resolver();
+        let context = parked_f14_atc_context();
+        let config = build_radio_session_start_config(&context, &gm, &[], &resolver).unwrap();
+        let phrase = "tower enfield one one request takeoff";
+        assert!(config.grammar_phrases.iter().any(|p| p == phrase));
+        assert!(config
+            .grammar_phrases
+            .iter()
+            .any(|p| p == "khanskaya enfield one one request takeoff"));
+        assert!(!config
+            .grammar_phrases
+            .iter()
+            .any(|p| p == "request takeoff" || p == "tower request takeoff"));
+        assert!(config.require_explicit_recipient);
+
+        let catalog = Arc::new(
+            IntentCatalog::load(&kiki_core::paths::resolve_intent_definitions_dir()).unwrap(),
+        );
+        let universal = crate::universal_resolver::UniversalResolver::new(resolver, catalog);
+        let result = universal.resolve(
+            phrase,
+            config.fallback_class,
+            Some(config.parser_config),
+            &gm,
+            config.require_explicit_recipient,
+        );
+        let crate::universal_resolver::UniversalResolveResult::Resolved {
+            intent_id,
+            resolved_class,
+            command,
+        } = result
+        else {
+            panic!("role-addressed request must resolve");
+        };
+        assert_eq!(intent_id, "COMMS.ATC_REQUEST_TAKEOFF");
+        let recognition = crate::RecognitionResult::DispatchedStructured {
+            intent_id,
+            resolved_class,
+            command: *command,
+            session_id: Some("f14-role".into()),
+        };
+        let payload =
+            crate::structured_payload::build_dispatch_payload(&recognition, &context).unwrap();
+        assert!(!payload.skip_dispatch);
+        let payload = payload.payload.unwrap();
+        assert_eq!(payload["recipient"], "Khanskaya");
+        assert_eq!(payload["recipient_class"], "ATC");
+        assert_eq!(payload["sender_token"], "enfield");
+        assert_eq!(payload["sender_suffix"], "11");
+
+        // The release context can change after recognition starts. A generic
+        // role must not retain the previously selected first recipient.
+        let mut changed = context;
+        changed
+            .recipients_on_frequency
+            .push(("Batumi".into(), "ATC".into()));
+        let payload =
+            crate::structured_payload::build_dispatch_payload(&recognition, &changed).unwrap();
+        assert!(payload.skip_dispatch);
+
+        changed.recipients_on_frequency.clear();
+        assert!(
+            crate::structured_payload::build_dispatch_payload(&recognition, &changed)
+                .unwrap()
+                .skip_dispatch
+        );
+        changed
+            .recipients_on_frequency
+            .push(("Stennis".into(), "Carrier".into()));
+        assert!(
+            crate::structured_payload::build_dispatch_payload(&recognition, &changed)
+                .unwrap()
+                .skip_dispatch
+        );
+
+        // A stale convenience field must not replace the actual unique ATC.
+        changed.recipients_on_frequency = vec![("Batumi".into(), "ATC".into())];
+        let dispatch =
+            crate::structured_payload::build_dispatch_payload(&recognition, &changed).unwrap();
+        assert!(!dispatch.skip_dispatch);
+        assert_eq!(dispatch.payload.unwrap()["recipient"], "Batumi");
+    }
+
+    #[test]
+    fn f14_atc_ambiguous_frequency_keeps_callsign_addressing() {
+        let gm = test_grammar_manager();
+        let resolver = test_resolver();
+        let mut context = parked_f14_atc_context();
+        context
+            .recipients_on_frequency
+            .push(("Batumi".into(), "ATC".into()));
+        let config = build_radio_session_start_config(&context, &gm, &[], &resolver).unwrap();
+        assert!(!config
+            .grammar_phrases
+            .iter()
+            .any(|p| p.starts_with("tower ")));
+        assert!(config
+            .grammar_phrases
+            .iter()
+            .any(|p| p == "batumi enfield one one request takeoff"));
+        assert!(config.require_explicit_recipient);
+    }
+
     /// Simulate an ICS intercom session: freq=0.0, two recipients —
     /// Jester (AI RIO) and Ground Crew — as injected by the world model.
     fn ics_intercom_context() -> RadioContext {
