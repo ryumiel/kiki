@@ -256,7 +256,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_unverified_command_returns_error() {
-        let client = VaicomClient::new().await.expect("client init");
+        let capture = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let client = VaicomClient::with_target(capture.local_addr().unwrap())
+            .await
+            .expect("client init");
         let result = execute_command(&client, JesterCommand::InternalTestUnverified).await;
         match result {
             Err(JesterError::Unverified { intent_id }) => {

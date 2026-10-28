@@ -73,6 +73,18 @@ impl CommandReceiver {
         })
     }
 
+    /// Cancels and joins the receiver, releasing its socket before returning.
+    pub async fn shutdown(&mut self) {
+        if let Some(handle) = self.handle.as_mut() {
+            handle.abort();
+            let result = handle.await;
+            if let Err(error) = result {
+                assert!(error.is_cancelled(), "command receiver failed: {error}");
+            }
+        }
+        self.handle = None;
+    }
+
     /// Returns the port the receiver is listening on.
     pub fn port(&self) -> u16 {
         self.port
@@ -101,7 +113,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_command_receiver_captures_commands() {
-        let receiver = CommandReceiver::start_on_port(0)
+        let mut receiver = CommandReceiver::start_on_port(0)
             .await
             .expect("Failed to start receiver");
         let port = receiver.port();
@@ -123,6 +135,7 @@ mod tests {
             attempts += 1;
         }
 
+        receiver.shutdown().await;
         let received = receiver.received_commands();
         assert!(!received.is_empty(), "No commands received after 500ms");
 

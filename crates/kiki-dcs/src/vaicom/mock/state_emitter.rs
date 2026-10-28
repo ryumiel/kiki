@@ -11,12 +11,13 @@ pub struct StateEmitter {
 
 impl StateEmitter {
     pub async fn new(target_port: u16) -> Result<Self, DcsError> {
-        let socket = UdpSocket::bind("0.0.0.0:0")
-            .await
-            .map_err(|source| DcsError::VaicomBind {
-                addr: "0.0.0.0:0".into(),
-                source,
-            })?;
+        let socket =
+            UdpSocket::bind("127.0.0.1:0")
+                .await
+                .map_err(|source| DcsError::VaicomBind {
+                    addr: "127.0.0.1:0".into(),
+                    source,
+                })?;
         let target = format!("127.0.0.1:{}", target_port);
         Ok(Self { socket, target })
     }
@@ -64,7 +65,10 @@ mod tests {
 
     #[tokio::test]
     async fn test_state_emitter_json_shape() {
-        let emitter = StateEmitter::new(33492).await.unwrap();
+        let listener = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let emitter = StateEmitter::new(listener.local_addr().unwrap().port())
+            .await
+            .unwrap();
         let mut scenario = Scenario::default();
         scenario.chunk1.client = "TEST_CLIENT".to_string();
         scenario.chunk2.playercallsign = Some("Viper 1-1".to_string());

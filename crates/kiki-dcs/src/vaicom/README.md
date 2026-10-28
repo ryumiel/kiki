@@ -77,9 +77,30 @@ Representative entry points are listed below; [the module exports](mod.rs) own t
   precedence; lookup returns the original recipient so execution retains its
   unit ID, radio frequency, and VAICOM category.
 
+## Automated Test Fixtures
+
+[VaicomClient](client.rs) retains production defaults in `new()` and accepts
+an explicit socket address through `with_target()`. Test callers bind and retain
+a loopback listener on port `0`, then pass its actual address; invalid destination
+port `0` fails without production fallback. The explicit constructor binds its
+source socket to loopback in the destination's address family.
+
+[CommandReceiver](mock/command_receiver.rs) supports `start_on_port(0)` and
+joined `shutdown()`. [VaicomMockServer](mock/mod.rs) binds before returning from
+`start()` and owns all sender tasks; `shutdown()` cancels and joins them,
+including tasks previously cancelled by synchronous `stop()`. Drop cancels
+workers as a failure fallback. Callers keep state/event destination listeners
+alive until worker shutdown; mock configuration uses explicit state destinations.
+
+[Integration tests](../../tests/vaicom_integration.rs) check command/event/state
+separation across concurrent fixtures, occupied-fixture bind failures, and
+repeated joined shutdown. The [runtime bench](../../../kiki-runtime/tests/README.md#parked-f-14b-taxi-command-bench)
+adds the real queue and executor path and links controlled production-port
+occupancy qualification. Automated tests require no installed simulator endpoints.
+
 ## Key Constraints
 
-- The VAICOM Pro application must not run at the same time as Kiki.
+- For live operation, the VAICOM Pro application must not run at the same time as Kiki.
 - DCS must have the VAICOM Lua scripts installed, either through the patcher
   workflow or an equivalent installation path.
 - Jester radio tuning remains channel-based through PROXY commands. See

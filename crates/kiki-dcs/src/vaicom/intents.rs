@@ -264,7 +264,10 @@ mod tests {
             .unwrap();
 
         rt.block_on(async {
-            let mock_client = VaicomClient::new().await.unwrap();
+            let capture = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let mock_client = VaicomClient::with_target(capture.local_addr().unwrap())
+                .await
+                .unwrap();
             let result = execute_comm_intent(
                 &mock_client,
                 &catalog,
@@ -343,7 +346,10 @@ mod tests {
             .unwrap();
 
         rt.block_on(async {
-            let mock_client = VaicomClient::new().await.unwrap();
+            let capture = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let mock_client = VaicomClient::with_target(capture.local_addr().unwrap())
+                .await
+                .unwrap();
             let result = execute_comm_intent(
                 &mock_client,
                 &catalog,
@@ -383,7 +389,10 @@ mod tests {
             .unwrap();
 
         rt.block_on(async {
-            let mock_client = VaicomClient::new().await.unwrap();
+            let capture = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let mock_client = VaicomClient::with_target(capture.local_addr().unwrap())
+                .await
+                .unwrap();
             let result = execute_comm_intent(
                 &mock_client,
                 &catalog,
@@ -424,7 +433,10 @@ mod tests {
             .unwrap();
 
         rt.block_on(async {
-            let mock_client = VaicomClient::new().await.unwrap();
+            let capture = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let mock_client = VaicomClient::with_target(capture.local_addr().unwrap())
+                .await
+                .unwrap();
             let result = execute_comm_intent(
                 &mock_client,
                 &catalog,
@@ -461,7 +473,10 @@ mod tests {
             .unwrap();
 
         rt.block_on(async {
-            let mock_client = VaicomClient::new().await.unwrap();
+            let capture = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let mock_client = VaicomClient::with_target(capture.local_addr().unwrap())
+                .await
+                .unwrap();
             let result = execute_comm_intent(
                 &mock_client,
                 &catalog,

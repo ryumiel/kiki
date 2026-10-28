@@ -10,13 +10,37 @@ pub struct VaicomClient {
 
 impl VaicomClient {
     pub async fn new() -> Result<Self, DcsError> {
-        let socket = UdpSocket::bind("0.0.0.0:0")
+        Self::connect("0.0.0.0:0", ([127, 0, 0, 1], VAICOM_DEFAULT_PORT).into()).await
+    }
+
+    /// Connects to an explicit endpoint without falling back to production ports.
+    /// Callers retain ownership of the listener while passing its bound address.
+    pub async fn with_target(target: std::net::SocketAddr) -> Result<Self, DcsError> {
+        if target.port() == 0 {
+            return Err(DcsError::VaicomConnect {
+                addr: target.to_string(),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "destination port must be nonzero",
+                ),
+            });
+        }
+        let bind = if target.is_ipv4() {
+            "127.0.0.1:0"
+        } else {
+            "[::1]:0"
+        };
+        Self::connect(bind, target).await
+    }
+
+    async fn connect(bind: &str, target: std::net::SocketAddr) -> Result<Self, DcsError> {
+        let socket = UdpSocket::bind(bind)
             .await
             .map_err(|source| DcsError::VaicomBind {
-                addr: "0.0.0.0:0".into(),
+                addr: bind.into(),
                 source,
             })?;
-        let target = format!("127.0.0.1:{}", VAICOM_DEFAULT_PORT);
+        let target = target.to_string();
         socket
             .connect(&target)
             .await
@@ -94,8 +118,32 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn explicit_target_round_trip_and_invalid_target() {
+        let listener = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let target = listener.local_addr().unwrap();
+        let client = VaicomClient::with_target(target).await.unwrap();
+        assert_eq!(client.socket.peer_addr().unwrap(), target);
+        client.send_request_update().await.unwrap();
+        let mut bytes = [0; 1024];
+        let len =
+            tokio::time::timeout(std::time::Duration::from_secs(2), listener.recv(&mut bytes))
+                .await
+                .unwrap()
+                .unwrap();
+        assert!(matches!(
+            serde_json::from_slice::<VaicomCommand>(&bytes[..len]).unwrap(),
+            VaicomCommand::RequestUpdate { .. }
+        ));
+        // Invalid configuration must fail before a socket can send to any fallback.
+        assert!(VaicomClient::with_target("127.0.0.1:0".parse().unwrap())
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
     async fn test_client_command_serialization() {
-        let client_res = VaicomClient::new().await;
+        let listener = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let client_res = VaicomClient::with_target(listener.local_addr().unwrap()).await;
         assert!(client_res.is_ok());
         let _client = client_res.unwrap();
 
