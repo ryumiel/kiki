@@ -24,6 +24,7 @@ Load the guidance relevant to the work you are doing; these links are not a mand
 
 ## How to test
 - For documentation work, run `npm run validate:docs`.
+- For communication command verification policy, see [CONTRIBUTING.md](CONTRIBUTING.md#communication-command-verification).
 - For full local validation before pushing, run `npm run validate:local`; for offline macOS preparation, use `npm run validate:macos-preparation` as described in [the macOS guide](docs/getting-started.md#offline-macos-preparation).
 - Focused module commands are listed in [getting started](docs/getting-started.md#running-tests).
 
