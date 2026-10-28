@@ -20,7 +20,7 @@ actual `CoreRuntime`, the production connection handler, and Core dispatch to pr
 payload rejection plus start, duplicate-start rejection, advance, abort, and terminal-transition
 rejection with response trace, version, state, and suggestion assertions. That native fixture
 does not start a Core process, contact telemetry, or exercise the external Rio IPC endpoint;
-Mode 1 remains the external-process round-trip and authentication-adapter proof.
+Mode 1 exercises the real Rust CoreRuntime and production WebSocket handler in a test-owned subprocess.
 
 The [test client](utils/ws-test-client.ts) logs response-schema validation failures as warnings
 and still returns the response. Passing therefore does not establish full request/response schema
@@ -33,18 +33,30 @@ and Core decides whether tokenless IPC is permitted. There is no authentication 
 `connect()` only means the client handshake was sent, while each correlated tool response proves
 an authenticated round trip.
 
-Mode 1 awaits its Core reachability preflight before registering the suite. It skips only when the
-endpoint is unreachable. A reachable Core that rejects the configured or deliberately invalid
-credential fails its named assertion instead of becoming a skip. DCS execution still requires
-separate qualification even when the IPC assertions run.
+Mode 1 starts a private Rust runtime test subprocess through
+[`core-fixture.ts`](utils/core-fixture.ts). The child binds and retains a loopback TCP
+listener on port `0`, reports its address after setup, and accepts a fixture-only token.
+The client receives both values explicitly. Setup errors fail the suite; they never select
+an installed Core. Every IPC and invalid-token assertion runs without DCS or a running Core.
+The fixture starts no telemetry listeners or VAICOM sender. It dispatches through the real
+CoreRuntime with synthetic empty world state; a valid blocked response is still a pass.
+The [runtime command bench](../../../crates/kiki-runtime/tests/README.md#parked-f-14b-taxi-command-bench)
+separately proves the queue, executor and serialized UDP command path.
 
 **Targeted invocation**:
 ```bash
-KIKI_IPC_TOKEN=<fixture-token> npm test -- ipc-chain.test.ts
+npm test -- ipc-chain.test.ts
 ```
 
-Run Core with the same fixture token for the authenticated success and invalid-token rejection
-assertions. The tests do not print the token.
+Cargo and the Rust workspace prerequisites are required. The helper builds the private
+runtime test executable, waits for a bounded readiness record, and closes stdin and waits
+for child shutdown on teardown. Connection handlers are signalled and joined. Readiness,
+authentication and child-exit failures are test failures; there is no availability skip.
+
+For deliberate live IPC qualification only, set `KIKI_E2E_LIVE_CORE=1` together with an
+explicit `CORE_WS_URL` and nonempty `KIKI_IPC_TOKEN`. The helper then uses that supplied
+endpoint and does not own or stop its process. A live request can execute simulator commands;
+ordinary tests never enable this mode merely because an installed Core is reachable.
 
 ---
 
@@ -97,13 +109,12 @@ npm test -- xai-intent.test.ts
 
 **What it tests**:
 - xAI intent recognition phase (skipped if `XAI_API_KEY` unavailable)
-- IPC execution phase (requires Core running)
+- IPC phase against a separate owned Rust Core fixture
 - Per-scenario result recording (success/skip/fail)
 - Scenario filtering by mode (`modes: ["regression", "xai", "ipc"]`)
 
 **Prerequisites**:
-- Rust Core running on `ws://127.0.0.1:7200`
-- DCS World active
+- Cargo and the Rust workspace prerequisites; no running Core or DCS is required
 - `XAI_API_KEY` optional (tests skip xAI phase if unavailable)
 
 **Scenario format**: the loader parses one JSON `TestScenario` object with
@@ -246,9 +257,9 @@ Jester tools are absent from the experiment and production conversation catalogs
 scenarios and manual device qualification are separate from provider tool coverage.
 
 ### CI/CD Runnability
-- **Mode 1 (IPC Chain)**: Requires Core running; not suitable for headless CI without Docker/container setup
+- **Mode 1 (IPC Chain)**: Uses an owned ephemeral Rust Core fixture; no installed service is contacted
 - **Mode 2 (xAI Intent)**: Requires `XAI_API_KEY` and network access; skipped in CI by default
-- **Mode 3 (Regression)**: Phases are skipped gracefully if prerequisites unavailable; safe for CI with partial results
+- **Mode 3 (Regression)**: IPC assertions use an owned fixture and fail on setup errors; optional provider phases retain their stated prerequisites
 - **Mode 4 (Audio Pipeline)**: Uses test-owned loopback sockets and fixture-only provider
   configuration; no cloud service is contacted. Environments that forbid loopback listeners
   cannot run this proof and should report that infrastructure limitation.
@@ -264,11 +275,15 @@ describe.skipIf(!process.env.XAI_API_KEY)("xAI Intent Recognition", () => {
 
 ## Environment Variables
 
+Fixture selection and explicit live-target requirements are owned by
+[`core-fixture.ts`](utils/core-fixture.ts); the table below is a selected guide.
+
 | Variable | Required | Purpose |
 |----------|----------|---------|
 | `XAI_API_KEY` | Mode 2 | xAI Grok Realtime API authentication |
-| `CORE_WS_URL` | Optional | Override Core WebSocket URL (default: `ws://127.0.0.1:7200`) |
-| `KIKI_IPC_TOKEN` | Optional | Core IPC token for Mode 1 and its client handshake; use the same fixture value for Core and the test process |
+| `KIKI_E2E_LIVE_CORE` | Explicit live IPC only | Set to `1` to use the supplied live target instead of the owned fixture |
+| `CORE_WS_URL` | Live IPC only | Explicit target URL; required in live mode, unused by ordinary IPC fixtures |
+| `KIKI_IPC_TOKEN` | Live IPC only | Required credential for the explicitly selected live Core; ordinary fixtures generate their own token |
 | `CORE_BIND_ADDR` | Optional | Override bind address for the Rust Core and rio WebSocket servers (Agent WS, Audio WS). **IPv4 only** (e.g. `127.0.0.1`, `0.0.0.0`). IPv6 is not supported. Default: `127.0.0.1`. Set to `0.0.0.0` for WSL ↔ Windows cross-network access. |
 
 All variables are loaded automatically from the repo-root `.env` file via the vitest setup (`tests/setup.ts`).
@@ -277,13 +292,11 @@ All variables are loaded automatically from the repo-root `.env` file via the vi
 
 ## Troubleshooting
 
-### "Address in use" error
-If you see "Address in use" when running tests, a zombie Core process is holding the port:
-```bash
-# Kill zombie processes
-pkill -f kiki-cli
-pkill -f bun
-```
+### Fixture startup or shutdown failure
+
+Keep Cargo and native build prerequisites available. Ordinary IPC fixtures bind port `0`
+and never reuse installed endpoints. Treat a readiness timeout, build failure or unjoined
+child as a test failure; do not stop unrelated Core, DCS or VoiceAttack processes to retry.
 
 ### xAI timeout
 If xAI tests timeout, check:
@@ -291,15 +304,11 @@ If xAI tests timeout, check:
 2. Network access to xAI API is available
 3. Increase timeout in test (default: 30s for positive, 10s for negative)
 
-### Core connectivity
-If IPC tests fail with "connection refused":
-1. Ensure Core is running: `cargo run --bin kiki-cli`
-2. Verify Core is listening on `ws://127.0.0.1:7200`
-3. Check firewall rules allow localhost connections
+### Explicit live Core connectivity
 
-If a reachable authenticated Core closes Mode 1 before a response, confirm that the Core process
-and test process use the same non-empty `KIKI_IPC_TOKEN`. That close is an authentication failure,
-not an optional-preflight skip.
+When deliberately using live IPC mode, confirm the explicitly supplied URL and token match
+the selected Core. Authentication rejection remains a failure. Ordinary fixture tests do not
+need these settings and do not inspect installed services.
 
 ### WSL2 cross-network access
 WSL2 (default NAT mode) uses a separate network stack from Windows.

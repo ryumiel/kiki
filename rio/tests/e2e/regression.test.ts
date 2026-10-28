@@ -18,7 +18,8 @@ import {
   type Intent,
   type ToolResponse,
 } from "../../src/contracts/index";
-import { checkCoreConnectivity, checkXaiApiKey } from "./utils/preflight";
+import { type CoreFixture, startCoreFixture } from "./utils/core-fixture";
+import { checkXaiApiKey } from "./utils/preflight";
 import { WsTestClient } from "./utils/ws-test-client";
 import {
   type FunctionCallResult,
@@ -61,19 +62,15 @@ function recordResult(r: PhaseResult): void {
 describe("Mode 3: Regression Harness", () => {
   let wsClient: WsTestClient | null = null;
   let xaiClient: XaiTestClient | null = null;
-  let coreAvailable = false;
+  let core: CoreFixture;
   let xaiAvailable = false;
 
   beforeAll(async () => {
-    coreAvailable = await checkCoreConnectivity();
+    core = await startCoreFixture();
     xaiAvailable = checkXaiApiKey();
 
-    if (coreAvailable) {
-      wsClient = new WsTestClient();
-      await wsClient.connect();
-    } else {
-      console.log("[regression] Core unavailable — IPC phases will be skipped");
-    }
+    wsClient = new WsTestClient(core.url, { authToken: core.token });
+    await wsClient.connect();
 
     if (xaiAvailable) {
       xaiClient = new XaiTestClient();
@@ -83,10 +80,11 @@ describe("Mode 3: Regression Harness", () => {
         "[regression] XAI_API_KEY not set — xAI phases will be skipped",
       );
     }
-  }, 60_000);
+  }, 180_000);
 
-  afterAll(() => {
+  afterAll(async () => {
     wsClient?.disconnect();
+    await core?.close();
     xaiClient?.disconnect();
 
     const total = results.length;
@@ -110,17 +108,6 @@ describe("Mode 3: Regression Harness", () => {
 
     describe(tc.name, () => {
       it("IPC phase", async () => {
-        if (!coreAvailable) {
-          recordResult({
-            caseName: tc.name,
-            phase: "ipc",
-            passed: false,
-            skipped: true,
-            skipReason: "Core unavailable",
-          });
-          return;
-        }
-
         const intent = tc.expected_intent as Intent;
         const payload = tc.ipc_payload ?? {};
 

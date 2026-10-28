@@ -513,7 +513,9 @@ iOS/LAN qualification with their limits. Unix remains the default.
 ### Running Tests
 
 Automated DCS/VAICOM fixtures use retained test-owned loopback endpoints;
-DCS and VoiceAttack may remain running during local validation. Independent
+DCS and VoiceAttack may remain running during local validation. Rio IPC chain
+and regression assertions use separate test-owned Rust Core subprocesses;
+installed Core reachability never enables live mode automatically. Independent
 fixture instances can run concurrently. See the
 [runtime test guide](../crates/kiki-runtime/tests/README.md#parked-f-14b-taxi-command-bench)
 for the isolated command bench and controlled port-occupancy qualification.

@@ -467,6 +467,92 @@ mod tests {
     use tokio::time::{timeout, Duration};
     use tokio_tungstenite::{connect_async, tungstenite::Message};
 
+    /// Private subprocess peer for Rio E2E. No installed network endpoint is used.
+    #[tokio::test]
+    async fn rio_e2e_fixture_peer() {
+        use std::io::Write;
+        let peer = std::env::var("KIKI_RIO_E2E_PEER").as_deref() == Ok("1");
+        let token = if peer {
+            std::env::var("KIKI_RIO_E2E_TOKEN").expect("fixture token required")
+        } else {
+            "fixture-self-test".into()
+        };
+        assert!(!token.is_empty());
+        let data = tempfile::tempdir().unwrap();
+        let (command_tx, _command_rx) = mpsc::channel(32);
+        let (overlay_tx, _) = broadcast::channel(256);
+        let runtime = Arc::new(RwLock::new(CoreRuntime::new(
+            command_tx,
+            false,
+            overlay_tx.clone(),
+            Some(data.path().into()),
+            None,
+            None,
+        )));
+        let world_model = Arc::new(RwLock::new(WorldModel::default()));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (shutdown, _) = broadcast::channel(8);
+        let (transcript_tx, _) = broadcast::channel(8);
+        let (rio_status_tx, _) = broadcast::channel(8);
+        let connections = Arc::new(RioConnections::new(Arc::new(AtomicBool::new(false))));
+        let network = Arc::new(NetworkConfig {
+            ws_port: address.port(),
+            http_port: 0,
+            audio_ws_port: 0,
+            ..NetworkConfig::default()
+        });
+        if peer {
+            println!(
+                "KIKI_RIO_E2E_READY {}",
+                serde_json::json!({"url": format!("ws://{address}")})
+            );
+            std::io::stdout().flush().unwrap();
+        }
+        let stop = async {
+            if peer {
+                tokio::task::spawn_blocking(|| {
+                    let mut line = String::new();
+                    std::io::stdin().read_line(&mut line).unwrap();
+                })
+                .await
+                .unwrap();
+            }
+        };
+        tokio::pin!(stop);
+        let mut tasks = tokio::task::JoinSet::new();
+        loop {
+            tokio::select! {
+                _ = &mut stop => break,
+                accepted = listener.accept() => {
+                    let (stream, _) = accepted.unwrap();
+                    tasks.spawn(handle_rio_connection(stream, WsConnectionDeps {
+                        runtime: runtime.clone(), world_model: world_model.clone(),
+                        shutdown: shutdown.subscribe(), overlay_rx: overlay_tx.subscribe(),
+                        transcript_tx: transcript_tx.clone(), rio_status_tx: rio_status_tx.clone(),
+                        rio_connections: connections.clone(), expected_token: Some(Arc::from(token.as_str())),
+                        response_failure: None, audio_ws_bound: Arc::new(AtomicBool::new(false)),
+                        network: network.clone(),
+                    }));
+                }
+            }
+        }
+        drop(listener);
+        let _ = shutdown.send(());
+        if timeout(Duration::from_secs(3), async {
+            while let Some(result) = tasks.join_next().await {
+                result.unwrap();
+            }
+        })
+        .await
+        .is_err()
+        {
+            tasks.abort_all();
+            while tasks.join_next().await.is_some() {}
+            panic!("fixture connections did not shut down");
+        }
+    }
+
     fn test_runtime_and_world_model() -> (Arc<RwLock<CoreRuntime>>, Arc<RwLock<WorldModel>>) {
         let (command_tx, _command_rx) = mpsc::channel(8);
         let (overlay_tx, _overlay_rx) = broadcast::channel(256);

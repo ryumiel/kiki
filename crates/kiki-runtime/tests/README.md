@@ -32,8 +32,8 @@ pwsh -NoProfile -File scripts/test-vaicom-isolation.ps1
 
 This explicit qualification command owns sentinel listeners and therefore needs
 the installed VAICOM ports free before it starts. Ordinary automated tests do
-not have that prerequisite. The sentinels remain bound while two copies of each
-affected suite run, fail on any received datagram, and release their sockets
+not have that prerequisite. The UDP and Core control TCP sentinels remain bound while two copies of each
+affected Rust suite and Rio IPC suite run, fail on any datagram or TCP connection, and release their sockets
 and owned child processes on failure. This proves transport isolation; it does
 not qualify live taxi, takeoff, or mission restart.
 

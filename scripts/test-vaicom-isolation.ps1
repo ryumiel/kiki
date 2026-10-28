@@ -7,9 +7,18 @@ $ErrorActionPreference = 'Stop'
 $RepoRoot = Split-Path $PSScriptRoot -Parent
 $Listeners = @()
 $Children = @()
+$CoreSentinel = $null
 $LogDir = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $LogDir | Out-Null
 try {
+    if ($env:KIKI_E2E_LIVE_CORE -eq '1') { throw 'Isolation qualification cannot enable live Core mode' }
+    $NetworkSource = Get-Content -Raw (Join-Path $RepoRoot 'crates/kiki-core/src/config_registry.rs')
+    $DefaultBlock = [regex]::Match($NetworkSource, '(?s)impl Default for NetworkConfig.*?\r?\n}')
+    $ControlPort = [regex]::Match($DefaultBlock.Value, '(?m)^\s+ws_port: (\d+),')
+    if (-not $ControlPort.Success) { throw 'Could not resolve the production Core control port' }
+    $CoreSentinel = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, [int]$ControlPort.Groups[1].Value)
+    $CoreSentinel.Server.ExclusiveAddressUse = $true
+    $CoreSentinel.Start()
     # Source constants own the production port set; do not duplicate it here.
     $PortSource = Get-Content -Raw (Join-Path $RepoRoot 'crates/kiki-dcs/src/vaicom/mod.rs')
     $PortDefinitions = [regex]::Matches($PortSource, 'pub const VAICOM_(?:DEFAULT|STATE|EVENTS)_PORT: u16 = (\d+);')
@@ -62,8 +71,15 @@ try {
         }
     } finally { Pop-Location }
 
+    $Node = (Get-Command node -ErrorAction Stop).Source
+    $RioRoot = Join-Path $RepoRoot 'rio'
+    $Vitest = Join-Path $RioRoot 'node_modules/vitest/vitest.mjs'
+    foreach ($Copy in 1..2) {
+        $Children += Start-Process -FilePath $Node -ArgumentList @(('"' + $Vitest + '"'), 'run', 'tests/e2e/ipc-chain.test.ts', 'tests/e2e/regression.test.ts') -WorkingDirectory $RioRoot -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $LogDir "rio-$Copy.out") -RedirectStandardError (Join-Path $LogDir "rio-$Copy.err")
+    }
     $Deadline = [DateTime]::UtcNow.AddMinutes(5)
     while (@($Children | Where-Object { -not $_.HasExited }).Count) {
+        if ($CoreSentinel.Pending()) { throw 'Automated tests connected to the production Core endpoint' }
         foreach ($Listener in $Listeners) {
             if ($Listener.Available -ne 0) {
                 $Remote = [Net.IPEndPoint]::new([Net.IPAddress]::Any, 0)
@@ -89,7 +105,8 @@ try {
                 throw "Traffic reached production endpoint $($Listener.Client.LocalEndPoint); type $PacketType; sender PID $($Sender.OwningProcess)"
             }
     }
-    Write-Host 'PASS: two copies of each DCS/VAICOM suite; all production sentinels silent.'
+    if ($CoreSentinel.Pending()) { throw 'Automated tests connected to the production Core endpoint' }
+    Write-Host 'PASS: two copies of each DCS/VAICOM and Rio IPC suite; all production sentinels silent.'
 } finally {
     foreach ($Child in $Children) {
         if (-not $Child.HasExited) { $Child.Kill($true) }
@@ -97,5 +114,6 @@ try {
         $Child.Dispose()
     }
     foreach ($Listener in $Listeners) { $Listener.Dispose() }
+    if ($CoreSentinel) { $CoreSentinel.Stop() }
     Write-Host "Isolation test logs: $LogDir"
 }

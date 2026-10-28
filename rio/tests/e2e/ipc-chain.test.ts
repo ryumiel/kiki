@@ -15,7 +15,7 @@ import {
   type Intent,
   type ToolResponse,
 } from "../../src/contracts/index";
-import { checkCoreConnectivity } from "./utils/preflight";
+import { type CoreFixture, startCoreFixture } from "./utils/core-fixture";
 import { WsTestClient } from "./utils/ws-test-client";
 
 interface IntentTestCase {
@@ -30,8 +30,6 @@ const INTENT_TEST_CASES: IntentTestCase[] = [
   { intent: "JESTER.RADAR_TWS", payload: {} },
   { intent: "JESTER.WEAPON_PHOENIX", payload: {} },
 ];
-
-const coreUnavailable = !(await checkCoreConnectivity());
 
 const FIXTURE_TOKEN = "e2e-auth-fixture-token";
 
@@ -200,16 +198,19 @@ describe("WsTestClient authentication handshake", () => {
   });
 });
 
-describe.skipIf(coreUnavailable)("Mode 1: IPC Chain Verification", () => {
+describe("Mode 1: IPC Chain Verification", () => {
+  let core: CoreFixture;
   let client: WsTestClient;
 
   beforeAll(async () => {
-    client = new WsTestClient();
+    core = await startCoreFixture();
+    client = new WsTestClient(core.url, { authToken: core.token });
     await client.connect();
-  });
+  }, 180_000);
 
-  afterAll(() => {
-    client.disconnect();
+  afterAll(async () => {
+    client?.disconnect();
+    await core?.close();
   });
 
   test.each(INTENT_TEST_CASES)("IPC chain: $intent", async ({
@@ -245,21 +246,18 @@ describe.skipIf(coreUnavailable)("Mode 1: IPC Chain Verification", () => {
     // Schema validation performed automatically by WsTestClient.handleToolResponse()
   }, 15_000);
 
-  test.skipIf(!process.env.KIKI_IPC_TOKEN)(
-    "IPC chain: Core rejects an invalid configured token",
-    async () => {
-      const rejectedClient = new WsTestClient(undefined, {
-        authToken: `${process.env.KIKI_IPC_TOKEN}-invalid`,
-      });
+  test("IPC chain: Core rejects an invalid configured token", async () => {
+    const rejectedClient = new WsTestClient(core.url, {
+      authToken: `${core.token}-invalid`,
+    });
 
-      try {
-        await rejectedClient.connect();
-        await expect(
-          rejectedClient.sendToolRequest("COMMS.GROUND_POWER_ON", {}, 1_000),
-        ).rejects.toThrow(/Connection closed|WebSocket not connected/);
-      } finally {
-        rejectedClient.disconnect();
-      }
-    },
-  );
+    try {
+      await rejectedClient.connect();
+      await expect(
+        rejectedClient.sendToolRequest("COMMS.GROUND_POWER_ON", {}, 1_000),
+      ).rejects.toThrow(/Connection closed|WebSocket not connected/);
+    } finally {
+      rejectedClient.disconnect();
+    }
+  });
 });

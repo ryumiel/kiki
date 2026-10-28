@@ -82,7 +82,9 @@ a separate change under
 ### DCS/VAICOM test isolation
 
 Ordinary Rust checks use test-owned loopback endpoints for VAICOM commands,
-state and events. DCS and VoiceAttack need not stop on the Windows runner,
+state and events. Rio IPC tests start owned Rust Core fixtures on retained
+ephemeral TCP listeners instead of auto-detecting an installed Core. DCS and
+VoiceAttack need not stop on the Windows runner,
 and fixture suites do not serialize around installed simulator ports.
 The [runtime test guide](../../crates/kiki-runtime/tests/README.md#parked-f-14b-taxi-command-bench)
 links the explicit controlled port-occupancy qualification command. Run that
