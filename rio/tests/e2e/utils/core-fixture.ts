@@ -62,6 +62,9 @@ export async function startCoreFixture(): Promise<CoreFixture> {
       "runtime::ws_connection::tests::rio_e2e_fixture_peer",
       "--exact",
       "--nocapture",
+      // One peer runs serially; terse output keeps readiness on its own line.
+      "--test-threads=1",
+      "--format=terse",
     ],
     {
       cwd: root,
