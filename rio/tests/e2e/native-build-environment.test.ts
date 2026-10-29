@@ -7,6 +7,13 @@ vi.mock("node:child_process", async (original) => ({
 }));
 
 const host = process;
+const restoredState = {
+  exitCode: host.exitCode,
+  env: host.env,
+  argv: host.argv,
+  log: console.log,
+  error: console.error,
+};
 const variables = [
   "DEVELOPER_DIR",
   "CARGO_NET_OFFLINE",
@@ -20,6 +27,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.resetModules();
   cargo.spawnSync.mockReset();
+  expect(process).toBe(host);
+  expect(host.exitCode).toBe(restoredState.exitCode);
+  expect(host.env).toBe(restoredState.env);
+  expect(host.argv).toBe(restoredState.argv);
+  expect(console.log).toBe(restoredState.log);
+  expect(console.error).toBe(restoredState.error);
+  expect(cargo.spawnSync).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -48,8 +62,10 @@ it.each([
   values,
 }) => {
   const stopped = new Error("captured Cargo before any peer allocation");
+  const hostExitCode = host.exitCode;
   const scoped = Object.create(host) as NodeJS.Process;
   Object.defineProperties(scoped, {
+    exitCode: { value: hostExitCode, writable: true },
     platform: { value: "darwin" },
     arch: { value: "arm64" },
     argv: { value: [host.execPath, "native-client.ts"] },
@@ -76,6 +92,9 @@ it.each([
   // The capture stops before Cargo or any native peer can actually launch.
   await import("../sim/native-client");
   await vi.waitFor(() => expect(failure).toHaveBeenCalledWith(stopped));
+  await vi.waitFor(() => expect(scoped.off).toHaveBeenCalledTimes(2));
+  expect(scoped.exitCode).toBe(1);
+  expect(host.exitCode).toBe(hostExitCode);
   expect(cargo.spawnSync).toHaveBeenCalledTimes(1);
   const [command, args, options] = cargo.spawnSync.mock.calls[0];
   expect(command).toBe("cargo");
