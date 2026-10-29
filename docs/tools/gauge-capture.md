@@ -26,6 +26,9 @@ build dependencies, then listens on the existing BIOS multicast transport.
 Use a new output directory for each session; existing evidence is not overwritten.
 If the port cannot be bound, stop a competing diagnostic listener rather than
 changing the export integration. Zero packets means no live reading was obtained.
+The wrapper restores the caller's location and console encoding even if opening
+or flushing the capture file fails. A failed capture does not write a completed
+manifest; any partial capture remains available for diagnosis.
 
 ## Outputs
 
@@ -42,6 +45,8 @@ checking its recorded hash; conversion to a normalized fixture requires a new
 hash. Large committed JSON fixtures under `test-data/dcs-bios/` use Git LFS;
 LFS does not perform Git text normalization. Runtime mapping profiles and small
 derived geometry tables remain ordinary reviewable JSON in Git.
+Replay rejects malformed packet hex with a capture line number, including odd
+length, non-ASCII, and invalid hexadecimal digits, rather than panicking.
 
 The source profile's per-output specification preserves catalog index, suffix,
 type, address, mask, shift and maximum. Missing, invalid, stale or incompatible
@@ -68,5 +73,10 @@ as captured cockpit evidence. Use this capture tool for reconstruction work.
 ## Verification
 
 Run `cargo test -p kiki-dcs --lib` for decoding and reconstruction checks.
+Run `cargo test -p kiki-runtime --example replay_gauges` for offline replay input
+checks and `./scripts/dcs/capture-gauges.test.ps1` in Windows PowerShell 5.1 and
+PowerShell 7 for capture failure cleanup and UTF-8/LF serialization checks. The
+PowerShell test mocks the producer; it does not exercise native-process output
+decoding or live DCS transport.
 Offline tests do not establish live gauge accuracy. Use the instrument acceptance
 criteria in the evidence guide before changing a reading's validation status.

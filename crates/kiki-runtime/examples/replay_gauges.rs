@@ -67,10 +67,54 @@ fn capture_record(line: &str, first_line: bool) -> serde_json::Result<serde_json
     serde_json::from_str(line)
 }
 
+fn packet_bytes(record: &serde_json::Value, line_number: usize) -> Result<Vec<u8>, String> {
+    let hex = record["hex"]
+        .as_str()
+        .ok_or_else(|| format!("capture line {line_number}: missing packet hex string"))?;
+    if !hex.is_ascii() || hex.len() % 2 != 0 {
+        return Err(format!(
+            "capture line {line_number}: packet hex must contain an even number of ASCII hex digits"
+        ));
+    }
+    hex.as_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| {
+            let digits = std::str::from_utf8(pair).map_err(|error| {
+                format!("capture line {line_number}: invalid packet hex: {error}")
+            })?;
+            u8::from_str_radix(digits, 16)
+                .map_err(|error| format!("capture line {line_number}: invalid packet hex: {error}"))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{capture_record, has_raw_evidence};
+    use super::{capture_record, has_raw_evidence, packet_bytes};
     use serde_json::json;
+
+    #[test]
+    fn packet_hex_rejects_malformed_input_without_panicking() {
+        for hex in ["0", "000", "0é0", "💥", "gg", " 0", "0\n"] {
+            let error = packet_bytes(&json!({"hex": hex}), 7).unwrap_err();
+            assert!(error.contains("capture line 7"), "{error}");
+        }
+        for record in [json!({}), json!({"hex": null}), json!({"hex": 55})] {
+            assert!(packet_bytes(&record, 3)
+                .unwrap_err()
+                .contains("capture line 3"));
+        }
+    }
+
+    #[test]
+    fn packet_hex_preserves_bytes_and_initial_bom_compatibility() {
+        let record =
+            capture_record("\u{feff}{\"kind\":\"packet\",\"hex\":\"0055fFaA\"}", true).unwrap();
+        assert_eq!(packet_bytes(&record, 1).unwrap(), [0, 0x55, 0xff, 0xaa]);
+        assert!(packet_bytes(&json!({"hex": ""}), 2).unwrap().is_empty());
+    }
 
     #[test]
     fn capture_record_accepts_initial_utf8_bom() {
@@ -181,11 +225,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if record["kind"] != "packet" {
             continue;
         }
-        let hex = record["hex"].as_str().ok_or("missing packet hex")?;
-        let bytes: Vec<u8> = (0..hex.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16))
-            .collect::<Result<_, _>>()?;
+        let bytes = packet_bytes(&record, line_index + 1)?;
         let (bios, gauges) = runtime.process_telemetry_with_gauges(&bytes);
         world.update_from_reconstructed_telemetry(&bios, gauges);
         let wire = build_unified_state(&world, false, None);

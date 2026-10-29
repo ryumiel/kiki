@@ -28,20 +28,27 @@ $captureSources = @(
 $captureHashes = @($captureSources | ForEach-Object {
     @{ path = $_; sha256 = (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant() }
 })
-Push-Location -LiteralPath $captureRepo
 $captureEncoding = [System.Text.UTF8Encoding]::new($false)
-$captureWriter = [System.IO.StreamWriter]::new($captureFile, $false, $captureEncoding)
-$captureWriter.NewLine = "`n"
 $captureConsoleEncoding = [Console]::OutputEncoding
+$captureWriter = $null
+Push-Location -LiteralPath $captureRepo
 try {
+    $captureWriter = [System.IO.StreamWriter]::new($captureFile, $false, $captureEncoding)
+    $captureWriter.NewLine = "`n"
     [Console]::OutputEncoding = $captureEncoding
     & cargo run -p kiki-dcs --example gauge_capture --offline -- $captureBios $captureDcs $Seconds |
         ForEach-Object { $captureWriter.WriteLine([string]$_) }
     if ($LASTEXITCODE -ne 0) { throw "Capture exited with code $LASTEXITCODE" }
 } finally {
-    $captureWriter.Dispose()
-    [Console]::OutputEncoding = $captureConsoleEncoding
-    Pop-Location
+    try {
+        if ($null -ne $captureWriter) { $captureWriter.Dispose() }
+    } finally {
+        try {
+            [Console]::OutputEncoding = $captureConsoleEncoding
+        } finally {
+            Pop-Location
+        }
+    }
 }
 $captureManifest = @{
     utc = [DateTime]::UtcNow.ToString('o')
