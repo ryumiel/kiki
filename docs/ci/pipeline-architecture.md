@@ -3,7 +3,7 @@
 ## Overview
 
 The CI workflow runs for pushes to `main` and `master` and for pull requests,
-except when all changed paths match `docs/**` or root-level `*.md`. It validates Rust
+including documentation-only changes. It validates Rust
 on the target Windows platform, runs TypeScript and contract checks on Linux,
 and exercises both the OpenXR shared-memory boundary and the Core ↔ Rio IPC
 handshake.
@@ -22,8 +22,9 @@ Workflow below.
 The accepted [platform ownership and merge-gate decision](../adr/ci-platform-ownership-and-merge-gates.md)
 owns target lane coverage, manifest validation, fixture provenance, gate selection,
 Windows retirement and native promotion. These are migration obligations; the
-workflow descriptions below remain the current implementation. This shaping
-change introduces no workflow, executable manifest or aggregate check.
+workflow descriptions below remain the current implementation. Independent
+audits and stable gates implement #384; platform redistribution and fixture
+provenance remain with the subsequent owners.
 
 | Delivery owner | Contract realization and evidence |
 | --- | --- |
@@ -47,10 +48,14 @@ are not prerequisites for those coverage deliveries.
 ### Current enforcement and resource observations
 
 Read-only GitHub checks on 2026-10-29 found no required status-check or independent
-review entries in `main` branch protection. Applicable active rules enforce
-deletion/non-fast-forward restrictions and request Copilot review. A request is
+review entries in `main` branch protection. The repository review ruleset is
+disabled and the effective branch-rule response is empty. A review request is
 not completed review. This is absent configuration, not evidence that the account
-cannot configure protection. No Code Gate or Docs Gate currently exists.
+cannot configure protection. The workflow emits `Code Gate` and `Docs Gate`; neither is configured as a
+server-side required check. No prior required status names exist to retire.
+Successful replacement reports and negative qualification must precede any
+future enforcement change; the merge owner explicitly verifies both gates and
+selected-lane evidence under the manual procedure.
 
 Verification uses `gh api repos/ryumiel/kiki/branches/main/protection`,
 `gh api repos/ryumiel/kiki/rules/branches/main`, and each applicable ruleset's
@@ -95,8 +100,8 @@ launcher establishes root ownership before application child startup. Ordinary
 development retains its frontend port, while fixed application endpoints
 still require serialized qualification. Native setup can exclusively create a
 fresh path selected by the existing `KIKI_DATA_DIR` setting; its default remains
-checkout-local. This does not protect unrelated checkout data from the existing
-workspace `git clean` steps: their preservation policy is a separate obligation.
+checkout-local. The CI workspace helper separately preserves existing
+checkout-local data while allocating the selected job data outside the checkout.
 The
 [desktop testing guidance](../../desktop/README.md#testing) owns invocation and
 failure/interruption proof, including coexistence with an unrelated development
@@ -117,6 +122,7 @@ execution remain acceptance evidence, separate from local fixture simulations.
 ## Job Topology
 
 ```text
+select (Ubuntu, 5 min) → all selected correctness jobs
 hydrate-lfs (Ubuntu, 5 min)
   ├── rust (self-hosted Windows, 50 min)
   │     ├── typescript-tests (Ubuntu, 10 min)
@@ -126,10 +132,11 @@ hydrate-lfs (Ubuntu, 5 min)
 
 style (Ubuntu, 10 min)
 desktop-ipc-boundary (Ubuntu, 5 min)
+Code Gate (Ubuntu, 5 min; direct needs: select + all seven correctness jobs)
 ```
 
 - `hydrate-lfs` populates the shared LFS cache before every LFS-consuming job.
-- `rust` runs audit, Clippy, Rust tests, the OpenXR smoke test, the CLI build,
+- `rust` runs Clippy, Rust tests, the OpenXR smoke test, the CLI build,
   and the Core ↔ Rio IPC smoke test in one job. Its required fixture upload
   publishes `unified-state-fixture` from the current run for one day.
 - `typescript-tests` and `contract-validation` run after `rust`, download that
@@ -149,6 +156,54 @@ desktop-ipc-boundary (Ubuntu, 5 min)
 
 ---
 
+## Selection, stable results and audits
+
+[`scripts/ci-policy.mjs`](../../scripts/ci-policy.mjs) owns the bounded selector
+and result evaluator. The selection job fetches complete history and supplies the
+explicit PR base SHA or push-before SHA and the tested checkout SHA. Git diff
+uses NUL-delimited paths with rename detection disabled, so both the deleted
+old path and added new path participate. Enumeration is limited to 10,000 paths
+and 2 MiB; missing/zero/unavailable base, empty or truncated output, command
+failure and exceeded bounds fail selection. They never mean documentation-only.
+
+Schema version 1 records revisions, path count and explicit booleans/reasons for
+every known correctness job and audit surface. The
+[selector source](../../scripts/ci-policy.mjs) defines accepted input classes.
+Conservative selection retains correctness/native coverage when inputs are
+shared or uncertain. This policy retains broad Windows execution until the
+coverage migration is accepted.
+Owners adding required native jobs must extend the selector inventory, direct
+Code Gate needs and negative tests together.
+
+`Code Gate` runs with `always()` and directly needs selection and all seven
+required jobs shown above. It validates the exact selector schema and checkout
+SHA, then requires success for selected jobs and an explicit skip for unselected
+jobs. Missing/unknown/cancelled/failed results and selected skips fail. Fixture
+upload and both independent artifact consumers remain required: a failed upload,
+missing artifact or consumer validation fails their job and the gate. Full
+producer provenance validation is the separate #385 obligation. Advisory E2E
+is excluded from this aggregate. Both CI and docs workflows have no path filter.
+
+[`audits.yml`](../../.github/workflows/audits.yml) is independent of correctness:
+Cargo, root npm, Rio npm and desktop npm are four separate failing jobs with no
+correctness dependencies. The [audit selector](../../scripts/ci-policy.mjs)
+owns change-based selection. Monday 04:17 UTC schedules
+and manual dispatch run all four. Each audit retains JSON findings, stderr,
+exit code and tool versions for 14 days and links maintainer triage in its run
+summary. Setup failure remains failing with a missing-evidence summary; findings
+are never masked with continue-on-error. See the
+[audit guideline](../guidelines/dependency-audit-guideline.md#8-independent-audit-reporting)
+for owner, destination and cadence. These runs can be red while Code Gate passes.
+
+Run `node --test scripts/ci-policy.test.mjs` for negative cases and real temporary
+Git rename/deletion/base enumeration. Tests cover malformed output, failed or
+cancelled prerequisites, missing results, unexpected skips, fixture-consumer
+failure and audit/advisory isolation. `actionlint .github/workflows/ci.yml
+.github/workflows/docs.yml .github/workflows/audits.yml` checks workflow wiring
+when actionlint is installed. Local evaluator tests do not establish native
+execution or a hosted failure experiment; inspect actual current-head check
+runs and selected jobs before merge.
+
 ## Documentation Validation Workflow
 
 [`.github/workflows/docs.yml`](../../.github/workflows/docs.yml) runs three
@@ -167,6 +222,11 @@ authoritative for the exact commands.
   an advisory step. That command does not perform ADR conformance or
   before/after acceptance; decision-record review remains manual under AFDS
   §7.4 and the documentation checklist.
+
+`Docs Gate` directly needs all three hard jobs, runs with `always()` and
+rejects any result other than success. Workflow permissions are read-only,
+validator jobs have 10-minute bounds, the gate has a 5-minute bound, and obsolete
+PR runs are cancelled per ref. Default-branch documentation runs are retained.
 
 The advisory steps are non-blocking in both directions. They run whenever the job
 was not cancelled, so its findings appear even after an earlier validator has
@@ -213,13 +273,39 @@ steps with `always()` can still run.
 
 ### Why `target/` persists locally
 
-The `rust` job runs on `[self-hosted, Windows, X64]`. Its checkout sets
-`clean: false`, then an explicit cleanup removes stale untracked files while
-preserving Cargo output:
+The `rust` job runs on `[self-hosted, Windows, X64]`. Both Windows jobs set
+checkout `clean: false` and use the declared Node setup before
+[`ci-native-workspace.mjs`](../../scripts/ci-native-workspace.mjs) prepares the
+workspace. The helper owns the exact cleanup arguments. Cleanup always preserves
+unknown `.kiki-dev` data independently of the execution data selected for a job.
 
-```powershell
-git clean -ffdx -e target
-```
+Rust preparation exclusively allocates fresh job-private data and exports the
+existing `KIKI_DATA_DIR` setting for subsequent commands and subprocesses. It does
+not adopt an ambient setting or change source cwd. Allocation is outside the
+checkout and runner automatic-cleanup storage; unresolved separation from linked
+default data fails closed. The generated path is recorded in the job output and
+summary. Allocations are retained on success and failure: no job-completion or
+process-name inference authorizes deletion. The runner owner must verify process
+quiescence before retiring those exact owned paths.
+
+Default-data launch still refuses an existing `.kiki-dev` entry, including a
+file or link, without reading its contents or changing it. Inspection errors also
+fail closed. The E2E job uses `--prepare-e2e` to allocate a private parent and
+export its absent child through `KIKI_DATA_DIR`. Immediately before launch,
+`--check-only` checks that exact absolute selected path. The native harness
+exclusively creates the child and forwards it before application launch; an
+existing child is refused. Existing default data remains preserved. The harness
+removes only its owned child after confirmed shutdown and retains it when
+shutdown is uncertain; the job allocation parent remains recorded for the
+runner owner. An arbitrary environment value never establishes ownership.
+
+Required Rust failures still fail Code Gate when selected. E2E retains its
+advisory policy, but refusal/failure is never native qualification success.
+These guards do not establish runner quiescence or prove historical cleanup.
+The focused [workspace tests](../../scripts/ci-native-workspace.test.mjs)
+exercise sentinel preservation, default and selected-data refusal, exclusive
+allocation and subprocess forwarding. Portable proof and actual Windows native
+qualification remain separate.
 
 This keeps `target/` on the runner's local disk between workflow runs instead of
 downloading it from GitHub's cache service. The workflow bounds disk growth by
@@ -230,7 +316,7 @@ a post-clean-build baseline of approximately 6.6 GB (`target/clippy` about
 1.2 GB and `target/dev` about 5.5 GB) from the self-hosted transition
 measurements.
 
-The `e2e` job also preserves `target/` during checkout and runs `git clean` on whichever matching
+The `e2e` job uses the same preservation/refusal helper on whichever matching
 self-hosted runner executes it. Its dependency on `rust` prevents the two jobs
 from racing during the same workflow run; the labels alone do not guarantee that
 both jobs use the same physical runner. The size check and `.pdb` cleanup belong
@@ -394,6 +480,7 @@ runner indefinitely:
 
 | Job | Runner | Timeout |
 |-----|--------|---------|
+| `select` / `code-gate` | Ubuntu | 5 min each |
 | `hydrate-lfs` | Ubuntu | 5 min |
 | `style` | Ubuntu | 10 min |
 | `rust` | Self-hosted Windows | 50 min |
@@ -402,6 +489,8 @@ runner indefinitely:
 | `contract-validation` | Ubuntu | 10 min |
 | `e2e` | Self-hosted Windows | 30 min |
 | `desktop-ipc-boundary` | Ubuntu | 5 min |
+| Docs validators / `docs-gate` | Ubuntu | 10 / 5 min |
+| Audit selector / each audit | Ubuntu | 5 / 15 min |
 
 ---
 
@@ -531,4 +620,4 @@ LFS-consuming jobs restore it. See
 | Strip `target/clippy` or shared `target/dev` from the hosted cache | Rejected under the historical hosted strategy because it forced warm-run recompilation in the most expensive Windows steps. |
 | Keep a standalone IPC smoke Windows job | The extra LFS restore and artifact hop outweighed the isolation benefit. |
 | Keep `typescript-tests` independent of `rust` | TypeScript tests consume the fixture generated in the current Rust run. Independence would leave no artifact to consume or require prohibited Linux regeneration. |
-| Merge `typescript-tests` and `contract-validation` | Both consume the current-run fixture, but separate jobs preserve their distinct package checks: TypeScript tests and audit versus codegen, schema, and focused integration validation. |
+| Merge `typescript-tests` and `contract-validation` | Both consume the current-run fixture, but separate jobs preserve their distinct package checks: TypeScript tests versus codegen, schema, and focused integration validation. |
