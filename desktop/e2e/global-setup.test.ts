@@ -674,6 +674,7 @@ describe("owned native data directory", () => {
     await mkdir(dataDir);
     const resources = {
       ...fakeLaunch(),
+      profileDir: await mkdtemp(join(fixtureRoot, "owned-profile-")),
       dataDir,
       stdoutLogPath: join(fixtureRoot, "stdout.log"),
       stderrLogPath: join(fixtureRoot, "stderr.log"),
