@@ -7,6 +7,12 @@ Kiki without the desktop shell. It initializes logging, builds
 `RuntimeWiring`, starts the shared services, and keeps the process alive until
 shutdown.
 
+The entrypoint owns the Tokio runtime. Normal wiring construction and service
+startup run synchronously outside async execution because they block on the
+runtime handle. The runtime stays alive through the async Ctrl+C wait and
+synchronous shutdown; a signal-wait error still triggers shutdown and is returned
+to the caller. Simulation runs as an async composition on the same owned runtime.
+
 ## Public Entry Point
 
 - `src/main.rs` — headless process startup, runtime wiring, and Ctrl+C-driven
