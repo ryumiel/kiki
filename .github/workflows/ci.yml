@@ -29,7 +29,7 @@ jobs:
           fetch-depth: 0
       - uses: ./.github/actions/setup-node
       - name: Test gate and selector policy
-        run: node --test scripts/ci-policy.test.mjs
+        run: node --test scripts/ci-policy.test.mjs scripts/ci-native-workspace.test.mjs
       - name: Enumerate and select jobs
         id: select
         env:
@@ -101,10 +101,15 @@ jobs:
           fetch-depth: 0
           clean: false          # keep target/ between runs on self-hosted runner
 
-      # Remove stale untracked files from previous runs, but preserve target/.
-      - name: Clean workspace except target
+      - uses: ./.github/actions/setup-node
+        with:
+          cache-dependency-path: |
+            package-lock.json
+            rio/package-lock.json
+
+      - name: Preserve data and prepare native workspace
         shell: pwsh
-        run: git clean -ffdx -e target
+        run: node scripts/ci-native-workspace.mjs --prepare
 
       - name: Fetch DCS-BIOS submodule
         run: git submodule update --init third_party/dcs-bios
@@ -148,12 +153,6 @@ jobs:
         env:
           CARGO_TARGET_DIR: target/dev
         run: cargo test --locked --workspace --verbose
-
-      - uses: ./.github/actions/setup-node
-        with:
-          cache-dependency-path: |
-            package-lock.json
-            rio/package-lock.json
 
       - name: Install root dependencies
         run: npm ci
@@ -378,9 +377,13 @@ jobs:
           fetch-depth: 0
           clean: false
 
-      - name: Clean workspace except target
+      - uses: ./.github/actions/setup-node
+        with:
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Preserve data and prepare native workspace
         shell: pwsh
-        run: git clean -ffdx -e target
+        run: node scripts/ci-native-workspace.mjs --prepare
 
       - name: Add Git bash to PATH
         shell: pwsh
@@ -396,10 +399,6 @@ jobs:
       - name: Install tauri-cli
         run: cargo install tauri-cli@2.10.1 --locked
 
-      - uses: ./.github/actions/setup-node
-        with:
-          cache-dependency-path: desktop/package-lock.json
-
       - name: Install desktop dependencies
         run: npm ci
         working-directory: desktop
@@ -407,6 +406,10 @@ jobs:
       - name: Install Playwright Chromium
         run: npx --no-install playwright install chromium
         working-directory: desktop
+
+      - name: Refuse existing native data before launch
+        shell: pwsh
+        run: node scripts/ci-native-workspace.mjs --check-only
 
       - name: Run e2e tests
         id: e2e

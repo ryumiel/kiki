@@ -229,13 +229,25 @@ steps with `always()` can still run.
 
 ### Why `target/` persists locally
 
-The `rust` job runs on `[self-hosted, Windows, X64]`. Its checkout sets
-`clean: false`, then an explicit cleanup removes stale untracked files while
-preserving Cargo output:
+The `rust` job runs on `[self-hosted, Windows, X64]`. Both Windows jobs set
+checkout `clean: false` and use the declared Node setup before
+[`ci-native-workspace.mjs`](../../scripts/ci-native-workspace.mjs) prepares the
+workspace. The helper owns the exact cleanup arguments. It refuses an existing
+`.kiki-dev` entry before cleanup or native work, without reading its contents,
+following links, or changing that entry. Inspection errors also fail closed.
+Cleanup preserves native data as a second safeguard, then availability is
+checked again. An unknown data directory requires an independently allocated
+workspace or an owner disposition; job completion does not establish ownership
+or authorize deletion. E2E checks availability again immediately before its
+launch step.
 
-```powershell
-git clean -ffdx -e target
-```
+Refusal fails the required Rust job and therefore Code Gate when selected.
+The E2E job retains its advisory policy, but refusal/failure is never native
+qualification success. These guards do not establish runner quiescence, prove
+historical cleanup, or allocate a fresh native environment. The focused
+[`workspace tests`](../../scripts/ci-native-workspace.test.mjs) exercise actual
+Git cleanup, sentinel hashes, literal paths and refusal before child launch;
+platform-specific execution evidence remains separate.
 
 This keeps `target/` on the runner's local disk between workflow runs instead of
 downloading it from GitHub's cache service. The workflow bounds disk growth by
@@ -246,7 +258,7 @@ a post-clean-build baseline of approximately 6.6 GB (`target/clippy` about
 1.2 GB and `target/dev` about 5.5 GB) from the self-hosted transition
 measurements.
 
-The `e2e` job also preserves `target/` during checkout and runs `git clean` on whichever matching
+The `e2e` job uses the same preservation/refusal helper on whichever matching
 self-hosted runner executes it. Its dependency on `rust` prevents the two jobs
 from racing during the same workflow run; the labels alone do not guarantee that
 both jobs use the same physical runner. The size check and `.pdb` cleanup belong
