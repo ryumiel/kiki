@@ -64,14 +64,23 @@ describe("unified-state fixture preparation", () => {
 
   it("removes stale output when the generator fails", () => {
     const fixture = createFixtureFileSystem('{"stale":true}\n');
+    const launches: { command: string; args: string[] }[] = [];
 
     expect(() =>
       prepareUnifiedStateFixture({
         env: { KIKI_UNIFIED_STATE_FIXTURE_MODE: "generate" },
         fileSystem: fixture.fileSystem,
-        runCommand: () => ({ status: 1 }),
+        runCommand: (command: string, args: string[]) => {
+          launches.push({ command, args });
+          return { status: 1 };
+        },
       }),
     ).toThrow(/Failed to generate unified-state fixture/);
+    expect(launches).toHaveLength(1);
+    expect(launches[0].command).toBe("cargo");
+    expect(launches[0].args.slice(0, launches[0].args.indexOf("--"))).toContain(
+      "--locked",
+    );
     expect(fixture.contents()).toBeUndefined();
   });
 

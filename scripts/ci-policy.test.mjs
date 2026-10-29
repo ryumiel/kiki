@@ -139,6 +139,12 @@ test("audit and documentation-advisory failures remain independent of correctnes
 });
 
 test("audit surfaces select independently on relevant changes", () => {
+  // The root manifest owns the shared Node/npm baseline used by every audit.
+  assert.ok(
+    Object.values(select(["package.json"], base, head).audits).every(
+      (entry) => entry.selected,
+    ),
+  );
   for (const [surface, path] of [
     ["cargo", "crates/core/Cargo.toml"],
     ["root", "package-lock.json"],

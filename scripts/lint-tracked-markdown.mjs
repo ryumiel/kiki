@@ -24,6 +24,7 @@ function main() {
     [
       process.env.npm_execpath,
       "exec",
+      "--no",
       "--",
       "markdownlint-cli2",
       "--config",

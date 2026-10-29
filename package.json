@@ -11,10 +11,10 @@
     "format:web:check": "biome check --linter-enabled=false .",
     "lint:desktop": "biome lint desktop/src desktop/e2e",
     "lint:markdown": "node scripts/lint-tracked-markdown.mjs",
-    "lint:rust": "cargo clippy --workspace --all-targets -- -D warnings",
+    "lint:rust": "cargo clippy --locked --workspace --all-targets -- -D warnings",
     "lint:web": "biome lint .",
-    "typecheck:desktop": "cd desktop && npx tsc --noEmit",
-    "typecheck:rio": "cd rio && npx tsc -p tsconfig.json --noEmit",
+    "typecheck:desktop": "cd desktop && npx --no-install tsc --noEmit",
+    "typecheck:rio": "cd rio && npx --no-install tsc -p tsconfig.json --noEmit",
     "codegen:tsrs-imports": "node scripts/codegen/inject-tsrs-imports.js",
     "test:codegen:tsrs-imports": "node scripts/codegen/inject-tsrs-imports.test.mjs",
     "test:codegen": "npm run test:codegen:tsrs-imports && node scripts/codegen/generate-enums.test.mjs",
@@ -23,10 +23,11 @@
     "check:docs:conformance": "node scripts/check-doc-conformance.mjs",
     "test:docs:coverage": "node --test scripts/validate-doc-paths.test.mjs scripts/check-doc-conformance.test.mjs scripts/doc-conformance/discovery.test.mjs scripts/doc-conformance/harness.test.mjs scripts/doc-conformance/indexes.test.mjs scripts/doc-conformance/repository.test.mjs scripts/doc-conformance/structure.test.mjs",
     "validate:docs": "npm run lint:markdown && npm run test:validate-mermaid && npm run validate:mermaid && node scripts/validate-doc-ports.mjs && node scripts/validate-doc-paths.mjs",
-    "validate:local": "npm run validate:docs && npm run format:check && npm run lint:web && npm run lint:rust && cargo test --workspace && npm run validate:tsrs && npm run test:codegen && node scripts/check-desktop-ipc-boundary.mjs && npm run typecheck:desktop && npm --prefix desktop test && npm --prefix desktop run build && npm run typecheck:rio && npm --prefix rio test && npm --prefix rio run generate:contracts -- --check && npm --prefix rio run validate:contracts && node scripts/validate-intent-contracts.mjs",
-    "validate:tsrs": "npm run codegen:tsrs-imports && npx @biomejs/biome format --write desktop/src/contracts/DesktopErrorCode.ts desktop/src/contracts/DesktopErrorKind.ts desktop/src/contracts/CommsChangedPayload.ts desktop/src/contracts/ConnectivityChangedPayload.ts desktop/src/contracts/FlightContextChangedPayload.ts desktop/src/contracts/BootstrapSnapshot.ts desktop/src/contracts/AudioStatusSnapshot.ts desktop/src/contracts/ClientSnapshot.ts desktop/src/contracts/DeploymentMode.ts && git diff --exit-code -- desktop/src/contracts/DesktopErrorCode.ts desktop/src/contracts/DesktopErrorKind.ts desktop/src/contracts/CommsChangedPayload.ts desktop/src/contracts/ConnectivityChangedPayload.ts desktop/src/contracts/FlightContextChangedPayload.ts desktop/src/contracts/BootstrapSnapshot.ts desktop/src/contracts/AudioStatusSnapshot.ts desktop/src/contracts/ClientSnapshot.ts desktop/src/contracts/DeploymentMode.ts",
+    "validate:local": "npm run validate:toolchain && npm run validate:docs && npm run format:check && npm run lint:web && npm run lint:rust && cargo test --locked --workspace && npm run validate:tsrs && npm run test:codegen && node scripts/check-desktop-ipc-boundary.mjs && npm run typecheck:desktop && npm --prefix desktop test && npm --prefix desktop run build && npm run typecheck:rio && npm --prefix rio test && npm --prefix rio run generate:contracts -- --check && npm --prefix rio run validate:contracts && node scripts/validate-intent-contracts.mjs",
+    "validate:tsrs": "npm run codegen:tsrs-imports && biome format --write desktop/src/contracts/DesktopErrorCode.ts desktop/src/contracts/DesktopErrorKind.ts desktop/src/contracts/CommsChangedPayload.ts desktop/src/contracts/ConnectivityChangedPayload.ts desktop/src/contracts/FlightContextChangedPayload.ts desktop/src/contracts/BootstrapSnapshot.ts desktop/src/contracts/AudioStatusSnapshot.ts desktop/src/contracts/ClientSnapshot.ts desktop/src/contracts/DeploymentMode.ts && git diff --exit-code -- desktop/src/contracts/DesktopErrorCode.ts desktop/src/contracts/DesktopErrorKind.ts desktop/src/contracts/CommsChangedPayload.ts desktop/src/contracts/ConnectivityChangedPayload.ts desktop/src/contracts/FlightContextChangedPayload.ts desktop/src/contracts/BootstrapSnapshot.ts desktop/src/contracts/AudioStatusSnapshot.ts desktop/src/contracts/ClientSnapshot.ts desktop/src/contracts/DeploymentMode.ts",
     "validate:mermaid": "node scripts/validate-mermaid.mjs",
-    "validate:macos-preparation": "npm run validate:docs && npm run format:check && npm run lint:web && cargo clippy -p kiki-headless -p kiki-core -p kiki-api -p kiki-runtime -p kiki-speech --no-default-features --all-targets -- -D warnings && cargo test -p kiki-core -p kiki-api -p kiki-runtime -p kiki-speech --no-default-features && cargo build -p kiki-headless --no-default-features && npm --prefix rio run test:simulation && npm run validate:tsrs && npm run test:codegen && node scripts/check-desktop-ipc-boundary.mjs && npm run typecheck:desktop && npm --prefix desktop test && npm --prefix desktop run build && npm run typecheck:rio && npm --prefix rio test && npm --prefix rio run generate:contracts -- --check && npm --prefix rio run validate:contracts && node scripts/validate-intent-contracts.mjs"
+    "validate:macos-preparation": "npm run validate:toolchain && npm run validate:docs && npm run format:check && npm run lint:web && cargo clippy --locked -p kiki-headless -p kiki-core -p kiki-api -p kiki-runtime -p kiki-speech --no-default-features --all-targets -- -D warnings && cargo test --locked -p kiki-core -p kiki-api -p kiki-runtime -p kiki-speech --no-default-features && cargo build --locked -p kiki-headless --no-default-features && npm --prefix rio run test:simulation && npm run validate:tsrs && npm run test:codegen && node scripts/check-desktop-ipc-boundary.mjs && npm run typecheck:desktop && npm --prefix desktop test && npm --prefix desktop run build && npm run typecheck:rio && npm --prefix rio test && npm --prefix rio run generate:contracts -- --check && npm --prefix rio run validate:contracts && node scripts/validate-intent-contracts.mjs",
+    "validate:toolchain": "node scripts/validate-toolchain.mjs"
   },
   "lint-staged": {
     "*.{css,js,json,jsonc,mjs,ts,tsx}": "biome check --write --linter-enabled=false --no-errors-on-unmatched",
@@ -43,5 +44,13 @@
     "mdast-util-gfm-table": "^2.0.0",
     "micromark-extension-gfm-table": "^2.1.2",
     "ws": "^8.17.0"
-  }
+  },
+  "engines": {
+    "node": "^24.22.2",
+    "npm": ">=11 <12"
+  },
+  "volta": {
+    "node": "24.22.2"
+  },
+  "packageManager": "npm@11.19.1"
 }

@@ -100,6 +100,7 @@ export function select(paths, base, head) {
 
 function auditRelevant(path, surface) {
   if (
+    path === "package.json" ||
     path.startsWith(".github/") ||
     path.startsWith("scripts/") ||
     /(^|\/)(rust-toolchain[^/]*|\.npmrc|\.nvmrc)$/.test(path)

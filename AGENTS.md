@@ -23,6 +23,8 @@ Load the guidance relevant to the work you are doing; these links are not a mand
 - GUI: `npm exec --prefix desktop -- tauri dev`; Core CLI: `cargo run --bin kiki-cli`; headless runtime: `cargo run --bin kiki-headless`; start Rio separately with `cd rio && npm run dev`. See [getting started](docs/getting-started.md#running-the-system).
 
 ## How to test
+
+- For declared Node/npm baseline checks, run `npm run validate:toolchain`; aggregate validation runs it first.
 - For documentation work, run `npm run validate:docs`.
 - For communication command verification policy, see [CONTRIBUTING.md](CONTRIBUTING.md#communication-command-verification).
 - For full local validation before pushing, run `npm run validate:local`; for offline macOS preparation, use `npm run validate:macos-preparation` as described in [the macOS guide](docs/getting-started.md#offline-macos-preparation).
