@@ -1,8 +1,16 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { runOwnedCommand } from "./apple-command.mjs";
 import { nativeSmoke } from "./apple-native-smoke.mjs";
 import {
@@ -96,6 +104,19 @@ test("PR bootstrap cannot allocate qualification on publication or reuse manual 
   assert.match(workflow, /needs: authorize/);
   assert.match(workflow, /permissions:\s*contents: read/);
 });
+
+const workspace = fileURLToPath(new URL("../", import.meta.url)).replace(
+  /\/$/,
+  "",
+);
+const resources = [
+  "contracts/intents/_grammar_tokens.json",
+  "contracts/intents/_recipient_map.json",
+  ...["atc", "awacs", "carrier", "flight", "groundcrew", "jtac", "tanker"].map(
+    (name) => `contracts/intents/common/${name}.json`,
+  ),
+  "contracts/intents/f-14/jester.json",
+];
 
 const tools = () => ({
   platform: "darwin",
@@ -247,6 +268,7 @@ test("native smoke requires real health plus normal shutdown, and retains early-
     executable: process.execPath,
     args: ["-e", source],
     diagnostics,
+    workspace,
     timeoutMs: 2_000,
   });
   assert.equal(result.success, true);
@@ -257,6 +279,7 @@ test("native smoke requires real health plus normal shutdown, and retains early-
       executable: process.execPath,
       args: ["-e", source.replace("?401:200", "?200:200")],
       diagnostics,
+      workspace,
       timeoutMs: 2_000,
     }),
     /reject unauthenticated/,
@@ -267,6 +290,7 @@ test("native smoke requires real health plus normal shutdown, and retains early-
       executable: process.execPath,
       args: ["-e", "console.error('early diagnostic');process.exit(4)"],
       diagnostics,
+      workspace,
       timeoutMs: 2_000,
     }),
     /Early exit/,
@@ -281,6 +305,7 @@ test("native smoke requires real health plus normal shutdown, and retains early-
       executable: process.execPath,
       args: ["-e", "setInterval(()=>{},100)"],
       diagnostics,
+      workspace,
       timeoutMs: 100,
     }),
     /readiness timed out/,
@@ -293,6 +318,7 @@ test("native smoke requires real health plus normal shutdown, and retains early-
         executable: process.execPath,
         args: ["-e", "setInterval(()=>{},100)"],
         diagnostics,
+        workspace,
         timeoutMs: 2_000,
       }),
       /Smoke cancelled/,
@@ -300,4 +326,143 @@ test("native smoke requires real health plus normal shutdown, and retains early-
   } finally {
     clearTimeout(cancel);
   }
+  for (const name of [
+    "normal",
+    "wrong-owner",
+    "early",
+    "not-ready",
+    "cancelled",
+  ]) {
+    const record = JSON.parse(
+      readFileSync(join(diagnostics, `${name}.json`), "utf8"),
+    );
+    assert.throws(() => process.kill(-record.pid, 0), { code: "ESRCH" });
+    assert.match(record.cleanup, /Owned process group absent/);
+    assert.doesNotMatch(JSON.stringify(record), /KIKI_IPC_TOKEN|Bearer/);
+  }
+});
+
+test("native smoke discovers checkout resources while each attempt owns private mutable state", async () => {
+  const diagnostics = mkdtempSync(join(tmpdir(), "kiki-apple-discovery-test-"));
+  const source = `
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const assert = require('node:assert/strict');
+    assert(fs.statSync('rio').isDirectory());
+    const resources = ${JSON.stringify(resources)};
+    for (const resource of resources) JSON.parse(fs.readFileSync(resource, 'utf8'));
+    fs.writeFileSync(path.join(process.env.HOME, 'home-probe'), 'private');
+    fs.writeFileSync(path.join(process.env.KIKI_DATA_DIR, 'data-probe'), 'private');
+    console.log(JSON.stringify({cwd:process.cwd(), home:process.env.HOME, data:process.env.KIKI_DATA_DIR, endpoints:[process.env.CORE_WS_PORT,process.env.CORE_HTTP_PORT,process.env.CORE_AUDIO_WS_PORT].map(Number), resources}));
+    const server = require('node:http').createServer((req,res)=>{
+      res.statusCode=req.url==='/v1/state' && req.headers.authorization!=='Bearer '+process.env.KIKI_IPC_TOKEN?401:200;
+      res.end(JSON.stringify({status:'ok',uptime_seconds:1}));
+    });
+    server.listen(Number(process.env.CORE_HTTP_PORT),'127.0.0.1');
+    process.on('SIGINT',()=>server.close(()=>process.exit(0)));
+  `;
+  const attempts = [];
+  const callerDirectory = process.cwd();
+  process.chdir(diagnostics);
+  try {
+    for (const name of ["discovery-one", "discovery-two"]) {
+      const result = await nativeSmoke({
+        name,
+        executable: process.execPath,
+        args: ["-e", source],
+        workspace,
+        diagnostics,
+        timeoutMs: 2000,
+      });
+      const observed = JSON.parse(
+        readFileSync(join(diagnostics, `${name}.stdout.log`), "utf8"),
+      );
+      assert.equal(observed.cwd, workspace);
+      assert.deepEqual(observed.resources, resources);
+      assert.deepEqual(observed.endpoints, Object.values(result.endpoints));
+      assert.equal(observed.home, result.allocation);
+      assert.equal(observed.data, join(result.allocation, "data"));
+      assert.notEqual(observed.home, process.env.HOME);
+      assert.notEqual(observed.home, workspace);
+      assert.equal(
+        readFileSync(join(observed.home, "home-probe"), "utf8"),
+        "private",
+      );
+      assert.equal(
+        readFileSync(join(observed.data, "data-probe"), "utf8"),
+        "private",
+      );
+      assert.throws(() => process.kill(-result.pid, 0), { code: "ESRCH" });
+      attempts.push(result);
+    }
+  } finally {
+    process.chdir(callerDirectory);
+  }
+  assert.notEqual(attempts[0].allocation, attempts[1].allocation);
+  assert.equal(
+    new Set(attempts.flatMap((attempt) => Object.values(attempt.endpoints)))
+      .size,
+    6,
+  );
+});
+
+test("invalid checkout context rejects before launching a child", async () => {
+  const diagnostics = mkdtempSync(join(tmpdir(), "kiki-apple-rejection-test-"));
+  const marker = join(diagnostics, "launched");
+  const fixtures = [];
+  for (const missing of ["rio", ...resources]) {
+    const fixture = mkdtempSync(join(tmpdir(), "kiki-apple-input-test-"));
+    fixtures.push(fixture);
+    mkdirSync(join(fixture, "rio"));
+    for (const resource of resources) {
+      mkdirSync(dirname(join(fixture, resource)), { recursive: true });
+      writeFileSync(join(fixture, resource), "{}");
+    }
+    rmSync(join(fixture, missing), { recursive: true });
+  }
+  for (const [index, value] of [
+    undefined,
+    "",
+    ".",
+    join(diagnostics, "absent"),
+    ...fixtures,
+  ].entries()) {
+    await assert.rejects(
+      nativeSmoke({
+        name: `invalid-${index}`,
+        executable: process.execPath,
+        args: [
+          "-e",
+          `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'launched')`,
+        ],
+        workspace: value,
+        diagnostics,
+        timeoutMs: 100,
+      }),
+      /workspace|resource/i,
+    );
+    assert.equal(existsSync(marker), false);
+    assert.equal(existsSync(join(diagnostics, `invalid-${index}.json`)), false);
+  }
+});
+
+test("qualification passes the known checkout to every native lifecycle target", () => {
+  const controller = readFileSync(
+    new URL("./apple-qualification.mjs", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    controller,
+    /join\(root, "scripts\/apple-native-smoke\.mjs"\),\s*target,\s*diagnostics,\s*root,/,
+  );
+  const smoke = readFileSync(
+    new URL("./apple-native-smoke.mjs", import.meta.url),
+    "utf8",
+  );
+  assert.match(smoke, /\[target, diagnostics, workspace\]/);
+  assert.match(
+    smoke,
+    /for \(const name of \["kiki-cli", "kiki-headless"\]\)[\s\S]*?nativeSmoke\(\{[^}]*workspace/,
+  );
+  assert.match(smoke, /name: "macos-app",[^}]*workspace/);
 });

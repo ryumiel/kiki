@@ -469,6 +469,7 @@ async function main() {
       join(root, "scripts/apple-native-smoke.mjs"),
       target,
       diagnostics,
+      root,
     ]);
     await run(
       "ios-library-test-link",

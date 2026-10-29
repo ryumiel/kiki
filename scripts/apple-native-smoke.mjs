@@ -7,12 +7,14 @@ import {
   mkdirSync,
   mkdtempSync,
   openSync,
+  readFileSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
@@ -78,9 +80,41 @@ export async function nativeSmoke({
   executable,
   args = [],
   diagnostics,
+  workspace,
   appTerminator,
   timeoutMs = 30_000,
 }) {
+  assert(
+    typeof workspace === "string" && isAbsolute(workspace),
+    "An explicit absolute checkout workspace is required",
+  );
+  try {
+    assert(statSync(workspace).isDirectory());
+    assert(statSync(join(workspace, "rio")).isDirectory());
+    // Match the checked-out catalog inputs used by RuntimeWiring's speech stage.
+    const resources = [
+      "_grammar_tokens.json",
+      "_recipient_map.json",
+      ...[
+        "atc",
+        "awacs",
+        "carrier",
+        "flight",
+        "groundcrew",
+        "jtac",
+        "tanker",
+      ].map((name) => `common/${name}.json`),
+      "f-14/jester.json",
+    ];
+    for (const resource of resources)
+      JSON.parse(
+        readFileSync(join(workspace, "contracts/intents", resource), "utf8"),
+      );
+  } catch (cause) {
+    throw new Error("Invalid checkout workspace or required runtime resource", {
+      cause,
+    });
+  }
   const allocation = mkdtempSync(join(tmpdir(), "kiki-apple-smoke-"));
   const data = join(allocation, "data");
   mkdirSync(data);
@@ -101,7 +135,7 @@ export async function nativeSmoke({
   const stdout = openSync(join(diagnostics, `${name}.stdout.log`), "wx");
   const stderr = openSync(join(diagnostics, `${name}.stderr.log`), "wx");
   const child = spawn(executable, args, {
-    cwd: allocation,
+    cwd: workspace,
     env,
     detached: true,
     stdio: ["ignore", stdout, stderr],
@@ -231,12 +265,17 @@ export async function nativeSmoke({
 async function main() {
   assert.equal(process.platform, "darwin");
   assert.equal(process.arch, "arm64");
-  const [target, diagnostics] = process.argv
+  const [target, diagnostics, workspace] = process.argv
     .slice(2)
     .map((path) => resolve(path));
-  assert(target && diagnostics);
+  assert(target && diagnostics && workspace);
   for (const name of ["kiki-cli", "kiki-headless"])
-    await nativeSmoke({ name, executable: join(target, name), diagnostics });
+    await nativeSmoke({
+      name,
+      executable: join(target, name),
+      diagnostics,
+      workspace,
+    });
   const app = join(target, "bundle/macos/Kiki.app/Contents");
   const identity = spawnSync(
     "/usr/libexec/PlistBuddy",
@@ -257,6 +296,7 @@ async function main() {
     name: "macos-app",
     executable: join(app, "MacOS", binary),
     diagnostics,
+    workspace,
     appTerminator: join(diagnostics, "app-terminate"),
   });
 }
