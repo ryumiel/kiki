@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { test as base, chromium, type Page } from "@playwright/test";
+import { test as base, chromium, expect, type Page } from "@playwright/test";
 import { browserTest } from "./browser-fixtures";
 
 async function resetPttState(page: Page): Promise<void> {
@@ -56,6 +56,16 @@ const nativeTest = base.extend<{ tauriPage: Page }>({
         "Native application does not use the owned qualification data directory",
       );
     }
+    // Hydration collapses Monitor once; settle it before shared tests expand it.
+    await expect(
+      page.locator(".header-status-pills .status-pill", {
+        hasText: "Core: OK",
+      }),
+    ).toBeVisible();
+    await expect(page.locator(".sidebar-section-collapsible")).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
     await use(page);
   },
   tauriPage: async ({ page }, use) => {

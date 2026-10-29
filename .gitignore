@@ -60,3 +60,8 @@ openxr-layer/src/compile_flags.txt
 
 # Generated test fixtures (produced by cargo test, not committed)
 contracts/fixtures/unified-state-full.json
+# Per-invocation native smoke diagnostics (uploaded by CI).
+/logs/ipc-smoke-*/
+/logs/ipc-qualification-*/
+/logs/openxr-smoke-*/
+/logs/openxr-qualification-*/

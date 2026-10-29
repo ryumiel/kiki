@@ -4,12 +4,20 @@
 
 #include "../src/shmem_reader.h"
 
-#include <cassert>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <string>
 
-static constexpr const wchar_t* TEST_SHM_NAME = L"Local\\KikiVROverlayTest";
-static constexpr const char* TEST_SHM_NAME_NARROW = "Local\\KikiVROverlayTest";
+// Checks execute in every build configuration, including Release/NDEBUG.
+#define CHECK(condition) do { if (!(condition)) { \
+  std::fprintf(stderr, "CHECK failed: %s (%s:%d)\n", #condition, __FILE__, __LINE__); \
+  std::exit(EXIT_FAILURE); \
+} } while (false)
+
+static const std::string TEST_SHM_NAME_NARROW = "Local\\KikiVROverlayTest_" +
+    std::to_string(GetCurrentProcessId()) + "_" + std::to_string(GetTickCount64());
+static const std::wstring TEST_SHM_NAME(TEST_SHM_NAME_NARROW.begin(), TEST_SHM_NAME_NARROW.end());
 
 static uint64_t pack_frame_ref(uint64_t frameSequence, size_t slotIndex) {
   return (frameSequence << FRAME_REF_SLOT_BITS) | static_cast<uint64_t>(slotIndex);
@@ -18,12 +26,13 @@ static uint64_t pack_frame_ref(uint64_t frameSequence, size_t slotIndex) {
 static HANDLE createTestShm(ShmBlock** outBlock) {
   HANDLE hMapFile = CreateFileMappingW(
       INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE,
-      0, sizeof(ShmBlock), TEST_SHM_NAME);
-  assert(hMapFile != nullptr && "CreateFileMappingW failed");
+      0, sizeof(ShmBlock), TEST_SHM_NAME.c_str());
+  CHECK(GetLastError() != ERROR_ALREADY_EXISTS && "fixture mapping already exists");
+  CHECK(hMapFile != nullptr && "CreateFileMappingW failed");
 
   auto* block = static_cast<ShmBlock*>(
       MapViewOfFile(hMapFile, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(ShmBlock)));
-  assert(block != nullptr && "MapViewOfFile failed");
+  CHECK(block != nullptr && "MapViewOfFile failed");
 
   std::memset(block, 0, sizeof(ShmBlock));
   block->header.magic = SHM_MAGIC;
@@ -43,7 +52,7 @@ static void publish_slot(ShmBlock* block,
                          uint64_t sessionId,
                          const LayoutDescriptor& layout,
                          uint8_t pixelSeed) {
-  assert(slotIndex < FRAME_SLOT_COUNT);
+  CHECK(slotIndex < FRAME_SLOT_COUNT);
   FrameSlot& slot = block->slots[slotIndex];
   const uint64_t frameRef = pack_frame_ref(frameSequence, slotIndex);
   const uint64_t committedSeq = slot.write_seq_end + 2;
@@ -86,8 +95,8 @@ static LayoutDescriptor makeLayout(uint32_t widgetCount, uint32_t sourceBase) {
 static void test_open_nonexistent() {
   std::printf("  test_open_nonexistent... ");
   ShmReader reader;
-  assert(!reader.open("Local\\KikiVROverlayNonExistent_12345"));
-  assert(!reader.is_open());
+  CHECK(!reader.open((TEST_SHM_NAME_NARROW + "_missing").c_str()));
+  CHECK(!reader.is_open());
   std::printf("PASS\n");
 }
 
@@ -99,16 +108,16 @@ static void test_open_and_read_layout() {
   publish_slot(block, 1, 1, 1, makeLayout(2, 42), 0x11);
 
   ShmReader reader;
-  assert(reader.open(TEST_SHM_NAME_NARROW));
+  CHECK(reader.open(TEST_SHM_NAME_NARROW.c_str()));
   const LayoutDescriptor* layout = reader.read_layout();
-  assert(layout != nullptr);
-  assert(layout->widget_count == 2);
-  assert(layout->widgets[0].source == 42);
-  assert(reader.layout_changed());
+  CHECK(layout != nullptr);
+  CHECK(layout->widget_count == 2);
+  CHECK(layout->widgets[0].source == 42);
+  CHECK(reader.layout_changed());
 
   const LayoutDescriptor* layout2 = reader.read_layout();
-  assert(layout2 != nullptr);
-  assert(!reader.layout_changed());
+  CHECK(layout2 != nullptr);
+  CHECK(!reader.layout_changed());
 
   reader.close();
   cleanupTestShm(hMapFile, block);
@@ -123,19 +132,19 @@ static void test_open_and_read_atlas() {
   publish_slot(block, 2, 1, 1, makeLayout(1, 7), 0xAB);
 
   ShmReader reader;
-  assert(reader.open(TEST_SHM_NAME_NARROW));
+  CHECK(reader.open(TEST_SHM_NAME_NARROW.c_str()));
   const auto [header, pixels] = reader.read_atlas();
-  assert(header != nullptr);
-  assert(pixels != nullptr);
-  assert(header->width == ATLAS_WIDTH);
-  assert(header->format == 87);
-  assert(pixels[0] == 0xAB);
-  assert(reader.atlas_changed());
+  CHECK(header != nullptr);
+  CHECK(pixels != nullptr);
+  CHECK(header->width == ATLAS_WIDTH);
+  CHECK(header->format == 87);
+  CHECK(pixels[0] == 0xAB);
+  CHECK(reader.atlas_changed());
 
   const auto [header2, pixels2] = reader.read_atlas();
-  assert(header2 != nullptr);
-  assert(pixels2 != nullptr);
-  assert(!reader.atlas_changed());
+  CHECK(header2 != nullptr);
+  CHECK(pixels2 != nullptr);
+  CHECK(!reader.atlas_changed());
 
   reader.close();
   cleanupTestShm(hMapFile, block);
@@ -150,14 +159,14 @@ static void test_epoch_change_invalidates_snapshot() {
   publish_slot(block, 0, 1, 1, makeLayout(1, 5), 0x22);
 
   ShmReader reader;
-  assert(reader.open(TEST_SHM_NAME_NARROW));
-  assert(reader.read_layout() != nullptr);
-  assert(reader.layout_changed());
+  CHECK(reader.open(TEST_SHM_NAME_NARROW.c_str()));
+  CHECK(reader.read_layout() != nullptr);
+  CHECK(reader.layout_changed());
 
   block->header.producer_session_id = 2;
   block->header.latest_published_ref = INVALID_FRAME_REF;
 
-  assert(reader.read_layout() == nullptr);
+  CHECK(reader.read_layout() == nullptr);
 
   reader.close();
   cleanupTestShm(hMapFile, block);
@@ -172,27 +181,27 @@ static void test_epoch_republish_same_frame_ref_refreshes_snapshot() {
   publish_slot(block, 0, 1, 1, makeLayout(1, 101), 0x10);
 
   ShmReader reader;
-  assert(reader.open(TEST_SHM_NAME_NARROW));
+  CHECK(reader.open(TEST_SHM_NAME_NARROW.c_str()));
   const LayoutDescriptor* first = reader.read_layout();
-  assert(first != nullptr);
-  assert(first->widgets[0].source == 101);
-  assert(reader.layout_changed());
+  CHECK(first != nullptr);
+  CHECK(first->widgets[0].source == 101);
+  CHECK(reader.layout_changed());
 
   block->header.producer_session_id = 2;
   block->header.latest_published_ref = INVALID_FRAME_REF;
-  assert(reader.read_layout() == nullptr);
+  CHECK(reader.read_layout() == nullptr);
 
   publish_slot(block, 0, 1, 2, makeLayout(1, 202), 0x20);
 
   const LayoutDescriptor* second = reader.read_layout();
-  assert(second != nullptr);
-  assert(second->widgets[0].source == 202);
-  assert(reader.layout_changed());
+  CHECK(second != nullptr);
+  CHECK(second->widgets[0].source == 202);
+  CHECK(reader.layout_changed());
 
   const auto [atlasHeader, pixels] = reader.read_atlas();
-  assert(atlasHeader != nullptr);
-  assert(pixels != nullptr);
-  assert(pixels[0] == 0x20);
+  CHECK(atlasHeader != nullptr);
+  CHECK(pixels != nullptr);
+  CHECK(pixels[0] == 0x20);
 
   reader.close();
   cleanupTestShm(hMapFile, block);
@@ -207,12 +216,12 @@ static void test_is_alive_tracks_new_publications() {
   publish_slot(block, 0, 1, 1, makeLayout(1, 9), 0x33);
 
   ShmReader reader;
-  assert(reader.open(TEST_SHM_NAME_NARROW));
-  assert(reader.is_alive());
-  assert(!reader.is_alive());
+  CHECK(reader.open(TEST_SHM_NAME_NARROW.c_str()));
+  CHECK(reader.is_alive());
+  CHECK(!reader.is_alive());
 
   publish_slot(block, 1, 2, 1, makeLayout(1, 10), 0x44);
-  assert(reader.is_alive());
+  CHECK(reader.is_alive());
 
   reader.close();
   cleanupTestShm(hMapFile, block);
@@ -225,18 +234,18 @@ static void test_bad_magic_rejected() {
   HANDLE hMapFile = CreateFileMappingW(
       INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE,
       0, sizeof(ShmBlock), L"Local\\KikiVROverlayBadMagic");
-  assert(hMapFile != nullptr);
+  CHECK(hMapFile != nullptr);
 
   auto* block = static_cast<ShmBlock*>(
       MapViewOfFile(hMapFile, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(ShmBlock)));
-  assert(block != nullptr);
+  CHECK(block != nullptr);
   std::memset(block, 0, sizeof(ShmBlock));
   block->header.magic = 0xDEADBEEF;
   block->header.version = SHM_VERSION;
 
   ShmReader reader;
-  assert(!reader.open("Local\\KikiVROverlayBadMagic"));
-  assert(!reader.is_open());
+  CHECK(!reader.open("Local\\KikiVROverlayBadMagic"));
+  CHECK(!reader.is_open());
 
   UnmapViewOfFile(block);
   CloseHandle(hMapFile);
@@ -250,26 +259,29 @@ static void test_move_semantics() {
   publish_slot(block, 3, 1, 1, makeLayout(5, 77), 0x55);
 
   ShmReader reader;
-  assert(reader.open(TEST_SHM_NAME_NARROW));
+  CHECK(reader.open(TEST_SHM_NAME_NARROW.c_str()));
 
   ShmReader reader2(std::move(reader));
-  assert(!reader.is_open());
-  assert(reader2.is_open());
+  CHECK(!reader.is_open());
+  CHECK(reader2.is_open());
   const LayoutDescriptor* layout = reader2.read_layout();
-  assert(layout != nullptr);
-  assert(layout->widget_count == 5);
+  CHECK(layout != nullptr);
+  CHECK(layout->widget_count == 5);
 
   ShmReader reader3;
   reader3 = std::move(reader2);
-  assert(!reader2.is_open());
-  assert(reader3.is_open());
+  CHECK(!reader2.is_open());
+  CHECK(reader3.is_open());
 
   reader3.close();
   cleanupTestShm(hMapFile, block);
   std::printf("PASS\n");
 }
 
-int main() {
+int main(int argc, char** argv) {
+  if (argc == 2 && std::strcmp(argv[1], "--verify-check-failure") == 0) {
+    CHECK(false && "deliberate Release check failure");
+  }
   std::printf("ShmReader smoke tests\n");
 
   test_open_nonexistent();
