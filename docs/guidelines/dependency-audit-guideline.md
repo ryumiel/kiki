@@ -145,16 +145,16 @@ unrelated dependency PR.
 Dependency audits are independent evidence for Cargo, root npm, Rio and desktop.
 The [platform/gate decision](../adr/ci-platform-ownership-and-merge-gates.md)
 requires separate audit results without suppressing correctness scheduling or
-failing its intended Code Gate. The current workflow still embeds audits as
-recorded in the [CI architecture](../ci/pipeline-architecture.md); separating
-those jobs is an implementation obligation, not a claim that it has shipped.
+failing its intended Code Gate. The independent [audit workflow](../../.github/workflows/audits.yml) implements
+these four failing jobs; the [CI architecture](../ci/pipeline-architecture.md#selection-stable-results-and-audits)
+owns its triggers, report retention and selection/evaluation verification.
 Do not disguise audit findings or audit infrastructure failures as success with
 a blanket continue-on-error policy. An unavailable audit is missing evidence.
 
 The repository maintainer owns triage until explicitly delegated to a dependency
 maintainer. Review scheduled reports at least weekly, before the next release
 qualification and on new critical findings. Each surface reports on relevant
-changes, scheduled runs and manual dispatch once independent jobs are implemented.
+changes, scheduled runs and manual dispatch through the independent workflow.
 Retain command/tool versions and finding or infrastructure-failure summaries in
 the audit workflow summary/artifacts. For actionable findings, create or update
 a scoped GitHub issue or existing tech-debt entry, deduplicating by advisory and

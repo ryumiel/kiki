@@ -3,13 +3,7 @@ name: CI
 on:
   push:
     branches: [main, master]
-    paths-ignore:
-      - 'docs/**'
-      - '*.md'
   pull_request:
-    paths-ignore:
-      - 'docs/**'
-      - '*.md'
 
 permissions:
   contents: read
@@ -23,7 +17,28 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
+  select:
+    name: Select Correctness Jobs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      selection: ${{ steps.select.outputs.selection }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-node
+      - name: Test gate and selector policy
+        run: node --test scripts/ci-policy.test.mjs scripts/ci-native-workspace.test.mjs
+      - name: Enumerate and select jobs
+        id: select
+        env:
+          CI_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: node scripts/ci-policy.mjs select
+
   hydrate-lfs:
+    needs: [select]
+    if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['hydrate-lfs'].selected }}
     name: Hydrate LFS Cache
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -43,6 +58,8 @@ jobs:
           enableCrossOsArchive: true
 
   style:
+    needs: [select]
+    if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['style'].selected }}
     name: Style (Rustfmt + Biome)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -70,8 +87,9 @@ jobs:
         run: npm run lint:web
 
   rust:
-    name: Rust (Audit + Clippy + Test + VR Smoke + Build + IPC Smoke)
-    needs: [hydrate-lfs]
+    if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['rust'].selected }}
+    name: Rust (Clippy + Test + VR Smoke + Build + IPC Smoke)
+    needs: [select, hydrate-lfs]
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 50
     env:
@@ -83,19 +101,25 @@ jobs:
           fetch-depth: 0
           clean: false          # keep target/ between runs on self-hosted runner
 
-      # Remove stale untracked files from previous runs, but preserve target/.
-      - name: Clean workspace except target
-        shell: pwsh
-        run: git clean -ffdx -e target
-
-      - name: Fetch DCS-BIOS submodule
-        run: git submodule update --init third_party/dcs-bios
-
       # dtolnay/rust-toolchain uses shell: bash internally.
       # Use Git\bin (not Git\usr\bin) to avoid GNU link shadowing MSVC link.exe.
       - name: Add Git bash to PATH
         shell: pwsh
         run: echo "C:\Program Files\Git\bin" >> $env:GITHUB_PATH
+
+      - uses: ./.github/actions/setup-node
+        with:
+          cache-dependency-path: |
+            package-lock.json
+            rio/package-lock.json
+
+      - name: Preserve data and allocate private Rust data
+        id: native-data
+        shell: pwsh
+        run: node scripts/ci-native-workspace.mjs --prepare-rust
+
+      - name: Fetch DCS-BIOS submodule
+        run: git submodule update --init third_party/dcs-bios
 
       - name: Restore LFS cache
         id: lfs
@@ -121,12 +145,6 @@ jobs:
             cargo clean
           }
 
-      - name: Install cargo-audit
-        run: cargo install cargo-audit --version 0.22.1 --locked
-
-      - name: Cargo audit
-        run: cargo audit
-
       - name: Cargo clippy
         env:
           CARGO_TARGET_DIR: target/clippy
@@ -136,12 +154,6 @@ jobs:
         env:
           CARGO_TARGET_DIR: target/dev
         run: cargo test --locked --workspace --verbose
-
-      - uses: ./.github/actions/setup-node
-        with:
-          cache-dependency-path: |
-            package-lock.json
-            rio/package-lock.json
 
       - name: Install root dependencies
         run: npm ci
@@ -221,8 +233,9 @@ jobs:
             Remove-Item -Force -ErrorAction SilentlyContinue
 
   typescript-tests:
+    if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['typescript-tests'].selected }}
     name: TypeScript Tests
-    needs: [rust]
+    needs: [select, rust]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -255,12 +268,10 @@ jobs:
           KIKI_UNIFIED_STATE_FIXTURE_MODE: artifact
         run: npm test
 
-      - name: npm audit
-        run: npm audit --audit-level=moderate
-
   desktop-tests:
+    if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['desktop-tests'].selected }}
     name: Desktop Tests
-    needs: [hydrate-lfs]
+    needs: [select, hydrate-lfs]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -290,12 +301,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: npm run build
 
-      - name: npm audit
-        run: npm audit --audit-level=moderate
-
   contract-validation:
+    if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['contract-validation'].selected }}
     name: Contract Validation
-    needs: [rust]
+    needs: [select, rust]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -369,13 +378,17 @@ jobs:
           fetch-depth: 0
           clean: false
 
-      - name: Clean workspace except target
-        shell: pwsh
-        run: git clean -ffdx -e target
-
       - name: Add Git bash to PATH
         shell: pwsh
         run: echo "C:\Program Files\Git\bin" >> $env:GITHUB_PATH
+
+      - uses: ./.github/actions/setup-node
+        with:
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Preserve data and prepare native workspace
+        shell: pwsh
+        run: node scripts/ci-native-workspace.mjs --prepare
 
       - name: Restore LFS cache
         uses: ./.github/actions/restore-lfs-cache
@@ -387,10 +400,6 @@ jobs:
       - name: Install tauri-cli
         run: cargo install tauri-cli@2.10.1 --locked
 
-      - uses: ./.github/actions/setup-node
-        with:
-          cache-dependency-path: desktop/package-lock.json
-
       - name: Install desktop dependencies
         run: npm ci
         working-directory: desktop
@@ -398,6 +407,10 @@ jobs:
       - name: Install Playwright Chromium
         run: npx --no-install playwright install chromium
         working-directory: desktop
+
+      - name: Refuse existing native data before launch
+        shell: pwsh
+        run: node scripts/ci-native-workspace.mjs --check-only
 
       - name: Run e2e tests
         id: e2e
@@ -413,6 +426,8 @@ jobs:
           retention-days: 7
 
   desktop-ipc-boundary:
+    needs: [select]
+    if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['desktop-ipc-boundary'].selected }}
     name: Desktop IPC Boundary
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -423,3 +438,17 @@ jobs:
 
       - name: Check desktop IPC boundary
         run: node scripts/check-desktop-ipc-boundary.mjs
+
+  code-gate:
+    name: Code Gate
+    if: ${{ always() }}
+    needs: [select, hydrate-lfs, style, rust, typescript-tests, desktop-tests, contract-validation, desktop-ipc-boundary]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: ./.github/actions/setup-node
+      - name: Evaluate selected correctness results
+        env:
+          CI_NEEDS: ${{ toJSON(needs) }}
+        run: node scripts/ci-policy.mjs code-gate
