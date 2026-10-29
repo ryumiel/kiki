@@ -101,6 +101,12 @@ jobs:
           fetch-depth: 0
           clean: false          # keep target/ between runs on self-hosted runner
 
+      # dtolnay/rust-toolchain uses shell: bash internally.
+      # Use Git\bin (not Git\usr\bin) to avoid GNU link shadowing MSVC link.exe.
+      - name: Add Git bash to PATH
+        shell: pwsh
+        run: echo "C:\Program Files\Git\bin" >> $env:GITHUB_PATH
+
       - uses: ./.github/actions/setup-node
         with:
           cache-dependency-path: |
@@ -114,12 +120,6 @@ jobs:
 
       - name: Fetch DCS-BIOS submodule
         run: git submodule update --init third_party/dcs-bios
-
-      # dtolnay/rust-toolchain uses shell: bash internally.
-      # Use Git\bin (not Git\usr\bin) to avoid GNU link shadowing MSVC link.exe.
-      - name: Add Git bash to PATH
-        shell: pwsh
-        run: echo "C:\Program Files\Git\bin" >> $env:GITHUB_PATH
 
       - name: Restore LFS cache
         id: lfs
@@ -378,6 +378,10 @@ jobs:
           fetch-depth: 0
           clean: false
 
+      - name: Add Git bash to PATH
+        shell: pwsh
+        run: echo "C:\Program Files\Git\bin" >> $env:GITHUB_PATH
+
       - uses: ./.github/actions/setup-node
         with:
           cache-dependency-path: desktop/package-lock.json
@@ -385,10 +389,6 @@ jobs:
       - name: Preserve data and prepare native workspace
         shell: pwsh
         run: node scripts/ci-native-workspace.mjs --prepare
-
-      - name: Add Git bash to PATH
-        shell: pwsh
-        run: echo "C:\Program Files\Git\bin" >> $env:GITHUB_PATH
 
       - name: Restore LFS cache
         uses: ./.github/actions/restore-lfs-cache
