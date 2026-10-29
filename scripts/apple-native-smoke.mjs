@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+import { createIntentDefinitionValidator } from "./validate-intent-contracts.mjs";
 
 async function allocatePorts() {
   const listeners = [];
@@ -88,8 +89,10 @@ export async function nativeSmoke({
     typeof workspace === "string" && isAbsolute(workspace),
     "An explicit absolute checkout workspace is required",
   );
+  let resourceContext = workspace;
   try {
     assert(statSync(workspace).isDirectory());
+    resourceContext = "rio";
     assert(statSync(join(workspace, "rio")).isDirectory());
     // Match the checked-out catalog inputs used by RuntimeWiring's speech stage.
     const resources = [
@@ -106,14 +109,81 @@ export async function nativeSmoke({
       ].map((name) => `common/${name}.json`),
       "f-14/jester.json",
     ];
-    for (const resource of resources)
-      JSON.parse(
+    const schema = JSON.parse(
+      readFileSync(
+        new URL("../contracts/intent-definition.schema.json", import.meta.url),
+        "utf8",
+      ),
+    );
+    const validateCatalog = createIntentDefinitionValidator(schema);
+    const recipientClasses = new Set(schema.properties.recipient_class.enum);
+    for (const resource of resources) {
+      resourceContext = resource;
+      const doc = JSON.parse(
         readFileSync(join(workspace, "contracts/intents", resource), "utf8"),
       );
+      assert(
+        doc && typeof doc === "object" && !Array.isArray(doc),
+        "Expected an object",
+      );
+      if (resource === "_grammar_tokens.json") {
+        // GrammarTokens in kiki-speech/src/grammar.rs denies unknown fields.
+        const fields = [
+          "cue_words",
+          "slot_introducers",
+          "number_words",
+          "recipient_role_tokens",
+          "recipient_nickname_tokens",
+          "known_callsigns",
+        ];
+        assert(
+          Object.keys(doc).length === fields.length &&
+            fields.every((field) => Object.hasOwn(doc, field)),
+          "Expected exactly the GrammarTokens fields",
+        );
+        for (const field of fields)
+          assert(
+            Array.isArray(doc[field]) &&
+              doc[field].every((token) => typeof token === "string"),
+            `${field} must be a string array`,
+          );
+      } else if (resource === "_recipient_map.json") {
+        // RecipientMapFile in kiki-speech/src/recipient_resolver.rs contains
+        // four maps of the RecipientClass variants also declared by the schema.
+        const fields = [
+          "callsigns",
+          "role_tokens",
+          "nickname_tokens",
+          "class_keywords",
+        ];
+        assert(
+          Object.keys(doc).length === fields.length &&
+            fields.every((field) => Object.hasOwn(doc, field)),
+          "Expected exactly the RecipientMapFile fields",
+        );
+        for (const field of fields) {
+          const values = doc[field];
+          assert(
+            values && typeof values === "object" && !Array.isArray(values),
+            `${field} must be a recipient map`,
+          );
+          assert(
+            Object.values(values).every((value) => recipientClasses.has(value)),
+            `${field} must contain RecipientClass values`,
+          );
+        }
+      } else {
+        const findings = validateCatalog(doc);
+        assert.equal(findings.length, 0, findings.join("; "));
+      }
+    }
   } catch (cause) {
-    throw new Error("Invalid checkout workspace or required runtime resource", {
-      cause,
-    });
+    throw new Error(
+      `Invalid checkout workspace or required runtime resource ${resourceContext}: ${cause.message}`,
+      {
+        cause,
+      },
+    );
   }
   const allocation = mkdtempSync(join(tmpdir(), "kiki-apple-smoke-"));
   const data = join(allocation, "data");

@@ -118,6 +118,20 @@ const resources = [
   "contracts/intents/f-14/jester.json",
 ];
 
+// Copy only the bounded runtime inputs; these fixtures contain no checkout or user data.
+function resourceFixture() {
+  const fixture = mkdtempSync(join(tmpdir(), "kiki-apple-input-test-"));
+  mkdirSync(join(fixture, "rio"));
+  for (const resource of resources) {
+    mkdirSync(dirname(join(fixture, resource)), { recursive: true });
+    writeFileSync(
+      join(fixture, resource),
+      readFileSync(join(workspace, resource)),
+    );
+  }
+  return fixture;
+}
+
 const tools = () => ({
   platform: "darwin",
   arch: "arm64",
@@ -411,22 +425,14 @@ test("invalid checkout context rejects before launching a child", async () => {
   const marker = join(diagnostics, "launched");
   const fixtures = [];
   for (const missing of ["rio", ...resources]) {
-    const fixture = mkdtempSync(join(tmpdir(), "kiki-apple-input-test-"));
-    fixtures.push(fixture);
-    mkdirSync(join(fixture, "rio"));
-    for (const resource of resources) {
-      mkdirSync(dirname(join(fixture, resource)), { recursive: true });
-      writeFileSync(join(fixture, resource), "{}");
-    }
+    const fixture = resourceFixture();
+    fixtures.push({ workspace: fixture, missing });
     rmSync(join(fixture, missing), { recursive: true });
   }
-  for (const [index, value] of [
-    undefined,
-    "",
-    ".",
-    join(diagnostics, "absent"),
-    ...fixtures,
-  ].entries()) {
+  for (const [index, value] of [undefined, "", ".", join(diagnostics, "absent")]
+    .map((value) => ({ workspace: value }))
+    .concat(fixtures)
+    .entries()) {
     await assert.rejects(
       nativeSmoke({
         name: `invalid-${index}`,
@@ -435,14 +441,126 @@ test("invalid checkout context rejects before launching a child", async () => {
           "-e",
           `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'launched')`,
         ],
-        workspace: value,
+        workspace: value.workspace,
         diagnostics,
         timeoutMs: 100,
       }),
-      /workspace|resource/i,
+      (error) => {
+        assert.match(error.message, /workspace|resource/i);
+        if (value.missing)
+          assert(
+            error.message.includes(
+              value.missing.replace("contracts/intents/", ""),
+            ),
+            error.message,
+          );
+        return true;
+      },
     );
     assert.equal(existsSync(marker), false);
     assert.equal(existsSync(join(diagnostics, `invalid-${index}.json`)), false);
+  }
+});
+
+test("runtime input fixtures preserve valid contents and reject one corrupted resource before spawn", async (t) => {
+  const diagnostics = mkdtempSync(
+    join(tmpdir(), "kiki-apple-validation-test-"),
+  );
+  const baseline = resourceFixture();
+  for (const resource of resources)
+    assert.deepEqual(
+      readFileSync(join(baseline, resource)),
+      readFileSync(join(workspace, resource)),
+    );
+  const source = `
+    const server=require('node:http').createServer((req,res)=>{
+      res.statusCode=req.url==='/v1/state'&&req.headers.authorization!=='Bearer '+process.env.KIKI_IPC_TOKEN?401:200;
+      res.end(JSON.stringify({status:'ok',uptime_seconds:1}));
+    });
+    server.listen(Number(process.env.CORE_HTTP_PORT),'127.0.0.1');
+    process.on('SIGINT',()=>server.close(()=>process.exit(0)));
+  `;
+  assert.equal(
+    (
+      await nativeSmoke({
+        name: "valid-fixture",
+        executable: process.execPath,
+        args: ["-e", source],
+        workspace: baseline,
+        diagnostics,
+        timeoutMs: 2000,
+      })
+    ).success,
+    true,
+  );
+  const grammar = JSON.parse(
+    readFileSync(join(workspace, resources[0]), "utf8"),
+  );
+  const recipients = JSON.parse(
+    readFileSync(join(workspace, resources[1]), "utf8"),
+  );
+  const catalog = JSON.parse(
+    readFileSync(join(workspace, resources[2]), "utf8"),
+  );
+  const cases = [
+    [resources[0], "{"],
+    [resources[0], "null"],
+    [resources[0], "{}"],
+    [resources[0], JSON.stringify({ ...grammar, cue_words: [1] })],
+    [resources[0], JSON.stringify({ ...grammar, unexpected: [] })],
+    [resources[1], "{"],
+    [resources[1], "null"],
+    [resources[1], "{}"],
+    [resources[1], JSON.stringify({ ...recipients, callsigns: [] })],
+    [
+      resources[1],
+      JSON.stringify({ ...recipients, role_tokens: { tower: "Unknown" } }),
+    ],
+    [resources[1], JSON.stringify({ ...recipients, unexpected: {} })],
+    [resources[2], "{"],
+    [resources[2], "null"],
+    [resources[2], "{}"],
+    [resources[2], JSON.stringify({ ...catalog, recipient_class: "Unknown" })],
+    [
+      resources[2],
+      JSON.stringify({
+        ...catalog,
+        intents: [{ ...catalog.intents[0], phrases: [1] }],
+      }),
+    ],
+  ];
+  for (const [index, [resource, contents]] of cases.entries()) {
+    await t.test(`${index}: reject ${resource}`, async () => {
+      const fixture = resourceFixture();
+      writeFileSync(join(fixture, resource), contents);
+      const marker = join(diagnostics, `launched-${index}`);
+      await assert.rejects(
+        nativeSmoke({
+          name: `corrupted-${index}`,
+          executable: process.execPath,
+          args: [
+            "-e",
+            `require('node:fs').writeFileSync(${JSON.stringify(marker)},'launched')`,
+          ],
+          workspace: fixture,
+          diagnostics,
+          timeoutMs: 100,
+        }),
+        (error) => {
+          assert.match(error.message, /Invalid.*resource/);
+          assert(
+            error.message.includes(resource.replace("contracts/intents/", "")),
+            error.message,
+          );
+          return true;
+        },
+      );
+      assert.equal(existsSync(marker), false);
+      assert.equal(
+        existsSync(join(diagnostics, `corrupted-${index}.json`)),
+        false,
+      );
+    });
   }
 });
 
