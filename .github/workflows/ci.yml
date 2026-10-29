@@ -107,9 +107,10 @@ jobs:
             package-lock.json
             rio/package-lock.json
 
-      - name: Preserve data and prepare native workspace
+      - name: Preserve data and allocate private Rust data
+        id: native-data
         shell: pwsh
-        run: node scripts/ci-native-workspace.mjs --prepare
+        run: node scripts/ci-native-workspace.mjs --prepare-rust
 
       - name: Fetch DCS-BIOS submodule
         run: git submodule update --init third_party/dcs-bios

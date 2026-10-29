@@ -13,11 +13,13 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  allocateJobData,
   assertNativeWorkspaceAvailable,
+  assertSelectedDataAvailable,
   cleanNativeWorkspace,
   prepareNativeWorkspace,
 } from "./ci-native-workspace.mjs";
@@ -132,6 +134,114 @@ test("CLI refusal also runs through a linked workspace path", (t) => {
   assert.equal(digest(sentinel), before);
 });
 
+test("explicit allocation owns Rust data and leaves an absent E2E child without adopting default data", (t) => {
+  const root = workspace(t);
+  mkdirSync(join(root, ".kiki-dev"));
+  const old = join(root, ".kiki-dev", "sentinel");
+  writeFileSync(old, "unknown default data");
+  const before = digest(old);
+  assert.throws(() => assertNativeWorkspaceAvailable(root), /unavailable/);
+  const rust = allocateJobData(root, "rust", dirname(root));
+  assert.equal(lstatSync(rust.dataPath).isDirectory(), true);
+  writeFileSync(join(rust.dataPath, "owned.txt"), "job-owned write");
+  const e2e = allocateJobData(root, "e2e", dirname(root));
+  assert.equal(existsSync(e2e.dataPath), false);
+  assertSelectedDataAvailable(root, e2e.dataPath);
+  // Harness owns exclusive creation after the pre-allocation check.
+  mkdirSync(e2e.dataPath);
+  assert.throws(
+    () => assertSelectedDataAvailable(root, e2e.dataPath),
+    /unavailable/,
+  );
+  assert.notEqual(rust.allocationRoot, e2e.allocationRoot);
+  assert.equal(digest(old), before);
+});
+
+test("selected data refuses existing, relative, checkout and linked default paths", (t) => {
+  const root = workspace(t);
+  assert.throws(
+    () => assertSelectedDataAvailable(root, "relative"),
+    /absolute/,
+  );
+  assert.throws(
+    () => assertSelectedDataAvailable(root, join(root, "fresh")),
+    /outside the checkout/,
+  );
+  const alias = join(dirname(root), "checkout alias");
+  symlinkSync(root, alias, "junction");
+  assert.throws(
+    () => allocateJobData(root, "rust", alias),
+    /outside the checkout/,
+  );
+  symlinkSync(dirname(root), join(root, ".kiki-dev"), "junction");
+  assert.throws(
+    () => allocateJobData(root, "rust", dirname(root)),
+    /linked default data/,
+  );
+});
+
+test("job data is not allocated under runner automatic-cleanup storage", (t) => {
+  const root = workspace(t);
+  const previous = process.env.RUNNER_TEMP;
+  process.env.RUNNER_TEMP = dirname(root);
+  t.after(() => {
+    if (previous === undefined) delete process.env.RUNNER_TEMP;
+    else process.env.RUNNER_TEMP = previous;
+  });
+  assert.throws(
+    () => allocateJobData(root, "rust", dirname(root)),
+    /survive runner temporary-directory cleanup/,
+  );
+});
+
+test("Rust CLI exports only its fresh allocation and subprocesses use it while old sentinel survives", (t) => {
+  const root = workspace(t);
+  mkdirSync(join(root, "scripts"));
+  const script = join(root, "scripts", "ci-native-workspace.mjs");
+  copyFileSync(
+    fileURLToPath(new URL("./ci-native-workspace.mjs", import.meta.url)),
+    script,
+  );
+  execFileSync("git", ["add", "scripts/ci-native-workspace.mjs"], {
+    cwd: root,
+  });
+  const oldData = join(root, ".kiki-dev");
+  mkdirSync(oldData);
+  const sentinel = join(oldData, "sentinel");
+  writeFileSync(sentinel, "must not adopt this ambient path");
+  const before = digest(sentinel);
+  const environmentFile = join(dirname(root), "job.env");
+  const outputFile = join(dirname(root), "job.output");
+  const summaryFile = join(dirname(root), "job.summary");
+  execFileSync(process.execPath, [script, "--prepare-rust"], {
+    env: {
+      ...process.env,
+      KIKI_DATA_DIR: oldData,
+      GITHUB_ENV: environmentFile,
+      GITHUB_OUTPUT: outputFile,
+      GITHUB_STEP_SUMMARY: summaryFile,
+    },
+  });
+  const data = readFileSync(environmentFile, "utf8")
+    .trim()
+    .slice("KIKI_DATA_DIR=".length);
+  t.after(() => rmSync(data, { recursive: true, force: true }));
+  assert.notEqual(data, oldData);
+  assert.equal(readFileSync(outputFile, "utf8"), `data_path=${data}\n`);
+  assert.match(readFileSync(summaryFile, "utf8"), /No automatic deletion/);
+  execFileSync(
+    process.execPath,
+    [
+      "-e",
+      'require("node:fs").writeFileSync(require("node:path").join(process.env.KIKI_DATA_DIR, "child.txt"), "owned")',
+    ],
+    { env: { ...process.env, KIKI_DATA_DIR: data } },
+  );
+  assert.equal(readFileSync(join(data, "child.txt"), "utf8"), "owned");
+  assert.equal(digest(sentinel), before);
+  assert.throws(() => assertNativeWorkspaceAvailable(root), /unavailable/);
+});
+
 test("both Windows jobs prepare before native work and E2E checks again before launch", () => {
   const ci = readFileSync(
     new URL("../.github/workflows/ci.yml", import.meta.url),
@@ -149,4 +259,9 @@ test("both Windows jobs prepare before native work and E2E checks again before l
   }
   const e2e = ci.split("\n  e2e:")[1];
   assert.ok(e2e.indexOf("--check-only") < e2e.indexOf("run: npm run test:e2e"));
+  assert.match(
+    ci.split("\n  rust:")[1].split("\n  typescript-tests:")[0],
+    /--prepare-rust/,
+  );
+  assert.doesNotMatch(e2e, /--prepare-e2e/);
 });

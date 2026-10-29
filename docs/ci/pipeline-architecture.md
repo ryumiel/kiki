@@ -232,22 +232,34 @@ steps with `always()` can still run.
 The `rust` job runs on `[self-hosted, Windows, X64]`. Both Windows jobs set
 checkout `clean: false` and use the declared Node setup before
 [`ci-native-workspace.mjs`](../../scripts/ci-native-workspace.mjs) prepares the
-workspace. The helper owns the exact cleanup arguments. It refuses an existing
-`.kiki-dev` entry before cleanup or native work, without reading its contents,
-following links, or changing that entry. Inspection errors also fail closed.
-Cleanup preserves native data as a second safeguard, then availability is
-checked again. An unknown data directory requires an independently allocated
-workspace or an owner disposition; job completion does not establish ownership
-or authorize deletion. E2E checks availability again immediately before its
-launch step.
+workspace. The helper owns the exact cleanup arguments. Cleanup always preserves
+unknown `.kiki-dev` data independently of the execution data selected for a job.
 
-Refusal fails the required Rust job and therefore Code Gate when selected.
-The E2E job retains its advisory policy, but refusal/failure is never native
-qualification success. These guards do not establish runner quiescence, prove
-historical cleanup, or allocate a fresh native environment. The focused
-[`workspace tests`](../../scripts/ci-native-workspace.test.mjs) exercise actual
-Git cleanup, sentinel hashes, literal paths and refusal before child launch;
-platform-specific execution evidence remains separate.
+Rust preparation exclusively allocates fresh job-private data and exports the
+existing `KIKI_DATA_DIR` setting for subsequent commands and subprocesses. It does
+not adopt an ambient setting or change source cwd. Allocation is outside the
+checkout and runner automatic-cleanup storage; unresolved separation from linked
+default data fails closed. The generated path is recorded in the job output and
+summary. Allocations are retained on success and failure: no job-completion or
+process-name inference authorizes deletion. The runner owner must verify process
+quiescence before retiring those exact owned paths.
+
+Default-data launch still refuses an existing `.kiki-dev` entry, including a
+file or link, without reading its contents or changing it. Inspection errors also
+fail closed. The current E2E job retains this default refusal and rechecks
+immediately before launch. An isolated E2E handoff instead supplies an absent
+child under its exclusively allocated private parent; a compatible harness must
+exclusively create that child and forward `KIKI_DATA_DIR` before any application
+launch. The guard must not mistake a proven job-owned Rust directory for foreign
+data or assume an arbitrary environment value establishes ownership.
+
+Required Rust failures still fail Code Gate when selected. E2E retains its
+advisory policy, but refusal/failure is never native qualification success.
+These guards do not establish runner quiescence or prove historical cleanup.
+The focused [workspace tests](../../scripts/ci-native-workspace.test.mjs)
+exercise sentinel preservation, default and selected-data refusal, exclusive
+allocation and subprocess forwarding. Portable proof and actual Windows native
+qualification remain separate.
 
 This keeps `target/` on the runner's local disk between workflow runs instead of
 downloading it from GitHub's cache service. The workflow bounds disk growth by
