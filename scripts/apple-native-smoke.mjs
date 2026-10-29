@@ -1,0 +1,268 @@
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { once } from "node:events";
+import {
+  closeSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  writeFileSync,
+} from "node:fs";
+import http from "node:http";
+import net from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
+
+async function allocatePorts() {
+  const listeners = [];
+  try {
+    for (let n = 0; n < 3; n++) {
+      const server = net.createServer();
+      listeners.push(server);
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+    }
+    return listeners.map((server) => server.address().port);
+  } finally {
+    await Promise.all(
+      listeners.map((server) => new Promise((done) => server.close(done))),
+    );
+  }
+}
+
+function requestStatus(port, resource, token) {
+  return new Promise((done, reject) => {
+    const request = http.get(
+      {
+        hostname: "127.0.0.1",
+        port,
+        path: resource,
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        timeout: 500,
+      },
+      (response) => {
+        let body = "";
+        response.on("data", (chunk) => {
+          body += chunk;
+        });
+        response.on("error", reject);
+        response.on("end", () => {
+          try {
+            done({ status: response.statusCode, body });
+          } catch (error) {
+            reject(error);
+          }
+        });
+      },
+    );
+    request.on("timeout", () => request.destroy(new Error("health timeout")));
+    request.on("error", reject);
+  });
+}
+
+function groupAlive(pid) {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    if (error.code === "ESRCH") return false;
+    throw error;
+  }
+}
+
+export async function nativeSmoke({
+  name,
+  executable,
+  args = [],
+  diagnostics,
+  appTerminator,
+  timeoutMs = 30_000,
+}) {
+  const allocation = mkdtempSync(join(tmpdir(), "kiki-apple-smoke-"));
+  const data = join(allocation, "data");
+  mkdirSync(data);
+  const [controlPort, statePort, audioPort] = await allocatePorts();
+  const env = {
+    PATH: process.env.PATH,
+    HOME: allocation,
+    TMPDIR: process.env.TMPDIR ?? tmpdir(),
+    KIKI_DATA_DIR: data,
+    KIKI_IPC_TOKEN: randomBytes(32).toString("hex"),
+    CORE_BIND_ADDR: "127.0.0.1",
+    CORE_WS_PORT: String(controlPort),
+    CORE_HTTP_PORT: String(statePort),
+    CORE_AUDIO_WS_PORT: String(audioPort),
+    RUST_LOG: "info",
+    KIKI_DISABLE_JOYSTICK_LISTENER: "1",
+  };
+  const stdout = openSync(join(diagnostics, `${name}.stdout.log`), "wx");
+  const stderr = openSync(join(diagnostics, `${name}.stderr.log`), "wx");
+  const child = spawn(executable, args, {
+    cwd: allocation,
+    env,
+    detached: true,
+    stdio: ["ignore", stdout, stderr],
+  });
+  closeSync(stdout);
+  closeSync(stderr);
+  let exit;
+  let spawnError;
+  child.once("error", (error) => {
+    spawnError = error;
+  });
+  child.once("exit", (code, signal) => {
+    exit = { code, signal };
+  });
+  const record = {
+    name,
+    executable,
+    allocation,
+    pid: child.pid,
+    endpoints: { controlPort, statePort, audioPort },
+    startedAt: new Date().toISOString(),
+  };
+  writeFileSync(
+    join(diagnostics, `${name}.json`),
+    JSON.stringify(record, null, 2),
+  );
+  let cancellation;
+  const cancel = (signal) => {
+    cancellation = signal;
+  };
+  const onInt = () => cancel("SIGINT");
+  const onTerm = () => cancel("SIGTERM");
+  process.on("SIGINT", onInt);
+  process.on("SIGTERM", onTerm);
+  const check = () => {
+    if (spawnError) throw spawnError;
+    assert(!cancellation, `Smoke cancelled: ${cancellation}`);
+    assert(!exit, `Early exit before readiness: ${JSON.stringify(exit)}`);
+  };
+  try {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      check();
+      assert(
+        Date.now() < deadline,
+        "Native application health readiness timed out",
+      );
+      try {
+        const health = await requestStatus(statePort, "/health");
+        assert.equal(health.status, 200);
+        record.health = JSON.parse(health.body);
+        assert.equal(record.health.status, "ok");
+        assert.equal(typeof record.health.uptime_seconds, "number");
+        assert.equal(
+          (await requestStatus(statePort, "/v1/state")).status,
+          401,
+          "Native runtime must reject unauthenticated state",
+        );
+        assert.equal(
+          (await requestStatus(statePort, "/v1/state", env.KIKI_IPC_TOKEN))
+            .status,
+          200,
+          "Readiness must belong to this attempt's token",
+        );
+        record.authenticatedReadiness = true;
+        break;
+      } catch (error) {
+        if (error.code !== "ECONNREFUSED" && error.message !== "health timeout")
+          throw error;
+        await delay(50);
+      }
+    }
+    check();
+    if (appTerminator) {
+      const result = spawnSync(appTerminator, [String(child.pid), executable], {
+        encoding: "utf8",
+        timeout: 5_000,
+      });
+      writeFileSync(
+        join(diagnostics, `${name}.termination.log`),
+        `${result.stdout ?? ""}${result.stderr ?? ""}`,
+      );
+      assert(
+        !result.error && result.status === 0,
+        "Normal AppKit termination failed",
+      );
+    } else child.kill("SIGINT");
+    const stopped = Date.now() + 10_000;
+    while (!exit && Date.now() < stopped && !cancellation) await delay(50);
+    assert(!cancellation, "Smoke cancelled during cleanup");
+    assert.deepEqual(
+      exit,
+      { code: 0, signal: null },
+      "Native app did not exit normally",
+    );
+    const quiescent = Date.now() + 3_000;
+    while (groupAlive(child.pid) && Date.now() < quiescent) await delay(25);
+    assert(
+      !groupAlive(child.pid),
+      "Owned descendants remain after native shutdown",
+    );
+    record.success = true;
+  } finally {
+    if (child.pid && groupAlive(child.pid)) {
+      process.kill(-child.pid, "SIGKILL");
+      const deadline = Date.now() + 3_000;
+      while (groupAlive(child.pid) && Date.now() < deadline) await delay(25);
+      assert(
+        !groupAlive(child.pid),
+        "Cannot prove owned process group cleanup",
+      );
+    }
+    process.off("SIGINT", onInt);
+    process.off("SIGTERM", onTerm);
+    record.exit = exit;
+    record.finishedAt = new Date().toISOString();
+    record.cleanup =
+      "Owned process group absent; private data retained for diagnostics";
+    writeFileSync(
+      join(diagnostics, `${name}.json`),
+      JSON.stringify(record, null, 2),
+    );
+  }
+  return record;
+}
+
+async function main() {
+  assert.equal(process.platform, "darwin");
+  assert.equal(process.arch, "arm64");
+  const [target, diagnostics] = process.argv
+    .slice(2)
+    .map((path) => resolve(path));
+  assert(target && diagnostics);
+  for (const name of ["kiki-cli", "kiki-headless"])
+    await nativeSmoke({ name, executable: join(target, name), diagnostics });
+  const app = join(target, "bundle/macos/Kiki.app/Contents");
+  const identity = spawnSync(
+    "/usr/libexec/PlistBuddy",
+    ["-c", "Print:CFBundleExecutable", join(app, "Info.plist")],
+    { encoding: "utf8" },
+  );
+  assert.equal(
+    identity.status,
+    0,
+    "Cannot read packaged app executable identity",
+  );
+  const binary = identity.stdout.trim();
+  assert(
+    binary && !/[\\/]/.test(binary) && !binary.includes(".."),
+    "Invalid app executable identity",
+  );
+  await nativeSmoke({
+    name: "macos-app",
+    executable: join(app, "MacOS", binary),
+    diagnostics,
+    appTerminator: join(diagnostics, "app-terminate"),
+  });
+}
+
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(resolve(process.argv[1])).href
+)
+  await main();

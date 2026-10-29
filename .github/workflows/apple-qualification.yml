@@ -1,0 +1,88 @@
+name: Apple Qualification
+
+on:
+  workflow_dispatch:
+    inputs:
+      resource_evidence:
+        description: Dated verified included allowance and effective Kiki $0 hard-stop evidence
+        required: true
+        type: string
+      zero_spend_verified:
+        description: Execution owner verified sufficient allowance and saved effective $0 controls
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apple-qualification
+  cancel-in-progress: false
+
+jobs:
+  authorize:
+    name: Verify Apple execution inputs
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require resource verification before allocating Apple runner
+        env:
+          VERIFIED: ${{ inputs.zero_spend_verified }}
+          EVIDENCE: ${{ inputs.resource_evidence }}
+        run: |
+          test "$VERIFIED" = true
+          printf '%s' "$EVIDENCE" | grep -q '[^[:space:]]'
+          printf '%s\n' 'Explicit resource verification supplied; no billing settings changed by this workflow.'
+
+  apple:
+    name: ARM64 Apple qualification (not promoted)
+    needs: authorize
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 2
+      RUSTC_WRAPPER: ""
+      RUSTC_WORKSPACE_WRAPPER: ""
+      CI: true
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          lfs: true
+          submodules: recursive
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node
+        with:
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+            rio/package-lock.json
+      - name: Select installed Xcode 26 and provision declared prerequisites
+        run: |
+          set -euo pipefail
+          selected=$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' -type d | sort -V | tail -1)
+          test -n "$selected"
+          echo "DEVELOPER_DIR=$selected/Contents/Developer" >> "$GITHUB_ENV"
+          rustup show active-toolchain
+          rustup target add aarch64-apple-darwin aarch64-apple-ios-sim
+          rustup component add llvm-tools
+          command -v xcodegen || brew install xcodegen
+          command -v pod || brew install cocoapods
+      - name: Install locked npm dependencies
+        run: |
+          npm ci
+          npm --prefix desktop ci
+          npm --prefix rio ci
+      - name: Test workload failure and cleanup checks
+        run: node --test scripts/apple-qualification.test.mjs
+      - name: Qualify native execution and unsigned Simulator linking without wrappers
+        run: node scripts/apple-qualification.mjs run "$RUNNER_TEMP/apple-qualification"
+      - name: Retain qualification diagnostics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: apple-qualification-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/apple-qualification/
+          if-no-files-found: error
+          retention-days: 3

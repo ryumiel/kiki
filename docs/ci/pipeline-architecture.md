@@ -17,6 +17,76 @@ Workflow below.
 
 ---
 
+## Apple qualification workload
+
+The manual [Apple Qualification workflow](../../.github/workflows/apple-qualification.yml)
+stages #387's ARM64 native workload. It is separate from Code Gate and does not
+establish required Apple coverage until the accepted promotion criteria pass.
+It allocates a standard `macos-15` runner only after explicit execution-owner
+resource inputs. Before dispatch, verify the actual remaining included compute
+and saved effective zero-additional-spend controls for this repository. The
+workflow's boolean/evidence inputs record that verification; they cannot inspect
+or enforce account billing settings. A missing control or insufficient allowance
+holds dispatch. No larger runner or billing mutation belongs to this workflow.
+
+The workflow selects an installed Xcode 26 toolchain and provisions the declared
+Rust targets and existing native build tools. It restores no target/compiler
+cache and uses no compiler wrapper. The shared Node action may reuse npm registry
+downloads. The workload preflights the actual host architecture, selected Xcode,
+Simulator SDK and available iOS 26+ runtime; it never boots the Simulator.
+
+The [workload command](../../scripts/apple-qualification.mjs) accepts `preflight`
+or `run` followed by a new diagnostic directory. For example, from a clean
+qualification checkout with dependencies and LFS inputs installed:
+
+```bash
+node scripts/apple-qualification.mjs run "$RUNNER_TEMP/apple-qualification"
+```
+
+The command records checkout and runner/image identities, exact tool versions,
+resolved target feature trees, profile, cache state, commands and timings. Each
+command has a deadline and owned process-group cleanup. Failures retain their
+logs and fail the workload; reruns produce separate run/attempt artifacts rather
+than replacing failed evidence. The workflow retains diagnostics for three days.
+
+macOS execution builds the desktop **binary** test harness, discovers it through
+Cargo JSON, records its exact test inventory and compares every outcome. Missing
+native families, missing outcomes and newly ignored tests fail. The existing
+offline peer driver remains ignored in ordinary harness execution and runs under
+both full Unix and TCP Rio journeys. The separate live cloud/physical CPAL driver
+is an explicit offline exclusion, revisited with physical qualification. This
+discovery feeds #385's single ownership manifest; it does not replace that guard's
+expected-identity and source-coverage checks.
+
+Native application evidence separately builds the macOS app, CLI and headless
+binaries. The [lifecycle smoke](../../scripts/apple-native-smoke.mjs) allocates
+private retained data and ephemeral loopback Core ports, checks `/health` and
+per-attempt authenticated state access, then
+requires normal exit and absence of the owned process group. The macOS app uses
+the [AppKit termination driver](../../scripts/apple-app-terminate.swift) bound to
+its PID and packaged executable identity, exercising normal Tauri exit handling.
+This is application bootstrap/cleanup evidence, not UI scenario or physical
+audio qualification. Existing fixed DCS/VAICOM UDP listeners remain confined to
+the fresh runner; no DCS or provider peer is supplied.
+
+Unsigned Simulator app and library-test compilation/linking are separate steps.
+Direct Cargo commands use `--locked`; dependencies for both target triples are
+prefetched with the lock, and subsequent Cargo work is offline. Tauri's macOS
+build also forwards `--locked`. The final tracked-input check rejects generated
+contract, scaffolding or lock drift. Simulator test execution, native audio,
+signing, physical-device behavior and release packaging remain separate proof.
+The retained workload/report is the no-wrapper baseline input for #392, not a
+cache-backend recommendation or performance claim.
+
+Use `node --test scripts/apple-qualification.test.mjs` for host/SDK/runtime,
+missing-suite/outcome, failed/ignored-test, timeout and cleanup regression checks.
+These portable controller tests do not establish native execution. Inspect the
+actual native run before any promotion; affected-change selection, direct Code
+Gate dependencies and forced failure/skip propagation must be integrated with
+the existing selector and #385 manifest after qualification.
+
+---
+
 ## Platform migration contract
 
 The accepted [platform ownership and merge-gate decision](../adr/ci-platform-ownership-and-merge-gates.md)

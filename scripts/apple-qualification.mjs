@@ -1,0 +1,475 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { arch, platform } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { runOwnedCommand } from "./apple-command.mjs";
+
+export const MAC_TARGET = "aarch64-apple-darwin";
+export const IOS_TARGET = "aarch64-apple-ios-sim";
+export const NATIVE_FAMILIES = [
+  "client_transport::tests::",
+  "native_media::tests::",
+  "media_policy::tests::",
+  "native_client::tests::",
+];
+export const IGNORED = {
+  "client_transport::client_transport_offline_peer_driver::offline_native_peer_driver":
+    "Executed as an owned child by both full offline journeys",
+  "client_transport::client_transport_live_training_driver::live_desktop_training_driver":
+    "Live cloud/physical CPAL qualification; outside offline CI, revisit with device qualification",
+};
+
+export function validateAppleTools(value) {
+  assert.equal(value.platform, "darwin", "Apple qualification requires macOS");
+  assert.equal(value.arch, "arm64", "Apple qualification requires ARM64");
+  assert.match(
+    value.xcode,
+    /^Xcode (26|27)\./,
+    "Select a qualified Xcode 26/27",
+  );
+  assert(
+    Number.parseInt(value.sdk, 10) >= 26,
+    "iOS Simulator SDK 26+ required",
+  );
+  assert(
+    value.runtimes.runtimes.some(
+      (r) =>
+        r.isAvailable === true &&
+        r.identifier?.startsWith("com.apple.CoreSimulator.SimRuntime.iOS-") &&
+        Number.parseInt(r.version, 10) >= 26,
+    ),
+    "Available iOS 26+ Simulator runtime required (no boot/execution claimed)",
+  );
+  for (const target of [MAC_TARGET, IOS_TARGET])
+    assert(
+      value.targets.split(/\s+/).includes(target),
+      `Missing Rust target ${target}`,
+    );
+  assert.equal(
+    value.wrapper,
+    "",
+    "Compiler wrappers are forbidden for this baseline",
+  );
+  assert.equal(
+    value.workspaceWrapper,
+    "",
+    "Workspace compiler wrapper is forbidden",
+  );
+  return value;
+}
+
+export function parseTests(text) {
+  const names = text.split(/\r?\n/).flatMap((line) => {
+    const match = /^(\S+): test$/.exec(line);
+    return match ? [match[1]] : [];
+  });
+  assert(names.length > 0, "Empty test harness inventory");
+  assert.equal(
+    new Set(names).size,
+    names.length,
+    "Duplicate harness identities",
+  );
+  return names.sort();
+}
+
+export function validateNativeResults(inventory, ignored, text) {
+  for (const family of NATIVE_FAMILIES)
+    assert(
+      inventory.some((name) => name.startsWith(family)),
+      `Missing native family ${family}`,
+    );
+  for (const name of ignored) {
+    assert(Object.hasOwn(IGNORED, name), `Unowned ignored test ${name}`);
+    assert(inventory.includes(name), `Unknown ignored identity ${name}`);
+  }
+  const outcomes = new Map();
+  for (const line of text.split(/\r?\n/)) {
+    const match =
+      /^test (\S+)(?: - should panic)? \.\.\. (ok|FAILED|ignored)(?:,.*)?$/.exec(
+        line,
+      );
+    if (!match) continue;
+    assert(!outcomes.has(match[1]), `Duplicate outcome ${match[1]}`);
+    outcomes.set(match[1], match[2]);
+  }
+  assert.equal(
+    outcomes.size,
+    inventory.length,
+    "Missing or unexpected test outcomes",
+  );
+  for (const name of inventory)
+    assert.equal(
+      outcomes.get(name),
+      ignored.includes(name) ? "ignored" : "ok",
+      `Test ${name} did not execute successfully`,
+    );
+  return Object.fromEntries(outcomes);
+}
+
+export function desktopTestArtifact(text) {
+  const artifacts = text.split(/\r?\n/).flatMap((line) => {
+    if (!line.startsWith("{")) return [];
+    const value = JSON.parse(line);
+    return value.reason === "compiler-artifact" &&
+      value.target?.name === "kiki-desktop" &&
+      value.target.kind.includes("bin") &&
+      value.profile?.test &&
+      value.executable
+      ? [value.executable]
+      : [];
+  });
+  assert.equal(
+    artifacts.length,
+    1,
+    "Expected exactly one desktop binary test executable",
+  );
+  return artifacts[0];
+}
+
+async function main() {
+  const root = dirname(dirname(fileURLToPath(import.meta.url)));
+  const [command, output] = process.argv.slice(2);
+  assert(
+    ["preflight", "run"].includes(command) && output,
+    "Expected preflight|run <new-output-directory>",
+  );
+  const diagnostics = resolve(output);
+  mkdirSync(diagnostics); // Exclusive: never reuse old evidence.
+  const report = {
+    version: 1,
+    checkout: "",
+    runner: {
+      os: process.env.RUNNER_OS,
+      arch: process.env.RUNNER_ARCH,
+      image: process.env.ImageOS,
+      imageVersion: process.env.ImageVersion,
+    },
+    profile: "dev/debug",
+    compilerWrapper: "none",
+    dependencyCache:
+      "No compiler-output/target cache; npm registry download cache may be restored by setup-node",
+    simulatorEvidence:
+      "unsigned compile/link only; no Simulator boot/audio/device/signing evidence",
+    steps: [],
+  };
+  const save = () =>
+    writeFileSync(
+      join(diagnostics, "report.json"),
+      `${JSON.stringify(report, null, 2)}\n`,
+    );
+  const env = {
+    ...process.env,
+    RUSTC_WRAPPER: "",
+    RUSTC_WORKSPACE_WRAPPER: "",
+    CARGO_INCREMENTAL: "0",
+    CARGO_BUILD_JOBS: "2",
+    CARGO_TERM_COLOR: "never",
+  };
+  // Offline workload inherits tools and SDK paths, never provider credentials.
+  for (const name of Object.keys(env))
+    if (/(API_KEY|TOKEN|SECRET|PASSWORD)/i.test(name)) delete env[name];
+  async function run(name, executable, args, timeout = 15 * 60_000) {
+    const started = Date.now();
+    const step = { name, command: [executable, ...args] };
+    report.steps.push(step);
+    try {
+      const stdout = await runOwnedCommand(executable, args, {
+        cwd: root,
+        env,
+        stdoutPath: join(diagnostics, `${name}.stdout.log`),
+        stderrPath: join(diagnostics, `${name}.stderr.log`),
+        timeoutMs: timeout,
+      });
+      step.success = true;
+      console.log(`PASS ${name} (${Date.now() - started} ms)`);
+      return stdout;
+    } catch (error) {
+      step.success = false;
+      step.error = error.message;
+      throw new Error(`${name} failed; see ${diagnostics}`, { cause: error });
+    } finally {
+      step.elapsedMs = Date.now() - started;
+      save();
+    }
+  }
+  try {
+    assert(
+      !env.CARGO_BUILD_TARGET,
+      "Use native ARM64 host builds; no ambient Cargo target override",
+    );
+    assert(
+      !env.CARGO_TARGET_DIR,
+      "Use a fresh checkout-owned target directory for the baseline",
+    );
+    assert(
+      !existsSync(join(root, "target")),
+      "Baseline target directory already exists; preserve it and select a fresh checkout",
+    );
+    report.checkout = (
+      await run("checkout", "git", ["rev-parse", "HEAD"])
+    ).trim();
+    assert.equal(
+      await run("tracked-inputs", "git", [
+        "status",
+        "--porcelain",
+        "--untracked-files=no",
+      ]),
+      "",
+      "Start qualification with clean tracked inputs",
+    );
+    const tools = validateAppleTools({
+      platform: platform(),
+      arch: arch(),
+      xcode: await run("xcode", "xcodebuild", ["-version"]),
+      sdk: (
+        await run("simulator-sdk", "xcrun", [
+          "--sdk",
+          "iphonesimulator",
+          "--show-sdk-version",
+        ])
+      ).trim(),
+      runtimes: JSON.parse(
+        await run("simulator-runtimes", "xcrun", [
+          "simctl",
+          "list",
+          "runtimes",
+          "--json",
+        ]),
+      ),
+      targets: await run("rust-targets", "rustup", [
+        "target",
+        "list",
+        "--installed",
+      ]),
+      wrapper: process.env.RUSTC_WRAPPER ?? "",
+      workspaceWrapper: process.env.RUSTC_WORKSPACE_WRAPPER ?? "",
+    });
+    report.tools = tools;
+    await run("toolchain", "npm", ["run", "validate:toolchain"]);
+    assert.match(
+      await run("rustc", "rustc", ["-vV"]),
+      /host: aarch64-apple-darwin/,
+      "Rust host differs from native baseline",
+    );
+    await run("swift", "xcrun", ["swiftc", "--version"]);
+    await run("xcodegen", "xcodegen", ["--version"]);
+    await run("cocoapods", "pod", ["--version"]);
+    if (command === "preflight") return;
+
+    await run("locked-dependencies", "cargo", [
+      "fetch",
+      "--locked",
+      "--target",
+      MAC_TARGET,
+      "--target",
+      IOS_TARGET,
+    ]);
+    env.CARGO_NET_OFFLINE = "true";
+    await run("macos-native-default-features", "cargo", [
+      "tree",
+      "--locked",
+      "-p",
+      "kiki-desktop",
+      "--target",
+      MAC_TARGET,
+      "-e",
+      "features",
+    ]);
+    await run("macos-cli-headless-features", "cargo", [
+      "tree",
+      "--locked",
+      "-p",
+      "kiki-tools",
+      "-p",
+      "kiki-headless",
+      "--target",
+      MAC_TARGET,
+      "-e",
+      "features",
+    ]);
+
+    await run("macos-features", "cargo", [
+      "tree",
+      "--locked",
+      "-p",
+      "kiki-desktop",
+      "--target",
+      MAC_TARGET,
+      "--no-default-features",
+      "-e",
+      "features",
+    ]);
+    await run("ios-features", "cargo", [
+      "tree",
+      "--locked",
+      "-p",
+      "kiki-desktop",
+      "--target",
+      IOS_TARGET,
+      "--no-default-features",
+      "-e",
+      "features",
+    ]);
+    const build = await run("macos-test-build", "cargo", [
+      "test",
+      "--locked",
+      "-p",
+      "kiki-desktop",
+      "--bin",
+      "kiki-desktop",
+      "--no-default-features",
+      "--no-run",
+      "--message-format=json",
+    ]);
+    const test = desktopTestArtifact(build);
+    const inventory = parseTests(
+      await run("macos-test-inventory", test, ["--list", "--format=terse"]),
+    );
+    const ignoredText = await run("macos-ignored-inventory", test, [
+      "--list",
+      "--ignored",
+      "--format=terse",
+    ]);
+    const ignored = ignoredText.includes(": test")
+      ? parseTests(ignoredText)
+      : [];
+    const outcomes = validateNativeResults(
+      inventory,
+      ignored,
+      await run("macos-tests", test, [
+        "--format=pretty",
+        "--color=never",
+        "--test-threads=1",
+      ]),
+    );
+    report.macosTests = {
+      target: MAC_TARGET,
+      cargoTarget: "bin:kiki-desktop",
+      defaultFeatures: false,
+      inventory,
+      outcomes,
+      ignored: Object.fromEntries(ignored.map((name) => [name, IGNORED[name]])),
+    };
+    save();
+    await run("tsrs-validation", "npm", ["run", "validate:tsrs"]);
+    await run("offline-unix", "npm", [
+      "--prefix",
+      "rio",
+      "run",
+      "test:offline-native",
+    ]);
+    await run("offline-tcp", "npm", [
+      "--prefix",
+      "rio",
+      "run",
+      "test:offline-remote",
+    ]);
+    await run("native-builds", "cargo", [
+      "build",
+      "--locked",
+      "-p",
+      "kiki-tools",
+      "--bin",
+      "kiki-cli",
+      "-p",
+      "kiki-headless",
+      "--bin",
+      "kiki-headless",
+    ]);
+    await run(
+      "macos-app-build",
+      "npm",
+      [
+        "exec",
+        "--prefix",
+        "desktop",
+        "--",
+        "tauri",
+        "build",
+        "--debug",
+        "--bundles",
+        "app",
+        "--no-sign",
+        "--",
+        "--locked",
+      ],
+      30 * 60_000,
+    );
+    const target = resolve(
+      process.env.CARGO_TARGET_DIR ?? join(root, "target"),
+      "debug",
+    );
+    await run("app-termination-driver", "xcrun", [
+      "swiftc",
+      join(root, "scripts/apple-app-terminate.swift"),
+      "-o",
+      join(diagnostics, "app-terminate"),
+    ]);
+    await run("native-lifecycle", process.execPath, [
+      join(root, "scripts/apple-native-smoke.mjs"),
+      target,
+      diagnostics,
+    ]);
+    await run(
+      "ios-library-test-link",
+      "cargo",
+      [
+        "test",
+        "--locked",
+        "-p",
+        "kiki-desktop",
+        "--lib",
+        "--target",
+        IOS_TARGET,
+        "--no-default-features",
+        "--no-run",
+        "--message-format=json",
+      ],
+      30 * 60_000,
+    );
+    await run(
+      "ios-app-link",
+      "npm",
+      [
+        "exec",
+        "--prefix",
+        "desktop",
+        "--",
+        "tauri",
+        "ios",
+        "build",
+        "--debug",
+        "--target",
+        "aarch64-sim",
+        "--ci",
+        "--no-sign",
+      ],
+      30 * 60_000,
+    );
+    const tracked = await run("tracked-output-drift", "git", [
+      "diff",
+      "--name-only",
+    ]);
+    // ts-rs test exports are permitted only if they do not alter tracked source.
+    assert.equal(
+      tracked,
+      "",
+      "Qualification changed tracked inputs; inspect generated exports/scaffolding",
+    );
+    report.completed = true;
+  } finally {
+    report.finishedAt = new Date().toISOString();
+    report.workloadSha256 = createHash("sha256")
+      .update(readFileSync(fileURLToPath(import.meta.url)))
+      .digest("hex");
+    save();
+  }
+}
+
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(resolve(process.argv[1])).href
+)
+  await main();
