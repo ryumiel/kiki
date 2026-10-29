@@ -52,10 +52,20 @@ where
         );
     }
 
+    // ctrl_c installs its handler on first poll. Register before startup can
+    // publish listeners, retaining the future so an early signal is not lost.
+    let mut stop = std::pin::pin!(stop);
+    let early_stop = runtime.block_on(std::future::poll_fn(|cx| {
+        std::task::Poll::Ready(stop.as_mut().poll(cx))
+    }));
+
     // Wiring construction and service startup synchronously block on this handle.
     // Keep them outside block_on, and retain the runtime through shutdown.
     let shutdown = start(runtime.handle().clone())?;
-    let result = runtime.block_on(stop);
+    let result = match early_stop {
+        std::task::Poll::Ready(result) => result,
+        std::task::Poll::Pending => runtime.block_on(stop),
+    };
     log::info!("Shutting down...");
     shutdown();
     result.map_err(Into::into)
@@ -131,6 +141,70 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn sigint_during_startup_is_retained_until_shutdown() {
+        const CHILD: &str = "KIKI_HEADLESS_EARLY_SIGNAL_TEST";
+        if std::env::var_os(CHILD).is_some() {
+            let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let shutdown_stopped = stopped.clone();
+            run(
+                &[],
+                move |handle| {
+                    // Exercise the synchronous startup boundary before returning
+                    // control to the process runner's signal wait.
+                    handle.block_on(async {});
+                    let status = std::process::Command::new("kill")
+                        .args(["-INT", &std::process::id().to_string()])
+                        .status()
+                        .unwrap();
+                    assert!(status.success());
+                    Ok(move || {
+                        shutdown_stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+                    })
+                },
+                async {
+                    tokio::time::timeout(Duration::from_secs(1), tokio::signal::ctrl_c())
+                        .await
+                        .expect("startup SIGINT must remain available")
+                },
+                |_| async { panic!("normal startup must not enter simulation") },
+            )
+            .unwrap();
+            assert!(stopped.load(std::sync::atomic::Ordering::SeqCst));
+            return;
+        }
+
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::sigint_during_startup_is_retained_until_shutdown",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if child.try_wait().unwrap().is_some() {
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                child.kill().unwrap();
+                let output = child.wait_with_output().unwrap();
+                panic!("early-signal subprocess exceeded deadline: {output:?}");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "early-signal subprocess failed: {output:?}"
+        );
+    }
+
     #[tokio::test]
     #[should_panic(expected = "Cannot start a runtime from within a runtime")]
     async fn same_startup_inside_async_context_is_invalid() {
@@ -142,13 +216,22 @@ mod tests {
 
     #[test]
     fn startup_failure_propagates_without_waiting() {
+        let polls = std::cell::Cell::new(0);
         let result = run(
             &[],
             |_| Err::<fn(), _>(std::io::Error::other("startup failed").into()),
-            async { panic!("failed startup must not wait for a signal") },
+            std::future::poll_fn(|_| {
+                polls.set(polls.get() + 1);
+                std::task::Poll::Pending
+            }),
             |_| async { panic!("normal startup must not enter simulation") },
         );
         let error = result.unwrap_err();
+        assert_eq!(
+            polls.get(),
+            1,
+            "register once without waiting after failure"
+        );
         assert_eq!(error.to_string(), "startup failed");
         assert!(error.downcast_ref::<std::io::Error>().is_some());
     }
