@@ -377,19 +377,49 @@ runner indefinitely:
 
 ---
 
-## IPC Smoke Test Retry
+## Isolated IPC Smoke Qualification
 
-The IPC smoke test runs at the end of `rust` and exercises the Core ↔ Rio
-WebSocket handshake on Windows. Process startup timing can be transient, so the
-workflow uses three steps:
+The end of `rust` builds `kiki-headless` and runs the ordinary
+[`scripts/run-ipc-smoke.ps1`](../../scripts/run-ipc-smoke.ps1) smoke on Windows.
+It selects dynamic loopback ports without reserving default ports, allowing
+Kiki and DCS to remain running on the shared machine. It exercises the existing
+`kiki-headless --simulate ready` and compiled Rio simulation CLI: production
+control/state servers, authenticated health/state access, handshake, state
+synchronization, and a correlated successful tool result using simulated
+execution. This does not qualify normal CLI/app bootstrap, Core audio, DCS,
+devices, or cloud providers.
 
-1. The first smoke attempt has `continue-on-error: true`, recording failure
-   without immediately ending the job.
-2. A retry runs only when the first attempt failed.
-3. An `always()` gate fails when both recorded outcomes are failures.
+Each invocation of `scripts/run-ipc-smoke.ps1` has fresh credentials, distinct
+loopback endpoints, an allowlisted environment and a new diagnostic directory.
+It does not read installed app configuration or start simulator integrations.
+Only connection-refused and short HTTP request timeouts during bounded listener
+startup are retried; whole smoke attempts are not retried. An authenticated
+protocol result establishes readiness rather than human log output.
 
-Without `continue-on-error: true` on the first attempt, the retry condition
-would be suppressed by GitHub Actions' default success condition.
+A Windows 10+ kill-on-close Job Object contains the controller and its peers.
+Membership is established atomically at process creation, with a noninherited
+job handle and no breakaway fallback. Success, failure and timeout terminate the
+owned job and verify zero active processes. Forced parent termination closes
+the job handle and terminates its descendants. Unrelated processes are never
+selected by executable name or default port.
+
+The stronger [`scripts/ipc-smoke.windows.test.mjs`](../../scripts/ipc-smoke.windows.test.mjs)
+qualification is manual/on-demand, outside regular CI. It remains required
+change evidence for changes to isolation, endpoint selection or ownership,
+containment, or process cleanup. It occupies the default Core/Rio and simulator
+TCP/UDP ports defined by the harness with sentinels and verifies zero traffic
+plus continuing sentinel liveness. It covers success, broken authentication,
+early Core exit, timeout and forced parent cancellation, checking recorded owned
+PIDs stop in every case. These checks are not waived when regular CI passes.
+
+Only this explicit manual qualification requires the default ports to be free.
+An occupied sentinel port makes it fail without stopping the existing owner;
+schedule a suitable window rather than terminating unrelated applications.
+Unique per-case stdout/stderr, endpoint, outcome and cleanup logs survive every
+attempt under `logs/ipc-qualification-*/`; retain them with the tested revision
+for review. Regular CI's `always()` upload instead preserves the ordinary
+smoke's `logs/ipc-smoke-*/` diagnostics on success and failure. Tokens are not
+written to either set of logs.
 
 ## VR Verification Expansion
 
@@ -398,8 +428,13 @@ logic crosses the Rust/C++ boundary. CI covers that boundary as follows:
 
 1. Rust-side VR shared-memory tests stay in the `rust` job beside the producer.
 2. The same job configures `openxr-layer/`, builds `shmem_smoke`, and runs
-   `ctest -R shmem_smoke`. A failure uploads diagnostic logs and then fails the
-   job.
+   `scripts/run-openxr-smoke.ps1`. Configure, build and CTest native exit codes
+   are checked immediately; `^shmem_smoke$` and `--no-tests=error` reject empty
+   selection. Release checks remain executable and fixture mapping names are
+   unique to the process/run, with preexisting mappings rejected. Native
+   qualification injects configure/build failures, exercises real empty CTest
+   selection, and verifies the Release binary's deliberate check failure.
+   Diagnostic logs are uploaded on every outcome; a failure fails the job.
 3. `contract-validation` and desktop checks enforce schema drift and the
    desktop health contract.
 4. Heavier contention or soak variants belong in a nightly or manually
