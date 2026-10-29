@@ -47,11 +47,63 @@ const defaultPayload = (): TelemetryPayload => ({
   derived: { power_state: "unknown", phase: "Startup", phase_confidence: 0 },
 });
 
+const qualifiedState = () => {
+  const state = CoreStateClient.defaultState();
+  state.status.dcs_bios = { connected: true, stale: false, epoch: 1 };
+  const gauges = {
+    source: {
+      profile_fingerprint: "test-profile",
+      expected_aircraft: "F-14B",
+      expected_dcs_version: "test-version",
+      expected_sources: {},
+      observed_fingerprints: {},
+      exporter_matches: true,
+      aircraft_matches: true,
+    },
+    unavailable_reason: null,
+    outputs: (
+      [
+        [
+          "PLT_FUEL_TOTAL_DISP",
+          "ri-fuel-quantity",
+          "lb",
+          10000,
+          "source-derived-qualified",
+        ],
+        [
+          "PLT_AIRSPEED_NEEDLE",
+          "lik-airspeed-mach",
+          "knots IAS",
+          250,
+          "registered_scale",
+        ],
+      ] as const
+    ).map(([identifier, component_id, units, reading, status]) => ({
+      identifier,
+      component_id,
+      output_index: 0,
+      output_spec: {},
+      role: "current displayed indication",
+      role_status: "source-supported",
+      raw: null,
+      export_fraction: null,
+      draw_argument: null,
+      argument_number: null,
+      reading,
+      units,
+      status: String(status),
+      reason: "Source-qualified fixture; optional getter absent",
+    })),
+  };
+  return { ...state, gauges };
+};
+
 type TestableCoreStateClient = {
   drainBuffer: (buffer: string) => string;
   handleFrame: (frame: StreamFrame) => void;
   processRawEvent: (eventText: string) => void;
   setConnected: (connected: boolean) => void;
+  markFatal: (reason: string) => void;
   backoff: ReconnectBackoff;
 };
 
@@ -152,6 +204,90 @@ describe("CoreStateClient", () => {
   });
 
   describe("telemetry frame handling", () => {
+    it.each([
+      ["disconnect", true],
+      ["fatal", true],
+      ["disconnect", false],
+      ["fatal", false],
+    ])("withdraws cached gauge readings on %s (numeric=%s)", (failure, numeric) => {
+      const frame: TelemetryFrame = {
+        type: "telemetry",
+        schema_version: "1.0.0",
+        seq: 1,
+        snapshot_seq: null,
+        observed_at: null,
+        source_epoch: { dcs_bios: 1, vaicom: 0, dcs_lua: 0 },
+        payload: {
+          ...defaultPayload(),
+          gauges: {
+            source: null,
+            unavailable_reason: null,
+            outputs: [
+              {
+                identifier: "PLT_HYD_PRESS_COMB",
+                component_id: "hyd",
+                output_index: 0,
+                output_spec: {},
+                role: "indication",
+                role_status: "verified",
+                raw: 32768,
+                export_fraction: 0.5,
+                draw_argument: 0.5,
+                argument_number: 123,
+                reading: numeric ? 2000 : null,
+                categorical_state: "fixture_state",
+                reading_bracket: numeric ? [1900, 2100] : null,
+                units: "psi",
+                status: "source-derived-renderer-checked",
+                reason: "fixture",
+              },
+            ],
+          },
+        },
+      };
+      asTestClient().setConnected(true);
+      asTestClient().handleFrame(frame);
+      const changed = vi.fn();
+      client.onStateChanged(changed);
+      if (failure === "fatal") asTestClient().markFatal("test failure");
+      else asTestClient().setConnected(false);
+      const output = client.getState().gauges?.outputs[0];
+      expect(output?.reading).toBeNull();
+      expect(output?.categorical_state).toBeNull();
+      expect(output?.reading_bracket).toBeNull();
+      expect(output?.status).toBe("unavailable");
+      expect(output?.raw).toBe(32768);
+      expect(output?.units).toBe("psi");
+      expect(changed).toHaveBeenCalledTimes(1);
+    });
+
+    it("replaces reconstructed readings and clears them for legacy telemetry", () => {
+      const gauges = {
+        source: null,
+        outputs: [],
+        unavailable_reason: "source mismatch",
+      };
+      const frame: TelemetryFrame = {
+        type: "telemetry",
+        schema_version: "1.0.0",
+        seq: 1,
+        snapshot_seq: null,
+        observed_at: null,
+        source_epoch: { dcs_bios: 1, vaicom: 0, dcs_lua: 0 },
+        payload: { ...defaultPayload(), gauges },
+      };
+      asTestClient().handleFrame(frame);
+      expect(client.getState().gauges).toEqual(gauges);
+      asTestClient().handleFrame({
+        ...frame,
+        seq: 2,
+        payload: defaultPayload(),
+      });
+      expect(client.getState().gauges?.unavailable_reason).toBe(
+        "Core did not provide reconstructed readings",
+      );
+    });
+
     it("updates lua, bios, derived, and phase from payload", () => {
       const stateChanges: UnifiedState[] = [];
       client.onStateChanged((s) => stateChanges.push(structuredClone(s)));
@@ -724,6 +860,554 @@ describe("CoreStateClient fatal error classification", () => {
     vi.useRealTimers();
   });
 
+  describe("source lifecycle synchronization", () => {
+    function snapshot(h: HttpHarness, state: UnifiedState): void {
+      const response = h.fireSnapshotResponse();
+      response.handlers.data?.(JSON.stringify(state));
+      response.handlers.end?.();
+    }
+    function send(stream: MockResponse, frame: StreamFrame): void {
+      stream.handlers.data?.(
+        `id: ${frame.seq}\ndata: ${JSON.stringify(frame)}\n\n`,
+      );
+    }
+    function lifecycle(
+      seq: number,
+      revision: number | null,
+      kind: StatusFrame["payload"]["kind"] = "source_connected",
+      epoch = 1,
+    ): StatusFrame {
+      return {
+        type: "status",
+        schema_version: "1.0.0",
+        seq,
+        snapshot_seq: revision,
+        observed_at: null,
+        source_epoch: { dcs_bios: epoch, vaicom: 0, dcs_lua: 0 },
+        payload: { kind, source: "dcs_bios", message: "not a health contract" },
+      };
+    }
+    function current(revision: number, epoch = 1): UnifiedState {
+      const state = qualifiedState();
+      state.revision = revision;
+      state.status.dcs_bios.epoch = epoch;
+      return state;
+    }
+    const fetchCount = () =>
+      vi
+        .mocked(http.get)
+        .mock.calls.filter(([url]) => String(url).includes("/v1/state")).length;
+    const prompt = (h: HttpHarness) =>
+      buildStateContextPrompt(h.client.getState());
+
+    it("synchronizes over HTTP/SSE while ordinary progress continues before every response", async () => {
+      const actualHttp =
+        await vi.importActual<typeof import("node:http")>("node:http");
+      vi.mocked(http.get).mockImplementation(actualHttp.get);
+      let stream: http.ServerResponse | undefined;
+      let seq = 0;
+      let revision = 1;
+      let epoch = 1;
+      let snapshots = 0;
+      let pending:
+        | { response: http.ServerResponse; body: string; sequence: number }
+        | undefined;
+      const progress = () => {
+        if (!stream) return;
+        revision++;
+        epoch++;
+        const frames: StreamFrame[] = [
+          lifecycle(++seq, revision, "source_epoch_changed", epoch),
+          {
+            ...lifecycle(++seq, revision, "source_epoch_changed", epoch),
+            type: "telemetry",
+            payload: {
+              ...defaultPayload(),
+              gauges: current(revision, epoch).gauges,
+            },
+          },
+          {
+            ...lifecycle(++seq, revision, "source_epoch_changed", epoch),
+            type: "event",
+            payload: { kind: "test_event" },
+          },
+        ];
+        for (const frame of frames)
+          stream.write(`id: ${frame.seq}\ndata: ${JSON.stringify(frame)}\n\n`);
+      };
+      const server = actualHttp.createServer((req, res) => {
+        if (req.url === "/v1/stream") {
+          stream = res;
+          res.writeHead(200, { "Content-Type": "text/event-stream" });
+          const connected = lifecycle(
+            ++seq,
+            revision,
+            "source_connected",
+            epoch,
+          );
+          res.write(
+            `id: ${connected.seq}\ndata: ${JSON.stringify(connected)}\n\n`,
+          );
+        } else if (req.url === "/v1/state") {
+          snapshots++;
+          const body = JSON.stringify(current(revision, epoch));
+          // Capture the snapshot, then force a new epoch through the actual
+          // client's frame callback before releasing this HTTP response.
+          progress();
+          pending = { response: res, body, sequence: seq };
+        } else res.writeHead(404).end();
+      });
+      await new Promise<void>((resolve) =>
+        server.listen(0, "127.0.0.1", resolve),
+      );
+      const address = server.address();
+      if (!address || typeof address === "string")
+        throw new Error("No test port");
+      const client = new CoreStateClient(`http://127.0.0.1:${address.port}`, {
+        token: "test-token",
+      });
+      let delivered = 0;
+      let progressTimer: ReturnType<typeof setInterval> | undefined;
+      client.onEventReceived(() => delivered++);
+      client.onFrame((frame) => {
+        if (pending && frame.seq >= pending.sequence) {
+          const response = pending;
+          pending = undefined;
+          response.response.writeHead(200, {
+            "Content-Type": "application/json",
+          });
+          response.response.end(response.body);
+        }
+      });
+      try {
+        client.connect();
+        progressTimer = setInterval(progress, 2);
+        await expect
+          .poll(() => client.isSynchronized(), { timeout: 2000 })
+          .toBe(true);
+        expect(snapshots).toBe(1);
+        expect(buildStateContextPrompt(client.getState())).toContain(
+          "10000 lb",
+        );
+        await expect
+          .poll(() => delivered, { timeout: 2000 })
+          .toBeGreaterThan(20);
+        expect(client.isSynchronized()).toBe(true);
+        expect(snapshots).toBe(1);
+        expect(client.getLastSeq()).toBeGreaterThan(60);
+      } finally {
+        clearInterval(progressTimer);
+        client.disconnect();
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    });
+
+    it("completes each health sync despite epoch progress before every response", () => {
+      const h = installHttpHarness();
+      h.client.connect();
+      const stream = h.fireResponse(200);
+      snapshot(h, CoreStateClient.defaultState());
+      const received = vi.fn();
+      const frames = vi.fn();
+      h.client.onEventReceived(received);
+      h.client.onFrame(frames);
+      let seq = 0;
+      let revision = 1;
+      let epoch = 1;
+      const progress = () => {
+        revision++;
+        epoch++;
+        send(stream, lifecycle(++seq, revision, "source_epoch_changed", epoch));
+        send(stream, {
+          ...lifecycle(++seq, revision, "source_epoch_changed", epoch),
+          type: "telemetry",
+          payload: {
+            ...defaultPayload(),
+            gauges: current(revision, epoch).gauges,
+          },
+        });
+      };
+      send(stream, lifecycle(++seq, revision, "source_connected", epoch));
+      // Every response is captured before another ordinary update. A client
+      // that waits for epoch silence will request again on every iteration.
+      for (
+        let attempt = 0;
+        attempt < 4 && !h.client.isSynchronized();
+        attempt++
+      ) {
+        const captured = current(revision, epoch);
+        progress();
+        snapshot(h, captured);
+      }
+      expect(h.client.isSynchronized()).toBe(true);
+      expect(fetchCount()).toBe(2);
+      expect(prompt(h)).toContain("10000 lb (cockpit indication)");
+      expect(h.client.getLastSeq()).toBe(seq);
+      const request = h.getCurrentReq();
+      for (let update = 0; update < 600; update++) {
+        progress();
+        expect(h.client.isSynchronized()).toBe(true);
+        expect(prompt(h)).toContain("10000 lb");
+      }
+      expect(fetchCount()).toBe(2);
+      expect(request.destroy).not.toHaveBeenCalled();
+      expect(h.client.getLastSeq()).toBe(seq);
+      expect(frames).toHaveBeenCalledTimes(seq);
+
+      send(stream, lifecycle(++seq, revision, "source_stale", epoch));
+      expect(h.client.isSynchronized()).toBe(false);
+      expect(prompt(h)).not.toContain("10000 lb");
+      const stale = current(revision, epoch);
+      stale.status.dcs_bios.stale = true;
+      snapshot(h, stale);
+      expect(prompt(h)).not.toContain("10000 lb");
+      revision++;
+      epoch++;
+      send(stream, lifecycle(++seq, revision, "source_connected", epoch));
+      const recovered = current(revision, epoch);
+      progress();
+      send(stream, {
+        ...lifecycle(++seq, revision, "source_epoch_changed", epoch),
+        type: "event",
+        payload: { kind: "test_event" },
+      });
+      expect(received).not.toHaveBeenCalled();
+      snapshot(h, recovered);
+      expect(h.client.isSynchronized()).toBe(true);
+      expect(prompt(h)).toContain("10000 lb");
+      expect(fetchCount()).toBe(4);
+      expect(received).toHaveBeenCalledTimes(1);
+      expect(h.client.getLastSeq()).toBe(seq);
+      h.client.disconnect();
+    });
+
+    it("recovers from a disconnected snapshot through lifecycle and telemetry frames", () => {
+      const h = installHttpHarness();
+      h.client.connect();
+      const stream = h.fireResponse(200);
+      snapshot(h, CoreStateClient.defaultState());
+      send(stream, lifecycle(1, 2));
+      send(stream, {
+        ...lifecycle(2, 2),
+        type: "telemetry",
+        payload: { ...defaultPayload(), gauges: current(2).gauges },
+      });
+      expect(fetchCount()).toBe(2);
+      expect(prompt(h)).not.toContain("10000 lb");
+      snapshot(h, current(2));
+      expect(h.client.isSynchronized()).toBe(true);
+      expect(prompt(h)).toContain("10000 lb (cockpit indication)");
+      expect(h.client.getLastSeq()).toBe(2);
+      h.client.disconnect();
+    });
+    it("withholds authority immediately and drains covered concurrent transitions once", () => {
+      const h = installHttpHarness();
+      h.client.connect();
+      const stream = h.fireResponse(200);
+      snapshot(h, current(1));
+      const observed: string[] = [];
+      h.client.onStateChanged((state) =>
+        observed.push(buildStateContextPrompt(state)),
+      );
+      const framePrompts: string[] = [];
+      h.client.onFrame(() => framePrompts.push(prompt(h)));
+      send(stream, lifecycle(1, 2, "source_stale"));
+      expect(framePrompts[0]).not.toContain("10000 lb");
+      expect(h.client.isSynchronized()).toBe(false);
+      expect(prompt(h)).not.toContain("10000 lb");
+      expect(observed.at(-1)).not.toContain("10000 lb");
+      send(stream, lifecycle(2, 3, "source_epoch_changed", 2));
+      send(stream, lifecycle(3, 3, "source_connected", 2));
+      expect(fetchCount()).toBe(2);
+      snapshot(h, current(3, 2));
+      expect(fetchCount()).toBe(2);
+      expect(h.client.isSynchronized()).toBe(true);
+      expect(prompt(h)).toContain("10000 lb");
+      expect(h.client.getLastSeq()).toBe(3);
+      h.client.disconnect();
+    });
+    it("reconciles later buffered transitions before restoring authority or delivering subsequent events", () => {
+      const h = installHttpHarness();
+      const received = vi.fn();
+      h.client.onEventReceived(received);
+      h.client.connect();
+      const stream = h.fireResponse(200);
+      snapshot(h, current(1));
+      send(stream, lifecycle(1, 2, "source_stale"));
+      send(stream, lifecycle(2, 3, "source_connected", 2));
+      send(stream, {
+        ...lifecycle(3, 3, "source_connected", 2),
+        type: "event",
+        payload: { kind: "test_event" },
+      });
+      const stale = current(2);
+      stale.status.dcs_bios.stale = true;
+      snapshot(h, stale);
+      expect(fetchCount()).toBe(3);
+      expect(h.client.isSynchronized()).toBe(false);
+      expect(prompt(h)).not.toContain("10000 lb");
+      expect(received).not.toHaveBeenCalled();
+      // The retained queue is acknowledged only after the later barrier.
+      expect(h.client.getLastSeq()).toBe(1);
+      snapshot(h, current(3, 2));
+      expect(fetchCount()).toBe(3);
+      expect(received).toHaveBeenCalledTimes(1);
+      expect(h.client.getLastSeq()).toBe(3);
+      expect(h.client.isSynchronized()).toBe(true);
+      expect(prompt(h)).toContain("10000 lb");
+      h.client.disconnect();
+    });
+    it("converges for optional revision metadata and preserves explicit resync event delivery", () => {
+      const h = installHttpHarness();
+      const received = vi.fn();
+      const frames = vi.fn();
+      h.client.onEventReceived(received);
+      h.client.onFrame(frames);
+      h.client.connect();
+      const stream = h.fireResponse(200);
+      snapshot(h, current(1));
+      send(stream, lifecycle(1, null));
+      send(stream, {
+        ...lifecycle(2, 3, "source_connected", 2),
+        type: "telemetry",
+        payload: { ...defaultPayload(), gauges: current(2, 2).gauges },
+      });
+      send(stream, lifecycle(3, null, "source_connected", 2));
+      const observed: string[] = [];
+      h.client.onStateChanged((state) =>
+        observed.push(buildStateContextPrompt(state)),
+      );
+      snapshot(h, current(2, 2));
+      expect(h.client.isSynchronized()).toBe(false);
+      expect(observed.every((value) => !value.includes("10000 lb"))).toBe(true);
+      snapshot(h, current(3, 2));
+      expect(fetchCount()).toBe(3);
+      expect(h.client.isSynchronized()).toBe(true);
+      send(stream, lifecycle(4, null, "resync_required", 2));
+      send(stream, {
+        ...lifecycle(5, null, "source_connected", 2),
+        type: "event",
+        payload: { kind: "test_event" },
+      });
+      expect(prompt(h)).not.toContain("10000 lb");
+      expect(received).not.toHaveBeenCalled();
+      snapshot(h, current(3, 2));
+      expect(fetchCount()).toBe(4);
+      expect(received).toHaveBeenCalledTimes(1);
+      expect(frames).toHaveBeenCalledTimes(5);
+      expect(h.client.getLastSeq()).toBe(5);
+      expect(prompt(h)).toContain("10000 lb");
+      h.client.disconnect();
+    });
+
+    it.each([
+      "vaicom_state",
+      "vaicom_events",
+    ] as const)("reconciles covered and later %s health transitions", (source) => {
+      const h = installHttpHarness();
+      h.client.connect();
+      const stream = h.fireResponse(200);
+      const other =
+        source === "vaicom_state" ? "vaicom_events" : "vaicom_state";
+      const initial = current(10);
+      initial.status[source] = { connected: true, stale: false, epoch: 1 };
+      initial.status[other] = { connected: true, stale: false, epoch: 10 };
+      snapshot(h, initial);
+      const syncing = lifecycle(1, 11, "source_connected", 2);
+      syncing.source_epoch.vaicom = 10;
+      send(stream, syncing);
+      const transition = lifecycle(2, 12, "source_stale", 2);
+      transition.payload.source = source;
+      transition.source_epoch.vaicom = 10;
+      send(stream, transition);
+      const fresh = current(12, 2);
+      fresh.status[source] = { connected: true, stale: true, epoch: 2 };
+      fresh.status[other] = { connected: true, stale: false, epoch: 10 };
+      snapshot(h, fresh);
+      expect(fetchCount()).toBe(2);
+      expect(h.client.isSynchronized()).toBe(true);
+      expect(h.client.getState().status[source].epoch).toBe(2);
+      expect(h.client.getLastSeq()).toBe(2);
+      expect(prompt(h)).toContain("10000 lb");
+      const laterSync = lifecycle(3, 13, "source_connected", 3);
+      laterSync.source_epoch.vaicom = 10;
+      send(stream, laterSync);
+      send(stream, {
+        ...transition,
+        payload: { ...transition.payload, kind: "source_connected" },
+        seq: 4,
+        snapshot_seq: 14,
+        source_epoch: { dcs_bios: 3, vaicom: 10, dcs_lua: 0 },
+      });
+      const beforeLater = structuredClone(fresh);
+      beforeLater.revision = 13;
+      beforeLater.status.dcs_bios.epoch = 3;
+      snapshot(h, beforeLater);
+      expect(fetchCount()).toBe(4);
+      expect(h.client.isSynchronized()).toBe(false);
+      const afterLater = structuredClone(beforeLater);
+      afterLater.revision = 14;
+      afterLater.status[source] = { connected: true, stale: false, epoch: 3 };
+      snapshot(h, afterLater);
+      expect(fetchCount()).toBe(4);
+      expect(h.client.isSynchronized()).toBe(true);
+      expect(h.client.getLastSeq()).toBe(4);
+      expect(h.client.getState().status[source].epoch).toBe(3);
+      h.client.disconnect();
+    });
+
+    it("withholds publication across a buffered resync barrier after newer telemetry", () => {
+      const h = installHttpHarness();
+      const received = vi.fn();
+      h.client.onEventReceived(received);
+      h.client.connect();
+      const stream = h.fireResponse(200);
+      snapshot(h, current(1));
+      send(stream, lifecycle(1, 2, "source_connected", 2));
+      send(stream, {
+        ...lifecycle(2, 3, "source_connected", 2),
+        type: "telemetry",
+        payload: { ...defaultPayload(), gauges: current(3, 2).gauges },
+      });
+      send(stream, lifecycle(3, null, "resync_required", 2));
+      send(stream, {
+        ...lifecycle(4, 3, "source_connected", 2),
+        type: "event",
+        payload: { kind: "test_event" },
+      });
+      const observed: string[] = [];
+      h.client.onStateChanged((state) =>
+        observed.push(buildStateContextPrompt(state)),
+      );
+      snapshot(h, current(2, 2));
+      expect(observed.every((value) => !value.includes("10000 lb"))).toBe(true);
+      expect(h.client.isSynchronized()).toBe(false);
+      expect(received).not.toHaveBeenCalled();
+      snapshot(h, current(3, 2));
+      expect(fetchCount()).toBe(3);
+      expect(h.client.isSynchronized()).toBe(true);
+      expect(received).toHaveBeenCalledTimes(1);
+      expect(h.client.getLastSeq()).toBe(4);
+      expect(prompt(h)).toContain("10000 lb");
+      h.client.disconnect();
+    });
+
+    it("reconciles staleness arriving after a healthy snapshot was captured at the same revision", () => {
+      const h = installHttpHarness();
+      h.client.connect();
+      const stream = h.fireResponse(200);
+      snapshot(h, current(1));
+      send(stream, lifecycle(1, 2, "source_connected", 2));
+      const captured = h.fireSnapshotResponse();
+      captured.handlers.data?.(JSON.stringify(current(2, 2)));
+      send(stream, lifecycle(2, 2, "source_stale", 2));
+      const observed: string[] = [];
+      h.client.onStateChanged((state) =>
+        observed.push(buildStateContextPrompt(state)),
+      );
+      captured.handlers.end?.();
+      expect(h.client.isSynchronized()).toBe(false);
+      expect(prompt(h)).not.toContain("10000 lb");
+      expect(observed.every((value) => !value.includes("10000 lb"))).toBe(true);
+      expect(fetchCount()).toBe(3);
+      const stale = current(2, 2);
+      stale.status.dcs_bios.stale = true;
+      snapshot(h, stale);
+      expect(h.client.isSynchronized()).toBe(true);
+      expect(prompt(h)).not.toContain("10000 lb");
+      expect(fetchCount()).toBe(3);
+      expect(h.client.getLastSeq()).toBe(2);
+      send(stream, lifecycle(3, 3, "source_connected", 2));
+      snapshot(h, current(3, 2));
+      expect(h.client.isSynchronized()).toBe(true);
+      expect(prompt(h)).toContain("10000 lb");
+      h.client.disconnect();
+    });
+
+    it("never publishes intermediate gauges before a later buffered lifecycle is reconciled", () => {
+      const h = installHttpHarness();
+      h.client.connect();
+      const stream = h.fireResponse(200);
+      snapshot(h, current(1));
+      send(stream, lifecycle(1, 2, "source_connected", 2));
+      send(stream, {
+        ...lifecycle(2, 3, "source_connected", 2),
+        type: "telemetry",
+        payload: { ...defaultPayload(), gauges: current(3, 2).gauges },
+      });
+      send(stream, lifecycle(3, 4, "source_stale", 2));
+      const observed: string[] = [];
+      h.client.onStateChanged((state) =>
+        observed.push(buildStateContextPrompt(state)),
+      );
+      snapshot(h, current(2, 2));
+      expect(observed.every((value) => !value.includes("10000 lb"))).toBe(true);
+      const stale = current(4, 2);
+      stale.status.dcs_bios.stale = true;
+      snapshot(h, stale);
+      expect(h.client.isSynchronized()).toBe(true);
+      expect(prompt(h)).not.toContain("10000 lb");
+      h.client.disconnect();
+    });
+
+    it("does not mistake a telemetry-incremented revision for snapshot lifecycle coverage", () => {
+      const h = installHttpHarness();
+      h.client.connect();
+      const stream = h.fireResponse(200);
+      snapshot(h, current(1));
+      send(stream, lifecycle(1, 2, "source_stale"));
+      send(stream, {
+        ...lifecycle(2, 3, "source_connected", 2),
+        type: "telemetry",
+        payload: defaultPayload(),
+      });
+      send(stream, lifecycle(3, 3, "source_connected", 2));
+      snapshot(h, current(2));
+      expect(fetchCount()).toBe(3);
+      expect(h.client.isSynchronized()).toBe(false);
+      snapshot(h, current(3, 2));
+      expect(h.client.isSynchronized()).toBe(true);
+      h.client.disconnect();
+    });
+
+    it.each([
+      "invalid",
+      "obsolete",
+      "older revision",
+    ])("withholds after an %s lifecycle snapshot and restores on reconnect", (failure) => {
+      const h = installHttpHarness();
+      h.client.connect();
+      const stream = h.fireResponse(200);
+      snapshot(h, current(1));
+      send(stream, lifecycle(1, 2, "source_stale"));
+      const old = h.fireSnapshotResponse();
+      if (failure === "obsolete") {
+        h.client.connect();
+        h.fireResponse(200);
+      }
+      old.handlers.data?.(
+        JSON.stringify(
+          failure === "invalid"
+            ? { revision: 999 }
+            : current(failure === "older revision" ? 1 : 999),
+        ),
+      );
+      old.handlers.end?.();
+      expect(h.client.isSynchronized()).toBe(false);
+      expect(prompt(h)).not.toContain("10000 lb");
+      if (failure !== "obsolete") {
+        h.client.connect();
+        h.fireResponse(200);
+      }
+      snapshot(h, current(4, 2));
+      expect(h.client.isSynchronized()).toBe(true);
+      expect(h.client.getState().revision).toBe(4);
+      expect(prompt(h)).toContain("10000 lb");
+      h.client.disconnect();
+    });
+  });
+
   describe("snapshot failure recovery", () => {
     it.each([
       "snapshot",
@@ -821,6 +1505,23 @@ describe("CoreStateClient fatal error classification", () => {
       snapshot.handlers.close?.();
       expect(h.getCurrentReq().destroy).not.toHaveBeenCalled();
       expect(h.client.isSynchronized()).toBe(true);
+      h.client.disconnect();
+    });
+
+    it("ignores a snapshot completed after SSE disconnects before retry", () => {
+      vi.useFakeTimers();
+      const h = installHttpHarness();
+      h.client.connect();
+      const stream = h.fireResponse(200);
+      const response = h.fireSnapshotResponse();
+      stream.handlers.end?.();
+      response.handlers.data?.(
+        JSON.stringify({ ...CoreStateClient.defaultState(), revision: 999 }),
+      );
+      response.handlers.end?.();
+      expect(h.client.getStatus().connected).toBe(false);
+      expect(h.client.isSynchronized()).toBe(false);
+      expect(h.client.getState().revision).not.toBe(999);
       h.client.disconnect();
     });
 
@@ -1543,6 +2244,139 @@ describe("normalizeUnifiedState", () => {
 });
 
 describe("buildStateContextPrompt", () => {
+  it("uses qualified cockpit fuel and IAS without BIOS values or optional diagnostics", () => {
+    const state = qualifiedState();
+    const before = structuredClone(state);
+    const prompt = buildStateContextPrompt(state);
+    expect(prompt).toContain("Fuel: 10000 lb (cockpit indication)");
+    expect(prompt).toContain("250 knots IAS (cockpit indication)");
+    expect(state).toEqual(before);
+  });
+
+  it.each([
+    [
+      0,
+      "source-derived-transferred-carry-estimate",
+      "transferred carry estimate",
+      10000,
+    ],
+    [
+      0,
+      "source-derived-quantization-boundary-estimate",
+      "quantization boundary estimate",
+      10000,
+    ],
+    [
+      0,
+      "source-derived-carry-phase-overlap-estimate",
+      "carry phase overlap estimate",
+      10000,
+    ],
+    [1, "interpolated_handoff", "interpolated handoff estimate", 205],
+    [
+      1,
+      "registered-scale-quantized-endpoint",
+      "quantized endpoint estimate",
+      80,
+    ],
+  ])("preserves qualification for output %i status %s", (index, status, qualification, reading) => {
+    const state = qualifiedState();
+    Object.assign(state.gauges.outputs[index], { status, reading });
+    const units = index === 0 ? "lb" : "knots IAS";
+    expect(buildStateContextPrompt(state)).toContain(
+      `${reading} ${units} (cockpit indication; ${qualification})`,
+    );
+  });
+
+  it("keeps Lua IAS precedence and unrelated flight formatting", () => {
+    const state = qualifiedState();
+    state.lua = { ias_kts: 350, altitude_ft: 15000, heading_rad: Math.PI };
+    const prompt = buildStateContextPrompt(state);
+    expect(prompt).toContain("Aircraft state: alt 15000ft, 350kts, hdg 180°");
+    expect(prompt).not.toContain("250");
+    expect(prompt).toContain("10000 lb (cockpit indication)");
+  });
+
+  const invalidOutputs = [
+    { units: "wrong unit" },
+    { output_index: 1 },
+    { identifier: "unrelated instrument" },
+    { status: "unavailable" },
+    { status: "source-derived-arbitrary-estimate" },
+    { status: "source-derived-display-estimate" },
+    { status: "registered-geometry-visibility-edge-estimate" },
+    { reading: null },
+    { reading: Number.NaN },
+    { reading: Number.POSITIVE_INFINITY },
+    { reading: Number.NEGATIVE_INFINITY },
+  ];
+  it.each(
+    [0, 1].flatMap((index) =>
+      invalidOutputs.map((mutation) => ({ index, mutation })),
+    ),
+  )("omits only output $index for invalid $mutation", ({ index, mutation }) => {
+    const state = qualifiedState();
+    Object.assign(state.gauges.outputs[index], mutation);
+    const prompt = buildStateContextPrompt(state);
+    expect(prompt).not.toContain(index === 0 ? "10000" : "250");
+    expect(prompt).toContain(index === 0 ? "250 knots IAS" : "10000 lb");
+  });
+
+  it.each([
+    "missing batch",
+    "missing source",
+    "exporter mismatch",
+    "aircraft mismatch",
+    "unavailable batch",
+    "disconnected",
+    "stale",
+  ])("omits gauge numerics for %s without resurrecting raw BIOS values", (failure) => {
+    const state: UnifiedState = qualifiedState();
+    const batch = state.gauges;
+    if (!batch?.source) throw new Error("Missing qualified fixture source");
+    const source = batch.source;
+    state.bios = { PLT_FUEL_TOTAL_DISP: 10000, PLT_AIRSPEED_NEEDLE: 250 };
+    switch (failure) {
+      case "missing batch":
+        delete state.gauges;
+        break;
+      case "missing source":
+        batch.source = null;
+        break;
+      case "exporter mismatch":
+        source.exporter_matches = false;
+        break;
+      case "aircraft mismatch":
+        source.aircraft_matches = false;
+        break;
+      case "unavailable batch":
+        batch.unavailable_reason = "expired";
+        break;
+      case "disconnected":
+        state.status.dcs_bios.connected = false;
+        break;
+      case "stale":
+        state.status.dcs_bios.stale = true;
+        break;
+    }
+    const prompt = buildStateContextPrompt(state);
+    expect(prompt).not.toContain("10000");
+    expect(prompt).not.toContain("250");
+  });
+
+  it.each([
+    true,
+    false,
+    1,
+    "true",
+  ])("preserves literal BINGO boolean %s", (bingo) => {
+    const state = CoreStateClient.defaultState();
+    state.bios = { PLT_WARN_BINGO: bingo };
+    expect(buildStateContextPrompt(state).includes("Fuel: BINGO")).toBe(
+      bingo === true,
+    );
+  });
+
   it("returns empty string for default state", () => {
     expect(buildStateContextPrompt(CoreStateClient.defaultState())).toBe("");
   });

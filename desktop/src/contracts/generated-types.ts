@@ -37,7 +37,7 @@ export interface SourceEpoch {
   dcs_lua: number;
 }
 /**
- * Flat serialization of ContextSnapshotV2 (bios + lua + derived).
+ * ContextSnapshotV2: BIOS values, source-bound cockpit indications, Lua truth and derived state.
  */
 export interface TelemetryPayload {
   /**
@@ -102,6 +102,97 @@ export interface TelemetryPayload {
       | "Shutdown";
     phase_confidence: number;
   };
+  gauges?: GaugeSnapshot;
+}
+export interface GaugeSnapshot {
+  source: GaugeSource | null;
+  outputs: ReconstructedOutput[];
+  unavailable_reason: string | null;
+}
+export interface GaugeSource {
+  profile_fingerprint: string;
+  expected_aircraft: string;
+  expected_dcs_version: string;
+  expected_sources: {};
+  observed_fingerprints: {
+    [k: string]: string | undefined;
+  };
+  exporter_matches: boolean;
+  aircraft_matches: boolean;
+}
+export interface ReconstructedOutput {
+  identifier: string;
+  component_id: string;
+  role: string;
+  role_status: string;
+  status: string;
+  reason: string;
+  output_index: number;
+  output_spec: {};
+  raw: number | string | null;
+  export_fraction: number | null;
+  draw_argument: number | null;
+  argument_number: number | null;
+  /**
+   * Named display state; null when unknown or unavailable.
+   */
+  categorical_state?: string | null;
+  /**
+   * Adjacent painted marks in reading units, not a physical accuracy interval.
+   *
+   * @minItems 2
+   * @maxItems 2
+   */
+  reading_bracket?: [number, number] | null;
+  reading: number | null;
+  units: string | null;
+}
+/**
+ * This interface was referenced by `TelemetryPayload`'s JSON-Schema
+ * via the `definition` "gaugeSnapshot".
+ */
+export interface GaugeSnapshot1 {
+  source: GaugeSource1 | null;
+  outputs: ReconstructedOutput1[];
+  unavailable_reason: string | null;
+}
+export interface GaugeSource1 {
+  profile_fingerprint: string;
+  expected_aircraft: string;
+  expected_dcs_version: string;
+  expected_sources: {};
+  observed_fingerprints: {
+    [k: string]: string | undefined;
+  };
+  exporter_matches: boolean;
+  aircraft_matches: boolean;
+}
+export interface ReconstructedOutput1 {
+  identifier: string;
+  component_id: string;
+  role: string;
+  role_status: string;
+  status: string;
+  reason: string;
+  output_index: number;
+  output_spec: {};
+  raw: number | string | null;
+  export_fraction: number | null;
+  draw_argument: number | null;
+  argument_number: number | null;
+  /**
+   * Named display state; null when unknown or unavailable.
+   */
+  categorical_state?: string | null;
+  /**
+   * Adjacent painted marks in reading units, not a physical accuracy interval.
+   *
+   * @minItems 2
+   * @maxItems 2
+   */
+  reading_bracket?: [number, number] | null;
+  reading: number | null;
+  units: string | null;
 }
 export interface StateFrame {
   type: "state";
@@ -236,6 +327,7 @@ export interface UnifiedState {
   };
   lua: LuaSnapshot;
   derived: DerivedState;
+  gauges?: GaugeSnapshot;
 }
 /**
  * This interface was referenced by `UnifiedState`'s JSON-Schema

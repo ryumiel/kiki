@@ -1,0 +1,2032 @@
+{
+  "version": 1,
+  "aircraft": "F-14B",
+  "runtime_profile": "../../contracts/aircraft/f-14/gauge-reconstruction.json",
+  "investigation_context": {
+    "bios_version": "0.0.0+85e3ba6.kiki",
+    "reference_revision": "c1780b6bfa01646a80a848ee77bc7e813934c8c1",
+    "input_domain": "catalog-decoded-output; export_fraction only for verified defineFloat",
+    "out_of_range": "unavailable",
+    "interpolation": "per-channel draw-argument curves; piecewise linear, no extrapolation; cyclic outputs wrap explicitly",
+    "stale_policy": "stream silence > 5 seconds or receipt invalidation => unavailable; unchanged delta fields remain initialized while stream is active",
+    "indication_scope": "Default F-14B model/artwork; source-derived displayed indications, not independent sensor or equipment-health verification. Active EIG mappings retain their empirical and extrapolation qualifications.",
+    "upstream_commit": "85e3ba6b2e58fb9b1f7b1234b3e937db6ad47564"
+  },
+  "validations": {
+    "validation.plt_engine_oil_press_l": "Registered original model and default F-14B artwork; limited saved renderer checks, not full-range measured accuracy",
+    "validation.plt_hyd_emerg_hi_flag": "reviewed boundary; not numerically promoted",
+    "validation.plt_hyd_press_comb": "source-derived-renderer-checked; not live sensor calibration",
+    "validation.plt_radar_alt_light": "Installed exporter/helper threshold and catalog reviewed; literal lamp output, not equipment-condition verification",
+    "validation.plt_alt_meter_10000": "reviewed bounded conversion",
+    "validation.plt_alt_meter_stby": "Installed source/model/artwork and manual labels; latest display state is not independent physical-state verification",
+    "validation.plt_airspeed_pointer1": "Installed source/model/manual registration; not independent physical sensor accuracy",
+    "validation.plt_stdbyai_pitch": "Source/model geometry estimate; near-level and two banked trim pairs agree at coarse rendered readability, not an exact perspective-correct visual inverse",
+    "validation.plt_engine_rpm_l": "Frozen three-condition empirical fit plus independent intermediate holdout; full mapped-scale extension assumes unverified controller linearity",
+    "validation.plt_fuel_bingo_disp": "live carry mismatch reproduced; bounded display reconstruction",
+    "validation.plt_liqu_oxy_needle": "Reviewed original model and artwork registration; no new renderer or live accuracy claim",
+    "validation.plt_brake_press_l": "Reviewed per-pointer painted sector geometry",
+    "validation.plt_compball_horizontal": "Five cardinal artwork witnesses; 72 registered five-degree ticks; two controlled renderer poses confirm heading-times-tilt order for the pinned model",
+    "validation.kiki_plt_stdbyai_pitch_trim": "Source/model translation keys used by standby pitch geometry; no standalone angular reading",
+    "validation.plt_fuel_quant_sel": "Installed command/helper chain and 45-sample repeated live selector comparison; FEED restored",
+    "validation.plt_bit_switch": "Installed exporter enum helpers, clickable/input bindings and Heatblur manual; selected control state only",
+    "validation.rio_fuel_total_disp": "source-derived; transferred carry convention; no RIO rendered carry validation",
+    "validation.plt_acm_turn_ind": "reviewed source/model geometry estimate; not renderer or live calibration",
+    "validation.rio_clock_h": "RIO source/model animation and UV correspondence reviewed; no independent RIO live calibration",
+    "validation.rio_comp_flag": "Source/model structure audit and three-pose render comparison repeated with saved default-livery/argument evidence; source polarity remains transferred",
+    "validation.rio_airspeed_needle": "source/model correspondence to reviewed pilot geometry; no independent RIO live calibration",
+    "validation.rio_cmds_chaff_count_10": "animation and numeral UV mapping match reviewed forward fuel drums",
+    "validation.rio_cmds_chaffcnt_display": "source/model matching decimal scales; transferred carry convention, no live dispensing validation",
+    "validation.rio_record_min_hi": "Source/model decimal geometry and manual label; no live recording validation",
+    "validation.plt_ammo_100": "Matching ordered numeral UV arrays and full-cycle positive-Z rotation; painted numeral registration supports forward decimal scale",
+    "validation.plt_ammo_disp": "Source/model numeral and sign registration; transferred carry convention, no live firing validation",
+    "validation.plt_gun_lead_plusminus": "Painted glyph centers and endpoint model rotation support sign at endpoint precision",
+    "validation.plt_tacan_comand_plt": "Installed exporter/helper boolean lamp semantics and manual labels; no inferred physical validity",
+    "validation.plt_l_gen_sw": "Installed BIOS helper and F-14 bindings, DCS keyboard/clickable definitions and Heatblur manual; source-derived selected position only.",
+    "validation.plt_emerg_gen_sw": "Installed helper/draw bindings plus F-14B model lever geometry and labelled Heatblur manual panel images resolve conflicting metadata/action names.",
+    "validation.plt_ara63_chan": "Installed exporter helpers, keyboard/clickable bindings and Heatblur channel-selector manual.",
+    "validation.rio_datalink_pw": "Installed helper/draw bindings and F-14B model/panel geometry independently reviewed to resolve conflicting metadata and keyboard action names.",
+    "validation.plt_gun_rate_high": "Installed Boolean helper and exact packed catalog; weapon panel manual separates momentary button travel from configuration indications.",
+    "validation.plt_uhf_disp": "Installed exporter display string assembly, radio indicator Lua, manual PRESET semantics and passive live PRESET text sample.",
+    "validation.rio_cmds_chaff_salvo_quan": "Installed helper/draw/input bindings and Heatblur selected-setting scale/manual.",
+    "validation.rio_tid_trackhold_light": "Installed gated light helper and exact packed output; TID manual selected-indicator semantics."
+  },
+  "channels": {
+    "PLT_ENGINE_OIL_PRESS_L": {
+      "validation_id": "validation.plt_engine_oil_press_l"
+    },
+    "PLT_ENGINE_OIL_PRESS_R": {
+      "validation_id": "validation.plt_engine_oil_press_l"
+    },
+    "PLT_ENGINE_NOZZLE_L": {
+      "validation_id": "validation.plt_engine_oil_press_l"
+    },
+    "PLT_ENGINE_NOZZLE_R": {
+      "validation_id": "validation.plt_engine_oil_press_l"
+    },
+    "PLT_HYD_EMERG_HI_FLAG": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_HYD_EMERG_LOW_FLAG": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_HYD_PRESS_COMB": {
+      "validation_id": "validation.plt_hyd_press_comb"
+    },
+    "PLT_HYD_PRESS_FLY": {
+      "validation_id": "validation.plt_hyd_press_comb"
+    },
+    "PLT_HYD_SPOIL_FLAG": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_ACCEL_METER_NEEDLE": {
+      "validation_id": "validation.plt_hyd_press_comb"
+    },
+    "PLT_ACCEL_METER_NEEDLE2": {
+      "validation_id": "validation.plt_hyd_press_comb"
+    },
+    "PLT_ACCEL_METER_NEEDLE3": {
+      "validation_id": "validation.plt_hyd_press_comb"
+    },
+    "PLT_CLOCK_H": {
+      "validation_id": "validation.plt_hyd_press_comb"
+    },
+    "PLT_CLOCK_M": {
+      "validation_id": "validation.plt_hyd_press_comb"
+    },
+    "PLT_CLOCK_T": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_CLOCK_TM": {
+      "validation_id": "validation.plt_hyd_press_comb"
+    },
+    "PLT_CLOCK_TS": {
+      "validation_id": "validation.plt_hyd_press_comb"
+    },
+    "PLT_VSI_NEEDLE": {
+      "validation_id": "validation.plt_hyd_press_comb"
+    },
+    "PLT_RADARALTI_FLAG": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_RADARALTI_NEEDLE": {
+      "validation_id": "validation.plt_hyd_press_comb"
+    },
+    "PLT_RADARALTI_POINTER": {
+      "validation_id": "validation.plt_hyd_press_comb"
+    },
+    "PLT_RADAR_ALT_LIGHT": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_RADAR_ALT_TEST_LIGHT": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_ALTIMETER_NEEDLE": {
+      "validation_id": "validation.plt_hyd_press_comb"
+    },
+    "PLT_ALT_METER_100": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_ALT_METER_1000": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_ALT_METER_10000": {
+      "validation_id": "validation.plt_alt_meter_10000"
+    },
+    "PLT_ALT_METER_SMALL_1": {
+      "validation_id": "validation.plt_alt_meter_10000"
+    },
+    "PLT_ALT_METER_SMALL_2": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_ALT_METER_SMALL_3": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_ALT_METER_SMALL_4": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_ALT_METER_STBY": {
+      "validation_id": "validation.plt_alt_meter_stby"
+    },
+    "PLT_AIRSPEED_INNER": {
+      "validation_id": "validation.plt_alt_meter_10000"
+    },
+    "PLT_AIRSPEED_NEEDLE": {
+      "validation_id": "validation.plt_alt_meter_10000"
+    },
+    "PLT_AIRSPEED_POINTER1": {
+      "validation_id": "validation.plt_airspeed_pointer1"
+    },
+    "PLT_AIRSPEED_POINTER2": {
+      "validation_id": "validation.plt_airspeed_pointer1"
+    },
+    "PLT_COMP_DIAL": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_COMP_FLAG": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_COMP_NEEDLE_ADF": {
+      "validation_id": "validation.plt_hyd_press_comb"
+    },
+    "PLT_COMP_NEEDLE_TACAN": {
+      "validation_id": "validation.plt_hyd_press_comb"
+    },
+    "PLT_COMP_RING": {
+      "validation_id": "validation.plt_hyd_press_comb"
+    },
+    "PLT_COMP_ROLLER1": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_COMP_ROLLER2": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_COMP_ROLLER3": {
+      "validation_id": "validation.plt_alt_meter_10000"
+    },
+    "PLT_STDBYAI_OFF_FLAG": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_STDBYAI_PITCH": {
+      "validation_id": "validation.plt_stdbyai_pitch",
+      "geometry_evidence": {
+        "runtime_data_path": "crates/kiki-dcs/src/dcs_bios/reconstruction/standby_pitch_geometry.json",
+        "sha256": "bc5a5ce0782bf297aaff641650b3650e2f28e99e11f0b85229e02d4c5544a7f2",
+        "method": "base_pitch_plus_orthographic_painted_trim_delta",
+        "paint_registration": "18 long pitch rows independently checked in base and active default F-14B atlases; horizon center inferred from symmetric rows",
+        "normalized_fnv1a64": 17829477531358810299
+      }
+    },
+    "PLT_STDBYAI_ROLL": {
+      "validation_id": "validation.plt_alt_meter_10000"
+    },
+    "PLT_ENGINE_RPM_L": {
+      "validation_id": "validation.plt_engine_rpm_l",
+      "empirical_evidence": {
+        "frozen_candidate_sha256": "ab89f4fe18ab57a53881bb6a2d1207e3f4ca94f13d64d59d7a9b29c654a3056f",
+        "raw_to_texture_y": {
+          "slope": -0.019732267037552157,
+          "intercept": 1534.1814151599444
+        },
+        "calibration_nodes": [
+          {
+            "condition": "idle-01",
+            "raw": 27933.0,
+            "reading": 71,
+            "visual_plus_minus": 1,
+            "texture_y_from_visual_reading": 983.0
+          },
+          {
+            "condition": "point80-01",
+            "raw": 36310.0,
+            "reading": 80,
+            "visual_plus_minus": 1,
+            "texture_y_from_visual_reading": 821.5
+          },
+          {
+            "condition": "point90-01",
+            "raw": 45189,
+            "reading": 90,
+            "visual_plus_minus": 1,
+            "texture_y_from_visual_reading": 642.5
+          }
+        ],
+        "display_steps": [[0, 60, 5], [60, 110, 1]],
+        "holdout_raw": 40682,
+        "holdout_visual_reading": 85,
+        "holdout_visual_plus_minus": 1,
+        "qualification": "Visual readability, not guaranteed error bounds. OFF/unpulled master-test context captured; other contexts qualified; known INST selected/pulled withheld.",
+        "mapped_raw_domain": [6825.4405286343645, 63357.211453744494]
+      }
+    },
+    "PLT_ENGINE_RPM_R": {
+      "validation_id": "validation.plt_engine_rpm_l",
+      "empirical_evidence": {
+        "frozen_candidate_sha256": "ab89f4fe18ab57a53881bb6a2d1207e3f4ca94f13d64d59d7a9b29c654a3056f",
+        "raw_to_texture_y": {
+          "slope": -0.019732267037552157,
+          "intercept": 1534.1814151599444
+        },
+        "calibration_nodes": [
+          {
+            "condition": "idle-01",
+            "raw": 27933.0,
+            "reading": 71,
+            "visual_plus_minus": 1,
+            "texture_y_from_visual_reading": 983.0
+          },
+          {
+            "condition": "point80-01",
+            "raw": 36310.0,
+            "reading": 80,
+            "visual_plus_minus": 1,
+            "texture_y_from_visual_reading": 821.5
+          },
+          {
+            "condition": "point90-01",
+            "raw": 45189,
+            "reading": 90,
+            "visual_plus_minus": 1,
+            "texture_y_from_visual_reading": 642.5
+          }
+        ],
+        "display_steps": [[0, 60, 5], [60, 110, 1]],
+        "holdout_raw": 40682,
+        "holdout_visual_reading": 85,
+        "holdout_visual_plus_minus": 1,
+        "qualification": "Visual readability, not guaranteed error bounds. OFF/unpulled master-test context captured; other contexts qualified; known INST selected/pulled withheld.",
+        "mapped_raw_domain": [6825.4405286343645, 63357.211453744494]
+      }
+    },
+    "PLT_ENGINE_TIT_L": {
+      "validation_id": "validation.plt_engine_rpm_l",
+      "empirical_evidence": {
+        "frozen_candidate_sha256": "ab89f4fe18ab57a53881bb6a2d1207e3f4ca94f13d64d59d7a9b29c654a3056f",
+        "raw_to_texture_y": {
+          "slope": -0.01841036058913154,
+          "intercept": 1395.681310309802
+        },
+        "calibration_nodes": [
+          {
+            "condition": "point80-01",
+            "raw": 9624.0,
+            "reading": 500,
+            "visual_plus_minus": 50,
+            "texture_y_from_visual_reading": 1218.5
+          },
+          {
+            "condition": "idle-01",
+            "raw": 10439.0,
+            "reading": 550,
+            "visual_plus_minus": 50,
+            "texture_y_from_visual_reading": 1200.5
+          },
+          {
+            "condition": "point90-01",
+            "raw": 13562,
+            "reading": 620,
+            "visual_plus_minus": 20,
+            "texture_y_from_visual_reading": 1146.0
+          }
+        ],
+        "display_steps": [[0, 600, 50], [600, 1100, 10]],
+        "holdout_raw": 10336,
+        "holdout_visual_reading": 550,
+        "holdout_visual_plus_minus": 50,
+        "qualification": "Visual readability, not guaranteed error bounds. OFF/unpulled master-test context captured; other contexts qualified; known INST selected/pulled withheld.",
+        "mapped_raw_domain": [0, 60274.8275862069]
+      }
+    },
+    "PLT_ENGINE_TIT_R": {
+      "validation_id": "validation.plt_engine_rpm_l",
+      "empirical_evidence": {
+        "frozen_candidate_sha256": "ab89f4fe18ab57a53881bb6a2d1207e3f4ca94f13d64d59d7a9b29c654a3056f",
+        "raw_to_texture_y": {
+          "slope": -0.01841036058913154,
+          "intercept": 1395.681310309802
+        },
+        "calibration_nodes": [
+          {
+            "condition": "point80-01",
+            "raw": 9624.0,
+            "reading": 500,
+            "visual_plus_minus": 50,
+            "texture_y_from_visual_reading": 1218.5
+          },
+          {
+            "condition": "idle-01",
+            "raw": 10439.0,
+            "reading": 550,
+            "visual_plus_minus": 50,
+            "texture_y_from_visual_reading": 1200.5
+          },
+          {
+            "condition": "point90-01",
+            "raw": 13562,
+            "reading": 620,
+            "visual_plus_minus": 20,
+            "texture_y_from_visual_reading": 1146.0
+          }
+        ],
+        "display_steps": [[0, 600, 50], [600, 1100, 10]],
+        "holdout_raw": 10336,
+        "holdout_visual_reading": 550,
+        "holdout_visual_plus_minus": 50,
+        "qualification": "Visual readability, not guaranteed error bounds. OFF/unpulled master-test context captured; other contexts qualified; known INST selected/pulled withheld.",
+        "mapped_raw_domain": [0, 60274.8275862069]
+      }
+    },
+    "PLT_ENGINE_FF_L": {
+      "validation_id": "validation.plt_engine_rpm_l",
+      "empirical_evidence": {
+        "frozen_candidate_sha256": "ab89f4fe18ab57a53881bb6a2d1207e3f4ca94f13d64d59d7a9b29c654a3056f",
+        "raw_to_texture_y": {
+          "slope": -0.016226053639846742,
+          "intercept": 1412.18969348659
+        },
+        "calibration_nodes": [
+          {
+            "condition": "idle-01",
+            "raw": 10766.0,
+            "reading": 1200,
+            "visual_plus_minus": 100,
+            "texture_y_from_visual_reading": 1237.5
+          },
+          {
+            "condition": "point80-01",
+            "raw": 18872.0,
+            "reading": 2100,
+            "visual_plus_minus": 100,
+            "texture_y_from_visual_reading": 1114.25
+          },
+          {
+            "condition": "point90-01",
+            "raw": 36866,
+            "reading": 4300,
+            "visual_plus_minus": 100,
+            "texture_y_from_visual_reading": 814.0
+          }
+        ],
+        "display_steps": [[0, 5000, 100], [5000, 17000, 500]],
+        "holdout_raw": 26649,
+        "holdout_visual_reading": 3000,
+        "holdout_visual_plus_minus": 100,
+        "qualification": "Visual readability, not guaranteed error bounds. OFF/unpulled master-test context captured; other contexts qualified; known INST selected/pulled withheld.",
+        "mapped_raw_domain": [658.7981109799226, 65535]
+      }
+    },
+    "PLT_ENGINE_FF_R": {
+      "validation_id": "validation.plt_engine_rpm_l",
+      "empirical_evidence": {
+        "frozen_candidate_sha256": "ab89f4fe18ab57a53881bb6a2d1207e3f4ca94f13d64d59d7a9b29c654a3056f",
+        "raw_to_texture_y": {
+          "slope": -0.016226053639846742,
+          "intercept": 1412.18969348659
+        },
+        "calibration_nodes": [
+          {
+            "condition": "idle-01",
+            "raw": 10766.0,
+            "reading": 1200,
+            "visual_plus_minus": 100,
+            "texture_y_from_visual_reading": 1237.5
+          },
+          {
+            "condition": "point80-01",
+            "raw": 18872.0,
+            "reading": 2100,
+            "visual_plus_minus": 100,
+            "texture_y_from_visual_reading": 1114.25
+          },
+          {
+            "condition": "point90-01",
+            "raw": 36866,
+            "reading": 4300,
+            "visual_plus_minus": 100,
+            "texture_y_from_visual_reading": 814.0
+          }
+        ],
+        "display_steps": [[0, 5000, 100], [5000, 17000, 500]],
+        "holdout_raw": 26649,
+        "holdout_visual_reading": 3000,
+        "holdout_visual_plus_minus": 100,
+        "qualification": "Visual readability, not guaranteed error bounds. OFF/unpulled master-test context captured; other contexts qualified; known INST selected/pulled withheld.",
+        "mapped_raw_domain": [658.7981109799226, 65535]
+      }
+    },
+    "PLT_FUEL_AFT_L": {
+      "validation_id": "validation.plt_hyd_press_comb"
+    },
+    "PLT_FUEL_BINGO_1": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_FUEL_BINGO_10": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_FUEL_BINGO_100": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_FUEL_BINGO_10K": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_FUEL_BINGO_1K": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_FUEL_BINGO_DISP": {
+      "validation_id": "validation.plt_fuel_bingo_disp"
+    },
+    "PLT_FUEL_FWD_R": {
+      "validation_id": "validation.plt_hyd_press_comb"
+    },
+    "PLT_FUEL_LEFT_1": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_FUEL_LEFT_10": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_FUEL_LEFT_100": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_FUEL_LEFT_1K": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_FUEL_LEFT_DISP": {
+      "validation_id": "validation.plt_alt_meter_10000"
+    },
+    "PLT_FUEL_RIGHT_1": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_FUEL_RIGHT_10": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_FUEL_RIGHT_100": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_FUEL_RIGHT_1K": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_FUEL_RIGHT_DISP": {
+      "validation_id": "validation.plt_alt_meter_10000"
+    },
+    "PLT_FUEL_TOTAL_1": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_FUEL_TOTAL_10": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_FUEL_TOTAL_100": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_FUEL_TOTAL_10K": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_FUEL_TOTAL_1K": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_FUEL_TOTAL_DISP": {
+      "validation_id": "validation.plt_alt_meter_10000"
+    },
+    "PLT_AOA_FAST": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_AOA_OPT": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_AOA_SLOW": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_AOA_UNITS": {
+      "validation_id": "validation.plt_hyd_press_comb"
+    },
+    "PLT_AOA_UNITS_OFF": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_SWEEP_COM": {
+      "validation_id": "validation.plt_hyd_press_comb"
+    },
+    "PLT_SWEEP_FLAG_AUTO": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_SWEEP_FLAG_EMER": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_SWEEP_FLAG_MAN": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_SWEEP_FLAG_OFF": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_SWEEP_FLAG_OVER": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_SWEEP_MIN": {
+      "validation_id": "validation.plt_hyd_press_comb"
+    },
+    "PLT_SWEEP_POS": {
+      "validation_id": "validation.plt_hyd_press_comb"
+    },
+    "PLT_LIQU_OXY_FLAG": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_LIQU_OXY_FLAG_LIGHT": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_LIQU_OXY_NEEDLE": {
+      "validation_id": "validation.plt_liqu_oxy_needle"
+    },
+    "PLT_CABIN_PRESS": {
+      "validation_id": "validation.plt_liqu_oxy_needle"
+    },
+    "PLT_BRAKE_PRESS_L": {
+      "validation_id": "validation.plt_brake_press_l"
+    },
+    "PLT_BRAKE_PRESS_R": {
+      "validation_id": "validation.plt_brake_press_l"
+    },
+    "PLT_COMPBALL_HORIZONTAL": {
+      "validation_id": "validation.plt_compball_horizontal",
+      "geometry_evidence": {
+        "runtime_data_path": "crates/kiki-dcs/src/dcs_bios/reconstruction/compass_geometry.json",
+        "sha256": "effefc557a54e7847b04b3ec70cb8bf015a58ba990735d03eca111a9c09a5848",
+        "method": "base_heading_plus_same_roll_orthographic_tilt_delta",
+        "paint_registration": "72 five-degree ticks; reference row145; renderer-confirmed heading-times-tilt order",
+        "normalized_fnv1a64": 15345178813832756375
+      }
+    },
+    "PLT_COMPBALL_ROLL": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_COMPBALL_VERTICAL": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_RUDDER_IND_L": {
+      "validation_id": "validation.plt_liqu_oxy_needle"
+    },
+    "PLT_RUDDER_IND_R": {
+      "validation_id": "validation.plt_liqu_oxy_needle"
+    },
+    "PLT_SPOILER_DN_IL": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_SPOILER_DN_IR": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_SPOILER_DN_OL": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_SPOILER_DN_OR": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_SPOILER_IND_IL": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_SPOILER_IND_IR": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_SPOILER_IND_OL": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_SPOILER_IND_OR": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_STABI_IND_L": {
+      "validation_id": "validation.plt_liqu_oxy_needle"
+    },
+    "PLT_STABI_IND_R": {
+      "validation_id": "validation.plt_liqu_oxy_needle"
+    },
+    "PLT_FLAPS_IND": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_FLAPS_IND_LIGHT": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_GEAR_L_IND": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_GEAR_L_IND_L": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_GEAR_L_OFF": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_GEAR_L_OFF_L": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_GEAR_NOSE_IND": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_GEAR_NOSE_IND_L": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_GEAR_NOSE_OFF": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_GEAR_NOSE_OFF_L": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_GEAR_R_IND": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_GEAR_R_IND_L": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_GEAR_R_OFF": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_GEAR_R_OFF_L": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_SLATS_IND": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_SLATS_IND_LIGHT": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_SLATS_OFF": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_SPDBRK_FULL": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_SPDBRK_FULL_LIGHT": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_SPDBRK_IND": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_SPDBRK_IND_LIGHT": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "PLT_SPDBRK_OFF": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "KIKI_PLT_STDBYAI_PITCH_TRIM": {
+      "validation_id": "validation.kiki_plt_stdbyai_pitch_trim"
+    },
+    "PLT_FUEL_QUANT_SEL": {
+      "validation_id": "validation.plt_fuel_quant_sel"
+    },
+    "PLT_BIT_SWITCH": {
+      "validation_id": "validation.plt_bit_switch"
+    },
+    "PLT_BIT_SWITCH_PUSH": {
+      "validation_id": "validation.plt_bit_switch"
+    },
+    "RIO_FUEL_TOTAL_10K": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "RIO_FUEL_TOTAL_1K": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "RIO_FUEL_TOTAL_100": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "RIO_FUEL_TOTAL_10": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "RIO_FUEL_TOTAL_1": {
+      "validation_id": "validation.plt_hyd_emerg_hi_flag"
+    },
+    "RIO_FUEL_TOTAL_DISP": {
+      "validation_id": "validation.rio_fuel_total_disp"
+    },
+    "PLT_ACM_TURN_IND": {
+      "validation_id": "validation.plt_acm_turn_ind"
+    },
+    "PLT_ACM_SLIP_BALL": {
+      "validation_id": "validation.plt_acm_turn_ind"
+    },
+    "RIO_CLOCK_H": {
+      "validation_id": "validation.rio_clock_h"
+    },
+    "RIO_CLOCK_M": {
+      "validation_id": "validation.rio_clock_h"
+    },
+    "RIO_CLOCK_T": {
+      "validation_id": "validation.rio_clock_h"
+    },
+    "RIO_CLOCK_TS": {
+      "validation_id": "validation.rio_clock_h"
+    },
+    "RIO_ALTIMETER_NEEDLE": {
+      "validation_id": "validation.rio_clock_h"
+    },
+    "RIO_ALT_METER_100": {
+      "validation_id": "validation.rio_clock_h"
+    },
+    "RIO_ALT_METER_1000": {
+      "validation_id": "validation.rio_clock_h"
+    },
+    "RIO_ALT_METER_10000": {
+      "validation_id": "validation.rio_clock_h"
+    },
+    "RIO_ALT_METER_SMALL_1": {
+      "validation_id": "validation.rio_clock_h"
+    },
+    "RIO_ALT_METER_SMALL_2": {
+      "validation_id": "validation.rio_clock_h"
+    },
+    "RIO_ALT_METER_SMALL_3": {
+      "validation_id": "validation.rio_clock_h"
+    },
+    "RIO_ALT_METER_SMALL_4": {
+      "validation_id": "validation.rio_clock_h"
+    },
+    "RIO_ALT_METER_STBY": {
+      "validation_id": "validation.plt_alt_meter_stby"
+    },
+    "RIO_COMP_FLAG": {
+      "validation_id": "validation.rio_comp_flag"
+    },
+    "RIO_COMP_NEEDLE_ADF": {
+      "validation_id": "validation.rio_clock_h"
+    },
+    "RIO_COMP_NEEDLE_TACAN": {
+      "validation_id": "validation.rio_clock_h"
+    },
+    "RIO_COMP_RING": {
+      "validation_id": "validation.rio_clock_h"
+    },
+    "RIO_COMP_ROLLER1": {
+      "validation_id": "validation.rio_clock_h"
+    },
+    "RIO_COMP_ROLLER2": {
+      "validation_id": "validation.rio_clock_h"
+    },
+    "RIO_COMP_ROLLER3": {
+      "validation_id": "validation.rio_clock_h"
+    },
+    "RIO_STDBYAI_OFF_FLAG": {
+      "validation_id": "validation.rio_clock_h"
+    },
+    "RIO_STDBYAI_PITCH": {
+      "validation_id": "validation.rio_clock_h",
+      "geometry_evidence": {
+        "runtime_data_path": "crates/kiki-dcs/src/dcs_bios/reconstruction/standby_pitch_geometry.json",
+        "sha256": "ea8427a0df0e0ec0514e4cf5a6716e923499d17b299f40f3d0079d48648aca45",
+        "method": "base_pitch_plus_orthographic_painted_trim_delta",
+        "paint_registration": "18 long pitch rows independently checked in base and active default F-14B atlases; horizon center inferred from symmetric rows",
+        "normalized_fnv1a64": 3348178012758825594
+      }
+    },
+    "RIO_STDBYAI_ROLL": {
+      "validation_id": "validation.rio_clock_h"
+    },
+    "RIO_AIRSPEED_NEEDLE": {
+      "validation_id": "validation.rio_airspeed_needle"
+    },
+    "RIO_AIRSPEED_INNER": {
+      "validation_id": "validation.rio_airspeed_needle"
+    },
+    "RIO_CMDS_CHAFF_COUNT_10": {
+      "validation_id": "validation.rio_cmds_chaff_count_10"
+    },
+    "RIO_CMDS_CHAFF_COUNT_1": {
+      "validation_id": "validation.rio_cmds_chaff_count_10"
+    },
+    "RIO_CMDS_CHAFFCNT_DISPLAY": {
+      "validation_id": "validation.rio_cmds_chaffcnt_display"
+    },
+    "RIO_CMDS_FLARE_COUNT_10": {
+      "validation_id": "validation.rio_cmds_chaff_count_10"
+    },
+    "RIO_CMDS_FLARE_COUNT_1": {
+      "validation_id": "validation.rio_cmds_chaff_count_10"
+    },
+    "RIO_CMDS_FLARECNT_DISPLAY": {
+      "validation_id": "validation.rio_cmds_chaffcnt_display"
+    },
+    "RIO_CMDS_JAMM_COUNT_10": {
+      "validation_id": "validation.rio_cmds_chaff_count_10"
+    },
+    "RIO_CMDS_JAMM_COUNT_1": {
+      "validation_id": "validation.rio_cmds_chaff_count_10"
+    },
+    "RIO_CMDS_JAMMCNT_DISPLAY": {
+      "validation_id": "validation.rio_cmds_chaffcnt_display"
+    },
+    "RIO_RECORD_MIN_HI": {
+      "validation_id": "validation.rio_record_min_hi"
+    },
+    "RIO_RECORD_MIN_MED": {
+      "validation_id": "validation.rio_record_min_hi"
+    },
+    "RIO_RECORD_MIN_LOW": {
+      "validation_id": "validation.rio_record_min_hi"
+    },
+    "PLT_AMMO_100": {
+      "validation_id": "validation.plt_ammo_100"
+    },
+    "PLT_AMMO_10": {
+      "validation_id": "validation.plt_ammo_100"
+    },
+    "PLT_AMMO_1": {
+      "validation_id": "validation.plt_ammo_100"
+    },
+    "PLT_AMMO_DISP": {
+      "validation_id": "validation.plt_ammo_disp"
+    },
+    "PLT_GUN_LEAD_100": {
+      "validation_id": "validation.plt_ammo_100"
+    },
+    "PLT_GUN_LEAD_10": {
+      "validation_id": "validation.plt_ammo_100"
+    },
+    "PLT_GUN_LEAD_1": {
+      "validation_id": "validation.plt_ammo_100"
+    },
+    "PLT_GUN_LEAD_DISP": {
+      "validation_id": "validation.plt_ammo_disp"
+    },
+    "PLT_GUN_LEAD_PLUSMINUS": {
+      "validation_id": "validation.plt_gun_lead_plusminus"
+    },
+    "PLT_TACAN_COMAND_PLT": {
+      "validation_id": "validation.plt_tacan_comand_plt"
+    },
+    "PLT_TACAN_COMAND_NFO": {
+      "validation_id": "validation.plt_tacan_comand_plt"
+    },
+    "PLT_TACAN_GO": {
+      "validation_id": "validation.plt_tacan_comand_plt"
+    },
+    "PLT_TACAN_NOGO": {
+      "validation_id": "validation.plt_tacan_comand_plt"
+    },
+    "RIO_TACAN_GO": {
+      "validation_id": "validation.plt_tacan_comand_plt"
+    },
+    "RIO_TACAN_NOGO": {
+      "validation_id": "validation.plt_tacan_comand_plt"
+    },
+    "RIO_TACAN_COMAND_IND": {
+      "validation_id": "validation.plt_alt_meter_stby"
+    },
+    "PLT_WEAPON_STORE_1A": {
+      "validation_id": "validation.plt_alt_meter_stby"
+    },
+    "PLT_WEAPON_STORE_1B": {
+      "validation_id": "validation.plt_alt_meter_stby"
+    },
+    "PLT_WEAPON_STORE_3": {
+      "validation_id": "validation.plt_alt_meter_stby"
+    },
+    "PLT_WEAPON_STORE_4": {
+      "validation_id": "validation.plt_alt_meter_stby"
+    },
+    "PLT_WEAPON_STORE_5": {
+      "validation_id": "validation.plt_alt_meter_stby"
+    },
+    "PLT_WEAPON_STORE_6": {
+      "validation_id": "validation.plt_alt_meter_stby"
+    },
+    "PLT_WEAPON_STORE_8B": {
+      "validation_id": "validation.plt_alt_meter_stby"
+    },
+    "PLT_WEAPON_STORE_8A": {
+      "validation_id": "validation.plt_alt_meter_stby"
+    },
+    "PLT_HSD_BIT_INDICATOR": {
+      "validation_id": "validation.plt_alt_meter_stby"
+    },
+    "RIO_DDD_RANGE_ROLLER": {
+      "validation_id": "validation.plt_alt_meter_stby"
+    },
+    "RIO_TID_SRC_ROLLER": {
+      "validation_id": "validation.plt_alt_meter_stby"
+    },
+    "RIO_DDD_RADAR_MODE": {
+      "validation_id": "validation.plt_alt_meter_stby"
+    },
+    "RIO_TID_STEER_ROLLER": {
+      "validation_id": "validation.plt_alt_meter_stby"
+    },
+    "RIO_AIRSPEED_POINTER2": {
+      "validation_id": "validation.plt_airspeed_pointer1"
+    },
+    "RIO_AIRSPEED_POINTER1": {
+      "validation_id": "validation.plt_airspeed_pointer1"
+    },
+    "RIO_ELEVATION_RADAR": {
+      "validation_id": "validation.plt_airspeed_pointer1"
+    },
+    "RIO_ELEVATION_TCS": {
+      "validation_id": "validation.plt_airspeed_pointer1"
+    },
+    "RIO_HCU_TCS": {
+      "validation_id": "validation.plt_bit_switch"
+    },
+    "RIO_HCU_RADAR": {
+      "validation_id": "validation.plt_bit_switch"
+    },
+    "PLT_AHRS_LAT_DIAL": {
+      "validation_id": "validation.plt_airspeed_pointer1"
+    },
+    "PLT_COMP_SYNC_NEEDLE": {
+      "validation_id": "validation.plt_airspeed_pointer1"
+    },
+    "PLT_AHRS_MODE": {
+      "validation_id": "validation.plt_bit_switch"
+    },
+    "PLT_AHRS_HEMISPHERE": {
+      "validation_id": "validation.plt_bit_switch"
+    },
+    "PLT_GEAR_LIGHT": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_HOT_TRIGGER": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_HUD_LIGHT_ACLSAP": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_HUD_LIGHT_AUTOTHR": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_HUD_LIGHT_BRAKES": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_HUD_LIGHT_LSTALL": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_HUD_LIGHT_NWS": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_HUD_LIGHT_RSTALL": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_HUD_LIGHT_WHEELS": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_JETT_LIGHT": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_L_ENG_FIRE": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_MASTERTEST_GO": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_MASTERTEST_NOGO": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_MASTER_CAUTION": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_REFUELPROBE_LIGHT": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_R_ENG_FIRE": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_VDI_LIGHT_10SEC": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_VDI_LIGHT_ACLRDY": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_VDI_LIGHT_ADJAC": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_VDI_LIGHT_APCLR": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_VDI_LIGHT_APREF": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_VDI_LIGHT_AUTOTH": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_VDI_LIGHT_CMDCON": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_VDI_LIGHT_LANDCHK": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_VDI_LIGHT_REDUCESPD": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_VDI_LIGHT_TILT": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_VDI_LIGHT_VOICE": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_VDI_LIGHT_WAVEOFF": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_VDI_LIGHT_WINGSWEEP": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_ANRS": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_AUTOPLT": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_AUXFIREEXT": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_BINGO": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_BLEEDDUCT": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_CADC": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_CANOPY": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_EMERGJETT": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_ENGFIREEXT": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_FLAP": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_HYDPRESS": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_HZTAILAUTH": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_INLETICE": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_INTERTRIM": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_LADDER": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_LAUNCHBAR": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_LENGSEC": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_LFUELLOW": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_LFUELPRESS": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_LGEN": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_LINLET": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_LOILHOT": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_LOVSPVALVE": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_LRAMP": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_MACHTRIM": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_OILPRESS": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_OXYLOW": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_PITCHSTAB": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_PITCHSTAB2": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_RATS": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_REDUCESPEED": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_RENGSEC": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_RFUELLOW": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_RFUELPRESS": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_RGEN": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_RINLET": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_ROILHOT": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_ROLLSTAB": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_ROLLSTAB2": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_ROVSPVALVE": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_RRAMP": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_RUDDERAUTH": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_SPOILERS": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_STARTVALVE": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_TRANSRECT": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_WINGSWEEP": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_WSHIELDHOT": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_YAWSTABOP": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_WARN_YAWSTABOUT": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_CAD_AHRS": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_CAD_AWG9COND": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_CAD_CABINPRESS": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_CAD_CANOPY": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_CAD_CDHOT": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_CAD_COOLINGAIR": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_CAD_FILMLOW": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_CAD_FUELLOW": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_CAD_FUZEHV": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_CAD_IMU": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_CAD_MSLCOND": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_CAD_NAVCOMP": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_CAD_OXYLOW": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_CAD_RDRENABLED": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_10SEC": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_10WAYPT": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_ABORT": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_ACLBEAC": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_ACLRDY": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_ADJAC": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_AFTVEC": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_ALTCHG": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_APCPLR": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_ARM1": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_ARM2": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_ARM3": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_BEACOFF": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_BEACON": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_CANCRPY": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_CHALNGE": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_CHGCHN": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_CMDCHG": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_CMDCTRL": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_COIVEC": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_DISGAGE": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_DROP": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_FRELAN": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_FWDVEC": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_HANDOVER": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_HDGCHN": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_LANDCHK": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_MANUAL": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_MONALT": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_MONSPD": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_NOMSG": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_NOTCMD": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_ORBIT": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_RETBASE": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_SEACDUB": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_SPDCHG": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_TILT": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_VOICE": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_DDI_LIGHTS_WAVEOFF": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "RIO_MASTERCAUTION_LIGHT": {
+      "validation_id": "validation.plt_radar_alt_light"
+    },
+    "PLT_L_GEN_SW": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_R_GEN_SW": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_HYD_TRANS_PUMPLT_SW": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_HYD_ISOL_SW": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_HYD_EMERG_FCONTR_SW": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_INLET_RAMPS_L": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_INLET_RAMPS_R": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_THROTTLE_MODE": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_THROTTLE_TEMP": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_ANTI_ICE": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_ENGINE_AIRSTART": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_ENGINE_CRANK": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_ENGINE_MODE_L": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_ENGINE_MODE_R": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_ASY_THRUST_LIMIT": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_FUEL_FEED": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_FUEL_WING_EXT_TRANS": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_REFUEL_PROBE": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_FUEL_DUMP": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_GEAR_LEVER": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_HOOK_LEVER": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_ANTI_SKID_SW": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_PARK_BRAKE": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_HYD_TRANS_PUMPLT_COVER": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_HYD_EMERG_FCONTR_COVER": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_ASY_THRUST_LIMIT_COVER": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_FUEL_FEED_COVER": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_EMERG_GEN_COVER": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_AFCS_PITCH": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_AFCS_ROLL": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_AFCS_YAW": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_AUTOPLT_VECTOR_CARRIER": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_AUTOPLT_ALT": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_AUTOPLT_HDG": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_AUTOPLT_ENGAGE": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_OXY_ON": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_OXY_ON": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_MASTER_ARM_SW": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_MASTER_ARM_COVER": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_UHF1_FREQ_MODE": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_UHF1_FUNCTION": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_VUHF_FREQ_MODE": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_VUHF_MODE": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_TID_MODE_NAV": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_TID_MODE_DEST": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_TACAN_MODE": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_TACAN_MODE": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_AIR_SOURCE_RAM": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_AIR_SOURCE_OFF": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_AIR_SOURCE_L": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_AIR_SOURCE_R": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_AIR_SOURCE_BOTH": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_TACAN_CHANNEL": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_TACAN_CHANNEL": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_EMERG_GEN_SW": {
+      "validation_id": "validation.plt_emerg_gen_sw"
+    },
+    "PLT_TACAN_MODE_NORMAL_INV": {
+      "validation_id": "validation.plt_emerg_gen_sw"
+    },
+    "RIO_TACAN_MODE_NORMAL_INV": {
+      "validation_id": "validation.plt_emerg_gen_sw"
+    },
+    "PLT_HOOK_BYPASS": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_NOSE_STRUT_SW": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_SPOIL_OVER_INBOARD": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_SPOIL_OVER_OUTBOARD": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_SPOIL_OVER_COVER_INBOARD": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_SPOIL_OVER_COVER_OUTBOARD": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_CABIN_PRESS_DUMP": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_TEMP_AUTO_MAN": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_WINDSHIELD_AIR": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_TAXI_LIGHT": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_EJECT_SEAT_SAFE": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_EJECT_SEAT_SAFE": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_EJECT_CMD": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_EMERG_WING_SWEEPLT_COVER": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_EMERG_WING_SWEEPLT_POP": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_ALTIMETER_MODE": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_ALTIMETER_MODE": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_ARA63_PW": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_TACAN_DIAL_ONES": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_TACAN_DIAL_ONES": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_RWR_PW": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_RWR_MODE": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_DECM_PW_MODE": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_CMDS_PW": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_CMDS_DISP_CHAFF": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_CMDS_DISP_FLAR": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_CMDS_DISP_JAMMER": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_CMDS_FLAREMODE": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_LIQUD_COOL": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_ARA63_CHAN": {
+      "validation_id": "validation.plt_ara63_chan"
+    },
+    "PLT_TACAN_DIAL_TENS": {
+      "validation_id": "validation.plt_ara63_chan"
+    },
+    "RIO_TACAN_DIAL_TENS": {
+      "validation_id": "validation.plt_ara63_chan"
+    },
+    "PLT_VDI_PW_SW": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_HUD_PW_SW": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_HSD_PW_SW": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_HUD_DECLUTTER": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_ANTICOL_LIGHT": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_HSD_DIS_MODE": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_HSD_ECM_OVER": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_VDI_MODE_DISP": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_VDI_MODE_LAND": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_HUD_MODE_AWL": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_POS_LIGHT_WING": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_POS_LIGHT_TAIL": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_POS_LIGHT_FLASH": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_HUD_MODE_TAKEOFF": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_HUD_MODE_CRUISE": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_HUD_MODE_A2A": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_HUD_MODE_A2G": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_HUD_MODE_LAND": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_NAV_STEER_TACAN": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_NAV_STEER_DEST": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_NAV_STEER_AWL": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_NAV_STEER_VECTOR": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_NAV_STEER_MAN": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_IFF_AUDIOLIGHT": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_IFF_M1": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_IFF_M2": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_IFF_M3A": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_IFF_MC": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_IFF_RAD": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_IFF_IDENT": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_IFF_M4": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_DATALINK_REPLY": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_DATALINK_CAINS": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_DATALINK_ANTIJAM": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_BEACON_MODE": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_BEACON_PW": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_DATALINK_PW": {
+      "validation_id": "validation.rio_datalink_pw"
+    },
+    "RIO_DATALINK_ANT": {
+      "validation_id": "validation.rio_datalink_pw"
+    },
+    "RIO_IFF_MASTER": {
+      "validation_id": "validation.rio_datalink_pw"
+    },
+    "RIO_IFF_CODE": {
+      "validation_id": "validation.rio_datalink_pw"
+    },
+    "PLT_UHF1_SQUELCH": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_VUHF_SQUELCH": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_VUHF_FM_AM": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_ACM_COVER": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_TCS_ACQ": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_TCS_FOV": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_TCS_SLAVE": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_GUN_RATE_HIGH": {
+      "validation_id": "validation.plt_gun_rate_high"
+    },
+    "PLT_GUN_RATE_LOW": {
+      "validation_id": "validation.plt_gun_rate_high"
+    },
+    "PLT_SW_COOL_ON": {
+      "validation_id": "validation.plt_gun_rate_high"
+    },
+    "PLT_SW_COOL_OFF": {
+      "validation_id": "validation.plt_gun_rate_high"
+    },
+    "PLT_MSL_PREP_ON": {
+      "validation_id": "validation.plt_gun_rate_high"
+    },
+    "PLT_MSL_PREP_OFF": {
+      "validation_id": "validation.plt_gun_rate_high"
+    },
+    "PLT_MSL_MODE_NORM": {
+      "validation_id": "validation.plt_gun_rate_high"
+    },
+    "PLT_MSL_MODE_BORE": {
+      "validation_id": "validation.plt_gun_rate_high"
+    },
+    "PLT_UHF1_SHOW_PRESET_FREQ": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_UHF_DISP": {
+      "validation_id": "validation.plt_uhf_disp"
+    },
+    "RIO_VUHF_DISP": {
+      "validation_id": "validation.plt_uhf_disp"
+    },
+    "PLT_ICS_AMP_SEL": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "PLT_ICS_FUNC_SEL": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_ICS_AMP_SEL": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_ICS_FUNC_SEL": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_ICS_XMTR_SEL": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_ICS_UHF_UPR_LWR": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_ICS_KY_MODE": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_WEAPON_ATTK_MODE": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_WEAPON_ELEC_FUSE": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_WEAPON_MSL_SPD": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_WEAPON_SEL_JETT": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_WEAPON_SEL_JETT_COVER": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_WEAPON_MECH_FUSE": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_WEAPON_MSL_OPT": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_WEAPON_BOMB_SINGLE": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_WEAPON_BOMB_STEP": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_WEAPON_AG_GUN": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_WEAPON_JETT_RACK": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_WEAPON_JETT_STAT_1": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_WEAPON_JETT_STAT_8": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_TID_MODE": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_CMDS_CHAFF_BURST_QUAN": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_CMDS_CHAFF_BURST_INTER": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_WEAPON_JETT_TANK_L": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_WEAPON_JETT_TANK_R": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_WEAPON_JETT_STAT_3": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_WEAPON_JETT_STAT_4": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_WEAPON_JETT_STAT_5": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_WEAPON_JETT_STAT_6": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_RADAR_STABI": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_RADAR_VSL": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_CMDS_CHAFF_SALVO_QUAN": {
+      "validation_id": "validation.rio_cmds_chaff_salvo_quan"
+    },
+    "RIO_CMDS_CHAFF_SALVO_INTER": {
+      "validation_id": "validation.rio_cmds_chaff_salvo_quan"
+    },
+    "RIO_CMDS_FLARE_QUAN": {
+      "validation_id": "validation.rio_cmds_chaff_salvo_quan"
+    },
+    "RIO_CMDS_FLARE_INTER": {
+      "validation_id": "validation.rio_cmds_chaff_salvo_quan"
+    },
+    "RIO_CMDS_JAMM_QUAN": {
+      "validation_id": "validation.rio_cmds_chaff_salvo_quan"
+    },
+    "RIO_TID_RANGE": {
+      "validation_id": "validation.rio_cmds_chaff_salvo_quan"
+    },
+    "RIO_RADAR_ELE_BARS": {
+      "validation_id": "validation.rio_cmds_chaff_salvo_quan"
+    },
+    "RIO_RADAR_AZI_SCAN": {
+      "validation_id": "validation.rio_cmds_chaff_salvo_quan"
+    },
+    "RIO_CMDS_JAMM_INTER_100": {
+      "validation_id": "validation.rio_cmds_chaff_salvo_quan"
+    },
+    "RIO_CMDS_JAMM_INTER_10": {
+      "validation_id": "validation.rio_cmds_chaff_salvo_quan"
+    },
+    "RIO_CMDS_JAMM_INTER_UNIT": {
+      "validation_id": "validation.rio_cmds_chaff_salvo_quan"
+    },
+    "RIO_WEAPON_INTER_100": {
+      "validation_id": "validation.rio_cmds_chaff_salvo_quan"
+    },
+    "RIO_WEAPON_INTER_10": {
+      "validation_id": "validation.rio_cmds_chaff_salvo_quan"
+    },
+    "RIO_WEAPON_QUANT_10": {
+      "validation_id": "validation.rio_cmds_chaff_salvo_quan"
+    },
+    "RIO_WEAPON_QUANTR_1": {
+      "validation_id": "validation.rio_cmds_chaff_salvo_quan"
+    },
+    "RIO_IFF_M1_10": {
+      "validation_id": "validation.rio_cmds_chaff_salvo_quan"
+    },
+    "RIO_IFF_M1_1": {
+      "validation_id": "validation.rio_cmds_chaff_salvo_quan"
+    },
+    "RIO_IFF_M3_1000": {
+      "validation_id": "validation.rio_cmds_chaff_salvo_quan"
+    },
+    "RIO_IFF_M3_100": {
+      "validation_id": "validation.rio_cmds_chaff_salvo_quan"
+    },
+    "RIO_IFF_M3_10": {
+      "validation_id": "validation.rio_cmds_chaff_salvo_quan"
+    },
+    "RIO_IFF_M3_1": {
+      "validation_id": "validation.rio_cmds_chaff_salvo_quan"
+    },
+    "RIO_DATALINK_ADDR_HI": {
+      "validation_id": "validation.rio_cmds_chaff_salvo_quan"
+    },
+    "RIO_DATALINK_ADDR_LO": {
+      "validation_id": "validation.rio_cmds_chaff_salvo_quan"
+    },
+    "RIO_DATALINK_FREQ_10": {
+      "validation_id": "validation.rio_cmds_chaff_salvo_quan"
+    },
+    "RIO_DATALINK_FREQ_1": {
+      "validation_id": "validation.rio_cmds_chaff_salvo_quan"
+    },
+    "RIO_DATALINK_FREQ_100": {
+      "validation_id": "validation.rio_cmds_chaff_salvo_quan"
+    },
+    "RIO_TID_TRACKHOLD_LIGHT": {
+      "validation_id": "validation.rio_tid_trackhold_light"
+    },
+    "RIO_TID_CLSN_LIGHT_1": {
+      "validation_id": "validation.rio_tid_trackhold_light"
+    },
+    "RIO_TID_CLSN_LIGHT_2": {
+      "validation_id": "validation.rio_tid_trackhold_light"
+    },
+    "RIO_TID_LIGHT_RIDDSBL_1": {
+      "validation_id": "validation.rio_tid_trackhold_light"
+    },
+    "RIO_TID_LIGHT_RIDDSBL_2": {
+      "validation_id": "validation.rio_tid_trackhold_light"
+    },
+    "RIO_TID_LIGHT_ALTNUM_1": {
+      "validation_id": "validation.rio_tid_trackhold_light"
+    },
+    "RIO_TID_LIGHT_ALTNUM_2": {
+      "validation_id": "validation.rio_tid_trackhold_light"
+    },
+    "RIO_TID_LIGHT_SYMELEM_1": {
+      "validation_id": "validation.rio_tid_trackhold_light"
+    },
+    "RIO_TID_LIGHT_SYMELEM_2": {
+      "validation_id": "validation.rio_tid_trackhold_light"
+    },
+    "RIO_TID_LIGHT_DATALINK_1": {
+      "validation_id": "validation.rio_tid_trackhold_light"
+    },
+    "RIO_TID_LIGHT_DATALINK_2": {
+      "validation_id": "validation.rio_tid_trackhold_light"
+    },
+    "RIO_TID_LIGHT_JAM_1": {
+      "validation_id": "validation.rio_tid_trackhold_light"
+    },
+    "RIO_TID_LIGHT_JAM_2": {
+      "validation_id": "validation.rio_tid_trackhold_light"
+    },
+    "RIO_TID_LIGHT_NONATTK_1": {
+      "validation_id": "validation.rio_tid_trackhold_light"
+    },
+    "RIO_TID_LIGHT_NONATTK_2": {
+      "validation_id": "validation.rio_tid_trackhold_light"
+    },
+    "RIO_TID_LIGHT_LZ_1": {
+      "validation_id": "validation.rio_tid_trackhold_light"
+    },
+    "RIO_TID_LIGHT_LZ_2": {
+      "validation_id": "validation.rio_tid_trackhold_light"
+    },
+    "RIO_TID_LIGHT_VELVEC_1": {
+      "validation_id": "validation.rio_tid_trackhold_light"
+    },
+    "RIO_TID_LIGHT_VELVEC_2": {
+      "validation_id": "validation.rio_tid_trackhold_light"
+    },
+    "RIO_CMDS_LOAD_TYP_L10": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_CMDS_LOAD_TYP_L20": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_CMDS_LOAD_TYP_R10": {
+      "validation_id": "validation.plt_l_gen_sw"
+    },
+    "RIO_CMDS_LOAD_TYP_R20": {
+      "validation_id": "validation.plt_l_gen_sw"
+    }
+  }
+}

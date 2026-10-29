@@ -80,6 +80,7 @@ pub enum GaugeDiffEntry {
 pub struct GaugeLutExport {
     pub version: u32,
     pub aircraft: String,
+    pub validation_status: String,
     pub gauges: BTreeMap<String, GaugeExportEntry>,
 }
 
@@ -108,6 +109,8 @@ struct GaugeLutFile {
     version: u32,
     #[serde(default)]
     aircraft: String,
+    #[serde(default)]
+    validation_status: String,
     gauges: BTreeMap<String, GaugeEntry>,
 }
 
@@ -149,6 +152,7 @@ pub struct GaugeReading {
     pub denormalized: f32,
     pub units: String,
     pub lut_type: LutType,
+    pub validation_status: &'static str,
 }
 
 #[derive(Debug)]
@@ -258,6 +262,7 @@ impl GaugeLutStore {
             denormalized,
             units,
             lut_type,
+            validation_status: "unverified_lut_estimate",
         })
     }
 
@@ -404,6 +409,7 @@ pub fn export_lut_file(path: &Path) -> Result<GaugeLutExport, GaugeLutError> {
     Ok(GaugeLutExport {
         version: file.version,
         aircraft: file.aircraft,
+        validation_status: file.validation_status,
         gauges,
     })
 }

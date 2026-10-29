@@ -89,6 +89,71 @@ export function parseSseEvent(eventText: string): ParsedSseEvent {
   return result;
 }
 
+// Statuses are instrument-specific producer qualifications, not shared prefixes.
+const fuelQualifications = new Map([
+  ["source-derived-qualified", "cockpit indication"],
+  [
+    "source-derived-transferred-carry-estimate",
+    "cockpit indication; transferred carry estimate",
+  ],
+  [
+    "source-derived-quantization-boundary-estimate",
+    "cockpit indication; quantization boundary estimate",
+  ],
+  [
+    "source-derived-carry-phase-overlap-estimate",
+    "cockpit indication; carry phase overlap estimate",
+  ],
+]);
+const iasQualifications = new Map([
+  ["registered_scale", "cockpit indication"],
+  ["interpolated_handoff", "cockpit indication; interpolated handoff estimate"],
+  [
+    "registered-scale-quantized-endpoint",
+    "cockpit indication; quantized endpoint estimate",
+  ],
+]);
+
+// Epochs advance on every producer update; only health changes need a snapshot.
+function isSourceHealthStatus(frame: StreamFrame): boolean {
+  return (
+    frame.type === "status" &&
+    (frame.payload.kind === "source_connected" ||
+      frame.payload.kind === "source_stale")
+  );
+}
+
+function gaugePromptIndication(
+  state: Readonly<UnifiedState>,
+  identifier: "PLT_FUEL_TOTAL_DISP" | "PLT_AIRSPEED_NEEDLE",
+): string | undefined {
+  const batch = state.gauges;
+  if (
+    !batch?.source ||
+    batch.source.exporter_matches !== true ||
+    batch.source.aircraft_matches !== true ||
+    batch.unavailable_reason != null ||
+    !state.status.dcs_bios.connected ||
+    state.status.dcs_bios.stale
+  )
+    return undefined;
+
+  const fuel = identifier === "PLT_FUEL_TOTAL_DISP";
+  const units = fuel ? "lb" : "knots IAS";
+  const qualifications = fuel ? fuelQualifications : iasQualifications;
+  const output = batch.outputs.find(
+    (candidate) =>
+      candidate.identifier === identifier &&
+      candidate.output_index === 0 &&
+      candidate.units === units &&
+      typeof candidate.reading === "number" &&
+      Number.isFinite(candidate.reading) &&
+      qualifications.has(candidate.status),
+  );
+  if (!output || output.reading == null) return undefined;
+  const reading = fuel ? output.reading.toFixed(0) : output.reading;
+  return `${reading} ${units} (${qualifications.get(output.status)})`;
+}
 export function buildStateContextPrompt(state: Readonly<UnifiedState>): string {
   const parts: string[] = [];
 
@@ -101,18 +166,26 @@ export function buildStateContextPrompt(state: Readonly<UnifiedState>): string {
   }
 
   const alt = state.lua?.altitude_ft;
-  const biosIas = state.bios?.PLT_AIRSPEED_NEEDLE;
-  const speed =
-    state.lua?.ias_kts ?? (typeof biosIas === "number" ? biosIas : undefined);
+  const speed = state.lua?.ias_kts;
+  const indicatedSpeed =
+    speed == null
+      ? gaugePromptIndication(state, "PLT_AIRSPEED_NEEDLE")
+      : undefined;
   const headingRad = state.lua?.heading_rad;
   const heading =
     headingRad != null
       ? Math.round(((headingRad * 180) / Math.PI + 360) % 360)
       : undefined;
-  if (alt != null || speed != null || heading != null) {
+  if (
+    alt != null ||
+    speed != null ||
+    indicatedSpeed != null ||
+    heading != null
+  ) {
     const kinParts: string[] = [];
     if (alt != null) kinParts.push(`alt ${alt}ft`);
     if (speed != null) kinParts.push(`${speed}kts`);
+    else if (indicatedSpeed != null) kinParts.push(indicatedSpeed);
     if (heading != null) kinParts.push(`hdg ${heading}°`);
     parts.push(`Aircraft state: ${kinParts.join(", ")}`);
   }
@@ -172,10 +245,8 @@ export function buildStateContextPrompt(state: Readonly<UnifiedState>): string {
 
   {
     const fuelParts: string[] = [];
-    const biosFuel = state.bios?.PLT_FUEL_TOTAL_DISP;
-    if (typeof biosFuel === "number") {
-      fuelParts.push(`${biosFuel.toFixed(0)} lbs`);
-    }
+    const indicatedFuel = gaugePromptIndication(state, "PLT_FUEL_TOTAL_DISP");
+    if (indicatedFuel != null) fuelParts.push(indicatedFuel);
     const warnBingo = state.bios?.PLT_WARN_BINGO;
     if (warnBingo === true) {
       fuelParts.push("BINGO");
@@ -263,6 +334,11 @@ export class CoreStateClient {
         phase_confidence: 0,
       },
       bios: {},
+      gauges: {
+        source: null,
+        outputs: [],
+        unavailable_reason: "No telemetry received",
+      },
       lua: {},
       derived: {
         power_state: "unknown",
@@ -474,7 +550,8 @@ export class CoreStateClient {
       res.setEncoding("utf-8");
 
       res.on("data", (chunk: string) => {
-        if (req !== this.request) return;
+        if (req !== this.request || !this.connected || this.lastErrorFatal)
+          return;
         buffer += chunk;
         if (buffer.length > 1024 * 1024) {
           req.destroy(new Error("SSE buffer limit"));
@@ -550,8 +627,10 @@ export class CoreStateClient {
     // path where we never opened the stream). Fire the callback explicitly
     // below so consumers reliably see the fatal transition.
     this.connected = false;
+    this.synchronized = false;
     this.lastError = reason;
     this.lastErrorFatal = true;
+    this.invalidateGaugeReadings("Core connection failed");
     log.error(
       { reason },
       "Fatal CoreStateClient connection error — reconnect loop abandoned",
@@ -592,6 +671,14 @@ export class CoreStateClient {
       return;
     }
 
+    if (
+      isSourceHealthStatus(frame) ||
+      (frame.type === "status" && frame.payload.kind === "resync_required")
+    ) {
+      this.synchronized = false;
+      this.invalidateGaugeReadings("Core state synchronization pending");
+    }
+
     if (this.frameCallback) {
       this.frameCallback(frame);
     }
@@ -609,6 +696,7 @@ export class CoreStateClient {
   }
 
   private handleFrame(frame: StreamFrame): void {
+    if (this.lastErrorFatal) return;
     switch (frame.type) {
       case "telemetry":
         this.handleTelemetry(frame);
@@ -633,6 +721,11 @@ export class CoreStateClient {
     const p = frame.payload;
 
     this.state.bios = p.bios;
+    this.state.gauges = p.gauges ?? {
+      source: null,
+      outputs: [],
+      unavailable_reason: "Core did not provide reconstructed readings",
+    };
     this.state.lua = p.lua;
     this.state.derived = p.derived;
     // Mirror derived.phase into snapshot.phase so the SnapshotResponse
@@ -688,10 +781,8 @@ export class CoreStateClient {
 
   private handleStatus(frame: StatusFrame): void {
     const { kind, source, message } = frame.payload;
-    const isNoisy =
-      kind === "source_epoch_changed" ||
-      kind === "source_stale" ||
-      kind === "source_connected";
+    const healthBarrier = isSourceHealthStatus(frame);
+    const isNoisy = healthBarrier || kind === "source_epoch_changed";
     const statusMsg =
       `Status: ${kind}` +
       (source ? ` (${source})` : "") +
@@ -702,18 +793,24 @@ export class CoreStateClient {
       log.info(statusMsg);
     }
 
-    if (kind === "resync_required") {
+    if (kind === "resync_required" || healthBarrier) {
       log.info("Resync required — fetching full state");
-      this.fetchFullState().catch((err) => {
+      this.fetchFullState(frame.snapshot_seq ?? 0).catch((err) => {
         log.error({ err }, "Resync fetch failed");
       });
     }
   }
 
-  private fetchFullState(): Promise<void> {
+  private fetchFullState(minimumRevision = 0): Promise<void> {
     if (this.snapshotRequest) return Promise.resolve();
     this.synchronized = false;
+    this.invalidateGaugeReadings("Core state synchronization pending");
     const stream = this.request;
+    // Receipt before this request is a coverage barrier even when a source
+    // changes with wall-clock time without advancing the world-model revision.
+    const coveredBarrierFrames = new Set(
+      this.bufferedFrames.map(({ frame }) => frame),
+    );
     const headers: Record<string, string> = {};
     if (this.token) headers.Authorization = `Bearer ${this.token}`;
     return new Promise((resolve) => {
@@ -729,7 +826,12 @@ export class CoreStateClient {
               req.destroy(new Error("Snapshot limit exceeded"));
           });
           res.on("end", () => {
-            if (req !== this.snapshotRequest || stream !== this.request) {
+            if (
+              req !== this.snapshotRequest ||
+              stream !== this.request ||
+              !this.connected ||
+              this.lastErrorFatal
+            ) {
               resolve();
               return;
             }
@@ -740,21 +842,71 @@ export class CoreStateClient {
               const raw = JSON.parse(body) as Record<string, unknown>;
               if (!validateSnapshot(raw))
                 throw new Error("Invalid Core snapshot");
-              this.state = normalizeUnifiedState(raw);
+              const snapshot = normalizeUnifiedState(raw);
+              if (snapshot.revision < minimumRevision)
+                throw new Error("Core snapshot predates source transition");
+              const snapshotRevision = snapshot.revision;
+              // Reconcile known later source transitions before publishing any
+              // snapshot or draining telemetry/events to consumers. Retain the
+              // queue and its acknowledgement barrier for the next snapshot.
+              const requiredRevision = this.bufferedFrames.reduce(
+                (revision, { frame }) =>
+                  isSourceHealthStatus(frame) ||
+                  (frame.type === "status" &&
+                    frame.payload.kind === "resync_required")
+                    ? Math.max(revision, frame.snapshot_seq ?? 0)
+                    : revision,
+                snapshotRevision,
+              );
+              const snapshotCoversBarrier = (frame: StreamFrame): boolean => {
+                if (frame.type !== "status") return true;
+                const healthBarrier = isSourceHealthStatus(frame);
+                if (!healthBarrier && frame.payload.kind !== "resync_required")
+                  return true;
+                if ((frame.snapshot_seq ?? 0) > snapshotRevision) return false;
+                if (coveredBarrierFrames.has(frame)) return true;
+                if (!healthBarrier || frame.snapshot_seq == null) return false;
+                if (frame.snapshot_seq < snapshotRevision) return true;
+                const source = frame.payload.source;
+                const status =
+                  snapshot.status[source as keyof typeof snapshot.status];
+                if (!status) return false;
+                switch (frame.payload.kind) {
+                  case "source_stale":
+                    return status.stale;
+                  case "source_connected":
+                    return status.connected && !status.stale;
+                  default:
+                    return false;
+                }
+              };
+              if (
+                this.bufferedFrames.some(
+                  ({ frame }) => !snapshotCoversBarrier(frame),
+                )
+              ) {
+                void this.fetchFullState(requiredRevision);
+                resolve();
+                return;
+              }
+              this.state = snapshot;
               const frames = this.bufferedFrames;
               this.bufferedFrames = [];
-              this.synchronized = true;
               for (const entry of frames) {
-                // A buffered resync status may start another snapshot. Keep
-                // subsequent events unacknowledged until that barrier passes.
+                // Consumer callbacks can initiate another synchronization.
+                // Preserve its barrier and acknowledgement order during drain.
                 if (this.snapshotRequest) {
                   this.bufferedFrames.push(entry);
                   continue;
                 }
                 const { frame, sequence } = entry;
+                // Every buffered synchronization status is represented by this
+                // snapshot; replay only ordinary statuses and newer state.
                 if (
                   frame.type === "event" ||
-                  frame.type === "status" ||
+                  (frame.type === "status" &&
+                    !isSourceHealthStatus(frame) &&
+                    frame.payload.kind !== "resync_required") ||
                   (frame.snapshot_seq ?? 0) > this.state.revision
                 )
                   this.handleFrame(frame);
@@ -762,6 +914,7 @@ export class CoreStateClient {
                 // transient events are acknowledged only after delivery.
                 if (sequence !== null) this.lastSeq = sequence;
               }
+              this.synchronized = !this.snapshotRequest;
               this.notifyStateChange();
             } catch (error) {
               log.error({ err: error }, "State resync failed");
@@ -824,6 +977,7 @@ export class CoreStateClient {
   }
 
   private abortRequest(): void {
+    this.invalidateGaugeReadings("Core connection is restarting");
     this.synchronized = false;
     this.bufferedFrames = [];
     const snapshot = this.snapshotRequest;
@@ -857,12 +1011,36 @@ export class CoreStateClient {
     // between markFatal() and res.destroy() taking effect must not re-signal
     // "connected" to consumers. Fatal → false is still allowed for cleanup.
     if (this.lastErrorFatal && value === true) return;
+    if (!value) this.invalidateGaugeReadings("Core connection lost");
     if (this.connected === value) return;
     if (!value) this.synchronized = false;
     this.connected = value;
     if (this.connectionCallback) {
       this.connectionCallback(value);
     }
+  }
+
+  private invalidateGaugeReadings(reason: string): void {
+    const gauges = this.state.gauges;
+    if (
+      !gauges?.outputs.some(
+        (output) => output.reading != null || output.categorical_state != null,
+      )
+    )
+      return;
+    this.state.gauges = {
+      ...gauges,
+      unavailable_reason: reason,
+      outputs: gauges.outputs.map((output) => ({
+        ...output,
+        reading: null,
+        categorical_state: null,
+        reading_bracket: null,
+        status: "unavailable",
+        reason,
+      })),
+    };
+    this.notifyStateChange();
   }
 
   private notifyStateChange(): void {
