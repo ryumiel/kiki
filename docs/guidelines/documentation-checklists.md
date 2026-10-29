@@ -189,6 +189,20 @@ Check these Kiki-specific impact areas:
   family, this checklist still has an item of each family's name, and a
   failed requirement was not waved through because its method is manual
   (AFDS §7.4).
+- **Merge verification:** review the affected rule in
+  [CONTRIBUTING.md](../../CONTRIBUTING.md#merge-verification) and procedure in
+  [WORKFLOW.md](../../WORKFLOW.md#verifying-a-merge). Check current-head/base
+  independent review, selected correctness and fixture evidence, discussion
+  disposition, actual protection/rules and any manual enforcement limitation.
+  Unimplemented replacement names, cancelled runs and unexplained skips are not
+  passing evidence. Verify the platform decision's negative cases before gate
+  migration or native promotion; documentation advisories remain advisory.
+- **Audit reporting:** changes to audit policy or implementation retain four
+  independent surfaces, visible failures, the maintainer/delegate triage owner,
+  report destination and cadence in the
+  [audit guideline](dependency-audit-guideline.md#8-independent-audit-reporting).
+  Review findings and infrastructure failures separately from correctness;
+  prove audit failure does not suppress selected correctness checks.
 - **Validation needed:** run `npm run validate:docs` for routine documentation
   validation; use the individual doc validators below for targeted checks.
 

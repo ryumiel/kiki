@@ -17,6 +17,59 @@ Workflow below.
 
 ---
 
+## Platform migration contract
+
+The accepted [platform ownership and merge-gate decision](../adr/ci-platform-ownership-and-merge-gates.md)
+owns target lane coverage, manifest validation, fixture provenance, gate selection,
+Windows retirement and native promotion. These are migration obligations; the
+workflow descriptions below remain the current implementation. This shaping
+change introduces no workflow, executable manifest or aggregate check.
+
+| Delivery owner | Contract realization and evidence |
+| --- | --- |
+| [#384](https://github.com/ryumiel/kiki/issues/384) | Independent audits, stable Code Gate/Docs Gate, selection negative tests and required-check migration or verified manual enforcement |
+| [#385](https://github.com/ryumiel/kiki/issues/385) | Explicit Linux packages/features, executable coverage guard, independent current-run fixture and prebuilt Rio peer; qualified no-wrapper baseline |
+| [#386](https://github.com/ryumiel/kiki/issues/386) | Windows native tests/builds/smokes and accepted same-revision coverage comparison before removing broad Windows execution |
+| [#387](https://github.com/ryumiel/kiki/issues/387) | Hosted ARM64 Apple resource verification at $0 incremental spend, actual native qualification and required-lane promotion |
+| [#390](https://github.com/ryumiel/kiki/issues/390) | Browser/native scenario ownership and equivalence; required promotion remains conditional on #384 |
+| [#391](https://github.com/ryumiel/kiki/issues/391) | Qualified local commands and persistent scheduled/manual clean release qualification |
+
+The planning bodies were rechecked on 2026-10-29. #384 has the structural gate/audit
+contract to plan against after #381 acceptance. #385 still needs #383/#384;
+Issue #386 needs #382 and #385 coverage evidence; #387 needs #383/#384 plus runner,
+allowance and tool compatibility evidence. #390 classification/advisory work can
+proceed after #381; #384 is conditional for promotion, not an unconditional start
+dependency. #391 needs the qualified #385/#386/#387 commands. These statements do
+not establish predecessor completion or native execution. Recheck live issues
+and their native dependencies before implementation. Cache results from #392
+are not prerequisites for those coverage deliveries.
+
+### Current enforcement and resource observations
+
+Read-only GitHub checks on 2026-10-29 found no required status-check or independent
+review entries in `main` branch protection. Applicable active rules enforce
+deletion/non-fast-forward restrictions and request Copilot review. A request is
+not completed review. This is absent configuration, not evidence that the account
+cannot configure protection. No Code Gate or Docs Gate currently exists.
+
+Verification uses `gh api repos/ryumiel/kiki/branches/main/protection`,
+`gh api repos/ryumiel/kiki/rules/branches/main`, and each applicable ruleset's
+detail, then authorized Settings inspection if availability or bypass behavior
+is uncertain. Record access errors separately from absence. Apply the
+[manual merge procedure](../../WORKFLOW.md#verifying-a-merge) until actual
+replacement enforcement is demonstrated; do not infer it from workflow YAML.
+
+The repository is private. The runner inventory returned one online Windows X64
+self-hosted runner and no registered Apple runner. Hosted Apple capacity is
+separate from that inventory; neither a local Mac nor a hosted label proves
+compatible capacity or included allowance. The ADR fixes the standard hosted
+ARM64 choice and zero-additional-spend boundary. #387 must verify actual billing
+allowance/control and compatible Xcode/SDK/runtime evidence before a run; missing
+visibility or insufficient allowance blocks that execution. No billing setting,
+runner registration, required-check setting or trust isolation is changed here.
+
+---
+
 ## Job Topology
 
 ```text

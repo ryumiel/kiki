@@ -11,6 +11,23 @@ explicit simulated state/execution and does not qualify live devices or provider
 Use `npm run validate:macos-preparation` for aggregate offline preparation checks; the default
 `validate:local` continues to include native-feature tests that require a Vosk library.
 
+## Platform qualification scope
+
+The accepted [CI platform decision](adr/ci-platform-ownership-and-merge-gates.md#platform-and-application-ownership)
+assigns Linux portable, Windows native, ARM64 macOS and unsigned ARM64 iOS
+Simulator qualification. The [CI migration boundary](ci/pipeline-architecture.md#platform-migration-contract)
+distinguishes implemented checks from required replacements. Use the existing
+commands below and in [package.json](../package.json) until each implementation
+updates its local/CI command owner together; this documentation change adds no
+new validation command or native qualification claim.
+
+Offline macOS preparation does not replace default-feature/native qualification.
+iOS compile/link, Simulator execution, physical-device media and signing remain
+separate evidence under the [remote-client guide](ipc/remote-client.md#ios-build-install-and-run).
+The migration does not add full Linux GUI, Intel Mac or physical-device CI.
+Apple CI must verify included allowance and effective controls before execution;
+its approved incremental spending limit is $0.
+
 ## Prerequisites
 
 ### Required Software

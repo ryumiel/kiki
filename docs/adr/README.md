@@ -18,6 +18,7 @@ current registry so that `git log --follow` can recover prior history (AFDS §8.
 | [aircraft-data-architecture.md](aircraft-data-architecture.md) | Introduce per-aircraft JSON definition files and device-ID-based TX mapping to replace scattered hardcoded F-14 data. |
 | [bios-telemetry-state-ownership.md](bios-telemetry-state-ownership.md) | Eliminate `CoreRuntime.snapshot` and consolidate to a single authoritative write path through `WorldModel.snapshot_v2`. |
 | [channel-assignment-rules.md](channel-assignment-rules.md) | Define the normative TX-slot to recipient-resolution rules for PTT channel handling. |
+| [ci-platform-ownership-and-merge-gates.md](ci-platform-ownership-and-merge-gates.md) | Linux-primary coverage, native ownership, fail-closed gates, fixture custody and coverage-based Windows retirement. |
 | [configuration-string-validation.md](configuration-string-validation.md) | Add `ValidatedString { kind: StringKind }` variant to `FieldSpec` for semantically-typed config keys with CLI-layer validation. |
 | [contract-source-of-truth.md](contract-source-of-truth.md) | Rust `ts-rs` is authoritative for code-originated cross-boundary types; JSON Schema for data-originated. The current tier assignment is in [contracts/README.md](../../contracts/README.md). |
 | [control-catalog-boundary.md](control-catalog-boundary.md) | Put DCS-BIOS subscription decoding behind a Core-owned domain catalog boundary. |

@@ -139,3 +139,29 @@ Known transitive Cargo advisory debt is tracked in
 Use this guideline when updating that entry, removing resolved ignores, or
 deciding whether a future advisory belongs in a tech-debt entry instead of an
 unrelated dependency PR.
+
+## 8) Independent audit reporting
+
+Dependency audits are independent evidence for Cargo, root npm, Rio and desktop.
+The [platform/gate decision](../adr/ci-platform-ownership-and-merge-gates.md)
+requires separate audit results without suppressing correctness scheduling or
+failing its intended Code Gate. The current workflow still embeds audits as
+recorded in the [CI architecture](../ci/pipeline-architecture.md); separating
+those jobs is an implementation obligation, not a claim that it has shipped.
+Do not disguise audit findings or audit infrastructure failures as success with
+a blanket continue-on-error policy. An unavailable audit is missing evidence.
+
+The repository maintainer owns triage until explicitly delegated to a dependency
+maintainer. Review scheduled reports at least weekly, before the next release
+qualification and on new critical findings. Each surface reports on relevant
+changes, scheduled runs and manual dispatch once independent jobs are implemented.
+Retain command/tool versions and finding or infrastructure-failure summaries in
+the audit workflow summary/artifacts. For actionable findings, create or update
+a scoped GitHub issue or existing tech-debt entry, deduplicating by advisory and
+dependency path. Record exposure, owner, disposition and review trigger using
+this guideline's triage and exception requirements. No external notification is
+implied. Audit separation does not waive remediation or broaden dependencies.
+
+The documentation checklist's audit-reporting item verifies ownership and report
+cadence; the implementing workflow's negative test proves an audit failure leaves
+selected correctness jobs runnable and their gate unaffected.

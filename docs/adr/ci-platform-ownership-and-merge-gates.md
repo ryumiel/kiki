@@ -1,0 +1,144 @@
+# CI platform ownership and merge gates
+
+## Context
+
+Broad Windows validation currently gates portable consumers, and embedded audits
+can suppress correctness checks. Package names alone do not account for
+conditional tests, transitive feature activation, native applications or
+ignored tests. The [pipeline architecture](../ci/pipeline-architecture.md)
+describes the implemented topology; this decision defines its migration
+contract. Accepting this decision does not establish that replacement jobs,
+checks or enforcement settings exist.
+
+## Decision
+
+Linux owns broad portable Rust/TypeScript tests and independent fixture
+production. Native lanes retain platform behavior, features and supported
+applications. Compile/link evidence and execution evidence are separate.
+Broad Windows duplication retires only after accepted coverage comparison.
+Correctness and dependency audits remain independently observable; audit
+failures do not block the intended correctness merge result. Audit ownership,
+triage and reporting are defined only by the
+[dependency audit guideline](../guidelines/dependency-audit-guideline.md#8-independent-audit-reporting).
+
+### Platform and application ownership
+
+The implementation manifest enumerates exact package, target, feature and test
+identities; the table assigns responsibility rather than replacing that inventory.
+
+| Owner | Required behavior and applications | Limits |
+| --- | --- | --- |
+| Linux portable (#385) | Broad portable core/API/DCS/speech/runtime/tools/test-util tests, Unix process execution, headless and CLI build/startup/cleanup; explicit feature resolution; Rio peer prebuild and deterministic simulation; serialization fixture | Select packages explicitly; full-workspace no-default-features is not an accepted feature policy. Linux desktop/frontend logic is covered separately; no full Linux Tauri application build is introduced by this batch |
+| Windows native (#386) | Windows process/Job Object behavior, default/native audio/gamepad/Vosk combinations, tools/CLI and headless/native desktop build/startup/cleanup, VR producer/compositor/shared-memory and DirectWrite execution, OpenXR C++ reader smoke | No live DCS, microphone, HOTAS or VR headset requirement for offline checks. A no-op non-Windows placeholder never proves Windows behavior |
+| Apple native (#387) | ARM64 macOS client transport/media execution, offline-native and offline-remote tests, native macOS application and applicable CLI/headless build/startup/cleanup; iOS aarch64 Simulator Rust/Swift/app/library-test compile/link | Simulator execution needs separate boot/audio qualification; physical device, signing and publishing remain separate. Confirm Xcode/SDK/runtime compatibility before selecting runner image |
+| Frontend (#389/#390) | Rio build/tests and desktop Vite/TypeScript build/tests on Linux; scenario-by-scenario portable browser classification | Existing native E2E remains advisory until individually qualified and explicitly promoted |
+| Release (#391) | Clean Windows x86_64 native desktop/CLI/headless and applicable VR/OpenXR artifacts; macOS ARM64 app/CLI/headless; unsigned ARM64 iOS Simulator app/library-test builds, with offline smokes where executable | Persist schedule/manual qualification and diagnostics. Linux Core/CLI/headless release qualification belongs to Linux scope. Full Linux GUI, physical iOS and distribution are outside this batch; Intel Mac remains unsupported under the getting-started guide |
+
+The manifest must cover every workspace member and every native conditional behavior, including Linux-specific desktop source: assign applicable portable/unit compile/test responsibility, or explicit reviewable exclusion with rationale and follow-up. The absence of a Linux GUI build does not waive existing Linux initialization tests. Hardware-dependent tests are explicit exclusions with owner, reason, alternative evidence and revisit trigger; ignored tests remain visible and cannot silently become passing obligations.
+
+### Lane inventory and retirement
+
+Issue #385 owns the machine-readable manifest and guard implementation; #386/#387 contribute native inventory and proof. Each obligation records stable identity, owning lane, package, target triple, default-feature policy, enabled features, Cargo target kind/name or external application suite, execution/build classification, expected exact test identities or validated suite membership, cfg/prerequisites and explicit exclusions. Record resolved feature configuration, command/profile and evidence source. Reject unknown keys/invalid or empty required values, duplicate conflicting ownership and unjustified exclusions. Multiple platform executions may cover one shared behavior, but each required native behavior has one accountable lane owner.
+
+Validate workspace packages, Cargo targets and features against locked Cargo metadata for each target/configuration; include transitive feature resolution. Inventory actual tests with the matching executable/test harness and compare their identities and outcomes, not only counts or textual filters. Rust cfg discovery alone cannot prove semantic coverage: reviewer maps source/native behaviors to these obligations. Non-Rust suites/builds require explicit executable evidence. Fail if a new workspace member is unassigned, an expected suite/test disappears, a native target/feature owner is absent, or selected native execution is unexpectedly empty. Negative fixtures must exercise those failures plus invalid exclusions and placeholder-only coverage.
+
+Before removing broad Windows execution, use one representative SHA and matched toolchain/features to collect full Windows baseline plus Linux/focused native replacement identities and results. Map every removed test to executed Linux coverage or an approved exclusion; retained Windows native tests must execute. Build/smoke outcomes are additional obligations. Mixed suites that must temporarily duplicate portable tests name their exact split/exit condition. #386 accepts the comparison after #385 passes; #392 cache results are irrelevant to retirement.
+
+### Gate selection and results
+
+The fixed check display names are `Code Gate` and `Docs Gate`, unique across workflows. Both workflows remain eligible on every PR and default-branch push, including documentation-only changes; no workflow-level path filter hides either result. No merge queue is currently claimed. If introduced, merge_group support and its revision semantics are qualified before enablement.
+
+A bounded selector reads the complete base-to-head changed-path set, including renamed/deleted paths, with explicit base/head identities. It returns a versioned schema with explicit booleans for each known lane and reasons. Unknown paths conservatively select all applicable correctness/native lanes. Shared Cargo/npm manifests/lockfiles, toolchains, build scripts, contracts/codegen, workflow/actions/selectors and manifest changes select all affected consumers/native lanes. Mixed docs/code changes take the union. Docs Gate retains existing hard validators for all changes; coverage/conformance remain advisory.
+
+No missing/empty/base-unavailable/truncated/malformed/unknown-selector-version output may mean an empty selection. Enumeration and selector failures fail the gate; normal unknown paths conservatively select coverage. A lane is allowed to skip only after a successful validated explicit false selection, with recorded reason; advisory status is separate and never an implicit skip. Gate jobs use direct needs for every obligation they assess, run after upstream failures with bounded always-eligible evaluation, and require selection success plus success for every selected required job. Failure, cancellation, absent/unknown result or unexpected skip fails closed. Deliberate unselected skips are accepted only through that selector proof. Retrying qualification cannot discard failed attempts; capture all diagnostics and document any allowed retry semantics.
+
+Required negative cases: forced required-test failure, cancelled prerequisite, missing job/result, unexpected selected skip, malformed/empty selector output, unavailable base, incomplete path enumeration, unknown path, renamed/deleted shared input, mixed docs/code changes, fixture mismatch, advisory audit failure and docs-advisory failure. The last two preserve correctness eligibility/result, while their own visible result remains failing.
+
+### Fixture production and custody
+
+Issue #385 moves JSON production to an independent Linux serialization test, not a cache. After successful schema validation, publish payload plus provenance binding repository, exact checkout SHA (including test-merge SHA when used), run ID/attempt, producer identity, target/features/profile/toolchain, schema identity and payload SHA-256. Artifact upload is required and named by the implementation. Consumers compare all required identity/configuration fields against expected producer/run inputs and verify the digest before parsing. Missing, stale, malformed, wrong-run, wrong-commit/configuration/schema or digest-mismatched artifacts fail the consumer and Code Gate. No regeneration/fallback to checked-out or cached JSON. Each consumer runs its own schema/semantic tests. The prebuilt executable IPC peer is separately qualified and cannot be replaced by the JSON artifact.
+
+### Runner resources and trust
+
+Windows native qualification uses the existing Windows X64 self-hosted class.
+Private repository access does not itself make every PR safe for a persistent
+runner. The maintainer must establish trusted authorship/revision and runner
+isolation before executing PR code there. Untrusted changes wait for a safe,
+authorized runner route; they are not skipped as passing native coverage.
+Use read-only repository permissions, no provider credentials in offline
+qualification, owned endpoints/processes, bounded cleanup and retained diagnostics.
+Do not run untrusted PR code through privileged `pull_request_target` execution.
+GitHub's [self-hosted runner security guidance](https://docs.github.com/en/actions/reference/security/secure-use#hardening-for-self-hosted-runners)
+owns the platform constraints; approval alone is not isolation.
+
+Apple CI uses standard GitHub-hosted ARM64 macOS within included allocation and
+effective spending controls. Maximum incremental spending is $0. Larger/paid
+runners and billing-setting changes are outside this authorization. Before an
+Apple run, the execution owner verifies supported account allowance and effective
+spending-control evidence, then a compatible runner image, Xcode, SDK and
+Simulator runtime. Unknown billing visibility/control, insufficient allowance or
+an unavailable compatible image blocks that run. This is an execution limitation,
+not permission to substitute a paid runner or omit native qualification.
+
+### Qualification and promotion
+
+Apple promotion requires proven runner/tool availability, actual native test identities executed, app build and owned startup/cleanup, unsigned Simulator compile/link, clean and representative changed-input runs, and forced failure/skip propagation through #384. A compile-only success cannot promote native execution. If unavailable, #387 remains unresolved or requires an explicit umbrella-scope exclusion.
+
+Issue #390 may classify and qualify advisory scenarios after this contract is accepted. Move browser scenarios only after same-assertion Linux equivalence and isolated fixture lifecycle are proven. Required promotion is conditional on #384 and requires intentional failure, cleanup on failure, diagnostic capture and representative repeatability. Remaining advisories carry a concrete follow-up. Promotion does not become a completion requirement here; no unconditional new dependency edge is introduced.
+
+### Enforcement migration
+
+Use server-side required statuses when actually configured; otherwise retain
+explicit manual verification through the
+[contribution policy](../../CONTRIBUTING.md#merge-verification) and
+[merge procedure](../../WORKFLOW.md#verifying-a-merge).
+
+Before retiring required names, enumerate actual branch protection and applicable
+rules, including expected GitHub App, branch targeting, strictness and bypass
+actors. Make replacements report and prove positive/negative cases, configure
+replacement enforcement where authorized, re-read it, then remove obsolete names.
+If there are no old required statuses, record that fact. Missing configuration,
+access errors and confirmed product/plan limitations are different findings.
+Unavailable enforcement is not described as configured.
+
+GitHub can accept skipped or neutral checks, and downstream jobs can skip after
+upstream failures; the explicit result evaluator above is therefore required.
+See [required-check troubleshooting](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks)
+and the [needs context](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#needs-context).
+Any future merge queue must qualify `merge_group` checks before enablement.
+
+## Rationale
+
+The split removes avoidable portable work from Windows while retaining native
+proof. Explicit ownership prevents placeholders, ignored tests and feature
+unification from hiding lost execution coverage. Stable aggregate results make
+path routing and failure propagation reviewable. Independent audit failures
+remain actionable without suppressing correctness or fixture evidence. A
+zero-additional-spend Apple policy separates resource authority from proof that
+a runner and its allowance are available.
+
+## Rejected alternatives
+
+- Permanent full Windows duplication retains coupling and has no retirement
+  condition.
+- Package-name-only or Windows-substring classification misses conditional
+  branches, transitive features and placeholders.
+- Compile-only replacements do not demonstrate native execution behavior.
+- Accepting every skip or green overall workflow permits missing obligations.
+- Implicit promotion of audit or documentation advisories changes accepted
+  policy and can suppress independent correctness evidence.
+
+## Consequences
+
+The [CI architecture](../ci/pipeline-architecture.md#platform-migration-contract)
+tracks the implementation boundary. Each implementing change updates its owning
+operating documentation and executable inventory together. The inventory and
+coverage guard realize and verify this decision; they do not create a second
+policy owner. Public runtime IPC/schema changes are outside this decision.
+
+Release qualification is persistent scheduled/manual clean build and offline
+artifact smoke evidence, not a one-time report. Cache experiments remain
+independent of platform delivery; a fixed no-wrapper baseline is valid. Profile
+work coordinates with [#88](https://github.com/ryumiel/kiki/issues/88), without
+absorbing or closing it. Actual runner access, native execution, required-check
+migration and coverage acceptance remain implementation proof obligations.
