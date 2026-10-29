@@ -11,6 +11,23 @@ explicit simulated state/execution and does not qualify live devices or provider
 Use `npm run validate:macos-preparation` for aggregate offline preparation checks; the default
 `validate:local` continues to include native-feature tests that require a Vosk library.
 
+## Platform qualification scope
+
+The accepted [CI platform decision](adr/ci-platform-ownership-and-merge-gates.md#platform-and-application-ownership)
+assigns Linux portable, Windows native, ARM64 macOS and unsigned ARM64 iOS
+Simulator qualification. The [CI migration boundary](ci/pipeline-architecture.md#platform-migration-contract)
+distinguishes implemented checks from required replacements. Use the existing
+commands below and in [package.json](../package.json) until each implementation
+updates its local/CI command owner together; this documentation change adds no
+new validation command or native qualification claim.
+
+Offline macOS preparation does not replace default-feature/native qualification.
+iOS compile/link, Simulator execution, physical-device media and signing remain
+separate evidence under the [remote-client guide](ipc/remote-client.md#ios-build-install-and-run).
+The migration does not add full Linux GUI, Intel Mac or physical-device CI.
+Apple CI must verify included allowance and effective controls before execution;
+its approved incremental spending limit is $0.
+
 ## Prerequisites
 
 ### Required Software
@@ -416,17 +433,42 @@ Both paths reuse a pre-existing CDP endpoint without taking ownership of it. Whe
 
 ### 1. Check IPC Connection
 
-Run the IPC smoke test:
+Run the isolated control/state IPC smoke on Windows 10 or later:
 
-**Windows:**
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts/run-ipc-smoke.ps1
+npm --prefix rio ci
+npm --prefix rio run build
+cargo build -p kiki-headless --bin kiki-headless --no-default-features --locked
+# Defaults to target/debug/kiki-headless.exe.
+powershell -NoProfile -File scripts/run-ipc-smoke.ps1
+# Or supply an already built headless binary:
+powershell -NoProfile -File scripts/run-ipc-smoke.ps1 -BinaryPath target/dev/debug/kiki-headless.exe
+# Manual/on-demand sentinel, failure, timeout and cancellation qualification:
+# Use the binary produced by the default-directory build above.
+node scripts/ipc-smoke.windows.test.mjs target/debug/kiki-headless.exe
 ```
 
-**Linux/Manual:**
-Start Rio in one terminal (`cd rio && npm run dev`) and `kiki-cli` in another (`cargo run --bin kiki-cli`). Look for:
-- Rio: `[INFO] Connected to core`
-- Core: `[INFO] Rio connection established`
+The smoke uses the existing Core/Rio simulation composition and verifies an
+authenticated handshake, synchronized state and a correlated successful tool
+result. It does not qualify normal app/CLI bootstrap, audio, live DCS, devices or
+cloud providers. It requires the compiled Rio simulation CLI. Each attempt
+prints a unique `logs/ipc-smoke-<id>/` directory; `-LogDirectory` selects a new,
+absent directory and `-TimeoutSeconds` bounds the protocol test (default 30).
+Diagnostics survive success and failure. Credentials remain process-local.
+Windows job containment stops only owned descendants, including when its parent
+shell is forcibly terminated. Missing containment fails before peers start.
+
+Regular CI runs the ordinary isolated smoke with dynamic loopback ports; it
+reserves no default-port sentinels, so Kiki and DCS can remain running. The
+stronger qualification is manual/on-demand and is required when a change affects
+isolation, endpoint selection or ownership, containment, or process cleanup.
+For that explicit qualification only, default Core/Rio and simulator ports must
+be free so the harness can occupy them with sentinels. If a port is occupied,
+stop and arrange a suitable execution window; never stop its existing owner.
+A successful qualification proves zero traffic to the sentinels and owned
+cleanup across its positive, negative, timeout, and cancellation cases. Retain
+the per-case logs as change evidence. Do not infer authentication readiness from
+a connection log line. See [CI smoke coverage](ci/pipeline-architecture.md#isolated-ipc-smoke-qualification).
 
 ### 2. Test with DCS World
 
@@ -588,11 +630,9 @@ npm run typecheck:desktop
 npm --prefix rio run validate:contracts
 
 # OpenXR consumer smoke test for the checked-in C ABI and snapshot reader
-Push-Location openxr-layer
-cmake --preset default
-cmake --build --preset release --target shmem_smoke
-ctest --preset release -R shmem_smoke --output-on-failure
-Pop-Location
+./scripts/run-openxr-smoke.ps1
+# Qualify native failure propagation, empty selection and active Release checks:
+powershell -NoProfile -File scripts/openxr-smoke.windows.test.ps1
 ```
 
 CI follow-through for the Protocol v4 rollout should mirror this same set rather than introduce a
