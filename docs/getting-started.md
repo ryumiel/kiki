@@ -584,9 +584,23 @@ npm --prefix rio run test:offline-native
 # Same actual peers over TCP loopback, using fixture media
 npm --prefix rio run test:offline-remote
 
+# Documentation checks, including Mermaid validator unit tests and rendering
+npm run validate:docs
+
+# Desktop type checks, unit tests, and frontend production build
+npm run typecheck:desktop
+npm --prefix desktop test
+npm --prefix desktop run build
+
 # Codegen regression tests for the ts-rs import injector and enum version owners
 npm run test:codegen
 ```
+
+Both `validate:local` and `validate:macos-preparation` include the desktop
+frontend build. CI runs the same deterministic Mermaid unit suite and desktop
+build as required checks; documentation conformance and coverage remain
+advisory. The frontend bundle does not qualify native Tauri packaging. See the
+[CI architecture](ci/pipeline-architecture.md) for job and contract-check ownership.
 
 Rio's cross-language state-client test invokes the Rust fixture producer by
 default. Keep Cargo and the Rust workspace prerequisites available when running

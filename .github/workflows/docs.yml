@@ -58,6 +58,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Test Mermaid validator
+        run: npm run test:validate-mermaid
+
       - name: Validate Mermaid diagrams
         run: node scripts/validate-mermaid.mjs
 
