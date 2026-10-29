@@ -1246,9 +1246,10 @@ async function generalJourney(workerBinary: string) {
       "Rio absence clears authority",
     );
     assert.match((await snapshot()).recovery, /Rio/);
-    assert.equal((await snapshot()).operation_active, false);
+    // Media inspection waits for the worker to finish local retirement.
     assert.equal((await media()).capturing, false);
     assert.equal((await media()).output_active, false);
+    assert.equal((await snapshot()).operation_active, false);
     assert.equal(
       provider.nativeInput.length,
       0,
