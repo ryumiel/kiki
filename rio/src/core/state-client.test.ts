@@ -1645,6 +1645,181 @@ describe("normalizeUnifiedState", () => {
 });
 
 describe("buildStateContextPrompt", () => {
+  const qualifiedState = () => {
+    const state = CoreStateClient.defaultState();
+    state.status.dcs_bios = { connected: true, stale: false, epoch: 1 };
+    const gauges = {
+      source: {
+        profile_fingerprint: "test-profile",
+        expected_aircraft: "F-14B",
+        expected_dcs_version: "test-version",
+        expected_sources: {},
+        observed_fingerprints: {},
+        exporter_matches: true,
+        aircraft_matches: true,
+      },
+      unavailable_reason: null,
+      outputs: (
+        [
+          [
+            "PLT_FUEL_TOTAL_DISP",
+            "ri-fuel-quantity",
+            "lb",
+            10000,
+            "source-derived-qualified",
+          ],
+          [
+            "PLT_AIRSPEED_NEEDLE",
+            "lik-airspeed-mach",
+            "knots IAS",
+            250,
+            "registered_scale",
+          ],
+        ] as const
+      ).map(([identifier, component_id, units, reading, status]) => ({
+        identifier,
+        component_id,
+        output_index: 0,
+        output_spec: {},
+        role: "current displayed indication",
+        role_status: "source-supported",
+        raw: null,
+        export_fraction: null,
+        draw_argument: null,
+        argument_number: null,
+        reading,
+        units,
+        status: String(status),
+        reason: "Source-qualified fixture; optional getter absent",
+      })),
+    };
+    return { ...state, gauges };
+  };
+
+  it("uses qualified cockpit fuel and IAS without BIOS values or optional diagnostics", () => {
+    const state = qualifiedState();
+    const before = structuredClone(state);
+    const prompt = buildStateContextPrompt(state);
+    expect(prompt).toContain("Fuel: 10000 lb (cockpit indication)");
+    expect(prompt).toContain("250 knots IAS (cockpit indication)");
+    expect(state).toEqual(before);
+  });
+
+  it.each([
+    [
+      0,
+      "source-derived-transferred-carry-estimate",
+      "transferred carry estimate",
+    ],
+    [
+      0,
+      "source-derived-quantization-boundary-estimate",
+      "quantization boundary estimate",
+    ],
+    [
+      0,
+      "source-derived-carry-phase-overlap-estimate",
+      "carry phase overlap estimate",
+    ],
+    [1, "interpolated_handoff", "interpolated handoff estimate"],
+    [1, "registered-scale-quantized-endpoint", "quantized endpoint estimate"],
+  ])("preserves qualification for output %i status %s", (index, status, qualification) => {
+    const state = qualifiedState();
+    state.gauges.outputs[index].status = status;
+    expect(buildStateContextPrompt(state)).toContain(
+      `cockpit indication; ${qualification}`,
+    );
+  });
+
+  it("keeps Lua IAS precedence and unrelated flight formatting", () => {
+    const state = qualifiedState();
+    state.lua = { ias_kts: 350, altitude_ft: 15000, heading_rad: Math.PI };
+    const prompt = buildStateContextPrompt(state);
+    expect(prompt).toContain("Aircraft state: alt 15000ft, 350kts, hdg 180°");
+    expect(prompt).not.toContain("250");
+    expect(prompt).toContain("10000 lb (cockpit indication)");
+  });
+
+  const invalidOutputs = [
+    { units: "wrong unit" },
+    { output_index: 1 },
+    { identifier: "unrelated instrument" },
+    { status: "unavailable" },
+    { status: "source-derived-arbitrary-estimate" },
+    { status: "source-derived-display-estimate" },
+    { status: "registered-geometry-visibility-edge-estimate" },
+    { reading: null },
+    { reading: Number.NaN },
+    { reading: Number.POSITIVE_INFINITY },
+    { reading: Number.NEGATIVE_INFINITY },
+  ];
+  it.each(
+    [0, 1].flatMap((index) =>
+      invalidOutputs.map((mutation) => ({ index, mutation })),
+    ),
+  )("omits only output $index for invalid $mutation", ({ index, mutation }) => {
+    const state = qualifiedState();
+    Object.assign(state.gauges.outputs[index], mutation);
+    const prompt = buildStateContextPrompt(state);
+    expect(prompt).not.toContain(index === 0 ? "10000" : "250");
+    expect(prompt).toContain(index === 0 ? "250 knots IAS" : "10000 lb");
+  });
+
+  it.each([
+    "missing batch",
+    "missing source",
+    "exporter mismatch",
+    "aircraft mismatch",
+    "unavailable batch",
+    "disconnected",
+    "stale",
+  ])("omits gauge numerics for %s without resurrecting raw BIOS values", (failure) => {
+    const state: UnifiedState = qualifiedState();
+    const batch = state.gauges;
+    if (!batch?.source) throw new Error("Missing qualified fixture source");
+    const source = batch.source;
+    state.bios = { PLT_FUEL_TOTAL_DISP: 10000, PLT_AIRSPEED_NEEDLE: 250 };
+    switch (failure) {
+      case "missing batch":
+        delete state.gauges;
+        break;
+      case "missing source":
+        batch.source = null;
+        break;
+      case "exporter mismatch":
+        source.exporter_matches = false;
+        break;
+      case "aircraft mismatch":
+        source.aircraft_matches = false;
+        break;
+      case "unavailable batch":
+        batch.unavailable_reason = "expired";
+        break;
+      case "disconnected":
+        state.status.dcs_bios.connected = false;
+        break;
+      case "stale":
+        state.status.dcs_bios.stale = true;
+        break;
+    }
+    const prompt = buildStateContextPrompt(state);
+    expect(prompt).not.toContain("10000");
+    expect(prompt).not.toContain("250");
+  });
+
+  it.each([
+    true,
+    false,
+    1,
+    "true",
+  ])("preserves literal BINGO boolean %s", (bingo) => {
+    const state = CoreStateClient.defaultState();
+    state.bios = { PLT_WARN_BINGO: bingo };
+    expect(buildStateContextPrompt(state).includes("Fuel: BINGO")).toBe(
+      bingo === true,
+    );
+  });
+
   it("returns empty string for default state", () => {
     expect(buildStateContextPrompt(CoreStateClient.defaultState())).toBe("");
   });

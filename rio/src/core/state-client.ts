@@ -89,6 +89,62 @@ export function parseSseEvent(eventText: string): ParsedSseEvent {
   return result;
 }
 
+// Statuses are instrument-specific producer qualifications, not shared prefixes.
+const fuelQualifications = new Map([
+  ["source-derived-qualified", "cockpit indication"],
+  [
+    "source-derived-transferred-carry-estimate",
+    "cockpit indication; transferred carry estimate",
+  ],
+  [
+    "source-derived-quantization-boundary-estimate",
+    "cockpit indication; quantization boundary estimate",
+  ],
+  [
+    "source-derived-carry-phase-overlap-estimate",
+    "cockpit indication; carry phase overlap estimate",
+  ],
+]);
+const iasQualifications = new Map([
+  ["registered_scale", "cockpit indication"],
+  ["interpolated_handoff", "cockpit indication; interpolated handoff estimate"],
+  [
+    "registered-scale-quantized-endpoint",
+    "cockpit indication; quantized endpoint estimate",
+  ],
+]);
+
+function gaugePromptIndication(
+  state: Readonly<UnifiedState>,
+  identifier: "PLT_FUEL_TOTAL_DISP" | "PLT_AIRSPEED_NEEDLE",
+): string | undefined {
+  const batch = state.gauges;
+  if (
+    !batch?.source ||
+    batch.source.exporter_matches !== true ||
+    batch.source.aircraft_matches !== true ||
+    batch.unavailable_reason != null ||
+    !state.status.dcs_bios.connected ||
+    state.status.dcs_bios.stale
+  )
+    return undefined;
+
+  const fuel = identifier === "PLT_FUEL_TOTAL_DISP";
+  const units = fuel ? "lb" : "knots IAS";
+  const qualifications = fuel ? fuelQualifications : iasQualifications;
+  const output = batch.outputs.find(
+    (candidate) =>
+      candidate.identifier === identifier &&
+      candidate.output_index === 0 &&
+      candidate.units === units &&
+      typeof candidate.reading === "number" &&
+      Number.isFinite(candidate.reading) &&
+      qualifications.has(candidate.status),
+  );
+  if (!output || output.reading == null) return undefined;
+  const reading = fuel ? output.reading.toFixed(0) : output.reading;
+  return `${reading} ${units} (${qualifications.get(output.status)})`;
+}
 export function buildStateContextPrompt(state: Readonly<UnifiedState>): string {
   const parts: string[] = [];
 
@@ -101,18 +157,26 @@ export function buildStateContextPrompt(state: Readonly<UnifiedState>): string {
   }
 
   const alt = state.lua?.altitude_ft;
-  const biosIas = state.bios?.PLT_AIRSPEED_NEEDLE;
-  const speed =
-    state.lua?.ias_kts ?? (typeof biosIas === "number" ? biosIas : undefined);
+  const speed = state.lua?.ias_kts;
+  const indicatedSpeed =
+    speed == null
+      ? gaugePromptIndication(state, "PLT_AIRSPEED_NEEDLE")
+      : undefined;
   const headingRad = state.lua?.heading_rad;
   const heading =
     headingRad != null
       ? Math.round(((headingRad * 180) / Math.PI + 360) % 360)
       : undefined;
-  if (alt != null || speed != null || heading != null) {
+  if (
+    alt != null ||
+    speed != null ||
+    indicatedSpeed != null ||
+    heading != null
+  ) {
     const kinParts: string[] = [];
     if (alt != null) kinParts.push(`alt ${alt}ft`);
     if (speed != null) kinParts.push(`${speed}kts`);
+    else if (indicatedSpeed != null) kinParts.push(indicatedSpeed);
     if (heading != null) kinParts.push(`hdg ${heading}°`);
     parts.push(`Aircraft state: ${kinParts.join(", ")}`);
   }
@@ -172,10 +236,8 @@ export function buildStateContextPrompt(state: Readonly<UnifiedState>): string {
 
   {
     const fuelParts: string[] = [];
-    const biosFuel = state.bios?.PLT_FUEL_TOTAL_DISP;
-    if (typeof biosFuel === "number") {
-      fuelParts.push(`${biosFuel.toFixed(0)} lbs`);
-    }
+    const indicatedFuel = gaugePromptIndication(state, "PLT_FUEL_TOTAL_DISP");
+    if (indicatedFuel != null) fuelParts.push(indicatedFuel);
     const warnBingo = state.bios?.PLT_WARN_BINGO;
     if (warnBingo === true) {
       fuelParts.push("BINGO");
