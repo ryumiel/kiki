@@ -529,6 +529,49 @@ test("runtime input fixtures preserve valid contents and reject one corrupted re
       }),
     ],
   ];
+  // RawIntentEntry and DirectCommand numeric kinds, including u8 sequences.
+  const numericFields = [
+    ["cooldown_seconds", "18446744073709551615"],
+    ["vaicom_message_id", "4294967295"],
+    ["direct_command.device", "4294967295"],
+    ["direct_command.command", "4294967295"],
+    ["sequence", "255"],
+    ["key_sequence", "255"],
+  ];
+  for (const [field, maximum] of numericFields) {
+    const contentsFor = (raw) => {
+      const value = structuredClone(catalog);
+      const intent = value.intents[0];
+      if (field.startsWith("direct_command.")) {
+        intent.direct_command = { device: 0, command: 0, value: -1.5 };
+        intent.direct_command[field.split(".")[1]] = JSON.rawJSON(raw);
+      } else {
+        intent[field] = field.endsWith("sequence")
+          ? [JSON.rawJSON(raw)]
+          : JSON.rawJSON(raw);
+      }
+      return JSON.stringify(value);
+    };
+    for (const raw of ["0", maximum]) {
+      const fixture = resourceFixture();
+      writeFileSync(join(fixture, resources[2]), contentsFor(raw));
+      assert.equal(
+        (
+          await nativeSmoke({
+            name: `valid-${field}-${raw}`,
+            executable: process.execPath,
+            args: ["-e", source],
+            workspace: fixture,
+            diagnostics,
+            timeoutMs: 2000,
+          })
+        ).success,
+        true,
+      );
+    }
+    for (const raw of ["-1", String(BigInt(maximum) + 1n), "1.5", "1.0", "1e0"])
+      cases.push([resources[2], contentsFor(raw)]);
+  }
   for (const [index, [resource, contents]] of cases.entries()) {
     await t.test(`${index}: reject ${resource}`, async () => {
       const fixture = resourceFixture();

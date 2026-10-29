@@ -119,8 +119,19 @@ export async function nativeSmoke({
     const recipientClasses = new Set(schema.properties.recipient_class.enum);
     for (const resource of resources) {
       resourceContext = resource;
+      // Preserve numeric lexemes: JSON.parse otherwise rounds u64 boundaries and
+      // erases the integer/float distinction required by serde's unsigned types.
+      const numericSources = new WeakMap();
       const doc = JSON.parse(
         readFileSync(join(workspace, "contracts/intents", resource), "utf8"),
+        function (key, value, context) {
+          if (typeof value === "number") {
+            const fields = numericSources.get(this) ?? new Map();
+            fields.set(key, context.source);
+            numericSources.set(this, fields);
+          }
+          return value;
+        },
       );
       assert(
         doc && typeof doc === "object" && !Array.isArray(doc),
@@ -175,6 +186,32 @@ export async function nativeSmoke({
       } else {
         const findings = validateCatalog(doc);
         assert.equal(findings.length, 0, findings.join("; "));
+        // RawIntentEntry and DirectCommand in kiki-core/src/intents/catalog.rs
+        // require unsigned integer kinds; the shared validator checks the rest,
+        // including DirectCommand.value's finite f64 shape.
+        const requireUnsigned = (owner, field, maximum) => {
+          const source = numericSources.get(owner)?.get(field);
+          assert(
+            typeof source === "string" &&
+              /^(0|[1-9][0-9]*)$/.test(source) &&
+              BigInt(source) <= maximum,
+            `${field} must be an unsigned integer no greater than ${maximum}`,
+          );
+        };
+        for (const intent of doc.intents) {
+          for (const [field, maximum] of [
+            ["cooldown_seconds", 0xffffffffffffffffn],
+            ["vaicom_message_id", 0xffffffffn],
+          ])
+            if (Object.hasOwn(intent, field))
+              requireUnsigned(intent, field, maximum);
+          if (intent.direct_command)
+            for (const field of ["device", "command"])
+              requireUnsigned(intent.direct_command, field, 0xffffffffn);
+          for (const field of ["sequence", "key_sequence"])
+            for (let index = 0; index < (intent[field]?.length ?? 0); index++)
+              requireUnsigned(intent[field], String(index), 255n);
+        }
       }
     }
   } catch (cause) {
