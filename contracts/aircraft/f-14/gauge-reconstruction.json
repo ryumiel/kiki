@@ -327,7 +327,7 @@
       "role_status": "source-model-registered",
       "method": "indicated_curve",
       "units": "percent open indicated",
-      "reason": "Source/model display estimate from separate left/right painted scale registration. Piecewise interpolation; intended 0/100 source stops aligned within the recorded 3.5-degree paint allowance. No independent failure flag established; valid telemetry does not prove sensor health. Default F-14B nozzle face labels 0–10 mean 0–100 percent open; base F-14A artwork is not substituted.",
+      "reason": "Source/model display estimate from separate left/right painted scale registration. Piecewise interpolation; intended 0/100 source stops aligned within the recorded 3.5-degree paint allowance. No independent failure flag established; valid telemetry does not prove sensor health. Default F-14B nozzle face labels 0\u201310 mean 0\u2013100 percent open; base F-14A artwork is not substituted.",
       "argument": 1068,
       "limits": [0.0, 1.0],
       "outputs": [
@@ -372,7 +372,7 @@
       "role_status": "source-model-registered",
       "method": "indicated_curve",
       "units": "percent open indicated",
-      "reason": "Source/model display estimate from separate left/right painted scale registration. Piecewise interpolation; intended 0/100 source stops aligned within the recorded 3.5-degree paint allowance. No independent failure flag established; valid telemetry does not prove sensor health. Default F-14B nozzle face labels 0–10 mean 0–100 percent open; base F-14A artwork is not substituted.",
+      "reason": "Source/model display estimate from separate left/right painted scale registration. Piecewise interpolation; intended 0/100 source stops aligned within the recorded 3.5-degree paint allowance. No independent failure flag established; valid telemetry does not prove sensor health. Default F-14B nozzle face labels 0\u201310 mean 0\u2013100 percent open; base F-14A artwork is not substituted.",
       "argument": 1067,
       "limits": [0.0, 1.0],
       "outputs": [
@@ -1875,10 +1875,10 @@
       ],
       "geometry_evidence": {
         "runtime_data_path": "crates/kiki-dcs/src/dcs_bios/reconstruction/standby_pitch_geometry.json",
-        "sha256": "ea8427a0df0e0ec0514e4cf5a6716e923499d17b299f40f3d0079d48648aca45",
+        "sha256": "bc5a5ce0782bf297aaff641650b3650e2f28e99e11f0b85229e02d4c5544a7f2",
         "method": "base_pitch_plus_orthographic_painted_trim_delta",
         "paint_registration": "18 long pitch rows independently checked in base and active default F-14B atlases; horizon center inferred from symmetric rows",
-        "normalized_fnv1a64": 3348178012758825594
+        "normalized_fnv1a64": 17829477531358810299
       }
     },
     "PLT_STDBYAI_ROLL": {
@@ -3417,7 +3417,7 @@
       "role_status": "source/model-supported",
       "method": "indicated_curve",
       "units": "deg",
-      "reason": "Indicated 20–68 degree range only; oversweep beyond 68 is not measurable from this tape. OFF must be hidden.",
+      "reason": "Indicated 20\u201368 degree range only; oversweep beyond 68 is not measurable from this tape. OFF must be hidden.",
       "argument": 2001,
       "limits": [0.0, 1.0],
       "outputs": [
@@ -3606,7 +3606,7 @@
       "role_status": "source/model-supported",
       "method": "indicated_curve",
       "units": "deg",
-      "reason": "Indicated 20–68 degree range only; oversweep beyond 68 is not measurable from this tape. OFF must be hidden.",
+      "reason": "Indicated 20\u201368 degree range only; oversweep beyond 68 is not measurable from this tape. OFF must be hidden.",
       "argument": 2047,
       "limits": [0.0, 1.0],
       "outputs": [
@@ -3645,7 +3645,7 @@
       "role_status": "source/model-supported",
       "method": "indicated_curve",
       "units": "deg",
-      "reason": "Indicated 20–68 degree range only; oversweep beyond 68 is not measurable from this tape. OFF must be hidden.",
+      "reason": "Indicated 20\u201368 degree range only; oversweep beyond 68 is not measurable from this tape. OFF must be hidden.",
       "argument": 2002,
       "limits": [0.0, 1.0],
       "outputs": [
@@ -3871,7 +3871,7 @@
       "role_status": "source-model-registered",
       "method": "supplementary",
       "units": null,
-      "reason": "Source/model indicated brake band: red corresponds to the manual 1900–2150 PSI band, green to 2150–3000 PSI. Boundary/unpainted positions remain indeterminate; no continuous PSI reading. PARK and AUX use independent source bindings.",
+      "reason": "Source/model indicated brake band: red corresponds to the manual 1900\u20132150 PSI band, green to 2150\u20133000 PSI. Boundary/unpainted positions remain indeterminate; no continuous PSI reading. PARK and AUX use independent source bindings.",
       "argument": 9260,
       "limits": [0.0, 1.0],
       "outputs": [
@@ -3896,7 +3896,7 @@
       "role_status": "source-model-registered",
       "method": "supplementary",
       "units": null,
-      "reason": "Source/model indicated brake band: red corresponds to the manual 1900–2150 PSI band, green to 2150–3000 PSI. Boundary/unpainted positions remain indeterminate; no continuous PSI reading. PARK and AUX use independent source bindings.",
+      "reason": "Source/model indicated brake band: red corresponds to the manual 1900\u20132150 PSI band, green to 2150\u20133000 PSI. Boundary/unpainted positions remain indeterminate; no continuous PSI reading. PARK and AUX use independent source bindings.",
       "argument": 9261,
       "limits": [0.0, 1.0],
       "outputs": [
@@ -3941,10 +3941,10 @@
       "required_sources": ["indication_asset_0", "indication_compass_asset"],
       "geometry_evidence": {
         "runtime_data_path": "crates/kiki-dcs/src/dcs_bios/reconstruction/compass_geometry.json",
-        "sha256": "e027ac4569d4bc5000341e08498efa1e1e6291b000da6efce0a60561833de926",
+        "sha256": "effefc557a54e7847b04b3ec70cb8bf015a58ba990735d03eca111a9c09a5848",
         "method": "base_heading_plus_same_roll_orthographic_tilt_delta",
         "paint_registration": "72 five-degree ticks; reference row145; renderer-confirmed heading-times-tilt order",
-        "normalized_fnv1a64": 17682186048029057917
+        "normalized_fnv1a64": 15345178813832756375
       }
     },
     "PLT_COMPBALL_ROLL": {
@@ -14049,7 +14049,7 @@
       "role_status": "source-supported",
       "method": "control",
       "units": null,
-      "reason": "Reviewed decoded enum: 0=selected_FM, 1=selected_AM. Selected position does not establish system operation or checklist completion. AM/FM selection applies to the ARC-182 UHF band, 225–399 MHz; no actual transmission/reception inferred.",
+      "reason": "Reviewed decoded enum: 0=selected_FM, 1=selected_AM. Selected position does not establish system operation or checklist completion. AM/FM selection applies to the ARC-182 UHF band, 225\u2013399 MHz; no actual transmission/reception inferred.",
       "argument": 359,
       "limits": null,
       "outputs": [
