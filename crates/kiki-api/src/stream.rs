@@ -537,9 +537,13 @@ impl StreamBroadcaster {
             // Measure the complete compact JSON frame, including escaping and UTF-8.
             // The temporary encoding is dropped; history owns only the retained frames.
             let serialized_bytes = serde_json::to_vec(&frame).map(|bytes| bytes.len());
-            ring.newest_seq = Some(frame.seq);
+            let advances_history = ring.newest_seq.is_none_or(|newest| frame.seq > newest);
+            ring.newest_seq = Some(
+                ring.newest_seq
+                    .map_or(frame.seq, |newest| newest.max(frame.seq)),
+            );
             match serialized_bytes {
-                Ok(bytes) if bytes <= MAX_RING_BUFFER_BYTES => {
+                Ok(bytes) if advances_history && bytes <= MAX_RING_BUFFER_BYTES => {
                     while ring.frames.len() >= MAX_RING_BUFFER_EVENTS
                         || ring.retained_bytes + bytes > MAX_RING_BUFFER_BYTES
                     {
@@ -554,8 +558,10 @@ impl StreamBroadcaster {
                     });
                 }
                 _ => {
-                    // An unretained frame breaks continuity. Keep newest_seq even
-                    // when empty so older cursors cannot silently skip this gap.
+                    // Unretained or delayed frames invalidate replay continuity.
+                    // Never move newest_seq backward or let delayed publication
+                    // repopulate history across a known gap. Conservatively clear
+                    // history rather than offer an incomplete retained suffix.
                     ring.frames.clear();
                     ring.retained_bytes = 0;
                 }
@@ -1097,6 +1103,47 @@ mod tests {
         assert_eq!(replay_sequences(&broadcaster, Some(2)), vec![3]);
         assert_eq!(rx.try_recv().unwrap().seq, 2);
         assert_eq!(rx.try_recv().unwrap().seq, 3);
+    }
+
+    #[tokio::test]
+    async fn history_delayed_frames_cannot_reopen_an_oversized_gap() {
+        for order in [[1, 0, 2], [0, 2, 1]] {
+            let broadcaster = history_broadcaster();
+            let mut receiver = broadcaster.subscribe();
+            let mut frames = [
+                Some(history_frame(&broadcaster, Value::Null)),
+                Some(history_frame(
+                    &broadcaster,
+                    json!("x".repeat(HISTORY_BUDGET)),
+                )),
+                Some(history_frame(&broadcaster, Value::Null)),
+            ];
+            let mut newest = 0;
+            for index in order {
+                broadcaster.broadcast_frame(frames[index].take().unwrap());
+                newest = newest.max(index as u64);
+                assert_eq!(receiver.try_recv().unwrap().seq, index as u64);
+                assert_history_bounds(&broadcaster);
+                assert_eq!(
+                    broadcaster.ring_buffer.read().unwrap().newest_seq,
+                    Some(newest)
+                );
+            }
+            assert!(matches!(
+                broadcaster.replay_since(Some(0)),
+                ReplayPlan::ResyncRequired
+            ));
+            assert!(replay_sequences(&broadcaster, Some(2)).is_empty());
+            for _ in 0..2 {
+                broadcaster.broadcast_frame(history_frame(&broadcaster, Value::Null));
+                assert_history_bounds(&broadcaster);
+            }
+            assert!(matches!(
+                broadcaster.replay_since(Some(0)),
+                ReplayPlan::ResyncRequired
+            ));
+            assert_eq!(replay_sequences(&broadcaster, Some(3)), vec![4]);
+        }
     }
 
     #[tokio::test]
