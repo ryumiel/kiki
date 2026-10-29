@@ -25,6 +25,7 @@ import {
   createOwnedDataDirectory,
   grantNativeStartup,
   nativeListenersReady,
+  nativeTauriConfig,
   probeOwnedLaunchReadiness,
   requireAvailablePort,
   reserveNativeEndpoints,
@@ -693,7 +694,141 @@ describe("owned native data directory", () => {
       KIKI_DATA_DIR: dataDir,
       KIKI_DEV: "1",
     });
+    const config = JSON.parse(spawnNative.mock.calls[0][1][2]);
+    expect(config.app.appDirectoriesOverride).toEqual({
+      localData: resources.profileDir,
+    });
+    expect(config.app.windows).toEqual([
+      {
+        title: "Kiki",
+        width: 800,
+        height: 600,
+        visible: false,
+        additionalBrowserArgs:
+          "--remote-debugging-port=31001 --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
+      },
+    ]);
     expect(launch.dataDir).toBe(dataDir);
+  });
+});
+
+describe("native Tauri configuration delivery", () => {
+  const base = {
+    app: {
+      windows: [{ title: "Kiki", width: 800, height: 600, visible: false }],
+    },
+  };
+  function resources() {
+    return { ...fakeLaunch(), profileDir: resolve(tmpdir(), "owned profile") };
+  }
+  it("pairs each allocated port with its own profile without promoting ambient flags", () => {
+    vi.stubEnv(
+      "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+      "--no-sandbox --remote-debugging-port=1",
+    );
+    vi.stubEnv(
+      "WEBVIEW2_USER_DATA_FOLDER",
+      resolve(tmpdir(), "foreign-profile"),
+    );
+    const first = resources();
+    const second = {
+      ...resources(),
+      profileDir: resolve(tmpdir(), "another owned profile"),
+      endpoints: {
+        ...first.endpoints!,
+        cdpPort: 32001,
+        cdpUrl: "http://127.0.0.1:32001",
+      },
+    };
+    for (const selected of [first, second]) {
+      const config = nativeTauriConfig(selected, base);
+      expect(config.app.appDirectoriesOverride.localData).toBe(
+        selected.profileDir,
+      );
+      expect(config.app.windows[0].additionalBrowserArgs).toBe(
+        `--remote-debugging-port=${selected.endpoints!.cdpPort} --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection`,
+      );
+      expect(config.build.devUrl).toBe(selected.endpoints!.frontendUrl);
+      expect(config.app.windows[0]).toMatchObject(base.app.windows[0]);
+    }
+    expect(base.app.windows[0]).not.toHaveProperty("additionalBrowserArgs");
+  });
+  it.each([
+    0,
+    -1,
+    1.5,
+    NaN,
+    65536,
+  ])("rejects invalid allocated port %s", (cdpPort) => {
+    const selected = resources();
+    selected.endpoints!.cdpPort = cdpPort;
+    expect(() => nativeTauriConfig(selected, base)).toThrow("endpoints");
+  });
+  it("rejects missing, duplicated or mismatched allocated endpoints", () => {
+    const selected = resources();
+    expect(() =>
+      nativeTauriConfig({ ...selected, endpoints: undefined }, base),
+    ).toThrow("endpoints");
+    selected.endpoints!.cdpPort = selected.endpoints!.frontendPort;
+    expect(() => nativeTauriConfig(selected, base)).toThrow("endpoints");
+    selected.endpoints!.cdpPort = 31001;
+    selected.endpoints!.cdpUrl = "http://foreign.example:31001";
+    expect(() => nativeTauriConfig(selected, base)).toThrow("endpoints");
+  });
+  it.each([
+    "",
+    "relative-profile",
+  ])("rejects invalid profile %s", (profileDir) => {
+    expect(() =>
+      nativeTauriConfig({ ...resources(), profileDir }, base),
+    ).toThrow("absolute");
+  });
+  it.each([
+    null,
+    {},
+    { app: {} },
+    { app: { windows: [] } },
+    { app: { windows: [null] } },
+    { app: { windows: [{}, {}] } },
+    { app: { windows: [{ dataDirectory: "ambient" }] } },
+    { app: { windows: [{ additionalBrowserArgs: "--no-sandbox" }] } },
+    {
+      app: { windows: [{}], appDirectoriesOverride: { localData: "ambient" } },
+    },
+  ])("rejects incompatible base config %j", (template) => {
+    expect(() => nativeTauriConfig(resources(), template)).toThrow(
+      "configuration",
+    );
+  });
+  it("rejects invalid selection before the launcher can spawn", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "kiki-invalid-config-"));
+    try {
+      const selected = {
+        ...resources(),
+        dataDir: join(directory, "owned-data"),
+        profileDir: "relative",
+        stdoutLogPath: join(directory, "stdout.log"),
+        stderrLogPath: join(directory, "stderr.log"),
+      };
+      const spawnNative = vi.fn();
+      await expect(
+        startTauriDev(selected, {
+          spawnNative: spawnNative as unknown as typeof spawn,
+          snapshotOwnedProcessTree: async () => undefined,
+        }),
+      ).rejects.toThrow("absolute");
+      expect(spawnNative).not.toHaveBeenCalled();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+  it("leaves the ordinary development window and frontend defaults unchanged", async () => {
+    const config = JSON.parse(
+      await readFile(resolve("../crates/kiki-desktop/tauri.conf.json"), "utf8"),
+    );
+    expect(config.build.devUrl).toBe("http://localhost:1420");
+    expect(config.app.appDirectoriesOverride).toBeUndefined();
+    expect(config.app.windows).toEqual(base.app.windows);
   });
 });
 

@@ -1,6 +1,13 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, open, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  open,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
@@ -761,6 +768,51 @@ async function createLaunchResources(): Promise<LaunchResources> {
   }
 }
 
+function isObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export function nativeTauriConfig(resources: LaunchResources, base: unknown) {
+  const endpoints = resources.endpoints;
+  if (
+    !endpoints ||
+    ![endpoints.frontendPort, endpoints.cdpPort, endpoints.hmrPort].every(
+      (port) => Number.isInteger(port) && port > 0 && port <= 65535,
+    ) ||
+    new Set([endpoints.frontendPort, endpoints.cdpPort, endpoints.hmrPort])
+      .size !== 3 ||
+    endpoints.frontendUrl !== `http://127.0.0.1:${endpoints.frontendPort}` ||
+    endpoints.cdpUrl !== `http://127.0.0.1:${endpoints.cdpPort}`
+  )
+    throw new Error("Invalid allocated native endpoints");
+  if (!resources.profileDir || !isAbsolute(resources.profileDir))
+    throw new Error("Native qualification profile must be absolute");
+  if (
+    !isObject(base) ||
+    !isObject(base.app) ||
+    base.app.appDirectoriesOverride !== undefined ||
+    !Array.isArray(base.app.windows) ||
+    base.app.windows.length !== 1 ||
+    !isObject(base.app.windows[0]) ||
+    base.app.windows[0].dataDirectory !== undefined ||
+    base.app.windows[0].additionalBrowserArgs !== undefined
+  )
+    throw new Error("Incompatible native window configuration");
+  return {
+    build: { devUrl: endpoints.frontendUrl, beforeDevCommand: "" },
+    app: {
+      windows: [
+        {
+          ...base.app.windows[0],
+          additionalBrowserArgs: `--remote-debugging-port=${endpoints.cdpPort} --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection`,
+        },
+      ],
+      // This isolates Tauri local-data consumers as well as the default WebView.
+      appDirectoriesOverride: { localData: resources.profileDir },
+    },
+  };
+}
+
 export async function startTauriDev(
   resources: LaunchResources,
   operations = { spawnNative: spawn, snapshotOwnedProcessTree },
@@ -780,17 +832,21 @@ export async function startTauriDev(
         throw new Error("Missing native endpoint reservation");
       if (!resources.dataDir)
         throw new Error("Missing owned native data directory");
+      const config = nativeTauriConfig(
+        resources,
+        JSON.parse(
+          await readFile(
+            join(repoRoot, "crates/kiki-desktop/tauri.conf.json"),
+            "utf8",
+          ),
+        ),
+      );
       const tauriProcess = operations.spawnNative(
         process.execPath,
         [
           resolve(process.cwd(), "e2e/native-launcher.mjs"),
           cliPath,
-          JSON.stringify({
-            build: {
-              devUrl: resources.endpoints.frontendUrl,
-              beforeDevCommand: "",
-            },
-          }),
+          JSON.stringify(config),
           join(repoRoot, "desktop/node_modules/vite/bin/vite.js"),
           join(repoRoot, "desktop"),
         ],

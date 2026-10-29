@@ -257,7 +257,13 @@ until launch; a subsequent bind race fails rather than adopting an unrelated
 listener or falling back to a default port. Every selected listener must match
 a captured owned PID and UTC creation identity before readiness HTTP or CDP
 interaction. It never reuses an ambient app or removes pre-existing data.
-A unique WebView2 profile and forced checkout-local Cargo target bind the
+The launcher passes the selected CDP port as repository-owned browser arguments
+through Tauri's per-run CLI configuration. The same configuration sets
+`appDirectoriesOverride.localData` to the freshly allocated private profile:
+this isolates Tauri local-data consumers as well as the default Windows WebView
+data directory. It does not depend on WebView2 environment overrides being
+honored. Ordinary development retains its frontend 1420 and Windows debug CDP
+9222 defaults. The forced checkout-local Cargo target binds the
 launched app to that checkout; CDP listener identity and the app's bootstrap
 configuration path must match the owned launch and selected data directory.
 Owned data and the profile are removed only after confirmed process shutdown;

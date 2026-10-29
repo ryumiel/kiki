@@ -380,12 +380,30 @@ fn selected_cdp_port(value: &str) -> Option<u16> {
 }
 
 #[cfg(all(debug_assertions, windows))]
+fn configured_cdp_port(config: &tauri::utils::config::Config) -> Option<u16> {
+    let mut ports = config.app.windows.iter().map(|window| {
+        let mut switches = window
+            .additional_browser_args
+            .as_deref()?
+            .split_ascii_whitespace()
+            .filter(|value| value.starts_with("--remote-debugging-port"));
+        let port = selected_cdp_port(switches.next()?)?;
+        switches.next().is_none().then_some(port)
+    });
+    let port = ports.next()??;
+    ports.all(|other| other == Some(port)).then_some(port)
+}
+
+#[cfg(all(debug_assertions, windows))]
 fn native_startup_receipt(
     stage: NativeStartupStage,
     pid: u32,
+    configured_cdp: Option<u16>,
     token: Option<NativeTokenObservation>,
     read_env: impl Fn(&str) -> Result<String, std::env::VarError>,
 ) -> String {
+    let configured_cdp =
+        configured_cdp.map_or_else(|| "unknown".to_owned(), |port| port.to_string());
     let selected_cdp = read_env("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
         .ok()
         .and_then(|value| selected_cdp_port(&value))
@@ -412,13 +430,14 @@ fn native_startup_receipt(
         "not-attempted"
     };
     format!(
-        "[native-startup] stage={stage} pid={pid} selected_cdp_input={selected_cdp} profile_env={profile_env} configured_api_cdp=9222 setup_reached={setup_reached} token_query={token_query} integrity_rid={integrity_rid} elevated={elevated}"
+        "[native-startup] stage={stage} pid={pid} selected_cdp_input={selected_cdp} profile_env={profile_env} configured_api_cdp={configured_cdp} setup_reached={setup_reached} token_query={token_query} integrity_rid={integrity_rid} elevated={elevated}"
     )
 }
 
 #[cfg(all(debug_assertions, windows))]
 fn emit_native_startup_receipt(
     stage: NativeStartupStage,
+    configured_cdp: Option<u16>,
     read_env: impl Fn(&str) -> Result<String, std::env::VarError> + std::panic::UnwindSafe,
     observe_token: impl FnOnce() -> Option<NativeTokenObservation> + std::panic::UnwindSafe,
     emit: impl FnOnce(&str) + std::panic::UnwindSafe,
@@ -429,6 +448,7 @@ fn emit_native_startup_receipt(
         emit(&native_startup_receipt(
             stage,
             std::process::id(),
+            configured_cdp,
             token,
             read_env,
         ));
@@ -436,9 +456,10 @@ fn emit_native_startup_receipt(
 }
 
 #[cfg(all(debug_assertions, windows))]
-fn log_native_startup_receipt(stage: NativeStartupStage) {
+fn log_native_startup_receipt(stage: NativeStartupStage, config: &tauri::utils::config::Config) {
     emit_native_startup_receipt(
         stage,
+        configured_cdp_port(config),
         |key| std::env::var(key),
         || match stage {
             NativeStartupStage::Preconstruction => Some(current_process_token_observation()),
@@ -448,15 +469,22 @@ fn log_native_startup_receipt(stage: NativeStartupStage) {
     );
 }
 
+#[cfg(all(debug_assertions, windows))]
+fn configure_debug_webviews(config: &mut tauri::utils::config::Config) {
+    for window in &mut config.app.windows {
+        window
+            .additional_browser_args
+            .get_or_insert_with(|| DEBUG_WEBVIEW2_BROWSER_ARGUMENTS.to_owned());
+    }
+}
+
 fn desktop_context() -> tauri::Context<tauri::Wry> {
     let context = tauri::generate_context!();
 
     #[cfg(all(debug_assertions, windows))]
     {
         let mut context = context;
-        for window in &mut context.config_mut().app.windows {
-            window.additional_browser_args = Some(DEBUG_WEBVIEW2_BROWSER_ARGUMENTS.to_string());
-        }
+        configure_debug_webviews(context.config_mut());
         context
     }
 
@@ -499,7 +527,7 @@ fn main() {
         .setup(move |app| {
             // Configured WebViews have been created; debugger readiness is still unknown.
             #[cfg(all(debug_assertions, windows))]
-            log_native_startup_receipt(NativeStartupStage::SetupReached);
+            log_native_startup_receipt(NativeStartupStage::SetupReached, app.config());
             let preflight_network = admit_local_network(
                 deployment_mode,
                 kiki_core::bootstrap::resolve_network_config,
@@ -668,7 +696,7 @@ fn main() {
         .build({
             let context = desktop_context();
             #[cfg(all(debug_assertions, windows))]
-            log_native_startup_receipt(NativeStartupStage::Preconstruction);
+            log_native_startup_receipt(NativeStartupStage::Preconstruction, context.config());
             context
         })
         .expect("error while building tauri application");
@@ -795,6 +823,60 @@ mod tests {
 
     #[cfg(all(debug_assertions, windows))]
     #[test]
+    fn selected_native_config_survives_debug_defaults() {
+        let mut config: tauri::utils::config::Config = serde_json::from_value(serde_json::json!({
+            "identifier": "com.kiki.desktop",
+            "app": {
+                "windows": [{
+                    "title": "Kiki", "width": 800, "height": 600, "visible": false,
+                    "additionalBrowserArgs": "--remote-debugging-port=56380 --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"
+                }],
+                "appDirectoriesOverride": {"localData": r"C:\private\owned-profile"}
+            }
+        })).unwrap();
+        let original = config.clone();
+        configure_debug_webviews(&mut config);
+        assert_eq!(config, original);
+    }
+
+    #[cfg(all(debug_assertions, windows))]
+    #[test]
+    fn configured_cdp_observation_rejects_ambiguous_or_missing_ports() {
+        let mut config = tauri::utils::config::Config::default();
+        config.app.windows.push(Default::default());
+        for (args, expected) in [
+            (None, None),
+            (
+                Some("--remote-debugging-port=56380 --disable-features=msWebOOUI"),
+                Some(56380),
+            ),
+            (Some("--remote-debugging-port=0"), None),
+            (
+                Some("--remote-debugging-port=56380 --remote-debugging-port=56380"),
+                None,
+            ),
+            (
+                Some("--remote-debugging-port=56380 --remote-debugging-port=1"),
+                None,
+            ),
+            (Some("--remote-debugging-port=56380SECRET"), None),
+        ] {
+            config.app.windows[0].additional_browser_args = args.map(str::to_owned);
+            assert_eq!(configured_cdp_port(&config), expected);
+        }
+        config.app.windows[0].additional_browser_args =
+            Some(DEBUG_WEBVIEW2_BROWSER_ARGUMENTS.into());
+        config.app.windows.push(Default::default());
+        assert_eq!(configured_cdp_port(&config), None);
+        config.app.windows[1].additional_browser_args =
+            Some(DEBUG_WEBVIEW2_BROWSER_ARGUMENTS.into());
+        assert_eq!(configured_cdp_port(&config), Some(9222));
+        config.app.windows.clear();
+        assert_eq!(configured_cdp_port(&config), None);
+    }
+
+    #[cfg(all(debug_assertions, windows))]
+    #[test]
     fn native_startup_receipt_accepts_only_one_bounded_cdp_switch() {
         for port in [1, 54564, u16::MAX] {
             assert_eq!(
@@ -832,7 +914,7 @@ mod tests {
             ),
             (NativeStartupStage::SetupReached, "setup-reached", true),
         ] {
-            let receipt = native_startup_receipt(stage, 42, None, |key| {
+            let receipt = native_startup_receipt(stage, 42, Some(54564), None, |key| {
                 Ok(match key {
                     "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS" => {
                         "--remote-debugging-port=54564".into()
@@ -841,7 +923,7 @@ mod tests {
                     _ => panic!("unexpected environment key"),
                 })
             });
-            assert_eq!(receipt, format!("[native-startup] stage={expected_stage} pid=42 selected_cdp_input=54564 profile_env=present configured_api_cdp=9222 setup_reached={reached} token_query=not-attempted integrity_rid=unknown elevated=unknown"));
+            assert_eq!(receipt, format!("[native-startup] stage={expected_stage} pid=42 selected_cdp_input=54564 profile_env=present configured_api_cdp=54564 setup_reached={reached} token_query=not-attempted integrity_rid=unknown elevated=unknown"));
             assert!(receipt.len() <= 1024);
             assert!(!receipt.contains("SECRET"));
             assert!(!receipt.contains('\n'));
@@ -857,22 +939,28 @@ mod tests {
             (Err(VarError::NotPresent), "missing"),
             (Err(VarError::NotUnicode("SECRET".into())), "unreadable"),
         ] {
-            let receipt =
-                native_startup_receipt(NativeStartupStage::Preconstruction, 42, None, |key| {
+            let receipt = native_startup_receipt(
+                NativeStartupStage::Preconstruction,
+                42,
+                None,
+                None,
+                |key| {
                     if key == "WEBVIEW2_USER_DATA_FOLDER" {
                         profile.clone()
                     } else {
                         Ok("--remote-debugging-port=54564\nSECRET".into())
                     }
-                });
+                },
+            );
             assert!(receipt.contains("selected_cdp_input=unknown"));
             assert!(receipt.contains(&format!("profile_env={expected} ")));
             assert!(!receipt.contains("SECRET"));
             assert!(receipt.len() <= 1024);
         }
-        let receipt = native_startup_receipt(NativeStartupStage::SetupReached, 42, None, |_| {
-            Err(VarError::NotPresent)
-        });
+        let receipt =
+            native_startup_receipt(NativeStartupStage::SetupReached, 42, None, None, |_| {
+                Err(VarError::NotPresent)
+            });
         assert!(receipt.contains("selected_cdp_input=unknown"));
     }
 
@@ -881,12 +969,14 @@ mod tests {
     fn native_startup_receipt_observer_failures_do_not_escape() {
         emit_native_startup_receipt(
             NativeStartupStage::Preconstruction,
+            None,
             |_| panic!("environment observer failure"),
             || None,
             |_| panic!("must not emit"),
         );
         emit_native_startup_receipt(
             NativeStartupStage::SetupReached,
+            None,
             |_| Err(std::env::VarError::NotPresent),
             || None,
             |_| panic!("logger failure"),
@@ -1033,6 +1123,7 @@ mod tests {
             let receipt = native_startup_receipt(
                 NativeStartupStage::Preconstruction,
                 u32::MAX,
+                None,
                 Some(token),
                 |_| Err(std::env::VarError::NotPresent),
             );
@@ -1053,6 +1144,7 @@ mod tests {
         }
         emit_native_startup_receipt(
             NativeStartupStage::Preconstruction,
+            None,
             |_| Err(std::env::VarError::NotPresent),
             || panic!("token observer failure"),
             |_| panic!("must not emit"),
