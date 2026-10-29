@@ -50,8 +50,8 @@ the exporter. No DCS cockpit models, textures or simulator binaries are supplied
    new installation, follow upstream's Export.lua setup. Do not replace the
    user's Export.lua with an investigation copy.
 4. Reconcile local transport settings in BIOSConfig.lua with Kiki's configured
-   multicast receiver. The profile's `bios_version` records the inspected build
-   label; changing a label alone does not establish source compatibility.
+   multicast receiver. The [evidence records](../knowledge/f14-gauge-evidence.json) retain the inspected
+   build label in `investigation_context.bios_version`; changing a label alone does not establish source compatibility.
 5. Restart DCS into an F-14B cockpit and restart Kiki. Inspect the authenticated
    `/v1/state` response using the [API guide](../ipc/core-rio.md). Check
    `gauges.source.exporter_matches`, `aircraft_matches` and each output's status

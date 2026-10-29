@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::OnceLock;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::{generic_extract, json_loader, ControlDef, ControlValue, DcsBiosParser};
 
@@ -23,6 +23,8 @@ mod standby_pitch;
 mod supplementary;
 
 const PROFILE: &str = include_str!("../../../../contracts/aircraft/f-14/gauge-reconstruction.json");
+#[cfg(test)]
+const EVIDENCE: &str = include_str!("../../../../docs/knowledge/f14-gauge-evidence.json");
 
 /// Legacy flat values have no validity/provenance carrier. Profile-controlled
 /// non-boolean readings belong in the guarded API, which retains raw outputs.
@@ -57,7 +59,8 @@ pub enum ReconstructionError {
     Profile(String),
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(try_from = "ProfileDocument")]
 struct Profile {
     aircraft: String,
     dcs_version: String,
@@ -65,7 +68,48 @@ struct Profile {
     sources: BTreeMap<String, SourceEvidence>,
 }
 
+/// On-disk runtime configuration. Investigation records are test-only evidence.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProfileDocument {
+    version: u32,
+    aircraft: String,
+    dcs_version: String,
+    qualifications: BTreeMap<String, String>,
+    channels: BTreeMap<String, Channel>,
+    sources: BTreeMap<String, SourceEvidence>,
+}
+
+impl TryFrom<ProfileDocument> for Profile {
+    type Error = String;
+
+    fn try_from(mut document: ProfileDocument) -> Result<Self, Self::Error> {
+        if document.version != 2 {
+            return Err("unsupported reconstruction profile version".into());
+        }
+        for (id, channel) in &mut document.channels {
+            channel.reason = document
+                .qualifications
+                .get(&channel.qualification_id)
+                .filter(|text| !text.trim().is_empty())
+                .ok_or_else(|| {
+                    format!(
+                        "{id}: missing or empty qualification {}",
+                        channel.qualification_id
+                    )
+                })?
+                .clone();
+        }
+        Ok(Self {
+            aircraft: document.aircraft,
+            dcs_version: document.dcs_version,
+            channels: document.channels,
+            sources: document.sources,
+        })
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize)]
 struct SourceEvidence {
     #[serde(default)]
     normalized_fnv1a64: Option<u64>,
@@ -75,7 +119,8 @@ struct SourceEvidence {
     binary_fnv1a64: Option<u64>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct Channel {
     component_id: String,
     role: String,
@@ -84,6 +129,9 @@ struct Channel {
     required_sources: Vec<String>,
     method: String,
     units: Option<String>,
+    #[serde(skip_serializing)]
+    qualification_id: String,
+    #[serde(skip_deserializing)]
     reason: String,
     argument: Option<u32>,
     limits: Option<[f64; 2]>,
@@ -94,13 +142,13 @@ struct Channel {
     empirical_evidence: Option<EmpiricalEvidence>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct EmpiricalEvidence {
     /// Raw counts covered by calibration; the curve may extend beyond them.
     raw_domain: [f64; 2],
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct IndicationCurve {
     /// Draw-argument coordinates, deliberately not export fractions.
     points: Vec<[f64; 2]>,
@@ -112,13 +160,13 @@ struct IndicationCurve {
     add_argument: Option<ArgumentTerm>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct RawGate {
     identifier: String,
     equals: u64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct ArgumentTerm {
     identifier: String,
     multiplier: f64,
@@ -1289,6 +1337,69 @@ fn decode_output(parser: &DcsBiosParser, spec: &serde_json::Value) -> Option<ser
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn runtime_semantics_match_before_evidence_split() {
+        let profile: super::Profile = serde_json::from_str(super::PROFILE).unwrap();
+        // Captured from the typed v1 profile before separating evidence. This
+        // covers resolved reasons, mappings, domains, catalog outputs and guards.
+        assert_eq!(
+            super::normalized_fingerprint(&serde_json::to_string(&profile).unwrap()),
+            16165593798827321022
+        );
+    }
+
+    #[test]
+    fn runtime_profile_rejects_unknown_qualification_and_evidence_fields() {
+        let original: serde_json::Value = serde_json::from_str(super::PROFILE).unwrap();
+        for (field, value) in [
+            ("qualification_id", serde_json::json!("missing")),
+            ("validation", serde_json::json!("investigation text")),
+        ] {
+            let mut profile = original.clone();
+            profile["channels"]["PLT_ENGINE_RPM_L"][field] = value;
+            assert!(serde_json::from_value::<super::Profile>(profile).is_err());
+        }
+        let mut profile = original;
+        profile["version"] = serde_json::json!(1);
+        assert!(serde_json::from_value::<super::Profile>(profile).is_err());
+    }
+
+    #[test]
+    fn evidence_records_and_shared_definitions_cover_runtime_channels() {
+        let runtime: serde_json::Value = serde_json::from_str(super::PROFILE).unwrap();
+        let evidence: serde_json::Value = serde_json::from_str(super::EVIDENCE).unwrap();
+        let channels = runtime["channels"].as_object().unwrap();
+        let records = evidence["channels"].as_object().unwrap();
+        assert_eq!(
+            channels.keys().collect::<Vec<_>>(),
+            records.keys().collect::<Vec<_>>()
+        );
+        let mut qualifications = std::collections::BTreeSet::new();
+        let mut validations = std::collections::BTreeSet::new();
+        for (id, channel) in channels {
+            let q = channel["qualification_id"].as_str().unwrap();
+            let v = records[id]["validation_id"].as_str().unwrap();
+            assert!(runtime["qualifications"][q].is_string());
+            assert!(evidence["validations"][v].is_string());
+            qualifications.insert(q);
+            validations.insert(v);
+            assert!(channel.get("validation").is_none());
+            assert!(channel.get("geometry_evidence").is_none());
+            if let Some(empirical) = channel.get("empirical_evidence") {
+                assert_eq!(empirical.as_object().unwrap().len(), 1);
+                assert!(empirical["raw_domain"].is_array());
+            }
+        }
+        assert_eq!(
+            qualifications.len(),
+            runtime["qualifications"].as_object().unwrap().len()
+        );
+        assert_eq!(
+            validations.len(),
+            evidence["validations"].as_object().unwrap().len()
+        );
+    }
+
     #[test]
     fn source_dependencies_must_be_declared_even_when_empty() {
         let mut profile: serde_json::Value = serde_json::from_str(super::PROFILE).unwrap();

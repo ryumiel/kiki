@@ -49,7 +49,7 @@
 - Where are per-aircraft data files? → [contracts/aircraft/](contracts/aircraft/)
 - Where is the F-14 aircraft definition? → [contracts/aircraft/f-14/definition.json](contracts/aircraft/f-14/definition.json)
 - Where is the F-14 Jester commands contract? → [contracts/aircraft/f-14/commands.json](contracts/aircraft/f-14/commands.json)
-- Where are F-14 gauge readings defined? → [reconstruction evidence](contracts/aircraft/f-14/gauge-reconstruction.json) and [unverified LUT estimates](contracts/aircraft/f-14/gauge-luts.json)
+- Where are F-14 gauge readings defined? → [runtime reconstruction mappings](contracts/aircraft/f-14/gauge-reconstruction.json) and [unverified LUT estimates](contracts/aircraft/f-14/gauge-luts.json)
 - How do I investigate DCS-BIOS readings for another control or aircraft? → [interpretation workflow](docs/knowledge/dcs-bios-interpretation-workflow.md)
 - How do I reproduce the F-14B exporter required by the reading profile? → [exporter setup](docs/tools/f14-bios-profile-setup.md)
 - Where is the aircraft definition schema? → [contracts/schemas/aircraft-definition.schema.json](contracts/schemas/aircraft-definition.schema.json)

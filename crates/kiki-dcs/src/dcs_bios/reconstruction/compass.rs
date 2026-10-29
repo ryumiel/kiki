@@ -198,6 +198,7 @@ mod tests {
     fn embedded_geometry_matches_profile_and_source_pins() {
         let data: serde_json::Value = serde_json::from_str(DATA).unwrap();
         let profile: serde_json::Value = serde_json::from_str(super::super::PROFILE).unwrap();
+        let evidence: serde_json::Value = serde_json::from_str(super::super::EVIDENCE).unwrap();
         assert_eq!(
             data["source"]["model_sha256"],
             profile["sources"]["indication_asset_0"]["sha256"]
@@ -207,7 +208,7 @@ mod tests {
             profile["sources"]["indication_compass_asset"]["sha256"]
         );
         assert_eq!(
-            profile["channels"]["PLT_COMPBALL_HORIZONTAL"]["geometry_evidence"]
+            evidence["channels"]["PLT_COMPBALL_HORIZONTAL"]["geometry_evidence"]
                 ["normalized_fnv1a64"]
                 .as_u64(),
             Some(super::super::normalized_fingerprint(DATA))

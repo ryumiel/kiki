@@ -49,8 +49,10 @@ find its draw binding, animation and artwork. Agreement between these paths is
 stronger evidence than either an identifier name or a visually plausible value.
 
 The following are examples of the evidence to collect, not a complete file or
-field inventory. The concrete source records and output definitions live in the
-[F-14 profile](../../contracts/aircraft/f-14/gauge-reconstruction.json).
+field inventory. The concrete source identities and output definitions live in
+the [F-14 runtime profile](../../contracts/aircraft/f-14/gauge-reconstruction.json).
+The [F-14 evidence data](f14-gauge-evidence.json) separately preserves validation
+narratives, empirical derivations and geometry provenance.
 
 | Evidence | What it establishes |
 |---|---|
@@ -195,8 +197,12 @@ Have an independent reviewer trace the proposed mapping and challenge the sign,
 scale, units, dependencies and rejection cases. Resolve findings, rerun affected
 tests and review changed conclusions. Offline fixtures prove implementation
 behavior; packet replay proves the publication path for inputs present in that
-capture. Neither establishes cockpit accuracy by itself. Update the profile,
-aircraft evidence and owning implementation documentation together, then verify
+capture. Neither establishes cockpit accuracy by itself. Keep runtime mappings,
+guards and consumer qualifications in the runtime profile; keep investigation
+narratives and derivations in the aircraft evidence artifact. Join them with
+stable channel/source IDs, and use shared qualification/validation references
+for repeated text. Update both artifacts and owning implementation documentation
+together, then verify
 that runtime publication carries raw evidence, interpretation and unavailable
 states through consumers.
 

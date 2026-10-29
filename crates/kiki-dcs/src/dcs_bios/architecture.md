@@ -105,6 +105,18 @@ retains all output indices and makes unavailable mappings explicit. The flat
 map omits profile-controlled analogue outputs, including the BINGO display, because
 it cannot carry their source applicability. Raw parser memory remains available.
 
+The version-2 [runtime profile](../../../../contracts/aircraft/f-14/gauge-reconstruction.json)
+contains the mappings and guards consumed by reconstruction. Its source identity
+records remain runtime data because `GaugeSource` publishes that identity.
+Shared qualification IDs resolve to the same consumer-facing reasons as the
+per-channel text they replace. The separate
+[evidence data](../../../../docs/knowledge/f14-gauge-evidence.json) owns
+investigation metadata, shared validation narratives, empirical derivations and
+geometry provenance assertions. Stable channel/source IDs join the artifacts;
+provenance tests check their agreement. Production reconstruction does not load
+or embed the evidence artifact. Raw domains and other values used to evaluate
+or qualify a reading remain in the runtime profile.
+
 The guarded API evaluates supported numerical curves in draw-argument coordinates,
 after exporter/helper, exact output, aircraft identity/version, draw bindings and
 model/artwork checks. Instrument assets are checked per channel and required

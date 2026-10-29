@@ -38,6 +38,11 @@ Gauge capture and runtime ingestion consume this API. Runtime publishes separate
 The ingest map includes only initialized, non-expired outputs; raw parser memory
 remains available for diagnosis. The [evidence guide](../../../../docs/knowledge/f14-gauge-reconstruction.md)
 describes source compatibility, supported indications and remaining limits.
+The [runtime profile](../../../../contracts/aircraft/f-14/gauge-reconstruction.json)
+contains evaluated mappings, guards, source identity and shared consumer
+qualifications. The separate [evidence data](../../../../docs/knowledge/f14-gauge-evidence.json)
+retains investigation and derivation details for provenance tests; it is not a
+runtime dependency. See [architecture.md](architecture.md) for this boundary.
 
 ## Dependencies
 

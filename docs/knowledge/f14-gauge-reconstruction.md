@@ -9,10 +9,17 @@ F-14B-specific findings, source bindings and limitations.
 The [reconstruction profile](../../contracts/aircraft/f-14/gauge-reconstruction.json)
 records 580 candidate outputs (including standby trim, fuel-selector and master-test context) across all 21 instrument components in the
 design-kit package at revision `c1780b6bfa01646a80a848ee77bc7e813934c8c1`, plus RIO fuel, clock, altimeter, BDHI, standby attitude, IAS/Mach, countermeasure and recording-time counters, pilot ammunition/gun lead, ACM turn/slip, panel mode/status indicators, and reviewed warning/status lamps.
-Its channel records own output specifications, candidate roles, supported methods,
-and missing evidence. Its source records preserve SHA-256 provenance from the
-Windows investigation on 2026-10-28. No measured calibration anchors were supplied
-by the reference package or invented during this investigation.
+The version-2 profile owns runtime mappings, exact output definitions, source
+identity, applicability guards and consumer-facing qualifications. Its shared
+qualification references resolve to the reasons published with readings. The
+separate [evidence data](f14-gauge-evidence.json) owns investigation metadata,
+validation narratives, empirical derivations and geometry provenance, joined to
+the profile by stable channel/source IDs. It is used by provenance tests, not
+loaded by the runtime. Its investigation context records provenance rather than
+defining a second set of runtime interpolation or freshness rules. Source
+identity remains in the runtime profile because it
+is also published with gauge snapshots. No measured calibration anchors were
+supplied by the reference package or invented during this investigation.
 
 The inspected installation is DCS `2.9.30.28738`, with the F-14 module installed
 and DCS-BIOS `0.0.0+85e3ba6.kiki` loaded from the active Saved Games `DCS/Scripts` exporter.
@@ -695,7 +702,9 @@ painted scale/export-domain intersection carries `extrapolated-display-estimate`
 This extension assumes untested controller linearity. It permits useful estimates
 without additional calibration, and must not be described as verified full-range
 conversion. Inputs outside the mapped scale remain unavailable without clamping.
-The profile stores the fit, calibration ranges and source-scale curve knots.
+The runtime profile retains the evaluated conversion and captured raw domain
+used to qualify its result. The [evidence data](f14-gauge-evidence.json) records
+fit derivation, calibration/holdout observations and source-scale provenance.
 
 Visual readability and propagated anchor sensitivity are not guaranteed accuracy
 bounds. For example, the fuel-flow holdout's nominal prediction is within its
@@ -819,7 +828,8 @@ hits must lie on registered pitch paint; a back surface cannot substitute for
 an unmapped front surface. Missing or incompatible roll/trim, or unavailable
 geometry, retains explicitly neutral-reference base pitch. Hidden OFF and fresh
 compatible primary pitch remain required. Source-model and texture fingerprints
-bind the geometry, and profile metadata identifies its embedded data fingerprint.
+bind the geometry; the [evidence data](f14-gauge-evidence.json) identifies its
+embedded data fingerprint for provenance checks.
 
 Mach now admits positions inside registered visible mesh geometry that were
 previously excluded by a blanket two-degree margin. Those positions carry

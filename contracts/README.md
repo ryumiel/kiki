@@ -69,8 +69,14 @@ actual receive and send APIs. Runtime consumers own admission checks and behavio
 The F-14 [gauge reconstruction profile](aircraft/f-14/gauge-reconstruction.json)
 is consumer-facing data for `kiki-dcs::dcs_bios::reconstruction`. Its Rust loader
 and module tests verify the source guards, output domains and coverage. The
-profile owns evidence and channel readiness; the older gauge LUT file holds
-unverified configuration estimates. The telemetry payload schema owns the shared `GaugeSnapshot` wire definition;
+version-2 profile owns runtime mappings, exact output definitions, source identity,
+applicability guards and consumer-facing qualifications. Repeated qualifications
+are referenced by stable IDs without changing published reasons. Investigation
+narratives, derivations and validation evidence live in the separate
+[F-14 evidence data](../docs/knowledge/f14-gauge-evidence.json), joined by stable
+channel/source IDs. That knowledge artifact is checked by provenance tests but
+is not loaded by the runtime. The older gauge LUT file holds unverified
+configuration estimates. The telemetry payload schema owns the shared `GaugeSnapshot` wire definition;
 `unified-state.schema.json` references it, and normal contract codegen emits the
 Rio/desktop types. Runtime publishes records separately from BIOS and Lua maps.
 
