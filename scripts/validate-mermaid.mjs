@@ -327,7 +327,11 @@ function main() {
   fs.writeFileSync(
     puppeteerConfigPath,
     JSON.stringify(
-      { args: ["--no-sandbox", "--disable-setuid-sandbox"] },
+      {
+        // Avoid a localhost DevTools socket, which restricted runners may deny.
+        pipe: true,
+        args: ["--no-sandbox", "--disable-setuid-sandbox"],
+      },
       null,
       2,
     ),
