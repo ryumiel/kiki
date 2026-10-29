@@ -31,6 +31,7 @@ use kiki_core::control_catalog::ControlCatalog;
 pub const TELEMETRY_COALESCE_MS: u64 = 250;
 pub const MAX_SSE_CLIENTS: usize = 8;
 pub const MAX_RING_BUFFER_EVENTS: usize = 1024;
+const MAX_RING_BUFFER_BYTES: usize = 8 * 1024 * 1024;
 const STATE_KIND_COMMS: &str = "comms";
 const STATE_KIND_DCS_BIOS_DELTA: &str = "dcs_bios_delta";
 
@@ -75,20 +76,17 @@ struct SourceSignal {
     epoch: u64,
 }
 
-struct RingBuffer<T> {
-    frames: VecDeque<T>,
-    oldest_seq: Option<u64>,
-    newest_seq: Option<u64>,
+struct RetainedFrame {
+    frame: StreamFrame,
+    serialized_bytes: usize,
 }
 
-impl<T> Default for RingBuffer<T> {
-    fn default() -> Self {
-        Self {
-            frames: VecDeque::new(),
-            oldest_seq: None,
-            newest_seq: None,
-        }
-    }
+#[derive(Default)]
+struct RingBuffer {
+    frames: VecDeque<RetainedFrame>,
+    retained_bytes: usize,
+    oldest_seq: Option<u64>,
+    newest_seq: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -132,7 +130,7 @@ pub struct StreamBroadcaster {
     tx: broadcast::Sender<StreamFrame>,
     seq: AtomicU64,
     client_seq: AtomicU64,
-    ring_buffer: RwLock<RingBuffer<StreamFrame>>,
+    ring_buffer: RwLock<RingBuffer>,
     pending_telemetry: Mutex<Option<PendingTelemetry>>,
     pending_state_delta: Mutex<Option<PendingStateDelta>>,
     last_telemetry_emit: Mutex<Instant>,
@@ -207,14 +205,25 @@ impl StreamBroadcaster {
             }
         }
 
-        let Some(index) = buffer.frames.iter().position(|frame| frame.seq == last_seq) else {
+        let Some(index) = buffer
+            .frames
+            .iter()
+            .position(|entry| entry.frame.seq == last_seq)
+        else {
             if last_seq == newest_seq {
                 return ReplayPlan::Replay(Vec::new());
             }
             return ReplayPlan::ResyncRequired;
         };
 
-        ReplayPlan::Replay(buffer.frames.iter().skip(index + 1).cloned().collect())
+        ReplayPlan::Replay(
+            buffer
+                .frames
+                .iter()
+                .skip(index + 1)
+                .map(|entry| entry.frame.clone())
+                .collect(),
+        )
     }
 
     fn try_register_client(
@@ -525,13 +534,33 @@ impl StreamBroadcaster {
 
     fn broadcast_frame(&self, frame: StreamFrame) {
         if let Ok(mut ring) = self.ring_buffer.write() {
-            if ring.frames.len() >= MAX_RING_BUFFER_EVENTS {
-                ring.frames.pop_front();
+            // Measure the complete compact JSON frame, including escaping and UTF-8.
+            // The temporary encoding is dropped; history owns only the retained frames.
+            let serialized_bytes = serde_json::to_vec(&frame).map(|bytes| bytes.len());
+            ring.newest_seq = Some(frame.seq);
+            match serialized_bytes {
+                Ok(bytes) if bytes <= MAX_RING_BUFFER_BYTES => {
+                    while ring.frames.len() >= MAX_RING_BUFFER_EVENTS
+                        || ring.retained_bytes + bytes > MAX_RING_BUFFER_BYTES
+                    {
+                        if let Some(evicted) = ring.frames.pop_front() {
+                            ring.retained_bytes -= evicted.serialized_bytes;
+                        }
+                    }
+                    ring.retained_bytes += bytes;
+                    ring.frames.push_back(RetainedFrame {
+                        frame: frame.clone(),
+                        serialized_bytes: bytes,
+                    });
+                }
+                _ => {
+                    // An unretained frame breaks continuity. Keep newest_seq even
+                    // when empty so older cursors cannot silently skip this gap.
+                    ring.frames.clear();
+                    ring.retained_bytes = 0;
+                }
             }
-
-            ring.frames.push_back(frame.clone());
-            ring.oldest_seq = ring.frames.front().map(|f| f.seq);
-            ring.newest_seq = ring.frames.back().map(|f| f.seq);
+            ring.oldest_seq = ring.frames.front().map(|entry| entry.frame.seq);
         }
 
         let _ = self.tx.send(frame);
@@ -886,6 +915,189 @@ mod tests {
     use kiki_core::comms::CommsRecipient;
     use kiki_dcs::dcs_bios::{DcsBiosParser, DcsControlCatalog};
     use serde_json::Value;
+
+    const HISTORY_BUDGET: usize = 8 * 1024 * 1024;
+
+    fn history_broadcaster() -> Arc<StreamBroadcaster> {
+        StreamBroadcaster::new(
+            Box::new(DcsBiosParser::new()),
+            String::new(),
+            Box::new(DcsControlCatalog::new(HashMap::new())),
+        )
+    }
+
+    fn history_frame(broadcaster: &StreamBroadcaster, payload: Value) -> StreamFrame {
+        broadcaster.new_frame(
+            "telemetry",
+            Some(42),
+            Some("quoted \"\u{e9}\"".into()),
+            StreamSourceEpoch::default(),
+            payload,
+        )
+    }
+
+    fn replay_sequences(broadcaster: &StreamBroadcaster, cursor: Option<u64>) -> Vec<u64> {
+        match broadcaster.replay_since(cursor) {
+            ReplayPlan::Replay(frames) => frames.iter().map(|frame| frame.seq).collect(),
+            ReplayPlan::ResyncRequired => panic!("expected replay for {cursor:?}"),
+        }
+    }
+
+    fn assert_history_bounds(broadcaster: &StreamBroadcaster) {
+        let ring = broadcaster.ring_buffer.read().unwrap();
+        let bytes: usize = ring
+            .frames
+            .iter()
+            .map(|entry| {
+                let actual = serde_json::to_vec(&entry.frame).unwrap().len();
+                assert_eq!(entry.serialized_bytes, actual);
+                actual
+            })
+            .sum();
+        assert_eq!(ring.retained_bytes, bytes);
+        assert!(bytes <= HISTORY_BUDGET);
+        assert!(ring.frames.len() <= MAX_RING_BUFFER_EVENTS);
+    }
+
+    #[tokio::test]
+    async fn history_count_bound_preserves_small_frame_replay() {
+        let broadcaster = history_broadcaster();
+        assert!(replay_sequences(&broadcaster, Some(0)).is_empty());
+        for _ in 0..MAX_RING_BUFFER_EVENTS + 2 {
+            broadcaster.broadcast_frame(history_frame(&broadcaster, Value::Null));
+            assert_history_bounds(&broadcaster);
+        }
+        assert_eq!(
+            broadcaster.ring_buffer.read().unwrap().frames.len(),
+            MAX_RING_BUFFER_EVENTS
+        );
+        assert!(matches!(
+            broadcaster.replay_since(Some(1)),
+            ReplayPlan::ResyncRequired
+        ));
+        assert_eq!(replay_sequences(&broadcaster, Some(1023)), vec![1024, 1025]);
+        for cursor in [None, Some(1025), Some(9000)] {
+            assert!(replay_sequences(&broadcaster, cursor).is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn history_full_gauge_batches_are_byte_bounded_without_clients() {
+        let broadcaster = history_broadcaster();
+        let profile: Value = serde_json::from_str(include_str!(
+            "../../../contracts/aircraft/f-14/gauge-reconstruction.json"
+        ))
+        .unwrap();
+        let mut outputs = Vec::new();
+        for (identifier, channel) in profile["channels"].as_object().unwrap() {
+            for (output_index, output_spec) in
+                channel["outputs"].as_array().unwrap().iter().enumerate()
+            {
+                outputs.push(json!({
+                    "identifier": identifier,
+                    "component_id": channel["component_id"],
+                    "output_index": output_index,
+                    "output_spec": output_spec,
+                    "role": channel["role"],
+                    "role_status": channel["role_status"],
+                    "raw": null,
+                    "export_fraction": null,
+                    "draw_argument": null,
+                    "argument_number": channel["argument"],
+                    "reading": null,
+                    "categorical_state": null,
+                    "reading_bracket": null,
+                    "units": channel["units"],
+                    "status": "unavailable",
+                    "reason": "Output is unreceived, stale, or outside the catalog domain"
+                }));
+            }
+        }
+        assert_eq!(outputs.len(), 580);
+        let payload = json!({"gauges": {"outputs": outputs, "source": null,
+            "unavailable_reason": "Gauge reconstruction is not configured"}});
+        let frame_bytes = serde_json::to_vec(&history_frame(&broadcaster, payload.clone()))
+            .unwrap()
+            .len();
+        let count = HISTORY_BUDGET / frame_bytes + 2;
+        for _ in 0..count {
+            broadcaster.broadcast_frame(history_frame(&broadcaster, payload.clone()));
+            assert_history_bounds(&broadcaster);
+        }
+        assert_eq!(broadcaster.client_count(), 0);
+        let ring = broadcaster.ring_buffer.read().unwrap();
+        let bytes: usize = ring
+            .frames
+            .iter()
+            .map(|entry| serde_json::to_vec(&entry.frame).unwrap().len())
+            .sum();
+        assert!(bytes <= HISTORY_BUDGET, "retained {bytes} bytes");
+        assert!(ring.frames.len() < count);
+        let oldest = ring.oldest_seq.unwrap();
+        let newest = ring.newest_seq.unwrap();
+        drop(ring);
+        assert!(matches!(
+            broadcaster.replay_since(Some(oldest - 1)),
+            ReplayPlan::ResyncRequired
+        ));
+        assert_eq!(
+            replay_sequences(&broadcaster, Some(oldest)),
+            (oldest + 1..=newest).collect::<Vec<_>>()
+        );
+    }
+
+    #[tokio::test]
+    async fn history_exact_fit_counts_escaped_unicode_and_full_frame() {
+        let broadcaster = history_broadcaster();
+        let mut frame = history_frame(&broadcaster, json!("\u{e9}\n\"\\"));
+        let overhead = serde_json::to_vec(&frame).unwrap().len();
+        frame.payload = json!(format!(
+            "{}{}",
+            frame.payload.as_str().unwrap(),
+            "x".repeat(HISTORY_BUDGET - overhead)
+        ));
+        assert_eq!(serde_json::to_vec(&frame).unwrap().len(), HISTORY_BUDGET);
+        broadcaster.broadcast_frame(frame);
+        assert_history_bounds(&broadcaster);
+        assert_eq!(broadcaster.ring_buffer.read().unwrap().frames.len(), 1);
+        broadcaster.broadcast_frame(history_frame(&broadcaster, Value::Null));
+        let ring = broadcaster.ring_buffer.read().unwrap();
+        assert_eq!(ring.frames.len(), 1);
+        assert_eq!(ring.oldest_seq, Some(1));
+    }
+
+    #[tokio::test]
+    async fn history_oversized_frame_is_live_and_creates_replay_gap() {
+        let broadcaster = history_broadcaster();
+        let mut rx = broadcaster.subscribe();
+        broadcaster.broadcast_frame(history_frame(&broadcaster, Value::Null));
+        assert_eq!(rx.try_recv().unwrap().seq, 0);
+        broadcaster.broadcast_frame(history_frame(
+            &broadcaster,
+            json!("x".repeat(HISTORY_BUDGET)),
+        ));
+        assert_history_bounds(&broadcaster);
+        assert_eq!(rx.try_recv().unwrap().seq, 1);
+        assert!(broadcaster.ring_buffer.read().unwrap().frames.is_empty());
+        assert!(matches!(
+            broadcaster.replay_since(Some(0)),
+            ReplayPlan::ResyncRequired
+        ));
+        for cursor in [None, Some(1), Some(9)] {
+            assert!(replay_sequences(&broadcaster, cursor).is_empty());
+        }
+        for _ in 0..2 {
+            broadcaster.broadcast_frame(history_frame(&broadcaster, Value::Null));
+            assert_history_bounds(&broadcaster);
+        }
+        assert!(matches!(
+            broadcaster.replay_since(Some(0)),
+            ReplayPlan::ResyncRequired
+        ));
+        assert_eq!(replay_sequences(&broadcaster, Some(2)), vec![3]);
+        assert_eq!(rx.try_recv().unwrap().seq, 2);
+        assert_eq!(rx.try_recv().unwrap().seq, 3);
+    }
 
     #[tokio::test]
     async fn ninth_client_is_rejected_after_max_sse_clients() {

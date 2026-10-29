@@ -256,10 +256,24 @@ telemetry state directly.
 Because capability entries use the same Core validation path as `tool_request`, an annotated catalog intent can appear with `callable: false` and `blocked_reason: "PHASE_BLOCKED"` when the current confident flight phase is outside its `allowed_phases`. Unannotated intents and `SYS.*` intents are not phase-blocked.
 
 ### Reconnection and History
-The Core maintains a small ring buffer of recent frames. Clients can reconnect without losing data by providing the `Last-Event-ID` HTTP header.
+The Core retains recent frames across replay-ring lanes, even without connected
+clients, with ceilings of 1,024 frames and 8 MiB of compact serialized full-frame
+JSON. Oldest frames are evicted until both ceilings hold. This measures retained
+serialization size; it does not bound process heap, allocator overhead, live
+channels, or other state copies. History duration depends on payload size: full
+gauge batches can require reconnecting clients to fetch a snapshot sooner.
+Clients request replay with the `Last-Event-ID` HTTP header.
 
-- If the requested ID is in the buffer, the Core replays all frames since that ID.
-- If the requested ID is too old or unknown, the Core sends a `resync_required` status frame, indicating the client should fetch the full state from `GET /v1/state`.
+- If the requested ID is retained, the Core replays the following retained frames
+  in order.
+- A frame larger than 8 MiB is still delivered live, but is not retained and clears
+  earlier history. Replay never crosses this missing-history gap; later retained
+  contiguous history can be replayed normally.
+- If the requested ID is too old or unknown, the Core sends a `resync_required`
+  status frame, indicating the client should fetch the full state from
+  `GET /v1/state`.
+- No ID, a future ID, or the current sequence ID requires no historical frames.
+  An empty history after an oversized frame still requires resync for older IDs.
 
 ### Example Stream Frame
 ```json
