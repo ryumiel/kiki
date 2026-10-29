@@ -21,6 +21,45 @@ export const IGNORED = {
     "Live cloud/physical CPAL qualification; outside offline CI, revisit with device qualification",
 };
 
+export function validateActivation(value) {
+  assert(
+    value.actor && value.actor === value.owner,
+    "Only the repository owner may activate qualification",
+  );
+  assert(
+    typeof value.evidence === "string" && value.evidence.trim(),
+    "Dated resource verification evidence is required",
+  );
+  if (value.event === "workflow_dispatch") {
+    assert.equal(
+      value.verified,
+      "true",
+      "Explicit zero-spend verification is required",
+    );
+  } else {
+    assert.equal(
+      value.event,
+      "pull_request",
+      "Unsupported qualification event",
+    );
+    assert.equal(
+      value.label,
+      "qualify-apple",
+      "Explicit qualification label is required",
+    );
+    assert(
+      /^[a-f0-9]{40}$/.test(value.head) && !/^0+$/.test(value.head),
+      "Exact PR head required",
+    );
+    assert.equal(
+      value.approvedHead,
+      value.head,
+      "Qualification release does not match current PR head",
+    );
+  }
+  return true;
+}
+
 export function validateAppleTools(value) {
   assert.equal(value.platform, "darwin", "Apple qualification requires macOS");
   assert.equal(value.arch, "arm64", "Apple qualification requires ARM64");
@@ -131,6 +170,25 @@ export function desktopTestArtifact(text) {
 async function main() {
   const root = dirname(dirname(fileURLToPath(import.meta.url)));
   const [command, output] = process.argv.slice(2);
+  if (command === "activation") {
+    validateActivation({
+      event: process.env.ACTIVATION_EVENT,
+      actor: process.env.ACTIVATION_ACTOR,
+      owner: process.env.ACTIVATION_OWNER,
+      label: process.env.ACTIVATION_LABEL,
+      head: process.env.ACTIVATION_HEAD,
+      approvedHead: process.env.ACTIVATION_APPROVED_HEAD,
+      verified: process.env.ACTIVATION_VERIFIED,
+      evidence:
+        process.env.ACTIVATION_EVENT === "workflow_dispatch"
+          ? process.env.ACTIVATION_MANUAL_EVIDENCE
+          : process.env.ACTIVATION_PR_EVIDENCE,
+    });
+    console.log(
+      "Resource activation inputs validated; billing settings require independent saved-control verification.",
+    );
+    return;
+  }
   assert(
     ["preflight", "run"].includes(command) && output,
     "Expected preflight|run <new-output-directory>",

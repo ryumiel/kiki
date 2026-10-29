@@ -12,9 +12,77 @@ import {
   MAC_TARGET,
   NATIVE_FAMILIES,
   parseTests,
+  validateActivation,
   validateAppleTools,
   validateNativeResults,
 } from "./apple-qualification.mjs";
+
+test("qualification requires owner activation, fresh exact-head release and resource evidence", () => {
+  const value = {
+    event: "pull_request",
+    actor: "owner",
+    owner: "owner",
+    label: "qualify-apple",
+    head: "a".repeat(40),
+    approvedHead: "a".repeat(40),
+    evidence: "Dated saved control and sufficient included allowance",
+  };
+  assert.equal(validateActivation(value), true);
+  for (const patch of [
+    { event: "pull_request_target" },
+    { actor: "other" },
+    { owner: "" },
+    { evidence: " " },
+    { label: "other" },
+    { approvedHead: "b".repeat(40) },
+    { approvedHead: "" },
+    { head: "" },
+    { head: "0".repeat(40), approvedHead: "0".repeat(40) },
+  ])
+    assert.throws(() => validateActivation({ ...value, ...patch }));
+  assert.equal(
+    validateActivation({
+      ...value,
+      event: "workflow_dispatch",
+      verified: "true",
+    }),
+    true,
+  );
+  assert.throws(() =>
+    validateActivation({
+      ...value,
+      event: "workflow_dispatch",
+      verified: "false",
+    }),
+  );
+});
+
+test("PR bootstrap cannot allocate qualification on publication or reuse manual evidence", () => {
+  const workflow = readFileSync(
+    new URL("../.github/workflows/apple-qualification.yml", import.meta.url),
+    "utf8",
+  );
+  assert.match(workflow, /pull_request:\s*types: \[labeled\]/);
+  assert.doesNotMatch(
+    workflow,
+    /pull_request_target|types:.*(?:opened|synchronize|reopened)/,
+  );
+  assert.match(workflow, /github.actor == github.repository_owner/);
+  assert.match(
+    workflow,
+    /ACTIVATION_APPROVED_HEAD: \$\{\{ vars.APPLE_QUALIFICATION_HEAD \}\}/,
+  );
+  assert.match(
+    workflow,
+    /ACTIVATION_MANUAL_EVIDENCE: \$\{\{ inputs.resource_evidence \}\}/,
+  );
+  assert.match(
+    workflow,
+    /ACTIVATION_PR_EVIDENCE: \$\{\{ vars.APPLE_QUALIFICATION_RESOURCE_EVIDENCE \}\}/,
+  );
+  assert.match(workflow, /needs: authorize/);
+  assert.match(workflow, /permissions:\s*contents: read/);
+});
 
 const tools = () => ({
   platform: "darwin",

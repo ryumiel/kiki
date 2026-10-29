@@ -19,15 +19,32 @@ Workflow below.
 
 ## Apple qualification workload
 
-The manual [Apple Qualification workflow](../../.github/workflows/apple-qualification.yml)
+The controlled [Apple Qualification workflow](../../.github/workflows/apple-qualification.yml)
 stages #387's ARM64 native workload. It is separate from Code Gate and does not
 establish required Apple coverage until the accepted promotion criteria pass.
 It allocates a standard `macos-15` runner only after explicit execution-owner
 resource inputs. Before dispatch, verify the actual remaining included compute
 and saved effective zero-additional-spend controls for this repository. The
-workflow's boolean/evidence inputs record that verification; they cannot inspect
+workflow's release/evidence inputs record that verification; they cannot inspect
 or enforce account billing settings. A missing control or insufficient allowance
 holds dispatch. No larger runner or billing mutation belongs to this workflow.
+
+Ordinary local `npm run validate:local` is independent of the hosted-runner
+resource gate. Local success does not establish standard hosted Apple acceptance.
+The initial PR can qualify its new workflow through the ordinary `pull_request`
+`labeled` event, avoiding the default-branch prerequisite for first manual
+dispatch. Opening, publishing or synchronizing a PR triggers no Apple
+qualification job. After current resource verification and explicit release,
+the repository owner records the exact PR head in `APPLE_QUALIFICATION_HEAD`,
+records dated saved-control/allowance evidence in
+`APPLE_QUALIFICATION_RESOURCE_EVIDENCE`, and applies `qualify-apple`. The activation
+check rejects a missing/stale head, wrong actor/label or blank evidence before
+allocating the Apple runner. Changes to the PR require fresh exact-head release
+and a new explicit label event; old release inputs cannot activate a new head.
+These variables are activation controls, not billing controls or merge approval.
+This uses read-only ordinary PR execution, never `pull_request_target`.
+After default-branch installation, manual dispatch remains available with explicit
+verified/evidence inputs. Both routes retain the external resource gate.
 
 The workflow selects an installed Xcode 26 toolchain and provisions the declared
 Rust targets and existing native build tools. It restores no target/compiler
@@ -78,7 +95,8 @@ signing, physical-device behavior and release packaging remain separate proof.
 The retained workload/report is the no-wrapper baseline input for #392, not a
 cache-backend recommendation or performance claim.
 
-Use `node --test scripts/apple-qualification.test.mjs` for host/SDK/runtime,
+Use `node --test scripts/apple-qualification.test.mjs` for activation/head custody,
+host/SDK/runtime,
 missing-suite/outcome, failed/ignored-test, timeout and cleanup regression checks.
 These portable controller tests do not establish native execution. Inspect the
 actual native run before any promotion; affected-change selection, direct Code

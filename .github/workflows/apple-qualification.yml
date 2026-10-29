@@ -1,6 +1,8 @@
 name: Apple Qualification
 
 on:
+  pull_request:
+    types: [labeled]
   workflow_dispatch:
     inputs:
       resource_evidence:
@@ -23,17 +25,26 @@ concurrency:
 jobs:
   authorize:
     name: Verify Apple execution inputs
+    if: ${{ github.actor == github.repository_owner && (github.event_name == 'workflow_dispatch' || github.event.label.name == 'qualify-apple') }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node
       - name: Require resource verification before allocating Apple runner
         env:
-          VERIFIED: ${{ inputs.zero_spend_verified }}
-          EVIDENCE: ${{ inputs.resource_evidence }}
-        run: |
-          test "$VERIFIED" = true
-          printf '%s' "$EVIDENCE" | grep -q '[^[:space:]]'
-          printf '%s\n' 'Explicit resource verification supplied; no billing settings changed by this workflow.'
+          ACTIVATION_EVENT: ${{ github.event_name }}
+          ACTIVATION_ACTOR: ${{ github.actor }}
+          ACTIVATION_OWNER: ${{ github.repository_owner }}
+          ACTIVATION_LABEL: ${{ github.event.label.name }}
+          ACTIVATION_HEAD: ${{ github.event.pull_request.head.sha }}
+          ACTIVATION_APPROVED_HEAD: ${{ vars.APPLE_QUALIFICATION_HEAD }}
+          ACTIVATION_VERIFIED: ${{ inputs.zero_spend_verified }}
+          ACTIVATION_MANUAL_EVIDENCE: ${{ inputs.resource_evidence }}
+          ACTIVATION_PR_EVIDENCE: ${{ vars.APPLE_QUALIFICATION_RESOURCE_EVIDENCE }}
+        run: node scripts/apple-qualification.mjs activation
 
   apple:
     name: ARM64 Apple qualification (not promoted)
