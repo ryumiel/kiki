@@ -20,4 +20,5 @@ export default defineConfig({
     screenshot: "only-on-failure",
   },
   globalSetup: "./global-setup.ts",
+  globalTeardown: "./global-teardown.ts",
 });

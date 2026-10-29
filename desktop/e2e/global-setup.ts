@@ -829,7 +829,79 @@ export async function requireOwnedCdp(
   }
 }
 
-export default async function globalSetup() {
+type NativeLifecycleOperations = {
+  allocate: () => Promise<LaunchResources>;
+  launch: (resources: LaunchResources) => Promise<TauriLaunch>;
+  disposeResources: (resources: LaunchResources) => Promise<void>;
+  disposeLaunch: (launch: TauriLaunch) => Promise<void>;
+};
+
+/** Cancellation owns in-flight allocation/launch before it may dispose anything. */
+export function createNativeLifecycle(operations: NativeLifecycleOperations) {
+  let cancelled = false;
+  let resources: LaunchResources | undefined;
+  let launch: TauriLaunch | undefined;
+  let pending: Promise<TauriLaunch | undefined> | undefined;
+  let cleanupPromise: Promise<void> | undefined;
+  return {
+    get cancelled() {
+      return cancelled;
+    },
+    start() {
+      pending ??= (async () => {
+        if (cancelled) return undefined;
+        resources = await operations.allocate();
+        if (cancelled) return undefined;
+        launch = await operations.launch(resources);
+        return launch;
+      })();
+      return pending;
+    },
+    cleanup() {
+      cancelled = true;
+      cleanupPromise ??= (async () => {
+        // Setup reports startup errors; teardown still owns any acquired resources.
+        try {
+          await pending;
+        } catch {
+          /* Continue with resource cleanup. */
+        }
+        if (launch) await operations.disposeLaunch(launch);
+        else if (resources) await operations.disposeResources(resources);
+      })();
+      return cleanupPromise;
+    },
+  };
+}
+
+let activeLifecycle: ReturnType<typeof createNativeLifecycle> | undefined;
+let activeSetup: Promise<void> | undefined;
+
+/** Playwright registers this separate teardown task before invoking global setup. */
+export async function teardownNativeQualification() {
+  try {
+    await activeLifecycle?.cleanup();
+  } finally {
+    // Also join bounded readiness probes before the runner may exit.
+    await activeSetup?.catch(() => undefined);
+  }
+}
+
+export default function globalSetup() {
+  const lifecycle = createNativeLifecycle({
+    allocate: createLaunchResources,
+    launch: startTauriDev,
+    disposeResources: cleanupResourcesAfterLaunchFailure,
+    disposeLaunch: cleanupLaunch,
+  });
+  activeLifecycle = lifecycle;
+  activeSetup = runNativeSetup(lifecycle);
+  return activeSetup;
+}
+
+async function runNativeSetup(
+  lifecycle: ReturnType<typeof createNativeLifecycle>,
+) {
   if (process.platform !== "win32")
     throw new Error(
       "Native desktop CDP qualification requires Windows; use test:e2e:browser for presentation checks",
@@ -839,86 +911,50 @@ export default async function globalSetup() {
       "Native qualification requires the checkout's fixed loopback CDP endpoint",
     );
   process.env.CDP_ENDPOINT_URL = CDP_URL;
-
   await requireAvailablePort(9222);
   await requireAvailablePort(1420);
-
-  const resources = await createLaunchResources();
-  let launch: TauriLaunch;
+  let launch: TauriLaunch | undefined;
   try {
-    launch = await startTauriDev(resources);
-  } catch (error) {
-    await cleanupResourcesAfterLaunchFailure(resources);
-    throw await startupFailure(
-      `Tauri dev failed to start: ${errorMessage(error)}.`,
-      resources,
-    );
-  }
-
-  let cleanupPromise: Promise<void> | undefined;
-  const cleanup = () => {
-    process.removeListener("SIGINT", interrupt);
-    process.removeListener("SIGTERM", terminate);
-    cleanupPromise ??= cleanupLaunch(launch);
-    return cleanupPromise;
-  };
-  const onSignal = (signal: "SIGINT" | "SIGTERM") => {
-    void cleanup()
-      .catch((error) => console.error(error))
-      .finally(() => process.kill(process.pid, signal));
-  };
-  const interrupt = () => onSignal("SIGINT");
-  const terminate = () => onSignal("SIGTERM");
-  process.once("SIGINT", interrupt);
-  process.once("SIGTERM", terminate);
-  if (process.env.KIKI_E2E_INJECT_FAILURE === "startup") {
-    await cleanup();
-    throw await startupFailure("Intentional native startup failure", resources);
-  }
-  const startedAt = Date.now();
-  let ownedLaunchReady = false;
-  while (Date.now() - startedAt < STARTUP_TIMEOUT_MS) {
-    if (launch.process.exitCode === null) {
-      await snapshotOwnedProcessTree(launch);
-    }
-    const readiness = await probeOwnedLaunchReadiness(launch);
-    if (readiness.spawnError) {
-      await cleanup();
-      throw await startupFailure(
-        `Tauri dev failed to spawn: ${errorMessage(readiness.spawnError)}.`,
-        resources,
-      );
-    }
-    if (readiness.exitCode !== null) {
-      await cleanup();
-      throw await startupFailure(
-        `Tauri dev exited early with code ${readiness.exitCode}.`,
-        resources,
-      );
-    }
-    if (readiness.ready) {
-      try {
+    launch = await lifecycle.start();
+    if (!launch || lifecycle.cancelled)
+      throw new Error("Native startup cancelled");
+    if (process.env.KIKI_E2E_INJECT_FAILURE === "startup")
+      throw await startupFailure("Intentional native startup failure", launch);
+    const startedAt = Date.now();
+    while (
+      !lifecycle.cancelled &&
+      Date.now() - startedAt < STARTUP_TIMEOUT_MS
+    ) {
+      if (launch.process.exitCode === null)
+        await snapshotOwnedProcessTree(launch);
+      if (lifecycle.cancelled) break;
+      const readiness = await probeOwnedLaunchReadiness(launch);
+      if (lifecycle.cancelled) break;
+      if (readiness.spawnError)
+        throw await startupFailure(
+          `Tauri dev failed to spawn: ${errorMessage(readiness.spawnError)}.`,
+          launch,
+        );
+      if (readiness.exitCode !== null)
+        throw await startupFailure(
+          `Tauri dev exited early with code ${readiness.exitCode}.`,
+          launch,
+        );
+      if (readiness.ready) {
         await requireOwnedCdp(launch);
-      } catch (error) {
-        await cleanup();
-        throw await startupFailure(errorMessage(error), resources);
+        if (lifecycle.cancelled) break;
+        return;
       }
-      ownedLaunchReady = true;
-      break;
+      await sleep(1000);
     }
-    await sleep(1000);
-  }
-
-  if (!ownedLaunchReady) {
-    await cleanup();
     throw await startupFailure(
-      `CDP endpoint not ready at ${CDP_URL} within ${STARTUP_TIMEOUT_MS}ms. ` +
-        "Verify Tauri dev startup and CDP availability.",
-      resources,
+      lifecycle.cancelled
+        ? "Native startup cancelled"
+        : `CDP endpoint not ready at ${CDP_URL} within ${STARTUP_TIMEOUT_MS}ms. Verify Tauri dev startup and CDP availability.`,
+      launch,
     );
+  } catch (error) {
+    await lifecycle.cleanup();
+    throw error;
   }
-
-  return async () => {
-    await cleanup();
-  };
 }

@@ -1,11 +1,13 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   cleanupLaunch,
+  createNativeLifecycle,
   probeOwnedLaunchReadiness,
   requireAvailablePort,
   requireOwnedCdp,
@@ -601,5 +603,123 @@ describe("qualification ownership failures", () => {
     ).rejects.toThrow("forced deletion failure");
     expect(remove).toHaveBeenCalledWith(launch.profileDir);
     expect(remove).toHaveBeenCalledWith("owned-data");
+  });
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+describe("runner-owned native startup cancellation", () => {
+  it("awaits pending allocation on interruption and never launches afterward", async () => {
+    const allocation = deferred<TauriLaunch>();
+    const entered = deferred<void>();
+    const launch = vi.fn(async () => fakeLaunch());
+    const disposeResources = vi.fn(async () => undefined);
+    const lifecycle = createNativeLifecycle({
+      allocate: () => {
+        entered.resolve();
+        return allocation.promise;
+      },
+      launch,
+      disposeResources,
+      disposeLaunch: vi.fn(async () => undefined),
+    });
+    const cancelDone = deferred<void>();
+    let cancelled = false;
+    const cancel = Object.assign(cancelDone.promise, {
+      resolve: () => {
+        cancelled = true;
+        cancelDone.resolve();
+      },
+      isDone: () => cancelled,
+    });
+    const require = createRequire(import.meta.url);
+    const {
+      TaskRunner,
+    } = require("../node_modules/playwright/lib/runner/taskRunner.js");
+    const errors: unknown[] = [];
+    const runner = new TaskRunner(
+      { onError: (error: unknown) => errors.push(error) },
+      1000,
+    );
+    // The configured globalTeardown task is registered before globalSetup.
+    runner.addTask({
+      title: "native teardown",
+      teardown: () => lifecycle.cleanup(),
+    });
+    runner.addTask({ title: "native setup", setup: () => lifecycle.start() });
+    let finished = false;
+    const run = runner.run({}, 0, cancel).then((status: string) => {
+      finished = true;
+      return status;
+    });
+    await entered.promise;
+    cancel.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(finished).toBe(false);
+    allocation.resolve(fakeLaunch());
+    expect(await run).toBe("interrupted");
+    expect(errors).toEqual([]);
+    expect(launch).not.toHaveBeenCalled();
+    expect(disposeResources).toHaveBeenCalledTimes(1);
+  });
+
+  it("joins a pending launch and disposes the resulting owned tree exactly once", async () => {
+    const pendingLaunch = deferred<TauriLaunch>();
+    const entered = deferred<void>();
+    const disposeLaunch = vi.fn(async () => undefined);
+    const disposeResources = vi.fn(async () => undefined);
+    const lifecycle = createNativeLifecycle({
+      allocate: async () => fakeLaunch(),
+      launch: () => {
+        entered.resolve();
+        return pendingLaunch.promise;
+      },
+      disposeLaunch,
+      disposeResources,
+    });
+    const startup = lifecycle.start();
+    await entered.promise;
+    const cleanup = lifecycle.cleanup();
+    expect(lifecycle.cleanup()).toBe(cleanup);
+    expect(disposeLaunch).not.toHaveBeenCalled();
+    const owned = fakeLaunch();
+    pendingLaunch.resolve(owned);
+    await startup;
+    await cleanup;
+    expect(disposeLaunch).toHaveBeenCalledExactlyOnceWith(owned);
+    expect(disposeResources).not.toHaveBeenCalled();
+  });
+
+  it("cancellation before setup prevents resource allocation", async () => {
+    const allocate = vi.fn(async () => fakeLaunch());
+    const lifecycle = createNativeLifecycle({
+      allocate,
+      launch: async () => fakeLaunch(),
+      disposeLaunch: async () => undefined,
+      disposeResources: async () => undefined,
+    });
+    await lifecycle.cleanup();
+    expect(await lifecycle.start()).toBeUndefined();
+    expect(allocate).not.toHaveBeenCalled();
+  });
+
+  it("retains cleanup failure rather than returning a successful teardown", async () => {
+    const lifecycle = createNativeLifecycle({
+      allocate: async () => fakeLaunch(),
+      launch: async () => fakeLaunch(),
+      disposeLaunch: async () => {
+        throw new Error("forced cleanup failure");
+      },
+      disposeResources: async () => undefined,
+    });
+    await lifecycle.start();
+    await expect(lifecycle.cleanup()).rejects.toThrow("forced cleanup failure");
+    await expect(lifecycle.cleanup()).rejects.toThrow("forced cleanup failure");
   });
 });

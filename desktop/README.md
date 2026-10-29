@@ -248,6 +248,11 @@ an already-running app cannot establish fixture ownership. The
 argument/result propagation and caller-state restoration; actual native
 process-identity/cleanup tests belong to [global-setup.test.ts](e2e/global-setup.test.ts).
 
+The native configuration registers a separate runner-owned teardown before
+setup starts. It awaits in-flight allocation/launch and idempotent cleanup when
+startup is interrupted; cancellation prevents a later launch from escaping
+teardown.
+
 Both configurations record every attempt, disable automatic retries, and write
 traces, screenshots and structured reports under `desktop/test-results/`.
 Native startup stdout/stderr are retained there even before CDP is available;
