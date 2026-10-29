@@ -301,7 +301,12 @@ jobs:
         run: npx tsc --noEmit
 
       - name: Run tests
+        if: ${{ !cancelled() }}
         run: npm test
+
+      - name: Build frontend
+        if: ${{ !cancelled() }}
+        run: npm run build
 
   contract-validation:
     if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['contract-validation'].selected }}

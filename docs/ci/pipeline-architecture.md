@@ -101,6 +101,13 @@ Code Gate (Ubuntu, 5 min; direct needs: select + all seven correctness jobs)
   Linux job regenerates the fixture.
 - `e2e` runs after `rust` on the self-hosted Windows runner and is currently
   non-blocking through `continue-on-error: true`.
+- `desktop-tests` runs separate TypeScript, unit-test, and frontend production
+  build checks. Unit tests and the build run even if an earlier check fails,
+  unless cancelled; each check can fail the job. The build uses
+  `npm --prefix desktop run build` locally and does not package the native app.
+- `contract-validation` retains ownership of root codegen regression tests,
+  generated-contract drift, schema validation, and intent-contract drift; these
+  checks are not duplicated in the frontend job.
 - `style` and `desktop-ipc-boundary` are independent and do not restore LFS.
 
 ---
@@ -163,8 +170,9 @@ authoritative for the exact commands.
 
 - `link-check` (shown as "Link Check") runs lychee over every Markdown file.
 - `markdown-lint` (shown as "Markdown Lint") runs the tracked-Markdown lint.
-- `validate-docs` (shown as "Validate Documentation") runs the Mermaid, doc
-  port, and doc-path validators, each of which fails the job, then the
+- `validate-docs` (shown as "Validate Documentation") runs Mermaid validator unit tests
+  (`npm run test:validate-mermaid`), Mermaid rendering, doc-port, and doc-path
+  validators, each of which fails the job, then the
   documentation coverage fixtures and
   general documentation conformance check (`npm run check:docs:conformance`) as
   an advisory step. That command does not perform ADR conformance or
