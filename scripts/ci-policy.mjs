@@ -14,7 +14,10 @@ export const CODE_JOBS = [
 export const DOCS_JOBS = ["link-check", "markdown-lint", "validate-docs"];
 const AUDITS = ["cargo", "root", "rio", "desktop"];
 const MAX_PATHS = 10000;
-const isDocs = (path) => path.startsWith("docs/") || /\.(md|mdx)$/.test(path);
+// kiki-dcs embeds this evidence with include_str!: its location is not doc-only.
+const isDocs = (path) =>
+  path !== "docs/knowledge/f14-gauge-evidence.json" &&
+  (path.startsWith("docs/") || /\.(md|mdx)$/.test(path));
 const sha = (value) =>
   typeof value === "string" &&
   /^[a-f0-9]{40}$/.test(value) &&

@@ -43,7 +43,14 @@ test("docs-only explicit skips succeed; mixed, unknown and shared inputs select 
     codeGate(needsFor(["docs/ci/README.md", "README.md"]), head),
     true,
   );
+  const embeddedEvidence = "docs/knowledge/f14-gauge-evidence.json";
+  assert.ok(
+    Object.values(select([embeddedEvidence], base, head).lanes).every(
+      (entry) => entry.selected,
+    ),
+  );
   for (const path of [
+    embeddedEvidence,
     "unknown-input",
     "Cargo.lock",
     "rio/package-lock.json",
