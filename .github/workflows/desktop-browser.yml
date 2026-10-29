@@ -1,0 +1,45 @@
+name: Desktop browser qualification
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-browser-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  browser:
+    name: Portable Browser Qualification (advisory)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 20
+      - run: npm ci
+        working-directory: desktop
+      - run: npx playwright install --with-deps chromium
+        working-directory: desktop
+      - name: Verify complete scenario ownership
+        run: node scripts/check-desktop-e2e-inventory.mjs
+      - name: Execute unchanged shared browser assertions twice
+        run: |
+          mkdir -p desktop/test-results
+          npm --prefix desktop run test:e2e:browser -- --repeat-each=2 2>&1 | tee desktop/test-results/browser-run.log
+      - name: Qualify failure propagation and owned endpoint lifecycle
+        run: node scripts/qualify-desktop-browser.mjs
+      - name: Retain every attempt and setup diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: portable-browser-qualification
+          path: desktop/test-results/
+          retention-days: 7

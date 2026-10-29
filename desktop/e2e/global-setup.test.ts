@@ -1,11 +1,14 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { createServer } from "node:net";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   cleanupLaunch,
   probeOwnedLaunchReadiness,
+  requireAvailablePort,
+  requireOwnedCdp,
   snapshotOwnedProcessTree,
   stopProcessTree,
   type TauriLaunch,
@@ -456,10 +459,12 @@ describe("owned E2E process cleanup", () => {
     const launch = fakeLaunch();
     const removeOwnedProfile = vi.fn(async () => undefined);
 
-    await cleanupLaunch(launch, {
-      stopProcessTree: vi.fn(async () => ({ stopped: false })),
-      removeOwnedProfile,
-    });
+    await expect(
+      cleanupLaunch(launch, {
+        stopProcessTree: vi.fn(async () => ({ stopped: false })),
+        removeOwnedProfile,
+      }),
+    ).rejects.toThrow("process tree was not confirmed stopped");
     expect(removeOwnedProfile).not.toHaveBeenCalled();
 
     await cleanupLaunch(launch, {
@@ -532,4 +537,69 @@ describe("owned E2E process cleanup", () => {
       );
     },
   );
+});
+
+describe("qualification ownership failures", () => {
+  it("rejects an occupied endpoint without stopping its owner", async () => {
+    const server = createServer();
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string")
+        throw new Error("missing fixture port");
+      await expect(requireAvailablePort(address.port)).rejects.toThrow(
+        "unoccupied endpoint",
+      );
+      expect(server.listening).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+  it("rejects a foreign CDP listener even when the owned root is alive", async () => {
+    const launch = fakeLaunch();
+    const query = vi
+      .fn()
+      .mockResolvedValueOnce("4242|root-created\n4243|child-created")
+      .mockResolvedValueOnce("9999|foreign-created");
+    await expect(requireOwnedCdp(launch, query, "win32")).rejects.toThrow(
+      "not part of the captured owned application tree",
+    );
+  });
+  it("accepts only a captured CDP process identity", async () => {
+    const launch = fakeLaunch();
+    const query = vi
+      .fn()
+      .mockResolvedValueOnce("4242|root-created\n4243|child-created")
+      .mockResolvedValueOnce("4243|child-created");
+    await expect(
+      requireOwnedCdp(launch, query, "win32"),
+    ).resolves.toBeUndefined();
+  });
+  it("fails qualification and preserves data on uncertain shutdown", async () => {
+    const launch = { ...fakeLaunch(), dataDir: "owned-data" };
+    const remove = vi.fn();
+    await expect(
+      cleanupLaunch(launch, {
+        stopProcessTree: vi.fn(async () => ({ stopped: false })),
+        removeOwnedProfile: remove,
+      }),
+    ).rejects.toThrow("cleanup failed");
+    expect(remove).not.toHaveBeenCalled();
+  });
+  it("removes owned data only after confirmed shutdown and propagates deletion failure", async () => {
+    const launch = { ...fakeLaunch(), dataDir: "owned-data" };
+    const remove = vi.fn(async (path: string) => {
+      if (path === "owned-data") throw new Error("forced deletion failure");
+    });
+    await expect(
+      cleanupLaunch(launch, {
+        stopProcessTree: vi.fn(async () => ({ stopped: true })),
+        removeOwnedProfile: remove,
+      }),
+    ).rejects.toThrow("forced deletion failure");
+    expect(remove).toHaveBeenCalledWith(launch.profileDir);
+    expect(remove).toHaveBeenCalledWith("owned-data");
+  });
 });

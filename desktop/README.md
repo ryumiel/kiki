@@ -202,22 +202,76 @@ npm exec --prefix desktop -- tauri dev
 
 ## Testing
 
-The desktop app uses Playwright for E2E testing, connecting via CDP.
+Playwright distinguishes presentation qualification from native application
+qualification. The executable [scenario inventory](e2e/scenarios.json) records
+all scenario identities, fixture/platform owners and concrete advisory follow-ups.
+Check inventory completeness with `node scripts/check-desktop-e2e-inventory.mjs`
+from the repository root after installing desktop dependencies.
+
+```sh
+# From desktop/: the same navigation/dashboard assertions in isolated Chromium
+npm run test:e2e:browser
+# Repeatability qualification; native Windows selection remains intact
+npm run test:e2e:browser -- --repeat-each=2
+# From the repository root: deliberate browser fixture/lifecycle failures
+node scripts/qualify-desktop-browser.mjs
+```
+
+The [browser configuration](e2e/browser.config.ts) owns Vite startup and rejects
+an occupied endpoint. Each test gets a fresh context. Its explicit
+[command fixture](e2e/browser-state.ts) represents disconnected presentation;
+unmodeled commands fail qualification. This proves frontend assertions, not
+native IPC, persistence, audio, PTT, VR or Tauri CSP enforcement. The Linux
+[advisory workflow](../.github/workflows/desktop-browser.yml) executes the shared
+assertions twice and checks deliberate failure propagation. Windows selection
+is retained until matched Linux/Windows evidence justifies moving ownership.
 
 ```powershell
-# Recommended: uses e2e/playwright.config.ts (global setup + teardown)
+# From desktop/: Windows only, owned native application via CDP
 npm run test:e2e
-
-# Single spec
 npx playwright test --config e2e/playwright.config.ts e2e/specs/ptt-smoke.spec.ts
 ```
 
-Notes:
+The native [setup](e2e/global-setup.ts) requires unused CDP/Vite endpoints and
+exclusive creation of the checkout's development data directory. It never
+reuses an ambient app or removes pre-existing data. Use a clean isolated
+checkout: qualification refuses an existing `.kiki-dev` directory. A unique
+WebView2 profile, forced checkout-local Cargo target and development mode bind
+the launched app to that checkout; CDP listener identity and the app's bootstrap
+configuration path must match the owned launch. Each native test reloads the
+owned page and resets PTT listening in teardown.
 
-- `global-setup.ts` probes `http://127.0.0.1:9222/json/version`.
-- If CDP is unavailable, it auto-starts `cargo tauri dev`; the Windows debug build applies the CDP browser arguments programmatically, while the harness supplies a unique temporary WebView2 profile to that child only, then waits for readiness.
-- Startup stdout and stderr are retained at `desktop/test-results/tauri-e2e.stdout.log` and `desktop/test-results/tauri-e2e.stderr.log`; startup failures include bounded log tails and their paths.
-- If setup started Tauri, teardown removes only its temporary profile after confirming the spawned process tree stopped. If shutdown is uncertain, it retains that exact profile and warns with its path; manually remove it only after confirming the related processes have stopped. A pre-existing CDP endpoint is reused and is not owned or cleaned by the harness.
+The [PowerShell launcher](../scripts/run-e2e-launcher.ps1) delegates startup and
+cleanup to this same setup. Its legacy `-SkipBuild` argument fails because
+an already-running app cannot establish fixture ownership. The
+[wrapper regression](../scripts/run-e2e-launcher.cleanup.test.ps1) verifies
+argument/result propagation and caller-state restoration; actual native
+process-identity/cleanup tests belong to [global-setup.test.ts](e2e/global-setup.test.ts).
+
+Both configurations record every attempt, disable automatic retries, and write
+traces, screenshots and structured reports under `desktop/test-results/`.
+Native startup stdout/stderr are retained there even before CDP is available;
+no browser trace exists before a browser connection. Unconfirmed native
+shutdown or data/profile deletion fails qualification. Uncertain shutdown
+retains the exact owned resources: remove them manually only after confirming
+the related processes have stopped. The native cleanup unit simulations are
+not substitutes for the Windows-only process and wrapper regressions.
+
+For Windows qualification, run a clean positive launch plus deliberate startup,
+assertion and teardown failures using the test-only injection branches in
+[the setup](e2e/global-setup.ts) and [fixtures](e2e/fixtures.ts). Each negative
+run must exit nonzero, retain its diagnostics, leave no owned processes or data,
+and preserve unrelated endpoint owners. Copy results between separate runs:
+a later run uses the same configured output locations. These native acceptance
+runs are required evidence, not established by the browser controls.
+
+All scenarios remain advisory under the
+[qualification/promotion contract](../docs/adr/ci-platform-ownership-and-merge-gates.md#qualification-and-promotion).
+Remaining mixed/native scenarios have concrete fixture, assertion-hardening or
+platform-execution follow-ups in the inventory. Successful browser checks do
+not establish those application behaviors, and overall CI success does not
+establish native E2E success. Required promotion needs implemented #384 plus
+its reliability and intentional-failure evidence.
 
 ## Troubleshooting
 

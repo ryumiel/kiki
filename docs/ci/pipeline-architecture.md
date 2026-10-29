@@ -70,6 +70,38 @@ runner registration, required-check setting or trust isolation is changed here.
 
 ---
 
+### Browser and native desktop qualification
+
+The [browser workflow](../../.github/workflows/desktop-browser.yml) runs a
+bounded advisory presentation subset on Linux. Its
+[configuration](../../desktop/e2e/browser.config.ts) selects the same scenario
+files as native qualification, supplies an explicit disconnected command
+fixture, owns Vite and fresh browser contexts, and rejects ambient endpoint
+reuse. The [inventory guard](../../scripts/check-desktop-e2e-inventory.mjs)
+compares every native-discovered scenario with its accountable fixture/platform
+owner and advisory follow-up in the
+[scenario inventory](../../desktop/e2e/scenarios.json). The Linux job repeats
+its selected assertions and exercises explicit unknown-command, teardown and
+occupied-endpoint failures through the
+[qualification controls](../../scripts/qualify-desktop-browser.mjs).
+
+The Windows `e2e` selection remains intact and advisory while equivalence is
+qualified. Its [native configuration](../../desktop/e2e/playwright.config.ts)
+and [setup](../../desktop/e2e/global-setup.ts) retain process-identity tracking,
+refuse ambient CDP/data reuse and fail on uncertain cleanup. Native persistence,
+PTT, VR health, shell/process behavior and Tauri CSP are distinct obligations;
+browser fixtures cannot satisfy them. The
+[desktop testing guide](../../desktop/README.md#testing) owns invocation and
+lifecycle details. Both lanes retain per-attempt diagnostics, with automatic
+retries disabled so a later successful attempt cannot erase a failing result.
+The browser job uploads diagnostics on every outcome; the native job uploads
+its failure output, including startup failures before a trace can exist.
+
+No E2E scenario is promoted to required status by this split. Promotion still
+uses the accepted ADR and implemented #384 gate; no unconditional dependency
+on #384 is introduced. Actual Linux equivalence and Windows startup/cleanup
+execution remain acceptance evidence, separate from local fixture simulations.
+
 ## Job Topology
 
 ```text

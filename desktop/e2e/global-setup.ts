@@ -1,5 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { mkdir, mkdtemp, open, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -15,6 +16,7 @@ const TASKKILL_TIMEOUT_MS = 10_000;
 
 type LaunchResources = {
   profileDir: string;
+  dataDir?: string;
   stdoutLogPath: string;
   stderrLogPath: string;
 };
@@ -56,7 +58,10 @@ async function sleep(ms: number): Promise<void> {
 
 async function isCdpReady(): Promise<boolean> {
   try {
-    const response = await fetch(CDP_VERSION_URL, { method: "GET" });
+    const response = await fetch(CDP_VERSION_URL, {
+      method: "GET",
+      signal: AbortSignal.timeout(2000),
+    });
     return response.ok;
   } catch {
     return false;
@@ -70,8 +75,20 @@ async function createLaunchResources(): Promise<LaunchResources> {
     writeFile(STDERR_LOG_PATH, ""),
   ]);
 
+  const dataDir = resolve(process.cwd(), "../.kiki-dev");
+  // Exclusive creation preserves dev-mode assertions and refuses ambient data.
+  await mkdir(dataDir);
+  let profileDir: string;
+  try {
+    profileDir = await mkdtemp(join(tmpdir(), "kiki-webview2-e2e-"));
+  } catch (error) {
+    await rm(dataDir, { recursive: true });
+    throw error;
+  }
+  process.env.KIKI_E2E_DATA_DIR = dataDir;
   return {
-    profileDir: await mkdtemp(join(tmpdir(), "kiki-webview2-e2e-")),
+    dataDir,
+    profileDir,
     stdoutLogPath: STDOUT_LOG_PATH,
     stderrLogPath: STDERR_LOG_PATH,
   };
@@ -96,6 +113,9 @@ async function startTauriDev(resources: LaunchResources): Promise<TauriLaunch> {
         env: {
           ...process.env,
           KIKI_DISABLE_JOYSTICK_LISTENER: "1",
+          KIKI_DATA_DIR: "",
+          KIKI_DEV: "1",
+          CARGO_TARGET_DIR: join(repoRoot, "target"),
           WEBVIEW2_USER_DATA_FOLDER: resources.profileDir,
         },
       });
@@ -715,18 +735,18 @@ export async function cleanupLaunch(
     cleanupErrors.push(
       `WebView2 profile retained because the process tree was not confirmed stopped: ${launch.profileDir}`,
     );
-    console.warn(`[e2e] cleanup warning: ${cleanupErrors.join("; ")}`);
-    return;
+    throw new Error(`[e2e] cleanup failed: ${cleanupErrors.join("; ")}`);
   }
 
   try {
     await operations.removeOwnedProfile(launch.profileDir);
+    if (launch.dataDir) await operations.removeOwnedProfile(launch.dataDir);
   } catch (error) {
     cleanupErrors.push(`WebView2 profile: ${errorMessage(error)}`);
   }
 
   if (cleanupErrors.length > 0) {
-    console.warn(`[e2e] cleanup warning: ${cleanupErrors.join("; ")}`);
+    throw new Error(`[e2e] cleanup failed: ${cleanupErrors.join("; ")}`);
   }
 }
 
@@ -735,6 +755,7 @@ async function cleanupResourcesAfterLaunchFailure(
 ): Promise<void> {
   try {
     await removeOwnedProfile(resources.profileDir);
+    if (resources.dataDir) await removeOwnedProfile(resources.dataDir);
   } catch (error) {
     console.warn(
       `[e2e] cleanup warning: WebView2 profile: ${errorMessage(error)}`,
@@ -768,12 +789,59 @@ export async function probeOwnedLaunchReadiness(
   };
 }
 
+export async function requireAvailablePort(port: number): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const server = createServer();
+    server.once("error", () =>
+      reject(
+        new Error(
+          `Qualification requires an unoccupied endpoint: 127.0.0.1:${port}`,
+        ),
+      ),
+    );
+    server.listen(port, "127.0.0.1", () =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    );
+  });
+}
+
+export async function requireOwnedCdp(
+  launch: TauriLaunch,
+  query = runPowerShell,
+  platform: NodeJS.Platform = process.platform,
+): Promise<void> {
+  await snapshotOwnedProcessTree(launch, query, platform);
+  if (launch.processTreeSnapshotError)
+    throw new Error(
+      `Cannot establish CDP ownership: ${launch.processTreeSnapshotError}`,
+    );
+  const listener = await query(
+    '$ids = @(Get-NetTCPConnection -LocalPort 9222 -State Listen -ErrorAction Stop | Select-Object -ExpandProperty OwningProcess -Unique); foreach ($id in $ids) { $p = Get-CimInstance Win32_Process -Filter "ProcessId = $id" -ErrorAction Stop; Write-Output "$($p.ProcessId)|$($p.CreationDate)" }',
+  );
+  const identities = listener.trim().split(/\r?\n/);
+  if (
+    identities.length === 0 ||
+    identities.some((identity) => !launch.ownedProcesses.has(identity))
+  ) {
+    throw new Error(
+      "CDP listener is not part of the captured owned application tree",
+    );
+  }
+}
+
 export default async function globalSetup() {
+  if (process.platform !== "win32")
+    throw new Error(
+      "Native desktop CDP qualification requires Windows; use test:e2e:browser for presentation checks",
+    );
+  if (CDP_URL !== "http://127.0.0.1:9222")
+    throw new Error(
+      "Native qualification requires the checkout's fixed loopback CDP endpoint",
+    );
   process.env.CDP_ENDPOINT_URL = CDP_URL;
 
-  if (await isCdpReady()) {
-    return undefined;
-  }
+  await requireAvailablePort(9222);
+  await requireAvailablePort(1420);
 
   const resources = await createLaunchResources();
   let launch: TauriLaunch;
@@ -787,6 +855,26 @@ export default async function globalSetup() {
     );
   }
 
+  let cleanupPromise: Promise<void> | undefined;
+  const cleanup = () => {
+    process.removeListener("SIGINT", interrupt);
+    process.removeListener("SIGTERM", terminate);
+    cleanupPromise ??= cleanupLaunch(launch);
+    return cleanupPromise;
+  };
+  const onSignal = (signal: "SIGINT" | "SIGTERM") => {
+    void cleanup()
+      .catch((error) => console.error(error))
+      .finally(() => process.kill(process.pid, signal));
+  };
+  const interrupt = () => onSignal("SIGINT");
+  const terminate = () => onSignal("SIGTERM");
+  process.once("SIGINT", interrupt);
+  process.once("SIGTERM", terminate);
+  if (process.env.KIKI_E2E_INJECT_FAILURE === "startup") {
+    await cleanup();
+    throw await startupFailure("Intentional native startup failure", resources);
+  }
   const startedAt = Date.now();
   let ownedLaunchReady = false;
   while (Date.now() - startedAt < STARTUP_TIMEOUT_MS) {
@@ -795,20 +883,26 @@ export default async function globalSetup() {
     }
     const readiness = await probeOwnedLaunchReadiness(launch);
     if (readiness.spawnError) {
-      await cleanupLaunch(launch);
+      await cleanup();
       throw await startupFailure(
         `Tauri dev failed to spawn: ${errorMessage(readiness.spawnError)}.`,
         resources,
       );
     }
     if (readiness.exitCode !== null) {
-      await cleanupLaunch(launch);
+      await cleanup();
       throw await startupFailure(
         `Tauri dev exited early with code ${readiness.exitCode}.`,
         resources,
       );
     }
     if (readiness.ready) {
+      try {
+        await requireOwnedCdp(launch);
+      } catch (error) {
+        await cleanup();
+        throw await startupFailure(errorMessage(error), resources);
+      }
       ownedLaunchReady = true;
       break;
     }
@@ -816,7 +910,7 @@ export default async function globalSetup() {
   }
 
   if (!ownedLaunchReady) {
-    await cleanupLaunch(launch);
+    await cleanup();
     throw await startupFailure(
       `CDP endpoint not ready at ${CDP_URL} within ${STARTUP_TIMEOUT_MS}ms. ` +
         "Verify Tauri dev startup and CDP availability.",
@@ -825,6 +919,6 @@ export default async function globalSetup() {
   }
 
   return async () => {
-    await cleanupLaunch(launch);
+    await cleanup();
   };
 }
