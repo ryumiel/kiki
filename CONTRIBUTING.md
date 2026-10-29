@@ -95,6 +95,25 @@ Every PR should answer:
 - **Rule changed in [AGENTS.md](AGENTS.md), this file, or `docs/guidelines/`?**
   - The rule change is this PR's subject; its check or checklist item is updated in the same PR (AFDS §7.2).
 
+## Merge Verification
+
+Require independent review and successful applicable correctness checks for the
+current published PR head and tested base before merging. Resolve or explicitly
+disposition discussions; refresh evidence after either revision changes. Audit
+findings remain independently actionable under the
+[dependency audit guideline](docs/guidelines/dependency-audit-guideline.md#8-independent-audit-reporting).
+Documentation conformance and coverage advisories retain their existing status.
+
+The [platform/gate decision](docs/adr/ci-platform-ownership-and-merge-gates.md)
+defines replacement Code Gate/Docs Gate semantics and migration proof. Until
+implemented and verified, those names supply no evidence and waive no existing
+check. A green overall workflow, review request, unexpected skip or cancelled run
+is insufficient. Where repository settings do not enforce the intended checks,
+the authorized merger verifies them explicitly using
+[WORKFLOW.md](WORKFLOW.md#verifying-a-merge). Do not bypass protection or merge
+without independent review. The merge-verification checklist item checks this
+policy.
+
 ## Communication Command Verification
 
 Communication command development, audits, and merge checks use offline
