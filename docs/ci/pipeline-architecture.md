@@ -23,11 +23,14 @@ The controlled [Apple Qualification workflow](../../.github/workflows/apple-qual
 stages #387's ARM64 native workload. It is separate from Code Gate and does not
 establish required Apple coverage until the accepted promotion criteria pass.
 It allocates a standard `macos-15` runner only after explicit execution-owner
-resource inputs. Before dispatch, verify the actual remaining included compute
-and saved effective zero-additional-spend controls for this repository. The
-workflow's release/evidence inputs record that verification; they cannot inspect
-or enforce account billing settings. A missing control or insufficient allowance
-holds dispatch. No larger runner or billing mutation belongs to this workflow.
+resource inputs. Before each attempt, check fresh included compute usage, record
+the job counts and timeout-based cost, and flag likely overage. The workflow has
+one two-minute Linux authorization job and one 90-minute Apple job. Included
+usage is shared and is not reserved; standard charges may apply after it is
+consumed. The release/evidence inputs record the execution owner's cost review;
+they cannot inspect or enforce account billing settings. Billing settings stay
+unchanged, and no larger-runner upgrade belongs to this workflow. Each attempt
+requires explicit release; failure does not authorize automatic retries.
 
 Ordinary local `npm run validate:local` is independent of the hosted-runner
 resource gate. Local success does not establish standard hosted Apple acceptance.
@@ -36,7 +39,7 @@ The initial PR can qualify its new workflow through the ordinary `pull_request`
 dispatch. Opening, publishing or synchronizing a PR triggers no Apple
 qualification job. After current resource verification and explicit release,
 the repository owner records the exact PR head in `APPLE_QUALIFICATION_HEAD`,
-records dated saved-control/allowance evidence in
+records dated usage, bounded-cost and possible-overage evidence in
 `APPLE_QUALIFICATION_RESOURCE_EVIDENCE`, and applies `qualify-apple`. The activation
 check rejects a missing/stale head, wrong actor/label or blank evidence before
 allocating the Apple runner. Changes to the PR require fresh exact-head release
@@ -44,7 +47,8 @@ and a new explicit label event; old release inputs cannot activate a new head.
 These variables are activation controls, not billing controls or merge approval.
 This uses read-only ordinary PR execution, never `pull_request_target`.
 After default-branch installation, manual dispatch remains available with explicit
-verified/evidence inputs. Both routes retain the external resource gate.
+`cost_reviewed`/evidence inputs. This records cost review, not a zero-overage
+promise. Both routes retain the explicit release and cost-review gate.
 
 The workflow selects an installed Xcode 26 toolchain and provisions the declared
 Rust targets and existing native build tools. It restores no target/compiler
@@ -119,7 +123,7 @@ provenance remain with the subsequent owners.
 | [#384](https://github.com/ryumiel/kiki/issues/384) | Independent audits, stable Code Gate/Docs Gate, selection negative tests and required-check migration or verified manual enforcement |
 | [#385](https://github.com/ryumiel/kiki/issues/385) | Explicit Linux packages/features, executable coverage guard, independent current-run fixture and prebuilt Rio peer; qualified no-wrapper baseline |
 | [#386](https://github.com/ryumiel/kiki/issues/386) | Windows native tests/builds/smokes and accepted same-revision coverage comparison before removing broad Windows execution |
-| [#387](https://github.com/ryumiel/kiki/issues/387) | Hosted ARM64 Apple resource verification at $0 incremental spend, actual native qualification and required-lane promotion |
+| [#387](https://github.com/ryumiel/kiki/issues/387) | Hosted ARM64 Apple cost-aware bounded execution, actual native qualification and required-lane promotion |
 | [#390](https://github.com/ryumiel/kiki/issues/390) | Browser/native scenario ownership and equivalence; required promotion remains conditional on #384 |
 | [#391](https://github.com/ryumiel/kiki/issues/391) | Qualified local commands and persistent scheduled/manual clean release qualification |
 
@@ -156,9 +160,9 @@ The repository is private. The runner inventory returned one online Windows X64
 self-hosted runner and no registered Apple runner. Hosted Apple capacity is
 separate from that inventory; neither a local Mac nor a hosted label proves
 compatible capacity or included allowance. The ADR fixes the standard hosted
-ARM64 choice and zero-additional-spend boundary. #387 must verify actual billing
-allowance/control and compatible Xcode/SDK/runtime evidence before a run; missing
-visibility or insufficient allowance blocks that execution. No billing setting,
+ARM64 choice and bounded cost-review boundary. #387 must check fresh included
+usage, flag likely overage and verify compatible Xcode/SDK/runtime evidence
+before an explicitly released attempt. No billing setting,
 runner registration, required-check setting or trust isolation is changed here.
 
 ---

@@ -6,11 +6,11 @@ on:
   workflow_dispatch:
     inputs:
       resource_evidence:
-        description: Dated verified included allowance and effective Kiki $0 hard-stop evidence
+        description: Dated included usage, bounded attempt cost and possible overage assessment
         required: true
         type: string
-      zero_spend_verified:
-        description: Execution owner verified sufficient allowance and saved effective $0 controls
+      cost_reviewed:
+        description: Execution owner reviewed current usage and bounded standard-runner cost
         required: true
         default: false
         type: boolean
@@ -41,7 +41,7 @@ jobs:
           ACTIVATION_LABEL: ${{ github.event.label.name }}
           ACTIVATION_HEAD: ${{ github.event.pull_request.head.sha }}
           ACTIVATION_APPROVED_HEAD: ${{ vars.APPLE_QUALIFICATION_HEAD }}
-          ACTIVATION_VERIFIED: ${{ inputs.zero_spend_verified }}
+          ACTIVATION_COST_REVIEWED: ${{ inputs.cost_reviewed }}
           ACTIVATION_MANUAL_EVIDENCE: ${{ inputs.resource_evidence }}
           ACTIVATION_PR_EVIDENCE: ${{ vars.APPLE_QUALIFICATION_RESOURCE_EVIDENCE }}
         run: node scripts/apple-qualification.mjs activation

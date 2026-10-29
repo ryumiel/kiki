@@ -25,8 +25,10 @@ Offline macOS preparation does not replace default-feature/native qualification.
 iOS compile/link, Simulator execution, physical-device media and signing remain
 separate evidence under the [remote-client guide](ipc/remote-client.md#ios-build-install-and-run).
 The migration does not add full Linux GUI, Intel Mac or physical-device CI.
-Apple CI must verify included allowance and effective controls before execution;
-its approved incremental spending limit is $0.
+Apple CI checks fresh included usage and the bounded standard-runner cost before
+each explicitly released attempt, flagging likely overage. Billing settings stay
+unchanged; included usage is shared and standard charges may apply after it is
+consumed. Larger-runner upgrades and unbounded retries are outside this policy.
 
 The [Apple qualification workload](ci/pipeline-architecture.md#apple-qualification-workload)
 provides the manual no-wrapper ARM64 command, resource prerequisites, retained

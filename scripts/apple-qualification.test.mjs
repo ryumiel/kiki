@@ -25,7 +25,8 @@ test("qualification requires owner activation, fresh exact-head release and reso
     label: "qualify-apple",
     head: "a".repeat(40),
     approvedHead: "a".repeat(40),
-    evidence: "Dated saved control and sufficient included allowance",
+    evidence:
+      "Dated included usage, bounded attempt cost and possible overage assessment",
   };
   assert.equal(validateActivation(value), true);
   for (const patch of [
@@ -44,7 +45,7 @@ test("qualification requires owner activation, fresh exact-head release and reso
     validateActivation({
       ...value,
       event: "workflow_dispatch",
-      verified: "true",
+      costReviewed: "true",
     }),
     true,
   );
@@ -52,7 +53,14 @@ test("qualification requires owner activation, fresh exact-head release and reso
     validateActivation({
       ...value,
       event: "workflow_dispatch",
-      verified: "false",
+      costReviewed: "false",
+    }),
+  );
+  assert.throws(() =>
+    validateActivation({
+      ...value,
+      event: "workflow_dispatch",
+      verified: "true",
     }),
   );
 });
@@ -80,6 +88,11 @@ test("PR bootstrap cannot allocate qualification on publication or reuse manual 
     workflow,
     /ACTIVATION_PR_EVIDENCE: \$\{\{ vars.APPLE_QUALIFICATION_RESOURCE_EVIDENCE \}\}/,
   );
+  assert.match(
+    workflow,
+    /ACTIVATION_COST_REVIEWED: \$\{\{ inputs.cost_reviewed \}\}/,
+  );
+  assert.doesNotMatch(workflow, /zero_spend_verified/);
   assert.match(workflow, /needs: authorize/);
   assert.match(workflow, /permissions:\s*contents: read/);
 });

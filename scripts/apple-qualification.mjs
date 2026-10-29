@@ -32,9 +32,9 @@ export function validateActivation(value) {
   );
   if (value.event === "workflow_dispatch") {
     assert.equal(
-      value.verified,
+      value.costReviewed,
       "true",
-      "Explicit zero-spend verification is required",
+      "Explicit bounded-cost review is required",
     );
   } else {
     assert.equal(
@@ -178,14 +178,14 @@ async function main() {
       label: process.env.ACTIVATION_LABEL,
       head: process.env.ACTIVATION_HEAD,
       approvedHead: process.env.ACTIVATION_APPROVED_HEAD,
-      verified: process.env.ACTIVATION_VERIFIED,
+      costReviewed: process.env.ACTIVATION_COST_REVIEWED,
       evidence:
         process.env.ACTIVATION_EVENT === "workflow_dispatch"
           ? process.env.ACTIVATION_MANUAL_EVIDENCE
           : process.env.ACTIVATION_PR_EVIDENCE,
     });
     console.log(
-      "Resource activation inputs validated; billing settings require independent saved-control verification.",
+      "Cost-aware activation inputs validated; billing settings remain unchanged and included usage is not reserved.",
     );
     return;
   }

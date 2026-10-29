@@ -71,14 +71,16 @@ Do not run untrusted PR code through privileged `pull_request_target` execution.
 GitHub's [self-hosted runner security guidance](https://docs.github.com/en/actions/reference/security/secure-use#hardening-for-self-hosted-runners)
 owns the platform constraints; approval alone is not isolation.
 
-Apple CI uses standard GitHub-hosted ARM64 macOS within included allocation and
-effective spending controls. Maximum incremental spending is $0. Larger/paid
-runners and billing-setting changes are outside this authorization. Before an
-Apple run, the execution owner verifies supported account allowance and effective
-spending-control evidence, then a compatible runner image, Xcode, SDK and
-Simulator runtime. Unknown billing visibility/control, insufficient allowance or
-an unavailable compatible image blocks that run. This is an execution limitation,
-not permission to substitute a paid runner or omit native qualification.
+Apple CI uses standard GitHub-hosted ARM64 macOS with cost-aware bounded
+execution. Before each attempt, the execution owner checks fresh included usage,
+records job counts and timeout-based cost, and flags likely overage. Included
+usage is shared and is not reserved; execution may incur standard charges after
+it is consumed. Billing settings remain unchanged, and larger-runner upgrades
+are outside this authorization. Each attempt requires explicit release; failed
+or incomplete attempts do not authorize an unbounded retry sequence. Verify a
+compatible runner image, Xcode, SDK and Simulator runtime before qualification.
+Unavailable compatible tools remain an execution limitation, not permission to
+omit native qualification.
 
 ### Qualification and promotion
 
@@ -114,8 +116,8 @@ proof. Explicit ownership prevents placeholders, ignored tests and feature
 unification from hiding lost execution coverage. Stable aggregate results make
 path routing and failure propagation reviewable. Independent audit failures
 remain actionable without suppressing correctness or fixture evidence. A
-zero-additional-spend Apple policy separates resource authority from proof that
-a runner and its allowance are available.
+bounded Apple cost review separates execution authority from proof that a runner
+is available or qualification has passed.
 
 ## Rejected alternatives
 
