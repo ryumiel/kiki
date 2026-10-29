@@ -1019,6 +1019,61 @@ describe("CoreStateClient fatal error classification", () => {
       h.client.disconnect();
     });
 
+    it.each([
+      "vaicom_state",
+      "vaicom_events",
+    ] as const)("recognizes a covered %s epoch transition using the producer aggregate", (source) => {
+      const h = installHttpHarness();
+      h.client.connect();
+      const stream = h.fireResponse(200);
+      const other =
+        source === "vaicom_state" ? "vaicom_events" : "vaicom_state";
+      const initial = current(10);
+      initial.status[source] = { connected: true, stale: false, epoch: 1 };
+      initial.status[other] = { connected: true, stale: false, epoch: 10 };
+      snapshot(h, initial);
+      const syncing = lifecycle(1, 11, "source_epoch_changed", 2);
+      syncing.source_epoch.vaicom = 10;
+      send(stream, syncing);
+      const transition = lifecycle(2, 12, "source_epoch_changed", 2);
+      transition.payload.source = source;
+      transition.source_epoch.vaicom = 10;
+      send(stream, transition);
+      const fresh = current(12, 2);
+      fresh.status[source] = { connected: true, stale: false, epoch: 2 };
+      fresh.status[other] = { connected: true, stale: false, epoch: 10 };
+      snapshot(h, fresh);
+      expect(fetchCount()).toBe(2);
+      expect(h.client.isSynchronized()).toBe(true);
+      expect(h.client.getState().status[source].epoch).toBe(2);
+      expect(h.client.getLastSeq()).toBe(2);
+      expect(prompt(h)).toContain("10000 lb");
+      const laterSync = lifecycle(3, 13, "source_epoch_changed", 3);
+      laterSync.source_epoch.vaicom = 10;
+      send(stream, laterSync);
+      send(stream, {
+        ...transition,
+        seq: 4,
+        snapshot_seq: 14,
+        source_epoch: { dcs_bios: 3, vaicom: 10, dcs_lua: 0 },
+      });
+      const beforeLater = structuredClone(fresh);
+      beforeLater.revision = 13;
+      beforeLater.status.dcs_bios.epoch = 3;
+      snapshot(h, beforeLater);
+      expect(fetchCount()).toBe(4);
+      expect(h.client.isSynchronized()).toBe(false);
+      const afterLater = structuredClone(beforeLater);
+      afterLater.revision = 14;
+      afterLater.status[source].epoch = 3;
+      snapshot(h, afterLater);
+      expect(fetchCount()).toBe(4);
+      expect(h.client.isSynchronized()).toBe(true);
+      expect(h.client.getLastSeq()).toBe(4);
+      expect(h.client.getState().status[source].epoch).toBe(3);
+      h.client.disconnect();
+    });
+
     it("withholds publication across a buffered resync barrier after newer telemetry", () => {
       const h = installHttpHarness();
       const received = vi.fn();

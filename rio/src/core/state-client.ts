@@ -885,7 +885,16 @@ export class CoreStateClient {
                               source === "vaicom_events"
                             ? frame.source_epoch.vaicom
                             : undefined;
-                    return epoch != null && status.epoch >= epoch;
+                    // The wire VAICOM epoch is the maximum of both sources,
+                    // matching stream.rs source_epoch_from_sources.
+                    const snapshotEpoch =
+                      source === "vaicom_state" || source === "vaicom_events"
+                        ? Math.max(
+                            snapshot.status.vaicom_state.epoch,
+                            snapshot.status.vaicom_events.epoch,
+                          )
+                        : status.epoch;
+                    return epoch != null && snapshotEpoch >= epoch;
                   }
                   default:
                     return false;
