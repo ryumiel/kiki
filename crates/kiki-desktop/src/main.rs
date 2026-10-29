@@ -221,6 +221,156 @@ enum NativeStartupStage {
 }
 
 #[cfg(all(debug_assertions, windows))]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+struct NativeTokenObservation {
+    integrity_rid: Option<u32>,
+    elevated: Option<bool>,
+}
+
+#[cfg(all(debug_assertions, windows))]
+const TOKEN_LABEL_MAX_BYTES: usize = 4096;
+
+#[cfg(all(debug_assertions, windows))]
+fn bounded_token_label_size(bytes: u32) -> Option<usize> {
+    let bytes = usize::try_from(bytes).ok()?;
+    (std::mem::size_of::<windows::Win32::Security::TOKEN_MANDATORY_LABEL>()..=TOKEN_LABEL_MAX_BYTES)
+        .contains(&bytes)
+        .then_some(bytes)
+}
+
+#[cfg(all(debug_assertions, windows))]
+fn decode_token_integrity(storage: &[usize], bytes: usize) -> Option<u32> {
+    use windows::Win32::Security::TOKEN_MANDATORY_LABEL;
+    if bytes > std::mem::size_of_val(storage)
+        || bounded_token_label_size(u32::try_from(bytes).ok()?).is_none()
+    {
+        return None;
+    }
+    // SAFETY: Initialized storage contains a complete label. Copying unaligned
+    // avoids assuming alignment beyond the checked bounds.
+    let label = unsafe {
+        storage
+            .as_ptr()
+            .cast::<TOKEN_MANDATORY_LABEL>()
+            .read_unaligned()
+    };
+    let offset = (label.Label.Sid.0 as usize).checked_sub(storage.as_ptr() as usize)?;
+    if offset < std::mem::size_of::<TOKEN_MANDATORY_LABEL>()
+        || offset % std::mem::align_of::<u32>() != 0
+    {
+        return None;
+    }
+    // SAFETY: bytes is within initialized storage. Never dereference the SID
+    // pointer; validate its offset through slice bounds instead.
+    let data = unsafe { std::slice::from_raw_parts(storage.as_ptr().cast::<u8>(), bytes) };
+    let sid = data.get(offset..offset.checked_add(12)?)?;
+    // Integrity labels have SID form S-1-16-RID: revision 1, one subauthority,
+    // and SECURITY_MANDATORY_LABEL_AUTHORITY. Other shapes remain unknown.
+    if sid[..8] != [1, 1, 0, 0, 0, 0, 0, 16] {
+        return None;
+    }
+    Some(u32::from_le_bytes(sid[8..12].try_into().ok()?))
+}
+
+#[cfg(all(debug_assertions, windows))]
+fn decode_token_elevation(
+    value: windows::Win32::Security::TOKEN_ELEVATION,
+    bytes: u32,
+) -> Option<bool> {
+    (usize::try_from(bytes).ok()? == std::mem::size_of_val(&value))
+        .then_some(value.TokenIsElevated != 0)
+}
+
+#[cfg(all(debug_assertions, windows))]
+fn native_token_observation_with<H>(
+    open: impl FnOnce() -> Option<H>,
+    integrity: impl FnOnce(&H) -> Option<u32>,
+    elevation: impl FnOnce(&H) -> Option<bool>,
+) -> NativeTokenObservation {
+    let Some(handle) = open() else {
+        return NativeTokenObservation::default();
+    };
+    NativeTokenObservation {
+        integrity_rid: integrity(&handle),
+        elevated: elevation(&handle),
+    }
+}
+
+#[cfg(all(debug_assertions, windows))]
+fn current_process_token_observation() -> NativeTokenObservation {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows::Win32::{
+        Foundation::{ERROR_INSUFFICIENT_BUFFER, HANDLE},
+        Security::{
+            GetTokenInformation, TokenElevation, TokenIntegrityLevel, TOKEN_ELEVATION, TOKEN_QUERY,
+        },
+        System::Threading::{GetCurrentProcess, OpenProcessToken},
+    };
+    native_token_observation_with(
+        || {
+            let mut token = HANDLE::default();
+            // SAFETY: Query only this process's primary token. Output is
+            // initialized; successful ownership transfers exactly once.
+            unsafe {
+                OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
+                if token.is_invalid() {
+                    return None;
+                }
+                Some(OwnedHandle::from_raw_handle(token.0))
+            }
+        },
+        |token| {
+            let handle = HANDLE(token.as_raw_handle());
+            let mut required = 0;
+            // SAFETY: Null/zero buffer requests size; required is a live DWORD.
+            let error =
+                unsafe { GetTokenInformation(handle, TokenIntegrityLevel, None, 0, &mut required) }
+                    .err()?;
+            if error.code() != windows::core::HRESULT::from_win32(ERROR_INSUFFICIENT_BUFFER.0) {
+                return None;
+            }
+            let capacity = bounded_token_label_size(required)?;
+            let mut storage = [0usize; TOKEN_LABEL_MAX_BYTES / std::mem::size_of::<usize>()];
+            let mut returned = 0;
+            // SAFETY: Initialized aligned storage covers the bounded request.
+            // OwnedHandle keeps the query-only token alive until decoding ends.
+            unsafe {
+                GetTokenInformation(
+                    handle,
+                    TokenIntegrityLevel,
+                    Some(storage.as_mut_ptr().cast()),
+                    required,
+                    &mut returned,
+                )
+                .ok()?;
+            }
+            let returned = usize::try_from(returned).ok()?;
+            if returned > capacity {
+                return None;
+            }
+            decode_token_integrity(&storage, returned)
+        },
+        |token| {
+            let mut value = TOKEN_ELEVATION::default();
+            let mut returned = 0;
+            // SAFETY: Typed initialized output and size match TOKEN_ELEVATION;
+            // token remains owned and valid. Decode checks returned length.
+            unsafe {
+                GetTokenInformation(
+                    HANDLE(token.as_raw_handle()),
+                    TokenElevation,
+                    Some((&mut value as *mut TOKEN_ELEVATION).cast()),
+                    std::mem::size_of_val(&value) as u32,
+                    &mut returned,
+                )
+                .ok()?;
+            }
+            decode_token_elevation(value, returned)
+        },
+    )
+}
+
+#[cfg(all(debug_assertions, windows))]
 fn selected_cdp_port(value: &str) -> Option<u16> {
     let port = value.strip_prefix("--remote-debugging-port=")?;
     if port.is_empty() || port.len() > 5 || !port.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -232,6 +382,8 @@ fn selected_cdp_port(value: &str) -> Option<u16> {
 #[cfg(all(debug_assertions, windows))]
 fn native_startup_receipt(
     stage: NativeStartupStage,
+    pid: u32,
+    token: Option<NativeTokenObservation>,
     read_env: impl Fn(&str) -> Result<String, std::env::VarError>,
 ) -> String {
     let selected_cdp = read_env("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
@@ -248,8 +400,19 @@ fn native_startup_receipt(
         NativeStartupStage::Preconstruction => ("preconstruction", false),
         NativeStartupStage::SetupReached => ("setup-reached", true),
     };
+    let integrity_rid = token
+        .and_then(|value| value.integrity_rid)
+        .map_or_else(|| "unknown".into(), |rid| rid.to_string());
+    let elevated = token
+        .and_then(|value| value.elevated)
+        .map_or_else(|| "unknown".into(), |value| value.to_string());
+    let token_query = if token.is_some() {
+        "attempted"
+    } else {
+        "not-attempted"
+    };
     format!(
-        "[native-startup] stage={stage} selected_cdp_input={selected_cdp} profile_env={profile_env} configured_api_cdp=9222 setup_reached={setup_reached}"
+        "[native-startup] stage={stage} pid={pid} selected_cdp_input={selected_cdp} profile_env={profile_env} configured_api_cdp=9222 setup_reached={setup_reached} token_query={token_query} integrity_rid={integrity_rid} elevated={elevated}"
     )
 }
 
@@ -257,10 +420,19 @@ fn native_startup_receipt(
 fn emit_native_startup_receipt(
     stage: NativeStartupStage,
     read_env: impl Fn(&str) -> Result<String, std::env::VarError> + std::panic::UnwindSafe,
+    observe_token: impl FnOnce() -> Option<NativeTokenObservation> + std::panic::UnwindSafe,
     emit: impl FnOnce(&str) + std::panic::UnwindSafe,
 ) {
     // Observation must not turn an otherwise successful startup into a failure.
-    let _ = std::panic::catch_unwind(move || emit(&native_startup_receipt(stage, read_env)));
+    let _ = std::panic::catch_unwind(move || {
+        let token = observe_token();
+        emit(&native_startup_receipt(
+            stage,
+            std::process::id(),
+            token,
+            read_env,
+        ));
+    });
 }
 
 #[cfg(all(debug_assertions, windows))]
@@ -268,6 +440,10 @@ fn log_native_startup_receipt(stage: NativeStartupStage) {
     emit_native_startup_receipt(
         stage,
         |key| std::env::var(key),
+        || match stage {
+            NativeStartupStage::Preconstruction => Some(current_process_token_observation()),
+            NativeStartupStage::SetupReached => None,
+        },
         |receipt| log::info!("{receipt}"),
     );
 }
@@ -281,7 +457,6 @@ fn desktop_context() -> tauri::Context<tauri::Wry> {
         for window in &mut context.config_mut().app.windows {
             window.additional_browser_args = Some(DEBUG_WEBVIEW2_BROWSER_ARGUMENTS.to_string());
         }
-        log_native_startup_receipt(NativeStartupStage::Preconstruction);
         context
     }
 
@@ -490,7 +665,12 @@ fn main() {
                 runtime_handler(invoke)
             }
         })
-        .build(desktop_context())
+        .build({
+            let context = desktop_context();
+            #[cfg(all(debug_assertions, windows))]
+            log_native_startup_receipt(NativeStartupStage::Preconstruction);
+            context
+        })
         .expect("error while building tauri application");
 
     let shutdown_guard = Arc::clone(&speech_shutdown_started);
@@ -652,7 +832,7 @@ mod tests {
             ),
             (NativeStartupStage::SetupReached, "setup-reached", true),
         ] {
-            let receipt = native_startup_receipt(stage, |key| {
+            let receipt = native_startup_receipt(stage, 42, None, |key| {
                 Ok(match key {
                     "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS" => {
                         "--remote-debugging-port=54564".into()
@@ -661,7 +841,7 @@ mod tests {
                     _ => panic!("unexpected environment key"),
                 })
             });
-            assert_eq!(receipt, format!("[native-startup] stage={expected_stage} selected_cdp_input=54564 profile_env=present configured_api_cdp=9222 setup_reached={reached}"));
+            assert_eq!(receipt, format!("[native-startup] stage={expected_stage} pid=42 selected_cdp_input=54564 profile_env=present configured_api_cdp=9222 setup_reached={reached} token_query=not-attempted integrity_rid=unknown elevated=unknown"));
             assert!(receipt.len() <= 1024);
             assert!(!receipt.contains("SECRET"));
             assert!(!receipt.contains('\n'));
@@ -677,19 +857,20 @@ mod tests {
             (Err(VarError::NotPresent), "missing"),
             (Err(VarError::NotUnicode("SECRET".into())), "unreadable"),
         ] {
-            let receipt = native_startup_receipt(NativeStartupStage::Preconstruction, |key| {
-                if key == "WEBVIEW2_USER_DATA_FOLDER" {
-                    profile.clone()
-                } else {
-                    Ok("--remote-debugging-port=54564\nSECRET".into())
-                }
-            });
+            let receipt =
+                native_startup_receipt(NativeStartupStage::Preconstruction, 42, None, |key| {
+                    if key == "WEBVIEW2_USER_DATA_FOLDER" {
+                        profile.clone()
+                    } else {
+                        Ok("--remote-debugging-port=54564\nSECRET".into())
+                    }
+                });
             assert!(receipt.contains("selected_cdp_input=unknown"));
             assert!(receipt.contains(&format!("profile_env={expected} ")));
             assert!(!receipt.contains("SECRET"));
             assert!(receipt.len() <= 1024);
         }
-        let receipt = native_startup_receipt(NativeStartupStage::SetupReached, |_| {
+        let receipt = native_startup_receipt(NativeStartupStage::SetupReached, 42, None, |_| {
             Err(VarError::NotPresent)
         });
         assert!(receipt.contains("selected_cdp_input=unknown"));
@@ -701,12 +882,180 @@ mod tests {
         emit_native_startup_receipt(
             NativeStartupStage::Preconstruction,
             |_| panic!("environment observer failure"),
+            || None,
             |_| panic!("must not emit"),
         );
         emit_native_startup_receipt(
             NativeStartupStage::SetupReached,
             |_| Err(std::env::VarError::NotPresent),
+            || None,
             |_| panic!("logger failure"),
+        );
+    }
+
+    #[cfg(all(debug_assertions, windows))]
+    #[test]
+    fn native_token_decoder_checks_bounds_and_sid_shape() {
+        use windows::Win32::Security::{PSID, TOKEN_MANDATORY_LABEL};
+        let mut storage = [0usize; 8];
+        let offset = std::mem::size_of::<TOKEN_MANDATORY_LABEL>();
+        let size = offset + 12;
+        let mut label = TOKEN_MANDATORY_LABEL::default();
+        // SAFETY: Initialized aligned fixture storage fits label and its SID.
+        unsafe {
+            label.Label.Sid = PSID(storage.as_mut_ptr().cast::<u8>().add(offset).cast());
+            storage
+                .as_mut_ptr()
+                .cast::<TOKEN_MANDATORY_LABEL>()
+                .write(label);
+            std::ptr::copy_nonoverlapping(
+                [1u8, 1, 0, 0, 0, 0, 0, 16, 0, 48, 0, 0].as_ptr(),
+                storage.as_mut_ptr().cast::<u8>().add(offset),
+                12,
+            );
+        }
+        assert_eq!(decode_token_integrity(&storage, size), Some(0x3000));
+        for bytes in [
+            0,
+            offset - 1,
+            size - 1,
+            std::mem::size_of_val(&storage) + 1,
+            TOKEN_LABEL_MAX_BYTES + 1,
+        ] {
+            assert_eq!(decode_token_integrity(&storage, bytes), None);
+        }
+        for (index, invalid) in [(0, 2), (1, 0), (1, 2), (7, 5)] {
+            // SAFETY: Only mutate a byte within the initialized fixture SID.
+            let byte = unsafe { storage.as_mut_ptr().cast::<u8>().add(offset + index) };
+            let original = unsafe { *byte };
+            unsafe { *byte = invalid };
+            assert_eq!(decode_token_integrity(&storage, size), None);
+            unsafe { *byte = original };
+        }
+        for pointer in [
+            0usize,
+            storage.as_ptr() as usize,
+            storage.as_ptr() as usize - 1,
+            storage.as_ptr() as usize + offset + 1,
+            usize::MAX,
+        ] {
+            // SAFETY: Store but never dereference deliberately invalid pointers.
+            unsafe {
+                (*storage.as_mut_ptr().cast::<TOKEN_MANDATORY_LABEL>())
+                    .Label
+                    .Sid = PSID(pointer as *mut _)
+            };
+            assert_eq!(decode_token_integrity(&storage, size), None);
+        }
+    }
+
+    #[cfg(all(debug_assertions, windows))]
+    #[test]
+    fn native_token_decoder_checks_sizes_and_elevation_independently() {
+        use windows::Win32::Security::TOKEN_ELEVATION;
+        assert_eq!(bounded_token_label_size(0), None);
+        assert_eq!(
+            bounded_token_label_size(TOKEN_LABEL_MAX_BYTES as u32 + 1),
+            None
+        );
+        assert_eq!(
+            bounded_token_label_size(TOKEN_LABEL_MAX_BYTES as u32),
+            Some(TOKEN_LABEL_MAX_BYTES)
+        );
+        let bytes = std::mem::size_of::<TOKEN_ELEVATION>() as u32;
+        assert_eq!(
+            decode_token_elevation(TOKEN_ELEVATION { TokenIsElevated: 0 }, bytes),
+            Some(false)
+        );
+        assert_eq!(
+            decode_token_elevation(TOKEN_ELEVATION { TokenIsElevated: 1 }, bytes),
+            Some(true)
+        );
+        assert_eq!(
+            decode_token_elevation(TOKEN_ELEVATION { TokenIsElevated: 1 }, bytes - 1),
+            None
+        );
+    }
+
+    #[cfg(all(debug_assertions, windows))]
+    #[test]
+    fn native_token_observation_releases_handles_on_success_failure_and_unwind() {
+        use std::cell::Cell;
+        struct Handle<'a>(&'a Cell<usize>);
+        impl Drop for Handle<'_> {
+            fn drop(&mut self) {
+                self.0.set(self.0.get() + 1);
+            }
+        }
+        let closed = Cell::new(0);
+        for (rid, elevated) in [(Some(0x3000), None), (None, Some(false)), (None, None)] {
+            let result =
+                native_token_observation_with(|| Some(Handle(&closed)), |_| rid, |_| elevated);
+            assert_eq!(
+                result,
+                NativeTokenObservation {
+                    integrity_rid: rid,
+                    elevated
+                }
+            );
+        }
+        assert_eq!(closed.get(), 3);
+        assert_eq!(
+            native_token_observation_with(
+                || None::<Handle<'_>>,
+                |_| panic!("no handle"),
+                |_| panic!("no handle")
+            ),
+            NativeTokenObservation::default()
+        );
+        assert_eq!(closed.get(), 3);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            native_token_observation_with(
+                || Some(Handle(&closed)),
+                |_| panic!("observer failure"),
+                |_| None,
+            )
+        }));
+        assert!(result.is_err());
+        assert_eq!(closed.get(), 4);
+    }
+
+    #[cfg(all(debug_assertions, windows))]
+    #[test]
+    fn native_token_receipt_bounds_unknowns_and_contains_observer_failure() {
+        for token in [
+            NativeTokenObservation::default(),
+            NativeTokenObservation {
+                integrity_rid: Some(u32::MAX),
+                elevated: Some(false),
+            },
+        ] {
+            let receipt = native_startup_receipt(
+                NativeStartupStage::Preconstruction,
+                u32::MAX,
+                Some(token),
+                |_| Err(std::env::VarError::NotPresent),
+            );
+            assert!(receipt.contains("token_query=attempted"));
+            assert!(receipt.contains(&format!(
+                "integrity_rid={}",
+                token
+                    .integrity_rid
+                    .map_or_else(|| "unknown".into(), |rid| rid.to_string())
+            )));
+            assert!(receipt.contains(&format!(
+                "elevated={}",
+                token
+                    .elevated
+                    .map_or_else(|| "unknown".into(), |value| value.to_string())
+            )));
+            assert!(receipt.len() <= 1024);
+        }
+        emit_native_startup_receipt(
+            NativeStartupStage::Preconstruction,
+            |_| Err(std::env::VarError::NotPresent),
+            || panic!("token observer failure"),
+            |_| panic!("must not emit"),
         );
     }
 
