@@ -92,8 +92,12 @@ refuse ambient CDP/data reuse and fail on uncertain cleanup. Native setup
 reserves run-specific frontend/CDP/HMR endpoints and verifies their owned
 process identities before network interaction. An IPC-gated separate-console
 launcher establishes root ownership before application child startup. Ordinary
-development retains its frontend port, while fixed application endpoints and
-data still require serialized qualification. The
+development retains its frontend port, while fixed application endpoints
+still require serialized qualification. Native setup can exclusively create a
+fresh path selected by the existing `KIKI_DATA_DIR` setting; its default remains
+checkout-local. This does not protect unrelated checkout data from the existing
+workspace `git clean` steps: their preservation policy is a separate obligation.
+The
 [desktop testing guidance](../../desktop/README.md#testing) owns invocation and
 failure/interruption proof, including coexistence with an unrelated development
 server. Native persistence,

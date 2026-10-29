@@ -233,18 +233,30 @@ npx --no-install playwright test --config e2e/playwright.config.ts e2e/specs/ptt
 ```
 
 The native [setup](e2e/global-setup.ts) reserves distinct run-specific loopback
-ports for the frontend, CDP and HMR, and exclusively creates the checkout's
-development data directory. Ordinary development keeps its configured port.
+ports for the frontend, CDP and HMR, and exclusively creates its data directory.
+By default it selects the checkout's `.kiki-dev`; an existing directory is
+refused. To leave unrelated checkout data untouched, set the existing
+`KIKI_DATA_DIR` variable to a fresh absolute path before starting qualification.
+The parent must already exist, but do not create the selected directory: setup
+creates it exclusively and refuses any existing target. Choose a trusted parent
+outside the checkout and CI automatic-cleanup locations so uncertain cleanup
+can retain the evidence. Blank or absent overrides keep the default refusal.
+The app reports `custom` mode for this override, so the `DEV` badge is not shown;
+its data-path precedence remains the existing application behavior.
+Ordinary development keeps its configured port.
 The selected endpoints and launch phases are recorded in
 `desktop/test-results/native-endpoints.json`. Socket reservations are held
 until launch; a subsequent bind race fails rather than adopting an unrelated
 listener or falling back to a default port. Every selected listener must match
 a captured owned PID and UTC creation identity before readiness HTTP or CDP
-interaction. It never reuses an ambient app or removes pre-existing data. Use a clean isolated
-checkout: qualification refuses an existing `.kiki-dev` directory. A unique
-WebView2 profile, forced checkout-local Cargo target and development mode bind
-the launched app to that checkout; CDP listener identity and the app's bootstrap
-configuration path must match the owned launch. Each native test reloads the
+interaction. It never reuses an ambient app or removes pre-existing data.
+A unique WebView2 profile and forced checkout-local Cargo target bind the
+launched app to that checkout; CDP listener identity and the app's bootstrap
+configuration path must match the owned launch and selected data directory.
+Owned data and the profile are removed only after confirmed process shutdown;
+uncertainty retains them and fails qualification. Selecting external test data
+does not protect old checkout data from CI workspace cleanup; that cleanup must
+preserve unrelated data independently. Each native test reloads the
 owned page, awaits navigation to the allocated origin and bootstrap hydration,
 and resets PTT listening in teardown.
 
@@ -263,8 +275,8 @@ grant before creating application children. Setup captures its exact root
 identity first. Its hidden separate console keeps a runner Ctrl+C from
 destroying the launcher before runner-owned cleanup can join startup and stop
 the owned tree. Missing ownership or uncertain shutdown still fails and retains
-resources. Fixed application endpoints and the development data directory
-remain serialized; frontend port isolation does not establish parallel native
+resources. Fixed application endpoints still require serialized qualification;
+frontend port isolation does not establish parallel native
 qualification.
 
 Both configurations record every attempt, disable automatic retries, and write

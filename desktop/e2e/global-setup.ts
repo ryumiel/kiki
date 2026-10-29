@@ -2,7 +2,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { mkdir, mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 
 function cdpUrl(): string {
   const url = process.env.CDP_ENDPOINT_URL;
@@ -160,14 +160,30 @@ async function recordNativePhase(
   await writeFile(join(RESULTS_DIR, "native-endpoints.json"), record);
 }
 
+export async function createOwnedDataDirectory(
+  defaultDataDir: string,
+  customDataDir?: string,
+): Promise<string> {
+  let dataDir = defaultDataDir;
+  if (customDataDir?.trim()) {
+    if (!isAbsolute(customDataDir))
+      throw new Error("Native qualification KIKI_DATA_DIR must be absolute");
+    dataDir = resolve(customDataDir);
+  }
+  await mkdir(dataDir);
+  return dataDir;
+}
+
 async function createLaunchResources(): Promise<LaunchResources> {
   await mkdir(RESULTS_DIR, { recursive: true });
   await Promise.all([
     writeFile(STDOUT_LOG_PATH, ""),
     writeFile(STDERR_LOG_PATH, ""),
   ]);
-  const dataDir = resolve(process.cwd(), "../.kiki-dev");
-  await mkdir(dataDir);
+  const dataDir = await createOwnedDataDirectory(
+    resolve(process.cwd(), "../.kiki-dev"),
+    process.env.KIKI_DATA_DIR,
+  );
   let profileDir: string | undefined;
   let endpoints: NativeEndpoints | undefined;
   try {
@@ -195,7 +211,10 @@ async function createLaunchResources(): Promise<LaunchResources> {
   }
 }
 
-async function startTauriDev(resources: LaunchResources): Promise<TauriLaunch> {
+export async function startTauriDev(
+  resources: LaunchResources,
+  operations = { spawnNative: spawn, snapshotOwnedProcessTree },
+): Promise<TauriLaunch> {
   // Use the project's pinned CLI, while keeping workspace discovery at the root.
   const repoRoot = resolve(process.cwd(), "..");
   const cliPath = join(
@@ -209,7 +228,9 @@ async function startTauriDev(resources: LaunchResources): Promise<TauriLaunch> {
     try {
       if (!resources.endpoints)
         throw new Error("Missing native endpoint reservation");
-      const tauriProcess = spawn(
+      if (!resources.dataDir)
+        throw new Error("Missing owned native data directory");
+      const tauriProcess = operations.spawnNative(
         process.execPath,
         [
           resolve(process.cwd(), "e2e/native-launcher.mjs"),
@@ -231,7 +252,7 @@ async function startTauriDev(resources: LaunchResources): Promise<TauriLaunch> {
           env: {
             ...process.env,
             KIKI_DISABLE_JOYSTICK_LISTENER: "1",
-            KIKI_DATA_DIR: "",
+            KIKI_DATA_DIR: resources.dataDir,
             KIKI_DEV: "1",
             CARGO_TARGET_DIR: join(repoRoot, "target"),
             WEBVIEW2_USER_DATA_FOLDER: resources.profileDir,
@@ -263,7 +284,7 @@ async function startTauriDev(resources: LaunchResources): Promise<TauriLaunch> {
             "Owned native application launcher exited before teardown",
           );
       });
-      await snapshotOwnedProcessTree(launch);
+      await operations.snapshotOwnedProcessTree(launch);
       return launch;
     } finally {
       try {

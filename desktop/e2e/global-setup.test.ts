@@ -1,19 +1,35 @@
-import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import {
+  type ChildProcess,
+  execFileSync,
+  type SpawnOptions,
+  spawn,
+} from "node:child_process";
 import { EventEmitter } from "node:events";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
-import { dirname, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   cleanupLaunch,
   createNativeLifecycle,
+  createOwnedDataDirectory,
   grantNativeStartup,
   nativeListenersReady,
   probeOwnedLaunchReadiness,
   requireAvailablePort,
   reserveNativeEndpoints,
   snapshotOwnedProcessTree,
+  startTauriDev,
   stopProcessTree,
   type TauriLaunch,
   terminateValidatedTrackedProcesses,
@@ -549,6 +565,132 @@ describe("owned E2E process cleanup", () => {
       );
     },
   );
+});
+
+describe("owned native data directory", () => {
+  let fixtureRoot: string;
+  beforeEach(async () => {
+    fixtureRoot = await mkdtemp(join(tmpdir(), "kiki-e2e-data-test-"));
+  });
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    expect(dirname(fixtureRoot)).toBe(resolve(tmpdir()));
+    await rm(fixtureRoot, { recursive: true, force: true });
+  });
+
+  it.each([
+    undefined,
+    "",
+    "  ",
+  ])("keeps the default directory for an absent or blank override (%s)", async (customDataDir) => {
+    const dataDir = join(fixtureRoot, ".kiki-dev");
+    expect(await createOwnedDataDirectory(dataDir, customDataDir)).toBe(
+      dataDir,
+    );
+    expect((await stat(dataDir)).isDirectory()).toBe(true);
+  });
+
+  it("rejects a relative custom directory before creating data", async () => {
+    const defaultDataDir = join(fixtureRoot, ".kiki-dev");
+    await expect(
+      createOwnedDataDirectory(defaultDataDir, "relative-data"),
+    ).rejects.toThrow("absolute");
+    await expect(stat(defaultDataDir)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
+
+  it("owns only fresh custom data and retains it on uncertain shutdown", async () => {
+    const defaultDataDir = join(fixtureRoot, ".kiki-dev");
+    await mkdir(defaultDataDir);
+    const sentinel = join(defaultDataDir, "unrelated-data");
+    await writeFile(sentinel, "preserve");
+    const customDataDir = join(fixtureRoot, "custom data");
+    const dataDir = await createOwnedDataDirectory(
+      defaultDataDir,
+      customDataDir,
+    );
+    expect(dataDir).toBe(customDataDir);
+    const profileDir = await mkdtemp(join(fixtureRoot, "owned-profile-"));
+    const launch = { ...fakeLaunch(), dataDir, profileDir };
+    const remove = vi.fn(async (target: string) => {
+      expect([dataDir, profileDir]).toContain(target);
+      await rm(target, { recursive: true, force: true });
+    });
+    await expect(
+      cleanupLaunch(launch, {
+        stopProcessTree: async () => ({ stopped: false }),
+        removeOwnedProfile: remove,
+      }),
+    ).rejects.toThrow("cleanup failed");
+    expect(remove).not.toHaveBeenCalled();
+    expect((await stat(dataDir)).isDirectory()).toBe(true);
+    expect((await stat(profileDir)).isDirectory()).toBe(true);
+    await cleanupLaunch(launch, {
+      stopProcessTree: async () => ({ stopped: true }),
+      removeOwnedProfile: remove,
+    });
+    await expect(stat(dataDir)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(stat(profileDir)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readFile(sentinel, "utf8")).toBe("preserve");
+  });
+
+  it("refuses existing custom data without adopting or deleting it", async () => {
+    const defaultDataDir = join(fixtureRoot, ".kiki-dev");
+    const customDataDir = join(fixtureRoot, "existing-custom");
+    await mkdir(customDataDir);
+    const sentinel = join(customDataDir, "unrelated-data");
+    await writeFile(sentinel, "preserve");
+    await expect(
+      createOwnedDataDirectory(defaultDataDir, customDataDir),
+    ).rejects.toMatchObject({ code: "EEXIST" });
+    expect(await readFile(sentinel, "utf8")).toBe("preserve");
+    await expect(stat(defaultDataDir)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
+
+  it("still refuses existing default data without an override", async () => {
+    const defaultDataDir = join(fixtureRoot, ".kiki-dev");
+    await mkdir(defaultDataDir);
+    const sentinel = join(defaultDataDir, "unrelated-data");
+    await writeFile(sentinel, "preserve");
+    await expect(
+      createOwnedDataDirectory(defaultDataDir),
+    ).rejects.toMatchObject({
+      code: "EEXIST",
+    });
+    expect(await readFile(sentinel, "utf8")).toBe("preserve");
+  });
+
+  it("forwards the owned directory instead of an ambient app-data setting", async () => {
+    vi.stubEnv("KIKI_DATA_DIR", join(fixtureRoot, "unrelated-ambient-data"));
+    const dataDir = join(fixtureRoot, "owned data");
+    await mkdir(dataDir);
+    const resources = {
+      ...fakeLaunch(),
+      dataDir,
+      stdoutLogPath: join(fixtureRoot, "stdout.log"),
+      stderrLogPath: join(fixtureRoot, "stderr.log"),
+    };
+    const child = Object.assign(new EventEmitter(), {
+      pid: 4242,
+      exitCode: null,
+    }) as ChildProcess;
+    const spawnNative = vi.fn(
+      (_command: string, _args: string[], _options: SpawnOptions) => child,
+    );
+    const launch = await startTauriDev(resources, {
+      spawnNative: spawnNative as unknown as typeof spawn,
+      snapshotOwnedProcessTree: async () => undefined,
+    });
+    expect(spawnNative).toHaveBeenCalledOnce();
+    expect(spawnNative.mock.calls[0][2].env).toMatchObject({
+      KIKI_DATA_DIR: dataDir,
+      KIKI_DEV: "1",
+    });
+    expect(launch.dataDir).toBe(dataDir);
+  });
 });
 
 describe("qualification ownership failures", () => {
