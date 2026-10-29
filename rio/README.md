@@ -429,7 +429,12 @@ npm --prefix rio run test:offline-remote
 ```
 
 The [runner](tests/sim/native-client.ts) first builds the existing Rust client
-test executable with `--no-default-features` and two Cargo jobs. It exercises
+test executable with `--no-default-features` and two Cargo jobs. Its bounded build
+environment preserves the caller's selected Xcode, offline, incremental-build
+and compiler-wrapper controls, including intentional empty wrapper overrides.
+The [Apple workload](../docs/ci/pipeline-architecture.md#apple-qualification-workload)
+sets those controls for its no-wrapper baseline. Unrelated ambient credential
+variables are not inherited by Cargo. It exercises
 General against the production Rio process and a separately controlled production
 gateway/session with the deterministic native provider. This phase starts no
 Core or simulated Core, supplies no Core authentication token, and counts any
