@@ -1142,7 +1142,15 @@ the preceding batch. HTTP/SSE publication checks the two-second source freshness
 window; a periodic runtime tick also invalidates cached world-model readings.
 Raw diagnostics remain present with unavailable status. Reconnect invalidates
 receipts and reloads source checks; aircraft identity changes discard older
-cockpit receipts. A complete latest record is not an atomic simulator frame.
+cockpit receipts. Passive gauge capture uses the same ingestion coordinator and
+active exporter catalog: an F-14B to other aircraft to F-14B transition requires
+fresh completed receipts even within the runtime two-second receipt timeout (`SOURCE_STALE_AFTER_SECS`). Capture now shares this
+limit instead of the standalone parser's former five seconds. Old bytes may remain
+in parser memory but cannot qualify readings. Completed records before the identity
+boundary and records incomplete at the boundary do not establish new-session
+receipts; completed following records can. Capture retains its per-output JSONL
+arrays and fails startup on required source/catalog load errors.
+A complete latest record is not an atomic simulator frame.
 
 Rio preserves the gauge batch in its state cache and clears it when an older
 Core omits it. Disconnects and fatal transport failures withdraw numeric readings

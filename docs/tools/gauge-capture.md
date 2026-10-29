@@ -4,7 +4,8 @@
 
 [capture-gauges.ps1](../../scripts/dcs/capture-gauges.ps1) records passive DCS-BIOS
 packets and source-bound diagnostic readings using the production `kiki-dcs`
-parser. It sends no cockpit commands and changes no DCS or exporter files.
+ingestion coordinator and reconstruction layer. It sends no cockpit commands
+and changes no DCS or exporter files.
 The [evidence guide](../knowledge/f14-gauge-reconstruction.md) explains current
 coverage and calibration limits.
 
@@ -52,9 +53,17 @@ The source profile's per-output specification preserves catalog index, suffix,
 type, address, mask, shift and maximum. Missing, invalid, stale or incompatible
 readings have a null engineering value and a reason. Raw values can remain
 available when only interpretation is incompatible. Receipt provenance expires
-after five seconds without a completed protocol update; unchanged fields remain
-initialized while valid delta traffic continues. The capture cannot identify UDP
-packet loss or certify visual synchronization merely from receive timestamps.
+after two seconds without a completed protocol update, using the runtime
+`SOURCE_STALE_AFTER_SECS` limit; unchanged fields remain initialized while valid delta traffic continues. This replaces the standalone
+parser's former five-second capture timeout. Aircraft identity changes discard
+older cockpit receipts through the production ingestion coordinator. Returning to
+F-14B requires fresh completed updates; retained memory bytes cannot qualify a
+reading. Completed records before the identity boundary and records incomplete
+at that boundary cannot supply the new session's receipts. Completed records
+after the boundary can qualify normally. Required source or catalog load errors
+fail capture before a successful session is emitted.
+The capture cannot identify UDP packet loss or certify visual synchronization
+merely from receive timestamps.
 
 Record aircraft variant, mode, altitude, speed, power/test state, selector and
 setpoint settings alongside each observation. Add a timestamped cockpit image or
@@ -72,6 +81,10 @@ as captured cockpit evidence. Use this capture tool for reconstruction work.
 
 ## Verification
 
+Run `cargo test -p kiki-dcs --example gauge_capture` for capture receipt lifecycle,
+runtime two-second expiry, startup failure and output compatibility checks. These
+use synthetic protocol records and deliberately incompatible DCS sources to test receipt qualification,
+not calibrated engineering readings.
 Run `cargo test -p kiki-dcs --lib` for decoding and reconstruction checks.
 Run `cargo test -p kiki-runtime --example replay_gauges` for offline replay input
 checks and `./scripts/dcs/capture-gauges.test.ps1` in Windows PowerShell 5.1 and
