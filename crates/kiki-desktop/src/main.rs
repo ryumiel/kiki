@@ -213,6 +213,65 @@ fn admit_local_network(
 const DEBUG_WEBVIEW2_BROWSER_ARGUMENTS: &str =
     "--remote-debugging-port=9222 --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
 
+#[cfg(all(debug_assertions, windows))]
+#[derive(Clone, Copy)]
+enum NativeStartupStage {
+    Preconstruction,
+    SetupReached,
+}
+
+#[cfg(all(debug_assertions, windows))]
+fn selected_cdp_port(value: &str) -> Option<u16> {
+    let port = value.strip_prefix("--remote-debugging-port=")?;
+    if port.is_empty() || port.len() > 5 || !port.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    port.parse::<u16>().ok().filter(|port| *port != 0)
+}
+
+#[cfg(all(debug_assertions, windows))]
+fn native_startup_receipt(
+    stage: NativeStartupStage,
+    read_env: impl Fn(&str) -> Result<String, std::env::VarError>,
+) -> String {
+    let selected_cdp = read_env("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
+        .ok()
+        .and_then(|value| selected_cdp_port(&value))
+        .map_or_else(|| "unknown".to_string(), |port| port.to_string());
+    let profile_env = match read_env("WEBVIEW2_USER_DATA_FOLDER") {
+        Ok(value) if value.is_empty() => "empty",
+        Ok(_) => "present",
+        Err(std::env::VarError::NotPresent) => "missing",
+        Err(std::env::VarError::NotUnicode(_)) => "unreadable",
+    };
+    let (stage, setup_reached) = match stage {
+        NativeStartupStage::Preconstruction => ("preconstruction", false),
+        NativeStartupStage::SetupReached => ("setup-reached", true),
+    };
+    format!(
+        "[native-startup] stage={stage} selected_cdp_input={selected_cdp} profile_env={profile_env} configured_api_cdp=9222 setup_reached={setup_reached}"
+    )
+}
+
+#[cfg(all(debug_assertions, windows))]
+fn emit_native_startup_receipt(
+    stage: NativeStartupStage,
+    read_env: impl Fn(&str) -> Result<String, std::env::VarError> + std::panic::UnwindSafe,
+    emit: impl FnOnce(&str) + std::panic::UnwindSafe,
+) {
+    // Observation must not turn an otherwise successful startup into a failure.
+    let _ = std::panic::catch_unwind(move || emit(&native_startup_receipt(stage, read_env)));
+}
+
+#[cfg(all(debug_assertions, windows))]
+fn log_native_startup_receipt(stage: NativeStartupStage) {
+    emit_native_startup_receipt(
+        stage,
+        |key| std::env::var(key),
+        |receipt| log::info!("{receipt}"),
+    );
+}
+
 fn desktop_context() -> tauri::Context<tauri::Wry> {
     let context = tauri::generate_context!();
 
@@ -222,6 +281,7 @@ fn desktop_context() -> tauri::Context<tauri::Wry> {
         for window in &mut context.config_mut().app.windows {
             window.additional_browser_args = Some(DEBUG_WEBVIEW2_BROWSER_ARGUMENTS.to_string());
         }
+        log_native_startup_receipt(NativeStartupStage::Preconstruction);
         context
     }
 
@@ -262,6 +322,9 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .manage(bootstrap)
         .setup(move |app| {
+            // Configured WebViews have been created; debugger readiness is still unknown.
+            #[cfg(all(debug_assertions, windows))]
+            log_native_startup_receipt(NativeStartupStage::SetupReached);
             let preflight_network = admit_local_network(
                 deployment_mode,
                 kiki_core::bootstrap::resolve_network_config,
@@ -548,6 +611,103 @@ mod tests {
         assert!(context.config().app.windows.iter().all(|window| {
             window.additional_browser_args.as_deref() == Some(DEBUG_WEBVIEW2_BROWSER_ARGUMENTS)
         }));
+    }
+
+    #[cfg(all(debug_assertions, windows))]
+    #[test]
+    fn native_startup_receipt_accepts_only_one_bounded_cdp_switch() {
+        for port in [1, 54564, u16::MAX] {
+            assert_eq!(
+                selected_cdp_port(&format!("--remote-debugging-port={port}")),
+                Some(port)
+            );
+        }
+        for value in [
+            "",
+            "--remote-debugging-port=",
+            "--remote-debugging-port=0",
+            "--remote-debugging-port=65536",
+            "--remote-debugging-port=000001",
+            "--remote-debugging-port=-1",
+            "--remote-debugging-port=+1",
+            "--remote-debugging-port=５４５６４",
+            " --remote-debugging-port=54564",
+            "--remote-debugging-port=54564 ",
+            "--remote-debugging-port=\"54564\"",
+            "--remote-debugging-port=9222 --remote-debugging-port=54564",
+            "--token=SECRET --remote-debugging-port=54564",
+        ] {
+            assert_eq!(selected_cdp_port(value), None);
+        }
+    }
+
+    #[cfg(all(debug_assertions, windows))]
+    #[test]
+    fn native_startup_receipt_redacts_values_and_reports_stage() {
+        for (stage, expected_stage, reached) in [
+            (
+                NativeStartupStage::Preconstruction,
+                "preconstruction",
+                false,
+            ),
+            (NativeStartupStage::SetupReached, "setup-reached", true),
+        ] {
+            let receipt = native_startup_receipt(stage, |key| {
+                Ok(match key {
+                    "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS" => {
+                        "--remote-debugging-port=54564".into()
+                    }
+                    "WEBVIEW2_USER_DATA_FOLDER" => "C:\\private\\SECRET\nINJECTED".repeat(10000),
+                    _ => panic!("unexpected environment key"),
+                })
+            });
+            assert_eq!(receipt, format!("[native-startup] stage={expected_stage} selected_cdp_input=54564 profile_env=present configured_api_cdp=9222 setup_reached={reached}"));
+            assert!(receipt.len() <= 1024);
+            assert!(!receipt.contains("SECRET"));
+            assert!(!receipt.contains('\n'));
+        }
+    }
+
+    #[cfg(all(debug_assertions, windows))]
+    #[test]
+    fn native_startup_receipt_preserves_unknown_and_profile_presence_states() {
+        use std::env::VarError;
+        for (profile, expected) in [
+            (Ok(String::new()), "empty"),
+            (Err(VarError::NotPresent), "missing"),
+            (Err(VarError::NotUnicode("SECRET".into())), "unreadable"),
+        ] {
+            let receipt = native_startup_receipt(NativeStartupStage::Preconstruction, |key| {
+                if key == "WEBVIEW2_USER_DATA_FOLDER" {
+                    profile.clone()
+                } else {
+                    Ok("--remote-debugging-port=54564\nSECRET".into())
+                }
+            });
+            assert!(receipt.contains("selected_cdp_input=unknown"));
+            assert!(receipt.contains(&format!("profile_env={expected} ")));
+            assert!(!receipt.contains("SECRET"));
+            assert!(receipt.len() <= 1024);
+        }
+        let receipt = native_startup_receipt(NativeStartupStage::SetupReached, |_| {
+            Err(VarError::NotPresent)
+        });
+        assert!(receipt.contains("selected_cdp_input=unknown"));
+    }
+
+    #[cfg(all(debug_assertions, windows))]
+    #[test]
+    fn native_startup_receipt_observer_failures_do_not_escape() {
+        emit_native_startup_receipt(
+            NativeStartupStage::Preconstruction,
+            |_| panic!("environment observer failure"),
+            |_| panic!("must not emit"),
+        );
+        emit_native_startup_receipt(
+            NativeStartupStage::SetupReached,
+            |_| Err(std::env::VarError::NotPresent),
+            |_| panic!("logger failure"),
+        );
     }
 
     const TEST_OPUS: &[u8] = include_bytes!("tests/fixtures/test_voice_sample.opus");
