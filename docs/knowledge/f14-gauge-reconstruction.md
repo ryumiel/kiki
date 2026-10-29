@@ -1167,4 +1167,13 @@ cargo run -p kiki-runtime --example replay_gauges -- <BIOS-root> <DCS-root> <cap
 
 Replay checks serialized raw evidence, units, source identity, empirical and
 extrapolated engine estimates, silent-stream expiry and replacement by legacy telemetry. Source files
-are only read. The capture tool runbook describes how to obtain capture files.
+are only read. Replay preserves recorded intervals, including timestamped
+snapshot/end silence, so it takes approximately the recorded duration plus
+processing overhead. The existing runtime clocks determine receipt expiry;
+replay neither compresses gaps nor substitutes its own freshness threshold.
+Packet timestamps are required nonnegative integers in monotonic order (equal
+values are allowed). Supplied non-packet timestamps are validated consistently;
+malformed records fail with line context rather than producing a success report.
+The report aggregates historical readings and does not certify their final
+freshness. The [capture runbook](../tools/gauge-capture.md) describes input
+compatibility, timing validation and how to obtain capture files.

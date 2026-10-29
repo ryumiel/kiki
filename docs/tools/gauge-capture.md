@@ -48,6 +48,19 @@ LFS does not perform Git text normalization. Runtime mapping profiles and small
 derived geometry tables remain ordinary reviewable JSON in Git.
 Replay rejects malformed packet hex with a capture line number, including odd
 length, non-ASCII, and invalid hexadecimal digits, rather than panicking.
+Packet records require `elapsed_ms` as a nonnegative integer representable as
+`u64`; timestamps must not move backward, and equal timestamps are valid.
+Supplied timestamps on other records, including snapshots and the final record,
+follow the same validation and preserve known trailing silence. Untimed
+non-packet records add no delay and never refresh receipts. Malformed records or
+timing fail with a capture line number and no successful replay report.
+
+Replay waits each recorded interval before delivering the packet through the
+runtime. It takes approximately the recorded duration plus processing overhead;
+it does not compress long gaps or catch up after processing. The runtime and
+world model apply their existing freshness policies. The report's `readings`
+map aggregates values observed throughout the recording, so it is not proof
+that those readings remain fresh at the end.
 
 The source profile's per-output specification preserves catalog index, suffix,
 type, address, mask, shift and maximum. Missing, invalid, stale or incompatible
@@ -87,7 +100,8 @@ use synthetic protocol records and deliberately incompatible DCS sources to test
 not calibrated engineering readings.
 Run `cargo test -p kiki-dcs --lib` for decoding and reconstruction checks.
 Run `cargo test -p kiki-runtime --example replay_gauges` for offline replay input
-checks and `./scripts/dcs/capture-gauges.test.ps1` in Windows PowerShell 5.1 and
+checks, paced receipt expiry/recovery and timestamped trailing silence. Run
+`./scripts/dcs/capture-gauges.test.ps1` in Windows PowerShell 5.1 and
 PowerShell 7 for capture failure cleanup and UTF-8/LF serialization checks. The
 PowerShell test mocks the producer; it does not exercise native-process output
 decoding or live DCS transport.
