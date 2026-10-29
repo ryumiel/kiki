@@ -12,7 +12,6 @@ import {
   nativeListenersReady,
   probeOwnedLaunchReadiness,
   requireAvailablePort,
-  requireOwnedCdp,
   reserveNativeEndpoints,
   snapshotOwnedProcessTree,
   stopProcessTree,
@@ -570,26 +569,6 @@ describe("qualification ownership failures", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
-  it("rejects a foreign CDP listener even when the owned root is alive", async () => {
-    const launch = fakeLaunch();
-    const query = vi
-      .fn()
-      .mockResolvedValueOnce("4242|root-created\n4243|child-created")
-      .mockResolvedValueOnce("9999|foreign-created");
-    await expect(requireOwnedCdp(launch, query, "win32")).rejects.toThrow(
-      "not part of the captured owned application tree",
-    );
-  });
-  it("accepts only a captured CDP process identity", async () => {
-    const launch = fakeLaunch();
-    const query = vi
-      .fn()
-      .mockResolvedValueOnce("4242|root-created\n4243|child-created")
-      .mockResolvedValueOnce("4243|child-created");
-    await expect(
-      requireOwnedCdp(launch, query, "win32"),
-    ).resolves.toBeUndefined();
-  });
   it("fails qualification and preserves data on uncertain shutdown", async () => {
     const launch = { ...fakeLaunch(), dataDir: "owned-data" };
     const remove = vi.fn();
@@ -784,34 +763,57 @@ describe("per-run native endpoints and startup grant", () => {
     await grantNativeStartup(launch, () => false);
     expect(send).toHaveBeenCalledTimes(1);
   });
-  it("requires all three exact owned listener identities before readiness", async () => {
+  it("fresh listener proof accounts for children born after the prior snapshot without adopting foreign identities", async () => {
     const endpoints = await reserveNativeEndpoints();
     try {
       const launch = { ...fakeLaunch(), endpoints };
-      launch.ownedProcesses.set("4242|root-created", {
-        pid: 4242,
-        creationDate: "root-created",
-      });
-      const line = (port: number, identity = "4242|root-created") =>
-        `${port}|${identity}`;
-      await expect(nativeListenersReady(launch, async () => "")).resolves.toBe(
-        false,
+      launch.rootProcessIdentity = { pid: 4242, creationDate: "root-created" };
+      launch.ownedProcesses.set(
+        "4242|root-created",
+        launch.rootProcessIdentity,
       );
+      expect(launch.ownedProcesses.has("4343|new-child-created")).toBe(false);
+      const line = (
+        port: number,
+        identity = "4242|root-created",
+        status = "OWNED",
+      ) =>
+        `PROCESS|4242|root-created\nPROCESS|4343|new-child-created\n${status}|${port}|${identity}`;
+      await expect(
+        nativeListenersReady(launch, async () => "PROCESS|4242|root-created"),
+      ).resolves.toBe(false);
       await expect(
         nativeListenersReady(launch, async () => line(endpoints.frontendPort)),
       ).resolves.toBe(false);
       await expect(
         nativeListenersReady(launch, async () =>
-          line(endpoints.cdpPort, "4242|reused-created"),
+          line(endpoints.cdpPort, "9999|foreign-created", "FOREIGN"),
         ),
       ).rejects.toThrow("captured owned");
       await expect(
         nativeListenersReady(launch, async () =>
-          [endpoints.frontendPort, endpoints.cdpPort, endpoints.hmrPort]
-            .map((port) => line(port))
-            .join("\n"),
+          line(endpoints.cdpPort, "4242|reused-created"),
         ),
+      ).rejects.toThrow("captured owned");
+      const rows = [
+        line(endpoints.frontendPort),
+        line(endpoints.hmrPort),
+        line(endpoints.cdpPort, "4343|new-child-created"),
+      ].join("\n");
+      await expect(
+        nativeListenersReady(launch, async () => rows),
       ).resolves.toBe(true);
+      expect(launch.ownedProcesses.has("4343|new-child-created")).toBe(true);
+      await expect(
+        nativeListenersReady(launch, async () =>
+          line(endpoints.cdpPort, "4343|new-child-created", "FOREIGN"),
+        ),
+      ).rejects.toThrow("captured owned");
+      await expect(
+        nativeListenersReady(launch, async () =>
+          line(endpoints.cdpPort, "4343|unavailable", "PENDING"),
+        ),
+      ).resolves.toBe(false);
     } finally {
       await endpoints.release();
     }
@@ -856,3 +858,113 @@ it("cleanup replaces interrupted observations only for an exact live root; ident
     "exited root cannot be confirmed",
   );
 });
+
+async function startOwnedListenerFixture() {
+  const endpoints = await reserveNativeEndpoints();
+  await endpoints.release();
+  const script =
+    'const net=require("node:net");const servers=JSON.parse(process.env.OWNED_FIXTURE_PORTS).map(port=>net.createServer(socket=>socket.destroy()));Promise.all(servers.map((server,index)=>new Promise((resolve,reject)=>{server.once("error",reject);server.listen(JSON.parse(process.env.OWNED_FIXTURE_PORTS)[index],"127.0.0.1",resolve)}))).then(()=>process.send({ready:true})).catch(error=>{process.send({error:String(error)});process.exit(1)})';
+  const child = spawn(process.execPath, ["-e", script], {
+    stdio: ["ignore", "ignore", "ignore", "ipc"],
+    windowsHide: true,
+    env: {
+      ...process.env,
+      OWNED_FIXTURE_PORTS: JSON.stringify([
+        endpoints.frontendPort,
+        endpoints.cdpPort,
+        endpoints.hmrPort,
+      ]),
+    },
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("exit", () =>
+        reject(new Error("Owned listener fixture exited before readiness")),
+      );
+      child.once("message", (message) => {
+        if (
+          typeof message === "object" &&
+          message !== null &&
+          "ready" in message
+        )
+          resolve();
+        else reject(new Error("Owned listener fixture could not bind"));
+      });
+    });
+    return { child, endpoints };
+  } catch (error) {
+    if (child.exitCode === null) {
+      child.kill();
+      await waitForExit(child);
+    }
+    throw error;
+  }
+}
+
+it.runIf(process.platform === "win32")(
+  "verifies a real owned listener child created after root capture",
+  async () => {
+    const creationDate = getCreationDate(process.pid);
+    const launch = fakeLaunch({ pid: process.pid });
+    launch.rootProcessIdentity = { pid: process.pid, creationDate };
+    launch.ownedProcesses.set(
+      `${process.pid}|${creationDate}`,
+      launch.rootProcessIdentity,
+    );
+    const fixture = await startOwnedListenerFixture();
+    try {
+      launch.endpoints = fixture.endpoints;
+      expect(
+        [...launch.ownedProcesses.values()].some(
+          (row) => row.pid === fixture.child.pid,
+        ),
+      ).toBe(false);
+      await expect(nativeListenersReady(launch)).resolves.toBe(true);
+      expect(
+        [...launch.ownedProcesses.values()].some(
+          (row) => row.pid === fixture.child.pid,
+        ),
+      ).toBe(true);
+    } finally {
+      if (fixture.child.exitCode === null) {
+        fixture.child.kill();
+        await waitForExit(fixture.child);
+      }
+    }
+  },
+);
+
+it.runIf(process.platform === "win32")(
+  "rejects real live listeners outside the captured root without stopping either owner",
+  async () => {
+    const otherRoot = await startSleepingProcess();
+    const fixture = await startOwnedListenerFixture();
+    try {
+      if (otherRoot.pid === undefined)
+        throw new Error("Missing owned sleeping fixture PID");
+      const creationDate = getCreationDate(otherRoot.pid);
+      const launch = fakeLaunch({ pid: otherRoot.pid });
+      launch.rootProcessIdentity = { pid: otherRoot.pid, creationDate };
+      launch.ownedProcesses.set(
+        `${otherRoot.pid}|${creationDate}`,
+        launch.rootProcessIdentity,
+      );
+      launch.endpoints = fixture.endpoints;
+      await expect(nativeListenersReady(launch)).rejects.toThrow(
+        "captured owned",
+      );
+      expect(otherRoot.exitCode).toBeNull();
+      expect(fixture.child.exitCode).toBeNull();
+      await expect(
+        requireAvailablePort(fixture.endpoints.cdpPort),
+      ).rejects.toThrow("unoccupied endpoint");
+    } finally {
+      for (const child of [fixture.child, otherRoot])
+        if (child.exitCode === null) {
+          child.kill();
+          await waitForExit(child);
+        }
+    }
+  },
+);

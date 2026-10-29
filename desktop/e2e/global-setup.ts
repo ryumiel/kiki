@@ -954,32 +954,6 @@ export async function requireAvailablePort(port: number): Promise<void> {
   });
 }
 
-export async function requireOwnedCdp(
-  launch: TauriLaunch,
-  query = runPowerShell,
-  platform: NodeJS.Platform = process.platform,
-): Promise<void> {
-  await snapshotOwnedProcessTree(launch, query, platform);
-  if (launch.processTreeSnapshotError)
-    throw new Error(
-      `Cannot establish CDP ownership: ${launch.processTreeSnapshotError}`,
-    );
-  const cdpPort = launch.endpoints?.cdpPort;
-  if (!cdpPort) throw new Error("Missing allocated CDP endpoint");
-  const listener = await query(
-    `$ids = @(Get-NetTCPConnection -LocalPort ${cdpPort} -State Listen -ErrorAction Stop | Select-Object -ExpandProperty OwningProcess -Unique); foreach ($id in $ids) { $p = Get-CimInstance Win32_Process -Filter "ProcessId = $id" -ErrorAction Stop; Write-Output "$($p.ProcessId)|$($p.CreationDate.ToUniversalTime().ToString('o'))" }`,
-  );
-  const identities = listener.trim().split(/\r?\n/);
-  if (
-    identities.length === 0 ||
-    identities.some((identity) => !launch.ownedProcesses.has(identity))
-  ) {
-    throw new Error(
-      "CDP listener is not part of the captured owned application tree",
-    );
-  }
-}
-
 export async function nativeListenersReady(
   launch: TauriLaunch,
   query = runPowerShell,
@@ -994,22 +968,82 @@ export async function nativeListenersReady(
           launch.endpoints.cdpPort,
           launch.endpoints.hmrPort,
         ];
-  const output = await query(
-    `$ports = @(${ports.join(",")}); $listeners = @(Get-NetTCPConnection -LocalPort $ports -State Listen -ErrorAction SilentlyContinue); foreach ($listener in $listeners) { $p = Get-CimInstance Win32_Process -Filter "ProcessId = $($listener.OwningProcess)" -ErrorAction Stop; if ($null -eq $p) { throw 'Listener identity unavailable' }; Write-Output "$($listener.LocalPort)|$($p.ProcessId)|$($p.CreationDate.ToUniversalTime().ToString('o'))" }`,
-  );
-  const found = new Set<number>();
-  for (const line of output.trim().split(/\r?\n/).filter(Boolean)) {
-    const [portText, pidText, creationDate] = line.split("|");
-    const port = Number(portText);
+  const root = requireOwnedNativeRoot(launch);
+  const script = [
+    `$ports = @(${ports.join(",")})`,
+    `$root = ${root.pid}`,
+    `$expectedCreation = '${root.creationDate.replaceAll("'", "''")}'`,
+    "$listeners = @(Get-NetTCPConnection -LocalPort $ports -State Listen -ErrorAction SilentlyContinue)",
+    "$listenerObservation = [DateTime]::UtcNow",
+    "$processes = @(Get-CimInstance Win32_Process -ErrorAction Stop)",
+    "$byPid = @{}",
+    "foreach ($p in $processes) { $byPid[[int]$p.ProcessId] = $p }",
+    "if (-not $byPid.ContainsKey($root)) { throw 'root process was not available for listener snapshot' }",
+    "if ($byPid[$root].CreationDate.ToUniversalTime().ToString('o') -ne $expectedCreation) { throw 'root process identity changed before snapshot' }",
+    "$owned = @{}; $pending = New-Object System.Collections.Queue; $pending.Enqueue($root)",
+    "while ($pending.Count -gt 0) {",
+    "  $id = [int]$pending.Dequeue(); if ($owned.ContainsKey($id)) { continue }; $owned[$id] = $true",
+    "  foreach ($p in $processes) { if ([int]$p.ParentProcessId -eq $id -and $p.CreationDate -ge $byPid[$id].CreationDate) { $pending.Enqueue([int]$p.ProcessId) } }",
+    "}",
+    "$rows = New-Object 'System.Collections.Generic.List[string]'",
+    `foreach ($id in $owned.Keys) { $rows.Add("PROCESS|$id|$($byPid[$id].CreationDate.ToUniversalTime().ToString('o'))") }`,
+    "foreach ($listener in $listeners) {",
+    "  $p = $byPid[[int]$listener.OwningProcess]",
+    `  if ($null -eq $p) { $rows.Add("PENDING|$($listener.LocalPort)|$($listener.OwningProcess)|unavailable"); continue }`,
+    "  $creation = $p.CreationDate.ToUniversalTime().ToString('o')",
+    `  if ($p.CreationDate.ToUniversalTime() -gt $listenerObservation) { $rows.Add("PENDING|$($listener.LocalPort)|$($p.ProcessId)|$creation"); continue }`,
+    "  $status = if ($owned.ContainsKey([int]$p.ProcessId)) { 'OWNED' } else { 'FOREIGN' }",
+    `  $rows.Add("$status|$($listener.LocalPort)|$($p.ProcessId)|$creation")`,
+    "}",
+    '$currentRoot = Get-CimInstance Win32_Process -Filter "ProcessId = $root" -ErrorAction Stop',
+    "if ($null -eq $currentRoot -or $currentRoot.CreationDate.ToUniversalTime().ToString('o') -ne $expectedCreation) { throw 'root process identity changed before snapshot' }",
+    "foreach ($row in $rows) { Write-Output $row }",
+  ].join("; ");
+  const output = await query(script);
+  const lines = output.trim().split(/\r?\n/).filter(Boolean);
+  const processes = new Map<string, ProcessIdentity>();
+  for (const line of lines.filter((line) => line.startsWith("PROCESS|"))) {
+    const fields = line.split("|");
+    const pid = Number(fields[1]);
+    const creationDate = fields[2];
     if (
+      fields.length !== 3 ||
+      !Number.isInteger(pid) ||
+      pid <= 0 ||
+      !creationDate
+    )
+      throw new Error(`Malformed native process ownership evidence: ${line}`);
+    const identity = { pid, creationDate };
+    processes.set(processIdentityKey(identity), identity);
+  }
+  if (!processes.has(processIdentityKey(root)))
+    throw new Error(
+      "Native listener snapshot is missing the captured owned root",
+    );
+  for (const identity of processes.values())
+    mergeOwnedProcessIdentity(launch, identity);
+  const found = new Set<number>();
+  for (const line of lines.filter((line) => !line.startsWith("PROCESS|"))) {
+    const fields = line.split("|");
+    const [status, portText, pidText, creationDate] = fields;
+    const port = Number(portText),
+      pid = Number(pidText);
+    if (
+      fields.length !== 4 ||
       !ports.includes(port) ||
+      !Number.isInteger(pid) ||
+      pid <= 0 ||
       !creationDate ||
-      !launch.ownedProcesses.has(
-        processIdentityKey({ pid: Number(pidText), creationDate }),
-      )
+      !["OWNED", "PENDING", "FOREIGN"].includes(status)
+    )
+      throw new Error(`Malformed native listener ownership evidence: ${line}`);
+    if (status === "PENDING") continue;
+    if (
+      status === "FOREIGN" ||
+      !processes.has(processIdentityKey({ pid, creationDate }))
     )
       throw new Error(
-        "Native endpoint listener is not part of the captured owned application tree",
+        `Native endpoint listener is not part of the captured owned application tree: ${line}`,
       );
     found.add(port);
   }
@@ -1148,14 +1182,6 @@ async function runNativeSetup(
       !lifecycle.cancelled &&
       Date.now() - startedAt < STARTUP_TIMEOUT_MS
     ) {
-      if (launch.process.exitCode === null)
-        await snapshotOwnedProcessTree(launch);
-      if (lifecycle.cancelled) break;
-      if (launch.processTreeSnapshotError)
-        throw await startupFailure(
-          `Native ownership snapshot failed: ${launch.processTreeSnapshotError}`,
-          launch,
-        );
       if (
         !applicationStarted &&
         (await nativeListenersReady(launch, runPowerShell, "frontend"))
@@ -1192,7 +1218,6 @@ async function runNativeSetup(
           launch,
         );
       if (readiness.ready) {
-        if (!(await nativeListenersReady(launch))) continue;
         await recordNativePhase(launch, "ready", launch.rootProcessIdentity);
         if (lifecycle.cancelled) break;
         return;
