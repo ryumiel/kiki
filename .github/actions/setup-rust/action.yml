@@ -1,0 +1,29 @@
+name: Set up declared Rust
+description: Install the Rust release owned by rust-toolchain.toml.
+inputs:
+  components:
+    description: Additional job-specific Rust components.
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Read repository toolchain
+      id: version
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      run: |
+        toolchain=$(sed -n 's/^[[:space:]]*channel = "\([0-9][0-9.]*\)"[[:space:]]*$/\1/p' rust-toolchain.toml)
+        test -n "$toolchain"
+        echo "toolchain=$toolchain" >> "$GITHUB_OUTPUT"
+    - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      with:
+        toolchain: ${{ steps.version.outputs.toolchain }}
+        components: ${{ inputs.components }}
+    - name: Rust diagnostics
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      run: |
+        rustc --version --verbose
+        cargo --version --verbose
+        rustup show active-toolchain
+        test "$(rustc --version | cut -d ' ' -f2)" = "${{ steps.version.outputs.toolchain }}"

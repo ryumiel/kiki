@@ -20,13 +20,13 @@ jobs:
     timeout-minutes: 15
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: ./.github/actions/setup-node
         with:
-          node-version: 20
+          cache-dependency-path: desktop/package-lock.json
       - run: npm ci
         working-directory: desktop
-      - run: npx playwright install --with-deps chromium
+      - run: npx --no-install playwright install --with-deps chromium
         working-directory: desktop
       - name: Verify complete scenario ownership
         run: node scripts/check-desktop-e2e-inventory.mjs
@@ -39,7 +39,7 @@ jobs:
         run: node scripts/qualify-desktop-browser.mjs
       - name: Retain every attempt and setup diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: portable-browser-qualification
           path: desktop/test-results/

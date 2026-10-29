@@ -28,7 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Restore LFS cache
         id: lfs
@@ -36,7 +36,7 @@ jobs:
 
       - name: Save LFS cache
         if: steps.lfs.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v5
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: .git/lfs
           key: lfs-v1-${{ hashFiles('.lfs-assets-id') }}
@@ -47,16 +47,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/setup-rust
         with:
           components: rustfmt
 
-      - uses: actions/setup-node@v6
+      - uses: ./.github/actions/setup-node
         with:
-          node-version: 20
-          cache: 'npm'
           cache-dependency-path: package-lock.json
 
       - name: Install root dependencies
@@ -80,7 +78,7 @@ jobs:
       # Override .cargo/config.toml lld-link (not available on self-hosted runner)
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: link.exe
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
           clean: false          # keep target/ between runs on self-hosted runner
@@ -103,11 +101,11 @@ jobs:
         id: lfs
         uses: ./.github/actions/restore-lfs-cache
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/setup-rust
         with:
           components: clippy
 
-      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
 
       # Self-hosted runner keeps target/ across runs for fast incremental builds.
       # Guard against unbounded growth by cleaning when it exceeds 10 GB.
@@ -132,16 +130,21 @@ jobs:
       - name: Cargo clippy
         env:
           CARGO_TARGET_DIR: target/clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Cargo test
         env:
           CARGO_TARGET_DIR: target/dev
-        run: cargo test --workspace --verbose
+        run: cargo test --locked --workspace --verbose
 
-      - uses: actions/setup-node@v6
+      - uses: ./.github/actions/setup-node
         with:
-          node-version: 20
+          cache-dependency-path: |
+            package-lock.json
+            rio/package-lock.json
+
+      - name: Install root dependencies
+        run: npm ci
 
       - name: Check ts-rs binding drift
         run: npm run validate:tsrs
@@ -157,7 +160,7 @@ jobs:
 
       - name: Upload OpenXR smoke logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: openxr-shmem-smoke-logs
           path: |
@@ -172,7 +175,7 @@ jobs:
         run: exit 1
 
       - name: Upload unified-state fixture
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: unified-state-fixture
           path: contracts/fixtures/unified-state-full.json
@@ -184,14 +187,10 @@ jobs:
           CARGO_TARGET_DIR: target/dev
         shell: pwsh
         run: |
-          cargo build -p kiki-tools --bin kiki-cli --verbose
+          cargo build --locked -p kiki-tools --bin kiki-cli --verbose
           if ($LASTEXITCODE -ne 0) { throw "CLI build failed (exit $LASTEXITCODE)" }
           cargo build -p kiki-headless --bin kiki-headless --no-default-features --locked --verbose
           if ($LASTEXITCODE -ne 0) { throw "IPC fixture build failed (exit $LASTEXITCODE)" }
-
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 20
 
       - name: Install Rio dependencies
         run: npm ci
@@ -208,7 +207,7 @@ jobs:
 
       - name: Upload IPC smoke logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ipc-smoke-logs
           path: logs/ipc-smoke-*/
@@ -230,21 +229,19 @@ jobs:
       run:
         working-directory: rio
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Restore LFS cache
         uses: ./.github/actions/restore-lfs-cache
 
       - name: Download unified-state fixture
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: unified-state-fixture
           path: contracts/fixtures/
 
-      - uses: actions/setup-node@v6
+      - uses: ./.github/actions/setup-node
         with:
-          node-version: 20
-          cache: 'npm'
           cache-dependency-path: rio/package-lock.json
 
       - name: Install dependencies
@@ -270,22 +267,20 @@ jobs:
       run:
         working-directory: desktop
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Restore LFS cache
         uses: ./.github/actions/restore-lfs-cache
 
-      - uses: actions/setup-node@v6
+      - uses: ./.github/actions/setup-node
         with:
-          node-version: 20
-          cache: 'npm'
           cache-dependency-path: desktop/package-lock.json
 
       - name: Install dependencies
         run: npm ci
 
       - name: Type check
-        run: npx tsc --noEmit
+        run: npx --no-install tsc --noEmit
 
       - name: Run tests
         if: ${{ !cancelled() }}
@@ -307,25 +302,23 @@ jobs:
       run:
         working-directory: rio
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Restore LFS cache
         uses: ./.github/actions/restore-lfs-cache
 
       - name: Download unified-state fixture
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: unified-state-fixture
           path: contracts/fixtures/
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/setup-rust
         with:
           components: rustfmt
 
-      - uses: actions/setup-node@v6
+      - uses: ./.github/actions/setup-node
         with:
-          node-version: 20
-          cache: 'npm'
           cache-dependency-path: |
             package-lock.json
             rio/package-lock.json
@@ -352,7 +345,7 @@ jobs:
       - name: Run cross-language integration tests
         env:
           KIKI_UNIFIED_STATE_FIXTURE_MODE: artifact
-        run: npx vitest run src/core/state-client.integration.test.ts
+        run: npx --no-install vitest run src/core/state-client.integration.test.ts
 
       - name: Validate intent contract drift
         run: node ../scripts/validate-intent-contracts.mjs
@@ -371,7 +364,7 @@ jobs:
       E2E_CDP_TIMEOUT_MS: "300000"
       CI: "true"
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
           clean: false
@@ -387,23 +380,23 @@ jobs:
       - name: Restore LFS cache
         uses: ./.github/actions/restore-lfs-cache
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/setup-rust
 
-      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
 
       - name: Install tauri-cli
         run: cargo install tauri-cli@2.10.1 --locked
 
-      - uses: actions/setup-node@v6
+      - uses: ./.github/actions/setup-node
         with:
-          node-version: 20
+          cache-dependency-path: desktop/package-lock.json
 
       - name: Install desktop dependencies
         run: npm ci
         working-directory: desktop
 
       - name: Install Playwright Chromium
-        run: npx playwright install chromium
+        run: npx --no-install playwright install chromium
         working-directory: desktop
 
       - name: Run e2e tests
@@ -413,7 +406,7 @@ jobs:
 
       - name: Upload test results
         if: always() && steps.e2e.outcome == 'failure'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: playwright-results
           path: desktop/test-results/
@@ -424,11 +417,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 20
+      - uses: ./.github/actions/setup-node
 
       - name: Check desktop IPC boundary
         run: node scripts/check-desktop-ipc-boundary.mjs

@@ -229,7 +229,7 @@ is retained until matched Linux/Windows evidence justifies moving ownership.
 ```powershell
 # From desktop/: Windows only, owned native application via CDP
 npm run test:e2e
-npx playwright test --config e2e/playwright.config.ts e2e/specs/ptt-smoke.spec.ts
+npx --no-install playwright test --config e2e/playwright.config.ts e2e/specs/ptt-smoke.spec.ts
 ```
 
 The native [setup](e2e/global-setup.ts) reserves distinct run-specific loopback
