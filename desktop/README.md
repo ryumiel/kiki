@@ -241,8 +241,15 @@ The parent must already exist, but do not create the selected directory: setup
 creates it exclusively and refuses any existing target. Choose a trusted parent
 outside the checkout and CI automatic-cleanup locations so uncertain cleanup
 can retain the evidence. Blank or absent overrides keep the default refusal.
-The app reports `custom` mode for this override, so the `DEV` badge is not shown;
-its data-path precedence remains the existing application behavior.
+Native qualification forwards the selected directory through `KIKI_DATA_DIR`,
+so both default and custom allocations report `custom` mode and omit the `DEV`
+badge. The shared navigation assertion checks the reported app mode; the browser
+fixture retains `dev` mode and explicit visible-DEV coverage. Application
+resolution semantics are unchanged. From the repository root,
+`node scripts/check-desktop-dev-badge.mjs` checks this shared assertion against
+controlled Chromium DOM states, including wrong badges and unknown modes. It
+uses the existing Playwright Chromium installation and supplies no native or
+application-execution evidence.
 Ordinary development keeps its configured port.
 The selected endpoints and launch phases are recorded in
 `desktop/test-results/native-endpoints.json`. Socket reservations are held
