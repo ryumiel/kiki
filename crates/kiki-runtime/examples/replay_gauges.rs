@@ -71,7 +71,7 @@ fn packet_bytes(record: &serde_json::Value, line_number: usize) -> Result<Vec<u8
     let hex = record["hex"]
         .as_str()
         .ok_or_else(|| format!("capture line {line_number}: missing packet hex string"))?;
-    if !hex.is_ascii() || hex.len() % 2 != 0 {
+    if !hex.bytes().all(|digit| digit.is_ascii_hexdigit()) || hex.len() % 2 != 0 {
         return Err(format!(
             "capture line {line_number}: packet hex must contain an even number of ASCII hex digits"
         ));
@@ -97,7 +97,7 @@ mod tests {
 
     #[test]
     fn packet_hex_rejects_malformed_input_without_panicking() {
-        for hex in ["0", "000", "0é0", "💥", "gg", " 0", "0\n"] {
+        for hex in ["0", "000", "0é0", "💥", "gg", " 0", "0\n", "+f", "55+0"] {
             let error = packet_bytes(&json!({"hex": hex}), 7).unwrap_err();
             assert!(error.contains("capture line 7"), "{error}");
         }
