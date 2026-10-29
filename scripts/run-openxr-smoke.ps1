@@ -12,8 +12,16 @@ if (Test-Path -LiteralPath $LogDirectory) { throw "OpenXR log directory already 
 $LogDirectory = (New-Item -ItemType Directory -Path $LogDirectory).FullName
 Write-Host "OpenXR diagnostics: $LogDirectory"
 function Invoke-SmokeNative([string]$Stage, [string]$Executable, [string[]]$NativeArguments) {
-  & $Executable @NativeArguments *> (Join-Path $LogDirectory "$Stage.log")
-  $code = $LASTEXITCODE
+  # Windows PowerShell 5.1 treats redirected native stderr as an error record.
+  # Capture it without early termination; the native exit remains authoritative.
+  $previousPreference = $ErrorActionPreference
+  try {
+    $ErrorActionPreference = "Continue"
+    $global:LASTEXITCODE = $null
+    & $Executable @NativeArguments *> (Join-Path $LogDirectory "$Stage.log")
+    $code = $global:LASTEXITCODE
+  } finally { $ErrorActionPreference = $previousPreference }
+  if ($null -eq $code) { throw "OpenXR $Stage did not return a native exit code; see $LogDirectory" }
   if ($code -ne 0) { throw "OpenXR $Stage failed (exit $code); see $LogDirectory" }
 }
 Push-Location $LayerDirectory
