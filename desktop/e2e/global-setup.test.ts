@@ -8,9 +8,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   cleanupLaunch,
   createNativeLifecycle,
+  grantNativeStartup,
+  nativeListenersReady,
   probeOwnedLaunchReadiness,
   requireAvailablePort,
   requireOwnedCdp,
+  reserveNativeEndpoints,
   snapshotOwnedProcessTree,
   stopProcessTree,
   type TauriLaunch,
@@ -20,6 +23,14 @@ import {
 function fakeLaunch(processOverrides: Partial<ChildProcess> = {}): TauriLaunch {
   return {
     profileDir: "C:\\temp\\owned-e2e-profile",
+    endpoints: {
+      frontendPort: 31000,
+      cdpPort: 31001,
+      hmrPort: 31002,
+      frontendUrl: "http://127.0.0.1:31000",
+      cdpUrl: "http://127.0.0.1:31001",
+      release: async () => undefined,
+    },
     stdoutLogPath: "stdout.log",
     stderrLogPath: "stderr.log",
     process: {
@@ -55,7 +66,7 @@ function getCreationDate(pid: number): string {
       "-NoProfile",
       "-NonInteractive",
       "-Command",
-      `$processInfo = Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' -ErrorAction Stop; if ($null -eq $processInfo) { throw 'process not found' }; [Console]::Out.Write([string]$processInfo.CreationDate)`,
+      `$processInfo = Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' -ErrorAction Stop; if ($null -eq $processInfo) { throw 'process not found' }; [Console]::Out.Write($processInfo.CreationDate.ToUniversalTime().ToString('o'))`,
     ],
     { encoding: "utf8", windowsHide: true },
   ).trim();
@@ -722,4 +733,126 @@ describe("runner-owned native startup cancellation", () => {
     await expect(lifecycle.cleanup()).rejects.toThrow("forced cleanup failure");
     await expect(lifecycle.cleanup()).rejects.toThrow("forced cleanup failure");
   });
+});
+
+describe("per-run native endpoints and startup grant", () => {
+  it("holds distinct ports until release and refuses occupied selected CDP without adoption", async () => {
+    const ports = await reserveNativeEndpoints();
+    try {
+      expect(
+        new Set([ports.frontendPort, ports.cdpPort, ports.hmrPort]).size,
+      ).toBe(3);
+      for (const port of [ports.frontendPort, ports.cdpPort, ports.hmrPort])
+        await expect(requireAvailablePort(port)).rejects.toThrow(
+          "unoccupied endpoint",
+        );
+      await expect(reserveNativeEndpoints(ports.cdpPort)).rejects.toThrow(
+        "unoccupied endpoint",
+      );
+      await expect(requireAvailablePort(ports.cdpPort)).rejects.toThrow(
+        "unoccupied endpoint",
+      );
+      await ports.release([ports.frontendPort, ports.hmrPort]);
+      await requireAvailablePort(ports.frontendPort);
+      await requireAvailablePort(ports.hmrPort);
+      await expect(requireAvailablePort(ports.cdpPort)).rejects.toThrow(
+        "unoccupied endpoint",
+      );
+    } finally {
+      await ports.release();
+    }
+    await requireAvailablePort(ports.frontendPort);
+    await requireAvailablePort(ports.cdpPort);
+    await requireAvailablePort(ports.hmrPort);
+  });
+  it("never grants child startup without captured ownership or after cancellation", async () => {
+    const send = vi.fn((_message, callback) => {
+      callback(null);
+      return true;
+    });
+    const launch = fakeLaunch({ send });
+    await expect(grantNativeStartup(launch, () => false)).rejects.toThrow(
+      "ownership unavailable",
+    );
+    expect(send).not.toHaveBeenCalled();
+    launch.rootProcessIdentity = { pid: 4242, creationDate: "root-created" };
+    launch.ownedProcesses.set("4242|root-created", launch.rootProcessIdentity);
+    await expect(grantNativeStartup(launch, () => true)).rejects.toThrow(
+      "cancelled before child grant",
+    );
+    expect(send).not.toHaveBeenCalled();
+    await grantNativeStartup(launch, () => false);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+  it("requires all three exact owned listener identities before readiness", async () => {
+    const endpoints = await reserveNativeEndpoints();
+    try {
+      const launch = { ...fakeLaunch(), endpoints };
+      launch.ownedProcesses.set("4242|root-created", {
+        pid: 4242,
+        creationDate: "root-created",
+      });
+      const line = (port: number, identity = "4242|root-created") =>
+        `${port}|${identity}`;
+      await expect(nativeListenersReady(launch, async () => "")).resolves.toBe(
+        false,
+      );
+      await expect(
+        nativeListenersReady(launch, async () => line(endpoints.frontendPort)),
+      ).resolves.toBe(false);
+      await expect(
+        nativeListenersReady(launch, async () =>
+          line(endpoints.cdpPort, "4242|reused-created"),
+        ),
+      ).rejects.toThrow("captured owned");
+      await expect(
+        nativeListenersReady(launch, async () =>
+          [endpoints.frontendPort, endpoints.cdpPort, endpoints.hmrPort]
+            .map((port) => line(port))
+            .join("\n"),
+        ),
+      ).resolves.toBe(true);
+    } finally {
+      await endpoints.release();
+    }
+  });
+});
+
+it("cleanup replaces interrupted observations only for an exact live root; identity loss stays fatal", async () => {
+  const launch = fakeLaunch();
+  launch.rootProcessIdentity = { pid: 4242, creationDate: "root-created" };
+  launch.ownedProcesses.set("4242|root-created", launch.rootProcessIdentity);
+  await snapshotOwnedProcessTree(
+    launch,
+    async () => {
+      throw new Error("interrupted query");
+    },
+    "win32",
+  );
+  expect(launch.processTreeSnapshotError).toBe("interrupted query");
+  await snapshotOwnedProcessTree(
+    launch,
+    async () => "4242|root-created\n4343|child-created",
+    "win32",
+  );
+  expect(launch.processTreeSnapshotError).toBeNull();
+  expect(launch.ownedProcesses.has("4343|child-created")).toBe(true);
+  await snapshotOwnedProcessTree(
+    launch,
+    async () => "4242|reused-created",
+    "win32",
+  );
+  expect(launch.processTreeSnapshotError).toContain("identity changed");
+  expect(launch.ownedProcesses.has("4242|reused-created")).toBe(false);
+  const query = vi.fn(async () => "4242|root-created");
+  await snapshotOwnedProcessTree(launch, query, "win32");
+  expect(query).not.toHaveBeenCalled();
+  expect(launch.processTreeSnapshotError).toContain("identity changed");
+  const exited = fakeLaunch({ exitCode: 130 });
+  exited.processTreeSnapshotError = "exited root cannot be confirmed";
+  await snapshotOwnedProcessTree(exited, query, "win32");
+  expect(query).not.toHaveBeenCalled();
+  expect(exited.processTreeSnapshotError).toBe(
+    "exited root cannot be confirmed",
+  );
 });

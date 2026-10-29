@@ -88,7 +88,15 @@ occupied-endpoint failures through the
 The Windows `e2e` selection remains intact and advisory while equivalence is
 qualified. Its [native configuration](../../desktop/e2e/playwright.config.ts)
 and [setup](../../desktop/e2e/global-setup.ts) retain process-identity tracking,
-refuse ambient CDP/data reuse and fail on uncertain cleanup. Native persistence,
+refuse ambient CDP/data reuse and fail on uncertain cleanup. Native setup
+reserves run-specific frontend/CDP/HMR endpoints and verifies their owned
+process identities before network interaction. An IPC-gated separate-console
+launcher establishes root ownership before application child startup. Ordinary
+development retains its frontend port, while fixed application endpoints and
+data still require serialized qualification. The
+[desktop testing guidance](../../desktop/README.md#testing) owns invocation and
+failure/interruption proof, including coexistence with an unrelated development
+server. Native persistence,
 PTT, VR health, shell/process behavior and Tauri CSP are distinct obligations;
 browser fixtures cannot satisfy them. The
 [desktop testing guide](../../desktop/README.md#testing) owns invocation and

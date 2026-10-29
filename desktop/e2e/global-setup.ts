@@ -1,11 +1,15 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { mkdir, mkdtemp, open, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
+import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-const CDP_URL = process.env.CDP_ENDPOINT_URL ?? "http://127.0.0.1:9222";
-const CDP_VERSION_URL = `${CDP_URL}/json/version`;
+function cdpUrl(): string {
+  const url = process.env.CDP_ENDPOINT_URL;
+  if (!url)
+    throw new Error("Native qualification has no allocated CDP endpoint");
+  return url;
+}
 const STARTUP_TIMEOUT_MS = Number(process.env.E2E_CDP_TIMEOUT_MS ?? "90000");
 const RESULTS_DIR = resolve(process.cwd(), "test-results");
 const STDOUT_LOG_PATH = join(RESULTS_DIR, "tauri-e2e.stdout.log");
@@ -17,6 +21,7 @@ const TASKKILL_TIMEOUT_MS = 10_000;
 type LaunchResources = {
   profileDir: string;
   dataDir?: string;
+  endpoints?: NativeEndpoints;
   stdoutLogPath: string;
   stderrLogPath: string;
 };
@@ -27,6 +32,7 @@ export type TauriLaunch = LaunchResources & {
   ownedProcesses: Map<string, ProcessIdentity>;
   rootProcessIdentity: ProcessIdentity | null;
   processTreeSnapshotError: string | null;
+  rootIdentityInvalidated?: boolean;
 };
 
 type ProcessIdentity = {
@@ -58,7 +64,7 @@ async function sleep(ms: number): Promise<void> {
 
 async function isCdpReady(): Promise<boolean> {
   try {
-    const response = await fetch(CDP_VERSION_URL, {
+    const response = await fetch(`${cdpUrl()}/json/version`, {
       method: "GET",
       signal: AbortSignal.timeout(2000),
     });
@@ -68,30 +74,125 @@ async function isCdpReady(): Promise<boolean> {
   }
 }
 
+type NativeEndpoints = {
+  frontendPort: number;
+  cdpPort: number;
+  hmrPort: number;
+  frontendUrl: string;
+  cdpUrl: string;
+  release: (ports?: number[]) => Promise<void>;
+};
+
+export async function reserveNativeEndpoints(
+  cdpPort = 0,
+): Promise<NativeEndpoints> {
+  if (!Number.isInteger(cdpPort) || cdpPort < 0 || cdpPort > 65535)
+    throw new Error("Invalid native qualification CDP port");
+  const reservations = new Map<number, Server>();
+  const release = async (ports = [...reservations.keys()]) => {
+    await Promise.all(
+      ports.map(async (port) => {
+        const server = reservations.get(port);
+        if (!server) return;
+        reservations.delete(port);
+        await new Promise<void>((resolve, reject) =>
+          server.close((error) => (error ? reject(error) : resolve())),
+        );
+      }),
+    );
+  };
+  const reserve = async (port: number): Promise<number> => {
+    const server = createServer((socket) => socket.destroy());
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", () =>
+        reject(
+          new Error(
+            `Qualification requires an unoccupied endpoint: 127.0.0.1:${port}`,
+          ),
+        ),
+      );
+      server.listen(port, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    if (!address || typeof address === "string")
+      throw new Error("Missing reserved endpoint");
+    reservations.set(address.port, server);
+    return address.port;
+  };
+  try {
+    const frontendPort = await reserve(0);
+    const selectedCdpPort = await reserve(cdpPort);
+    const hmrPort = await reserve(0);
+    return {
+      frontendPort,
+      cdpPort: selectedCdpPort,
+      hmrPort,
+      frontendUrl: `http://127.0.0.1:${frontendPort}`,
+      cdpUrl: `http://127.0.0.1:${selectedCdpPort}`,
+      release,
+    };
+  } catch (error) {
+    await release();
+    throw error;
+  }
+}
+
+async function recordNativePhase(
+  resources: LaunchResources,
+  phase: string,
+  rootIdentity?: ProcessIdentity,
+): Promise<void> {
+  if (!resources.endpoints)
+    throw new Error("Missing allocated native endpoints");
+  const { release: _release, ...endpoints } = resources.endpoints;
+  const record =
+    JSON.stringify(
+      {
+        phase,
+        ...endpoints,
+        rootIdentity,
+        dataDir: resources.dataDir,
+        profileDir: resources.profileDir,
+      },
+      null,
+      2,
+    ) + "\n";
+  await writeFile(join(RESULTS_DIR, "native-endpoints.json"), record);
+}
+
 async function createLaunchResources(): Promise<LaunchResources> {
   await mkdir(RESULTS_DIR, { recursive: true });
   await Promise.all([
     writeFile(STDOUT_LOG_PATH, ""),
     writeFile(STDERR_LOG_PATH, ""),
   ]);
-
   const dataDir = resolve(process.cwd(), "../.kiki-dev");
-  // Exclusive creation preserves dev-mode assertions and refuses ambient data.
   await mkdir(dataDir);
-  let profileDir: string;
+  let profileDir: string | undefined;
+  let endpoints: NativeEndpoints | undefined;
   try {
     profileDir = await mkdtemp(join(tmpdir(), "kiki-webview2-e2e-"));
+    endpoints = await reserveNativeEndpoints(
+      Number(process.env.KIKI_E2E_TEST_CDP_PORT ?? "0"),
+    );
+    process.env.KIKI_E2E_DATA_DIR = dataDir;
+    process.env.CDP_ENDPOINT_URL = endpoints.cdpUrl;
+    process.env.KIKI_E2E_FRONTEND_URL = endpoints.frontendUrl;
+    const resources = {
+      dataDir,
+      profileDir,
+      endpoints,
+      stdoutLogPath: STDOUT_LOG_PATH,
+      stderrLogPath: STDERR_LOG_PATH,
+    };
+    await recordNativePhase(resources, "allocated");
+    return resources;
   } catch (error) {
-    await rm(dataDir, { recursive: true });
+    await endpoints?.release();
+    if (profileDir) await removeOwnedProfile(profileDir);
+    await removeOwnedProfile(dataDir);
     throw error;
   }
-  process.env.KIKI_E2E_DATA_DIR = dataDir;
-  return {
-    dataDir,
-    profileDir,
-    stdoutLogPath: STDOUT_LOG_PATH,
-    stderrLogPath: STDERR_LOG_PATH,
-  };
 }
 
 async function startTauriDev(resources: LaunchResources): Promise<TauriLaunch> {
@@ -106,19 +207,40 @@ async function startTauriDev(resources: LaunchResources): Promise<TauriLaunch> {
   try {
     const stderrLog = await open(resources.stderrLogPath, "w");
     try {
-      const tauriProcess = spawn(process.execPath, [cliPath, "dev"], {
-        cwd: repoRoot,
-        stdio: ["ignore", stdoutLog.fd, stderrLog.fd],
-        windowsHide: true,
-        env: {
-          ...process.env,
-          KIKI_DISABLE_JOYSTICK_LISTENER: "1",
-          KIKI_DATA_DIR: "",
-          KIKI_DEV: "1",
-          CARGO_TARGET_DIR: join(repoRoot, "target"),
-          WEBVIEW2_USER_DATA_FOLDER: resources.profileDir,
+      if (!resources.endpoints)
+        throw new Error("Missing native endpoint reservation");
+      const tauriProcess = spawn(
+        process.execPath,
+        [
+          resolve(process.cwd(), "e2e/native-launcher.mjs"),
+          cliPath,
+          JSON.stringify({
+            build: {
+              devUrl: resources.endpoints.frontendUrl,
+              beforeDevCommand: "",
+            },
+          }),
+          join(repoRoot, "desktop/node_modules/vite/bin/vite.js"),
+          join(repoRoot, "desktop"),
+        ],
+        {
+          cwd: repoRoot,
+          stdio: ["ignore", stdoutLog.fd, stderrLog.fd, "ipc"],
+          detached: true,
+          windowsHide: true,
+          env: {
+            ...process.env,
+            KIKI_DISABLE_JOYSTICK_LISTENER: "1",
+            KIKI_DATA_DIR: "",
+            KIKI_DEV: "1",
+            CARGO_TARGET_DIR: join(repoRoot, "target"),
+            WEBVIEW2_USER_DATA_FOLDER: resources.profileDir,
+            WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${resources.endpoints.cdpPort}`,
+            KIKI_E2E_FRONTEND_PORT: String(resources.endpoints.frontendPort),
+            KIKI_E2E_HMR_PORT: String(resources.endpoints.hmrPort),
+          },
         },
-      });
+      );
       const launch: TauriLaunch = {
         ...resources,
         process: tauriProcess,
@@ -129,6 +251,17 @@ async function startTauriDev(resources: LaunchResources): Promise<TauriLaunch> {
       };
       tauriProcess.once("error", (error) => {
         launch.spawnError = error;
+      });
+      tauriProcess.on("message", (message) => {
+        if (
+          typeof message === "object" &&
+          message !== null &&
+          "type" in message &&
+          message.type === "application-exit"
+        )
+          launch.spawnError = new Error(
+            "Owned native application launcher exited before teardown",
+          );
       });
       await snapshotOwnedProcessTree(launch);
       return launch;
@@ -229,7 +362,11 @@ export async function snapshotOwnedProcessTree(
   queryProcessTree: typeof runPowerShell = runPowerShell,
   platform: NodeJS.Platform = process.platform,
 ): Promise<void> {
-  if (platform !== "win32" || launch.process.exitCode !== null) {
+  if (
+    platform !== "win32" ||
+    launch.process.exitCode !== null ||
+    launch.rootIdentityInvalidated
+  ) {
     return;
   }
 
@@ -249,7 +386,7 @@ export async function snapshotOwnedProcessTree(
     ...(expectedRootCreation
       ? [
           `$expectedRootCreation = '${expectedRootCreation.replaceAll("'", "''")}'`,
-          "if ([string]$byPid[$root].CreationDate -ne $expectedRootCreation) { throw 'root process identity changed before snapshot' }",
+          "if ($byPid[$root].CreationDate.ToUniversalTime().ToString('o') -ne $expectedRootCreation) { throw 'root process identity changed before snapshot' }",
         ]
       : []),
     "$pending = New-Object System.Collections.Queue",
@@ -259,9 +396,9 @@ export async function snapshotOwnedProcessTree(
     "  $processId = [int]$pending.Dequeue()",
     "  if ($seen.ContainsKey($processId)) { continue }",
     "  $seen[$processId] = $true",
-    "  foreach ($processInfo in $processes | Where-Object { $_.ParentProcessId -eq $processId }) { $pending.Enqueue([int]$processInfo.ProcessId) }",
+    "  foreach ($processInfo in $processes | Where-Object { $_.ParentProcessId -eq $processId -and $_.CreationDate -ge $byPid[$processId].CreationDate }) { $pending.Enqueue([int]$processInfo.ProcessId) }",
     "}",
-    'foreach ($processId in $seen.Keys) { $processInfo = $byPid[$processId]; if ($null -ne $processInfo) { Write-Output "$processId|$($processInfo.CreationDate)" } }',
+    `foreach ($processId in $seen.Keys) { $processInfo = $byPid[$processId]; if ($null -ne $processInfo) { Write-Output "$processId|$($processInfo.CreationDate.ToUniversalTime().ToString('o'))" } }`,
   ].join("; ");
 
   try {
@@ -290,6 +427,7 @@ export async function snapshotOwnedProcessTree(
       processIdentityKey(launch.rootProcessIdentity) !==
         processIdentityKey(capturedRoot)
     ) {
+      launch.rootIdentityInvalidated = true;
       launch.processTreeSnapshotError =
         "root process identity changed before snapshot results were accepted";
       return;
@@ -300,11 +438,19 @@ export async function snapshotOwnedProcessTree(
       return;
     }
     launch.rootProcessIdentity ??= capturedRoot;
+    // Only a complete, accepted snapshot of this still-live exact root supersedes an interrupted observation.
+    launch.processTreeSnapshotError = null;
     for (const identity of capturedIdentities) {
       mergeOwnedProcessIdentity(launch, identity);
     }
   } catch (error) {
     launch.processTreeSnapshotError = errorMessage(error);
+    if (
+      launch.processTreeSnapshotError.includes(
+        "root process identity changed before snapshot",
+      )
+    )
+      launch.rootIdentityInvalidated = true;
   }
 }
 
@@ -332,12 +478,12 @@ async function scanPostTerminationProcessTree(
     "$byPid = @{}",
     "foreach ($processInfo in $processes) { $byPid[[int]$processInfo.ProcessId] = $processInfo }",
     "$currentRoot = $byPid[$root]",
-    "if ($null -ne $currentRoot -and [string]$currentRoot.CreationDate -ne $rootCreation) { throw 'root process identity changed before post-termination snapshot' }",
+    "if ($null -ne $currentRoot -and $currentRoot.CreationDate.ToUniversalTime().ToString('o') -ne $rootCreation) { throw 'root process identity changed before post-termination snapshot' }",
     "$pending = New-Object System.Collections.Queue",
     "$pending.Enqueue($root)",
     "foreach ($knownProcess in $known) {",
     "  $currentKnownProcess = $byPid[[int]$knownProcess.pid]",
-    "  if ($null -ne $currentKnownProcess -and [string]$currentKnownProcess.CreationDate -eq [string]$knownProcess.creationDate) { $pending.Enqueue([int]$knownProcess.pid) }",
+    "  if ($null -ne $currentKnownProcess -and $currentKnownProcess.CreationDate.ToUniversalTime().ToString('o') -eq [string]$knownProcess.creationDate) { $pending.Enqueue([int]$knownProcess.pid) }",
     "}",
     "$visitedParents = @{}",
     "$descendants = @{}",
@@ -345,11 +491,12 @@ async function scanPostTerminationProcessTree(
     "  $parentProcessId = [int]$pending.Dequeue()",
     "  if ($visitedParents.ContainsKey($parentProcessId)) { continue }",
     "  $visitedParents[$parentProcessId] = $true",
-    "  foreach ($processInfo in $processes | Where-Object { $_.ParentProcessId -eq $parentProcessId }) {",
+    "  $parentCreation = if ($byPid.ContainsKey($parentProcessId)) { $byPid[$parentProcessId].CreationDate } else { [DateTime]::Parse($rootCreation).ToUniversalTime() }",
+    "  foreach ($processInfo in $processes | Where-Object { $_.ParentProcessId -eq $parentProcessId -and $_.CreationDate -ge $parentCreation }) {",
     "    $processId = [int]$processInfo.ProcessId",
-    '    $identityKey = "$processId|$($processInfo.CreationDate)"',
+    `    $identityKey = "$processId|$($processInfo.CreationDate.ToUniversalTime().ToString('o'))"`,
     "    if (-not $descendants.ContainsKey($identityKey)) {",
-    "      $descendants[$identityKey] = [pscustomobject]@{ pid = $processId; creationDate = [string]$processInfo.CreationDate }",
+    "      $descendants[$identityKey] = [pscustomobject]@{ pid = $processId; creationDate = $processInfo.CreationDate.ToUniversalTime().ToString('o') }",
     "    }",
     "    $pending.Enqueue($processId)",
     "  }",
@@ -358,7 +505,7 @@ async function scanPostTerminationProcessTree(
     'foreach ($identity in $descendants.Values) { Write-Output "D|$($identity.pid)|$($identity.creationDate)" }',
     "foreach ($identity in $tracked) {",
     "  $currentProcess = $byPid[[int]$identity.pid]",
-    '  if ($null -ne $currentProcess -and [string]$currentProcess.CreationDate -eq [string]$identity.creationDate) { Write-Output "A|$($identity.pid)|$($identity.creationDate)" }',
+    `  if ($null -ne $currentProcess -and $currentProcess.CreationDate.ToUniversalTime().ToString('o') -eq [string]$identity.creationDate) { Write-Output "A|$($identity.pid)|$($identity.creationDate)" }`,
     "}",
   ].join("; ");
 
@@ -426,7 +573,7 @@ export async function terminateValidatedTrackedProcesses(
     `$known = @(ConvertFrom-Json '${knownProcesses}')`,
     "$processes = @(Get-CimInstance Win32_Process -ErrorAction Stop)",
     "foreach ($identity in $known) {",
-    "  $matchingProcess = $processes | Where-Object { $_.ProcessId -eq [int]$identity.pid -and [string]$_.CreationDate -eq [string]$identity.creationDate } | Select-Object -First 1",
+    "  $matchingProcess = $processes | Where-Object { $_.ProcessId -eq [int]$identity.pid -and $_.CreationDate.ToUniversalTime().ToString('o') -eq [string]$identity.creationDate } | Select-Object -First 1",
     "  if ($null -ne $matchingProcess) { Stop-Process -Id ([int]$matchingProcess.ProcessId) -Force -ErrorAction SilentlyContinue }",
     "}",
   ].join("; ");
@@ -727,6 +874,7 @@ export async function cleanupLaunch(
 ): Promise<void> {
   const cleanupErrors: string[] = [];
 
+  await launch.endpoints?.release();
   const stopResult = await operations.stopProcessTree(launch);
   if (stopResult.warning) {
     cleanupErrors.push(`process tree: ${stopResult.warning}`);
@@ -753,6 +901,7 @@ export async function cleanupLaunch(
 async function cleanupResourcesAfterLaunchFailure(
   resources: LaunchResources,
 ): Promise<void> {
+  await resources.endpoints?.release();
   try {
     await removeOwnedProfile(resources.profileDir);
     if (resources.dataDir) await removeOwnedProfile(resources.dataDir);
@@ -815,8 +964,10 @@ export async function requireOwnedCdp(
     throw new Error(
       `Cannot establish CDP ownership: ${launch.processTreeSnapshotError}`,
     );
+  const cdpPort = launch.endpoints?.cdpPort;
+  if (!cdpPort) throw new Error("Missing allocated CDP endpoint");
   const listener = await query(
-    '$ids = @(Get-NetTCPConnection -LocalPort 9222 -State Listen -ErrorAction Stop | Select-Object -ExpandProperty OwningProcess -Unique); foreach ($id in $ids) { $p = Get-CimInstance Win32_Process -Filter "ProcessId = $id" -ErrorAction Stop; Write-Output "$($p.ProcessId)|$($p.CreationDate)" }',
+    `$ids = @(Get-NetTCPConnection -LocalPort ${cdpPort} -State Listen -ErrorAction Stop | Select-Object -ExpandProperty OwningProcess -Unique); foreach ($id in $ids) { $p = Get-CimInstance Win32_Process -Filter "ProcessId = $id" -ErrorAction Stop; Write-Output "$($p.ProcessId)|$($p.CreationDate.ToUniversalTime().ToString('o'))" }`,
   );
   const identities = listener.trim().split(/\r?\n/);
   if (
@@ -827,6 +978,77 @@ export async function requireOwnedCdp(
       "CDP listener is not part of the captured owned application tree",
     );
   }
+}
+
+export async function nativeListenersReady(
+  launch: TauriLaunch,
+  query = runPowerShell,
+  phase: "frontend" | "all" = "all",
+): Promise<boolean> {
+  if (!launch.endpoints) throw new Error("Missing allocated native endpoints");
+  const ports =
+    phase === "frontend"
+      ? [launch.endpoints.frontendPort, launch.endpoints.hmrPort]
+      : [
+          launch.endpoints.frontendPort,
+          launch.endpoints.cdpPort,
+          launch.endpoints.hmrPort,
+        ];
+  const output = await query(
+    `$ports = @(${ports.join(",")}); $listeners = @(Get-NetTCPConnection -LocalPort $ports -State Listen -ErrorAction SilentlyContinue); foreach ($listener in $listeners) { $p = Get-CimInstance Win32_Process -Filter "ProcessId = $($listener.OwningProcess)" -ErrorAction Stop; if ($null -eq $p) { throw 'Listener identity unavailable' }; Write-Output "$($listener.LocalPort)|$($p.ProcessId)|$($p.CreationDate.ToUniversalTime().ToString('o'))" }`,
+  );
+  const found = new Set<number>();
+  for (const line of output.trim().split(/\r?\n/).filter(Boolean)) {
+    const [portText, pidText, creationDate] = line.split("|");
+    const port = Number(portText);
+    if (
+      !ports.includes(port) ||
+      !creationDate ||
+      !launch.ownedProcesses.has(
+        processIdentityKey({ pid: Number(pidText), creationDate }),
+      )
+    )
+      throw new Error(
+        "Native endpoint listener is not part of the captured owned application tree",
+      );
+    found.add(port);
+  }
+  return ports.every((port) => found.has(port));
+}
+
+function requireOwnedNativeRoot(launch: TauriLaunch): ProcessIdentity {
+  const root = launch.rootProcessIdentity;
+  if (
+    launch.processTreeSnapshotError ||
+    !root ||
+    root.pid !== launch.process.pid ||
+    !launch.ownedProcesses.has(processIdentityKey(root))
+  )
+    throw new Error(
+      `Native launcher ownership unavailable: ${launch.processTreeSnapshotError ?? "missing root identity"}`,
+    );
+  return root;
+}
+
+export async function grantNativeStartup(
+  launch: TauriLaunch,
+  cancelled: () => boolean,
+): Promise<void> {
+  requireOwnedNativeRoot(launch);
+  if (!launch.endpoints) throw new Error("Missing native endpoint reservation");
+  await launch.endpoints.release([
+    launch.endpoints.frontendPort,
+    launch.endpoints.hmrPort,
+  ]);
+  if (cancelled())
+    throw new Error("Native startup cancelled before child grant");
+  if (!launch.process.send)
+    throw new Error("Owned native launcher has no IPC channel");
+  await new Promise<void>((resolve, reject) =>
+    launch.process.send?.({ type: "start-frontend" }, (error) =>
+      error ? reject(error) : resolve(),
+    ),
+  );
 }
 
 type NativeLifecycleOperations = {
@@ -906,20 +1128,21 @@ async function runNativeSetup(
     throw new Error(
       "Native desktop CDP qualification requires Windows; use test:e2e:browser for presentation checks",
     );
-  if (CDP_URL !== "http://127.0.0.1:9222")
-    throw new Error(
-      "Native qualification requires the checkout's fixed loopback CDP endpoint",
-    );
-  process.env.CDP_ENDPOINT_URL = CDP_URL;
-  await requireAvailablePort(9222);
-  await requireAvailablePort(1420);
   let launch: TauriLaunch | undefined;
   try {
     launch = await lifecycle.start();
     if (!launch || lifecycle.cancelled)
       throw new Error("Native startup cancelled");
+    await recordNativePhase(
+      launch,
+      "root-owned",
+      requireOwnedNativeRoot(launch),
+    );
+    await grantNativeStartup(launch, () => lifecycle.cancelled);
+    await recordNativePhase(launch, "launching", launch.rootProcessIdentity);
     if (process.env.KIKI_E2E_INJECT_FAILURE === "startup")
       throw await startupFailure("Intentional native startup failure", launch);
+    let applicationStarted = false;
     const startedAt = Date.now();
     while (
       !lifecycle.cancelled &&
@@ -928,7 +1151,35 @@ async function runNativeSetup(
       if (launch.process.exitCode === null)
         await snapshotOwnedProcessTree(launch);
       if (lifecycle.cancelled) break;
-      const readiness = await probeOwnedLaunchReadiness(launch);
+      if (launch.processTreeSnapshotError)
+        throw await startupFailure(
+          `Native ownership snapshot failed: ${launch.processTreeSnapshotError}`,
+          launch,
+        );
+      if (
+        !applicationStarted &&
+        (await nativeListenersReady(launch, runPowerShell, "frontend"))
+      ) {
+        await launch.endpoints?.release();
+        if (lifecycle.cancelled) break;
+        await new Promise<void>((resolve, reject) =>
+          launch?.process.send?.({ type: "start-application" }, (error) =>
+            error ? reject(error) : resolve(),
+          ),
+        );
+        applicationStarted = true;
+        await recordNativePhase(
+          launch,
+          "application-starting",
+          launch.rootProcessIdentity ?? undefined,
+        );
+      }
+      const endpointsReady =
+        applicationStarted && (await nativeListenersReady(launch));
+      const readiness = await probeOwnedLaunchReadiness(
+        launch,
+        endpointsReady ? isCdpReady : async () => false,
+      );
       if (lifecycle.cancelled) break;
       if (readiness.spawnError)
         throw await startupFailure(
@@ -941,7 +1192,8 @@ async function runNativeSetup(
           launch,
         );
       if (readiness.ready) {
-        await requireOwnedCdp(launch);
+        if (!(await nativeListenersReady(launch))) continue;
+        await recordNativePhase(launch, "ready", launch.rootProcessIdentity);
         if (lifecycle.cancelled) break;
         return;
       }
@@ -950,7 +1202,7 @@ async function runNativeSetup(
     throw await startupFailure(
       lifecycle.cancelled
         ? "Native startup cancelled"
-        : `CDP endpoint not ready at ${CDP_URL} within ${STARTUP_TIMEOUT_MS}ms. Verify Tauri dev startup and CDP availability.`,
+        : `CDP endpoint not ready at ${cdpUrl()} within ${STARTUP_TIMEOUT_MS}ms. Verify Tauri dev startup and CDP availability.`,
       launch,
     );
   } catch (error) {

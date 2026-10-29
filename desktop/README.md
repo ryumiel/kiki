@@ -232,14 +232,21 @@ npm run test:e2e
 npx playwright test --config e2e/playwright.config.ts e2e/specs/ptt-smoke.spec.ts
 ```
 
-The native [setup](e2e/global-setup.ts) requires unused CDP/Vite endpoints and
-exclusive creation of the checkout's development data directory. It never
-reuses an ambient app or removes pre-existing data. Use a clean isolated
+The native [setup](e2e/global-setup.ts) reserves distinct run-specific loopback
+ports for the frontend, CDP and HMR, and exclusively creates the checkout's
+development data directory. Ordinary development keeps its configured port.
+The selected endpoints and launch phases are recorded in
+`desktop/test-results/native-endpoints.json`. Socket reservations are held
+until launch; a subsequent bind race fails rather than adopting an unrelated
+listener or falling back to a default port. Every selected listener must match
+a captured owned PID and UTC creation identity before readiness HTTP or CDP
+interaction. It never reuses an ambient app or removes pre-existing data. Use a clean isolated
 checkout: qualification refuses an existing `.kiki-dev` directory. A unique
 WebView2 profile, forced checkout-local Cargo target and development mode bind
 the launched app to that checkout; CDP listener identity and the app's bootstrap
 configuration path must match the owned launch. Each native test reloads the
-owned page and resets PTT listening in teardown.
+owned page, awaits navigation to the allocated origin and bootstrap hydration,
+and resets PTT listening in teardown.
 
 The [PowerShell launcher](../scripts/run-e2e-launcher.ps1) delegates startup and
 cleanup to this same setup. Its legacy `-SkipBuild` argument fails because
@@ -251,7 +258,14 @@ process-identity/cleanup tests belong to [global-setup.test.ts](e2e/global-setup
 The native configuration registers a separate runner-owned teardown before
 setup starts. It awaits in-flight allocation/launch and idempotent cleanup when
 startup is interrupted; cancellation prevents a later launch from escaping
-teardown.
+teardown. The [native launcher](e2e/native-launcher.mjs) waits on a private IPC
+grant before creating application children. Setup captures its exact root
+identity first. Its hidden separate console keeps a runner Ctrl+C from
+destroying the launcher before runner-owned cleanup can join startup and stop
+the owned tree. Missing ownership or uncertain shutdown still fails and retains
+resources. Fixed application endpoints and the development data directory
+remain serialized; frontend port isolation does not establish parallel native
+qualification.
 
 Both configurations record every attempt, disable automatic retries, and write
 traces, screenshots and structured reports under `desktop/test-results/`.
@@ -266,7 +280,12 @@ For Windows qualification, run a clean positive launch plus deliberate startup,
 assertion and teardown failures using the test-only injection branches in
 [the setup](e2e/global-setup.ts) and [fixtures](e2e/fixtures.ts). Each negative
 run must exit nonzero, retain its diagnostics, leave no owned processes or data,
-and preserve unrelated endpoint owners. Copy results between separate runs:
+and preserve unrelated endpoint owners. Include actual startup and ready-phase
+Ctrl+C, an occupied selected CDP endpoint, and a run while an unrelated server
+occupies the ordinary frontend development port. That server must survive
+unchanged and receive no test traffic. `KIKI_E2E_TEST_CDP_PORT` selects an
+explicit test-only CDP reservation for collision-refusal controls; an occupied
+selection fails before interaction. Copy results between separate runs:
 a later run uses the same configured output locations. These native acceptance
 runs are required evidence, not established by the browser controls.
 

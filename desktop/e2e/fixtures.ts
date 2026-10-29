@@ -2,6 +2,12 @@ import { resolve } from "node:path";
 import { test as base, chromium, expect, type Page } from "@playwright/test";
 import { browserTest } from "./browser-fixtures";
 
+function requiredNativeEnvironment(name: string): string {
+  const value = process.env[name];
+  if (!value) throw new Error(`Native qualification has no owned ${name}`);
+  return value;
+}
+
 async function resetPttState(page: Page): Promise<void> {
   await page.evaluate(async () => {
     const win = window as unknown as {
@@ -16,7 +22,7 @@ const nativeTest = base.extend<{ tauriPage: Page }>({
   // biome-ignore lint/correctness/noEmptyPattern: Playwright requires fixture dependency destructuring
   browser: async ({}, use) => {
     const browser = await chromium.connectOverCDP(
-      process.env.CDP_ENDPOINT_URL || "http://127.0.0.1:9222",
+      requiredNativeEnvironment("CDP_ENDPOINT_URL"),
       { timeout: 10_000 },
     );
     try {
@@ -31,12 +37,9 @@ const nativeTest = base.extend<{ tauriPage: Page }>({
     await use(context);
   },
   page: async ({ context }, use) => {
-    const page = context
-      .pages()
-      .find((p) =>
-        /https?:\/\/(tauri\.localhost|localhost:1420)(?:\/|$)/.test(p.url()),
-      );
-    if (!page) throw new Error("Owned native application page not found");
+    const origin = requiredNativeEnvironment("KIKI_E2E_FRONTEND_URL");
+    const page = context.pages()[0] ?? (await context.waitForEvent("page"));
+    await page.waitForURL((url) => url.origin === origin);
     await page.reload();
     const configPath = await page.evaluate(async () => {
       const win = window as unknown as {
