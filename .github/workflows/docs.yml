@@ -6,10 +6,18 @@ on:
     branches: [main, master]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   link-check:
     name: Link Check
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
 
@@ -24,6 +32,7 @@ jobs:
   markdown-lint:
     name: Markdown Lint
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
 
@@ -42,6 +51,7 @@ jobs:
   validate-docs:
     name: Validate Documentation
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
 
@@ -76,3 +86,19 @@ jobs:
         if: ${{ !cancelled() }}
         run: npm run check:docs:conformance
         continue-on-error: true
+
+  docs-gate:
+    name: Docs Gate
+    if: ${{ always() }}
+    needs: [link-check, markdown-lint, validate-docs]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 20
+      - name: Evaluate required documentation results
+        env:
+          CI_NEEDS: ${{ toJSON(needs) }}
+        run: node scripts/ci-policy.mjs docs-gate

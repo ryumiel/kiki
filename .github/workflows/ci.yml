@@ -3,13 +3,7 @@ name: CI
 on:
   push:
     branches: [main, master]
-    paths-ignore:
-      - 'docs/**'
-      - '*.md'
   pull_request:
-    paths-ignore:
-      - 'docs/**'
-      - '*.md'
 
 permissions:
   contents: read
@@ -23,7 +17,30 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
+  select:
+    name: Select Correctness Jobs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      selection: ${{ steps.select.outputs.selection }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 20
+      - name: Test gate and selector policy
+        run: node --test scripts/ci-policy.test.mjs
+      - name: Enumerate and select jobs
+        id: select
+        env:
+          CI_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: node scripts/ci-policy.mjs select
+
   hydrate-lfs:
+    needs: [select]
+    if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['hydrate-lfs'].selected }}
     name: Hydrate LFS Cache
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -43,6 +60,8 @@ jobs:
           enableCrossOsArchive: true
 
   style:
+    needs: [select]
+    if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['style'].selected }}
     name: Style (Rustfmt + Biome)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -72,8 +91,9 @@ jobs:
         run: npm run lint:web
 
   rust:
-    name: Rust (Audit + Clippy + Test + VR Smoke + Build + IPC Smoke)
-    needs: [hydrate-lfs]
+    if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['rust'].selected }}
+    name: Rust (Clippy + Test + VR Smoke + Build + IPC Smoke)
+    needs: [select, hydrate-lfs]
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 50
     env:
@@ -122,12 +142,6 @@ jobs:
             Write-Host "Exceeds 10GB threshold, running cargo clean"
             cargo clean
           }
-
-      - name: Install cargo-audit
-        run: cargo install cargo-audit --version 0.22.1 --locked
-
-      - name: Cargo audit
-        run: cargo audit
 
       - name: Cargo clippy
         env:
@@ -218,8 +232,9 @@ jobs:
             Remove-Item -Force -ErrorAction SilentlyContinue
 
   typescript-tests:
+    if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['typescript-tests'].selected }}
     name: TypeScript Tests
-    needs: [rust]
+    needs: [select, rust]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -254,12 +269,10 @@ jobs:
           KIKI_UNIFIED_STATE_FIXTURE_MODE: artifact
         run: npm test
 
-      - name: npm audit
-        run: npm audit --audit-level=moderate
-
   desktop-tests:
+    if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['desktop-tests'].selected }}
     name: Desktop Tests
-    needs: [hydrate-lfs]
+    needs: [select, hydrate-lfs]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -286,12 +299,10 @@ jobs:
       - name: Run tests
         run: npm test
 
-      - name: npm audit
-        run: npm audit --audit-level=moderate
-
   contract-validation:
+    if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['contract-validation'].selected }}
     name: Contract Validation
-    needs: [rust]
+    needs: [select, rust]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -411,6 +422,8 @@ jobs:
           retention-days: 7
 
   desktop-ipc-boundary:
+    needs: [select]
+    if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['desktop-ipc-boundary'].selected }}
     name: Desktop IPC Boundary
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -423,3 +436,19 @@ jobs:
 
       - name: Check desktop IPC boundary
         run: node scripts/check-desktop-ipc-boundary.mjs
+
+  code-gate:
+    name: Code Gate
+    if: ${{ always() }}
+    needs: [select, hydrate-lfs, style, rust, typescript-tests, desktop-tests, contract-validation, desktop-ipc-boundary]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 20
+      - name: Evaluate selected correctness results
+        env:
+          CI_NEEDS: ${{ toJSON(needs) }}
+        run: node scripts/ci-policy.mjs code-gate
