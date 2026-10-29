@@ -28,6 +28,8 @@ import {
   probeOwnedLaunchReadiness,
   requireAvailablePort,
   reserveNativeEndpoints,
+  runPowerShell,
+  serializeNativeEvidence,
   snapshotOwnedProcessTree,
   startTauriDev,
   startupFailure,
@@ -1467,3 +1469,473 @@ function Get-NetTCPConnection {
     },
   );
 });
+
+describe("bounded native query measurement", () => {
+  function queryChild() {
+    const child = new EventEmitter() as ChildProcess;
+    child.stdout = new EventEmitter() as unknown as ChildProcess["stdout"];
+    child.stderr = new EventEmitter() as unknown as ChildProcess["stderr"];
+    child.kill = vi.fn(() => false);
+    return child;
+  }
+  function invoke(
+    launch: TauriLaunch,
+    child: ChildProcess,
+    script = "Write-Output 'unchanged'",
+  ) {
+    const spawnQuery = vi.fn(() => child) as unknown as typeof spawn;
+    return {
+      result: runPowerShell(script, 5000, {
+        launch,
+        role: "readiness",
+        spawnQuery,
+      }),
+      spawnQuery,
+    };
+  }
+  function marker(child: ChildProcess, text: string) {
+    child.stderr?.emit("data", Buffer.from(text));
+  }
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("separates chunked timing stderr from unchanged ownership stdout and records close", async () => {
+    const launch = fakeLaunch(),
+      child = queryChild();
+    const { result, spawnQuery } = invoke(launch, child);
+    child.emit("spawn");
+    marker(child, "KIKI_QUERY_V1|1|ent");
+    marker(child, "ry|begin|0\r\nKIKI_QUERY_V1|1|processes|end|12\n");
+    child.stdout?.emit("data", Buffer.from("PROCESS|4242|original\n"));
+    child.emit("exit", 0);
+    child.emit("close", 0);
+    await expect(result).resolves.toBe("PROCESS|4242|original\n");
+    expect(spawnQuery).toHaveBeenCalledOnce();
+    const args = vi.mocked(spawnQuery).mock.calls[0];
+    expect(args[0]).toBe("powershell.exe");
+    expect(args[1]?.slice(0, 3)).toEqual([
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+    ]);
+    expect(args[1]?.[3]).toContain("Stopwatch");
+    const record = launch.measurement?.queries.readiness?.last;
+    expect(record?.state).toBe("completed");
+    expect(record?.events.map((e) => e.kind)).toEqual([
+      "invoke",
+      "spawn",
+      "marker",
+      "marker",
+      "exit",
+      "close",
+    ]);
+    expect(record?.events[3]).toMatchObject({
+      stage: "processes",
+      boundary: "end",
+      scriptMs: 12,
+    });
+  });
+
+  it("keeps non-marker errors byte-for-byte and retains the last failure after success", async () => {
+    const launch = fakeLaunch(),
+      first = queryChild();
+    const failure = invoke(launch, first).result;
+    marker(first, "original error\nKIKI_QUERY_V1|1|entry|begin|0\n");
+    marker(
+      first,
+      "KIKI_QUERY_V1|2|entry|end|5\nKIKI_QUERY_V1|1|untrusted|end|5\n",
+    );
+    first.emit("close", 1);
+    await expect(failure).rejects.toThrow(
+      "original error\nKIKI_QUERY_V1|2|entry|end|5\nKIKI_QUERY_V1|1|untrusted|end|5",
+    );
+    const second = queryChild(),
+      success = invoke(launch, second).result;
+    second.emit("close", 0);
+    await success;
+    expect(launch.measurement?.queries.readiness?.last.id).toBe(2);
+    expect(launch.measurement?.queries.readiness?.failed?.id).toBe(1);
+    expect(serializeNativeEvidence(launch)).not.toContain("original error");
+  });
+
+  it("times out without waiting for exit/close and retains partial stages and the kill result", async () => {
+    vi.useFakeTimers();
+    const launch = fakeLaunch(),
+      child = queryChild();
+    const promise = invoke(launch, child).result;
+    const rejection = expect(promise).rejects.toThrow(
+      "PowerShell process query timed out after 5000ms",
+    );
+    child.emit("spawn");
+    marker(
+      child,
+      "KIKI_QUERY_V1|1|entry|begin|0\nKIKI_QUERY_V1|1|listeners|begin|1\n",
+    );
+    await vi.advanceTimersByTimeAsync(5000);
+    await rejection;
+    expect(child.kill).toHaveBeenCalledOnce();
+    expect(launch.measurement?.queries.readiness?.last).toMatchObject({
+      state: "timed-out",
+    });
+    expect(
+      launch.measurement?.queries.readiness?.last.events.at(-1),
+    ).toMatchObject({ kind: "kill", result: false });
+    child.emit("exit", 0);
+    child.emit("close", 0);
+    expect(launch.measurement?.queries.readiness?.last.state).toBe("timed-out");
+    expect(
+      launch.measurement?.queries.readiness?.last.events.at(-1)?.kind,
+    ).toBe("close");
+  });
+
+  it("distinguishes process exit from pipe close without extending the deadline", async () => {
+    vi.useFakeTimers();
+    const launch = fakeLaunch(),
+      child = queryChild();
+    const promise = invoke(launch, child).result;
+    const rejection = expect(promise).rejects.toThrow("timed out after 5000ms");
+    child.emit("spawn");
+    child.emit("exit", 0);
+    await vi.advanceTimersByTimeAsync(5000);
+    await rejection;
+    expect(
+      launch.measurement?.queries.readiness?.last.events.map((e) => e.kind),
+    ).toEqual(["invoke", "spawn", "exit", "timeout", "kill"]);
+  });
+
+  it("preserves thrown spawn errors and bounds marker floods without copying arbitrary text", async () => {
+    const launch = fakeLaunch(),
+      original = new Error("SECRET spawn detail");
+    await expect(
+      runPowerShell("", 5000, {
+        launch,
+        role: "ownership",
+        spawnQuery: (() => {
+          throw original;
+        }) as typeof spawn,
+      }),
+    ).rejects.toBe(original);
+    const child = queryChild(),
+      promise = invoke(launch, child).result;
+    marker(child, "SECRET ordinary stderr\n");
+    for (let n = 0; n < 100; n++)
+      marker(child, "KIKI_QUERY_V1|2|format|begin|1\n");
+    child.emit("close", 0);
+    await promise;
+    const last = launch.measurement?.queries.readiness?.last;
+    expect(last?.events.length).toBeLessThanOrEqual(24);
+    expect(last?.droppedEvents).toBeGreaterThan(0);
+    expect(serializeNativeEvidence(launch)).not.toContain("SECRET");
+  });
+
+  it("exports both existing identity cuts even when cleanup fails, without permitting removal", async () => {
+    const launch = fakeLaunch();
+    launch.rootProcessIdentity = {
+      pid: 4242,
+      creationDate: "2026-10-29T18:12:46.3273530Z",
+    };
+    launch.ownedProcesses.set("root", launch.rootProcessIdentity);
+    let evidence = "";
+    const remove = vi.fn(async () => undefined);
+    await expect(
+      cleanupLaunch(launch, {
+        stopProcessTree: vi.fn(async () => {
+          launch.ownedProcesses.set("child", {
+            pid: 4343,
+            creationDate: "2026-10-29T18:12:47.3273530Z",
+          });
+          return { stopped: false, warning: "unconfirmed" };
+        }),
+        removeOwnedProfile: remove,
+        writeEvidence: async () => {
+          evidence = serializeNativeEvidence(launch);
+        },
+      }),
+    ).rejects.toThrow("unconfirmed");
+    expect(remove).not.toHaveBeenCalled();
+    const data = JSON.parse(evidence);
+    expect(data.cleanup).toBe("failed");
+    expect(data.authority).toBe("observation-only");
+    expect(
+      data.cuts.map((cut: { totalCount: number }) => cut.totalCount),
+    ).toEqual([1, 2]);
+    expect(
+      data.cuts[1].identities.map((row: { pid: number }) => row.pid),
+    ).toEqual([4242, 4343]);
+    expect(data).not.toHaveProperty("captureTime");
+  });
+
+  it("does not let evidence write failure mask shutdown errors or change successful cleanup", async () => {
+    const warning = vi
+      .spyOn(console, "warn")
+      .mockImplementation(() => undefined);
+    const original = new Error("original shutdown failure"),
+      launch = fakeLaunch();
+    const remove = vi.fn(async () => undefined);
+    const write = vi.fn(async () => {
+      throw Object.assign(new Error("SECRET path"), { code: "EACCES" });
+    });
+    await expect(
+      cleanupLaunch(launch, {
+        stopProcessTree: async () => {
+          throw original;
+        },
+        removeOwnedProfile: remove,
+        writeEvidence: write,
+      }),
+    ).rejects.toBe(original);
+    expect(remove).not.toHaveBeenCalled();
+    const okay = fakeLaunch();
+    await expect(
+      cleanupLaunch(okay, {
+        stopProcessTree: async () => ({ stopped: true }),
+        removeOwnedProfile: remove,
+        writeEvidence: write,
+      }),
+    ).resolves.toBeUndefined();
+    expect(remove).toHaveBeenCalledOnce();
+    expect(JSON.stringify(warning.mock.calls)).not.toContain("SECRET");
+    expect(JSON.stringify(warning.mock.calls)).toContain("EACCES");
+  });
+
+  it("caps identities and total UTF-8 bytes, marking unknown and truncation explicitly", async () => {
+    const launch = fakeLaunch();
+    for (let n = 1; n <= 2000; n++)
+      launch.ownedProcesses.set(String(n), {
+        pid: n,
+        creationDate: "2026-10-29T18:12:46.3273530Z",
+      });
+    launch.ownedProcesses.set("invalid", {
+      pid: 9999,
+      creationDate: "SECRET invalid date",
+    });
+    let evidence = "";
+    await expect(
+      cleanupLaunch(launch, {
+        stopProcessTree: async () => ({ stopped: false }),
+        removeOwnedProfile: vi.fn(),
+        writeEvidence: async () => {
+          evidence = serializeNativeEvidence(launch);
+        },
+      }),
+    ).rejects.toThrow("not confirmed stopped");
+    const data = JSON.parse(evidence);
+    expect(Buffer.byteLength(evidence, "utf8")).toBeLessThanOrEqual(64 * 1024);
+    expect(data.cuts).toHaveLength(2);
+    expect(
+      data.cuts.reduce(
+        (total: number, cut: { identities: unknown[] }) =>
+          total + cut.identities.length,
+        0,
+      ),
+    ).toBeLessThanOrEqual(256);
+    for (const cut of data.cuts) {
+      expect(cut.identities.length).toBeLessThanOrEqual(256);
+      expect(cut.totalCount).toBe(2001);
+      expect(cut.truncated).toBe(true);
+      expect(cut.unknown).toBe(true);
+    }
+    expect(evidence).not.toContain("SECRET");
+  });
+
+  it("writes only a new run-owned evidence leaf and preserves an occupied leaf", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "kiki-evidence-test-"));
+    try {
+      const launch = fakeLaunch();
+      launch.evidencePath = join(dir, "evidence.json");
+      const operations = {
+        stopProcessTree: vi.fn(async () => ({ stopped: true })),
+        removeOwnedProfile: vi.fn(async () => undefined),
+      };
+      await cleanupLaunch(launch, operations);
+      const first = await readFile(launch.evidencePath, "utf8");
+      expect(JSON.parse(first).cuts).toHaveLength(2);
+      const warning = vi
+        .spyOn(console, "warn")
+        .mockImplementation(() => undefined);
+      await cleanupLaunch(launch, operations);
+      expect(await readFile(launch.evidencePath, "utf8")).toBe(first);
+      expect(JSON.stringify(warning.mock.calls)).toContain("EEXIST");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+it("records the unchanged query workload and role with fixed stage markers", async () => {
+  const launch = fakeLaunch();
+  const root = { pid: 4242, creationDate: "2026-10-29T18:12:46.3273530Z" };
+  launch.rootProcessIdentity = root;
+  launch.ownedProcesses.set(String(root.pid) + "|" + root.creationDate, root);
+  let captured = "";
+  let observedRole = "";
+  await expect(
+    nativeListenersReady(launch, async (script, timeout, context) => {
+      captured = script;
+      observedRole = context?.role ?? "";
+      expect(timeout).toBe(5000);
+      return "PROCESS|4242|" + root.creationDate + "\n";
+    }),
+  ).resolves.toBe(false);
+  expect(observedRole).toBe("readiness");
+  expect(captured.match(/Get-NetTCPConnection/g)).toHaveLength(1);
+  expect(captured.match(/Get-CimInstance/g)).toHaveLength(2);
+  for (const stage of ["listeners", "processes", "tree", "recheck", "format"])
+    for (const boundary of ["begin", "end"])
+      expect(captured).toContain("|" + stage + "|" + boundary + "|");
+});
+
+it("retains false root kill and sanitized error observations without adding quiescence on fallback", async () => {
+  const launch = fakeLaunch();
+  launch.rootProcessIdentity = {
+    pid: 4242,
+    creationDate: "2026-10-29T18:12:46.3273530Z",
+  };
+  launch.ownedProcesses.set("root", launch.rootProcessIdentity);
+  launch.process.kill = vi.fn(() => {
+    launch.spawnError = Object.assign(new Error("SECRET access detail"), {
+      code: "EPERM",
+    });
+    return false;
+  });
+  const killer = new EventEmitter() as ChildProcess;
+  const confirm = vi.fn(async () => true);
+  let evidence = "";
+  const dispose = cleanupLaunch(launch, {
+    stopProcessTree: (owned) =>
+      stopProcessTree(owned, {
+        platform: "win32",
+        snapshotOwnedProcessTree: async () => undefined,
+        terminateValidatedTrackedProcesses: async () => undefined,
+        waitForTrackedProcessTreeToQuiesce: confirm,
+        spawnTaskkill: (() => killer) as unknown as typeof spawn,
+      }),
+    removeOwnedProfile: vi.fn(),
+    writeEvidence: async () => {
+      evidence = serializeNativeEvidence(launch);
+    },
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  killer.emit("exit", 128);
+  await expect(dispose).rejects.toThrow("taskkill exited with code 128");
+  expect(confirm).not.toHaveBeenCalled();
+  const data = JSON.parse(evidence);
+  expect(data.rootKill).toEqual({ result: false });
+  expect(data.cuts[1].root.error).toEqual({
+    errorClass: "Error",
+    errorCode: "EPERM",
+  });
+  expect(evidence).not.toContain("SECRET");
+});
+
+it("preserves marker-like continuations inside a long non-marker error line", async () => {
+  const launch = fakeLaunch();
+  const child = new EventEmitter() as ChildProcess;
+  child.stdout = new EventEmitter() as unknown as ChildProcess["stdout"];
+  child.stderr = new EventEmitter() as unknown as ChildProcess["stderr"];
+  child.kill = vi.fn(() => false);
+  const promise = runPowerShell("", 5000, {
+    launch,
+    role: "readiness",
+    spawnQuery: (() => child) as unknown as typeof spawn,
+  });
+  const original = "x".repeat(300) + "KIKI_QUERY_V1|1|entry|end|3\n";
+  child.stderr?.emit("data", Buffer.from("x".repeat(300)));
+  child.stderr?.emit("data", Buffer.from("KIKI_QUERY_V1|1|entry|end|3\n"));
+  child.emit("close", 1);
+  await expect(promise).rejects.toThrow(original.trim());
+  expect(
+    launch.measurement?.queries.readiness?.last.events.some(
+      (event) => event.kind === "marker",
+    ),
+  ).toBe(false);
+});
+
+it("records monotonic parent timings separately from script elapsed time", async () => {
+  const launch = fakeLaunch();
+  const child = new EventEmitter() as ChildProcess;
+  Object.defineProperty(child, "pid", { value: 50000 });
+  child.stdout = new EventEmitter() as unknown as ChildProcess["stdout"];
+  child.stderr = new EventEmitter() as unknown as ChildProcess["stderr"];
+  child.kill = vi.fn(() => false);
+  let clock = 100;
+  const result = runPowerShell("", 5000, {
+    launch,
+    role: "readiness",
+    now: () => clock,
+    spawnQuery: (() => child) as unknown as typeof spawn,
+  });
+  clock = 105;
+  child.emit("spawn");
+  clock = 110;
+  child.stderr?.emit("data", Buffer.from("KIKI_QUERY_V1|1|entry|begin|0\n"));
+  clock = 150;
+  child.emit("exit", 0, null);
+  clock = 175;
+  child.emit("close", 0, null);
+  await result;
+  const record = launch.measurement?.queries.readiness?.last;
+  expect(record?.invokedAtMs).toBe(100);
+  expect(record?.events.map((event) => event.atMs)).toEqual([0, 5, 10, 50, 75]);
+  expect(record?.events[1].pid).toBe(50000);
+  expect(record?.events[2].scriptMs).toBe(0);
+});
+
+it.runIf(process.platform === "win32").each([false, true])(
+  "preserves PowerShell failure status after terminal timing markers (stage=%s)",
+  async (withStage) => {
+    let terminalMarker = "";
+    if (withStage) {
+      const owned = fakeLaunch();
+      const root = { pid: 4242, creationDate: "2026-10-29T18:12:46.3273530Z" };
+      owned.rootProcessIdentity = root;
+      owned.ownedProcesses.set(
+        String(root.pid) + "|" + root.creationDate,
+        root,
+      );
+      await nativeListenersReady(owned, async (script) => {
+        terminalMarker =
+          "; " + script.slice(script.lastIndexOf("$kikiQueryCommandStatus"));
+        return "PROCESS|4242|" + root.creationDate + "\n";
+      });
+      expect(terminalMarker).toContain("|format|end|");
+    }
+    const child = new EventEmitter() as ChildProcess;
+    child.stdout = new EventEmitter() as unknown as ChildProcess["stdout"];
+    child.stderr = new EventEmitter() as unknown as ChildProcess["stderr"];
+    child.kill = vi.fn(() => false);
+    const spawnQuery = vi.fn(() => child) as unknown as typeof spawn;
+    const result = runPowerShell(
+      "Write-Error 'expected-status' -ErrorAction Continue" + terminalMarker,
+      5000,
+      { launch: fakeLaunch(), role: "readiness", spawnQuery },
+    );
+    const rejection = expect(result).rejects.toThrow("expected-status");
+    let status = 0,
+      stdout = "",
+      stderr = "";
+    try {
+      stdout = execFileSync(
+        "powershell.exe",
+        vi.mocked(spawnQuery).mock.calls[0][1] as string[],
+        { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+      );
+    } catch (error) {
+      const failure = error as {
+        status: number;
+        stdout: string;
+        stderr: string;
+      };
+      status = failure.status;
+      stdout = failure.stdout;
+      stderr = failure.stderr;
+    }
+    child.stdout?.emit("data", Buffer.from(stdout));
+    child.stderr?.emit("data", Buffer.from(stderr));
+    child.emit("close", status);
+    await rejection;
+  },
+);

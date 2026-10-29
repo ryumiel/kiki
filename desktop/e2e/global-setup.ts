@@ -1,8 +1,9 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { basename, isAbsolute, join, resolve } from "node:path";
 
 function cdpUrl(): string {
   const url = process.env.CDP_ENDPOINT_URL;
@@ -222,8 +223,298 @@ function readSnapshotDiagnostics(
   return metadata.complete === true;
 }
 
+type QueryRole = "ownership" | "readiness" | "termination" | "confirmation";
+type QueryStage =
+  | "entry"
+  | "listeners"
+  | "processes"
+  | "tree"
+  | "recheck"
+  | "format";
+type QueryEvent = {
+  kind:
+    | "invoke"
+    | "spawn"
+    | "marker"
+    | "exit"
+    | "close"
+    | "timeout"
+    | "error"
+    | "kill";
+  atMs: number;
+  stage?: QueryStage;
+  boundary?: "begin" | "end";
+  scriptMs?: number;
+  code?: number | null;
+  result?: boolean | "threw";
+  pid?: number;
+  signal?: string | null;
+  error?: DiagnosticError;
+};
+type QueryObservation = {
+  id: number;
+  role: QueryRole;
+  invokedAtMs: number;
+  state: "active" | "completed" | "failed" | "timed-out";
+  events: QueryEvent[];
+  droppedEvents: number;
+};
+type DiagnosticError = { errorClass: string; errorCode?: string };
+type ProcessEvidenceCut = {
+  point: "before-cleanup" | "after-cleanup";
+  observedAtMs: number;
+  root: {
+    pid: number | null;
+    creationDate: string;
+    exitCode: number | null | "unknown";
+    signal: string | null | "unknown";
+    error: DiagnosticError | null;
+  };
+  identities: ProcessIdentity[];
+  totalCount: number;
+  invalidCount: number;
+  truncated: boolean;
+  snapshotError: string | null;
+  unknown: boolean;
+};
+type NativeMeasurement = {
+  sequence: number;
+  queries: Partial<
+    Record<QueryRole, { last: QueryObservation; failed?: QueryObservation }>
+  >;
+  cuts: Partial<Record<ProcessEvidenceCut["point"], ProcessEvidenceCut>>;
+  rootKill?: { result: boolean | "threw"; error?: DiagnosticError };
+};
+const QUERY_STAGES: readonly QueryStage[] = [
+  "entry",
+  "listeners",
+  "processes",
+  "tree",
+  "recheck",
+  "format",
+];
+const QUERY_ROLES: readonly QueryRole[] = [
+  "ownership",
+  "readiness",
+  "termination",
+  "confirmation",
+];
+const MAX_EVIDENCE_BYTES = 64 * 1024;
+
+function measurement(launch: TauriLaunch): NativeMeasurement {
+  launch.measurement ??= { sequence: 0, queries: {}, cuts: {} };
+  return launch.measurement;
+}
+function diagnosticError(error: unknown): DiagnosticError {
+  const result: DiagnosticError = {
+    errorClass: probeError(error).errorClass ?? "unknown",
+  };
+  try {
+    const code = (error as { code?: unknown } | null)?.code;
+    if (
+      typeof code === "string" &&
+      [
+        "EPERM",
+        "EACCES",
+        "ESRCH",
+        "ENOENT",
+        "ENOMEM",
+        "EPIPE",
+        "EEXIST",
+      ].includes(code)
+    )
+      result.errorCode = code;
+  } catch {
+    /* Error properties are untrusted observations. */
+  }
+  return result;
+}
+function queryStage(stage: QueryStage, boundary: "begin" | "end"): string {
+  const commandStatus =
+    boundary === "end" && stage !== "entry"
+      ? "$kikiQueryCommandStatus = $?; $kikiQueryStatusRecorded = $true; "
+      : "";
+  return (
+    commandStatus +
+    "if ($null -ne $kikiQueryTimer) { [Console]::Error.WriteLine('KIKI_QUERY_V1|' + $kikiQueryId + '|" +
+    stage +
+    "|" +
+    boundary +
+    "|' + $kikiQueryTimer.ElapsedMilliseconds); [Console]::Error.Flush() }"
+  );
+}
+function snapshotErrorKind(error: string | null): string | null {
+  if (!error) return null;
+  if (error.includes("timed out")) return "query-timeout";
+  if (error.includes("identity changed")) return "identity-changed";
+  if (error.includes("root process exited")) return "root-exited";
+  if (error.includes("root process") || error.includes("root PID"))
+    return "root-unavailable";
+  return "other-error";
+}
+function diagnosticSignal(signal: unknown): string | null {
+  if (signal === null) return null;
+  if (
+    typeof signal === "string" &&
+    [
+      "SIGTERM",
+      "SIGKILL",
+      "SIGINT",
+      "SIGBREAK",
+      "SIGABRT",
+      "SIGILL",
+      "SIGSEGV",
+      "SIGFPE",
+      "SIGBUS",
+      "SIGHUP",
+      "SIGQUIT",
+      "SIGPIPE",
+    ].includes(signal)
+  )
+    return signal;
+  return "unknown";
+}
+function captureProcessEvidence(
+  launch: TauriLaunch,
+  point: ProcessEvidenceCut["point"],
+): void {
+  try {
+    const identities: ProcessIdentity[] = [];
+    let invalidCount = 0;
+    for (const identity of launch.ownedProcesses.values()) {
+      if (
+        !Number.isSafeInteger(identity.pid) ||
+        identity.pid <= 0 ||
+        utcIdentity(identity.creationDate) === "unknown"
+      ) {
+        invalidCount++;
+        continue;
+      }
+      if (identities.length < 256)
+        identities.push({
+          pid: identity.pid,
+          creationDate: identity.creationDate,
+        });
+    }
+    const exit = launch.process.exitCode;
+    const signal = launch.process.signalCode;
+    measurement(launch).cuts[point] = {
+      point,
+      observedAtMs: Math.round(performance.now()),
+      root: {
+        pid: Number.isSafeInteger(launch.process.pid)
+          ? (launch.process.pid ?? null)
+          : null,
+        creationDate: utcIdentity(
+          launch.rootProcessIdentity?.creationDate ?? "",
+        ),
+        exitCode:
+          exit === null || Number.isSafeInteger(exit) ? exit : "unknown",
+        signal: diagnosticSignal(signal),
+        error: launch.spawnError ? diagnosticError(launch.spawnError) : null,
+      },
+      identities,
+      totalCount: launch.ownedProcesses.size,
+      invalidCount,
+      truncated: launch.ownedProcesses.size - invalidCount > identities.length,
+      snapshotError: snapshotErrorKind(launch.processTreeSnapshotError),
+      unknown:
+        invalidCount > 0 ||
+        diagnosticSignal(signal) === "unknown" ||
+        launch.processTreeSnapshotError !== null ||
+        identities.length !== launch.ownedProcesses.size ||
+        !launch.rootProcessIdentity ||
+        launch.rootProcessIdentity.pid !== launch.process.pid ||
+        utcIdentity(launch.rootProcessIdentity.creationDate) === "unknown",
+    };
+  } catch {
+    // Diagnostic collection must not replace a startup or shutdown result.
+    console.warn("[e2e] process evidence observation unavailable");
+  }
+}
+export function serializeNativeEvidence(launch: TauriLaunch): string {
+  const source = measurement(launch);
+  const queries = QUERY_ROLES.flatMap((role) => {
+    const slot = source.queries[role];
+    if (!slot) return [];
+    return [
+      {
+        role,
+        last: slot.last,
+        failedId: slot.failed?.id ?? null,
+        previousFailure: slot.failed !== slot.last ? slot.failed : undefined,
+      },
+    ];
+  });
+  // Copy cuts before enforcing the aggregate byte budget; never change ownership.
+  const cuts = Object.values(source.cuts).map((cut) => ({
+    ...cut,
+    identities: [...cut.identities],
+  }));
+  const value = {
+    format: "kiki-native-process-evidence/v1",
+    authority: "observation-only",
+    timing: "parent monotonic arrival; script elapsed milliseconds",
+    overhead:
+      "fixed marker writes and evidence serialization add measurement overhead",
+    cleanup: launch.evidenceCleanup ?? "unknown",
+    rootKill: source.rootKill ?? null,
+    queries,
+    cuts,
+    unknown: cuts.length !== 2 || cuts.some((cut) => cut.unknown),
+  };
+  let identityCount = cuts.reduce(
+    (total, cut) => total + cut.identities.length,
+    0,
+  );
+  let text = JSON.stringify(value);
+  while (
+    identityCount > 256 ||
+    Buffer.byteLength(text, "utf8") > MAX_EVIDENCE_BYTES
+  ) {
+    const cut = cuts.find((entry) => entry.identities.length > 0);
+    if (!cut)
+      throw new Error("Bounded native evidence exceeds its byte budget");
+    cut.identities.pop();
+    identityCount--;
+    cut.truncated = true;
+    cut.unknown = true;
+    value.unknown = true;
+    text = JSON.stringify(value);
+  }
+  return text;
+}
+async function writeNativeEvidence(launch: TauriLaunch): Promise<void> {
+  if (!launch.evidencePath) return;
+  const text = serializeNativeEvidence(launch);
+  await writeFile(launch.evidencePath, text, { encoding: "utf8", flag: "wx" });
+  const leaf = basename(launch.evidencePath);
+  if (/^native-process-evidence-[0-9a-f-]{36}\.json$/.test(leaf)) {
+    console.info(
+      "[e2e] process evidence retained:",
+      leaf,
+      "sha256=" + createHash("sha256").update(text).digest("hex"),
+      "bytes=" + Buffer.byteLength(text, "utf8"),
+    );
+  }
+}
+async function retainNativeEvidence(
+  launch: TauriLaunch,
+  write: typeof writeNativeEvidence,
+): Promise<void> {
+  try {
+    await write(launch);
+  } catch (error) {
+    console.warn(
+      "[e2e] process evidence write unavailable:",
+      JSON.stringify(diagnosticError(error)),
+    );
+  }
+}
+
 type LaunchResources = {
   readinessObservation?: NativeReadinessObservation;
+  evidencePath?: string;
   profileDir: string;
   dataDir?: string;
   endpoints?: NativeEndpoints;
@@ -238,6 +529,8 @@ export type TauriLaunch = LaunchResources & {
   rootProcessIdentity: ProcessIdentity | null;
   processTreeSnapshotError: string | null;
   rootIdentityInvalidated?: boolean;
+  measurement?: NativeMeasurement;
+  evidenceCleanup?: "completed" | "failed" | "unknown";
 };
 
 type ProcessIdentity = {
@@ -412,6 +705,10 @@ async function createLaunchResources(): Promise<LaunchResources> {
       dataDir,
       profileDir,
       endpoints,
+      evidencePath: join(
+        RESULTS_DIR,
+        `native-process-evidence-${randomUUID()}.json`,
+      ),
       stdoutLogPath: STDOUT_LOG_PATH,
       stderrLogPath: STDERR_LOG_PATH,
     };
@@ -516,60 +813,184 @@ export async function startTauriDev(
   }
 }
 
-async function runPowerShell(
+export async function runPowerShell(
   script: string,
   timeoutMs = PROCESS_QUERY_TIMEOUT_MS,
+  context?: {
+    launch: TauriLaunch;
+    role: QueryRole;
+    spawnQuery?: typeof spawn;
+    now?: () => number;
+  },
 ): Promise<string> {
+  const now = context?.now ?? (() => performance.now());
+  const startedAt = now();
+  const owner = context ? measurement(context.launch) : undefined;
+  const record: QueryObservation | undefined =
+    context && owner
+      ? {
+          id: Math.min(++owner.sequence, 1_000_000),
+          role: context.role,
+          invokedAtMs: Math.round(startedAt),
+          state: "active",
+          events: [],
+          droppedEvents: 0,
+        }
+      : undefined;
+  if (owner && record)
+    owner.queries[record.role] = {
+      last: record,
+      failed: owner.queries[record.role]?.failed,
+    };
+  function event(
+    kind: QueryEvent["kind"],
+    fields: Omit<QueryEvent, "kind" | "atMs"> = {},
+  ): void {
+    if (!record) return;
+    if (record.events.length >= 24) {
+      record.droppedEvents++;
+      return;
+    }
+    record.events.push({
+      kind,
+      atMs: Math.max(0, Math.min(1_000_000, Math.round(now() - startedAt))),
+      ...fields,
+    });
+  }
+  function failed(state: "failed" | "timed-out"): void {
+    if (!record || !owner) return;
+    record.state = state;
+    const slot = owner.queries[record.role];
+    if (slot) slot.failed = record;
+  }
+  const instrumented = record
+    ? "$kikiQueryId = '" +
+      record.id +
+      "'; $kikiQueryStatusRecorded = $false; $kikiQueryTimer = [Diagnostics.Stopwatch]::StartNew(); " +
+      queryStage("entry", "begin") +
+      "; " +
+      script +
+      "; $kikiQueryFallbackStatus = $?; " +
+      queryStage("entry", "end") +
+      "; if ($kikiQueryStatusRecorded) { if (-not $kikiQueryCommandStatus) { exit 1 } } elseif (-not $kikiQueryFallbackStatus) { exit 1 }"
+    : script;
+  event("invoke");
   return new Promise((resolve, reject) => {
     let stdout = "";
     let stderr = "";
+    let pendingStderr = "";
+    let longStderrLine = false;
     let settled = false;
     let query: ChildProcess;
-    const settle = (action: () => void): void => {
-      if (settled) {
+    function consumeLine(line: string): void {
+      if (longStderrLine) {
+        stderr += line;
+        longStderrLine = !line.endsWith("\n");
         return;
       }
+      const match =
+        /^KIKI_QUERY_V1\|(\d{1,7})\|([a-z]+)\|(begin|end)\|(\d{1,7})\r?\n?$/.exec(
+          line,
+        );
+      if (
+        record &&
+        match &&
+        match[1] === String(record.id) &&
+        QUERY_STAGES.includes(match[2] as QueryStage) &&
+        Number(match[4]) <= 1_000_000
+      ) {
+        event("marker", {
+          stage: match[2] as QueryStage,
+          boundary: match[3] as "begin" | "end",
+          scriptMs: Number(match[4]),
+        });
+      } else stderr += line;
+    }
+    function flushStderr(final = false): void {
+      let newline = pendingStderr.indexOf("\n");
+      while (newline !== -1) {
+        consumeLine(pendingStderr.slice(0, newline + 1));
+        pendingStderr = pendingStderr.slice(newline + 1);
+        newline = pendingStderr.indexOf("\n");
+      }
+      if (final) {
+        consumeLine(pendingStderr);
+        pendingStderr = "";
+      } else if (pendingStderr.length > 256) {
+        stderr += pendingStderr;
+        pendingStderr = "";
+        longStderrLine = true;
+      }
+    }
+    const settle = (action: () => void): void => {
+      if (settled) return;
       settled = true;
       clearTimeout(timeout);
       action();
     };
     const timeout = setTimeout(() => {
+      event("timeout");
       try {
-        query.kill();
+        event("kill", { result: query.kill() });
       } catch {
-        // The exact helper may already have exited.
+        event("kill", { result: "threw" });
       }
+      failed("timed-out");
       settle(() =>
         reject(
-          new Error(`PowerShell process query timed out after ${timeoutMs}ms`),
+          new Error(
+            "PowerShell process query timed out after " + timeoutMs + "ms",
+          ),
         ),
       );
     }, timeoutMs);
     try {
-      query = spawn(
+      query = (context?.spawnQuery ?? spawn)(
         "powershell.exe",
-        ["-NoProfile", "-NonInteractive", "-Command", script],
+        ["-NoProfile", "-NonInteractive", "-Command", instrumented],
         { stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
       );
     } catch (error) {
+      event("error", { error: diagnosticError(error) });
+      failed("failed");
       settle(() => reject(error));
       return;
     }
+    query.once("spawn", () =>
+      event("spawn", {
+        pid:
+          Number.isSafeInteger(query.pid) && (query.pid ?? 0) > 0
+            ? query.pid
+            : undefined,
+      }),
+    );
     query.stdout?.on("data", (chunk: Buffer) => {
       stdout += chunk.toString("utf8");
     });
     query.stderr?.on("data", (chunk: Buffer) => {
-      stderr += chunk.toString("utf8");
+      pendingStderr += chunk.toString("utf8");
+      flushStderr();
     });
-    query.once("error", (error) => settle(() => reject(error)));
-    query.once("close", (code) => {
+    query.once("error", (error) => {
+      event("error", { error: diagnosticError(error) });
+      if (!settled) failed("failed");
+      settle(() => reject(error));
+    });
+    query.once("exit", (code, signal) =>
+      event("exit", { code, signal: diagnosticSignal(signal) }),
+    );
+    query.once("close", (code, signal) => {
+      event("close", { code, signal: diagnosticSignal(signal) });
+      flushStderr(true);
       if (code === 0) {
+        if (!settled && record) record.state = "completed";
         settle(() => resolve(stdout));
         return;
       }
+      if (!settled) failed("failed");
       settle(() =>
         reject(
-          new Error(stderr.trim() || `PowerShell exited with code ${code}`),
+          new Error(stderr.trim() || "PowerShell exited with code " + code),
         ),
       );
     });
@@ -614,7 +1035,10 @@ export async function snapshotOwnedProcessTree(
   const expectedRootCreation = launch.rootProcessIdentity?.creationDate;
   const script = [
     `$root = ${rootPid}`,
+    queryStage("processes", "begin"),
     "$processes = @(Get-CimInstance Win32_Process -ErrorAction Stop)",
+    queryStage("processes", "end"),
+    queryStage("tree", "begin"),
     "$byPid = @{}",
     "foreach ($processInfo in $processes) { $byPid[[int]$processInfo.ProcessId] = $processInfo }",
     "if (-not $byPid.ContainsKey($root)) { throw 'root process was not available for snapshot' }",
@@ -634,10 +1058,14 @@ export async function snapshotOwnedProcessTree(
     "  foreach ($processInfo in $processes | Where-Object { $_.ParentProcessId -eq $processId -and $_.CreationDate -ge $byPid[$processId].CreationDate }) { $pending.Enqueue([int]$processInfo.ProcessId) }",
     "}",
     `foreach ($processId in $seen.Keys) { $processInfo = $byPid[$processId]; if ($null -ne $processInfo) { Write-Output "$processId|$($processInfo.CreationDate.ToUniversalTime().ToString('o'))" } }`,
+    queryStage("tree", "end"),
   ].join("; ");
 
   try {
-    const output = await queryProcessTree(script);
+    const output = await queryProcessTree(script, PROCESS_QUERY_TIMEOUT_MS, {
+      launch,
+      role: "ownership",
+    });
     if (launch.process.exitCode !== null) {
       launch.processTreeSnapshotError =
         "root process exited during its process-tree snapshot";
@@ -709,7 +1137,10 @@ async function scanPostTerminationProcessTree(
     `$root = ${rootPid}`,
     `$rootCreation = '${rootIdentity.creationDate.replaceAll("'", "''")}'`,
     `$known = @(ConvertFrom-Json '${knownProcesses}')`,
+    queryStage("processes", "begin"),
     "$processes = @(Get-CimInstance Win32_Process -ErrorAction Stop)",
+    queryStage("processes", "end"),
+    queryStage("tree", "begin"),
     "$byPid = @{}",
     "foreach ($processInfo in $processes) { $byPid[[int]$processInfo.ProcessId] = $processInfo }",
     "$currentRoot = $byPid[$root]",
@@ -742,9 +1173,13 @@ async function scanPostTerminationProcessTree(
     "  $currentProcess = $byPid[[int]$identity.pid]",
     `  if ($null -ne $currentProcess -and $currentProcess.CreationDate.ToUniversalTime().ToString('o') -eq [string]$identity.creationDate) { Write-Output "A|$($identity.pid)|$($identity.creationDate)" }`,
     "}",
+    queryStage("tree", "end"),
   ].join("; ");
 
-  const output = await queryProcessTree(script);
+  const output = await queryProcessTree(script, PROCESS_QUERY_TIMEOUT_MS, {
+    launch,
+    role: "confirmation",
+  });
   let newIdentityCount = 0;
   const aliveIdentities = new Set<string>();
   for (const line of output.split(/\r?\n/)) {
@@ -806,23 +1241,45 @@ export async function terminateValidatedTrackedProcesses(
   ]).replaceAll("'", "''");
   const script = [
     `$known = @(ConvertFrom-Json '${knownProcesses}')`,
+    queryStage("processes", "begin"),
     "$processes = @(Get-CimInstance Win32_Process -ErrorAction Stop)",
+    queryStage("processes", "end"),
+    queryStage("tree", "begin"),
     "foreach ($identity in $known) {",
     "  $matchingProcess = $processes | Where-Object { $_.ProcessId -eq [int]$identity.pid -and $_.CreationDate.ToUniversalTime().ToString('o') -eq [string]$identity.creationDate } | Select-Object -First 1",
     "  if ($null -ne $matchingProcess) { Stop-Process -Id ([int]$matchingProcess.ProcessId) -Force -ErrorAction SilentlyContinue }",
     "}",
+    queryStage("tree", "end"),
   ].join("; ");
 
-  await queryProcesses(script);
+  await queryProcesses(script, PROCESS_QUERY_TIMEOUT_MS, {
+    launch,
+    role: "termination",
+  });
 }
 
-function terminateOwnedRoot(processToStop: ChildProcess): string | undefined {
+function terminateOwnedRoot(launch: TauriLaunch): string | undefined {
+  const processToStop = launch.process;
   try {
-    if (processToStop.kill()) {
+    const result = processToStop.kill();
+    try {
+      measurement(launch).rootKill = { result };
+    } catch {
+      /* Observation only. */
+    }
+    if (result) {
       return undefined;
     }
     return "owned launcher root had already exited before direct termination";
   } catch (error) {
+    try {
+      measurement(launch).rootKill = {
+        result: "threw",
+        error: diagnosticError(error),
+      };
+    } catch {
+      /* Observation only. */
+    }
     return `owned launcher root could not be terminated: ${errorMessage(error)}`;
   }
 }
@@ -834,7 +1291,7 @@ async function taskkillFailureFallback(
   terminateTrackedProcesses: typeof terminateValidatedTrackedProcesses,
 ): Promise<ProcessTreeStopResult> {
   const warningParts = [originalWarning];
-  const rootTerminationWarning = terminateOwnedRoot(launch.process);
+  const rootTerminationWarning = terminateOwnedRoot(launch);
   warningParts.push(
     rootTerminationWarning ??
       `directly terminated the definitely owned launcher root PID ${pid}`,
@@ -910,7 +1367,7 @@ export async function stopProcessTree(
     const warningParts = [
       `owned process tree snapshot was unavailable: ${launch.processTreeSnapshotError}`,
     ];
-    const rootTerminationWarning = terminateOwnedRoot(processToStop);
+    const rootTerminationWarning = terminateOwnedRoot(launch);
     warningParts.push(
       rootTerminationWarning ??
         `directly terminated the definitely owned launcher root PID ${pid}`,
@@ -1105,31 +1562,45 @@ export async function cleanupLaunch(
   operations: {
     stopProcessTree: typeof stopProcessTree;
     removeOwnedProfile: typeof removeOwnedProfile;
+    writeEvidence?: typeof writeNativeEvidence;
   } = { stopProcessTree, removeOwnedProfile },
 ): Promise<void> {
-  const cleanupErrors: string[] = [];
-
-  await launch.endpoints?.release();
-  const stopResult = await operations.stopProcessTree(launch);
-  if (stopResult.warning) {
-    cleanupErrors.push(`process tree: ${stopResult.warning}`);
-  }
-  if (!stopResult.stopped) {
-    cleanupErrors.push(
-      `WebView2 profile retained because the process tree was not confirmed stopped: ${launch.profileDir}`,
-    );
-    throw new Error(`[e2e] cleanup failed: ${cleanupErrors.join("; ")}`);
-  }
-
+  captureProcessEvidence(launch, "before-cleanup");
   try {
-    await operations.removeOwnedProfile(launch.profileDir);
-    if (launch.dataDir) await operations.removeOwnedProfile(launch.dataDir);
-  } catch (error) {
-    cleanupErrors.push(`WebView2 profile: ${errorMessage(error)}`);
-  }
+    const cleanupErrors: string[] = [];
 
-  if (cleanupErrors.length > 0) {
-    throw new Error(`[e2e] cleanup failed: ${cleanupErrors.join("; ")}`);
+    await launch.endpoints?.release();
+    const stopResult = await operations.stopProcessTree(launch);
+    if (stopResult.warning) {
+      cleanupErrors.push(`process tree: ${stopResult.warning}`);
+    }
+    if (!stopResult.stopped) {
+      cleanupErrors.push(
+        `WebView2 profile retained because the process tree was not confirmed stopped: ${launch.profileDir}`,
+      );
+      throw new Error(`[e2e] cleanup failed: ${cleanupErrors.join("; ")}`);
+    }
+
+    try {
+      await operations.removeOwnedProfile(launch.profileDir);
+      if (launch.dataDir) await operations.removeOwnedProfile(launch.dataDir);
+    } catch (error) {
+      cleanupErrors.push(`WebView2 profile: ${errorMessage(error)}`);
+    }
+
+    if (cleanupErrors.length > 0) {
+      throw new Error(`[e2e] cleanup failed: ${cleanupErrors.join("; ")}`);
+    }
+    launch.evidenceCleanup = "completed";
+  } catch (error) {
+    launch.evidenceCleanup = "failed";
+    throw error;
+  } finally {
+    captureProcessEvidence(launch, "after-cleanup");
+    await retainNativeEvidence(
+      launch,
+      operations.writeEvidence ?? writeNativeEvidence,
+    );
   }
 }
 
@@ -1218,10 +1689,15 @@ export async function nativeListenersReady(
     `$root = ${root.pid}`,
     `$expectedCreation = '${root.creationDate.replaceAll("'", "''")}'`,
     "$listenerQueryErrors = @()",
+    queryStage("listeners", "begin"),
     "$listeners = @(Get-NetTCPConnection -LocalPort $ports -State Listen -ErrorAction SilentlyContinue -ErrorVariable listenerQueryErrors)",
+    queryStage("listeners", "end"),
     `$expectedProfile = '${launch.profileDir.replaceAll("'", "''")}'`,
     "$listenerObservation = [DateTime]::UtcNow",
+    queryStage("processes", "begin"),
     "$processes = @(Get-CimInstance Win32_Process -ErrorAction Stop)",
+    queryStage("processes", "end"),
+    queryStage("tree", "begin"),
     "$byPid = @{}",
     "foreach ($p in $processes) { $byPid[[int]$p.ProcessId] = $p }",
     "if (-not $byPid.ContainsKey($root)) { throw 'root process was not available for listener snapshot' }",
@@ -1241,9 +1717,13 @@ export async function nativeListenersReady(
     "  $status = if ($owned.ContainsKey([int]$p.ProcessId)) { 'OWNED' } else { 'FOREIGN' }",
     `  $rows.Add("$status|$($listener.LocalPort)|$($p.ProcessId)|$creation")`,
     "}",
+    queryStage("tree", "end"),
+    queryStage("recheck", "begin"),
     '$currentRoot = Get-CimInstance Win32_Process -Filter "ProcessId = $root" -ErrorAction Stop',
     "if ($null -eq $currentRoot -or $currentRoot.CreationDate.ToUniversalTime().ToString('o') -ne $expectedCreation) { throw 'root process identity changed before snapshot' }",
 
+    queryStage("recheck", "end"),
+    queryStage("format", "begin"),
     // Diagnostics reuse this same owned process table and selected listener snapshot.
     "$diagBrowsers = @($owned.Keys | Sort-Object | ForEach-Object { $byPid[$_] } | Where-Object { $_.Name -ieq 'msedgewebview2.exe' })",
     "$diagWebviews = @(foreach ($p in @($diagBrowsers | Select-Object -First 8)) {",
@@ -1262,10 +1742,14 @@ export async function nativeListenersReady(
     "$diagnostic = @{complete=$complete;webviews=$diagWebviews;webviewsTruncated=($diagBrowsers.Count -gt 8)} | ConvertTo-Json -Compress -Depth 4",
     '$rows.Add("DIAGNOSTIC|$diagnostic")',
     "foreach ($row in $rows) { Write-Output $row }",
+    queryStage("format", "end"),
   ].join("; ");
   let output: string;
   try {
-    output = await query(script);
+    output = await query(script, PROCESS_QUERY_TIMEOUT_MS, {
+      launch,
+      role: "readiness",
+    });
   } catch (error) {
     observation.listenerQuery = "failed";
     throw error;
