@@ -201,19 +201,17 @@ jobs:
         run: npm run build
         working-directory: rio
 
-      - name: IPC smoke qualification
+      - name: Isolated IPC smoke
         id: smoke
         shell: pwsh
-        run: |
-          node scripts/ipc-smoke.windows.test.mjs "target/dev/debug/kiki-headless.exe"
-          if ($LASTEXITCODE -ne 0) { throw "IPC smoke qualification failed (exit $LASTEXITCODE)" }
+        run: ./scripts/run-ipc-smoke.ps1 -BinaryPath "target/dev/debug/kiki-headless.exe"
 
       - name: Upload IPC smoke logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: ipc-smoke-logs
-          path: logs/ipc-qualification-*/
+          path: logs/ipc-smoke-*/
           retention-days: 7
           if-no-files-found: warn
 

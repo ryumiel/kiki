@@ -435,8 +435,9 @@ cargo build -p kiki-headless --bin kiki-headless --no-default-features --locked
 powershell -NoProfile -File scripts/run-ipc-smoke.ps1
 # Or supply an already built headless binary:
 powershell -NoProfile -File scripts/run-ipc-smoke.ps1 -BinaryPath target/dev/debug/kiki-headless.exe
-# Full Windows sentinel, failure, timeout and cancellation qualification:
-node scripts/ipc-smoke.windows.test.mjs target/dev/debug/kiki-headless.exe
+# Manual/on-demand sentinel, failure, timeout and cancellation qualification:
+# Use the binary produced by the default-directory build above.
+node scripts/ipc-smoke.windows.test.mjs target/debug/kiki-headless.exe
 ```
 
 The smoke uses the existing Core/Rio simulation composition and verifies an
@@ -449,11 +450,17 @@ Diagnostics survive success and failure. Credentials remain process-local.
 Windows job containment stops only owned descendants, including when its parent
 shell is forcibly terminated. Missing containment fails before peers start.
 
-The qualification requires default Core/Rio and simulator ports to be free so
-it can occupy them with sentinels. Existing services are never stopped. A
-successful run proves the isolated smoke sends no traffic to those sentinels.
-Do not infer authentication readiness from a connection log line. See
-[CI smoke coverage](ci/pipeline-architecture.md#isolated-ipc-smoke-qualification).
+Regular CI runs the ordinary isolated smoke with dynamic loopback ports; it
+reserves no default-port sentinels, so Kiki and DCS can remain running. The
+stronger qualification is manual/on-demand and is required when a change affects
+isolation, endpoint selection or ownership, containment, or process cleanup.
+For that explicit qualification only, default Core/Rio and simulator ports must
+be free so the harness can occupy them with sentinels. If a port is occupied,
+stop and arrange a suitable execution window; never stop its existing owner.
+A successful qualification proves zero traffic to the sentinels and owned
+cleanup across its positive, negative, timeout, and cancellation cases. Retain
+the per-case logs as change evidence. Do not infer authentication readiness from
+a connection log line. See [CI smoke coverage](ci/pipeline-architecture.md#isolated-ipc-smoke-qualification).
 
 ### 2. Test with DCS World
 

@@ -316,12 +316,15 @@ runner indefinitely:
 
 ## Isolated IPC Smoke Qualification
 
-The end of `rust` builds `kiki-headless` and runs
-`scripts/ipc-smoke.windows.test.mjs` on Windows. It exercises the existing
+The end of `rust` builds `kiki-headless` and runs the ordinary
+[`scripts/run-ipc-smoke.ps1`](../../scripts/run-ipc-smoke.ps1) smoke on Windows.
+It selects dynamic loopback ports without reserving default ports, allowing
+Kiki and DCS to remain running on the shared machine. It exercises the existing
 `kiki-headless --simulate ready` and compiled Rio simulation CLI: production
-control/state servers, authenticated handshake, state synchronization, and a
-correlated successful tool result using simulated execution. This does not
-qualify normal CLI/app bootstrap, Core audio, DCS, devices, or cloud providers.
+control/state servers, authenticated health/state access, handshake, state
+synchronization, and a correlated successful tool result using simulated
+execution. This does not qualify normal CLI/app bootstrap, Core audio, DCS,
+devices, or cloud providers.
 
 Each invocation of `scripts/run-ipc-smoke.ps1` has fresh credentials, distinct
 loopback endpoints, an allowlisted environment and a new diagnostic directory.
@@ -337,14 +340,23 @@ owned job and verify zero active processes. Forced parent termination closes
 the job handle and terminates its descendants. Unrelated processes are never
 selected by executable name or default port.
 
-The qualification occupies default Core/Rio and simulator TCP/UDP ports with
-sentinels and verifies zero traffic plus continuing sentinel liveness. It covers
-success, broken authentication, early Core exit, timeout and forced parent
-cancellation, checking the recorded owned PIDs stop in every case. An occupied
-sentinel port makes qualification fail without stopping its existing owner.
+The stronger [`scripts/ipc-smoke.windows.test.mjs`](../../scripts/ipc-smoke.windows.test.mjs)
+qualification is manual/on-demand, outside regular CI. It remains required
+change evidence for changes to isolation, endpoint selection or ownership,
+containment, or process cleanup. It occupies the default Core/Rio and simulator
+TCP/UDP ports defined by the harness with sentinels and verifies zero traffic
+plus continuing sentinel liveness. It covers success, broken authentication,
+early Core exit, timeout and forced parent cancellation, checking recorded owned
+PIDs stop in every case. These checks are not waived when regular CI passes.
+
+Only this explicit manual qualification requires the default ports to be free.
+An occupied sentinel port makes it fail without stopping the existing owner;
+schedule a suitable window rather than terminating unrelated applications.
 Unique per-case stdout/stderr, endpoint, outcome and cleanup logs survive every
-attempt. `always()` uploads `logs/ipc-qualification-*/`, including successful
-runs. Tokens are not written to those logs.
+attempt under `logs/ipc-qualification-*/`; retain them with the tested revision
+for review. Regular CI's `always()` upload instead preserves the ordinary
+smoke's `logs/ipc-smoke-*/` diagnostics on success and failure. Tokens are not
+written to either set of logs.
 
 ## VR Verification Expansion
 
