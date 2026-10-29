@@ -224,7 +224,7 @@ DCS-BIOS delta payloads use their own schema's `version` default.
 Use the same `client_id` when calling `POST /v1/subscriptions` for incremental updates.
 
 #### Lanes
-- **telemetry**: High-frequency (4Hz) kinematic and flight phase updates. Payload is a flat `ContextSnapshotV2` serialization (`bios` / `lua` / `derived`); the `derived` object carries `phase` (PascalCase `FlightPhaseName`), `phase_confidence`, and `power_state`. Constrained by `urn:kiki:telemetry-payload`.
+- **telemetry**: High-frequency (4Hz) kinematic and flight phase updates. Payload is a flat `ContextSnapshotV2` serialization (`bios` / `gauges` / `lua` / `derived`); the `derived` object carries `phase` (PascalCase `FlightPhaseName`), `phase_confidence`, and `power_state`. Constrained by `urn:kiki:telemetry-payload`. `gauges` carries source-bound cockpit indications separately from physical Lua telemetry, including raw outputs, units, provenance and explicit unavailable states. Optional `categorical_state` carries named display states; `reading_bracket` carries adjacent painted marks in reading units. Expiry or disconnect clears both alongside numeric readings. Clients must replace this batch on updates and clear it when a legacy payload omits it. Rio prompt context uses qualified primary fuel-total (`lb`) and IAS (`knots IAS`) readings only when the batch source matches, DCS-BIOS is connected and non-stale, and the batch and output are available. It preserves cockpit-indication and supported estimate qualifications, with Lua IAS taking precedence as physical telemetry. Missing or invalid readings omit that contribution; managed raw BIOS numerics do not provide a fallback. The literal BINGO warning boolean remains independent.
 - **state**: Differential updates to the cockpit state or communications context. Each payload carries a `kind` discriminator:
   - `kind: "comms"` — VAICOM communications context update (schema: `urn:kiki:state-comms-payload`)
   - `kind: "dcs_bios_delta"` — per-client DCS-BIOS subscription delta (schema: `urn:kiki:state-delta-payload`)
@@ -256,10 +256,47 @@ telemetry state directly.
 Because capability entries use the same Core validation path as `tool_request`, an annotated catalog intent can appear with `callable: false` and `blocked_reason: "PHASE_BLOCKED"` when the current confident flight phase is outside its `allowed_phases`. Unannotated intents and `SYS.*` intents are not phase-blocked.
 
 ### Reconnection and History
-The Core maintains a small ring buffer of recent frames. Clients can reconnect without losing data by providing the `Last-Event-ID` HTTP header.
+The Core retains recent frames across replay-ring lanes, even without connected
+clients, with ceilings of 1,024 frames and 8 MiB of compact serialized full-frame
+JSON. Oldest frames are evicted until both ceilings hold. This measures retained
+serialization size; it does not bound process heap, allocator overhead, live
+channels, or other state copies. History duration depends on payload size: full
+gauge batches can require reconnecting clients to fetch a snapshot sooner.
+Clients request replay with the `Last-Event-ID` HTTP header.
 
-- If the requested ID is in the buffer, the Core replays all frames since that ID.
-- If the requested ID is too old or unknown, the Core sends a `resync_required` status frame, indicating the client should fetch the full state from `GET /v1/state`.
+Rio also refreshes `GET /v1/state` on `source_connected` and `source_stale`
+notifications from [`emit_status`](../../crates/kiki-api/src/stream.rs), and on
+`resync_required`. It withdraws cached numeric and categorical gauge readings
+before consumer callbacks while synchronization is pending; telemetry arrival
+and human status messages do not establish source health. A validated snapshot
+installs source status and gauges together. Buffered health notifications
+already covered by that snapshot do not trigger another fetch. Coverage accounts
+for source status as well as revision: staleness can change with time at the same
+revision. Unrepresented health and resync notifications require a snapshot
+requested after their receipt before any buffered state is published. Transient
+events retain delivery and acknowledgement ordering across these barriers.
+Failed snapshots and obsolete connections cannot restore withdrawn readings;
+a fresh synchronization on the current connection restores eligible readings.
+
+`source_epoch_changed` reports ordinary progress:
+[`touch_source`](../../crates/kiki-api/src/world_model/mod.rs) increments the
+source epoch on every update. Rio delivers and logs these frames without
+starting or extending synchronization, withdrawing readings, or delaying
+acknowledgement. Epoch progress after a snapshot was captured does not prevent
+its installation; newer buffered telemetry can follow it while source health
+continues to come from the validated snapshot. Synchronization can therefore
+complete while ordinary source updates continue.
+
+- If the requested ID is retained, the Core replays the following retained frames
+  in order.
+- A frame larger than 8 MiB is still delivered live, but is not retained and clears
+  earlier history. Replay never crosses this missing-history gap; later retained
+  contiguous history can be replayed normally.
+- If the requested ID is too old or unknown, the Core sends a `resync_required`
+  status frame, indicating the client should fetch the full state from
+  `GET /v1/state`.
+- No ID, a future ID, or the current sequence ID requires no historical frames.
+  An empty history after an oversized frame still requires resync for older IDs.
 
 ### Example Stream Frame
 ```json

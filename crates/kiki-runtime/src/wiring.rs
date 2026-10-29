@@ -501,7 +501,7 @@ impl RuntimeWiring {
         network: NetworkConfig,
     ) -> BootstrapStageOutputs {
         let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
-        let dcs_bios_dir = {
+        let (dcs_bios_dir, dcs_install_dir) = {
             let settings = match crate::settings::get_settings() {
                 Ok(s) => Some(s),
                 Err(e) => {
@@ -513,7 +513,9 @@ impl RuntimeWiring {
                 .as_ref()
                 .map(|s| (s.dcs.saved_games_path.clone(), s.dcs.auto_detect))
                 .unwrap_or((None, true));
-            kiki_dcs::resolve_dcs_bios_dir(saved_games_path.as_deref(), auto_detect)
+            let bios = kiki_dcs::resolve_dcs_bios_dir(saved_games_path.as_deref(), auto_detect);
+            let install = settings.and_then(|s| s.dcs.install_path).map(Into::into);
+            (bios, install)
         };
         let runtime_handles = rt.block_on(async {
             CoreRuntime::start_with_runtime(
@@ -522,6 +524,7 @@ impl RuntimeWiring {
                     session_dir,
                     data_dir,
                     dcs_bios_dir,
+                    dcs_install_dir,
                     network: network.clone(),
                 },
                 shutdown_rx,
@@ -1721,6 +1724,7 @@ mod tests {
                     session_dir: None,
                     data_dir: None,
                     dcs_bios_dir: None,
+                    dcs_install_dir: None,
                     network: kiki_core::config_registry::NetworkConfig::default(),
                 },
                 shutdown_rx,

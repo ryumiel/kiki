@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:kiki:telemetry-payload",
   "title": "TelemetryPayload",
-  "description": "Flat serialization of ContextSnapshotV2 (bios + lua + derived).",
+  "description": "ContextSnapshotV2: BIOS values, source-bound cockpit indications, Lua truth and derived state.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -14,10 +14,150 @@
       }
     },
     "lua": { "$ref": "#/$defs/luaSnapshot" },
-    "derived": { "$ref": "#/$defs/derivedState" }
+    "derived": { "$ref": "#/$defs/derivedState" },
+    "gauges": { "$ref": "#/$defs/gaugeSnapshot" }
   },
   "required": ["bios", "lua", "derived"],
   "$defs": {
+    "gaugeSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "profile_fingerprint": {
+                  "type": "string"
+                },
+                "expected_aircraft": {
+                  "type": "string"
+                },
+                "expected_dcs_version": {
+                  "type": "string"
+                },
+                "expected_sources": {
+                  "type": "object"
+                },
+                "observed_fingerprints": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                "exporter_matches": {
+                  "type": "boolean"
+                },
+                "aircraft_matches": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "profile_fingerprint",
+                "expected_aircraft",
+                "expected_dcs_version",
+                "expected_sources",
+                "observed_fingerprints",
+                "exporter_matches",
+                "aircraft_matches"
+              ],
+              "title": "GaugeSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outputs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "identifier": {
+                "type": "string"
+              },
+              "component_id": {
+                "type": "string"
+              },
+              "role": {
+                "type": "string"
+              },
+              "role_status": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "output_index": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "output_spec": {
+                "type": "object"
+              },
+              "raw": {
+                "type": ["integer", "string", "null"]
+              },
+              "export_fraction": {
+                "type": ["number", "null"]
+              },
+              "draw_argument": {
+                "type": ["number", "null"]
+              },
+              "argument_number": {
+                "type": ["integer", "null"],
+                "minimum": 0
+              },
+              "categorical_state": {
+                "type": ["string", "null"],
+                "description": "Named display state; null when unknown or unavailable."
+              },
+              "reading_bracket": {
+                "type": ["array", "null"],
+                "items": { "type": "number" },
+                "minItems": 2,
+                "maxItems": 2,
+                "description": "Adjacent painted marks in reading units, not a physical accuracy interval."
+              },
+              "reading": {
+                "type": ["number", "null"]
+              },
+              "units": {
+                "type": ["string", "null"]
+              }
+            },
+            "required": [
+              "identifier",
+              "component_id",
+              "role",
+              "role_status",
+              "status",
+              "reason",
+              "output_index",
+              "output_spec",
+              "raw",
+              "export_fraction",
+              "draw_argument",
+              "argument_number",
+              "reading",
+              "units"
+            ],
+            "title": "ReconstructedOutput"
+          }
+        },
+        "unavailable_reason": {
+          "type": ["string", "null"]
+        }
+      },
+      "required": ["source", "outputs", "unavailable_reason"],
+      "title": "GaugeSnapshot"
+    },
     "luaSnapshot": {
       "type": "object",
       "additionalProperties": false,

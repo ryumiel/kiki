@@ -52,7 +52,8 @@
       "additionalProperties": { "type": ["boolean", "number", "string"] }
     },
     "lua": { "$ref": "#/$defs/luaSnapshot" },
-    "derived": { "$ref": "#/$defs/derivedState" }
+    "derived": { "$ref": "#/$defs/derivedState" },
+    "gauges": { "$ref": "urn:kiki:telemetry-payload#/$defs/gaugeSnapshot" }
   },
   "required": [
     "version",

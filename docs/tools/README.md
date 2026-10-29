@@ -6,5 +6,7 @@ Bucket index for `docs/tools/`: operator guides for the command-line tools this 
 |---|---|
 | [dcs-backup-cli.md](dcs-backup-cli.md) | `dcs-backup`: versioned backup and restore of DCS World Lua scripts, with state detection and safety checks |
 | [dcs-patcher-cli.md](dcs-patcher-cli.md) | `dcs-patcher`: runbook for the patcher CLI backed by `kiki-tools::patcher` |
+| [f14-bios-profile-setup.md](f14-bios-profile-setup.md) | Reproduce the pinned F-14B exporter fixes and generated catalog, install and roll back |
+| [gauge-capture.md](gauge-capture.md) | Passive source-bound F-14B gauge observations and evidence manifests |
 | [vaicom-live-test.md](vaicom-live-test.md) | `vaicom-live-test`: running the VAICOM runtime-backed CLI stack against live DCS World |
 | [vosk-macos-setup.md](vosk-macos-setup.md) | Restore the pinned macOS Vosk native library |

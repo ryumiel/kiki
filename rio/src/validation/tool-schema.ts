@@ -38,6 +38,7 @@ export const createStateSchemaValidator = (): ((
 ) => boolean) => {
   const ajv = new Ajv2020({ allErrors: true });
   addFormats(ajv);
+  ajv.addSchema(loadSchema("schemas/telemetry-payload.schema.json"));
   const validate = ajv.compile(loadSchema("unified-state.schema.json"));
   return (payload: unknown) => validate(payload) as boolean;
 };
