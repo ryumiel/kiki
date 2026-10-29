@@ -249,24 +249,28 @@ class Peer {
 }
 
 function builtBinary(args: string[], expected: string): string {
-  const result = spawnSync("cargo", [...args, "--message-format=json"], {
-    cwd: root,
-    env: {
-      PATH: process.env.PATH,
-      HOME: process.env.HOME,
-      CARGO_HOME: process.env.CARGO_HOME,
-      RUSTUP_HOME: process.env.RUSTUP_HOME,
-      CARGO_TARGET_DIR: process.env.CARGO_TARGET_DIR,
-      VOSK_LIB_DIR: process.env.VOSK_LIB_DIR,
-      TMPDIR: process.env.TMPDIR,
-      SDKROOT: process.env.SDKROOT,
-      MACOSX_DEPLOYMENT_TARGET: process.env.MACOSX_DEPLOYMENT_TARGET,
-      CARGO_BUILD_JOBS: "2",
+  const result = spawnSync(
+    "cargo",
+    [...args, "--locked", "--message-format=json"],
+    {
+      cwd: root,
+      env: {
+        PATH: process.env.PATH,
+        HOME: process.env.HOME,
+        CARGO_HOME: process.env.CARGO_HOME,
+        RUSTUP_HOME: process.env.RUSTUP_HOME,
+        CARGO_TARGET_DIR: process.env.CARGO_TARGET_DIR,
+        VOSK_LIB_DIR: process.env.VOSK_LIB_DIR,
+        TMPDIR: process.env.TMPDIR,
+        SDKROOT: process.env.SDKROOT,
+        MACOSX_DEPLOYMENT_TARGET: process.env.MACOSX_DEPLOYMENT_TARGET,
+        CARGO_BUILD_JOBS: "2",
+      },
+      encoding: "utf8",
+      timeout: 600_000,
+      maxBuffer: 64 * 1024 * 1024,
     },
-    encoding: "utf8",
-    timeout: 600_000,
-    maxBuffer: 64 * 1024 * 1024,
-  });
+  );
   if (result.error || result.status !== 0)
     throw new Error(
       `${expected} build failed: ${String(result.error ?? result.stderr).slice(-4096)}`,
