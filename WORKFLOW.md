@@ -114,6 +114,26 @@ the current milestone if the issue belongs to active delivery.
 
 ---
 
+## Verifying a Merge
+
+Follow [CONTRIBUTING.md](CONTRIBUTING.md#merge-verification). Immediately before
+merge, re-read the PR head, tested base, check results, independent review,
+discussion disposition and applicable branch protection/rules. Inspect selected
+lane and fixture evidence as well as any aggregate result; reject missing,
+cancelled, failed, stale or unexpectedly skipped required evidence. During the
+migration, verify current applicable checks explicitly rather than assuming
+unimplemented replacement gates exist. The
+[CI architecture](docs/ci/pipeline-architecture.md#current-enforcement-and-resource-observations)
+provides the protection-inspection procedure and current limitations.
+
+Use a head-matched merge operation, such as `gh pr merge --match-head-commit`
+with the verified full head SHA and the approved merge method. This guards the
+head, not the base or the check policy. Revalidate if either revision changes;
+never treat the command as independent review or use an admin/protection bypass.
+Record whether enforcement was server-side or explicitly verified manually.
+
+---
+
 ## Post-Merge
 
 1. **Verify the milestone.** Confirm the issue is closed and milestone
