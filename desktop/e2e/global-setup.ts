@@ -1231,6 +1231,8 @@ async function runNativeSetup(
       launch,
     );
   } catch (error) {
+    // Preserve the startup cause even when strict cleanup also rejects.
+    console.error("[e2e] native setup failed before cleanup:", error);
     await lifecycle.cleanup();
     throw error;
   }
