@@ -18,7 +18,212 @@ const LOG_TAIL_BYTES = 8 * 1024;
 const PROCESS_QUERY_TIMEOUT_MS = 5_000;
 const TASKKILL_TIMEOUT_MS = 10_000;
 
+type ListenerRole = "frontend" | "cdp" | "hmr";
+type ListenerObservation = {
+  port: number | null;
+  state: "unknown" | "absent" | "pending" | "owned" | "foreign";
+  owners: (ProcessIdentity & { state: "pending" | "owned" | "foreign" })[];
+  truncated: boolean;
+};
+type WebViewObservation = ProcessIdentity & {
+  parentPid: number;
+  name: "msedgewebview2.exe";
+  argumentsAvailable: boolean;
+  remotePorts: number[];
+  remotePortsTruncated: boolean;
+  processType: string;
+  profileMatch: "match" | "mismatch" | "unavailable";
+  profileComparison: "literal-path";
+  listenerPorts: number[];
+};
+type NativeReadinessObservation = {
+  listenerQuery: "unknown" | "complete" | "incomplete" | "failed";
+  listeners: Record<ListenerRole, ListenerObservation>;
+  webviews: {
+    state: "unknown" | "observed";
+    records: WebViewObservation[];
+    truncated: boolean;
+    listenerPortCoverage: "selected-only";
+  };
+  probe: {
+    attempts: number;
+    state: "not-attempted" | "pending" | "ok" | "http-error" | "error";
+    httpStatus?: number;
+    errorClass?: string;
+    errorCode?: string;
+  };
+};
+
+function unknownListener(port?: number): ListenerObservation {
+  return { port: port ?? null, state: "unknown", owners: [], truncated: false };
+}
+function unknownListeners(
+  launch: LaunchResources,
+): Record<ListenerRole, ListenerObservation> {
+  return {
+    frontend: unknownListener(launch.endpoints?.frontendPort),
+    cdp: unknownListener(launch.endpoints?.cdpPort),
+    hmr: unknownListener(launch.endpoints?.hmrPort),
+  };
+}
+function observeReadiness(launch: LaunchResources): NativeReadinessObservation {
+  launch.readinessObservation ??= {
+    listenerQuery: "unknown",
+    listeners: unknownListeners(launch),
+    webviews: {
+      state: "unknown",
+      records: [],
+      truncated: false,
+      listenerPortCoverage: "selected-only",
+    },
+    probe: { attempts: 0, state: "not-attempted" },
+  };
+  return launch.readinessObservation;
+}
+function probeError(error: unknown): {
+  errorClass: string;
+  errorCode?: string;
+} {
+  try {
+    const name =
+      error instanceof Error || error instanceof DOMException ? error.name : "";
+    const errorClass = [
+      "Error",
+      "TypeError",
+      "AbortError",
+      "TimeoutError",
+    ].includes(name)
+      ? name
+      : "unknown";
+    const cause = error instanceof Error ? error.cause : undefined;
+    const code =
+      cause && typeof cause === "object" && "code" in cause
+        ? cause.code
+        : undefined;
+    return {
+      errorClass,
+      ...(typeof code === "string" &&
+      [
+        "ECONNREFUSED",
+        "ECONNRESET",
+        "ETIMEDOUT",
+        "UND_ERR_CONNECT_TIMEOUT",
+        "UND_ERR_SOCKET",
+      ].includes(code)
+        ? { errorCode: code }
+        : {}),
+    };
+  } catch {
+    return { errorClass: "unknown" };
+  }
+}
+function utcIdentity(value: string): string {
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{1,7}Z$/.test(value) &&
+    Number.isFinite(Date.parse(value))
+    ? value
+    : "unknown";
+}
+function readSnapshotDiagnostics(
+  launch: TauriLaunch,
+  lines: string[],
+  processes: Map<string, ProcessIdentity>,
+): boolean {
+  const observation = observeReadiness(launch);
+  let metadata: Record<string, unknown>;
+  try {
+    const line = lines.find((line) => line.startsWith("DIAGNOSTIC|"));
+    if (!line) return false;
+    const parsed: unknown = JSON.parse(line.slice("DIAGNOSTIC|".length));
+    if (!parsed || typeof parsed !== "object") return false;
+    metadata = parsed as Record<string, unknown>;
+  } catch {
+    return false;
+  }
+  observation.listenerQuery =
+    metadata.complete === true ? "complete" : "incomplete";
+  if (!Array.isArray(metadata.webviews)) return metadata.complete === true;
+  observation.webviews.state = "observed";
+  observation.webviews.truncated =
+    metadata.webviewsTruncated === true || metadata.webviews.length > 8;
+  for (const input of metadata.webviews.slice(0, 8)) {
+    if (!input || typeof input !== "object") continue;
+    const row = input as Record<string, unknown>;
+    const pid = row.pid;
+    const parentPid = row.parentPid;
+    const creationDate =
+      typeof row.creationDate === "string" ? row.creationDate : "";
+    if (
+      typeof row.name !== "string" ||
+      row.name.toLowerCase() !== "msedgewebview2.exe" ||
+      typeof pid !== "number" ||
+      !Number.isInteger(pid) ||
+      pid <= 0 ||
+      typeof parentPid !== "number" ||
+      !processes.has(processIdentityKey({ pid, creationDate })) ||
+      utcIdentity(creationDate) === "unknown" ||
+      !Number.isInteger(parentPid) ||
+      parentPid <= 0 ||
+      ![...processes.values()].some((process) => process.pid === parentPid) ||
+      observation.webviews.records.some(
+        (record) => record.pid === pid && record.creationDate === creationDate,
+      )
+    )
+      continue;
+    const argumentsAvailable = row.argumentsAvailable === true;
+    const remotePorts =
+      argumentsAvailable && Array.isArray(row.remotePorts)
+        ? row.remotePorts
+            .slice(-4)
+            .filter(
+              (port): port is number =>
+                typeof port === "number" &&
+                Number.isInteger(port) &&
+                port > 0 &&
+                port < 65536,
+            )
+        : [];
+    let processType = "unknown";
+    let profileMatch: WebViewObservation["profileMatch"] = "unavailable";
+    if (argumentsAvailable) {
+      processType = "other";
+      if (
+        typeof row.processType === "string" &&
+        [
+          "browser",
+          "renderer",
+          "gpu-process",
+          "utility",
+          "crashpad-handler",
+          "unknown",
+        ].includes(row.processType)
+      ) {
+        processType = row.processType;
+      }
+      if (row.profileMatch === "match" || row.profileMatch === "mismatch") {
+        profileMatch = row.profileMatch;
+      }
+    }
+    observation.webviews.records.push({
+      pid,
+      parentPid,
+      creationDate,
+      name: "msedgewebview2.exe",
+      argumentsAvailable,
+      remotePorts,
+      remotePortsTruncated:
+        row.remotePortsTruncated === true ||
+        (Array.isArray(row.remotePorts) && row.remotePorts.length > 4),
+      processType,
+      profileMatch,
+      profileComparison: "literal-path",
+      listenerPorts: [],
+    });
+  }
+  return metadata.complete === true;
+}
+
 type LaunchResources = {
+  readinessObservation?: NativeReadinessObservation;
   profileDir: string;
   dataDir?: string;
   endpoints?: NativeEndpoints;
@@ -62,14 +267,23 @@ async function sleep(ms: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function isCdpReady(): Promise<boolean> {
+async function isCdpReady(launch: TauriLaunch): Promise<boolean> {
+  const observation = observeReadiness(launch);
+  const attempts = Math.min(observation.probe.attempts + 1, 1_000_000);
+  observation.probe = { attempts, state: "pending" };
   try {
     const response = await fetch(`${cdpUrl()}/json/version`, {
       method: "GET",
       signal: AbortSignal.timeout(2000),
     });
+    observation.probe = {
+      attempts,
+      state: response.ok ? "ok" : "http-error",
+      httpStatus: response.status,
+    };
     return response.ok;
-  } catch {
+  } catch (error) {
+    observation.probe = { attempts, state: "error", ...probeError(error) };
     return false;
   }
 }
@@ -871,7 +1085,7 @@ async function tailLog(path: string): Promise<string> {
   }
 }
 
-async function startupFailure(
+export async function startupFailure(
   message: string,
   resources: LaunchResources,
 ): Promise<Error> {
@@ -880,7 +1094,7 @@ async function startupFailure(
     tailLog(resources.stderrLogPath),
   ]);
   return new Error(
-    `${message}\nStartup logs:\n` +
+    `${message}\nReadiness observation: ${JSON.stringify(resources.readinessObservation ?? "unavailable")}\nStartup logs:\n` +
       `stdout: ${resources.stdoutLogPath}\n${stdoutTail}\n` +
       `stderr: ${resources.stderrLogPath}\n${stderrTail}`,
   );
@@ -941,7 +1155,7 @@ type OwnedLaunchReadiness = {
 
 export async function probeOwnedLaunchReadiness(
   launch: TauriLaunch,
-  probeReadiness: typeof isCdpReady = isCdpReady,
+  probeReadiness: () => Promise<boolean> = () => isCdpReady(launch),
 ): Promise<OwnedLaunchReadiness> {
   if (launch.spawnError || launch.process.exitCode !== null) {
     return {
@@ -990,11 +1204,22 @@ export async function nativeListenersReady(
           launch.endpoints.hmrPort,
         ];
   const root = requireOwnedNativeRoot(launch);
+  const observation = observeReadiness(launch);
+  observation.listeners = unknownListeners(launch);
+  observation.listenerQuery = "unknown";
+  observation.webviews = {
+    state: "unknown",
+    records: [],
+    truncated: false,
+    listenerPortCoverage: "selected-only",
+  };
   const script = [
     `$ports = @(${ports.join(",")})`,
     `$root = ${root.pid}`,
     `$expectedCreation = '${root.creationDate.replaceAll("'", "''")}'`,
-    "$listeners = @(Get-NetTCPConnection -LocalPort $ports -State Listen -ErrorAction SilentlyContinue)",
+    "$listenerQueryErrors = @()",
+    "$listeners = @(Get-NetTCPConnection -LocalPort $ports -State Listen -ErrorAction SilentlyContinue -ErrorVariable listenerQueryErrors)",
+    `$expectedProfile = '${launch.profileDir.replaceAll("'", "''")}'`,
     "$listenerObservation = [DateTime]::UtcNow",
     "$processes = @(Get-CimInstance Win32_Process -ErrorAction Stop)",
     "$byPid = @{}",
@@ -1018,9 +1243,33 @@ export async function nativeListenersReady(
     "}",
     '$currentRoot = Get-CimInstance Win32_Process -Filter "ProcessId = $root" -ErrorAction Stop',
     "if ($null -eq $currentRoot -or $currentRoot.CreationDate.ToUniversalTime().ToString('o') -ne $expectedCreation) { throw 'root process identity changed before snapshot' }",
+
+    // Diagnostics reuse this same owned process table and selected listener snapshot.
+    "$diagBrowsers = @($owned.Keys | Sort-Object | ForEach-Object { $byPid[$_] } | Where-Object { $_.Name -ieq 'msedgewebview2.exe' })",
+    "$diagWebviews = @(foreach ($p in @($diagBrowsers | Select-Object -First 8)) {",
+    "  $cmd = [string]$p.CommandLine; $available = -not [string]::IsNullOrWhiteSpace($cmd)",
+    "  $portMatches = @([regex]::Matches($cmd, '(?:^|\\s)--remote-debugging-port=\"?(\\d{1,5})\"?(?=\\s|$)'))",
+    "  $remotePorts = @($portMatches | Select-Object -Last 4 | ForEach-Object { $n = [int]$_.Groups[1].Value; if ($n -gt 0 -and $n -lt 65536) { $n } })",
+    '  $typeMatches = @([regex]::Matches($cmd, \'(?:^|\\s)--type=(?:"([^"]*)"|(\\S+))\'))',
+    "  $kind = if ($available) { 'browser' } else { 'unknown' }",
+    "  if ($typeMatches.Count) { $m = $typeMatches[-1]; $kind = if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }; if (@('browser','renderer','gpu-process','utility','crashpad-handler') -notcontains $kind) { $kind = 'other' } }",
+    '  $profileMatches = @([regex]::Matches($cmd, \'(?:^|\\s)--user-data-dir=(?:"([^"]*)"|(\\S+))\'))',
+    "  $profileMatch = 'unavailable'",
+    "  if ($profileMatches.Count) { $m = $profileMatches[-1]; $value = if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }; $profileMatch = if ([string]::Equals($value, $expectedProfile, [StringComparison]::OrdinalIgnoreCase)) { 'match' } else { 'mismatch' } }",
+    "  [pscustomobject]@{pid=[int]$p.ProcessId;parentPid=[int]$p.ParentProcessId;creationDate=$p.CreationDate.ToUniversalTime().ToString('o');name='msedgewebview2.exe';argumentsAvailable=$available;remotePorts=$remotePorts;remotePortsTruncated=($portMatches.Count -gt 4);processType=$kind;profileMatch=$profileMatch}",
+    "})",
+    "$complete = @($listenerQueryErrors | Where-Object { $_.FullyQualifiedErrorId -notlike 'CmdletizationQuery_NotFound*' -or $_.CategoryInfo.Category -ne 'ObjectNotFound' }).Count -eq 0",
+    "$diagnostic = @{complete=$complete;webviews=$diagWebviews;webviewsTruncated=($diagBrowsers.Count -gt 8)} | ConvertTo-Json -Compress -Depth 4",
+    '$rows.Add("DIAGNOSTIC|$diagnostic")',
     "foreach ($row in $rows) { Write-Output $row }",
   ].join("; ");
-  const output = await query(script);
+  let output: string;
+  try {
+    output = await query(script);
+  } catch (error) {
+    observation.listenerQuery = "failed";
+    throw error;
+  }
   const lines = output.trim().split(/\r?\n/).filter(Boolean);
   const processes = new Map<string, ProcessIdentity>();
   for (const line of lines.filter((line) => line.startsWith("PROCESS|"))) {
@@ -1043,8 +1292,15 @@ export async function nativeListenersReady(
     );
   for (const identity of processes.values())
     mergeOwnedProcessIdentity(launch, identity);
+  const snapshotComplete = readSnapshotDiagnostics(launch, lines, processes);
+  if (snapshotComplete)
+    for (const listener of Object.values(observation.listeners))
+      if (listener.port !== null && ports.includes(listener.port))
+        listener.state = "absent";
   const found = new Set<number>();
-  for (const line of lines.filter((line) => !line.startsWith("PROCESS|"))) {
+  for (const line of lines.filter(
+    (line) => !line.startsWith("PROCESS|") && !line.startsWith("DIAGNOSTIC|"),
+  )) {
     const fields = line.split("|");
     const [status, portText, pidText, creationDate] = fields;
     const port = Number(portText),
@@ -1058,16 +1314,48 @@ export async function nativeListenersReady(
       !["OWNED", "PENDING", "FOREIGN"].includes(status)
     )
       throw new Error(`Malformed native listener ownership evidence: ${line}`);
+    const listener = Object.values(observation.listeners).find(
+      (listener) => listener.port === port,
+    );
+    const owner = {
+      pid,
+      creationDate: utcIdentity(creationDate),
+      state: "pending" as "pending" | "owned" | "foreign",
+    };
+    if (listener) {
+      if (listener.owners.length < 4) listener.owners.push(owner);
+      else listener.truncated = true;
+      if (status === "PENDING" && listener.state !== "owned")
+        listener.state = "pending";
+    }
     if (status === "PENDING") continue;
     if (
       status === "FOREIGN" ||
       !processes.has(processIdentityKey({ pid, creationDate }))
-    )
+    ) {
+      owner.state = "foreign";
+      if (listener) listener.state = "foreign";
       throw new Error(
         `Native endpoint listener is not part of the captured owned application tree: ${line}`,
       );
+    }
+    owner.state = "owned";
+    if (listener) listener.state = "owned";
     found.add(port);
   }
+  for (const browser of observation.webviews.records)
+    browser.listenerPorts = Object.values(observation.listeners)
+      .filter(
+        (listener) =>
+          listener.state === "owned" &&
+          listener.owners.some(
+            (owner) =>
+              owner.state === "owned" &&
+              owner.pid === browser.pid &&
+              owner.creationDate === browser.creationDate,
+          ),
+      )
+      .map((listener) => listener.port as number);
   return ports.every((port) => found.has(port));
 }
 
@@ -1225,7 +1513,7 @@ async function runNativeSetup(
         applicationStarted && (await nativeListenersReady(launch));
       const readiness = await probeOwnedLaunchReadiness(
         launch,
-        endpointsReady ? isCdpReady : async () => false,
+        endpointsReady ? undefined : async () => false,
       );
       if (lifecycle.cancelled) break;
       if (readiness.spawnError)
@@ -1254,6 +1542,10 @@ async function runNativeSetup(
   } catch (error) {
     // Preserve the startup cause even when strict cleanup also rejects.
     console.error("[e2e] native setup failed before cleanup:", error);
+    console.error(
+      "[e2e] readiness last observation:",
+      JSON.stringify(launch?.readinessObservation ?? "unavailable"),
+    );
     await lifecycle.cleanup();
     throw error;
   }

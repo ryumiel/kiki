@@ -30,6 +30,7 @@ import {
   reserveNativeEndpoints,
   snapshotOwnedProcessTree,
   startTauriDev,
+  startupFailure,
   stopProcessTree,
   type TauriLaunch,
   terminateValidatedTrackedProcesses,
@@ -1110,3 +1111,359 @@ it.runIf(process.platform === "win32")(
     }
   },
 );
+
+describe("native readiness diagnostics", () => {
+  const rootDate = "2026-10-29T17:01:47.5739780Z";
+  const childDate = "2026-10-29T17:01:48.0000000Z";
+  function trackedLaunch() {
+    const launch = fakeLaunch();
+    launch.rootProcessIdentity = { pid: 4242, creationDate: rootDate };
+    launch.ownedProcesses.set("4242|" + rootDate, launch.rootProcessIdentity);
+    return launch;
+  }
+  function snapshot(
+    missing: number[] = [],
+    metadata: unknown = { complete: true, webviews: [] },
+  ) {
+    return [
+      "PROCESS|4242|" + rootDate,
+      "PROCESS|4343|" + childDate,
+      ...[31000, 31001, 31002]
+        .filter((port) => !missing.includes(port))
+        .map((port) => "OWNED|" + port + "|4343|" + childDate),
+      "DIAGNOSTIC|" + JSON.stringify(metadata),
+    ].join("\n");
+  }
+
+  it.each([
+    [31000, "frontend"],
+    [31001, "cdp"],
+    [31002, "hmr"],
+  ])("distinguishes missing owned listener %s (%s) before any HTTP probe", async (port, label) => {
+    const launch = trackedLaunch();
+    const fetcher = vi.fn();
+    vi.stubGlobal("fetch", fetcher);
+    try {
+      await expect(
+        nativeListenersReady(launch, async () => snapshot([Number(port)])),
+      ).resolves.toBe(false);
+      expect(launch).toHaveProperty(
+        "readinessObservation.listeners." + label + ".state",
+        "absent",
+      );
+      expect(launch).toHaveProperty("readinessObservation.probe.attempts", 0);
+      expect(fetcher).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("preserves unknown when snapshot completeness cannot be established", async () => {
+    const launch = trackedLaunch();
+    await nativeListenersReady(launch, async () =>
+      snapshot([31001], { complete: false }),
+    );
+    expect(launch).toHaveProperty(
+      "readinessObservation.listeners.cdp.state",
+      "unknown",
+    );
+    const failedQuery = new Error("private query detail");
+    await expect(
+      nativeListenersReady(launch, async () => {
+        throw failedQuery;
+      }),
+    ).rejects.toBe(failedQuery);
+    expect(launch).toHaveProperty(
+      "readinessObservation.listeners.frontend.state",
+      "unknown",
+    );
+  });
+
+  it.each([
+    [
+      "HTTP",
+      async () => new Response("", { status: 503 }),
+      { state: "http-error", httpStatus: 503 },
+    ],
+    [
+      "network",
+      async () => {
+        throw new TypeError("secret URL", {
+          cause: { code: "ECONNREFUSED", private: "secret" },
+        });
+      },
+      { state: "error", errorClass: "TypeError", errorCode: "ECONNREFUSED" },
+    ],
+    [
+      "timeout",
+      async () => {
+        throw new DOMException("secret URL", "TimeoutError");
+      },
+      { state: "error", errorClass: "TimeoutError" },
+    ],
+  ])("retains attempted %s failure without changing readiness", async (_name, fetcher, expected) => {
+    const launch = trackedLaunch();
+    const previous = process.env.CDP_ENDPOINT_URL;
+    process.env.CDP_ENDPOINT_URL = "http://127.0.0.1:31001";
+    vi.stubGlobal("fetch", vi.fn(fetcher));
+    try {
+      await nativeListenersReady(launch, async () => snapshot());
+      await expect(probeOwnedLaunchReadiness(launch)).resolves.toEqual({
+        ready: false,
+        spawnError: null,
+        exitCode: null,
+      });
+      expect(launch).toHaveProperty(
+        "readinessObservation.probe",
+        expect.objectContaining({ attempts: 1, ...expected }),
+      );
+      expect(JSON.stringify(launch)).not.toContain("secret URL");
+      await nativeListenersReady(launch, async () => snapshot([31002]));
+      expect(launch).toHaveProperty("readinessObservation.probe.attempts", 1);
+    } finally {
+      if (previous === undefined) delete process.env.CDP_ENDPOINT_URL;
+      else process.env.CDP_ENDPOINT_URL = previous;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("bounds and redacts diagnostic metadata and admits only freshly validated owned WebViews", async () => {
+    const launch = trackedLaunch();
+    const browser = (pid: number) => ({
+      pid,
+      parentPid: 4242,
+      creationDate: childDate,
+      name: "msedgewebview2.exe",
+      argumentsAvailable: true,
+      remotePorts: [9222, 31001],
+      processType: "secret-type",
+      profileMatch: "secret-profile",
+      commandLine: "SECRET" + "x".repeat(12000),
+      environment: { token: "SECRET" },
+    });
+    const data = snapshot([], {
+      complete: true,
+      webviews: [
+        browser(99999),
+        ...Array.from({ length: 20 }, () => browser(4343)),
+      ],
+      webviewsTruncated: true,
+      raw: "SECRET",
+    });
+    await expect(nativeListenersReady(launch, async () => data)).resolves.toBe(
+      true,
+    );
+    const diagnostic = (
+      launch as unknown as {
+        readinessObservation: {
+          webviews: { records: Array<{ pid: number }>; truncated: boolean };
+        };
+      }
+    ).readinessObservation;
+    expect(diagnostic.webviews.records.length).toBeLessThanOrEqual(8);
+    expect(diagnostic.webviews.records.every((row) => row.pid === 4343)).toBe(
+      true,
+    );
+    expect(diagnostic.webviews.truncated).toBe(true);
+    const rendered = JSON.stringify(diagnostic);
+    expect(rendered.length).toBeLessThan(8192);
+    expect(rendered).not.toMatch(/SECRET|secret-type|secret-profile|99999/);
+    expect(rendered).toContain('"listenerPortCoverage":"selected-only"');
+  });
+
+  it("retains foreign-listener rejection without exposing foreign browser arguments", async () => {
+    const launch = trackedLaunch();
+    await expect(
+      nativeListenersReady(launch, async () =>
+        snapshot().replace("OWNED|31001|4343", "FOREIGN|31001|99999"),
+      ),
+    ).rejects.toThrow("captured owned application tree");
+    expect(launch).toHaveProperty(
+      "readinessObservation.listeners.cdp.state",
+      "foreign",
+    );
+  });
+
+  it.runIf(process.platform === "win32")(
+    "sanitizes browser flags through the actual existing PowerShell snapshot path",
+    async () => {
+      const launch = trackedLaunch();
+      const fixture = String.raw`
+$fixtureProcesses = @(
+ [pscustomobject]@{ProcessId=4242;ParentProcessId=1;CreationDate=[DateTime]::Parse('2026-10-29T17:01:47.5739780Z');Name='node.exe';CommandLine='SECRET'},
+ [pscustomobject]@{ProcessId=4343;ParentProcessId=4242;CreationDate=[DateTime]::Parse('2026-10-29T17:01:48.0000000Z');Name='msedgewebview2.exe';CommandLine='browser --remote-debugging-port=9222 --remote-debugging-port=31001 --type=renderer --user-data-dir="C:\temp\owned-e2e-profile" --token=SECRET'}
+)
+function Get-CimInstance { param($ClassName,$Filter,$ErrorAction) if($Filter){$fixtureProcesses[0]}else{$fixtureProcesses} }
+function Get-NetTCPConnection { param($LocalPort,$State,$ErrorAction,$ErrorVariable) foreach($p in $LocalPort){[pscustomobject]@{LocalPort=$p;OwningProcess=4343}} }
+`;
+      const query = async (script: string) =>
+        execFileSync(
+          "powershell.exe",
+          ["-NoProfile", "-NonInteractive", "-Command", fixture + script],
+          { encoding: "utf8", windowsHide: true },
+        );
+      await expect(nativeListenersReady(launch, query)).resolves.toBe(true);
+      expect(launch).toHaveProperty(
+        "readinessObservation.webviews.records.0",
+        expect.objectContaining({
+          pid: 4343,
+          parentPid: 4242,
+          name: "msedgewebview2.exe",
+          remotePorts: [9222, 31001],
+          processType: "renderer",
+          profileMatch: "match",
+          listenerPorts: [31000, 31001, 31002],
+        }),
+      );
+      expect(JSON.stringify(launch)).not.toContain("SECRET");
+    },
+  );
+
+  it("keeps malformed diagnostic metadata non-authorizing and unknown", async () => {
+    const launch = trackedLaunch();
+    await expect(
+      nativeListenersReady(launch, async () =>
+        snapshot([], {
+          complete: true,
+          webviews: [{ pid: { toString: null }, name: { toString: null } }],
+        }),
+      ),
+    ).resolves.toBe(true);
+    expect(launch).toHaveProperty("readinessObservation.webviews.records", []);
+    await expect(
+      nativeListenersReady(launch, async () =>
+        snapshot().replace(/DIAGNOSTIC\|.*/, "DIAGNOSTIC|{invalid"),
+      ),
+    ).resolves.toBe(true);
+    expect(launch).toHaveProperty(
+      "readinessObservation.listenerQuery",
+      "unknown",
+    );
+    expect(launch).toHaveProperty(
+      "readinessObservation.webviews.state",
+      "unknown",
+    );
+  });
+
+  it("does not report a pending browser listener as validated owned binding", async () => {
+    const launch = trackedLaunch();
+    const metadata = {
+      complete: true,
+      webviews: [
+        {
+          pid: 4343,
+          parentPid: 4242,
+          creationDate: childDate,
+          name: "msedgewebview2.exe",
+          argumentsAvailable: false,
+          remotePorts: [31001],
+          processType: "SECRET",
+          profileMatch: "match",
+        },
+      ],
+    };
+    const rows =
+      snapshot([], metadata).replace(
+        "OWNED|31001|4343|" + childDate,
+        "OWNED|31001|4242|" + rootDate,
+      ) +
+      "\nPENDING|31001|4343|" +
+      childDate;
+    await expect(nativeListenersReady(launch, async () => rows)).resolves.toBe(
+      true,
+    );
+    expect(launch).toHaveProperty(
+      "readinessObservation.webviews.records.0.listenerPorts",
+      [31000, 31002],
+    );
+    expect(launch).toHaveProperty(
+      "readinessObservation.webviews.records.0.profileMatch",
+      "unavailable",
+    );
+    expect(JSON.stringify(launch)).not.toContain("SECRET");
+  });
+
+  it("keeps healthy-launch checks authoritative even after HTTP success", async () => {
+    const launch = trackedLaunch();
+    const previous = process.env.CDP_ENDPOINT_URL;
+    process.env.CDP_ENDPOINT_URL = "http://127.0.0.1:31001";
+    vi.stubGlobal("fetch", async () => {
+      Object.assign(launch.process, { exitCode: 17 });
+      return new Response("", { status: 200 });
+    });
+    try {
+      await expect(probeOwnedLaunchReadiness(launch)).resolves.toEqual({
+        ready: false,
+        spawnError: null,
+        exitCode: 17,
+      });
+      expect(launch).toHaveProperty("readinessObservation.probe", {
+        attempts: 1,
+        state: "ok",
+        httpStatus: 200,
+      });
+    } finally {
+      if (previous === undefined) delete process.env.CDP_ENDPOINT_URL;
+      else process.env.CDP_ENDPOINT_URL = previous;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("preserves the original startup error and both log tails alongside bounded observations", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "kiki-readiness-message-"));
+    expect(dirname(directory)).toBe(resolve(tmpdir()));
+    const launch = trackedLaunch();
+    launch.stdoutLogPath = join(directory, "out.log");
+    launch.stderrLogPath = join(directory, "err.log");
+    try {
+      await writeFile(launch.stdoutLogPath, "stdout marker");
+      await writeFile(launch.stderrLogPath, "stderr marker");
+      await nativeListenersReady(launch, async () => snapshot([31001]));
+      const error = await startupFailure("original readiness failure", launch);
+      expect(error.message).toMatch(
+        /^original readiness failure\nReadiness observation:/,
+      );
+      expect(error.message).toContain('"attempts":0');
+      expect(error.message).toContain('"state":"absent"');
+      expect(error.message).toContain("stdout marker");
+      expect(error.message).toContain("stderr marker");
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.runIf(process.platform === "win32")(
+    "keeps real snapshot query errors unknown while treating explicit no-match as absent",
+    async () => {
+      for (const [id, category, state] of [
+        ["CmdletizationQuery_NotFound_LocalPort", "ObjectNotFound", "absent"],
+        ["CimJob_AccessDenied", "PermissionDenied", "unknown"],
+      ]) {
+        const launch = trackedLaunch();
+        const fixture = `
+$fixtureProcesses = @(
+ [pscustomobject]@{ProcessId=4242;ParentProcessId=1;CreationDate=[DateTime]::Parse('2026-10-29T17:01:47.5739780Z');Name='node.exe'},
+ [pscustomobject]@{ProcessId=4343;ParentProcessId=4242;CreationDate=[DateTime]::Parse('2026-10-29T17:01:48.0000000Z');Name='node.exe'}
+)
+function Get-CimInstance { param($ClassName,$Filter,$ErrorAction) if($Filter){$fixtureProcesses[0]}else{$fixtureProcesses} }
+function Get-NetTCPConnection {
+ param($LocalPort,$State,$ErrorAction,$ErrorVariable)
+ Set-Variable -Scope 1 -Name $ErrorVariable -Value @([pscustomobject]@{FullyQualifiedErrorId='${id}';CategoryInfo=[pscustomobject]@{Category='${category}'}})
+ foreach($p in $LocalPort){if($p -ne 31001){[pscustomobject]@{LocalPort=$p;OwningProcess=4343}}}
+}
+`;
+        const query = async (script: string) =>
+          execFileSync(
+            "powershell.exe",
+            ["-NoProfile", "-NonInteractive", "-Command", fixture + script],
+            { encoding: "utf8", windowsHide: true },
+          );
+        await expect(nativeListenersReady(launch, query)).resolves.toBe(false);
+        expect(launch).toHaveProperty(
+          "readinessObservation.listeners.cdp.state",
+          state,
+        );
+      }
+    },
+  );
+});
