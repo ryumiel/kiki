@@ -9,13 +9,26 @@ use crate::dcs_bios::{ControlDef, ControlValue, DcsBiosParser, OutputDef};
 pub struct IngestCoordinator {
     parser: DcsBiosParser,
     controls: HashMap<String, ControlDef>,
+    reconstruction: Option<crate::dcs_bios::reconstruction::GaugeReconstructor>,
+    reconstruction_error: String,
+    aircraft_identity: Option<String>,
+    source_paths: Option<(std::path::PathBuf, std::path::PathBuf)>,
+    diagnostic: crate::dcs_bios::reconstruction::GaugeReconstructor,
 }
 
 impl IngestCoordinator {
     pub fn new(controls: HashMap<String, ControlDef>) -> Self {
+        let diagnostic = crate::dcs_bios::reconstruction::GaugeReconstructor::diagnostic(&controls);
         Self {
-            parser: DcsBiosParser::new(),
+            diagnostic,
+            aircraft_identity: None,
+            source_paths: None,
+            parser: DcsBiosParser::with_receipt_timeout(std::time::Duration::from_secs(
+                kiki_core::world_model_types::SOURCE_STALE_AFTER_SECS,
+            )),
             controls,
+            reconstruction: None,
+            reconstruction_error: "DCS installation/source paths are not configured".into(),
         }
     }
 
@@ -31,17 +44,84 @@ impl IngestCoordinator {
         Ok(Self::new(controls))
     }
 
+    /// Configure once at startup from the same active BIOS tree as the parser catalog.
+    pub fn configure_reconstruction(&mut self, bios_root: &Path, dcs_root: &Path) {
+        self.source_paths = Some((bios_root.to_owned(), dcs_root.to_owned()));
+        match crate::dcs_bios::reconstruction::GaugeReconstructor::load(bios_root, dcs_root) {
+            Ok(value) => self.reconstruction = Some(value),
+            Err(error) => {
+                self.reconstruction = None;
+                self.reconstruction_error = error.to_string();
+                log::warn!("Gauge reconstruction unavailable: {error}");
+            }
+        }
+    }
+
+    pub fn reconstructed_gauges(&self) -> kiki_core::gauges::GaugeSnapshot {
+        match &self.reconstruction {
+            Some(reconstruction) => reconstruction.snapshot(&self.parser),
+            None => {
+                let mut snapshot = self.diagnostic.snapshot(&self.parser);
+                snapshot.invalidate(&self.reconstruction_error);
+                snapshot
+            }
+        }
+    }
+
     pub fn process_dcs_bios_packet(&mut self, data: &[u8]) {
-        self.parser.parse_packet(data);
+        let updates = self.parser.parse_packet(data);
+        if let Some(ControlValue::Str(identity)) = self.observed_control_value("_ACFT_NAME") {
+            if self
+                .aircraft_identity
+                .as_ref()
+                .is_some_and(|previous| previous != &identity)
+            {
+                // Never combine a new airframe identity with the old cockpit's receipts.
+                let identity_range = self
+                    .controls
+                    .get("_ACFT_NAME")
+                    .and_then(|control| control.outputs.first())
+                    .and_then(|output| match output {
+                        OutputDef::Str {
+                            address,
+                            max_length,
+                        } => Some((
+                            usize::from(*address),
+                            usize::from(*address) + usize::from(*max_length),
+                        )),
+                        _ => None,
+                    });
+                let start = identity_range.and_then(|(low, high)| {
+                    updates.iter().position(|update| {
+                        usize::from(update.address) < high
+                            && usize::from(update.address) + update.data.len() > low
+                    })
+                });
+                self.parser
+                    .retain_completed_updates(&updates[start.unwrap_or(updates.len())..]);
+            }
+            self.aircraft_identity = Some(identity);
+        }
     }
 
     pub fn invalidate_receipts(&mut self) {
         self.parser.invalidate_receipts();
+        // A simulator/export restart may also replace sources. Never carry cached
+        // match flags across reconnect without rereading the pinned sources.
+        if let Some((bios, dcs)) = self.source_paths.clone() {
+            self.configure_reconstruction(&bios, &dcs);
+        }
     }
 
-    /// Extract all BIOS values as a flat map with denormalization applied.
+    /// Extract received BIOS values; uninitialized or invalidated outputs are absent.
     pub fn extract_bios_map(&self) -> HashMap<String, ControlValue> {
-        generic_extract::extract_all(&self.controls, self.parser.memory())
+        self.controls
+            .keys()
+            .filter_map(|id| {
+                self.observed_control_value(id)
+                    .map(|value| (id.clone(), value))
+            })
+            .collect()
     }
 
     /// Extract an output only when its source bytes have been received in a
@@ -79,6 +159,71 @@ impl IngestCoordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn packet(address: u16, data: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![0x55; 4];
+        bytes.extend(address.to_le_bytes());
+        bytes.extend((data.len() as u16).to_le_bytes());
+        bytes.extend(data);
+        bytes
+    }
+
+    #[test]
+    fn unavailable_reconstruction_keeps_catalog_raw_and_expires_receipts() {
+        let id = "PLT_HYD_PRESS_COMB";
+        let mut ingest = IngestCoordinator::new(HashMap::from([(
+            id.into(),
+            ControlDef {
+                identifier: id.into(),
+                category: "test".into(),
+                description: "test".into(),
+                outputs: vec![OutputDef::Integer {
+                    address: 0x1000,
+                    mask: 65535,
+                    shift_by: 0,
+                    max_value: 65535,
+                }],
+            },
+        )]));
+        ingest.process_dcs_bios_packet(&packet(0x1000, &32768u16.to_le_bytes()));
+        let batch = ingest.reconstructed_gauges();
+        let gauge = batch.outputs.iter().find(|g| g.identifier == id).unwrap();
+        assert_eq!(gauge.raw, Some(32768.into()));
+        assert!(gauge.reading.is_none());
+        assert!(batch.unavailable_reason.is_some());
+        assert!(!ingest.extract_bios_map().contains_key(id));
+        ingest.invalidate_receipts();
+        assert!(ingest
+            .reconstructed_gauges()
+            .outputs
+            .iter()
+            .all(|g| g.raw.is_none() && g.reading.is_none()));
+    }
+
+    #[test]
+    fn changed_aircraft_cannot_reuse_previous_cockpit_receipts() {
+        let mut controls = HashMap::from([(
+            "_ACFT_NAME".into(),
+            ControlDef {
+                identifier: "_ACFT_NAME".into(),
+                category: "test".into(),
+                description: "test".into(),
+                outputs: vec![OutputDef::Str {
+                    address: 0,
+                    max_length: 8,
+                }],
+            },
+        )]);
+        controls.insert("SWITCH".into(), bool_control("SWITCH", 0x1000));
+        let mut ingest = IngestCoordinator::new(controls);
+        ingest.process_dcs_bios_packet(&packet(0, b"F-14B\0\0\0"));
+        ingest.process_dcs_bios_packet(&packet(0x1000, &[1, 0]));
+        assert!(ingest.observed_control_value("SWITCH").is_some());
+        ingest.process_dcs_bios_packet(&packet(0, b"F-18C\0\0\0"));
+        assert!(ingest.observed_control_value("SWITCH").is_none());
+        ingest.process_dcs_bios_packet(&packet(0, b"F-14B\0\0\0"));
+        assert!(ingest.observed_control_value("SWITCH").is_none());
+    }
 
     fn dcs_bios_json_dir() -> std::path::PathBuf {
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -122,8 +267,10 @@ mod tests {
         let ingest = IngestCoordinator::new(controls);
 
         let bios_map = ingest.extract_bios_map();
-        // With zeroed memory, we should still get entries (bools default to false, etc.)
-        assert!(!bios_map.is_empty(), "bios map should not be empty");
+        assert!(
+            bios_map.is_empty(),
+            "unreceived memory is not cockpit state"
+        );
     }
 
     #[test]
@@ -195,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn invalidating_receipts_preserves_extraction_but_hides_observed_values() {
+    fn invalidating_receipts_preserves_raw_memory_but_hides_published_values() {
         let mut controls = HashMap::new();
         controls.insert("GEAR_LAMP".to_string(), bool_control("GEAR_LAMP", 0x1200));
         let mut ingest = IngestCoordinator::new(controls);
@@ -209,10 +356,8 @@ mod tests {
 
         ingest.invalidate_receipts();
 
-        assert_eq!(
-            ingest.extract_bios_map().get("GEAR_LAMP"),
-            Some(&ControlValue::Bool(true))
-        );
+        assert!(ingest.extract_bios_map().is_empty());
+        assert_eq!(ingest.parser_memory()[0x1200], 1);
         assert_eq!(ingest.observed_control_value("GEAR_LAMP"), None);
     }
 }

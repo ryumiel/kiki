@@ -1,6 +1,7 @@
 {
   "version": 1,
   "aircraft": "F-14B",
+  "validation_status": "unverified_lut_estimates_not_aircraft_calibration",
   "gauges": {
     "PLT_AIRSPEED_NEEDLE": {
       "type": "piecewise",

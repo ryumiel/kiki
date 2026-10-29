@@ -61,7 +61,7 @@ fn gauge_lut_file(canonical_id: &str) -> Result<PathBuf, CliError> {
 
 fn format_reading_human(reading: &GaugeReading) -> String {
     format!(
-        "{:<28} raw={:<6} norm={:.3}  denorm={:.1} {}",
+        "{:<28} raw={:<6} norm={:.3}  UNVERIFIED estimate={:.1} {}",
         reading.control_id, reading.raw, reading.normalized, reading.denormalized, reading.units
     )
 }
@@ -183,6 +183,7 @@ pub enum GaugeAction {
 }
 
 pub async fn run_gauge(aircraft: &str, action: GaugeAction) -> Result<(), CliError> {
+    eprintln!("Gauge LUT values are UNVERIFIED configuration estimates. Use the kiki-dcs gauge_capture example for source-bound observations.");
     match action {
         GaugeAction::Listen { ids, json } => run_listen(aircraft, ids, json).await,
         GaugeAction::Watch {
@@ -702,12 +703,13 @@ mod tests {
             denormalized: 287.3,
             units: "kts".to_string(),
             lut_type: kiki_dcs::dcs_bios::LutType::Piecewise { point_count: 14 },
+            validation_status: "unverified_lut_estimate",
         };
         let line = format_reading_human(&reading);
         assert!(line.contains("PLT_AIRSPEED_NEEDLE"));
         assert!(line.contains("raw=26800"));
         assert!(line.contains("norm=0.409"));
-        assert!(line.contains("denorm=287.3"));
+        assert!(line.contains("UNVERIFIED estimate=287.3"));
         assert!(line.contains("kts"));
     }
 
@@ -723,6 +725,7 @@ mod tests {
                 scale: 110.0,
                 offset: 0.0,
             },
+            validation_status: "unverified_lut_estimate",
         };
         let json_str = format_reading_json(&reading);
         let parsed: serde_json::Value =

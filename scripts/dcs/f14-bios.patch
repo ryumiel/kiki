@@ -1,0 +1,14 @@
+diff --git a/Scripts/DCS-BIOS/lib/modules/aircraft_modules/F-14.lua b/Scripts/DCS-BIOS/lib/modules/aircraft_modules/F-14.lua
+index 32222ac..6dee175 100644
+--- a/Scripts/DCS-BIOS/lib/modules/aircraft_modules/F-14.lua
++++ b/Scripts/DCS-BIOS/lib/modules/aircraft_modules/F-14.lua
+@@ -699 +699 @@ F_14:defineRotary("PLT_CLOCK_WIND", devices.CLOCK, 3042, 1051, "Weapons Panel",
+-F_14:definePushButton("PLT_CLOCK_TIMER", devices.CLOCK, 3043, 1000, "Weapons Panel", "PILOT Clock Timer Start/Stop/Reset")
++F_14:definePushButton("PLT_CLOCK_TIMER", devices.CLOCK, 3043, 1099, "Weapons Panel", "PILOT Clock Timer Start/Stop/Reset")
+@@ -1394 +1394 @@ F_14:defineFloat("PLT_BRAKE_PRESS_L", 9260, { 0, 1 }, "PLT Gauges", "PILOT Brake
+-F_14:defineFloat("PLT_BRAKE_PRESS_R", 9260, { 0, 1 }, "PLT Gauges", "PILOT Brake Pressure Right")
++F_14:defineFloat("PLT_BRAKE_PRESS_R", 9261, { 0, 1 }, "PLT Gauges", "PILOT Brake Pressure Right")
+@@ -2072,0 +2073,3 @@ end, CDNU_LINE_LENGTH, CDNU, "Line 8")
++-- Kiki additional output: appended to preserve upstream allocation order.
++F_14:defineFloat("KIKI_PLT_STDBYAI_PITCH_TRIM", 19103, { -1, 1 }, "PLT Gauges", "PILOT Standby ADI pitch reference symbol trim")
++

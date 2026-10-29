@@ -11,6 +11,7 @@ pub mod gauge_lut;
 pub mod generic_extract;
 pub mod json_loader;
 mod parser;
+pub mod reconstruction;
 pub mod replay;
 pub mod resolve;
 mod udp;

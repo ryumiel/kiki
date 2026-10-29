@@ -24,6 +24,9 @@ not mix Kiki-authored integration guidance with external reference snapshots.
 
 | Doc | What it covers |
 |-----|---------------|
+| [Interpreting DCS-BIOS cockpit outputs](dcs-bios-interpretation-workflow.md) | Reusable source tracing, geometry, counter reconstruction and promotion checks; limits of transfer to another aircraft |
+| [F-14B cockpit evidence data](f14-gauge-evidence.json) | Structured investigation, validation and geometry provenance joined to runtime mappings by stable IDs; not runtime-loaded |
+| [F-14B cockpit reading evidence](f14-gauge-reconstruction.md) | Installed source compatibility, per-instrument coverage and calibration limits |
 | [DCS Lua Script API Guide](dcs-lua-api.md) | Kiki-owned guide to DCS mission, hook, export, and cockpit/UI Lua APIs, including return shapes and Kiki-used `Lo*` calls |
 | [VAICOM & DCS Integration](vaicom-and-dcs.md) | VAICOM PRO protocol, state assembly, radio gating, DCS-BIOS telemetry |
 | [VAICOM Debugging Case Studies](vaicom-debugging-case-studies.md) | Protocol debugging investigations, relay-chain failures, and diagnostic patterns |
