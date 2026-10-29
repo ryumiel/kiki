@@ -17,6 +17,7 @@ const STDOUT_LOG_PATH = join(RESULTS_DIR, "tauri-e2e.stdout.log");
 const STDERR_LOG_PATH = join(RESULTS_DIR, "tauri-e2e.stderr.log");
 const LOG_TAIL_BYTES = 8 * 1024;
 const PROCESS_QUERY_TIMEOUT_MS = 5_000;
+const STARTUP_READINESS_QUERY_TIMEOUT_MS = 10_000;
 const TASKKILL_TIMEOUT_MS = 10_000;
 
 type ListenerRole = "frontend" | "cdp" | "hmr";
@@ -560,20 +561,37 @@ async function sleep(ms: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function isCdpReady(launch: TauriLaunch): Promise<boolean> {
+function startupWaitBudget(
+  ceilingMs: number,
+  deadline?: number,
+  now = performance.now(),
+): number {
+  if (deadline === undefined) return ceilingMs;
+  const remaining = Math.floor(deadline - now);
+  if (remaining <= 0)
+    throw new Error("Native startup polling deadline expired");
+  return Math.min(ceilingMs, remaining);
+}
+
+async function isCdpReady(
+  launch: TauriLaunch,
+  startupDeadline?: number,
+): Promise<boolean> {
+  const timeoutMs = startupWaitBudget(2000, startupDeadline);
   const observation = observeReadiness(launch);
   const attempts = Math.min(observation.probe.attempts + 1, 1_000_000);
   observation.probe = { attempts, state: "pending" };
   try {
     const response = await fetch(`${cdpUrl()}/json/version`, {
       method: "GET",
-      signal: AbortSignal.timeout(2000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     observation.probe = {
       attempts,
       state: response.ok ? "ok" : "http-error",
       httpStatus: response.status,
     };
+    startupWaitBudget(2000, startupDeadline);
     return response.ok;
   } catch (error) {
     observation.probe = { attempts, state: "error", ...probeError(error) };
@@ -821,6 +839,7 @@ export async function runPowerShell(
     role: QueryRole;
     spawnQuery?: typeof spawn;
     now?: () => number;
+    startupDeadline?: number;
   },
 ): Promise<string> {
   const now = context?.now ?? (() => performance.now());
@@ -928,6 +947,13 @@ export async function runPowerShell(
       clearTimeout(timeout);
       action();
     };
+    try {
+      timeoutMs = startupWaitBudget(timeoutMs, context?.startupDeadline, now());
+    } catch (error) {
+      failed("failed");
+      reject(error);
+      return;
+    }
     const timeout = setTimeout(() => {
       event("timeout");
       try {
@@ -983,6 +1009,15 @@ export async function runPowerShell(
       event("close", { code, signal: diagnosticSignal(signal) });
       flushStderr(true);
       if (code === 0) {
+        if (!settled) {
+          try {
+            startupWaitBudget(timeoutMs, context?.startupDeadline, now());
+          } catch (error) {
+            failed("failed");
+            settle(() => reject(error));
+            return;
+          }
+        }
         if (!settled && record) record.state = "completed";
         settle(() => resolve(stdout));
         return;
@@ -1664,6 +1699,7 @@ export async function nativeListenersReady(
   launch: TauriLaunch,
   query = runPowerShell,
   phase: "frontend" | "all" = "all",
+  startupDeadline?: number,
 ): Promise<boolean> {
   if (!launch.endpoints) throw new Error("Missing allocated native endpoints");
   const ports =
@@ -1746,10 +1782,18 @@ export async function nativeListenersReady(
   ].join("; ");
   let output: string;
   try {
-    output = await query(script, PROCESS_QUERY_TIMEOUT_MS, {
+    const timeoutMs = startupWaitBudget(
+      startupDeadline === undefined
+        ? PROCESS_QUERY_TIMEOUT_MS
+        : STARTUP_READINESS_QUERY_TIMEOUT_MS,
+      startupDeadline,
+    );
+    output = await query(script, timeoutMs, {
       launch,
       role: "readiness",
+      startupDeadline,
     });
+    startupWaitBudget(timeoutMs, startupDeadline);
   } catch (error) {
     observation.listenerQuery = "failed";
     throw error;
@@ -1948,8 +1992,10 @@ export default function globalSetup() {
   return activeSetup;
 }
 
-async function runNativeSetup(
+export async function runNativeSetup(
   lifecycle: ReturnType<typeof createNativeLifecycle>,
+  query = runPowerShell,
+  recordPhase = recordNativePhase,
 ) {
   if (process.platform !== "win32")
     throw new Error(
@@ -1960,46 +2006,49 @@ async function runNativeSetup(
     launch = await lifecycle.start();
     if (!launch || lifecycle.cancelled)
       throw new Error("Native startup cancelled");
-    await recordNativePhase(
-      launch,
-      "root-owned",
-      requireOwnedNativeRoot(launch),
-    );
+    await recordPhase(launch, "root-owned", requireOwnedNativeRoot(launch));
     await grantNativeStartup(launch, () => lifecycle.cancelled);
-    await recordNativePhase(launch, "launching", launch.rootProcessIdentity);
+    await recordPhase(launch, "launching", launch.rootProcessIdentity);
     if (process.env.KIKI_E2E_INJECT_FAILURE === "startup")
       throw await startupFailure("Intentional native startup failure", launch);
     let applicationStarted = false;
-    const startedAt = Date.now();
-    while (
-      !lifecycle.cancelled &&
-      Date.now() - startedAt < STARTUP_TIMEOUT_MS
-    ) {
+    // This bounds polling, not initial launch, IPC/file writes, or joined cleanup.
+    const startupDeadline = performance.now() + STARTUP_TIMEOUT_MS;
+    const canPoll = () =>
+      !lifecycle.cancelled && performance.now() < startupDeadline;
+    while (canPoll()) {
       if (
         !applicationStarted &&
-        (await nativeListenersReady(launch, runPowerShell, "frontend"))
+        (await nativeListenersReady(launch, query, "frontend", startupDeadline))
       ) {
+        if (!canPoll()) break;
         await launch.endpoints?.release();
-        if (lifecycle.cancelled) break;
+        if (!canPoll()) break;
         await new Promise<void>((resolve, reject) =>
           launch?.process.send?.({ type: "start-application" }, (error) =>
             error ? reject(error) : resolve(),
           ),
         );
+        if (!canPoll()) break;
         applicationStarted = true;
-        await recordNativePhase(
+        await recordPhase(
           launch,
           "application-starting",
           launch.rootProcessIdentity ?? undefined,
         );
       }
+      if (!canPoll()) break;
       const endpointsReady =
-        applicationStarted && (await nativeListenersReady(launch));
+        applicationStarted &&
+        (await nativeListenersReady(launch, query, "all", startupDeadline));
+      if (!canPoll()) break;
       const readiness = await probeOwnedLaunchReadiness(
         launch,
-        endpointsReady ? undefined : async () => false,
+        endpointsReady
+          ? () => isCdpReady(launch, startupDeadline)
+          : async () => false,
       );
-      if (lifecycle.cancelled) break;
+      if (!canPoll()) break;
       if (readiness.spawnError)
         throw await startupFailure(
           `Tauri dev failed to spawn: ${errorMessage(readiness.spawnError)}.`,
@@ -2011,11 +2060,12 @@ async function runNativeSetup(
           launch,
         );
       if (readiness.ready) {
-        await recordNativePhase(launch, "ready", launch.rootProcessIdentity);
-        if (lifecycle.cancelled) break;
+        await recordPhase(launch, "ready", launch.rootProcessIdentity);
+        if (!canPoll()) break;
         return;
       }
-      await sleep(1000);
+      if (!canPoll()) break;
+      await sleep(startupWaitBudget(1000, startupDeadline));
     }
     throw await startupFailure(
       lifecycle.cancelled

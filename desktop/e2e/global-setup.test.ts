@@ -28,6 +28,7 @@ import {
   probeOwnedLaunchReadiness,
   requireAvailablePort,
   reserveNativeEndpoints,
+  runNativeSetup,
   runPowerShell,
   serializeNativeEvidence,
   snapshotOwnedProcessTree,
@@ -1939,3 +1940,446 @@ it.runIf(process.platform === "win32").each([false, true])(
     await rejection;
   },
 );
+
+describe("startup polling budget", () => {
+  let clock = 0;
+  const root = { pid: 4242, creationDate: "2026-10-29T18:12:46.3273530Z" };
+  const pollingBudget = Number(process.env.E2E_CDP_TIMEOUT_MS ?? "90000");
+  function ownedLaunch(): TauriLaunch {
+    const launch = fakeLaunch();
+    launch.rootProcessIdentity = root;
+    launch.ownedProcesses.set("4242|" + root.creationDate, root);
+    return launch;
+  }
+  function child(): ChildProcess {
+    const result = new EventEmitter() as ChildProcess;
+    result.stdout = new EventEmitter() as unknown as ChildProcess["stdout"];
+    result.stderr = new EventEmitter() as unknown as ChildProcess["stderr"];
+    result.kill = vi.fn(() => true);
+    return result;
+  }
+  function fakeQuery(queryChild: ChildProcess): typeof runPowerShell {
+    return (script, timeout, context) => {
+      if (!context) throw new Error("fixture query context missing");
+      return runPowerShell(script, timeout, {
+        ...context,
+        spawnQuery: (() => queryChild) as typeof spawn,
+      });
+    };
+  }
+  function rows(ports = [31000, 31001, 31002]): string {
+    return [
+      "PROCESS|4242|" + root.creationDate,
+      ...ports.map((port) => "OWNED|" + port + "|4242|" + root.creationDate),
+      'DIAGNOSTIC|{"complete":true,"webviews":[],"webviewsTruncated":false}',
+    ].join("\n");
+  }
+  async function advance(ms: number) {
+    clock += ms;
+    await vi.advanceTimersByTimeAsync(ms);
+  }
+  beforeEach(() => {
+    clock = 0;
+    vi.useFakeTimers();
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+  it("accepts a valid seven-second startup query while preserving standalone five seconds", async () => {
+    for (const startup of [true, false]) {
+      const launch = ownedLaunch(),
+        queryChild = child();
+      const promise = nativeListenersReady(
+        launch,
+        fakeQuery(queryChild),
+        "all",
+        startup ? clock + 20000 : undefined,
+      );
+      const outcome = startup
+        ? expect(promise).resolves.toBe(true)
+        : expect(promise).rejects.toThrow("timed out after 5000ms");
+      await advance(startup ? 7000 : 5000);
+      queryChild.stdout?.emit("data", Buffer.from(rows()));
+      queryChild.emit("close", 0);
+      await outcome;
+      expect(queryChild.kill).toHaveBeenCalledTimes(startup ? 0 : 1);
+    }
+  });
+  it.each([
+    10000, 2300,
+  ])("rejects a query exceeding its %ims cap without retry", async (remaining) => {
+    const launch = ownedLaunch(),
+      queryChild = child(),
+      spawnQuery = vi.fn(() => queryChild);
+    const promise = nativeListenersReady(
+      launch,
+      (script, timeout, context) => {
+        if (!context) throw new Error("fixture query context missing");
+        return runPowerShell(script, timeout, { ...context, spawnQuery });
+      },
+      "all",
+      clock + remaining,
+    );
+    const outcome = expect(promise).rejects.toThrow(
+      "timed out after " + remaining + "ms",
+    );
+    await advance(remaining);
+    await outcome;
+    expect(spawnQuery).toHaveBeenCalledOnce();
+    expect(queryChild.kill).toHaveBeenCalledOnce();
+    queryChild.emit("close", 0);
+  });
+  it("recaps at timer setup and starts no child if preparation depletes the deadline", async () => {
+    for (const spent of [500, 2000]) {
+      const launch = ownedLaunch(),
+        queryChild = child(),
+        spawnQuery = vi.fn(() => queryChild);
+      let reads = 0;
+      const promise = runPowerShell("", 10000, {
+        launch,
+        role: "readiness",
+        spawnQuery,
+        startupDeadline: 2000,
+        now: () => (++reads >= 3 ? spent : 0),
+      });
+      const outcome = expect(promise).rejects.toThrow(
+        spent === 2000 ? "polling deadline expired" : "timed out after 1500ms",
+      );
+      if (spent < 2000) await vi.advanceTimersByTimeAsync(1500);
+      await outcome;
+      expect(spawnQuery).toHaveBeenCalledTimes(spent === 2000 ? 0 : 1);
+      queryChild.emit("close", 0);
+    }
+  });
+  it.each([
+    0, -1,
+  ])("does not invoke readiness with depleted budget (%ims)", async (remaining) => {
+    const query = vi.fn(async () => rows());
+    await expect(
+      nativeListenersReady(ownedLaunch(), query, "all", clock + remaining),
+    ).rejects.toThrow("polling deadline expired");
+    expect(query).not.toHaveBeenCalled();
+  });
+  it("rejects late successful close even before the timeout callback runs", async () => {
+    const launch = ownedLaunch(),
+      queryChild = child();
+    const promise = nativeListenersReady(
+      launch,
+      fakeQuery(queryChild),
+      "all",
+      1000,
+    );
+    const outcome = expect(promise).rejects.toThrow("polling deadline expired");
+    clock = 1000;
+    queryChild.stdout?.emit("data", Buffer.from(rows()));
+    queryChild.emit("close", 0);
+    await outcome;
+    expect(queryChild.kill).not.toHaveBeenCalled();
+    expect(launch.readinessObservation?.listenerQuery).toBe("failed");
+  });
+  it("keeps provider failures unknown and foreign ownership fatal with startup budget", async () => {
+    const launch = ownedLaunch();
+    const unknown = rows()
+      .replace('"complete":true', '"complete":false')
+      .split("\n")
+      .filter((line) => !line.startsWith("OWNED|31001|"))
+      .join("\n");
+    await expect(
+      nativeListenersReady(launch, async () => unknown, "all", 10000),
+    ).resolves.toBe(false);
+    expect(launch.readinessObservation?.listeners.cdp.state).toBe("unknown");
+    await expect(
+      nativeListenersReady(
+        launch,
+        async () => rows().replace("OWNED|31001", "FOREIGN|31001"),
+        "all",
+        10000,
+      ),
+    ).rejects.toThrow("captured owned");
+    await expect(
+      nativeListenersReady(
+        launch,
+        async () => {
+          throw new Error("provider denied");
+        },
+        "all",
+        10000,
+      ),
+    ).rejects.toThrow("provider denied");
+    expect(launch.readinessObservation?.listenerQuery).toBe("failed");
+  });
+  function setupHarness(
+    options: {
+      delay?: number;
+      beforeQuery?: (index: number) => void;
+      phase?: (phase: string) => void;
+      dispose?: () => Promise<void>;
+    } = {},
+  ) {
+    const launch = ownedLaunch();
+    const phases: string[] = [],
+      queries: string[] = [],
+      messages: unknown[] = [];
+    launch.process.send = vi.fn((message, callback) => {
+      messages.push(message);
+      (callback as (error: Error | null) => void)(null);
+      return true;
+    }) as typeof launch.process.send;
+    if (!launch.endpoints) throw new Error("fixture endpoints unavailable");
+    launch.endpoints.release = vi.fn(async () => undefined);
+    const dispose = vi.fn(options.dispose ?? (async () => undefined));
+    const lifecycle = createNativeLifecycle({
+      allocate: async () => launch,
+      launch: async () => launch,
+      disposeResources: async () => undefined,
+      disposeLaunch: dispose,
+    });
+    const recordPhase = async (_launch: unknown, phase: string) => {
+      phases.push(phase);
+      options.phase?.(phase);
+    };
+    const spawnQuery = ((_exe: string, args: string[]) => {
+      const script = (args as string[])[3];
+      queries.push(script);
+      options.beforeQuery?.(queries.length);
+      const queryChild = child();
+      const ports = /\$ports = @\(([^)]+)\)/
+        .exec(script)?.[1]
+        .split(",")
+        .map(Number);
+      const close = () => {
+        queryChild.stdout?.emit("data", Buffer.from(rows(ports)));
+        queryChild.emit("close", 0);
+      };
+      if (options.delay) setTimeout(close, options.delay);
+      else queueMicrotask(close);
+      return queryChild;
+    }) as typeof spawn;
+    const query: typeof runPowerShell = (script, timeout, context) => {
+      if (!context) throw new Error("fixture query context missing");
+      return runPowerShell(script, timeout, { ...context, spawnQuery });
+    };
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.stubEnv("CDP_ENDPOINT_URL", "http://127.0.0.1:31001");
+    vi.stubEnv("KIKI_E2E_INJECT_FAILURE", "");
+    const fetch = vi.fn(async () => ({ ok: true, status: 200 }));
+    vi.stubGlobal("fetch", fetch);
+    return {
+      launch,
+      lifecycle,
+      queries,
+      phases,
+      messages,
+      dispose,
+      fetch,
+      query,
+      recordPhase,
+    };
+  }
+  it.runIf(process.platform === "win32")(
+    "uses the deadline at both startup sites and allows seven seconds per valid query",
+    async () => {
+      const h = setupHarness({ delay: 7000 });
+      const promise = runNativeSetup(h.lifecycle, h.query, h.recordPhase);
+      await vi.advanceTimersByTimeAsync(0);
+      await advance(7000);
+      await advance(7000);
+      await expect(promise).resolves.toBeUndefined();
+      expect(h.queries).toHaveLength(2);
+      expect(h.fetch).toHaveBeenCalledOnce();
+      expect(h.phases.at(-1)).toBe("ready");
+      expect(h.dispose).not.toHaveBeenCalled();
+    },
+  );
+  it
+    .runIf(process.platform === "win32")
+    .each(["root-owned", "application-starting", "ready"])(
+    "stops after cancellation at %s and joins cleanup",
+    async (cancelPhase) => {
+      const disposed = deferred<void>();
+      let lifecycle: ReturnType<typeof createNativeLifecycle>;
+      const h = setupHarness({
+        phase: (phase) => {
+          if (phase === cancelPhase) void lifecycle.cleanup();
+        },
+        dispose: () => disposed.promise,
+      });
+      lifecycle = h.lifecycle;
+      const promise = runNativeSetup(lifecycle, h.query, h.recordPhase);
+      const outcome = expect(promise).rejects.toThrow("cancelled");
+      await vi.advanceTimersByTimeAsync(0);
+      let finished = false;
+      void promise
+        .finally(() => {
+          finished = true;
+        })
+        .catch(() => undefined);
+      expect(finished).toBe(false);
+      disposed.resolve();
+      await outcome;
+      expect(h.dispose).toHaveBeenCalledOnce();
+      expect(h.queries).toHaveLength(
+        cancelPhase === "root-owned"
+          ? 0
+          : cancelPhase === "application-starting"
+            ? 1
+            : 2,
+      );
+      if (cancelPhase !== "ready") expect(h.fetch).not.toHaveBeenCalled();
+    },
+  );
+  it
+    .runIf(process.platform === "win32")
+    .each(["application-starting", "ready"])(
+    "rejects expiry at %s without later work or success",
+    async (expiryPhase) => {
+      const h = setupHarness({
+        phase: (phase) => {
+          if (phase === expiryPhase) clock = pollingBudget;
+        },
+      });
+      const promise = runNativeSetup(h.lifecycle, h.query, h.recordPhase);
+      const outcome = expect(promise).rejects.toThrow("CDP endpoint not ready");
+      await vi.advanceTimersByTimeAsync(0);
+      await outcome;
+      expect(h.queries).toHaveLength(
+        expiryPhase === "application-starting" ? 1 : 2,
+      );
+      expect(h.fetch).toHaveBeenCalledTimes(expiryPhase === "ready" ? 1 : 0);
+      expect(h.dispose).toHaveBeenCalledOnce();
+    },
+  );
+  it.runIf(process.platform === "win32")(
+    "caps CDP by remaining budget and rejects late HTTP success",
+    async () => {
+      const h = setupHarness({
+        beforeQuery: (index) => {
+          if (index === 2) clock = pollingBudget - 750;
+        },
+      });
+      const abort = vi.spyOn(AbortSignal, "timeout");
+      h.fetch.mockImplementation(async () => {
+        clock = pollingBudget;
+        return { ok: true, status: 200 };
+      });
+      const promise = runNativeSetup(h.lifecycle, h.query, h.recordPhase);
+      const outcome = expect(promise).rejects.toThrow("CDP endpoint not ready");
+      await vi.advanceTimersByTimeAsync(0);
+      await outcome;
+      expect(abort).toHaveBeenCalledWith(750);
+      expect(h.phases).not.toContain("ready");
+      expect(h.dispose).toHaveBeenCalledOnce();
+    },
+  );
+  it.runIf(process.platform === "win32")(
+    "caps polling sleep and starts no later query after depletion",
+    async () => {
+      const h = setupHarness();
+      const timers = vi.spyOn(globalThis, "setTimeout");
+      h.fetch.mockImplementation(async () => {
+        clock = pollingBudget - 400;
+        return { ok: false, status: 503 };
+      });
+      const promise = runNativeSetup(h.lifecycle, h.query, h.recordPhase);
+      const outcome = expect(promise).rejects.toThrow("CDP endpoint not ready");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(timers.mock.calls.some((call) => call[1] === 400)).toBe(true);
+      await advance(400);
+      await outcome;
+      expect(h.queries).toHaveLength(2);
+      expect(h.fetch).toHaveBeenCalledOnce();
+      expect(h.dispose).toHaveBeenCalledOnce();
+    },
+  );
+  it.each([
+    "ownership",
+    "confirmation",
+    "termination",
+  ] as const)("retains the default five-second %s query cap", async (role) => {
+    const queryChild = child(),
+      spawnQuery = vi.fn(() => queryChild);
+    const promise = runPowerShell("", undefined, {
+      launch: ownedLaunch(),
+      role,
+      spawnQuery,
+    });
+    const outcome = expect(promise).rejects.toThrow("timed out after 5000ms");
+    await advance(5000);
+    await outcome;
+    expect(queryChild.kill).toHaveBeenCalledOnce();
+    queryChild.emit("close", 0);
+  });
+  it.runIf(process.platform === "win32").each([1, 2])(
+    "starts no downstream operation when query %i returns after deadline",
+    async (expiredQuery) => {
+      const h = setupHarness({
+        beforeQuery: (index) => {
+          if (index === expiredQuery) clock = pollingBudget;
+        },
+      });
+      const promise = runNativeSetup(h.lifecycle, h.query, h.recordPhase);
+      const outcome = expect(promise).rejects.toThrow(
+        "polling deadline expired",
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      await outcome;
+      expect(h.queries).toHaveLength(expiredQuery);
+      expect(h.fetch).not.toHaveBeenCalled();
+      expect(h.messages).toHaveLength(expiredQuery);
+      expect(h.dispose).toHaveBeenCalledOnce();
+    },
+  );
+  it.runIf(process.platform === "win32")(
+    "does not reset the absolute deadline for the second query",
+    async () => {
+      const h = setupHarness({
+        phase: (phase) => {
+          if (phase === "application-starting") clock = pollingBudget - 1500;
+        },
+      });
+      const timers = vi.spyOn(globalThis, "setTimeout");
+      await runNativeSetup(h.lifecycle, h.query, h.recordPhase);
+      // First timer was capped before second-query preparation; the second cap
+      // uses the original absolute deadline and does not restart the budget.
+      const queryTimers = timers.mock.calls.filter((call) => call[1] === 10000);
+      expect(queryTimers).toHaveLength(1);
+      expect(timers.mock.calls.some((call) => call[1] === 1500)).toBe(true);
+      expect(h.queries).toHaveLength(2);
+      expect(h.fetch).toHaveBeenCalledOnce();
+    },
+  );
+  it.runIf(process.platform === "win32").each(["release", "grant"])(
+    "rechecks expiry after the awaited application %s",
+    async (boundary) => {
+      const h = setupHarness();
+      if (boundary === "release") {
+        if (!h.launch.endpoints)
+          throw new Error("fixture endpoints unavailable");
+        h.launch.endpoints.release = async (ports) => {
+          if (ports === undefined) clock = pollingBudget;
+        };
+      } else {
+        h.launch.process.send = vi.fn((message, callback) => {
+          h.messages.push(message);
+          if ((message as { type: string }).type === "start-application")
+            clock = pollingBudget;
+          (callback as (error: Error | null) => void)(null);
+          return true;
+        }) as typeof h.launch.process.send;
+      }
+      const promise = runNativeSetup(h.lifecycle, h.query, h.recordPhase);
+      const outcome = expect(promise).rejects.toThrow("CDP endpoint not ready");
+      await vi.advanceTimersByTimeAsync(0);
+      await outcome;
+      expect(h.queries).toHaveLength(1);
+      expect(h.messages).toHaveLength(boundary === "release" ? 1 : 2);
+      expect(h.phases).not.toContain("application-starting");
+      expect(h.fetch).not.toHaveBeenCalled();
+      expect(h.dispose).toHaveBeenCalledOnce();
+    },
+  );
+});
