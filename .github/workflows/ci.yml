@@ -283,7 +283,12 @@ jobs:
         run: npx --no-install tsc --noEmit
 
       - name: Run tests
+        if: ${{ !cancelled() }}
         run: npm test
+
+      - name: Build frontend
+        if: ${{ !cancelled() }}
+        run: npm run build
 
       - name: npm audit
         run: npm audit --audit-level=moderate
