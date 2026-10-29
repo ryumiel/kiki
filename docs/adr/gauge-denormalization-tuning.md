@@ -21,6 +21,13 @@ The F-14B currently has 11 gauge LUTs (4 piecewise, 7 linear). As aircraft suppo
 
 ## Decision
 
+LUT evaluation is a calibration-development tool, not evidence that an aircraft
+indication is correct. The shipped F-14 tables are unverified estimates; the
+source-bound reconstruction layer in `kiki-dcs` owns promotion to displayed
+readings. Unsupported values are omitted from legacy telemetry maps and remain
+available as raw diagnostics. See the [F-14 evidence guide](../knowledge/f14-gauge-reconstruction.md)
+and [reconstruction profile](../../contracts/aircraft/f-14/gauge-reconstruction.json).
+
 Implement gauge tuning infrastructure as CLI tooling built on a runtime-loadable LUT foundation in `kiki-dcs`. All CLI commands are standalone (direct UDP + file I/O) except `gauge reload`, which triggers hot-reload via a dev-tier Tauri command.
 
 ---

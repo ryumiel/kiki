@@ -20,6 +20,24 @@ The `dcs_bios` module handles communication with DCS World via the DCS-BIOS prot
 - `ControlValue` / `generic_extract`: Extract values from the memory map using loaded control definitions.
 - `UdpListener`: Handles receiving DCS-BIOS data over the network (239.255.50.10:5010).
 - `gauge_lut`: Denormalize 0-1 gauge readings to real-world units using per-aircraft LUTs.
+- `reconstruction::GaugeReconstructor`: Read source-bound per-output diagnostics
+  with raw values, export fractions, draw arguments and optional displayed
+  readings. See the [capture runbook](../../../../docs/tools/gauge-capture.md).
+
+The current F-14 LUTs lack calibration evidence and are retained for investigation
+only. Unsupported analogue readings are absent from the legacy flat map, so raw
+integers cannot masquerade as engineering values. The guarded reconstruction API
+supports source-bound numerical indications, categorical states and carry-aware
+counters, including BINGO. The [F-14 interpretation reference](../../../../docs/knowledge/f14-gauge-reconstruction.md)
+owns coverage and evidence limits. Curves and counter assemblies pin inspected
+sources, preserve raw outputs, and retain qualification in `status` and `reason`.
+Dependent flags and moving-card inputs require matching catalog definitions and
+current receipts. Unpromoted channels remain unavailable with raw diagnostics.
+Gauge capture and runtime ingestion consume this API. Runtime publishes separate
+`gauges` records in world state, with raw values and explicit unavailable reasons.
+The ingest map includes only initialized, non-expired outputs; raw parser memory
+remains available for diagnosis. The [evidence guide](../../../../docs/knowledge/f14-gauge-reconstruction.md)
+describes source compatibility, supported indications and remaining limits.
 
 ## Dependencies
 

@@ -263,6 +263,11 @@ export class CoreStateClient {
         phase_confidence: 0,
       },
       bios: {},
+      gauges: {
+        source: null,
+        outputs: [],
+        unavailable_reason: "No telemetry received",
+      },
       lua: {},
       derived: {
         power_state: "unknown",
@@ -474,7 +479,8 @@ export class CoreStateClient {
       res.setEncoding("utf-8");
 
       res.on("data", (chunk: string) => {
-        if (req !== this.request) return;
+        if (req !== this.request || !this.connected || this.lastErrorFatal)
+          return;
         buffer += chunk;
         if (buffer.length > 1024 * 1024) {
           req.destroy(new Error("SSE buffer limit"));
@@ -550,8 +556,10 @@ export class CoreStateClient {
     // path where we never opened the stream). Fire the callback explicitly
     // below so consumers reliably see the fatal transition.
     this.connected = false;
+    this.synchronized = false;
     this.lastError = reason;
     this.lastErrorFatal = true;
+    this.invalidateGaugeReadings("Core connection failed");
     log.error(
       { reason },
       "Fatal CoreStateClient connection error — reconnect loop abandoned",
@@ -609,6 +617,7 @@ export class CoreStateClient {
   }
 
   private handleFrame(frame: StreamFrame): void {
+    if (this.lastErrorFatal) return;
     switch (frame.type) {
       case "telemetry":
         this.handleTelemetry(frame);
@@ -633,6 +642,11 @@ export class CoreStateClient {
     const p = frame.payload;
 
     this.state.bios = p.bios;
+    this.state.gauges = p.gauges ?? {
+      source: null,
+      outputs: [],
+      unavailable_reason: "Core did not provide reconstructed readings",
+    };
     this.state.lua = p.lua;
     this.state.derived = p.derived;
     // Mirror derived.phase into snapshot.phase so the SnapshotResponse
@@ -729,7 +743,12 @@ export class CoreStateClient {
               req.destroy(new Error("Snapshot limit exceeded"));
           });
           res.on("end", () => {
-            if (req !== this.snapshotRequest || stream !== this.request) {
+            if (
+              req !== this.snapshotRequest ||
+              stream !== this.request ||
+              !this.connected ||
+              this.lastErrorFatal
+            ) {
               resolve();
               return;
             }
@@ -824,6 +843,7 @@ export class CoreStateClient {
   }
 
   private abortRequest(): void {
+    this.invalidateGaugeReadings("Core connection is restarting");
     this.synchronized = false;
     this.bufferedFrames = [];
     const snapshot = this.snapshotRequest;
@@ -857,12 +877,36 @@ export class CoreStateClient {
     // between markFatal() and res.destroy() taking effect must not re-signal
     // "connected" to consumers. Fatal → false is still allowed for cleanup.
     if (this.lastErrorFatal && value === true) return;
+    if (!value) this.invalidateGaugeReadings("Core connection lost");
     if (this.connected === value) return;
     if (!value) this.synchronized = false;
     this.connected = value;
     if (this.connectionCallback) {
       this.connectionCallback(value);
     }
+  }
+
+  private invalidateGaugeReadings(reason: string): void {
+    const gauges = this.state.gauges;
+    if (
+      !gauges?.outputs.some(
+        (output) => output.reading != null || output.categorical_state != null,
+      )
+    )
+      return;
+    this.state.gauges = {
+      ...gauges,
+      unavailable_reason: reason,
+      outputs: gauges.outputs.map((output) => ({
+        ...output,
+        reading: null,
+        categorical_state: null,
+        reading_bracket: null,
+        status: "unavailable",
+        reason,
+      })),
+    };
+    this.notifyStateChange();
   }
 
   private notifyStateChange(): void {

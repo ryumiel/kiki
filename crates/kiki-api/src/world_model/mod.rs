@@ -91,8 +91,52 @@ impl WorldModel {
 
     pub fn update_from_telemetry(&mut self, bios_map: &HashMap<String, ControlValue>) {
         self.update_bios_sections(bios_map);
+        self.snapshot_v2
+            .gauges
+            .invalidate("Telemetry update did not include reconstructed readings");
         self.touch_source(SOURCE_DCS_BIOS);
         self.bump_revision();
+    }
+
+    /// Replace the complete indication batch alongside the corresponding BIOS map.
+    pub fn update_from_reconstructed_telemetry(
+        &mut self,
+        bios_map: &HashMap<String, ControlValue>,
+        gauges: kiki_core::gauges::GaugeSnapshot,
+    ) {
+        self.update_from_telemetry(bios_map);
+        self.snapshot_v2.gauges = gauges;
+    }
+
+    pub fn expire_gauges(&mut self) -> bool {
+        let stale = self
+            .sources
+            .get(SOURCE_DCS_BIOS)
+            .is_none_or(|source| source.realtime_stale());
+        if stale
+            && self.snapshot_v2.gauges.unavailable_reason.as_deref()
+                != Some("DCS-BIOS stream is stale")
+        {
+            self.snapshot_v2
+                .gauges
+                .invalidate("DCS-BIOS stream is stale");
+            self.bump_revision();
+            return true;
+        }
+        false
+    }
+
+    /// Read-time freshness also protects HTTP/SSE between timeout ticks.
+    pub fn snapshot_for_publication(&self) -> ContextSnapshotV2 {
+        let mut snapshot = self.snapshot_v2.clone();
+        if self
+            .sources
+            .get(SOURCE_DCS_BIOS)
+            .is_none_or(|source| source.realtime_stale())
+        {
+            snapshot.gauges.invalidate("DCS-BIOS stream is stale");
+        }
+        snapshot
     }
 
     /// Merge DCS Lua telemetry into the current snapshot.
@@ -489,3 +533,6 @@ mod tests {
         assert!(model.aircraft_definition.is_some());
     }
 }
+
+#[cfg(test)]
+mod gauge_tests;

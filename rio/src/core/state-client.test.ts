@@ -52,6 +52,7 @@ type TestableCoreStateClient = {
   handleFrame: (frame: StreamFrame) => void;
   processRawEvent: (eventText: string) => void;
   setConnected: (connected: boolean) => void;
+  markFatal: (reason: string) => void;
   backoff: ReconnectBackoff;
 };
 
@@ -152,6 +153,90 @@ describe("CoreStateClient", () => {
   });
 
   describe("telemetry frame handling", () => {
+    it.each([
+      ["disconnect", true],
+      ["fatal", true],
+      ["disconnect", false],
+      ["fatal", false],
+    ])("withdraws cached gauge readings on %s (numeric=%s)", (failure, numeric) => {
+      const frame: TelemetryFrame = {
+        type: "telemetry",
+        schema_version: "1.0.0",
+        seq: 1,
+        snapshot_seq: null,
+        observed_at: null,
+        source_epoch: { dcs_bios: 1, vaicom: 0, dcs_lua: 0 },
+        payload: {
+          ...defaultPayload(),
+          gauges: {
+            source: null,
+            unavailable_reason: null,
+            outputs: [
+              {
+                identifier: "PLT_HYD_PRESS_COMB",
+                component_id: "hyd",
+                output_index: 0,
+                output_spec: {},
+                role: "indication",
+                role_status: "verified",
+                raw: 32768,
+                export_fraction: 0.5,
+                draw_argument: 0.5,
+                argument_number: 123,
+                reading: numeric ? 2000 : null,
+                categorical_state: "fixture_state",
+                reading_bracket: numeric ? [1900, 2100] : null,
+                units: "psi",
+                status: "source-derived-renderer-checked",
+                reason: "fixture",
+              },
+            ],
+          },
+        },
+      };
+      asTestClient().setConnected(true);
+      asTestClient().handleFrame(frame);
+      const changed = vi.fn();
+      client.onStateChanged(changed);
+      if (failure === "fatal") asTestClient().markFatal("test failure");
+      else asTestClient().setConnected(false);
+      const output = client.getState().gauges?.outputs[0];
+      expect(output?.reading).toBeNull();
+      expect(output?.categorical_state).toBeNull();
+      expect(output?.reading_bracket).toBeNull();
+      expect(output?.status).toBe("unavailable");
+      expect(output?.raw).toBe(32768);
+      expect(output?.units).toBe("psi");
+      expect(changed).toHaveBeenCalledTimes(1);
+    });
+
+    it("replaces reconstructed readings and clears them for legacy telemetry", () => {
+      const gauges = {
+        source: null,
+        outputs: [],
+        unavailable_reason: "source mismatch",
+      };
+      const frame: TelemetryFrame = {
+        type: "telemetry",
+        schema_version: "1.0.0",
+        seq: 1,
+        snapshot_seq: null,
+        observed_at: null,
+        source_epoch: { dcs_bios: 1, vaicom: 0, dcs_lua: 0 },
+        payload: { ...defaultPayload(), gauges },
+      };
+      asTestClient().handleFrame(frame);
+      expect(client.getState().gauges).toEqual(gauges);
+      asTestClient().handleFrame({
+        ...frame,
+        seq: 2,
+        payload: defaultPayload(),
+      });
+      expect(client.getState().gauges?.unavailable_reason).toBe(
+        "Core did not provide reconstructed readings",
+      );
+    });
+
     it("updates lua, bios, derived, and phase from payload", () => {
       const stateChanges: UnifiedState[] = [];
       client.onStateChanged((s) => stateChanges.push(structuredClone(s)));
@@ -821,6 +906,23 @@ describe("CoreStateClient fatal error classification", () => {
       snapshot.handlers.close?.();
       expect(h.getCurrentReq().destroy).not.toHaveBeenCalled();
       expect(h.client.isSynchronized()).toBe(true);
+      h.client.disconnect();
+    });
+
+    it("ignores a snapshot completed after SSE disconnects before retry", () => {
+      vi.useFakeTimers();
+      const h = installHttpHarness();
+      h.client.connect();
+      const stream = h.fireResponse(200);
+      const response = h.fireSnapshotResponse();
+      stream.handlers.end?.();
+      response.handlers.data?.(
+        JSON.stringify({ ...CoreStateClient.defaultState(), revision: 999 }),
+      );
+      response.handlers.end?.();
+      expect(h.client.getStatus().connected).toBe(false);
+      expect(h.client.isSynchronized()).toBe(false);
+      expect(h.client.getState().revision).not.toBe(999);
       h.client.disconnect();
     });
 

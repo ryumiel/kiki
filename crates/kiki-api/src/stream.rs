@@ -314,7 +314,7 @@ impl StreamBroadcaster {
             snapshot_seq: Some(world_model.revision),
             observed_at: None,
             source_epoch: source_epoch_from_sources(&world_model.sources),
-            payload: telemetry_payload(&world_model.snapshot_v2),
+            payload: telemetry_payload(&world_model.snapshot_for_publication()),
         };
         if let Ok(mut slot) = self.pending_telemetry.lock() {
             *slot = Some(pending);

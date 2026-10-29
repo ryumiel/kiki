@@ -84,6 +84,7 @@ pub struct UnifiedStateResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio: Option<AudioHealthSnapshot>,
     pub bios: serde_json::Value,
+    pub gauges: kiki_core::gauges::GaugeSnapshot,
     pub lua: serde_json::Value,
     pub derived: serde_json::Value,
 }
@@ -310,7 +311,8 @@ pub fn build_unified_state_typed(
     rio_connected: bool,
     audio: Option<AudioHealthSnapshot>,
 ) -> UnifiedStateResponse {
-    let snapshot = &world_model.snapshot_v2;
+    let published_snapshot = world_model.snapshot_for_publication();
+    let snapshot = &published_snapshot;
     let revision = world_model.revision;
 
     let status = StatusResponse {
@@ -340,6 +342,7 @@ pub fn build_unified_state_typed(
         comms,
         audio,
         bios: serde_json::to_value(&snapshot.bios).unwrap_or_default(),
+        gauges: snapshot.gauges.clone(),
         lua: serde_json::to_value(&snapshot.lua).unwrap_or_default(),
         derived: serde_json::to_value(&snapshot.derived).unwrap_or_default(),
     }
@@ -913,7 +916,12 @@ mod tests {
             .expect("unified state should serialize");
 
         // Validate against the contract schema before writing
-        let schema = JSONSchema::compile(&load_contract_schema("unified-state.schema.json"))
+        let schema = JSONSchema::options()
+            .with_document(
+                "urn:kiki:telemetry-payload".into(),
+                load_contract_schema("schemas/telemetry-payload.schema.json"),
+            )
+            .compile(&load_contract_schema("unified-state.schema.json"))
             .expect("contract schema should compile");
         if let Err(errors) = schema.validate(&value) {
             let messages = errors.map(|error| error.to_string()).collect::<Vec<_>>();
@@ -935,7 +943,12 @@ mod tests {
 
     #[test]
     fn test_build_unified_state_matches_contract_schema() {
-        let schema = JSONSchema::compile(&load_contract_schema("unified-state.schema.json"))
+        let schema = JSONSchema::options()
+            .with_document(
+                "urn:kiki:telemetry-payload".into(),
+                load_contract_schema("schemas/telemetry-payload.schema.json"),
+            )
+            .compile(&load_contract_schema("unified-state.schema.json"))
             .expect("contract schema should compile");
         let world_model = representative_world_model();
         let value = serde_json::to_value(build_unified_state_typed(&world_model, true, None))
@@ -957,7 +970,12 @@ mod tests {
 
     #[test]
     fn test_build_unified_state_absent_comms_matches_contract_schema() {
-        let schema = JSONSchema::compile(&load_contract_schema("unified-state.schema.json"))
+        let schema = JSONSchema::options()
+            .with_document(
+                "urn:kiki:telemetry-payload".into(),
+                load_contract_schema("schemas/telemetry-payload.schema.json"),
+            )
+            .compile(&load_contract_schema("unified-state.schema.json"))
             .expect("contract schema should compile");
         // Default world model has comms = None (VAICOM never connected)
         let (world_model, _tx) = WorldModel::new_with_active_tx_sender();
@@ -986,7 +1004,12 @@ mod tests {
 
     #[test]
     fn test_build_unified_state_with_audio_matches_contract_schema() {
-        let schema = JSONSchema::compile(&load_contract_schema("unified-state.schema.json"))
+        let schema = JSONSchema::options()
+            .with_document(
+                "urn:kiki:telemetry-payload".into(),
+                load_contract_schema("schemas/telemetry-payload.schema.json"),
+            )
+            .compile(&load_contract_schema("unified-state.schema.json"))
             .expect("contract schema should compile");
         let world_model = representative_world_model();
         let audio = AudioHealthSnapshot {

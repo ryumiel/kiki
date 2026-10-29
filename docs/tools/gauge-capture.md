@@ -1,0 +1,64 @@
+# F-14B gauge capture
+
+## Purpose
+
+[capture-gauges.ps1](../../scripts/dcs/capture-gauges.ps1) records passive DCS-BIOS
+packets and source-bound diagnostic readings using the production `kiki-dcs`
+parser. It sends no cockpit commands and changes no DCS or exporter files.
+The [evidence guide](../knowledge/f14-gauge-reconstruction.md) explains current
+coverage and calibration limits.
+
+## Run
+
+Discover the active Saved Games exporter and installed DCS path first. Use the
+catalog belonging to that exporter, not an unrelated checkout. Load an F-14B
+cockpit in an active mission. From the Kiki repository, using actual local paths:
+
+```powershell
+./scripts/dcs/capture-gauges.ps1 `
+  -BiosRoot 'C:\Users\pilot\Saved Games\DCS\Scripts\DCS-BIOS' `
+  -DcsRoot 'D:\DCS World' `
+  -OutDir '.ephemeral/f14-gauges/session-01' -Seconds 30
+```
+
+The wrapper builds the `gauge_capture` Rust example offline, requiring cached
+build dependencies, then listens on the existing BIOS multicast transport.
+Use a new output directory for each session; existing evidence is not overwritten.
+If the port cannot be bound, stop a competing diagnostic listener rather than
+changing the export integration. Zero packets means no live reading was obtained.
+
+## Outputs
+
+- `capture.jsonl`: timestamped raw packet hex, periodic per-output observations
+  and a final packet count. Raw, export fraction, draw argument and engineering
+  reading are distinct fields. Decoded counters have no export fraction.
+- `manifest.json`: UTC timestamp, input and capture SHA-256 hashes, and empty
+  fields for conditions, visual evidence and independent telemetry.
+
+The source profile's per-output specification preserves catalog index, suffix,
+type, address, mask, shift and maximum. Missing, invalid, stale or incompatible
+readings have a null engineering value and a reason. Raw values can remain
+available when only interpretation is incompatible. Receipt provenance expires
+after five seconds without a completed protocol update; unchanged fields remain
+initialized while valid delta traffic continues. The capture cannot identify UDP
+packet loss or certify visual synchronization merely from receive timestamps.
+
+Record aircraft variant, mode, altitude, speed, power/test state, selector and
+setpoint settings alongside each observation. Add a timestamped cockpit image or
+video reference and its SHA-256. Record observed displayed value/unit, uncertainty,
+and which samples are reserved for validation. Store independent telemetry
+separately with its own timestamps and source; the tool does not fabricate it.
+
+## Legacy LUT tools
+
+`kiki-cli gauge` still supports editing and evaluating configured LUTs, but its
+results are labeled **unverified estimates** in human and JSON output. Its
+historical point tables are not measured aircraft calibration. Its observation
+path also predates receipt-aware reconstruction: do not treat its initial zeroes
+as captured cockpit evidence. Use this capture tool for reconstruction work.
+
+## Verification
+
+Run `cargo test -p kiki-dcs --lib` for decoding and reconstruction checks.
+Offline tests do not establish live gauge accuracy. Use the instrument acceptance
+criteria in the evidence guide before changing a reading's validation status.

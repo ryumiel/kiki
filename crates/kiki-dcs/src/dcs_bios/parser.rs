@@ -44,6 +44,13 @@ impl DcsBiosParser {
         }
     }
 
+    pub(crate) fn with_receipt_timeout(timeout: Duration) -> Self {
+        Self {
+            reset_gap: timeout,
+            ..Self::new()
+        }
+    }
+
     pub fn memory(&self) -> &[u8] {
         &self.memory
     }
@@ -51,7 +58,7 @@ impl DcsBiosParser {
     /// Returns whether every byte in a range was received in completed updates
     /// since the most recent memory reset or receipt invalidation.
     pub fn has_observed_bytes(&self, address: u16, length: usize) -> bool {
-        if length == 0 {
+        if length == 0 || self.last_update.elapsed() > self.reset_gap {
             return false;
         }
 
@@ -77,6 +84,21 @@ impl DcsBiosParser {
             self.frame_observation_valid = false;
         }
         self.observed.fill(false);
+    }
+
+    /// Establish receipts only for completed records retained after an identity change.
+    pub(crate) fn retain_completed_updates(&mut self, updates: &[ParsedUpdate]) {
+        let received = self.observed.clone();
+        self.invalidate_receipts();
+        for update in updates {
+            let start = usize::from(update.address);
+            if let Some(end) = start
+                .checked_add(update.data.len())
+                .filter(|end| *end <= self.observed.len())
+            {
+                self.observed[start..end].copy_from_slice(&received[start..end]);
+            }
+        }
     }
 
     pub fn process_bytes(&mut self, data: &[u8]) -> Vec<ParsedUpdate> {
@@ -160,7 +182,7 @@ impl DcsBiosParser {
             }
         }
 
-        if !data.is_empty() {
+        if !updates.is_empty() {
             self.last_update = Instant::now();
         }
 
@@ -214,6 +236,19 @@ impl kiki_core::comms::BiosMemorySource for DcsBiosParser {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn malformed_traffic_does_not_refresh_receipt_freshness() {
+        let mut parser = DcsBiosParser::new();
+        parser.parse_packet(&[0x55, 0x55, 0x55, 0x55, 0x00, 0x12, 2, 0, 1, 0]);
+        let previous = Instant::now() - Duration::from_secs(4);
+        parser.last_update = previous;
+        parser.parse_packet(&[0x55, 0x55, 0x55, 0x55, 0, 0, 0, 0, 1, 2]);
+        assert_eq!(parser.last_update, previous);
+        parser.last_update = Instant::now() - Duration::from_secs(6);
+        assert!(!parser.has_observed_bytes(0x1200, 2));
+        assert_eq!(parser.memory()[0x1200], 1);
+    }
 
     #[test]
     fn test_parse_simple_frame() {

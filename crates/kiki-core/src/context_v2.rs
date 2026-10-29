@@ -104,6 +104,9 @@ pub struct DerivedState {
 pub struct ContextSnapshotV2 {
     /// Flat map of all DCS-BIOS values, denormalized via gauge LUT.
     pub bios: HashMap<String, ControlValue>,
+    /// Source-bound indicated readings, separate from raw BIOS and Lua truth.
+    #[serde(default)]
+    pub gauges: crate::gauges::GaugeSnapshot,
     /// Values from DCS Lua Export API.
     pub lua: LuaSnapshot,
     /// Computed state derived after merging BIOS + Lua.
@@ -325,6 +328,7 @@ mod tests {
 
         let snapshot = ContextSnapshotV2 {
             bios,
+            gauges: Default::default(),
             lua: LuaSnapshot {
                 ias_kts: Some(300.0),
                 altitude_ft: Some(15000.0),
@@ -369,6 +373,7 @@ mod tests {
 
         let snapshot = ContextSnapshotV2 {
             bios,
+            gauges: Default::default(),
             lua: LuaSnapshot {
                 radar_alt_ft: Some(800.0),
                 ias_kts: Some(150.0),
@@ -450,6 +455,7 @@ mod tests {
 
         let snapshot = ContextSnapshotV2 {
             bios,
+            gauges: Default::default(),
             lua: LuaSnapshot {
                 ias_kts: Some(150.0),
                 radar_alt_ft: Some(800.0),

@@ -66,6 +66,14 @@ wire bounds. Codec tests beside `rio/src/transport/native-client.ts` and
 `crates/kiki-desktop/src/native_client.rs` run the shared fixtures through both
 actual receive and send APIs. Runtime consumers own admission checks and behavioral tests.
 
+The F-14 [gauge reconstruction profile](aircraft/f-14/gauge-reconstruction.json)
+is consumer-facing data for `kiki-dcs::dcs_bios::reconstruction`. Its Rust loader
+and module tests verify the source guards, output domains and coverage. The
+profile owns evidence and channel readiness; the older gauge LUT file holds
+unverified configuration estimates. The telemetry payload schema owns the shared `GaugeSnapshot` wire definition;
+`unified-state.schema.json` references it, and normal contract codegen emits the
+Rio/desktop types. Runtime publishes records separately from BIOS and Lua maps.
+
 ### Generated verification artifacts
 
 Authoritative artifact: the generator or the schema the artifact instantiates. `fixtures/` holds the binary wire fixtures and the fallback metadata frame that `fixtures/gen_fixtures.ps1` writes from the wire format recorded in [fixtures/README.md](fixtures/README.md) and `fixtures/manifest.json`; neither codec writes them, and the Rust and TypeScript codec tests read them to prove byte-for-byte agreement, so a wire-format change updates the script, the fixtures, and both codecs in one PR. The same folder holds the sample JSON payloads (`capabilities-catalog.json`, `capability-*.json`, `stream-frame-*.json`) that Rio's `validate:contracts` checks against their schemas, and `unified-state-full.json`, which the Rust test in `crates/kiki-api/src/server.rs` generates and Rio's state-client integration test and AJV consumer `rio/scripts/validate-contracts.js` (`npm run validate:contracts`) read. The CI `rust` job uploads that file from the current run as `unified-state-fixture` for one day; `typescript-tests` and `contract-validation` download it before their artifact-mode consumers run. A missing producer, upload, download, or readable fixture fails the consuming path rather than regenerating on Linux. `fallback-audio-example.json` at the top level is a hand-maintained instance of `fallback-audio.schema.json` checked the same way. These verify agreement between implementations and are never edited to make a test pass.

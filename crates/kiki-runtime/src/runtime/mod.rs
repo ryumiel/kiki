@@ -278,6 +278,7 @@ pub struct CoreRuntimeConfig {
     pub session_dir: Option<std::path::PathBuf>,
     pub data_dir: Option<std::path::PathBuf>,
     pub dcs_bios_dir: Option<std::path::PathBuf>,
+    pub dcs_install_dir: Option<std::path::PathBuf>,
     /// Resolved network settings for HTTP and WS listeners. Snapshotted once
     /// at startup from the config registry so every listener, handshake, and
     /// admin check in this process observes the same bind address and ports.
@@ -395,6 +396,26 @@ impl CoreRuntime {
         self.last_telemetry_at = Some(Instant::now());
         self.revision = self.revision.saturating_add(1);
         bios_map
+    }
+
+    /// Configure source checks using the active BIOS tree (never a bundled fallback).
+    pub fn configure_gauge_reconstruction(
+        &mut self,
+        bios_root: &std::path::Path,
+        dcs_root: &std::path::Path,
+    ) {
+        self.ingest.configure_reconstruction(bios_root, dcs_root);
+    }
+
+    pub fn process_telemetry_with_gauges(
+        &mut self,
+        data: &[u8],
+    ) -> (
+        HashMap<String, ControlValue>,
+        kiki_core::gauges::GaugeSnapshot,
+    ) {
+        let bios = self.process_telemetry(data);
+        (bios, self.ingest.reconstructed_gauges())
     }
 
     pub(crate) fn should_evaluate_rules(&mut self) -> bool {
@@ -1001,7 +1022,18 @@ impl CoreRuntime {
             config.dcs_bios_dir.as_deref(),
             config.data_dir.as_deref(),
         )));
+        if let (Some(json_dir), Some(dcs_root)) = (&config.dcs_bios_dir, &config.dcs_install_dir) {
+            if let Some(bios_root) = json_dir.parent().and_then(std::path::Path::parent) {
+                runtime
+                    .write()
+                    .await
+                    .ingest
+                    .configure_reconstruction(bios_root, dcs_root);
+            }
+        }
         let world_model = Arc::new(RwLock::new(WorldModel::default()));
+        world_model.write().await.snapshot_v2.gauges =
+            runtime.read().await.ingest.reconstructed_gauges();
         let bios_controls = runtime.read().await.ingest.controls().clone();
         let stream_broadcaster = StreamBroadcaster::new(
             Box::new(kiki_dcs::dcs_bios::DcsBiosParser::new()),
@@ -1245,7 +1277,13 @@ impl CoreRuntime {
 pub async fn run(network: NetworkConfig) -> Result<(), Box<dyn std::error::Error>> {
     info!("Starting Naval Aviation Core...");
     let (shutdown_tx, shutdown_rx) = broadcast::channel::<()>(1);
-    let dcs_bios_dir = kiki_dcs::resolve_dcs_bios_dir(None, true);
+    let settings = crate::settings::get_settings().ok();
+    let dcs_bios_dir = kiki_dcs::resolve_dcs_bios_dir(
+        settings
+            .as_ref()
+            .and_then(|s| s.dcs.saved_games_path.as_deref()),
+        settings.as_ref().is_none_or(|s| s.dcs.auto_detect),
+    );
 
     let handles = CoreRuntime::start(
         CoreRuntimeConfig {
@@ -1253,6 +1291,7 @@ pub async fn run(network: NetworkConfig) -> Result<(), Box<dyn std::error::Error
             session_dir: None,
             data_dir: None,
             dcs_bios_dir,
+            dcs_install_dir: settings.and_then(|s| s.dcs.install_path).map(Into::into),
             network,
         },
         shutdown_rx,

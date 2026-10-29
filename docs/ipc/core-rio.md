@@ -224,7 +224,7 @@ DCS-BIOS delta payloads use their own schema's `version` default.
 Use the same `client_id` when calling `POST /v1/subscriptions` for incremental updates.
 
 #### Lanes
-- **telemetry**: High-frequency (4Hz) kinematic and flight phase updates. Payload is a flat `ContextSnapshotV2` serialization (`bios` / `lua` / `derived`); the `derived` object carries `phase` (PascalCase `FlightPhaseName`), `phase_confidence`, and `power_state`. Constrained by `urn:kiki:telemetry-payload`.
+- **telemetry**: High-frequency (4Hz) kinematic and flight phase updates. Payload is a flat `ContextSnapshotV2` serialization (`bios` / `gauges` / `lua` / `derived`); the `derived` object carries `phase` (PascalCase `FlightPhaseName`), `phase_confidence`, and `power_state`. Constrained by `urn:kiki:telemetry-payload`. `gauges` carries source-bound cockpit indications separately from physical Lua telemetry, including raw outputs, units, provenance and explicit unavailable states. Optional `categorical_state` carries named display states; `reading_bracket` carries adjacent painted marks in reading units. Expiry or disconnect clears both alongside numeric readings. Clients must replace this batch on updates and clear it when a legacy payload omits it.
 - **state**: Differential updates to the cockpit state or communications context. Each payload carries a `kind` discriminator:
   - `kind: "comms"` — VAICOM communications context update (schema: `urn:kiki:state-comms-payload`)
   - `kind: "dcs_bios_delta"` — per-client DCS-BIOS subscription delta (schema: `urn:kiki:state-delta-payload`)

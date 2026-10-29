@@ -1,9 +1,9 @@
 //! Generic DCS-BIOS value extraction with in-place denormalization.
 //!
 //! Extracts values from the DCS-BIOS memory map using control definitions
-//! loaded by `json_loader`. Gauge LUT denormalization is applied at
-//! extraction time, so the resulting `ControlValue` contains real-world
-//! units (e.g., 350 kts, not 0.412 normalized).
+//! loaded by `json_loader`. F-14 channels without reading evidence are omitted;
+//! the source-bound reconstruction API retains their raw diagnostic outputs.
+//! Legacy LUT evaluation remains available for other configured controls.
 
 use std::collections::HashMap;
 
@@ -74,14 +74,19 @@ fn extract_integer(
     memory: &[u8],
 ) -> Option<ControlValue> {
     let offset = address as usize;
-    if offset + 2 > memory.len() {
+    if offset + 2 > memory.len() || shift_by >= 16 || max_value == 0 {
         return None;
     }
     let raw = u16::from_le_bytes([memory[offset], memory[offset + 1]]);
     let shifted = (raw & mask) >> shift_by;
+    if shifted > max_value {
+        return None;
+    }
 
     if max_value == 1 {
         Some(ControlValue::Bool(shifted == 1))
+    } else if super::reconstruction::requires_reconstruction(control_id) {
+        None
     } else if gauge_lut::has_lut(control_id) {
         let normalized = shifted as f32 / max_value as f32;
         let denormalized = gauge_lut::denormalize(control_id, normalized);
@@ -114,7 +119,7 @@ mod tests {
     }
 
     #[test]
-    fn test_extract_airspeed_denormalized() {
+    fn test_unverified_airspeed_is_not_published_as_knots() {
         let controls = load_f14_controls();
         let needle = &controls["PLT_AIRSPEED_NEEDLE"];
 
@@ -130,14 +135,7 @@ mod tests {
         let raw = (0.412 * *max_value as f32) as u16;
         set_memory_u16(&mut memory, *address, raw);
 
-        let value = extract_one(needle, &memory).unwrap();
-        match value {
-            ControlValue::Float(kts) => {
-                // PLT_AIRSPEED_NEEDLE at ~0.412 should be roughly 280-320 kts
-                assert!(kts > 200.0 && kts < 400.0, "expected ~300 kts, got {kts}");
-            }
-            _ => panic!("expected Float, got {value:?}"),
-        }
+        assert_eq!(extract_one(needle, &memory), None);
     }
 
     #[test]
@@ -166,7 +164,7 @@ mod tests {
     }
 
     #[test]
-    fn test_extract_fuel_total_integer() {
+    fn test_incompatible_pilot_fuel_total_is_not_published() {
         let controls = load_f14_controls();
         let fuel = &controls["PLT_FUEL_TOTAL_DISP"];
 
@@ -189,8 +187,7 @@ mod tests {
         let mut memory = vec![0u8; 65536];
         set_memory_u16(&mut memory, *address, 6400u16 << shift_by);
 
-        let value = extract_one(fuel, &memory).unwrap();
-        assert_eq!(value, ControlValue::Integer(6400));
+        assert_eq!(extract_one(fuel, &memory), None); // Obsolete aircraft argument bindings.
     }
 
     #[test]
@@ -240,13 +237,10 @@ mod tests {
         let values = extract_all(&controls, &memory);
 
         for id in &lut_ids {
-            match values.get(*id) {
-                Some(ControlValue::Float(v)) => {
-                    assert!(v.is_finite(), "{id}: should be finite, got {v}");
-                    assert!(*v > 0.0, "{id}: at 0.5 normalized should be positive");
-                }
-                other => panic!("{id}: expected Float, got {other:?}"),
-            }
+            assert!(
+                !values.contains_key(*id),
+                "{id}: unsupported calibration must be absent"
+            );
         }
     }
 
