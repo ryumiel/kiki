@@ -16,6 +16,20 @@ const binary = path.resolve(
 fs.mkdirSync(path.join(root, "logs"), { recursive: true });
 const logs = fs.mkdtempSync(path.join(root, "logs", "ipc-qualification-"));
 const sentinels = [];
+const powershell = process.env.KIKI_SMOKE_POWERSHELL ?? "powershell.exe";
+const nodeDirectory = path.dirname(process.execPath);
+const alternateNodeDirectory = path.join(logs, "alternate-node");
+const pathKey =
+  Object.keys(process.env).find((key) => key.toLowerCase() === "path") ??
+  "PATH";
+const environment = {
+  ...process.env,
+  [pathKey]: [
+    nodeDirectory,
+    alternateNodeDirectory,
+    process.env[pathKey] ?? "",
+  ].join(path.delimiter),
+};
 let traffic = 0;
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function bounded(predicate, label, milliseconds = 10000) {
@@ -38,6 +52,11 @@ async function stopped(directory) {
   const job = JSON.parse(
     fs.readFileSync(path.join(directory, "job.json"), "utf8"),
   );
+  assert.equal(
+    path.normalize(job.controller_executable).toLowerCase(),
+    path.normalize(process.execPath).toLowerCase(),
+    "controller must use the first Node executable in PATH",
+  );
   const childrenPath = path.join(directory, "pids.jsonl");
   const children = fs.existsSync(childrenPath)
     ? fs
@@ -56,7 +75,7 @@ async function stopped(directory) {
 async function run(name, fault, cancel = false) {
   const directory = path.join(logs, name);
   const child = spawn(
-    "powershell.exe",
+    powershell,
     [
       "-NoProfile",
       "-NonInteractive",
@@ -73,7 +92,7 @@ async function run(name, fault, cancel = false) {
       "-TestFault",
       fault,
     ],
-    { cwd: root, stdio: ["ignore", "pipe", "pipe"] },
+    { cwd: root, env: environment, stdio: ["ignore", "pipe", "pipe"] },
   );
   const output = fs.createWriteStream(path.join(logs, `${name}.log`), {
     flags: "wx",
@@ -150,6 +169,8 @@ async function run(name, fault, cancel = false) {
   }
 }
 try {
+  // Two PATH entries expose real Node executables without copying binaries.
+  fs.symlinkSync(nodeDirectory, alternateNodeDirectory, "junction");
   fs.mkdirSync(path.join(root, "logs"), { recursive: true });
   for (const port of [7200, 7201, 7202, 8080, 44100]) {
     const server = net.createServer((socket) => {
@@ -176,7 +197,13 @@ try {
   await run("cancellation", "timeout", true);
   fs.writeFileSync(
     path.join(logs, "qualification.json"),
-    JSON.stringify({ passed: true, traffic, scenarios: 5 }),
+    JSON.stringify({
+      passed: true,
+      traffic,
+      scenarios: 5,
+      powershell,
+      nodeDirectories: [nodeDirectory, alternateNodeDirectory],
+    }),
   );
   console.log(`Windows IPC qualification passed: ${logs}`);
 } finally {
@@ -187,4 +214,6 @@ try {
       /* a failed bind has no owned socket */
     }
   }
+  if (fs.existsSync(alternateNodeDirectory))
+    fs.unlinkSync(alternateNodeDirectory);
 }

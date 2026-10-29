@@ -12,7 +12,7 @@ if (-not $BinaryPath) { $BinaryPath = Join-Path $repoRoot "target/debug/kiki-hea
 $BinaryPath = (Resolve-Path -LiteralPath $BinaryPath).Path
 $rioPath = Join-Path $repoRoot "rio/dist/cli-simulation.js"
 if (-not (Test-Path -LiteralPath $rioPath -PathType Leaf)) { throw "Build Rio first: npm --prefix rio run build" }
-$nodePath = (Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
+$nodePath = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 if (-not $LogDirectory) {
   $LogDirectory = Join-Path $repoRoot ("logs/ipc-smoke-" + [Guid]::NewGuid().ToString("N"))
 }
@@ -40,7 +40,7 @@ $job = [SmokeJob]::new()
 $exitCode = 1
 try {
   $job.Start($nodePath, $commandLine, $repoRoot, $environmentBlock)
-  @{ controller_pid = $job.ProcessId; log_directory = $LogDirectory } |
+  @{ controller_pid = $job.ProcessId; controller_executable = $nodePath; log_directory = $LogDirectory } |
     ConvertTo-Json | Set-Content -LiteralPath (Join-Path $LogDirectory "job.json")
   $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds + 10)
   while (-not $job.Wait(100)) {
