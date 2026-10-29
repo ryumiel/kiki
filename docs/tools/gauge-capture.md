@@ -35,6 +35,14 @@ changing the export integration. Zero packets means no live reading was obtained
 - `manifest.json`: UTC timestamp, input and capture SHA-256 hashes, and empty
   fields for conditions, visual evidence and independent telemetry.
 
+Both files use UTF-8 without a BOM and LF line endings, including when generated
+by Windows PowerShell 5.1. Replay accepts a single initial UTF-8 BOM from older
+captures and either LF or CRLF input. Preserve a capture's original bytes when
+checking its recorded hash; conversion to a normalized fixture requires a new
+hash. Large committed JSON fixtures under `test-data/dcs-bios/` use Git LFS;
+LFS does not perform Git text normalization. Runtime mapping profiles and small
+derived geometry tables remain ordinary reviewable JSON in Git.
+
 The source profile's per-output specification preserves catalog index, suffix,
 type, address, mask, shift and maximum. Missing, invalid, stale or incompatible
 readings have a null engineering value and a reason. Raw values can remain

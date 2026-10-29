@@ -58,10 +58,36 @@ fn has_raw_evidence(output: &serde_json::Value, outputs: &[serde_json::Value]) -
     })
 }
 
+fn capture_record(line: &str, first_line: bool) -> serde_json::Result<serde_json::Value> {
+    let line = if first_line {
+        line.strip_prefix('\u{feff}').unwrap_or(line)
+    } else {
+        line
+    };
+    serde_json::from_str(line)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::has_raw_evidence;
+    use super::{capture_record, has_raw_evidence};
     use serde_json::json;
+
+    #[test]
+    fn capture_record_accepts_initial_utf8_bom() {
+        assert_eq!(
+            capture_record("\u{feff}{\"kind\":\"session\"}", true).unwrap()["kind"],
+            "session"
+        );
+    }
+
+    #[test]
+    fn capture_record_accepts_lf_and_crlf_without_hiding_later_boms() {
+        for ending in ["\n", "\r\n"] {
+            let line = format!("{{\"kind\":\"packet\",\"hex\":\"55ff\"}}{ending}");
+            assert_eq!(capture_record(&line, false).unwrap()["hex"], "55ff");
+        }
+        assert!(capture_record("\u{feff}{}", false).is_err());
+    }
 
     #[test]
     fn raw_validation_keeps_catalog_types_and_composite_dependencies() {
@@ -147,8 +173,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut packets = 0;
     let mut readings = BTreeMap::new();
     let mut last_packet = Vec::new();
-    for line in BufReader::new(std::fs::File::open(&args[2])?).lines() {
-        let record: serde_json::Value = serde_json::from_str(&line?)?;
+    for (line_index, line) in BufReader::new(std::fs::File::open(&args[2])?)
+        .lines()
+        .enumerate()
+    {
+        let record = capture_record(&line?, line_index == 0)?;
         if record["kind"] != "packet" {
             continue;
         }

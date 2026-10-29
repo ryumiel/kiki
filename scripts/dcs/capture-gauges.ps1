@@ -29,11 +29,18 @@ $captureHashes = @($captureSources | ForEach-Object {
     @{ path = $_; sha256 = (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant() }
 })
 Push-Location -LiteralPath $captureRepo
+$captureEncoding = [System.Text.UTF8Encoding]::new($false)
+$captureWriter = [System.IO.StreamWriter]::new($captureFile, $false, $captureEncoding)
+$captureWriter.NewLine = "`n"
+$captureConsoleEncoding = [Console]::OutputEncoding
 try {
+    [Console]::OutputEncoding = $captureEncoding
     & cargo run -p kiki-dcs --example gauge_capture --offline -- $captureBios $captureDcs $Seconds |
-        Set-Content -LiteralPath $captureFile -Encoding utf8
+        ForEach-Object { $captureWriter.WriteLine([string]$_) }
     if ($LASTEXITCODE -ne 0) { throw "Capture exited with code $LASTEXITCODE" }
 } finally {
+    $captureWriter.Dispose()
+    [Console]::OutputEncoding = $captureConsoleEncoding
     Pop-Location
 }
 $captureManifest = @{
@@ -45,5 +52,6 @@ $captureManifest = @{
     independent_telemetry = $null
     validation_status = 'capture-only; no displayed-value comparison performed'
 }
-$captureManifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $manifestFile -Encoding utf8
+$captureManifestJson = ($captureManifest | ConvertTo-Json -Depth 8).Replace("`r`n", "`n") + "`n"
+[System.IO.File]::WriteAllText($manifestFile, $captureManifestJson, $captureEncoding)
 Write-Output $manifestFile
