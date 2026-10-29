@@ -471,5 +471,7 @@ applied the action. Speech cancellation does not undo execution. See
 The local fixture token authorizes the peer; it does not encrypt transport. Cross-host use
 requires an operator-managed authenticated encrypted tunnel for both existing endpoints,
 verified remote-host identity and a privately paired IPC token. Keep the listeners on loopback.
-OpenAI credentials and media stay outside this control path. Loopback tests establish local
-process/protocol behavior only; LAN, firewall, Windows and real-network qualification are deferred.
+OpenAI credentials and media stay outside this control path. Portable loopback tests establish
+local process/protocol behavior only. Windows offline IPC smoke and the stronger manual
+qualification are described in [CI smoke coverage](../ci/pipeline-architecture.md#isolated-ipc-smoke-qualification);
+they do not qualify normal app/CLI bootstrap, devices, LAN, firewall, or real-network use.
