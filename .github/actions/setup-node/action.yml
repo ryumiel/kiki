@@ -1,0 +1,20 @@
+name: Set up declared Node and npm
+description: Install the root manifest's exact Node baseline and verify bundled npm.
+inputs:
+  cache-dependency-path:
+    description: Lockfiles that key the npm download cache.
+    default: package-lock.json
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      with:
+        node-version-file: package.json
+        cache: npm
+        cache-dependency-path: ${{ inputs.cache-dependency-path }}
+    - name: Verify declared Node and npm versions
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      run: |
+        npm run validate:toolchain
+        echo "Runner: $RUNNER_OS $RUNNER_ARCH"

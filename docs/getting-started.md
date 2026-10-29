@@ -19,11 +19,21 @@ Use `npm run validate:macos-preparation` for aggregate offline preparation check
 |----------|---------|---------|
 | [DCS World](https://www.digitalcombatsimulator.com/) | Latest | Flight simulator |
 | [DCS-BIOS](https://github.com/DCS-Skunkworks/dcs-bios) | Latest | Cockpit telemetry export |
-| [Node.js](https://nodejs.org/) | 18+ | Rio runtime |
-| [Rust](https://rustup.rs/) | Latest stable | Core service build |
+| [Node.js](https://nodejs.org/) | [Declared Node baseline](../package.json) | Rio runtime and build tooling |
+| [Rust](https://rustup.rs/) | [Pinned toolchain](../rust-toolchain.toml) | Core service build |
 | [cmake](https://github.com/Kitware/CMake/releases) | 3.20+ | Build tool for C/C++ dependencies |
 | Git LFS | Latest | Vosk runtime and test asset materialization |
 
+
+Use the exact Node release in the root manifest's `volta.node` and its
+`packageManager` npm baseline for qualification. Package engine ranges describe
+compatible releases; they do not replace these exact build inputs. Rustup reads
+`rust-toolchain.toml` automatically from this repository. Check `node --version`,
+`npm --version`, `rustc --version`, and `cargo --version` before validation.
+`npm run validate:toolchain` checks the exact Node/npm inputs without requiring
+installed packages; both aggregate validation commands run it first.
+See [CI build inputs](ci/pipeline-architecture.md#build-inputs-and-toolchain-qualification)
+for runner requirements and the coordinated update procedure.
 
 ### Windows-Specific Requirements
 
@@ -49,7 +59,7 @@ The repository configures `lld-link` for the Windows MSVC target in
 configuration:
 
 ```powershell
-cargo build --workspace
+cargo build --locked --workspace
 ```
 
 **Note**: MSVC build tools are still required. Self-hosted Windows CI uses a
@@ -149,13 +159,11 @@ cd kiki
 ### 2. Install Dependencies
 
 ```bash
-# Rio
-cd rio
-npm install
-
-# Desktop (Overlay + Controls)
-cd ../desktop
-npm install
+# Run from the repository root with the declared Node/npm baseline.
+# Root tooling is required for generated-binding and documentation checks.
+npm ci
+npm --prefix rio ci
+npm --prefix desktop ci
 ```
 
 ### 3. Build the Rust Workspace
@@ -163,7 +171,7 @@ npm install
 ```bash
 # Windows: Repository config selects lld-link for the MSVC target
 # Linux: Ensure prerequisites above are installed
-cargo build --workspace --release
+cargo build --locked --workspace --release
 ```
 
 
@@ -352,7 +360,7 @@ The headless binary provides:
 
 Build without audio hardware, gamepad and Vosk (features are disabled transitively):
 ```bash
-cargo build -p kiki-headless --no-default-features
+cargo build --locked -p kiki-headless --no-default-features
 ```
 
 For explicit simulation, use `-- --simulate ready` with an IPC test token. See
@@ -528,7 +536,7 @@ Run these commands from the repository root:
 
 ```bash
 # Rust core tests (Cross-platform)
-cargo test --workspace
+cargo test --locked --workspace
 
 # Rust core tests (Windows alternative)
 powershell -ExecutionPolicy Bypass -File scripts/run-tests.ps1
@@ -568,11 +576,11 @@ VR health contract, run this focused verification set from the repo root.
 
 ```powershell
 # Rust producer and consumer behavior
-cargo test -p kiki-vr-compositor --lib --tests
-cargo test -p kiki-vr --lib --tests
+cargo test --locked -p kiki-vr-compositor --lib --tests
+cargo test --locked -p kiki-vr --lib --tests
 
 # Rust lint for the touched VR crates
-cargo clippy -p kiki-vr-compositor -p kiki-vr --all-targets -- -D warnings
+cargo clippy --locked -p kiki-vr-compositor -p kiki-vr --all-targets -- -D warnings
 
 # Desktop and contract surfaces touched by VR health reporting
 npm run lint:desktop

@@ -8,9 +8,9 @@ Set-Location $PSScriptRoot\..
 
 Write-Host "Running cargo test..." -ForegroundColor Cyan
 if ($Filter) {
-    cargo test --package kiki-core -- $Filter --nocapture
+    cargo test --locked --package kiki-core -- $Filter --nocapture
 } else {
-    cargo test --package kiki-core -- --nocapture
+    cargo test --locked --package kiki-core -- --nocapture
 }
 
 exit $LASTEXITCODE

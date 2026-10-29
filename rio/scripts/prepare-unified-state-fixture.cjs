@@ -11,6 +11,7 @@ const unifiedStateFixturePath = path.join(
 );
 const generatorArgs = [
   "test",
+  "--locked",
   "-p",
   "kiki-api",
   "--lib",

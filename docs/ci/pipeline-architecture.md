@@ -238,10 +238,49 @@ concurrency:
 
 ### Action version policy
 
-The workflow currently uses major-version refs for GitHub actions such as
-`actions/checkout@v6`, `actions/cache/*@v5`, and `actions/upload-artifact@v4`.
-It uses the conventional `dtolnay/rust-toolchain@stable` channel ref and
-`ilammy/msvc-dev-cmd@v1`. These refs are not pinned to commit SHAs.
+All external Actions in the workflows and local composite actions use full
+commit revisions. Comments retain the reviewed major family; updates require
+reviewing upstream metadata, runtime requirements, and release changes, then
+qualifying the resulting build inputs. The Lychee tool release is explicit in
+[the documentation workflow](../../.github/workflows/docs.yml); its Action
+revision and downloaded tool are separate inputs.
+
+### Build inputs and toolchain qualification
+
+[The root package manifest](../../package.json) owns exact Node (`volta.node`)
+and npm (`packageManager`) versions. Package engine ranges state compatibility.
+Every Node job uses [the Node setup composite](../../.github/actions/setup-node/action.yml),
+which reads that manifest and runs [the shared version check](../../scripts/validate-toolchain.mjs)
+used by local aggregate validation, then prints runner platform diagnostics. A baseline change must qualify cold
+`npm ci` installs for root, Rio, and desktop, then their focused checks without
+incidental resolution changes across the separate lockfiles.
+
+[`rust-toolchain.toml`](../../rust-toolchain.toml) owns the Rust release and local
+components. [The Rust setup composite](../../.github/actions/setup-rust/action.yml)
+derives its pinned Action input from that file and prints active compiler,
+Cargo, and rustup selection. CI and aggregate local build/test/Clippy commands
+use `--locked`; an incompatible committed resolution fails rather than silently
+updating Cargo.lock. Formatting needs no dependency resolution.
+
+Windows generated-binding validation installs root dependencies with `npm ci`
+after workspace cleanup and before invoking the committed Biome tool. The
+existing generated-file diff remains the drift gate. npm caching stores package
+downloads, keyed by each consumer's lockfiles; it does not replace `npm ci` or
+cache `node_modules`. The Windows Rust job keys both root and Rio locks, and
+E2E keys the desktop lock. Retained Rust target and LFS caching are independent.
+
+The reviewed Node 24 Action families require Actions runner >=2.327.1; checkout
+credential use inside Docker container Actions requires >=2.329.0. The existing
+Windows TORRENTNANO job in [run 40646889986](https://github.com/ryumiel/kiki/actions/runs/40646889986)
+reported runner 2.338.0. Recheck this evidence when upgrading Actions or replacing
+the runner. Windows cross-OS cache archives also require GNU tar and zstd; Git
+Bash must remain available for the composite actions. Consult the upstream
+[checkout](https://github.com/actions/checkout#whats-new),
+[setup-node](https://github.com/actions/setup-node#breaking-changes), and
+[cache requirements](https://github.com/actions/cache#pre-requisites) when
+reviewing changes. Project Node and an Action's own JavaScript runtime are
+separate inputs. macOS qualification cannot establish Windows native behavior;
+record the actual platform, versions, and locked validation results.
 
 ### Job timeouts
 
