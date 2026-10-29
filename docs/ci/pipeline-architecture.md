@@ -123,11 +123,11 @@ and 2 MiB; missing/zero/unavailable base, empty or truncated output, command
 failure and exceeded bounds fail selection. They never mean documentation-only.
 
 Schema version 1 records revisions, path count and explicit booleans/reasons for
-every known correctness job and audit surface. Only Markdown/MDX and `docs/`
-inputs can skip code jobs. Every other input, including unknown paths, shared
-manifests, contracts, toolchains, scripts and workflow files, selects all current
-correctness/native jobs. Mixed changes take that union. This conservative policy
-retains broad Windows execution until the coverage migration is accepted.
+every known correctness job and audit surface. The
+[selector source](../../scripts/ci-policy.mjs) defines accepted input classes.
+Conservative selection retains correctness/native coverage when inputs are
+shared or uncertain. This policy retains broad Windows execution until the
+coverage migration is accepted.
 Owners adding required native jobs must extend the selector inventory, direct
 Code Gate needs and negative tests together.
 
