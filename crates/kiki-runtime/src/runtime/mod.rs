@@ -1614,6 +1614,51 @@ mod tests {
     }
 
     #[test]
+    fn qualified_flap_phase_reaches_existing_landing_checklist_trigger() {
+        let (command_tx, _command_rx) = mpsc::channel(1);
+        let (overlay_tx, _overlay_rx) = broadcast::channel(4);
+        let mut runtime = CoreRuntime::new(command_tx, false, overlay_tx, None, None, None);
+        let mut world = WorldModel::default();
+        world.update_from_lua(&kiki_core::context_v2::LuaSnapshot {
+            ias_kts: Some(180.0),
+            altitude_ft: Some(5000.0),
+            ..Default::default()
+        });
+        let gauges = serde_json::from_value(serde_json::json!({
+            "source": {"profile_fingerprint":"fixture", "expected_aircraft":"F-14B",
+                "expected_dcs_version":"fixture", "expected_sources":{}, "observed_fingerprints":{},
+                "exporter_matches":true, "aircraft_matches":true},
+            "unavailable_reason":null, "outputs":[{
+                "identifier":"PLT_FLAPS_IND", "component_id":"flaps", "output_index":0,
+                "output_spec":{}, "role":"indication", "role_status":"verified",
+                "raw":65535, "export_fraction":1.0, "draw_argument":1.0, "argument_number":null,
+                "reading":null, "units":null, "categorical_state":"DN_indication",
+                "status":"source-derived-categorical", "reason":"fixture"
+            }]
+        }))
+        .unwrap();
+        let bios = std::collections::HashMap::from([
+            (
+                "PLT_GUN_RATE_HIGH".into(),
+                kiki_core::context_v2::ControlValue::Bool(true),
+            ),
+            (
+                "PLT_GEAR_LEVER".into(),
+                kiki_core::context_v2::ControlValue::Bool(false),
+            ),
+        ]);
+        world.update_from_reconstructed_telemetry(&bios, gauges);
+        let current = world.snapshot_for_publication();
+        assert_eq!(current.derived.phase, FlightPhase::Approach);
+        runtime.evaluate_rules(&current);
+        assert_eq!(
+            runtime.checklist_engine.status(),
+            Some(EngineChecklistStatus::Active)
+        );
+        assert!(runtime.checklist_episode.admission_consumed);
+    }
+
+    #[test]
     fn approach_episode_keeps_terminal_checklist_until_departure_rearms_it() {
         let (command_tx, _command_rx) = mpsc::channel(1);
         let (overlay_tx, _overlay_rx) = broadcast::channel(4);

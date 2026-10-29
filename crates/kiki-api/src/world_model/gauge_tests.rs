@@ -49,3 +49,107 @@ async fn silent_stream_withdraws_readings_on_http_sse_and_cached_world() {
         .reading
         .is_none());
 }
+
+fn flap_sample(category: &str) -> GaugeSnapshot {
+    let mut gauges = sample();
+    gauges.source = Some(serde_json::from_value(serde_json::json!({
+        "profile_fingerprint":"fixture", "expected_aircraft":"F-14B", "expected_dcs_version":"fixture",
+        "expected_sources":{}, "observed_fingerprints":{}, "exporter_matches":true, "aircraft_matches":true
+    })).unwrap());
+    let output = &mut gauges.outputs[0];
+    output.identifier = "PLT_FLAPS_IND".into();
+    output.status = "source-derived-categorical".into();
+    output.categorical_state = Some(category.into());
+    output.raw = Some(serde_json::json!(if category == "DN_indication" {
+        65535
+    } else if category == "UP_indication" {
+        0
+    } else {
+        32767
+    }));
+    output.export_fraction = None;
+    output.draw_argument = None;
+    output.argument_number = None;
+    output.units = None;
+    output.reading = None;
+    output.reading_bracket = None;
+    gauges
+}
+
+fn airborne_world() -> WorldModel {
+    let mut world = WorldModel::default();
+    world.update_from_lua(&LuaSnapshot {
+        ias_kts: Some(180.0),
+        altitude_ft: Some(5000.0),
+        ..Default::default()
+    });
+    world
+}
+
+#[test]
+fn flap_phase_uses_current_batch_and_withdraws_on_legacy_update() {
+    use kiki_core::context::FlightPhase;
+    let mut world = airborne_world();
+    for category in [
+        "DN_indication",
+        "UP_indication",
+        "DN_indication",
+        "intermediate_indication",
+    ] {
+        world.update_from_reconstructed_telemetry(&HashMap::new(), flap_sample(category));
+        let expected = if category == "DN_indication" {
+            FlightPhase::Approach
+        } else {
+            FlightPhase::Enroute
+        };
+        assert_eq!(world.snapshot_v2.derived.phase, expected, "{category}");
+    }
+    world.update_from_reconstructed_telemetry(&HashMap::new(), flap_sample("DN_indication"));
+    let mut invalid = flap_sample("DN_indication");
+    invalid.invalidate("Flap input is stale");
+    let raw = HashMap::from([("PLT_FLAPS_IND".into(), ControlValue::Integer(65535))]);
+    world.update_from_reconstructed_telemetry(&raw, invalid);
+    assert_eq!(world.snapshot_v2.derived.phase, FlightPhase::Enroute);
+    world.update_from_reconstructed_telemetry(&HashMap::new(), flap_sample("DN_indication"));
+    world.update_from_telemetry(&HashMap::new());
+    assert_eq!(world.snapshot_v2.derived.phase, FlightPhase::Enroute);
+}
+
+#[test]
+fn expired_flaps_withdraw_phase_on_publication_lua_and_timeout() {
+    use kiki_core::context::FlightPhase;
+    let mut world = airborne_world();
+    world.update_from_reconstructed_telemetry(&HashMap::new(), flap_sample("DN_indication"));
+    assert_eq!(world.snapshot_v2.derived.phase, FlightPhase::Approach);
+    world.sources.get_mut(SOURCE_DCS_BIOS).unwrap().last_seen_at =
+        Some(Instant::now() - Duration::from_secs(3));
+    assert_eq!(
+        world.snapshot_for_publication().derived.phase,
+        FlightPhase::Enroute
+    );
+    assert_eq!(
+        world.snapshot_v2.derived.phase,
+        FlightPhase::Approach,
+        "publication leaves cached state intact"
+    );
+    let mut timeout = world.clone();
+    assert!(timeout.expire_gauges());
+    assert_eq!(timeout.snapshot_v2.derived.phase, FlightPhase::Enroute);
+    world.update_from_lua(&LuaSnapshot {
+        ias_kts: Some(190.0),
+        ..Default::default()
+    });
+    assert_eq!(world.snapshot_v2.derived.phase, FlightPhase::Enroute);
+    assert!(world.snapshot_v2.gauges.outputs[0]
+        .categorical_state
+        .is_none());
+}
+
+#[test]
+fn publication_without_flap_batch_preserves_existing_derived_state() {
+    let world = WorldModel::default();
+    assert_eq!(
+        world.snapshot_for_publication().derived,
+        world.snapshot_v2.derived
+    );
+}

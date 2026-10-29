@@ -239,6 +239,45 @@ pub fn update_phase_v2(snapshot: &ContextSnapshotV2) -> (FlightPhase, f32) {
     (phase, confidence)
 }
 
+/// Consume the producer's qualified display category; only genuine legacy
+/// snapshots without reconstruction ownership may use the old raw field.
+fn phase_flaps_position(snapshot: &ContextSnapshotV2) -> Option<String> {
+    let gauges = &snapshot.gauges;
+    let managed = gauges.source.is_some()
+        || gauges
+            .outputs
+            .iter()
+            .any(|output| output.identifier == "PLT_FLAPS_IND");
+    if managed {
+        let source = gauges.source.as_ref()?;
+        if gauges.unavailable_reason.is_some()
+            || !source.exporter_matches
+            || !source.aircraft_matches
+        {
+            return None;
+        }
+        let output = gauges
+            .outputs
+            .iter()
+            .find(|output| output.identifier == "PLT_FLAPS_IND" && output.output_index == 0)?;
+        if output.status != "source-derived-categorical" {
+            return None;
+        }
+        return match output.categorical_state.as_deref() {
+            Some("UP_indication") => Some("UP".into()),
+            Some("DN_indication") => Some("FULL".into()),
+            _ => None,
+        };
+    }
+    match snapshot.bios.get("PLT_FLAPS_IND") {
+        Some(ControlValue::Integer(0)) => Some("UP".into()),
+        Some(ControlValue::Integer(_)) => Some("FULL".into()),
+        Some(ControlValue::Float(v)) if *v < 0.1 => Some("UP".into()),
+        Some(ControlValue::Float(_)) => Some("FULL".into()),
+        _ => None,
+    }
+}
+
 #[allow(deprecated)]
 fn calculate_phase_heuristic(snapshot: &ContextSnapshotV2) -> FlightPhase {
     let ias = snapshot.lua.ias_kts;
@@ -257,13 +296,7 @@ fn calculate_phase_heuristic(snapshot: &ContextSnapshotV2) -> FlightPhase {
     let gear_down = gear_down_from_bios(&snapshot.bios);
     let hook_down = bios_bool(&snapshot.bios, "PLT_HOOK_LEVER");
 
-    let flaps_position = match snapshot.bios.get("PLT_FLAPS_IND") {
-        Some(ControlValue::Integer(v)) if *v == 0 => Some("UP".to_string()),
-        Some(ControlValue::Integer(_)) => Some("FULL".to_string()),
-        Some(ControlValue::Float(v)) if *v < 0.1 => Some("UP".to_string()),
-        Some(ControlValue::Float(_)) => Some("FULL".to_string()),
-        _ => None,
-    };
+    let flaps_position = phase_flaps_position(snapshot);
 
     let altitude_ft = snapshot
         .lua
@@ -300,6 +333,90 @@ fn calculate_phase_heuristic(snapshot: &ContextSnapshotV2) -> FlightPhase {
 mod tests {
     use super::*;
     use crate::context::FlightPhase;
+
+    fn flap_snapshot() -> ContextSnapshotV2 {
+        let gauges = serde_json::from_value(serde_json::json!({
+            "source": {"profile_fingerprint":"fixture", "expected_aircraft":"F-14B",
+                "expected_dcs_version":"fixture", "expected_sources":{}, "observed_fingerprints":{},
+                "exporter_matches":true, "aircraft_matches":true},
+            "unavailable_reason":null, "outputs":[{
+                "identifier":"PLT_FLAPS_IND", "component_id":"flaps", "output_index":0,
+                "output_spec":{}, "role":"indication", "role_status":"verified",
+                "raw":null, "export_fraction":null, "draw_argument":null, "argument_number":null,
+                "reading":null, "units":null, "categorical_state":"DN_indication",
+                "status":"source-derived-categorical", "reason":"fixture"
+            }]
+        }))
+        .unwrap();
+        ContextSnapshotV2 {
+            gauges,
+            lua: LuaSnapshot {
+                ias_kts: Some(180.0),
+                altitude_ft: Some(5000.0),
+                ..Default::default()
+            },
+            derived: DerivedState {
+                power_state: PowerState::Running,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn qualified_flap_category_drives_existing_phase() {
+        let mut snapshot = flap_snapshot();
+        assert_eq!(update_phase_v2(&snapshot).0, FlightPhase::Approach);
+        snapshot.gauges.outputs[0].categorical_state = Some("UP_indication".into());
+        assert_eq!(update_phase_v2(&snapshot).0, FlightPhase::Enroute);
+    }
+
+    #[test]
+    fn managed_flaps_cannot_fall_back_to_raw_when_unqualified() {
+        let valid = flap_snapshot();
+        for dimension in 0..11 {
+            let mut snapshot = valid.clone();
+            snapshot
+                .bios
+                .insert("PLT_FLAPS_IND".into(), ControlValue::Integer(65535));
+            match dimension {
+                0 => snapshot.gauges.source = None,
+                1 => snapshot.gauges.source.as_mut().unwrap().exporter_matches = false,
+                2 => snapshot.gauges.source.as_mut().unwrap().aircraft_matches = false,
+                3 => snapshot.gauges.unavailable_reason = Some("unavailable".into()),
+                4 => snapshot.gauges.outputs[0].output_index = 1,
+                5 => {
+                    snapshot.gauges.outputs[0].status = "unavailable".into();
+                    snapshot.gauges.outputs[0].categorical_state = None;
+                }
+                6 => {
+                    snapshot.gauges.outputs[0].categorical_state =
+                        Some("intermediate_indication".into())
+                }
+                7 => snapshot.gauges.outputs[0].categorical_state = None,
+                8 => snapshot.gauges.outputs.clear(),
+                9 => snapshot.gauges.outputs[0].categorical_state = Some("unknown".into()),
+                // Deliberately malformed transport: a retained category cannot
+                // bypass the producer's required categorical status.
+                _ => snapshot.gauges.outputs[0].status = "source-derived-renderer-checked".into(),
+            }
+            assert_eq!(
+                update_phase_v2(&snapshot).0,
+                FlightPhase::Enroute,
+                "dimension {dimension}"
+            );
+        }
+    }
+
+    #[test]
+    fn genuine_legacy_flaps_preserve_phase_behavior() {
+        let mut snapshot = flap_snapshot();
+        snapshot.gauges = Default::default();
+        snapshot
+            .bios
+            .insert("PLT_FLAPS_IND".into(), ControlValue::Integer(65535));
+        assert_eq!(update_phase_v2(&snapshot).0, FlightPhase::Approach);
+    }
 
     #[test]
     fn test_v2_default_is_safe() {

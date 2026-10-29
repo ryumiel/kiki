@@ -9,6 +9,10 @@ impl WorldModel {
         self.snapshot_v2.bios = bios_map.clone();
         self.snapshot_v2.derived.power_state = derive_power_state(&self.snapshot_v2.bios);
 
+        self.update_phase();
+    }
+
+    pub(super) fn update_phase(&mut self) {
         let (phase, confidence) = update_phase_v2(&self.snapshot_v2);
         self.snapshot_v2.derived.phase = phase;
         self.snapshot_v2.derived.phase_confidence = confidence;
@@ -115,9 +119,7 @@ impl WorldModel {
 
         lua.updated_at = Some(std::time::Instant::now());
 
-        let (phase, confidence) = update_phase_v2(&self.snapshot_v2);
-        self.snapshot_v2.derived.phase = phase;
-        self.snapshot_v2.derived.phase_confidence = confidence;
+        self.update_phase();
     }
 }
 

@@ -90,10 +90,10 @@ impl WorldModel {
     }
 
     pub fn update_from_telemetry(&mut self, bios_map: &HashMap<String, ControlValue>) {
-        self.update_bios_sections(bios_map);
         self.snapshot_v2
             .gauges
             .invalidate("Telemetry update did not include reconstructed readings");
+        self.update_bios_sections(bios_map);
         self.touch_source(SOURCE_DCS_BIOS);
         self.bump_revision();
     }
@@ -104,8 +104,10 @@ impl WorldModel {
         bios_map: &HashMap<String, ControlValue>,
         gauges: kiki_core::gauges::GaugeSnapshot,
     ) {
-        self.update_from_telemetry(bios_map);
         self.snapshot_v2.gauges = gauges;
+        self.update_bios_sections(bios_map);
+        self.touch_source(SOURCE_DCS_BIOS);
+        self.bump_revision();
     }
 
     pub fn expire_gauges(&mut self) -> bool {
@@ -120,6 +122,15 @@ impl WorldModel {
             self.snapshot_v2
                 .gauges
                 .invalidate("DCS-BIOS stream is stale");
+            if self
+                .snapshot_v2
+                .gauges
+                .outputs
+                .iter()
+                .any(|output| output.identifier == "PLT_FLAPS_IND")
+            {
+                self.update_phase();
+            }
             self.bump_revision();
             return true;
         }
@@ -135,12 +146,33 @@ impl WorldModel {
             .is_none_or(|source| source.realtime_stale())
         {
             snapshot.gauges.invalidate("DCS-BIOS stream is stale");
+            if snapshot
+                .gauges
+                .outputs
+                .iter()
+                .any(|output| output.identifier == "PLT_FLAPS_IND")
+            {
+                let (phase, confidence) = kiki_core::context_v2::update_phase_v2(&snapshot);
+                snapshot.derived.phase = phase;
+                snapshot.derived.phase_confidence = confidence;
+            }
         }
         snapshot
     }
 
     /// Merge DCS Lua telemetry into the current snapshot.
     pub fn update_from_lua(&mut self, lua: &LuaSnapshot) {
+        // Lua may arrive between BIOS timeout ticks; expired flap evidence must
+        // be withdrawn before deriving phase from the merged snapshot.
+        if self
+            .sources
+            .get(SOURCE_DCS_BIOS)
+            .is_none_or(|source| source.realtime_stale())
+        {
+            self.snapshot_v2
+                .gauges
+                .invalidate("DCS-BIOS stream is stale");
+        }
         self.merge_lua(lua);
         self.touch_source(SOURCE_DCS_LUA);
         self.bump_revision();
