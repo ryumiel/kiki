@@ -1710,24 +1710,33 @@ describe("buildStateContextPrompt", () => {
       0,
       "source-derived-transferred-carry-estimate",
       "transferred carry estimate",
+      10000,
     ],
     [
       0,
       "source-derived-quantization-boundary-estimate",
       "quantization boundary estimate",
+      10000,
     ],
     [
       0,
       "source-derived-carry-phase-overlap-estimate",
       "carry phase overlap estimate",
+      10000,
     ],
-    [1, "interpolated_handoff", "interpolated handoff estimate"],
-    [1, "registered-scale-quantized-endpoint", "quantized endpoint estimate"],
-  ])("preserves qualification for output %i status %s", (index, status, qualification) => {
+    [1, "interpolated_handoff", "interpolated handoff estimate", 205],
+    [
+      1,
+      "registered-scale-quantized-endpoint",
+      "quantized endpoint estimate",
+      80,
+    ],
+  ])("preserves qualification for output %i status %s", (index, status, qualification, reading) => {
     const state = qualifiedState();
-    state.gauges.outputs[index].status = status;
+    Object.assign(state.gauges.outputs[index], { status, reading });
+    const units = index === 0 ? "lb" : "knots IAS";
     expect(buildStateContextPrompt(state)).toContain(
-      `cockpit indication; ${qualification}`,
+      `${reading} ${units} (cockpit indication; ${qualification})`,
     );
   });
 
