@@ -2383,3 +2383,334 @@ describe("startup polling budget", () => {
     },
   );
 });
+
+describe("last completed readiness evidence", () => {
+  let clock = 0;
+  const root = { pid: 4242, creationDate: "2026-10-29T18:12:46.3273530Z" };
+  function ownedLaunch(): TauriLaunch {
+    const launch = fakeLaunch();
+    launch.rootProcessIdentity = root;
+    launch.ownedProcesses.set("4242|" + root.creationDate, root);
+    return launch;
+  }
+  function child(): ChildProcess {
+    const value = new EventEmitter() as ChildProcess;
+    value.stdout = new EventEmitter() as unknown as ChildProcess["stdout"];
+    value.stderr = new EventEmitter() as unknown as ChildProcess["stderr"];
+    value.kill = vi.fn(() => true);
+    return value;
+  }
+  function output(ports: number[], complete = true, browsers = 0): string {
+    const webviews = Array.from({ length: browsers }, (_, index) => ({
+      pid: 5000 + index,
+      parentPid: root.pid,
+      creationDate: root.creationDate,
+      name: "msedgewebview2.exe",
+      argumentsAvailable: true,
+      remotePorts: [31001, 31003, 31004, 31005, 31006],
+      processType: "browser",
+      profileMatch: "match",
+      rawCommandLine: "SECRET",
+      profilePath: "SECRET",
+    }));
+    return [
+      "PROCESS|4242|" + root.creationDate,
+      ...webviews.map(
+        (view) => "PROCESS|" + view.pid + "|" + view.creationDate,
+      ),
+      ...ports.map((port) => "OWNED|" + port + "|4242|" + root.creationDate),
+      "DIAGNOSTIC|" +
+        JSON.stringify({
+          complete,
+          webviews,
+          webviewsTruncated: false,
+          rawCommandLine: "SECRET",
+        }),
+    ].join("\n");
+  }
+  function completedQuery(text: string): typeof runPowerShell {
+    return (script, timeout, context) => {
+      if (!context) throw new Error("fixture context missing");
+      const queryChild = child();
+      const promise = runPowerShell(script, timeout, {
+        ...context,
+        spawnQuery: (() => queryChild) as typeof spawn,
+      });
+      queueMicrotask(() => {
+        clock += 20;
+        queryChild.stdout?.emit("data", Buffer.from(text));
+        queryChild.emit("close", 0);
+      });
+      return promise;
+    };
+  }
+  beforeEach(() => {
+    clock = 0;
+    vi.useFakeTimers();
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("preserves completed false and its original time beside a later timeout and live unknowns", async () => {
+    const launch = ownedLaunch();
+    await expect(
+      nativeListenersReady(launch, completedQuery(output([31000, 31002]))),
+    ).resolves.toBe(false);
+    const previous = launch.measurement?.lastCompletedReadiness;
+    expect(previous).toMatchObject({
+      phase: "all",
+      queryId: 1,
+      observedAtMs: 20,
+      ready: false,
+      listenerQuery: "complete",
+    });
+    expect(previous?.listeners.cdp.state).toBe("absent");
+    const nextChild = child();
+    const timedOut: typeof runPowerShell = (script, timeout, context) => {
+      if (!context) throw new Error("fixture context missing");
+      return runPowerShell(script, timeout, {
+        ...context,
+        spawnQuery: (() => nextChild) as typeof spawn,
+      });
+    };
+    const promise = nativeListenersReady(launch, timedOut);
+    const failure = expect(promise).rejects.toThrow("timed out after 5000ms");
+    clock = 5020;
+    await vi.advanceTimersByTimeAsync(5000);
+    await failure;
+    expect(launch.readinessObservation?.listeners.cdp.state).toBe("unknown");
+    expect(launch.readinessObservation?.listenerQuery).toBe("failed");
+    expect(launch.measurement?.lastCompletedReadiness).toBe(previous);
+    const evidence = JSON.parse(serializeNativeEvidence(launch));
+    expect(evidence.lastCompletedReadiness).toMatchObject({
+      queryId: 1,
+      observedAtMs: 20,
+      ready: false,
+    });
+    expect(
+      evidence.queries.find((q: { role: string }) => q.role === "readiness")
+        .last,
+    ).toMatchObject({ id: 2, state: "timed-out" });
+    nextChild.emit("close", 0);
+    expect(launch.measurement?.lastCompletedReadiness).toBe(previous);
+  });
+
+  it("replaces the snapshot only after another parsed completion and distinguishes phases", async () => {
+    const launch = ownedLaunch();
+    await nativeListenersReady(
+      launch,
+      completedQuery(output([31000, 31002])),
+      "all",
+    );
+    const first = launch.measurement?.lastCompletedReadiness;
+    await expect(
+      nativeListenersReady(
+        launch,
+        completedQuery(output([31000, 31002])),
+        "frontend",
+      ),
+    ).resolves.toBe(true);
+    const second = launch.measurement?.lastCompletedReadiness;
+    expect(second).not.toBe(first);
+    expect(second).toMatchObject({
+      phase: "frontend",
+      queryId: 2,
+      observedAtMs: 40,
+      ready: true,
+    });
+    expect(second?.listeners.cdp.state).toBe("unknown");
+    expect(first?.listeners.cdp.state).toBe("absent");
+  });
+
+  it("preserves unknown provider results instead of inventing absence", async () => {
+    const launch = ownedLaunch();
+    await expect(
+      nativeListenersReady(
+        launch,
+        completedQuery(output([31000, 31002], false)),
+      ),
+    ).resolves.toBe(false);
+    expect(launch.measurement?.lastCompletedReadiness).toMatchObject({
+      ready: false,
+      listenerQuery: "incomplete",
+    });
+    expect(
+      launch.measurement?.lastCompletedReadiness?.listeners.cdp.state,
+    ).toBe("unknown");
+  });
+
+  it("never uses historical readiness or identities to admit a new failed or foreign observation", async () => {
+    const launch = ownedLaunch();
+    await expect(
+      nativeListenersReady(
+        launch,
+        completedQuery(output([31000, 31001, 31002])),
+      ),
+    ).resolves.toBe(true);
+    const historical = launch.measurement?.lastCompletedReadiness;
+    expect(historical?.listeners.frontend).not.toBe(
+      launch.readinessObservation?.listeners.frontend,
+    );
+    await expect(
+      nativeListenersReady(launch, completedQuery(output([31000, 31002]))),
+    ).resolves.toBe(false);
+    const lastFalse = launch.measurement?.lastCompletedReadiness;
+    const identities = JSON.stringify([...launch.ownedProcesses]);
+    await expect(
+      nativeListenersReady(
+        launch,
+        completedQuery(
+          output([31000, 31001, 31002]).replace("OWNED|31001", "FOREIGN|31001"),
+        ),
+      ),
+    ).rejects.toThrow("captured owned");
+    expect(launch.measurement?.lastCompletedReadiness).toBe(lastFalse);
+    expect(historical?.ready).toBe(true);
+    expect(JSON.stringify([...launch.ownedProcesses])).toBe(identities);
+  });
+
+  it("uses explicit missing metadata rather than binding a custom query to an older helper", async () => {
+    const launch = ownedLaunch();
+    expect(
+      JSON.parse(serializeNativeEvidence(launch)).lastCompletedReadiness,
+    ).toBeNull();
+    await nativeListenersReady(
+      launch,
+      completedQuery(output([31000, 31001, 31002])),
+    );
+    await nativeListenersReady(launch, async () => output([31000, 31002]));
+    expect(launch.measurement?.lastCompletedReadiness).toMatchObject({
+      queryId: null,
+      observedAtMs: null,
+      ready: false,
+    });
+  });
+
+  it("does not invent an observation time when bounded helper events omit close", async () => {
+    const launch = ownedLaunch();
+    const query: typeof runPowerShell = async (...args) => {
+      const result = await completedQuery(output([31000, 31002]))(...args);
+      const record = launch.measurement?.queries.readiness?.last;
+      if (record) {
+        record.events = record.events.filter((event) => event.kind !== "close");
+        record.droppedEvents++;
+      }
+      return result;
+    };
+    await nativeListenersReady(launch, query);
+    expect(launch.measurement?.lastCompletedReadiness).toMatchObject({
+      queryId: 1,
+      observedAtMs: null,
+      ready: false,
+    });
+  });
+
+  it("counts snapshot identity records in the existing aggregate cap without mutating live state", async () => {
+    const launch = ownedLaunch();
+    await nativeListenersReady(
+      launch,
+      completedQuery(output([31000, 31001, 31002], true, 12)),
+    );
+    const snapshot = JSON.stringify(launch.measurement?.lastCompletedReadiness);
+    for (let pid = 10000; pid < 12000; pid++)
+      launch.ownedProcesses.set(String(pid), {
+        pid,
+        creationDate: root.creationDate,
+      });
+    const live = JSON.stringify(launch.readinessObservation);
+    const owned = JSON.stringify([...launch.ownedProcesses]);
+    let text = "";
+    const remove = vi.fn();
+    await expect(
+      cleanupLaunch(launch, {
+        stopProcessTree: async () => ({
+          stopped: false,
+          warning: "unconfirmed",
+        }),
+        removeOwnedProfile: remove,
+        writeEvidence: async () => {
+          text = serializeNativeEvidence(launch);
+        },
+      }),
+    ).rejects.toThrow("unconfirmed");
+    const evidence = JSON.parse(text);
+    const retained = evidence.lastCompletedReadiness;
+    const count =
+      evidence.cuts.reduce(
+        (n: number, cut: { identities: unknown[] }) =>
+          n + cut.identities.length,
+        0,
+      ) +
+      Object.values(retained.listeners).reduce(
+        (n: number, listener) =>
+          n + (listener as { owners: unknown[] }).owners.length,
+        0,
+      ) +
+      retained.webviews.records.length;
+    expect(count).toBe(256);
+    expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(64 * 1024);
+    expect(retained.webviews.records).toHaveLength(8);
+    expect(retained.webviews.truncated).toBe(true);
+    expect(retained.webviews.records[0].remotePorts).toHaveLength(4);
+    expect(retained.webviews.records[0].remotePortsTruncated).toBe(true);
+    expect(text).not.toContain("SECRET");
+    expect(
+      evidence.cuts.some((cut: { truncated: boolean }) => cut.truncated),
+    ).toBe(true);
+    expect(JSON.stringify(launch.readinessObservation)).toBe(live);
+    expect(JSON.stringify([...launch.ownedProcesses])).toBe(owned);
+    expect(JSON.stringify(launch.measurement?.lastCompletedReadiness)).toBe(
+      snapshot,
+    );
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it("cannot let snapshot-copy failure change readiness or expose error contents", async () => {
+    const launch = ownedLaunch();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    vi.stubGlobal("structuredClone", () => {
+      throw new Error("SECRET");
+    });
+    await expect(
+      nativeListenersReady(
+        launch,
+        completedQuery(output([31000, 31001, 31002])),
+      ),
+    ).resolves.toBe(true);
+    expect(
+      JSON.parse(serializeNativeEvidence(launch)).lastCompletedReadiness,
+    ).toBeNull();
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("SECRET");
+  });
+
+  it("keeps original cleanup failure and retention when evidence writing fails with a snapshot", async () => {
+    const launch = ownedLaunch();
+    await nativeListenersReady(launch, completedQuery(output([31000, 31002])));
+    const snapshot = JSON.stringify(launch.measurement?.lastCompletedReadiness);
+    const original = new Error("original shutdown failure");
+    const remove = vi.fn(),
+      write = vi.fn(async () => {
+        throw new Error("SECRET");
+      });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    await expect(
+      cleanupLaunch(launch, {
+        stopProcessTree: async () => {
+          throw original;
+        },
+        removeOwnedProfile: remove,
+        writeEvidence: write,
+      }),
+    ).rejects.toBe(original);
+    expect(remove).not.toHaveBeenCalled();
+    expect(write).toHaveBeenCalledOnce();
+    expect(JSON.stringify(launch.measurement?.lastCompletedReadiness)).toBe(
+      snapshot,
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("SECRET");
+  });
+});

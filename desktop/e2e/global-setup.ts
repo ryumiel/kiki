@@ -278,6 +278,17 @@ type ProcessEvidenceCut = {
   snapshotError: string | null;
   unknown: boolean;
 };
+type CompletedReadinessSnapshot = Pick<
+  NativeReadinessObservation,
+  "listenerQuery" | "listeners" | "webviews"
+> & {
+  phase: "frontend" | "all";
+  queryId: number | null;
+  // Original helper-close arrival, not a later failure time or OS snapshot time.
+  observedAtMs: number | null;
+  ready: boolean;
+};
+
 type NativeMeasurement = {
   sequence: number;
   queries: Partial<
@@ -285,6 +296,7 @@ type NativeMeasurement = {
   >;
   cuts: Partial<Record<ProcessEvidenceCut["point"], ProcessEvidenceCut>>;
   rootKill?: { result: boolean | "threw"; error?: DiagnosticError };
+  lastCompletedReadiness?: CompletedReadinessSnapshot;
 };
 const QUERY_STAGES: readonly QueryStage[] = [
   "entry",
@@ -452,6 +464,7 @@ export function serializeNativeEvidence(launch: TauriLaunch): string {
     ...cut,
     identities: [...cut.identities],
   }));
+  const lastCompletedReadiness = source.lastCompletedReadiness ?? null;
   const value = {
     format: "kiki-native-process-evidence/v1",
     authority: "observation-only",
@@ -460,13 +473,21 @@ export function serializeNativeEvidence(launch: TauriLaunch): string {
       "fixed marker writes and evidence serialization add measurement overhead",
     cleanup: launch.evidenceCleanup ?? "unknown",
     rootKill: source.rootKill ?? null,
+    lastCompletedReadiness,
     queries,
     cuts,
     unknown: cuts.length !== 2 || cuts.some((cut) => cut.unknown),
   };
+  // Repeated PID/UTC records in the completed observation share the same cap.
+  const readinessIdentityCount = lastCompletedReadiness
+    ? Object.values(lastCompletedReadiness.listeners).reduce(
+        (total, listener) => total + listener.owners.length,
+        lastCompletedReadiness.webviews.records.length,
+      )
+    : 0;
   let identityCount = cuts.reduce(
     (total, cut) => total + cut.identities.length,
-    0,
+    readinessIdentityCount,
   );
   let text = JSON.stringify(value);
   while (
@@ -1781,6 +1802,7 @@ export async function nativeListenersReady(
     queryStage("format", "end"),
   ].join("; ");
   let output: string;
+  let completedQuery: QueryObservation | undefined;
   try {
     const timeoutMs = startupWaitBudget(
       startupDeadline === undefined
@@ -1788,11 +1810,16 @@ export async function nativeListenersReady(
         : STARTUP_READINESS_QUERY_TIMEOUT_MS,
       startupDeadline,
     );
-    output = await query(script, timeoutMs, {
+    const previousQuery = launch.measurement?.queries.readiness?.last;
+    const pendingQuery = query(script, timeoutMs, {
       launch,
       role: "readiness",
       startupDeadline,
     });
+    const currentQuery = launch.measurement?.queries.readiness?.last;
+    output = await pendingQuery;
+    if (currentQuery !== previousQuery && currentQuery?.state === "completed")
+      completedQuery = currentQuery;
     startupWaitBudget(timeoutMs, startupDeadline);
   } catch (error) {
     observation.listenerQuery = "failed";
@@ -1884,7 +1911,32 @@ export async function nativeListenersReady(
           ),
       )
       .map((listener) => listener.port as number);
-  return ports.every((port) => found.has(port));
+  const ready = ports.every((port) => found.has(port));
+  try {
+    const closedAtMs = completedQuery?.events.find(
+      (event) => event.kind === "close",
+    )?.atMs;
+    const evidence = measurement(launch);
+    evidence.lastCompletedReadiness = undefined;
+    evidence.lastCompletedReadiness = {
+      phase,
+      queryId: completedQuery?.id ?? null,
+      observedAtMs:
+        completedQuery && closedAtMs !== undefined
+          ? completedQuery.invokedAtMs + closedAtMs
+          : null,
+      ready,
+      // Preserve existing bounds, unknowns and quoted-switch ambiguity (K390F6).
+      ...structuredClone({
+        listenerQuery: observation.listenerQuery,
+        listeners: observation.listeners,
+        webviews: observation.webviews,
+      }),
+    };
+  } catch {
+    console.warn("[e2e] completed readiness observation unavailable");
+  }
+  return ready;
 }
 
 function requireOwnedNativeRoot(launch: TauriLaunch): ProcessIdentity {
