@@ -955,7 +955,7 @@ describe("CoreStateClient fatal error classification", () => {
       send(stream, lifecycle(1, 2, "source_stale"));
       send(stream, lifecycle(2, 3, "source_epoch_changed", 2));
       send(stream, {
-        ...lifecycle(3, 3),
+        ...lifecycle(3, 3, "source_connected", 2),
         type: "event",
         payload: { kind: "test_event" },
       });
@@ -987,7 +987,7 @@ describe("CoreStateClient fatal error classification", () => {
       snapshot(h, current(1));
       send(stream, lifecycle(1, null));
       send(stream, {
-        ...lifecycle(2, 3),
+        ...lifecycle(2, 3, "source_connected", 2),
         type: "telemetry",
         payload: { ...defaultPayload(), gauges: current(2, 2).gauges },
       });
@@ -1002,9 +1002,9 @@ describe("CoreStateClient fatal error classification", () => {
       snapshot(h, current(3, 2));
       expect(fetchCount()).toBe(3);
       expect(h.client.isSynchronized()).toBe(true);
-      send(stream, lifecycle(4, null, "resync_required"));
+      send(stream, lifecycle(4, null, "resync_required", 2));
       send(stream, {
-        ...lifecycle(5, null),
+        ...lifecycle(5, null, "source_connected", 2),
         type: "event",
         payload: { kind: "test_event" },
       });
@@ -1019,6 +1019,74 @@ describe("CoreStateClient fatal error classification", () => {
       h.client.disconnect();
     });
 
+    it("withholds publication across a buffered resync barrier after newer telemetry", () => {
+      const h = installHttpHarness();
+      const received = vi.fn();
+      h.client.onEventReceived(received);
+      h.client.connect();
+      const stream = h.fireResponse(200);
+      snapshot(h, current(1));
+      send(stream, lifecycle(1, 2, "source_epoch_changed", 2));
+      send(stream, {
+        ...lifecycle(2, 3, "source_connected", 2),
+        type: "telemetry",
+        payload: { ...defaultPayload(), gauges: current(3, 2).gauges },
+      });
+      send(stream, lifecycle(3, null, "resync_required", 2));
+      send(stream, {
+        ...lifecycle(4, 3, "source_connected", 2),
+        type: "event",
+        payload: { kind: "test_event" },
+      });
+      const observed: string[] = [];
+      h.client.onStateChanged((state) =>
+        observed.push(buildStateContextPrompt(state)),
+      );
+      snapshot(h, current(2, 2));
+      expect(observed.every((value) => !value.includes("10000 lb"))).toBe(true);
+      expect(h.client.isSynchronized()).toBe(false);
+      expect(received).not.toHaveBeenCalled();
+      snapshot(h, current(3, 2));
+      expect(fetchCount()).toBe(3);
+      expect(h.client.isSynchronized()).toBe(true);
+      expect(received).toHaveBeenCalledTimes(1);
+      expect(h.client.getLastSeq()).toBe(4);
+      expect(prompt(h)).toContain("10000 lb");
+      h.client.disconnect();
+    });
+
+    it("reconciles staleness arriving after a healthy snapshot was captured at the same revision", () => {
+      const h = installHttpHarness();
+      h.client.connect();
+      const stream = h.fireResponse(200);
+      snapshot(h, current(1));
+      send(stream, lifecycle(1, 2, "source_epoch_changed", 2));
+      const captured = h.fireSnapshotResponse();
+      captured.handlers.data?.(JSON.stringify(current(2, 2)));
+      send(stream, lifecycle(2, 2, "source_stale", 2));
+      const observed: string[] = [];
+      h.client.onStateChanged((state) =>
+        observed.push(buildStateContextPrompt(state)),
+      );
+      captured.handlers.end?.();
+      expect(h.client.isSynchronized()).toBe(false);
+      expect(prompt(h)).not.toContain("10000 lb");
+      expect(observed.every((value) => !value.includes("10000 lb"))).toBe(true);
+      expect(fetchCount()).toBe(3);
+      const stale = current(2, 2);
+      stale.status.dcs_bios.stale = true;
+      snapshot(h, stale);
+      expect(h.client.isSynchronized()).toBe(true);
+      expect(prompt(h)).not.toContain("10000 lb");
+      expect(fetchCount()).toBe(3);
+      expect(h.client.getLastSeq()).toBe(2);
+      send(stream, lifecycle(3, 3, "source_connected", 2));
+      snapshot(h, current(3, 2));
+      expect(h.client.isSynchronized()).toBe(true);
+      expect(prompt(h)).toContain("10000 lb");
+      h.client.disconnect();
+    });
+
     it("never publishes intermediate gauges before a later buffered lifecycle is reconciled", () => {
       const h = installHttpHarness();
       h.client.connect();
@@ -1026,7 +1094,7 @@ describe("CoreStateClient fatal error classification", () => {
       snapshot(h, current(1));
       send(stream, lifecycle(1, 2, "source_epoch_changed", 2));
       send(stream, {
-        ...lifecycle(2, 3),
+        ...lifecycle(2, 3, "source_connected", 2),
         type: "telemetry",
         payload: { ...defaultPayload(), gauges: current(3, 2).gauges },
       });
@@ -1052,7 +1120,7 @@ describe("CoreStateClient fatal error classification", () => {
       snapshot(h, current(1));
       send(stream, lifecycle(1, 2, "source_stale"));
       send(stream, {
-        ...lifecycle(2, 3),
+        ...lifecycle(2, 3, "source_connected", 2),
         type: "telemetry",
         payload: defaultPayload(),
       });

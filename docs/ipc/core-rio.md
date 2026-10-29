@@ -269,8 +269,10 @@ Rio also refreshes `GET /v1/state` when the source lifecycle notifications from
 gauge readings while synchronization is pending; telemetry arrival and human
 status messages do not establish source health. A validated snapshot installs
 source status and gauges together. Buffered lifecycle notifications already
-covered by that snapshot's revision do not trigger another fetch; later
-transitions require reconciliation before synchronization completes. Transient
+covered by that snapshot do not trigger another fetch. Coverage accounts for
+source status as well as revision: staleness can change with time at the same
+revision. Unrepresented lifecycle and resync notifications require a snapshot
+requested after their receipt before any buffered state is published. Transient
 events retain delivery and acknowledgement ordering across these barriers.
 Failed snapshots and obsolete connections cannot restore withdrawn readings;
 a fresh synchronization on the current connection restores eligible readings.

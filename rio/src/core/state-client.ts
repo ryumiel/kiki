@@ -805,9 +805,9 @@ export class CoreStateClient {
     this.synchronized = false;
     this.invalidateGaugeReadings("Core state synchronization pending");
     const stream = this.request;
-    // A lifecycle without revision metadata is covered only by a request
-    // started after its receipt. Keep this local to the owning snapshot.
-    const coveredLifecycleFrames = new Set(
+    // Receipt before this request is a coverage barrier even when a source
+    // changes with wall-clock time without advancing the world-model revision.
+    const coveredBarrierFrames = new Set(
       this.bufferedFrames.map(({ frame }) => frame),
     );
     const headers: Record<string, string> = {};
@@ -850,18 +850,52 @@ export class CoreStateClient {
               // queue and its acknowledgement barrier for the next snapshot.
               const requiredRevision = this.bufferedFrames.reduce(
                 (revision, { frame }) =>
-                  isSourceLifecycleStatus(frame)
+                  isSourceLifecycleStatus(frame) ||
+                  (frame.type === "status" &&
+                    frame.payload.kind === "resync_required")
                     ? Math.max(revision, frame.snapshot_seq ?? 0)
                     : revision,
                 snapshotRevision,
               );
-              const uncoveredLifecycle = this.bufferedFrames.some(
-                ({ frame }) =>
-                  isSourceLifecycleStatus(frame) &&
-                  frame.snapshot_seq == null &&
-                  !coveredLifecycleFrames.has(frame),
-              );
-              if (requiredRevision > snapshotRevision || uncoveredLifecycle) {
+              const snapshotCoversBarrier = (frame: StreamFrame): boolean => {
+                if (frame.type !== "status") return true;
+                const lifecycle = isSourceLifecycleStatus(frame);
+                if (!lifecycle && frame.payload.kind !== "resync_required")
+                  return true;
+                if ((frame.snapshot_seq ?? 0) > snapshotRevision) return false;
+                if (coveredBarrierFrames.has(frame)) return true;
+                if (!lifecycle || frame.snapshot_seq == null) return false;
+                if (frame.snapshot_seq < snapshotRevision) return true;
+                const source = frame.payload.source;
+                const status =
+                  snapshot.status[source as keyof typeof snapshot.status];
+                if (!status) return false;
+                switch (frame.payload.kind) {
+                  case "source_stale":
+                    return status.stale;
+                  case "source_connected":
+                    return status.connected && !status.stale;
+                  case "source_epoch_changed": {
+                    const epoch =
+                      source === "dcs_bios"
+                        ? frame.source_epoch.dcs_bios
+                        : source === "dcs_lua"
+                          ? frame.source_epoch.dcs_lua
+                          : source === "vaicom_state" ||
+                              source === "vaicom_events"
+                            ? frame.source_epoch.vaicom
+                            : undefined;
+                    return epoch != null && status.epoch >= epoch;
+                  }
+                  default:
+                    return false;
+                }
+              };
+              if (
+                this.bufferedFrames.some(
+                  ({ frame }) => !snapshotCoversBarrier(frame),
+                )
+              ) {
                 void this.fetchFullState(requiredRevision);
                 resolve();
                 return;
@@ -870,22 +904,20 @@ export class CoreStateClient {
               const frames = this.bufferedFrames;
               this.bufferedFrames = [];
               for (const entry of frames) {
-                // A buffered resync status may start another snapshot. Keep
-                // subsequent events unacknowledged until that barrier passes.
+                // Consumer callbacks can initiate another synchronization.
+                // Preserve its barrier and acknowledgement order during drain.
                 if (this.snapshotRequest) {
                   this.bufferedFrames.push(entry);
                   continue;
                 }
                 const { frame, sequence } = entry;
-                // Lifecycle frames at or before the authoritative snapshot
-                // revision are covered, even if telemetry advances local revision.
+                // Every buffered synchronization status is represented by this
+                // snapshot; replay only ordinary statuses and newer state.
                 if (
                   frame.type === "event" ||
                   (frame.type === "status" &&
-                    (!isSourceLifecycleStatus(frame) ||
-                      (frame.snapshot_seq == null &&
-                        !coveredLifecycleFrames.has(frame)) ||
-                      (frame.snapshot_seq ?? 0) > snapshotRevision)) ||
+                    !isSourceLifecycleStatus(frame) &&
+                    frame.payload.kind !== "resync_required") ||
                   (frame.snapshot_seq ?? 0) > this.state.revision
                 )
                   this.handleFrame(frame);
