@@ -264,6 +264,17 @@ channels, or other state copies. History duration depends on payload size: full
 gauge batches can require reconnecting clients to fetch a snapshot sooner.
 Clients request replay with the `Last-Event-ID` HTTP header.
 
+Rio also refreshes `GET /v1/state` when the source lifecycle notifications from
+[`emit_status`](../../crates/kiki-api/src/stream.rs) arrive. It withdraws cached
+gauge readings while synchronization is pending; telemetry arrival and human
+status messages do not establish source health. A validated snapshot installs
+source status and gauges together. Buffered lifecycle notifications already
+covered by that snapshot's revision do not trigger another fetch; later
+transitions require reconciliation before synchronization completes. Transient
+events retain delivery and acknowledgement ordering across these barriers.
+Failed snapshots and obsolete connections cannot restore withdrawn readings;
+a fresh synchronization on the current connection restores eligible readings.
+
 - If the requested ID is retained, the Core replays the following retained frames
   in order.
 - A frame larger than 8 MiB is still delivered live, but is not retained and clears

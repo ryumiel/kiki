@@ -114,6 +114,15 @@ const iasQualifications = new Map([
   ],
 ]);
 
+function isSourceLifecycleStatus(frame: StreamFrame): boolean {
+  return (
+    frame.type === "status" &&
+    (frame.payload.kind === "source_connected" ||
+      frame.payload.kind === "source_stale" ||
+      frame.payload.kind === "source_epoch_changed")
+  );
+}
+
 function gaugePromptIndication(
   state: Readonly<UnifiedState>,
   identifier: "PLT_FUEL_TOTAL_DISP" | "PLT_AIRSPEED_NEEDLE",
@@ -662,6 +671,14 @@ export class CoreStateClient {
       return;
     }
 
+    if (
+      isSourceLifecycleStatus(frame) ||
+      (frame.type === "status" && frame.payload.kind === "resync_required")
+    ) {
+      this.synchronized = false;
+      this.invalidateGaugeReadings("Core state synchronization pending");
+    }
+
     if (this.frameCallback) {
       this.frameCallback(frame);
     }
@@ -764,10 +781,7 @@ export class CoreStateClient {
 
   private handleStatus(frame: StatusFrame): void {
     const { kind, source, message } = frame.payload;
-    const isNoisy =
-      kind === "source_epoch_changed" ||
-      kind === "source_stale" ||
-      kind === "source_connected";
+    const isNoisy = isSourceLifecycleStatus(frame);
     const statusMsg =
       `Status: ${kind}` +
       (source ? ` (${source})` : "") +
@@ -778,18 +792,24 @@ export class CoreStateClient {
       log.info(statusMsg);
     }
 
-    if (kind === "resync_required") {
+    if (kind === "resync_required" || isNoisy) {
       log.info("Resync required — fetching full state");
-      this.fetchFullState().catch((err) => {
+      this.fetchFullState(frame.snapshot_seq ?? 0).catch((err) => {
         log.error({ err }, "Resync fetch failed");
       });
     }
   }
 
-  private fetchFullState(): Promise<void> {
+  private fetchFullState(minimumRevision = 0): Promise<void> {
     if (this.snapshotRequest) return Promise.resolve();
     this.synchronized = false;
+    this.invalidateGaugeReadings("Core state synchronization pending");
     const stream = this.request;
+    // A lifecycle without revision metadata is covered only by a request
+    // started after its receipt. Keep this local to the owning snapshot.
+    const coveredLifecycleFrames = new Set(
+      this.bufferedFrames.map(({ frame }) => frame),
+    );
     const headers: Record<string, string> = {};
     if (this.token) headers.Authorization = `Bearer ${this.token}`;
     return new Promise((resolve) => {
@@ -821,10 +841,34 @@ export class CoreStateClient {
               const raw = JSON.parse(body) as Record<string, unknown>;
               if (!validateSnapshot(raw))
                 throw new Error("Invalid Core snapshot");
-              this.state = normalizeUnifiedState(raw);
+              const snapshot = normalizeUnifiedState(raw);
+              if (snapshot.revision < minimumRevision)
+                throw new Error("Core snapshot predates source transition");
+              const snapshotRevision = snapshot.revision;
+              // Reconcile known later source transitions before publishing any
+              // snapshot or draining telemetry/events to consumers. Retain the
+              // queue and its acknowledgement barrier for the next snapshot.
+              const requiredRevision = this.bufferedFrames.reduce(
+                (revision, { frame }) =>
+                  isSourceLifecycleStatus(frame)
+                    ? Math.max(revision, frame.snapshot_seq ?? 0)
+                    : revision,
+                snapshotRevision,
+              );
+              const uncoveredLifecycle = this.bufferedFrames.some(
+                ({ frame }) =>
+                  isSourceLifecycleStatus(frame) &&
+                  frame.snapshot_seq == null &&
+                  !coveredLifecycleFrames.has(frame),
+              );
+              if (requiredRevision > snapshotRevision || uncoveredLifecycle) {
+                void this.fetchFullState(requiredRevision);
+                resolve();
+                return;
+              }
+              this.state = snapshot;
               const frames = this.bufferedFrames;
               this.bufferedFrames = [];
-              this.synchronized = true;
               for (const entry of frames) {
                 // A buffered resync status may start another snapshot. Keep
                 // subsequent events unacknowledged until that barrier passes.
@@ -833,9 +877,15 @@ export class CoreStateClient {
                   continue;
                 }
                 const { frame, sequence } = entry;
+                // Lifecycle frames at or before the authoritative snapshot
+                // revision are covered, even if telemetry advances local revision.
                 if (
                   frame.type === "event" ||
-                  frame.type === "status" ||
+                  (frame.type === "status" &&
+                    (!isSourceLifecycleStatus(frame) ||
+                      (frame.snapshot_seq == null &&
+                        !coveredLifecycleFrames.has(frame)) ||
+                      (frame.snapshot_seq ?? 0) > snapshotRevision)) ||
                   (frame.snapshot_seq ?? 0) > this.state.revision
                 )
                   this.handleFrame(frame);
@@ -843,6 +893,7 @@ export class CoreStateClient {
                 // transient events are acknowledged only after delivery.
                 if (sequence !== null) this.lastSeq = sequence;
               }
+              this.synchronized = !this.snapshotRequest;
               this.notifyStateChange();
             } catch (error) {
               log.error({ err: error }, "State resync failed");
