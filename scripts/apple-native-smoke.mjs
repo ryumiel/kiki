@@ -251,12 +251,14 @@ export async function nativeSmoke({
   closeSync(stderr);
   let exit;
   let spawnError;
-  child.once("error", (error) => {
+  const onError = (error) => {
     spawnError = error;
-  });
-  child.once("exit", (code, signal) => {
+  };
+  const onExit = (code, signal) => {
     exit = { code, signal };
-  });
+  };
+  child.once("error", onError);
+  child.once("exit", onExit);
   const record = {
     name,
     executable,
@@ -265,10 +267,6 @@ export async function nativeSmoke({
     endpoints: { controlPort, statePort, audioPort },
     startedAt: new Date().toISOString(),
   };
-  writeFileSync(
-    join(diagnostics, `${name}.json`),
-    JSON.stringify(record, null, 2),
-  );
   let cancellation;
   const cancel = (signal) => {
     cancellation = signal;
@@ -282,7 +280,12 @@ export async function nativeSmoke({
     assert(!cancellation, `Smoke cancelled: ${cancellation}`);
     assert(!exit, `Early exit before readiness: ${JSON.stringify(exit)}`);
   };
+  const failures = [];
   try {
+    writeFileSync(
+      join(diagnostics, `${name}.json`),
+      JSON.stringify(record, null, 2),
+    );
     const deadline = Date.now() + timeoutMs;
     for (;;) {
       check();
@@ -344,28 +347,57 @@ export async function nativeSmoke({
       !groupAlive(child.pid),
       "Owned descendants remain after native shutdown",
     );
-    record.success = true;
+  } catch (error) {
+    failures.push(error);
+    record.operationError = error.stack ?? String(error);
   } finally {
-    if (child.pid && groupAlive(child.pid)) {
-      process.kill(-child.pid, "SIGKILL");
-      const deadline = Date.now() + 3_000;
-      while (groupAlive(child.pid) && Date.now() < deadline) await delay(25);
-      assert(
-        !groupAlive(child.pid),
-        "Cannot prove owned process group cleanup",
-      );
+    try {
+      if (child.pid && groupAlive(child.pid)) {
+        process.kill(-child.pid, "SIGKILL");
+        const deadline = Date.now() + 3_000;
+        // Observe our child's reap before probing: an exited leader still needs
+        // a separate group-absence verdict, but must not remain a zombie here.
+        while (!exit && !spawnError && Date.now() < deadline) await delay(25);
+        while (groupAlive(child.pid) && Date.now() < deadline) await delay(25);
+        assert(
+          !groupAlive(child.pid),
+          "Cannot prove owned process group cleanup",
+        );
+      }
+      record.cleanup =
+        "Owned process group absent; private data retained for diagnostics";
+    } catch (error) {
+      failures.push(error);
+      record.cleanupError = error.stack ?? String(error);
+      record.cleanup = "Owned process group absence unproved";
+    } finally {
+      // A failed spawn reports asynchronously, including when the initial write
+      // failed first. Keep our error observer until that notification arrives.
+      if (!child.pid && !spawnError) await delay(0);
+      process.off("SIGINT", onInt);
+      process.off("SIGTERM", onTerm);
+      child.off("error", onError);
+      child.off("exit", onExit);
+      record.exit = exit ?? null;
+      record.finishedAt = new Date().toISOString();
+      record.success = failures.length === 0;
+      try {
+        writeFileSync(
+          join(diagnostics, `${name}.json`),
+          JSON.stringify(record, null, 2),
+        );
+      } catch (error) {
+        failures.push(error);
+        record.success = false;
+      }
     }
-    process.off("SIGINT", onInt);
-    process.off("SIGTERM", onTerm);
-    record.exit = exit;
-    record.finishedAt = new Date().toISOString();
-    record.cleanup =
-      "Owned process group absent; private data retained for diagnostics";
-    writeFileSync(
-      join(diagnostics, `${name}.json`),
-      JSON.stringify(record, null, 2),
-    );
   }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1)
+    throw new AggregateError(
+      failures,
+      failures.map((error) => error.message).join("; "),
+    );
   return record;
 }
 

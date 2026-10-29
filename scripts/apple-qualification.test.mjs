@@ -1,15 +1,19 @@
 import assert from "node:assert/strict";
-import {
+import childProcess from "node:child_process";
+import fs, {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { runOwnedCommand } from "./apple-command.mjs";
 import { nativeSmoke } from "./apple-native-smoke.mjs";
@@ -102,9 +106,41 @@ test("PR bootstrap cannot allocate qualification on publication or reuse manual 
   );
   assert.doesNotMatch(workflow, /zero_spend_verified/);
   assert.match(workflow, /needs: authorize/);
+  assert.match(
+    workflow,
+    /apple-qualification\.mjs harness "\$RUNNER_TEMP\/apple-qualification"/,
+  );
+  assert.match(
+    workflow,
+    /apple-qualification\.mjs run "\$RUNNER_TEMP\/apple-qualification\/workload"/,
+  );
+  assert.match(
+    workflow,
+    /path: \$\{\{ runner.temp \}\}\/apple-qualification\//,
+  );
   assert.match(workflow, /permissions:\s*contents: read/);
 });
 
+const fixtureRoot = process.env.KIKI_APPLE_HARNESS_DIAGNOSTICS ?? tmpdir();
+if (process.env.KIKI_APPLE_HARNESS_DIAGNOSTICS !== undefined) {
+  assert(
+    isAbsolute(fixtureRoot),
+    "Private harness fixture directory must be absolute",
+  );
+  let directory;
+  try {
+    directory = lstatSync(fixtureRoot);
+  } catch (cause) {
+    throw new Error("Private harness fixture directory must already exist", {
+      cause,
+    });
+  }
+  assert(
+    directory.isDirectory() && !directory.isSymbolicLink(),
+    "Private harness fixture directory must be a real directory",
+  );
+}
+// Each test exclusively creates its own child allocation; never reuse root data.
 const workspace = fileURLToPath(new URL("../", import.meta.url)).replace(
   /\/$/,
   "",
@@ -120,7 +156,7 @@ const resources = [
 
 // Copy only the bounded runtime inputs; these fixtures contain no checkout or user data.
 function resourceFixture() {
-  const fixture = mkdtempSync(join(tmpdir(), "kiki-apple-input-test-"));
+  const fixture = mkdtempSync(join(fixtureRoot, "kiki-apple-input-test-"));
   mkdirSync(join(fixture, "rio"));
   for (const resource of resources) {
     mkdirSync(dirname(join(fixture, resource)), { recursive: true });
@@ -243,7 +279,7 @@ test("Cargo discovery requires the executable binary test target", () => {
 });
 
 test("command controller preserves failures and bounds a hung process", async () => {
-  const directory = mkdtempSync(join(tmpdir(), "kiki-apple-command-test-"));
+  const directory = mkdtempSync(join(fixtureRoot, "kiki-apple-command-test-"));
   const run = (name, source, timeoutMs = 2_000) =>
     runOwnedCommand(process.execPath, ["-e", source], {
       cwd: directory,
@@ -275,7 +311,7 @@ test("command controller preserves failures and bounds a hung process", async ()
 });
 
 test("native smoke requires real health plus normal shutdown, and retains early-exit diagnostics", async () => {
-  const diagnostics = mkdtempSync(join(tmpdir(), "kiki-apple-smoke-test-"));
+  const diagnostics = mkdtempSync(join(fixtureRoot, "kiki-apple-smoke-test-"));
   const source = `const http=require('node:http'); const server=http.createServer((req,res)=>{res.statusCode=req.url==='/v1/state'&&req.headers.authorization!=='Bearer '+process.env.KIKI_IPC_TOKEN?401:200;res.setHeader('content-type','application/json');res.end(JSON.stringify({status:'ok',uptime_seconds:1}));}); server.listen(Number(process.env.CORE_HTTP_PORT),'127.0.0.1');process.on('SIGINT',()=>server.close(()=>process.exit(0)));`;
   const result = await nativeSmoke({
     name: "normal",
@@ -357,7 +393,9 @@ test("native smoke requires real health plus normal shutdown, and retains early-
 });
 
 test("native smoke discovers checkout resources while each attempt owns private mutable state", async () => {
-  const diagnostics = mkdtempSync(join(tmpdir(), "kiki-apple-discovery-test-"));
+  const diagnostics = mkdtempSync(
+    join(fixtureRoot, "kiki-apple-discovery-test-"),
+  );
   const source = `
     const fs = require('node:fs');
     const path = require('node:path');
@@ -421,7 +459,9 @@ test("native smoke discovers checkout resources while each attempt owns private 
 });
 
 test("invalid checkout context rejects before launching a child", async () => {
-  const diagnostics = mkdtempSync(join(tmpdir(), "kiki-apple-rejection-test-"));
+  const diagnostics = mkdtempSync(
+    join(fixtureRoot, "kiki-apple-rejection-test-"),
+  );
   const marker = join(diagnostics, "launched");
   const fixtures = [];
   for (const missing of ["rio", ...resources]) {
@@ -464,7 +504,7 @@ test("invalid checkout context rejects before launching a child", async () => {
 
 test("runtime input fixtures preserve valid contents and reject one corrupted resource before spawn", async (t) => {
   const diagnostics = mkdtempSync(
-    join(tmpdir(), "kiki-apple-validation-test-"),
+    join(fixtureRoot, "kiki-apple-validation-test-"),
   );
   const baseline = resourceFixture();
   for (const resource of resources)
@@ -626,4 +666,261 @@ test("qualification passes the known checkout to every native lifecycle target",
     /for \(const name of \["kiki-cli", "kiki-headless"\]\)[\s\S]*?nativeSmoke\(\{[^}]*workspace/,
   );
   assert.match(smoke, /name: "macos-app",[^}]*workspace/);
+});
+
+async function proveOuterCleanup(child, originalKill, killed) {
+  if (child?.pid) {
+    if (!killed && child.exitCode === null && child.signalCode === null)
+      try {
+        originalKill(-child.pid, "SIGKILL");
+      } catch (error) {
+        if (error.code !== "ESRCH") throw error;
+      }
+    const reaped = Date.now() + 3000;
+    while (
+      child.exitCode === null &&
+      child.signalCode === null &&
+      Date.now() < reaped
+    )
+      await delay(25);
+    const deadline = Date.now() + 3000;
+    for (;;) {
+      try {
+        originalKill(-child.pid, 0);
+      } catch (error) {
+        if (error.code === "ESRCH") break;
+        throw error;
+      }
+      assert(Date.now() < deadline, "Outer cleanup must prove group absence");
+      await delay(25);
+    }
+  }
+}
+
+// Exercise the actual child and OS group; only the denied probe/write is injected.
+test("smoke finalizes original and cleanup failures and detaches only owned observers", async (t) => {
+  for (const mode of [
+    "timeout",
+    "cancelled",
+    "cleanup-only",
+    "persistence",
+    "initial-write",
+    "operation-only",
+    "normal",
+  ]) {
+    await t.test(mode, async () => {
+      const diagnostics = mkdtempSync(
+        join(fixtureRoot, "kiki-apple-fault-test-"),
+      );
+      const originalKill = process.kill;
+      const originalSpawn = childProcess.spawn;
+      const originalWrite = fs.writeFileSync;
+      const unrelated = () => {};
+      process.on("SIGINT", unrelated);
+      process.on("SIGTERM", unrelated);
+      const baseline = new Map(
+        ["SIGINT", "SIGTERM"].map((event) => [event, process.listeners(event)]),
+      );
+      let child;
+      let killed = false;
+      let probes = 0;
+      let timer;
+      const denied = Object.assign(new Error("injected cleanup probe denied"), {
+        code: "EPERM",
+      });
+      const unwritable = new Error("injected diagnostic write failed");
+      childProcess.spawn = (...args) => {
+        child = originalSpawn(...args);
+        child.on("exit", unrelated);
+        child.on("error", unrelated);
+        return child;
+      };
+      process.kill = (pid, signal) => {
+        if (pid === -child?.pid) {
+          if (signal === "SIGKILL") killed = true;
+          if (
+            signal === 0 &&
+            !["initial-write", "operation-only", "normal"].includes(mode) &&
+            (killed || (mode === "cleanup-only" && ++probes >= 3))
+          )
+            throw denied;
+        }
+        return originalKill.call(process, pid, signal);
+      };
+      fs.writeFileSync = (...args) => {
+        if (
+          String(args[0]) === join(diagnostics, "fault.json") &&
+          (mode === "initial-write" ||
+            (mode === "persistence" &&
+              String(args[1]).includes('"finishedAt"')))
+        )
+          throw unwritable;
+        return originalWrite(...args);
+      };
+      syncBuiltinESMExports();
+      try {
+        if (mode === "cancelled")
+          timer = setTimeout(() => process.emit("SIGTERM"), 100);
+        const ready = `const server=require('node:http').createServer((req,res)=>{res.statusCode=req.url==='/v1/state'&&req.headers.authorization!=='Bearer '+process.env.KIKI_IPC_TOKEN?401:200;res.end(JSON.stringify({status:'ok',uptime_seconds:1}));});server.listen(Number(process.env.CORE_HTTP_PORT),'127.0.0.1');process.on('SIGINT',()=>server.close(()=>process.exit(0)));`;
+        let failure;
+        try {
+          const result = await nativeSmoke({
+            name: "fault",
+            executable: process.execPath,
+            args: [
+              "-e",
+              ["cleanup-only", "normal"].includes(mode)
+                ? ready
+                : "setInterval(()=>{},100)",
+            ],
+            diagnostics,
+            workspace,
+            timeoutMs: ["cleanup-only", "normal"].includes(mode) ? 2000 : 200,
+          });
+          assert.equal(result.success, true);
+        } catch (error) {
+          failure = error;
+        }
+        if (mode !== "normal")
+          assert(failure, "Unknown cleanup/persistence must reject");
+        else assert.equal(failure, undefined);
+        const errors =
+          failure instanceof AggregateError ? failure.errors : [failure];
+        if (!["cleanup-only", "initial-write", "normal"].includes(mode))
+          assert(
+            errors.some((error) =>
+              /readiness timed out|Smoke cancelled/.test(error.message),
+            ),
+            "Original operation error retained",
+          );
+        if (!["initial-write", "operation-only", "normal"].includes(mode))
+          assert(errors.includes(denied), "Cleanup error identity retained");
+        if (["persistence", "initial-write"].includes(mode))
+          assert(errors.includes(unwritable));
+        for (const [event, listeners] of baseline)
+          assert.deepEqual(process.listeners(event), listeners);
+        assert.deepEqual(child.listeners("exit"), [unrelated]);
+        assert.deepEqual(child.listeners("error"), [unrelated]);
+        if (!["persistence", "initial-write"].includes(mode)) {
+          const record = JSON.parse(
+            readFileSync(join(diagnostics, "fault.json"), "utf8"),
+          );
+          assert.equal(record.success, mode === "normal");
+          assert(record.finishedAt);
+          assert(Object.hasOwn(record, "exit"));
+          if (["operation-only", "normal"].includes(mode))
+            assert.match(record.cleanup, /Owned process group absent/);
+          else
+            assert.match(record.cleanupError, /injected cleanup probe denied/);
+          assert.equal(
+            Boolean(record.operationError),
+            !["cleanup-only", "normal"].includes(mode),
+          );
+        }
+      } finally {
+        clearTimeout(timer);
+        process.kill = originalKill;
+        childProcess.spawn = originalSpawn;
+        fs.writeFileSync = originalWrite;
+        syncBuiltinESMExports();
+        // Independent outer cleanup must prove absence even if assertions failed.
+        try {
+          await proveOuterCleanup(child, originalKill, killed);
+        } finally {
+          // Baseline implementation leaks observers; remove only those introduced by this attempt.
+          for (const [event, listeners] of baseline)
+            for (const listener of process.listeners(event))
+              if (!listeners.includes(listener)) process.off(event, listener);
+          process.off("SIGINT", unrelated);
+          process.off("SIGTERM", unrelated);
+        }
+      }
+    });
+  }
+});
+
+test("failed harness retains early evidence and cannot enter native qualification", async () => {
+  const directory = mkdtempSync(join(fixtureRoot, "kiki-apple-early-test-"));
+  const output = join(directory, "apple-qualification");
+  const { captureHarness } = await import("./apple-qualification.mjs");
+  assert.equal(
+    typeof captureHarness,
+    "function",
+    "Controller owns early harness capture",
+  );
+  const source = `
+    const fs=require('node:fs');
+    fs.writeFileSync(require('node:path').join(process.env.KIKI_APPLE_HARNESS_DIAGNOSTICS,'fixture.json'),JSON.stringify({success:false}));
+    console.log('early stdout'); console.error('early stderr'); process.exit(7);
+  `;
+  const captured = childProcess.spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import { captureHarness } from ${JSON.stringify(new URL("./apple-qualification.mjs", import.meta.url).href)};
+     await captureHarness(${JSON.stringify(output)}, ["-e", ${JSON.stringify(source)}]);
+     process.stdout.write('native continuation');`,
+    ],
+    { encoding: "utf8", timeout: 5000 },
+  );
+  assert.equal(captured.status, 1);
+  assert.match(captured.stderr, /harness failed/);
+  assert.doesNotMatch(captured.stdout, /native continuation/);
+  assert.match(
+    readFileSync(join(output, "harness", "harness.stdout.log"), "utf8"),
+    /early stdout/,
+  );
+  assert.match(
+    readFileSync(join(output, "harness", "harness.stderr.log"), "utf8"),
+    /early stderr/,
+  );
+  const record = JSON.parse(
+    readFileSync(join(output, "harness", "report.json"), "utf8"),
+  );
+  assert.equal(record.success, false);
+  assert(record.finishedAt);
+  assert.match(record.error, /command failed/);
+  assert.equal(
+    JSON.parse(
+      readFileSync(join(output, "harness", "fixtures", "fixture.json"), "utf8"),
+    ).success,
+    false,
+  );
+  assert.equal(existsSync(join(output, "workload")), false);
+  await assert.rejects(
+    captureHarness(output, ["-e", "process.exit(0)"]),
+    /EEXIST/,
+  );
+  await assert.rejects(captureHarness(undefined), /absolute/);
+  await assert.rejects(captureHarness("relative"), /absolute/);
+  const file = join(directory, "file");
+  writeFileSync(file, "preserve");
+  await assert.rejects(captureHarness(file), /EEXIST/);
+  assert.equal(readFileSync(file, "utf8"), "preserve");
+});
+
+test("private harness fixture path rejects missing, relative, file and symlink inputs before writes", () => {
+  const directory = mkdtempSync(join(fixtureRoot, "kiki-apple-path-test-"));
+  const file = join(directory, "file");
+  const link = join(directory, "link");
+  writeFileSync(file, "preserve");
+  fs.symlinkSync(directory, link);
+  for (const path of [join(directory, "missing"), "relative", file, link]) {
+    const env = { ...process.env, KIKI_APPLE_HARNESS_DIAGNOSTICS: path };
+    delete env.NODE_TEST_CONTEXT;
+    const result = childProcess.spawnSync(
+      process.execPath,
+      [
+        "--test",
+        "--test-name-pattern=^qualification requires owner activation",
+        fileURLToPath(import.meta.url),
+      ],
+      { encoding: "utf8", timeout: 5000, env },
+    );
+    assert.notEqual(result.status, 0, `Reject invalid private path ${path}`);
+    assert.match(result.stdout + result.stderr, /harness fixture directory/);
+  }
+  assert.deepEqual(fs.readdirSync(directory).sort(), ["file", "link"]);
+  assert.equal(readFileSync(file, "utf8"), "preserve");
 });

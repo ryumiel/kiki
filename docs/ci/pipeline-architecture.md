@@ -69,6 +69,13 @@ resolved target feature trees, profile, cache state, commands and timings. Each
 command has a deadline and owned process-group cleanup. Failures retain their
 logs and fail the workload; reruns produce separate run/attempt artifacts rather
 than replacing failed evidence. The workflow retains diagnostics for three days.
+Before harness execution,
+`node scripts/apple-qualification.mjs harness <new-absolute-output-directory>`
+exclusively allocates that artifact root. Its `harness/` directory retains test
+stdout/stderr, the outcome report and fixture diagnostics even if tests fail
+before native qualification starts. A failed harness fails the job; the native
+workload only starts after success and exclusively allocates the sibling
+`workload/` directory. Existing roots are rejected rather than overwritten.
 
 macOS execution builds the desktop **binary** test harness, discovers it through
 Cargo JSON, records its exact test inventory and compares every outcome. Missing
@@ -83,7 +90,11 @@ Native application evidence separately builds the macOS app, CLI and headless
 binaries. The [lifecycle smoke](../../scripts/apple-native-smoke.mjs) allocates
 private retained data and ephemeral loopback Core ports, checks `/health` and
 per-attempt authenticated state access, then
-requires normal exit and absence of the owned process group. The macOS app uses
+requires normal exit and absence of the owned process group. Only a proven
+absent group passes cleanup; a denied or otherwise unknown probe fails. Smoke
+records retain operation and cleanup failures separately, finalize completion
+and last known exit, and detach owned observers on failure. Diagnostic write
+failures are exposed alongside earlier errors. The macOS app uses
 the [AppKit termination driver](../../scripts/apple-app-terminate.swift) bound to
 its PID and packaged executable identity, exercising normal Tauri exit handling.
 This is application bootstrap/cleanup evidence, not UI scenario or physical

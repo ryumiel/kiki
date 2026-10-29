@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { arch, platform } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { runOwnedCommand } from "./apple-command.mjs";
 
@@ -167,9 +167,54 @@ export function desktopTestArtifact(text) {
   return artifacts[0];
 }
 
+// The workflow allocates this root before tests; workload allocation remains
+// exclusive in a sibling directory, so it cannot adopt harness fixture evidence.
+export async function captureHarness(
+  output,
+  args = ["--test", "scripts/apple-qualification.test.mjs"],
+) {
+  assert(
+    typeof output === "string" && isAbsolute(output),
+    "An absolute new harness output directory is required",
+  );
+  mkdirSync(output);
+  const diagnostics = join(output, "harness");
+  mkdirSync(diagnostics);
+  const fixtures = join(diagnostics, "fixtures");
+  mkdirSync(fixtures);
+  const report = {
+    name: "harness",
+    startedAt: new Date().toISOString(),
+    success: false,
+  };
+  try {
+    await runOwnedCommand(process.execPath, args, {
+      cwd: dirname(dirname(fileURLToPath(import.meta.url))),
+      env: { ...process.env, KIKI_APPLE_HARNESS_DIAGNOSTICS: fixtures },
+      stdoutPath: join(diagnostics, "harness.stdout.log"),
+      stderrPath: join(diagnostics, "harness.stderr.log"),
+      timeoutMs: 15 * 60_000,
+    });
+    report.success = true;
+  } catch (error) {
+    report.error = error.stack ?? String(error);
+    throw new Error(`harness failed; see ${diagnostics}`, { cause: error });
+  } finally {
+    report.finishedAt = new Date().toISOString();
+    writeFileSync(
+      join(diagnostics, "report.json"),
+      `${JSON.stringify(report, null, 2)}\n`,
+    );
+  }
+}
+
 async function main() {
   const root = dirname(dirname(fileURLToPath(import.meta.url)));
   const [command, output] = process.argv.slice(2);
+  if (command === "harness") {
+    await captureHarness(output);
+    return;
+  }
   if (command === "activation") {
     validateActivation({
       event: process.env.ACTIVATION_EVENT,

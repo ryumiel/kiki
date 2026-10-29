@@ -86,9 +86,9 @@ jobs:
           npm --prefix desktop ci
           npm --prefix rio ci
       - name: Test workload failure and cleanup checks
-        run: node --test scripts/apple-qualification.test.mjs
+        run: node scripts/apple-qualification.mjs harness "$RUNNER_TEMP/apple-qualification"
       - name: Qualify native execution and unsigned Simulator linking without wrappers
-        run: node scripts/apple-qualification.mjs run "$RUNNER_TEMP/apple-qualification"
+        run: node scripts/apple-qualification.mjs run "$RUNNER_TEMP/apple-qualification/workload"
       - name: Retain qualification diagnostics
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
