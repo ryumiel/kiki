@@ -900,6 +900,188 @@ describe("CoreStateClient fatal error classification", () => {
     const prompt = (h: HttpHarness) =>
       buildStateContextPrompt(h.client.getState());
 
+    it("synchronizes over HTTP/SSE while ordinary progress continues before every response", async () => {
+      const actualHttp =
+        await vi.importActual<typeof import("node:http")>("node:http");
+      vi.mocked(http.get).mockImplementation(actualHttp.get);
+      let stream: http.ServerResponse | undefined;
+      let seq = 0;
+      let revision = 1;
+      let epoch = 1;
+      let snapshots = 0;
+      let pending:
+        | { response: http.ServerResponse; body: string; sequence: number }
+        | undefined;
+      const progress = () => {
+        if (!stream) return;
+        revision++;
+        epoch++;
+        const frames: StreamFrame[] = [
+          lifecycle(++seq, revision, "source_epoch_changed", epoch),
+          {
+            ...lifecycle(++seq, revision, "source_epoch_changed", epoch),
+            type: "telemetry",
+            payload: {
+              ...defaultPayload(),
+              gauges: current(revision, epoch).gauges,
+            },
+          },
+          {
+            ...lifecycle(++seq, revision, "source_epoch_changed", epoch),
+            type: "event",
+            payload: { kind: "test_event" },
+          },
+        ];
+        for (const frame of frames)
+          stream.write(`id: ${frame.seq}\ndata: ${JSON.stringify(frame)}\n\n`);
+      };
+      const server = actualHttp.createServer((req, res) => {
+        if (req.url === "/v1/stream") {
+          stream = res;
+          res.writeHead(200, { "Content-Type": "text/event-stream" });
+          const connected = lifecycle(
+            ++seq,
+            revision,
+            "source_connected",
+            epoch,
+          );
+          res.write(
+            `id: ${connected.seq}\ndata: ${JSON.stringify(connected)}\n\n`,
+          );
+        } else if (req.url === "/v1/state") {
+          snapshots++;
+          const body = JSON.stringify(current(revision, epoch));
+          // Capture the snapshot, then force a new epoch through the actual
+          // client's frame callback before releasing this HTTP response.
+          progress();
+          pending = { response: res, body, sequence: seq };
+        } else res.writeHead(404).end();
+      });
+      await new Promise<void>((resolve) =>
+        server.listen(0, "127.0.0.1", resolve),
+      );
+      const address = server.address();
+      if (!address || typeof address === "string")
+        throw new Error("No test port");
+      const client = new CoreStateClient(`http://127.0.0.1:${address.port}`, {
+        token: "test-token",
+      });
+      let delivered = 0;
+      let progressTimer: ReturnType<typeof setInterval> | undefined;
+      client.onEventReceived(() => delivered++);
+      client.onFrame((frame) => {
+        if (pending && frame.seq >= pending.sequence) {
+          const response = pending;
+          pending = undefined;
+          response.response.writeHead(200, {
+            "Content-Type": "application/json",
+          });
+          response.response.end(response.body);
+        }
+      });
+      try {
+        client.connect();
+        progressTimer = setInterval(progress, 2);
+        await expect
+          .poll(() => client.isSynchronized(), { timeout: 2000 })
+          .toBe(true);
+        expect(snapshots).toBe(1);
+        expect(buildStateContextPrompt(client.getState())).toContain(
+          "10000 lb",
+        );
+        await expect
+          .poll(() => delivered, { timeout: 2000 })
+          .toBeGreaterThan(20);
+        expect(client.isSynchronized()).toBe(true);
+        expect(snapshots).toBe(1);
+        expect(client.getLastSeq()).toBeGreaterThan(60);
+      } finally {
+        clearInterval(progressTimer);
+        client.disconnect();
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    });
+
+    it("completes each health sync despite epoch progress before every response", () => {
+      const h = installHttpHarness();
+      h.client.connect();
+      const stream = h.fireResponse(200);
+      snapshot(h, CoreStateClient.defaultState());
+      const received = vi.fn();
+      const frames = vi.fn();
+      h.client.onEventReceived(received);
+      h.client.onFrame(frames);
+      let seq = 0;
+      let revision = 1;
+      let epoch = 1;
+      const progress = () => {
+        revision++;
+        epoch++;
+        send(stream, lifecycle(++seq, revision, "source_epoch_changed", epoch));
+        send(stream, {
+          ...lifecycle(++seq, revision, "source_epoch_changed", epoch),
+          type: "telemetry",
+          payload: {
+            ...defaultPayload(),
+            gauges: current(revision, epoch).gauges,
+          },
+        });
+      };
+      send(stream, lifecycle(++seq, revision, "source_connected", epoch));
+      // Every response is captured before another ordinary update. A client
+      // that waits for epoch silence will request again on every iteration.
+      for (
+        let attempt = 0;
+        attempt < 4 && !h.client.isSynchronized();
+        attempt++
+      ) {
+        const captured = current(revision, epoch);
+        progress();
+        snapshot(h, captured);
+      }
+      expect(h.client.isSynchronized()).toBe(true);
+      expect(fetchCount()).toBe(2);
+      expect(prompt(h)).toContain("10000 lb (cockpit indication)");
+      expect(h.client.getLastSeq()).toBe(seq);
+      const request = h.getCurrentReq();
+      for (let update = 0; update < 600; update++) {
+        progress();
+        expect(h.client.isSynchronized()).toBe(true);
+        expect(prompt(h)).toContain("10000 lb");
+      }
+      expect(fetchCount()).toBe(2);
+      expect(request.destroy).not.toHaveBeenCalled();
+      expect(h.client.getLastSeq()).toBe(seq);
+      expect(frames).toHaveBeenCalledTimes(seq);
+
+      send(stream, lifecycle(++seq, revision, "source_stale", epoch));
+      expect(h.client.isSynchronized()).toBe(false);
+      expect(prompt(h)).not.toContain("10000 lb");
+      const stale = current(revision, epoch);
+      stale.status.dcs_bios.stale = true;
+      snapshot(h, stale);
+      expect(prompt(h)).not.toContain("10000 lb");
+      revision++;
+      epoch++;
+      send(stream, lifecycle(++seq, revision, "source_connected", epoch));
+      const recovered = current(revision, epoch);
+      progress();
+      send(stream, {
+        ...lifecycle(++seq, revision, "source_epoch_changed", epoch),
+        type: "event",
+        payload: { kind: "test_event" },
+      });
+      expect(received).not.toHaveBeenCalled();
+      snapshot(h, recovered);
+      expect(h.client.isSynchronized()).toBe(true);
+      expect(prompt(h)).toContain("10000 lb");
+      expect(fetchCount()).toBe(4);
+      expect(received).toHaveBeenCalledTimes(1);
+      expect(h.client.getLastSeq()).toBe(seq);
+      h.client.disconnect();
+    });
+
     it("recovers from a disconnected snapshot through lifecycle and telemetry frames", () => {
       const h = installHttpHarness();
       h.client.connect();
@@ -953,7 +1135,7 @@ describe("CoreStateClient fatal error classification", () => {
       const stream = h.fireResponse(200);
       snapshot(h, current(1));
       send(stream, lifecycle(1, 2, "source_stale"));
-      send(stream, lifecycle(2, 3, "source_epoch_changed", 2));
+      send(stream, lifecycle(2, 3, "source_connected", 2));
       send(stream, {
         ...lifecycle(3, 3, "source_connected", 2),
         type: "event",
@@ -991,7 +1173,7 @@ describe("CoreStateClient fatal error classification", () => {
         type: "telemetry",
         payload: { ...defaultPayload(), gauges: current(2, 2).gauges },
       });
-      send(stream, lifecycle(3, null, "source_epoch_changed", 2));
+      send(stream, lifecycle(3, null, "source_connected", 2));
       const observed: string[] = [];
       h.client.onStateChanged((state) =>
         observed.push(buildStateContextPrompt(state)),
@@ -1022,7 +1204,7 @@ describe("CoreStateClient fatal error classification", () => {
     it.each([
       "vaicom_state",
       "vaicom_events",
-    ] as const)("recognizes a covered %s epoch transition using the producer aggregate", (source) => {
+    ] as const)("reconciles covered and later %s health transitions", (source) => {
       const h = installHttpHarness();
       h.client.connect();
       const stream = h.fireResponse(200);
@@ -1032,15 +1214,15 @@ describe("CoreStateClient fatal error classification", () => {
       initial.status[source] = { connected: true, stale: false, epoch: 1 };
       initial.status[other] = { connected: true, stale: false, epoch: 10 };
       snapshot(h, initial);
-      const syncing = lifecycle(1, 11, "source_epoch_changed", 2);
+      const syncing = lifecycle(1, 11, "source_connected", 2);
       syncing.source_epoch.vaicom = 10;
       send(stream, syncing);
-      const transition = lifecycle(2, 12, "source_epoch_changed", 2);
+      const transition = lifecycle(2, 12, "source_stale", 2);
       transition.payload.source = source;
       transition.source_epoch.vaicom = 10;
       send(stream, transition);
       const fresh = current(12, 2);
-      fresh.status[source] = { connected: true, stale: false, epoch: 2 };
+      fresh.status[source] = { connected: true, stale: true, epoch: 2 };
       fresh.status[other] = { connected: true, stale: false, epoch: 10 };
       snapshot(h, fresh);
       expect(fetchCount()).toBe(2);
@@ -1048,11 +1230,12 @@ describe("CoreStateClient fatal error classification", () => {
       expect(h.client.getState().status[source].epoch).toBe(2);
       expect(h.client.getLastSeq()).toBe(2);
       expect(prompt(h)).toContain("10000 lb");
-      const laterSync = lifecycle(3, 13, "source_epoch_changed", 3);
+      const laterSync = lifecycle(3, 13, "source_connected", 3);
       laterSync.source_epoch.vaicom = 10;
       send(stream, laterSync);
       send(stream, {
         ...transition,
+        payload: { ...transition.payload, kind: "source_connected" },
         seq: 4,
         snapshot_seq: 14,
         source_epoch: { dcs_bios: 3, vaicom: 10, dcs_lua: 0 },
@@ -1065,7 +1248,7 @@ describe("CoreStateClient fatal error classification", () => {
       expect(h.client.isSynchronized()).toBe(false);
       const afterLater = structuredClone(beforeLater);
       afterLater.revision = 14;
-      afterLater.status[source].epoch = 3;
+      afterLater.status[source] = { connected: true, stale: false, epoch: 3 };
       snapshot(h, afterLater);
       expect(fetchCount()).toBe(4);
       expect(h.client.isSynchronized()).toBe(true);
@@ -1081,7 +1264,7 @@ describe("CoreStateClient fatal error classification", () => {
       h.client.connect();
       const stream = h.fireResponse(200);
       snapshot(h, current(1));
-      send(stream, lifecycle(1, 2, "source_epoch_changed", 2));
+      send(stream, lifecycle(1, 2, "source_connected", 2));
       send(stream, {
         ...lifecycle(2, 3, "source_connected", 2),
         type: "telemetry",
@@ -1115,7 +1298,7 @@ describe("CoreStateClient fatal error classification", () => {
       h.client.connect();
       const stream = h.fireResponse(200);
       snapshot(h, current(1));
-      send(stream, lifecycle(1, 2, "source_epoch_changed", 2));
+      send(stream, lifecycle(1, 2, "source_connected", 2));
       const captured = h.fireSnapshotResponse();
       captured.handlers.data?.(JSON.stringify(current(2, 2)));
       send(stream, lifecycle(2, 2, "source_stale", 2));
@@ -1147,7 +1330,7 @@ describe("CoreStateClient fatal error classification", () => {
       h.client.connect();
       const stream = h.fireResponse(200);
       snapshot(h, current(1));
-      send(stream, lifecycle(1, 2, "source_epoch_changed", 2));
+      send(stream, lifecycle(1, 2, "source_connected", 2));
       send(stream, {
         ...lifecycle(2, 3, "source_connected", 2),
         type: "telemetry",
@@ -1179,7 +1362,7 @@ describe("CoreStateClient fatal error classification", () => {
         type: "telemetry",
         payload: defaultPayload(),
       });
-      send(stream, lifecycle(3, 3, "source_epoch_changed", 2));
+      send(stream, lifecycle(3, 3, "source_connected", 2));
       snapshot(h, current(2));
       expect(fetchCount()).toBe(3);
       expect(h.client.isSynchronized()).toBe(false);

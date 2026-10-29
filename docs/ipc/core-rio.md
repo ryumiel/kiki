@@ -264,18 +264,28 @@ channels, or other state copies. History duration depends on payload size: full
 gauge batches can require reconnecting clients to fetch a snapshot sooner.
 Clients request replay with the `Last-Event-ID` HTTP header.
 
-Rio also refreshes `GET /v1/state` when the source lifecycle notifications from
-[`emit_status`](../../crates/kiki-api/src/stream.rs) arrive. It withdraws cached
-gauge readings while synchronization is pending; telemetry arrival and human
-status messages do not establish source health. A validated snapshot installs
-source status and gauges together. Buffered lifecycle notifications already
-covered by that snapshot do not trigger another fetch. Coverage accounts for
-source status as well as revision: staleness can change with time at the same
-revision. Unrepresented lifecycle and resync notifications require a snapshot
+Rio also refreshes `GET /v1/state` on `source_connected` and `source_stale`
+notifications from [`emit_status`](../../crates/kiki-api/src/stream.rs), and on
+`resync_required`. It withdraws cached numeric and categorical gauge readings
+before consumer callbacks while synchronization is pending; telemetry arrival
+and human status messages do not establish source health. A validated snapshot
+installs source status and gauges together. Buffered health notifications
+already covered by that snapshot do not trigger another fetch. Coverage accounts
+for source status as well as revision: staleness can change with time at the same
+revision. Unrepresented health and resync notifications require a snapshot
 requested after their receipt before any buffered state is published. Transient
 events retain delivery and acknowledgement ordering across these barriers.
 Failed snapshots and obsolete connections cannot restore withdrawn readings;
 a fresh synchronization on the current connection restores eligible readings.
+
+`source_epoch_changed` reports ordinary progress:
+[`touch_source`](../../crates/kiki-api/src/world_model/mod.rs) increments the
+source epoch on every update. Rio delivers and logs these frames without
+starting or extending synchronization, withdrawing readings, or delaying
+acknowledgement. Epoch progress after a snapshot was captured does not prevent
+its installation; newer buffered telemetry can follow it while source health
+continues to come from the validated snapshot. Synchronization can therefore
+complete while ordinary source updates continue.
 
 - If the requested ID is retained, the Core replays the following retained frames
   in order.

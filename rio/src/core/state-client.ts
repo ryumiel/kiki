@@ -114,12 +114,12 @@ const iasQualifications = new Map([
   ],
 ]);
 
-function isSourceLifecycleStatus(frame: StreamFrame): boolean {
+// Epochs advance on every producer update; only health changes need a snapshot.
+function isSourceHealthStatus(frame: StreamFrame): boolean {
   return (
     frame.type === "status" &&
     (frame.payload.kind === "source_connected" ||
-      frame.payload.kind === "source_stale" ||
-      frame.payload.kind === "source_epoch_changed")
+      frame.payload.kind === "source_stale")
   );
 }
 
@@ -672,7 +672,7 @@ export class CoreStateClient {
     }
 
     if (
-      isSourceLifecycleStatus(frame) ||
+      isSourceHealthStatus(frame) ||
       (frame.type === "status" && frame.payload.kind === "resync_required")
     ) {
       this.synchronized = false;
@@ -781,7 +781,8 @@ export class CoreStateClient {
 
   private handleStatus(frame: StatusFrame): void {
     const { kind, source, message } = frame.payload;
-    const isNoisy = isSourceLifecycleStatus(frame);
+    const healthBarrier = isSourceHealthStatus(frame);
+    const isNoisy = healthBarrier || kind === "source_epoch_changed";
     const statusMsg =
       `Status: ${kind}` +
       (source ? ` (${source})` : "") +
@@ -792,7 +793,7 @@ export class CoreStateClient {
       log.info(statusMsg);
     }
 
-    if (kind === "resync_required" || isNoisy) {
+    if (kind === "resync_required" || healthBarrier) {
       log.info("Resync required — fetching full state");
       this.fetchFullState(frame.snapshot_seq ?? 0).catch((err) => {
         log.error({ err }, "Resync fetch failed");
@@ -850,7 +851,7 @@ export class CoreStateClient {
               // queue and its acknowledgement barrier for the next snapshot.
               const requiredRevision = this.bufferedFrames.reduce(
                 (revision, { frame }) =>
-                  isSourceLifecycleStatus(frame) ||
+                  isSourceHealthStatus(frame) ||
                   (frame.type === "status" &&
                     frame.payload.kind === "resync_required")
                     ? Math.max(revision, frame.snapshot_seq ?? 0)
@@ -859,12 +860,12 @@ export class CoreStateClient {
               );
               const snapshotCoversBarrier = (frame: StreamFrame): boolean => {
                 if (frame.type !== "status") return true;
-                const lifecycle = isSourceLifecycleStatus(frame);
-                if (!lifecycle && frame.payload.kind !== "resync_required")
+                const healthBarrier = isSourceHealthStatus(frame);
+                if (!healthBarrier && frame.payload.kind !== "resync_required")
                   return true;
                 if ((frame.snapshot_seq ?? 0) > snapshotRevision) return false;
                 if (coveredBarrierFrames.has(frame)) return true;
-                if (!lifecycle || frame.snapshot_seq == null) return false;
+                if (!healthBarrier || frame.snapshot_seq == null) return false;
                 if (frame.snapshot_seq < snapshotRevision) return true;
                 const source = frame.payload.source;
                 const status =
@@ -875,27 +876,6 @@ export class CoreStateClient {
                     return status.stale;
                   case "source_connected":
                     return status.connected && !status.stale;
-                  case "source_epoch_changed": {
-                    const epoch =
-                      source === "dcs_bios"
-                        ? frame.source_epoch.dcs_bios
-                        : source === "dcs_lua"
-                          ? frame.source_epoch.dcs_lua
-                          : source === "vaicom_state" ||
-                              source === "vaicom_events"
-                            ? frame.source_epoch.vaicom
-                            : undefined;
-                    // The wire VAICOM epoch is the maximum of both sources,
-                    // matching stream.rs source_epoch_from_sources.
-                    const snapshotEpoch =
-                      source === "vaicom_state" || source === "vaicom_events"
-                        ? Math.max(
-                            snapshot.status.vaicom_state.epoch,
-                            snapshot.status.vaicom_events.epoch,
-                          )
-                        : status.epoch;
-                    return epoch != null && snapshotEpoch >= epoch;
-                  }
                   default:
                     return false;
                 }
@@ -925,7 +905,7 @@ export class CoreStateClient {
                 if (
                   frame.type === "event" ||
                   (frame.type === "status" &&
-                    !isSourceLifecycleStatus(frame) &&
+                    !isSourceHealthStatus(frame) &&
                     frame.payload.kind !== "resync_required") ||
                   (frame.snapshot_seq ?? 0) > this.state.revision
                 )
