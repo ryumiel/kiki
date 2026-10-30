@@ -50,9 +50,16 @@ jobs:
           path: candidate
           fetch-depth: 0
           persist-credentials: false
+      - name: Read the dispatch toolchain manifest without candidate execution
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          mkdir .collection-source
+          git -C candidate show "$GITHUB_SHA:package.json" > .collection-source/package.json
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version-file: candidate/package.json
+          node-version-file: .collection-source/package.json
           package-manager-cache: false
       - name: Bind owner dispatch and candidate before collection allocation
         id: authorize

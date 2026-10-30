@@ -356,7 +356,13 @@ test("collection stays manual and source-bound outside ordinary and RC qualifica
   );
   assert.match(authorization, /package-manager-cache: false/);
   assert.match(authorization, /path: candidate/);
-  assert.match(authorization, /node-version-file: candidate\/package.json/);
+  assert.match(
+    authorization,
+    /node-version-file: \.collection-source\/package.json/,
+  );
+  assert(
+    authorization.includes('git -C candidate show "$GITHUB_SHA:package.json"'),
+  );
   assert.match(authorization, /working-directory: candidate/);
   assert(
     scripts[0].includes("process.env.GITHUB_SHA + ':scripts/ci-policy.mjs'"),

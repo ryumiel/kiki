@@ -349,8 +349,9 @@ accepts only an explicit owner dispatch on its first attempt. Supply the existin
 `base_sha`, `source_head`, `checkout_sha` and optional `pull_request` identity
 inputs. Its five-minute source check verifies the current default-branch
 candidate or the bound open PR test merge, including matching workflow and
-authorization source. It loads the existing context validator from the dispatch
-commit before executing candidate scripts and emits only the verified checkout SHA. Resource, cost,
+authorization source. It loads the toolchain manifest and existing context
+validator from the dispatch commit before executing candidate scripts, then
+emits only the verified checkout SHA. Resource, cost,
 storage and bootstrap execution release remains an operator/coordinator decision
 before dispatch; source authorization does not encode or grant that release.
 
