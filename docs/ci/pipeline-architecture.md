@@ -151,18 +151,31 @@ the fresh runner; no DCS or provider peer is supplied.
 Compilation acquisition retains original stdout/stderr and a separate capture
 file with the actual invocation, enclosing checkout, Rust host and Cargo compiler
 messages, including dependency records. The [capture helper](../../scripts/apple-build-evidence.cjs)
-rejects missing, failed, malformed or multiple build contexts. Existing journey
-builds retain their current JSON output per transport and selected executable;
-no additional build is introduced. The parent collects actual phase names only
+strictly parses required Cargo records as complete JSON lines. It excludes
+explicit compiler-message diagnostics using string, escape and nesting framing,
+including physical splits inside diagnostic strings, and narrowly recognizes
+unquoted Xcode destination rows. Neither exclusion supplies compiler credit.
+Incomplete or mismatched diagnostic frames, new brace-leading continuation
+lines, trailing content and Cargo records after build-finished fail capture.
+Missing, failed, malformed or multiple build contexts also fail. Raw streams
+remain unchanged; only validated output receives an exclusive capture file.
+Existing journey builds retain their current JSON output per transport and
+selected executable; no additional build is introduced. The parent collects
+actual phase names only
 after the full journey command and cleanup succeed. Expected membership remains
 with the shared manifest. Lifecycle output reuses the existing smoke records.
 
 The iOS app command forwards `--locked --message-format=json` and uses Tauri's
 `-vv` option to avoid the pinned cargo-mobile2 archive path's `-quiet` output.
-Actual Xcode delivery of complete compiler JSON remains unqualified until a
-separately released native run demonstrates it. Missing or prefixed output fails
-capture; library-test records cannot substitute for the app. These acquisition
-records alone do not grant full Apple qualification. The producer must receive
+The retained run 41056109577 attempt 1 failed during iOS app capture: a split
+diagnostic and unquoted Xcode destinations exposed the acquisition framing
+assumption. The original app receipt remains absent; the full aggregate and
+final tracked-input check were not reached. Parser replay of retained streams
+verifies acquisition only and does not change that failed, incomplete result.
+Native qualification remains pending separately released execution evidence.
+Missing or prefixed required output fails capture; library-test records cannot
+substitute for the app. These acquisition records alone do not grant full Apple
+qualification. The producer must receive
 `laneQualified:true` from the shared full aggregate, then pass the final tracked
 input check before setting `completed:true`. Current native capture and provider
 qualification still require separately released execution evidence.

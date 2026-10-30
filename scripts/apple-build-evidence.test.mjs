@@ -64,6 +64,141 @@ for (const [name, text] of [
   test(`capture rejects ${name}`, () =>
     assert.throws(() => captureCargoOutput(text)));
 
+// Reduced from the retained syn diagnostic: an outer-stream LF splits text
+// inside a nested span, while Xcode writes destination rows to stderr.
+const splitDiagnostic =
+  '{"reason":"compiler-message","package_id":"syn@2.0.114","message":{"spans":[{"text":[{"text":"    \\"-=\\"        \n  pub struct MinusEq/2"}]}]}}';
+const destinations = [
+  "{ platform:iOS Simulator, arch:arm64, id:001889B9-3951-4933-87D0-B89FF8D561D9, OS:26.1, name:iPhone 17 Pro Max }",
+  "{ platform:iOS Simulator, id:dvtdevice-DVTiOSDeviceSimulatorPlaceholder-iphonesimulator:placeholder, name:Any iOS Simulator Device }",
+  "{ platform:iOS, id:dvtdevice-DVTiPhonePlaceholder-iphoneos:placeholder, name:Any iOS Device }",
+  "{ platform:macOS, arch:undefined_arch, variant:Designed for [iPad,iPhone], id:0b2445f6b48a7c0670366b9929cb53561bd744b1, name:My Mac, error:Xcode doesn’t support My Mac’s macOS 15.8.2 (24H232).  }",
+  "{ platform:visionOS Simulator, arch:arm64, variant:Designed for [iPad,iPhone], id:36223E31-67C6-43D8-9A57-9A4093A7EBE4, OS:2.5, name:Apple Vision Pro }",
+];
+
+test("capture excludes physically split diagnostics and actual Xcode destination forms", () => {
+  const result = captureCargoOutput(
+    `${splitDiagnostic}\n${message}\n${finished}\n${destinations.join("\n")}`,
+  );
+  assert.equal(result.compilerMessages, `${message}\n${finished}`);
+  assert.equal(result.compilerArtifactCount, 1);
+});
+
+test("diagnostic framing tracks escaped quotes, backslashes and nested arrays", () => {
+  const diagnostic = JSON.stringify({
+    reason: "compiler-message",
+    message: { spans: [{ text: 'braces { [ ] } quote " slash \\ tail' }] },
+  });
+  for (const index of [
+    diagnostic.indexOf("tail"),
+    diagnostic.indexOf("\\") + 1,
+    diagnostic.indexOf('"spans":') + '"spans":'.length,
+  ]) {
+    const split = `${diagnostic.slice(0, index)}\n${diagnostic.slice(index)}`;
+    assert.equal(
+      captureCargoOutput(`${split}\n${message}\n${finished}`).compilerMessages,
+      `${message}\n${finished}`,
+    );
+  }
+  assert.equal(
+    captureCargoOutput(`${diagnostic}\n${message}\n${finished}`)
+      .compilerMessages,
+    `${message}\n${finished}`,
+  );
+});
+
+for (const [name, diagnostic] of [
+  ["unfinished string", '{"reason":"compiler-message","message":"unfinished'],
+  ["unfinished nesting", '{"reason":"compiler-message","message":{"spans":[]'],
+  ["mismatched nesting", '{"reason":"compiler-message","message":[}]}'],
+  ["suffix", `${splitDiagnostic} unexpected`],
+  ["same-line required record", `${splitDiagnostic}${message}`],
+  [
+    "new required header in string",
+    `{"reason":"compiler-message","message":"text\n${message}\ntail"}`,
+  ],
+  [
+    "new malformed header in string",
+    '{"reason":"compiler-message","message":"text\n  {"reason":\ntail"}',
+  ],
+  [
+    "new object in nesting",
+    '{"reason":"compiler-message","message":[\n  {"text":"nested"}]}',
+  ],
+])
+  test(`capture rejects diagnostic ${name}`, () =>
+    assert.throws(() =>
+      captureCargoOutput(`${diagnostic}\n${message}\n${finished}`),
+    ));
+
+test("omitted diagnostics still reject records after build closure", () => {
+  for (const diagnostic of [splitDiagnostic, '{"reason":"compiler-message"}'])
+    assert.throws(
+      () => captureCargoOutput(`${message}\n${finished}\n${diagnostic}`),
+      /Trailing or mixed compiler records/,
+    );
+});
+
+for (const [name, row] of [
+  ["arbitrary brace prose", "{ unrelated build prose }"],
+  [
+    "quoted destination key",
+    destinations[0].replace("platform:", '"platform":'),
+  ],
+  ["inner curly", destinations[0].replace("iPhone", "{iPhone}")],
+  ["unknown field", destinations[0].replace("name:", "unknown:")],
+  ["destination suffix", `${destinations[0]} trailing`],
+  ["truncated artifact", message.slice(0, -1)],
+  ["split artifact", message.replace('"features":', '"features":\n')],
+  ["malformed script", '{"reason":"build-script-executed",}'],
+  ["truncated closure", finished.slice(0, -1)],
+])
+  test(`capture rejects ${name} without required-record repair`, () =>
+    assert.throws(() => captureCargoOutput(`${row}\n${message}\n${finished}`)));
+
+test("unrelated JSON and diagnostic nested records cannot supply compiler credit", () => {
+  const unrelated = JSON.stringify({
+    nested: [artifact, JSON.parse(finished)],
+  });
+  const diagnostic = JSON.stringify({
+    reason: "compiler-message",
+    nested: [artifact, JSON.parse(finished)],
+  });
+  for (const row of [unrelated, diagnostic]) {
+    assert.throws(
+      () => captureCargoOutput(`${row}\n${finished}`),
+      /Missing compiler artifacts/,
+    );
+    assert.equal(
+      captureCargoOutput(`${row}\n${message}\n${finished}`).compilerMessages,
+      `${message}\n${finished}`,
+    );
+  }
+});
+
+test("invalid framing retains raw bytes without producing a receipt", () => {
+  const directory = mkdtempSync(join(tmpdir(), "kiki-build-framing-"));
+  try {
+    const stdout = `${message}\n${finished}\n${splitDiagnostic}`;
+    const stderr = destinations.join("\n");
+    retainBuildOutput(directory, "app", stdout, stderr);
+    assert.throws(() =>
+      saveBuildCapture(directory, "app", invocation, { code: 0, signal: null }),
+    );
+    assert(!existsSync(join(directory, "app.build.json")));
+    assert.equal(
+      readFileSync(join(directory, "app.stdout.log"), "utf8"),
+      stdout,
+    );
+    assert.equal(
+      readFileSync(join(directory, "app.stderr.log"), "utf8"),
+      stderr,
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("capture preserves original streams and exclusive invocation association", () => {
   const directory = mkdtempSync(join(tmpdir(), "kiki-build-capture-"));
   try {
