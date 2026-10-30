@@ -73,7 +73,10 @@ required diagnostic digests, and directly requires both platform results.
 Missing uploads, incomplete/failed/cancelled/skipped work, stale or mismatched
 proof fail qualification. No previous or latest-success lookup supplies proof.
 Diagnostics upload on failure; runner loss can still leave missing evidence,
-which prevents qualification. Native work receives no provider credentials.
+which prevents qualification. Native work receives no provider credentials. The Windows worker uses the pinned
+checkout to fetch LFS inputs and recursive submodules during authenticated
+preparation, with credential persistence disabled before candidate setup and
+execution.
 
 Local controller verification is `npm run test:qualification`; both local
 aggregate commands run it. It exercises fail-closed selection, caller/candidate
@@ -282,6 +285,19 @@ conservative Linux ownership requirements. Apple owners remain present. This
 correction excludes no test and provides no execution credit; reachable Linux
 bootstrap units and existing platform initialization tests remain required.
 
+The imported 223-test Apple receipt and its URL, source, checkout, report and
+selection digests remain historical and immutable. Current desktop expectations
+add `native_media::tests::raw_packet_queue_reports_loss_when_worker_is_held`
+from the reviewed test-only source correction. The guard requires that name and
+the exact reviewed `native_media.rs` source digest, while the original selection
+digest still validates all 223 baseline names and unchanged witness families.
+No other addition or removal is exempted. Fresh execution must match all 224
+current names and its independently selected checkout; the historical receipt
+cannot qualify the changed source. Synthetic adapter tests extend membership
+only in memory and keep the original on-disk fixture unchanged. A later source
+change needs explicit source/inventory review; no paid baseline is needed merely
+to update an expected list.
+
 The Apple producer supplies current-checkout evidence to `validateAppleLane`
 before declaring the job complete. Partial desktop validation and individual
 `validateAppleBuild` results keep `laneQualified:false`. Full qualification
@@ -382,7 +398,11 @@ successful named-test outcome and writes the payload's provenance alongside it.
 `verify` and Rio artifact mode validate the fixed producer configuration, current
 schema identities and payload hash against independent consumer expectations.
 They fail on missing or mismatched input without regeneration. The dedicated
-`unified-state-fixture` job uploads the verified pair. Consumers download its
+`unified-state-fixture` job first restores the existing LFS cache so canonical
+binary contract fixtures are materialized before schema/semantic validation. Its
+regression reproduces pointer rejection and exercises actual cache checkout with
+committed binary objects; custody verification and the uploaded pair stay intact.
+Consumers download its
 immutable artifact ID and independently check its run/attempt name, configuration,
 checkout, schema identities and payload digest before testing.
 
@@ -494,7 +514,7 @@ hydrate-lfs (Ubuntu, 5 min)
   ├── rust (GitHub-hosted Windows, 50 min)
   └── desktop-tests (Ubuntu, 10 min)
 
-unified-state-fixture (Ubuntu, 15 min; needs select)
+unified-state-fixture (Ubuntu, 15 min; needs select + hydrate-lfs)
   ├── typescript-tests (Ubuntu, 15 min)
   └── contract-validation (Ubuntu, 15 min)
 

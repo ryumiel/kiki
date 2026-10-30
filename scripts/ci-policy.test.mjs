@@ -637,7 +637,17 @@ test("fixture custody and peer prebuild are independent of Windows and precede c
   const section = (name) =>
     ci.split(`\n  ${name}:`)[1].split(/\n {2}[a-z][a-z-]*:/)[0];
   const producer = section("unified-state-fixture");
-  assert.match(producer, /needs: \[select\]/);
+  assert.match(producer, /needs: \[select, hydrate-lfs\]/);
+  const hydration = producer.indexOf(
+    "uses: ./.github/actions/restore-lfs-cache",
+  );
+  assert(hydration > producer.indexOf("uses: actions/checkout@"));
+  assert(hydration < producer.indexOf("unified-state-artifact.cjs produce"));
+  const regression = producer.indexOf(
+    "node --test scripts/unified-state-fixture-workflow.test.mjs",
+  );
+  assert(regression > hydration);
+  assert(regression < producer.indexOf("unified-state-artifact.cjs produce"));
   assert.match(producer, /unified-state-artifact.cjs produce/);
   assert.match(producer, /unified-state-artifact.cjs verify/);
   assert.match(producer, /if-no-files-found: error/);

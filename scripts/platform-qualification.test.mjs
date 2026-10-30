@@ -878,3 +878,32 @@ for (const caller of ["apple", "windows", "release"]) {
     });
   }
 }
+
+// Candidate actions must start only after checkout has hydrated private inputs
+// and removed its authentication (pinned checkout getSource finally block).
+test("Windows worker prepares LFS and submodules without persistent credentials", () => {
+  const workflow = readFileSync(
+    new URL("../.github/workflows/windows-qualification.yml", import.meta.url),
+    "utf8",
+  );
+  const worker = workflow.split("\n  windows:\n")[1];
+  assert.ok(worker);
+  const checkout = worker.split("    steps:\n")[1].split("\n      - name:")[0];
+  assert.match(
+    checkout,
+    /uses: actions\/checkout@d23441a48e516b6c34aea4fa41551a30e30af803/,
+  );
+  assert.match(
+    checkout,
+    /ref: \$\{\{ needs.authorize.outputs.checkout_sha \}\}/,
+  );
+  assert.match(checkout, /lfs: true/);
+  assert.match(checkout, /submodules: recursive/);
+  assert.match(checkout, /persist-credentials: false/);
+  assert.match(worker, /CARGO_TERM_COLOR: always/);
+  assert.match(worker, /CARGO_INCREMENTAL: "0"/);
+  assert.ok(
+    worker.indexOf("persist-credentials: false") <
+      worker.indexOf("uses: ./.github/actions/setup-node"),
+  );
+});

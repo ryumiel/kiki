@@ -30,6 +30,11 @@ for (const a of fixture.compilerArtifacts) {
 }
 
 const checkout = "a".repeat(40); // Synthetic variant, not the historical checkout.
+// Explicit synthetic current-source membership; historical fixture stays at223.
+const mediaAddition =
+  "native_media::tests::raw_packet_queue_reports_loss_when_worker_is_held";
+fixture.inventory.push(mediaAddition);
+fixture.outcomes[mediaAddition] = "ok";
 function evidence() {
   return {
     args: [...desktopTestBuildArgs],

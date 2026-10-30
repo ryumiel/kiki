@@ -231,7 +231,7 @@ jobs:
           retention-days: 7
 
   unified-state-fixture:
-    needs: [select]
+    needs: [select, hydrate-lfs]
     if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['unified-state-fixture'].selected }}
     name: Unified State Fixture
     runs-on: ubuntu-latest
@@ -247,12 +247,15 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ needs.select.outputs.checkout_sha }}
+      - uses: ./.github/actions/restore-lfs-cache
       - uses: ./.github/actions/setup-rust
       - uses: ./.github/actions/setup-node
         with:
           cache-dependency-path: rio/package-lock.json
       - name: Install serialization consumer dependencies
         run: npm ci --prefix rio
+      - name: Test canonical binary fixture hydration
+        run: node --test scripts/unified-state-fixture-workflow.test.mjs
       - name: Produce current-run fixture and provenance
         run: node rio/scripts/unified-state-artifact.cjs produce
       - name: Verify custody and schema semantics before publication
