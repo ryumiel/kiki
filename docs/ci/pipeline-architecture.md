@@ -789,9 +789,10 @@ runner indefinitely:
 | `hydrate-lfs` | Ubuntu | 5 min |
 | `style` | Ubuntu | 10 min |
 | `rust` | GitHub-hosted Windows | 50 min |
-| `typescript-tests` | Ubuntu | 10 min |
+| `unified-state-fixture` | Ubuntu | 15 min |
+| `typescript-tests` | Ubuntu | 15 min |
 | `desktop-tests` | Ubuntu | 10 min |
-| `contract-validation` | Ubuntu | 10 min |
+| `contract-validation` | Ubuntu | 15 min |
 | Explicit Windows desktop/RC | GitHub-hosted Windows | 120 min |
 | Explicit Apple native/RC | GitHub-hosted macOS ARM64 | 90 min |
 | Explicit RC Linux Release | Ubuntu | 40 min |

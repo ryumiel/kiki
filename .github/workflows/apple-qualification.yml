@@ -130,6 +130,8 @@ jobs:
           npm ci
           npm --prefix desktop ci
           npm --prefix rio ci
+      - name: Prepare locked dependencies for the offline Linux feature check
+        run: cargo fetch --locked --target x86_64-unknown-linux-gnu
       - name: Test workload failure and cleanup checks
         run: node scripts/apple-qualification.mjs harness "$RUNNER_TEMP/apple-qualification"
       - name: Qualify native execution and unsigned Simulator linking without wrappers

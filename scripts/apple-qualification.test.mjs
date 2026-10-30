@@ -113,6 +113,56 @@ test("independent Apple entrypoint retains native workload and diagnostics", () 
   assert.match(workflow, /QUALIFICATION_REQUEST:/);
 });
 
+test("both Apple activation paths prepare cold dependencies before the offline feature harness", () => {
+  const workflow = readFileSync(
+    new URL("../.github/workflows/apple-qualification.yml", import.meta.url),
+    "utf8",
+  );
+  const features = readFileSync(
+    new URL("./ci-coverage.test.mjs", import.meta.url),
+    "utf8",
+  )
+    .split("function toolsRuntimeFeatures(")[1]
+    .split("test(")[0];
+  assert.match(features, /"--locked"/);
+  assert.match(features, /"--offline"/);
+  const target = features.match(/"--target",\s*"([^"]+)"/)[1];
+  const steps = workflow
+    .split("\n  apple:\n")[1]
+    .split(/\n {6}- /)
+    .slice(1);
+  let prepared = false;
+  let reachedHarness = false;
+  for (const step of steps) {
+    const command = step.match(/^ {8}run: (.+)$/m)?.[1];
+    if (command?.startsWith("cargo fetch ")) {
+      const args = command.split(/\s+/);
+      if (args.includes(target)) {
+        assert(
+          args.includes("--locked"),
+          "Preparation must retain lockfile identity",
+        );
+        assert(
+          !args.includes("--offline"),
+          "Cold preparation must permit downloads",
+        );
+        assert.doesNotMatch(step, /^ {8}(if|continue-on-error):/m);
+        prepared = true;
+      }
+    }
+    if (command?.includes("apple-qualification.mjs harness")) {
+      assert(
+        prepared,
+        "Cold offline Linux feature check requires locked dependencies before the Apple harness",
+      );
+      reachedHarness = true;
+    }
+  }
+  assert(reachedHarness);
+  assert.match(workflow, /workflow_dispatch:/);
+  assert.match(workflow, /workflow_call:/);
+});
+
 const fixtureRoot = process.env.KIKI_APPLE_HARNESS_DIAGNOSTICS ?? tmpdir();
 if (process.env.KIKI_APPLE_HARNESS_DIAGNOSTICS !== undefined) {
   assert(
