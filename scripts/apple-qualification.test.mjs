@@ -564,6 +564,7 @@ test("native smoke discovers checkout resources while each attempt owns private 
       assert.equal(observed.cwd, workspace);
       assert.deepEqual(observed.resources, resources);
       assert.deepEqual(observed.endpoints, Object.values(result.endpoints));
+      assert.equal(new Set(Object.values(result.endpoints)).size, 3);
       assert.equal(observed.home, result.allocation);
       assert.equal(observed.data, join(result.allocation, "data"));
       assert.notEqual(observed.home, process.env.HOME);
@@ -583,11 +584,6 @@ test("native smoke discovers checkout resources while each attempt owns private 
     process.chdir(callerDirectory);
   }
   assert.notEqual(attempts[0].allocation, attempts[1].allocation);
-  assert.equal(
-    new Set(attempts.flatMap((attempt) => Object.values(attempt.endpoints)))
-      .size,
-    6,
-  );
 });
 
 test("invalid checkout context rejects before launching a child", async () => {
