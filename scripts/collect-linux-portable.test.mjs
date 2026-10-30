@@ -1,11 +1,88 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
+  LIBTEST_LIST_ARGS,
   PORTABLE_PACKAGES,
   parseInventory,
   parseOutcomes,
   selectHarnesses,
 } from "./collect-linux-portable.mjs";
+
+test("production listings share one canonical libtest argument declaration", () => {
+  const source = readFileSync(
+    new URL("./collect-linux-portable.mjs", import.meta.url),
+    "utf8",
+  );
+  assert.equal(
+    [...source.matchAll(/["']--list["']/g)].length,
+    1,
+    "Every production listing must use LIBTEST_LIST_ARGS; a separate literal can silently retain an incompatible format",
+  );
+});
+
+test("listing adapter consumes actual pinned source-built libtest output", () => {
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  const directory = mkdtempSync(join(tmpdir(), "kiki-libtest-list-"));
+  const executable = join(
+    directory,
+    process.platform === "win32" ? "platform-tests.exe" : "platform-tests",
+  );
+  try {
+    const declared = readFileSync(
+      join(root, "rust-toolchain.toml"),
+      "utf8",
+    ).match(/^channel\s*=\s*"([0-9.]+)"/m)?.[1];
+    assert(declared);
+    assert(
+      execFileSync("rustc", ["--version"], {
+        cwd: root,
+        encoding: "utf8",
+      }).startsWith(`rustc ${declared} (`),
+    );
+    // Actual existing std-only source, compiled for this host. This checks the
+    // external libtest invocation contract, not Linux behavior/qualification.
+    execFileSync(
+      "rustc",
+      [
+        "--test",
+        "--edition=2021",
+        join(root, "crates/kiki-desktop/src/platform.rs"),
+        "-o",
+        executable,
+      ],
+      { cwd: root, timeout: 30_000, stdio: "pipe" },
+    );
+    const pretty = execFileSync(executable, LIBTEST_LIST_ARGS, {
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    const names = parseInventory(pretty);
+    assert(names.includes("tests::test_is_wsl_smoke"));
+    assert.throws(
+      () =>
+        parseInventory(
+          pretty.replace(/^\d+ tests?, \d+ benchmarks?\r?\n?/m, ""),
+        ),
+      /completion/,
+    );
+    assert.throws(
+      () => parseInventory(pretty.replace(/^.+: test\r?\n/m, "")),
+      /Truncated/,
+    );
+    const terse = execFileSync(executable, ["--list", "--format", "terse"], {
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.throws(() => parseInventory(terse), /completion/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 test("inventory rejects truncation, duplicates, benchmarks and mixed completion", () => {
   assert.deepEqual(

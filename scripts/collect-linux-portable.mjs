@@ -33,6 +33,11 @@ export const PORTABLE_PACKAGES = Object.freeze([
   "kiki-test-util",
   "kiki-headless",
 ]);
+export const LIBTEST_LIST_ARGS = Object.freeze([
+  "--list",
+  "--format",
+  "pretty",
+]);
 export const FALLBACK_INTEGRATION =
   "rio_audio_sender::tests::fallback_authenticated_sender_reaches_real_rio_transport";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -362,12 +367,7 @@ export async function collectLinuxPortable(workspace = root) {
       );
       const executableSha256 = sha256(readFileSync(h.executable));
       const inventory = parseInventory(
-        await run(
-          `list-${index}`,
-          h.executable,
-          ["--list", "--format", "terse"],
-          30_000,
-        ),
+        await run(`list-${index}`, h.executable, LIBTEST_LIST_ARGS, 30_000),
       );
       const outcomes = parseOutcomes(
         await run(
@@ -451,11 +451,7 @@ export async function collectLinuxPortable(workspace = root) {
       sourceExecutable,
     ]);
     const sourceInventory = parseInventory(
-      await run("platform-list", sourceExecutable, [
-        "--list",
-        "--format",
-        "terse",
-      ]),
+      await run("platform-list", sourceExecutable, LIBTEST_LIST_ARGS),
     );
     const expectedSource = context.manifest.obligations.find(
       (o) => o.id === "linux-source-platform",
