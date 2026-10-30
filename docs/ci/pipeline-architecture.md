@@ -327,13 +327,42 @@ Reports under `target/ci/linux-portable-*/` always have `laneQualified:false`.
 Collection does not establish fixed accepted inventory, discharge unresolved
 native-source ownership or promote a required job. Existing `platform.rs` tests
 prove their own assertions; they do not exercise desktop bootstrap configuration,
-tray/window effects or native client transport. Current-source Linux execution
+tray/window effects or native client transport. The separate pending
+`linux-bootstrap-file` obligation compiles `scripts/bootstrap-file-tests.rs`,
+which imports the actual private production `bootstrap_file.rs` module. Its five
+Linux tests cover confirmed absence, preserved text, unreadable paths, invalid
+UTF-8 and dangling symlinks. This explicitly accepted narrower boundary proves
+only the filesystem-read decision used by `bootstrap::read_mode`; it supplies no
+Linux `BootstrapState` parsing, projection or persistence execution credit. The
+existing full bootstrap tests remain unchanged for desktop test runs. Collection
+records source and harness hashes and exact list/outcomes for both source suites;
+neither pending source obligation is qualified by collection. Current-source Linux execution
 and independent inventory/native-boundary review remain necessary before a
 separate qualification can replace Windows coverage. Development profile
 lifecycles do not establish Linux release qualification. The separate Linux
 Release controller calls the same product producer and lifecycle APIs with
 explicit `release` profile, a fresh target and exclusive receipt allocation,
 retaining compiler logs and selected products alongside the Core library build.
+
+The separate [Linux collection workflow](../../.github/workflows/linux-portable-collection.yml)
+accepts only an explicit owner dispatch on its first attempt. Supply the existing
+`base_sha`, `source_head`, `checkout_sha` and optional `pull_request` identity
+inputs. Its five-minute source check verifies the current default-branch
+candidate or the bound open PR test merge, including matching workflow and
+authorization source. It loads the existing context validator from the dispatch
+commit before executing candidate scripts and emits only the verified checkout SHA. Resource, cost,
+storage and bootstrap execution release remains an operator/coordinator decision
+before dispatch; source authorization does not encode or grant that release.
+
+The collection worker uses Ubuntu 24.04 x86_64 with a 45-minute ceiling and
+three-day artifact retention. It reuses the existing collector, declared setup
+actions and lifecycle owners with compiler wrappers unset. The run/attempt-bound
+`linux-portable-collection` artifact retains collection reports and raw diagnostics.
+Missing or incomplete output fails collection, and a complete report must still
+have `laneQualified:false`. Bootstrap results cover only the filesystem-read
+helper; full BootstrapState tests remain desktop-owned. The carrier has no
+ordinary Code Gate role or RC receipt. Actual collection must precede
+independent fixed-inventory review and a separate qualification run.
 
 `node rio/scripts/unified-state-artifact.cjs produce` is the independent Linux
 serialization producer helper. It requires repository/run/attempt context plus
@@ -806,11 +835,68 @@ runner indefinitely:
 | Explicit Windows desktop/RC | GitHub-hosted Windows | 120 min |
 | Explicit Apple native/RC | GitHub-hosted macOS ARM64 | 90 min |
 | Explicit RC Linux Release | Ubuntu | 40 min |
+| Manual Linux collection source / worker | Ubuntu | 5 / 45 min |
 | `desktop-ipc-boundary` | Ubuntu | 5 min |
 | Docs validators / `docs-gate` | Ubuntu | 10 / 5 min |
 | Audit selector / each audit | Ubuntu | 5 / 15 min |
 
 ---
+
+## Windows coverage comparison collection
+
+The bounded [Windows evidence wrapper](../../scripts/run-windows-native-evidence.ps1)
+supports explicit `compare` and `products` operations for the `rust` lane's
+coverage migration. Neither operation is automatically wired into ordinary CI.
+The ordinary full Windows baseline remains until the platform decision's Linux
+replacement and matched comparison requirements are accepted. Workflow
+activation, resource release and Linux mapping remain separate owner gates.
+
+The [collector](../../scripts/windows-native-comparison.mjs) owns its exact
+commands and consumes the [fixed native selection](../../scripts/windows-native-selection.json).
+`compare` compiles full and focused default-feature test selections, records
+actual Cargo targets/features/executable digests, then lists and executes each
+libtest in its package working directory. It uses the shared `pretty` listing
+contract, rejects filtered or incomplete outcomes and checks fixed native
+witnesses. Per-package doctests are separately listed/executed, including
+compile-fail and Rust 2024 merged groups; their context is the recorded individual
+package command, not the full workspace test context. Removed libtest and doctest
+identities remain pending independently accepted Linux mappings. A zero-test
+harness supplies compile evidence only, and ignored tests never supply required
+native execution credit.
+
+`products` explicitly installs locked desktop dependencies and builds frontend
+assets before building normal dev CLI, headless and desktop executables. The
+desktop build enables Tauri's `custom-protocol` dependency feature to embed the
+built assets instead of assuming an ambient dev server. Each build has its own
+compiler feature expectation; in particular, CLI/headless capability forwarding
+does not imply the `runtime/default` label. Each exact executable is hash-bound
+before and after the existing Windows normal-readiness smoke. The smoke proves
+authenticated normal runtime readiness and zero owned processes after Job Object
+termination; it does not prove graceful exit, frontend rendering, physical
+devices or Release qualification. Finish this evidence before the later stripped
+IPC build can overwrite a same-path executable. OpenXR and simulation IPC remain
+independent obligations.
+
+Both operations require an exact expected checkout and a fresh absolute output
+directory whose parent already exists. Invoke the PowerShell wrapper, which
+creates the controller inside the existing Windows Job Object and always stops
+its descendants. The output contains `report.json`, complete numbered command
+logs/argv/exit records, and the wrapper's separate `containment.json`; product
+output also retains each normal-smoke report. The consumer must verify both the
+collection report and successful zero-process containment receipt. Collection
+completion alone cannot establish Linux replacement, native qualification or
+retirement; those fields remain false. Missing/failing accepted mapping or the
+external coverage guard cannot be interpreted as comparison acceptance.
+
+The collector has a 45-minute operation deadline and the wrapper a 46-minute
+containment ceiling. These do not extend the ordinary job's 50-minute total
+bound or demonstrate that setup, both test selections, products and uploads fit.
+Failure, timeout or interruption retains partial diagnostics and fails the
+operation. There is no automatic retry, extra cache run or implicit activation.
+The [focused regression tests](../../scripts/windows-native-comparison.test.mjs)
+exercise actual declared-toolchain libtest/rustdoc output, source receipt
+validation, missing native witnesses and command failure capture; local formatter
+tests are not Windows execution evidence.
 
 ## Isolated IPC Smoke Qualification
 

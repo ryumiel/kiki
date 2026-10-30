@@ -435,51 +435,81 @@ export async function collectLinuxPortable(workspace = root) {
       "--no-default-features",
       "--doc",
     ]);
-    const source = "crates/kiki-desktop/src/platform.rs";
-    const sourceBytes = readFileSync(join(workspace, source));
-    assert.equal(
-      sha256(sourceBytes),
-      sha256(
-        execFileSync("git", ["show", `${checkout}:${source}`], {
-          cwd: workspace,
-        }),
-      ),
-      "Source-unit input differs from checkout",
-    );
-    const sourceExecutable = join(compilerTarget, "kiki-linux-platform");
-    await run("platform-build", "rustc", [
-      "--test",
-      "--edition=2021",
-      "--target",
-      report.target,
-      join(workspace, source),
-      "-o",
-      sourceExecutable,
-    ]);
-    const sourceInventory = parseInventory(
-      await run("platform-list", sourceExecutable, LIBTEST_LIST_ARGS),
-    );
-    const expectedSource = context.manifest.obligations.find(
-      (o) => o.id === "linux-source-platform",
-    ).expectedTests;
-    assert.deepEqual(
-      sourceInventory,
-      [...expectedSource].sort(),
-      "Missing/extra existing Linux initialization unit",
-    );
-    const sourceOutcomes = parseOutcomes(
-      await run("platform-tests", sourceExecutable, ["--format", "pretty"]),
-      sourceInventory,
-    );
-    report.sourcePlatform = {
-      source,
-      sourceSha256: sha256(sourceBytes),
-      executableSha256: sha256(readFileSync(sourceExecutable)),
-      inventory: sourceInventory,
-      outcomes: sourceOutcomes,
-      limit:
-        "Only actual platform.rs assertions; no Tauri shell or desktop Unix adapter execution credit",
-    };
+    for (const unit of [
+      {
+        name: "platform",
+        source: "crates/kiki-desktop/src/platform.rs",
+        harness: "crates/kiki-desktop/src/platform.rs",
+        obligation: "linux-source-platform",
+        reportKey: "sourcePlatform",
+        limit:
+          "Only actual platform.rs assertions; no Tauri shell or desktop Unix adapter execution credit",
+      },
+      {
+        name: "bootstrap-file",
+        source: "crates/kiki-desktop/src/bootstrap_file.rs",
+        harness: "scripts/bootstrap-file-tests.rs",
+        obligation: "linux-bootstrap-file",
+        reportKey: "bootstrapFile",
+        limit:
+          "Production filesystem-read decision only; no Linux BootstrapState parsing, projection or persistence execution credit. Full desktop bootstrap tests remain unchanged.",
+      },
+    ]) {
+      const sourceBytes = readFileSync(join(workspace, unit.source));
+      const harnessBytes = readFileSync(join(workspace, unit.harness));
+      for (const [path, bytes] of [
+        [unit.source, sourceBytes],
+        [unit.harness, harnessBytes],
+      ])
+        assert.equal(
+          sha256(bytes),
+          sha256(
+            execFileSync("git", ["show", `${checkout}:${path}`], {
+              cwd: workspace,
+            }),
+          ),
+          "Source-unit input differs from checkout",
+        );
+      const sourceExecutable = join(compilerTarget, `kiki-linux-${unit.name}`);
+      await run(`${unit.name}-build`, "rustc", [
+        "--test",
+        "--edition=2021",
+        "--target",
+        report.target,
+        join(workspace, unit.harness),
+        "-o",
+        sourceExecutable,
+      ]);
+      const sourceInventory = parseInventory(
+        await run(`${unit.name}-list`, sourceExecutable, LIBTEST_LIST_ARGS),
+      );
+      const expectedSource = context.manifest.obligations.find(
+        (o) => o.id === unit.obligation,
+      ).expectedTests;
+      assert.deepEqual(
+        sourceInventory,
+        [...expectedSource].sort(),
+        "Missing/extra Linux source-unit test",
+      );
+      const sourceOutcomes = parseOutcomes(
+        await run(`${unit.name}-tests`, sourceExecutable, [
+          "--format",
+          "pretty",
+        ]),
+        sourceInventory,
+      );
+      report[unit.reportKey] = {
+        source: unit.source,
+        sourceSha256: sha256(sourceBytes),
+        harness: unit.harness,
+        harnessSha256: sha256(harnessBytes),
+        executableSha256: sha256(readFileSync(sourceExecutable)),
+        inventory: sourceInventory,
+        outcomes: sourceOutcomes,
+        limit: unit.limit,
+      };
+      save();
+    }
     await run("products", "node", [
       "rio/scripts/prepare-portable-products.cjs",
     ]);

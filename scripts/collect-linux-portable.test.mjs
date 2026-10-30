@@ -135,6 +135,60 @@ test("inventory rejects truncation, duplicates, benchmarks and mixed completion"
     assert.throws(() => parseInventory(output));
 });
 
+test("bootstrap source suite executes the actual private filesystem helper", () => {
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  const directory = mkdtempSync(join(tmpdir(), "kiki-bootstrap-source-"));
+  const executable = join(
+    directory,
+    process.platform === "win32" ? "bootstrap-tests.exe" : "bootstrap-tests",
+  );
+  try {
+    execFileSync(
+      "rustc",
+      [
+        "--test",
+        "--edition=2021",
+        join(root, "scripts/bootstrap-file-tests.rs"),
+        "-o",
+        executable,
+      ],
+      { cwd: root, timeout: 30_000, stdio: "pipe" },
+    );
+    const manifest = JSON.parse(
+      readFileSync(join(root, "scripts/ci-lanes.json"), "utf8"),
+    );
+    const expected = manifest.obligations.find(
+      (o) => o.id === "linux-bootstrap-file",
+    ).expectedTests;
+    const inventory = parseInventory(
+      execFileSync(executable, LIBTEST_LIST_ARGS, {
+        encoding: "utf8",
+        timeout: 10_000,
+      }),
+    );
+    assert.deepEqual(
+      inventory,
+      expected
+        .filter(
+          (name) =>
+            process.platform !== "win32" ||
+            name !== "tests::dangling_symlink_is_error",
+        )
+        .sort(),
+    );
+    const outcomes = parseOutcomes(
+      execFileSync(executable, ["--format", "pretty"], {
+        encoding: "utf8",
+        timeout: 10_000,
+      }),
+      inventory,
+    );
+    assert(Object.values(outcomes).every((outcome) => outcome === "ok"));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("pretty panic annotation maps the existing headless identity without weakening rejection", () => {
   const name = "tests::same_startup_inside_async_context_is_invalid";
   const summary =

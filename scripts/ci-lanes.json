@@ -309,6 +309,17 @@
       "resolvedWorkspaceFeatures": null
     },
     {
+      "id": "linux-bootstrap-file",
+      "lane": "linux-portable",
+      "target": "x86_64-unknown-linux-gnu",
+      "packages": ["kiki-desktop"],
+      "defaultFeatures": false,
+      "enabledFeatures": [],
+      "profile": "test",
+      "cargoTargets": [],
+      "resolvedWorkspaceFeatures": null
+    },
+    {
       "id": "apple-macos-desktop-tests",
       "lane": "apple-native",
       "target": "aarch64-apple-darwin",
@@ -634,6 +645,31 @@
       "evidence": {
         "state": "pending",
         "reason": "Standalone existing source unit suite; actual Linux rustc test execution remains #385 work, not GUI qualification."
+      }
+    },
+    {
+      "id": "linux-bootstrap-file",
+      "configuration": "linux-bootstrap-file",
+      "kind": "source-tests",
+      "cargoTarget": null,
+      "sourceAnchors": [
+        {
+          "path": "crates/kiki-desktop/src/bootstrap.rs",
+          "platform": "linux"
+        }
+      ],
+      "featureOwners": [],
+      "expectedTests": [
+        "tests::missing_path_is_absent",
+        "tests::existing_text_is_preserved",
+        "tests::unreadable_path_is_error",
+        "tests::invalid_utf8_is_error",
+        "tests::dangling_symlink_is_error"
+      ],
+      "requiredFamilies": [],
+      "evidence": {
+        "state": "pending",
+        "reason": "Approved narrower Linux boundary: actual production bootstrap_file filesystem-read decision via std-only scripts/bootstrap-file-tests.rs. Existing complete BootstrapState tests remain unchanged on desktop platforms; no Linux parsing, projection or persistence execution credit. Actual Linux source execution remains required."
       }
     },
     {
@@ -998,10 +1034,6 @@
           "platform": "linux"
         },
         {
-          "path": "crates/kiki-desktop/src/bootstrap.rs",
-          "platform": "linux"
-        },
-        {
           "path": "crates/kiki-desktop/src/main.rs",
           "platform": "linux"
         },
@@ -1039,7 +1071,7 @@
       "requiredFamilies": [],
       "evidence": {
         "state": "pending",
-        "reason": "Pending independently reviewed actual Linux harness inventory/outcomes and unresolved Tauri-dependent Linux conditional ownership. Tools forwarding is approved and included; no collection alone qualifies this lane."
+        "reason": "Pending independently reviewed actual Linux harness inventory/outcomes; accepted filesystem-only bootstrap coverage has its separate pending source obligation. No collection alone qualifies this lane."
       }
     },
     {

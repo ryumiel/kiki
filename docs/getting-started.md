@@ -679,6 +679,25 @@ generation remains separate. See the
 [contract registry](../contracts/README.md#generated-verification-artifacts)
 for the artifact transfer and retention rules.
 
+### Preparing a Windows coverage comparison
+
+For an explicitly released same-revision coverage comparison, use the
+[Windows evidence wrapper](../scripts/run-windows-native-evidence.ps1) from a
+prepared Windows checkout. Supply `-Mode compare`, a fresh absolute
+`-OutputDirectory` with an existing parent, and the independently selected full
+`-ExpectedCheckout` SHA. `-Mode products` collects the separate normal dev
+build/frontend/startup evidence. The exact commands and fixed source/feature
+expectations live in the [collector](../scripts/windows-native-comparison.mjs)
+and [native selection](../scripts/windows-native-selection.json).
+
+These operations require the hosted native prerequisites, submodule/LFS assets
+and private job data used by CI; they do not authorize a hosted run or retire
+the broad baseline. Keep default-product receipts before a later stripped IPC
+build overwrites the same binary path. Verify the wrapper containment receipt
+as well as collection reports, and retain failed-attempt diagnostics. The
+[CI comparison guide](ci/pipeline-architecture.md#windows-coverage-comparison-collection)
+defines proof limits and the separate Linux replacement gate.
+
 ### Validating Contracts
 
 ```bash

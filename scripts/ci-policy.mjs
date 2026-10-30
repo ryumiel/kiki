@@ -120,11 +120,11 @@ export async function workflowContext(value, proof) {
     );
     check(
       value.actor === value.owner && value.actor,
-      "Only the owner may dispatch qualification",
+      "Only the owner may dispatch validation",
     );
     check(
       value.runAttempt === "1",
-      "Dispatch reruns cannot allocate Apple execution",
+      "Dispatch reruns cannot allocate validation work",
     );
     base = event.inputs?.base_sha;
     sourceHead = event.inputs?.source_head;
@@ -232,6 +232,8 @@ export async function currentContext() {
           ".github/workflows/apple-qualification.yml",
           ".github/workflows/windows-qualification.yml",
           ".github/workflows/release-qualification.yml",
+          ".github/workflows/linux-portable-collection.yml",
+          "scripts/ci-policy.mjs",
           "scripts/platform-qualification.mjs",
         ]).status === 0,
       pullRequest: async (number) => {

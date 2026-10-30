@@ -39,6 +39,38 @@ const baseline = { ...checkoutContext, sources: integrationSources };
 const clone = () => structuredClone(baseline);
 const apple = "apple-macos-desktop-tests";
 const checkout = "a".repeat(40);
+
+test("approved Linux filesystem bootstrap mapping remains separate and pending", () => {
+  const bootstrap = baseline.manifest.obligations.find(
+    (o) => o.id === "linux-bootstrap-file",
+  );
+  assert.equal(bootstrap.kind, "source-tests");
+  assert.deepEqual(bootstrap.sourceAnchors, [
+    { path: "crates/kiki-desktop/src/bootstrap.rs", platform: "linux" },
+  ]);
+  assert(bootstrap.expectedTests.includes("tests::dangling_symlink_is_error"));
+  assert.equal(bootstrap.evidence.state, "pending");
+  assert(
+    !baseline.manifest.obligations
+      .find((o) => o.id === "linux-portable-coverage")
+      .sourceAnchors.some(
+        (s) => s.path === "crates/kiki-desktop/src/bootstrap.rs",
+      ),
+  );
+  assert.throws(
+    () => validateExecution(baseline, bootstrap.configuration, {}, checkout),
+    /Unqualified configuration/,
+  );
+  const missing = clone();
+  missing.manifest.obligations.find(
+    (o) => o.id === "linux-bootstrap-file",
+  ).sourceAnchors = [];
+  assert.throws(
+    () =>
+      validateOwnership(missing.manifest, missing.metadata, missing.sources),
+    /Missing native source owner/,
+  );
+});
 function injected(context = baseline) {
   const c = context.manifest.configurations.find((v) => v.id === apple);
   const { id: _id, lane: _lane, ...configuration } = structuredClone(c);

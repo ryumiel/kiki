@@ -1,0 +1,305 @@
+{
+  "version": 1,
+  "basis": "Source-reviewed selection; actual Windows inventory and accepted Linux mapping remain separate. Never implies retirement.",
+  "sourceBasis": "b64036db22cddc93ed2e4283fdf2583e35f4831c",
+  "target": "x86_64-pc-windows-msvc",
+  "focusedPackages": [
+    "kiki-core",
+    "kiki-speech",
+    "kiki-runtime",
+    "kiki-vr",
+    "kiki-vr-compositor",
+    "kiki-tools",
+    "kiki-desktop",
+    "kiki-headless"
+  ],
+  "testWorkspaceFeatures": {
+    "kiki-api": [],
+    "kiki-core": [],
+    "kiki-dcs": ["default", "scenario-yaml"],
+    "kiki-desktop": ["default", "vosk-recognition"],
+    "kiki-headless": [
+      "audio-hardware",
+      "default",
+      "gamepad",
+      "vosk-recognition"
+    ],
+    "kiki-runtime": [
+      "audio-hardware",
+      "default",
+      "gamepad",
+      "vosk-recognition"
+    ],
+    "kiki-speech": ["default", "vosk-recognition"],
+    "kiki-test-util": [],
+    "kiki-tools": [
+      "audio-hardware",
+      "default",
+      "gamepad",
+      "scenario-yaml",
+      "vosk-recognition"
+    ],
+    "kiki-vr": [],
+    "kiki-vr-compositor": ["default"]
+  },
+  "witnesses": [
+    {
+      "package": "kiki-vr-compositor",
+      "kind": "test",
+      "target": "directwrite_png",
+      "sourcePath": "crates/kiki-vr-compositor/tests/directwrite_png.rs",
+      "sourceSha256": "66b58157963158281113478f15beb45a5047f7c20057b6ba1753358984950210",
+      "expectedRequiredWitnesses": [
+        "windows_spike::directwrite_renders_hello_vr_png"
+      ],
+      "basis": "fixed source-derived witnesses; NOT Windows-discovered complete inventory or execution proof",
+      "requiredOutcome": "all witnesses discovered as nonignored tests and executed ok in both selections"
+    },
+    {
+      "package": "kiki-vr-compositor",
+      "kind": "test",
+      "target": "integration",
+      "sourcePath": "crates/kiki-vr-compositor/tests/integration.rs",
+      "sourceSha256": "0ae90c3cefd9e5d24b93ebe8de28fdb57a11f36ba24c4114b7afcb416c4a9c87",
+      "expectedRequiredWitnesses": [
+        "producer_consumer_roundtrip::integration_full_roundtrip_subtitle_comms_checklist",
+        "producer_consumer_roundtrip::integration_atlas_pixel_checksum_matches",
+        "producer_consumer_roundtrip::integration_frame_publication_lifecycle",
+        "producer_consumer_roundtrip::integration_layout_latest_write_wins",
+        "producer_consumer_roundtrip::integration_consumer_fails_after_producer_dropped"
+      ],
+      "basis": "fixed source-derived witnesses; NOT Windows-discovered complete inventory or execution proof",
+      "requiredOutcome": "all witnesses discovered as nonignored tests and executed ok in both selections"
+    },
+    {
+      "package": "kiki-vr-compositor",
+      "kind": "lib",
+      "target": "kiki_vr_compositor",
+      "sourcePath": "crates/kiki-vr-compositor/src/shmem.rs",
+      "sourceSha256": "b3c87f654e41c8678a87223c4193b9e0ebedd0772d7302e72ce9cb6580359038",
+      "expectedRequiredWitnesses": [
+        "shmem::tests::shmem_producer_creates_and_consumer_opens",
+        "shmem::tests::shmem_consumer_fails_without_producer",
+        "shmem::tests::shmem_frame_roundtrip_is_coherent",
+        "shmem::tests::shmem_multiple_writes_consumer_gets_latest_frame",
+        "shmem::tests::shmem_two_roles_can_read_without_interference",
+        "shmem::tests::shmem_reserved_slot_is_not_reused_while_held",
+        "shmem::tests::shmem_remap_advances_epoch_and_resets_latest_ref",
+        "shmem::tests::shmem_snapshot_is_rejected_after_epoch_change",
+        "shmem::tests::shmem_epoch_republish_same_frame_ref_refreshes_snapshot",
+        "shmem::tests::shmem_dual_role_reservations_still_allow_progress",
+        "shmem::tests::shmem_drop_cleans_up_handles"
+      ],
+      "basis": "fixed source-derived witnesses; NOT Windows-discovered complete inventory or execution proof",
+      "requiredOutcome": "all witnesses discovered as nonignored tests and executed ok in both selections"
+    },
+    {
+      "package": "kiki-vr-compositor",
+      "kind": "lib",
+      "target": "kiki_vr_compositor",
+      "sourcePath": "crates/kiki-vr-compositor/src/atlas.rs",
+      "sourceSha256": "50a3a09766e1736f187557e1d7c0ce5dfd2fdbc24feddb634ff085c126d77d53",
+      "expectedRequiredWitnesses": [
+        "atlas::tests::atlas_renders_all_widget_types_to_png",
+        "atlas::tests::styled_default_produces_non_empty_rects"
+      ],
+      "basis": "fixed source-derived witnesses; NOT Windows-discovered complete inventory or execution proof",
+      "requiredOutcome": "all witnesses discovered as nonignored tests and executed ok in both selections"
+    },
+    {
+      "package": "kiki-runtime",
+      "kind": "lib",
+      "target": "kiki_runtime",
+      "sourcePath": "crates/kiki-runtime/src/supervisor/process.rs",
+      "sourceSha256": "7ef409182da7cce660c717114fe91740d8b90b3d360ea4ea6b8d31b24933470c",
+      "expectedRequiredWitnesses": [
+        "supervisor::process::tests::test_cleanup_failed_managed_start_recovers_poisoned_locks",
+        "supervisor::process::tests::test_start_rio_spawn_failure_resets_state_and_status",
+        "supervisor::process::tests::test_stop_rio_recovers_poisoned_cleanup_locks"
+      ],
+      "basis": "fixed source-derived witnesses; NOT Windows-discovered complete inventory or execution proof",
+      "requiredOutcome": "all witnesses discovered as nonignored tests and executed ok in both selections"
+    },
+    {
+      "package": "kiki-runtime",
+      "kind": "test",
+      "target": "speech_integration",
+      "sourcePath": "crates/kiki-runtime/tests/speech_integration.rs",
+      "sourceSha256": "9cb99a1dc3cfbe83a4a8d92c66955d00bd58c90932fee2aee4537b3c32a1d457",
+      "expectedRequiredWitnesses": [
+        "vosk_integration::f14_atc_role_wav_uses_live_radio_grammar_and_recipient",
+        "vosk_integration::vosk_integration_atc_phrase",
+        "vosk_integration::vosk_integration_silence",
+        "vosk_integration::vosk_wav_atc_request_takeoff",
+        "vosk_integration::vosk_wav_atc_inbound_for_landing",
+        "vosk_integration::vosk_wav_carrier_request_inbound",
+        "vosk_integration::vosk_wav_carrier_tomcat_ball",
+        "vosk_integration::vosk_wav_tanker_abort_refuel",
+        "vosk_integration::vosk_wav_awacs_bogey_dope",
+        "vosk_integration::vosk_wav_crew_ground_power_on",
+        "vosk_integration::vosk_wav_flight_break_right",
+        "vosk_integration::vosk_wav_flight_return_to_base",
+        "vosk_integration::vosk_wav_jtac_ready_to_copy",
+        "vosk_integration::vosk_wav_jtac_bombs_away",
+        "vosk_integration::vosk_wav_crew_request_refueling_two_stage",
+        "vosk_integration::vosk_wav_dynamic_tanker_arco_approaching_for_refuel",
+        "vosk_integration::vosk_wav_dynamic_tanker_arco_colt_approaching_for_refuel",
+        "vosk_integration::vosk_wav_dynamic_tanker_arco_one_one_approaching_for_refuel",
+        "vosk_integration::vosk_wav_dynamic_tanker_arco_colt_one_approaching_for_refuel",
+        "vosk_integration::vosk_wav_dynamic_tanker_arco_one_one_colt_one_one_approaching_for_refuel",
+        "vosk_integration::vosk_wav_dynamic_awacs_magic_request_picture",
+        "vosk_integration::vosk_wav_dynamic_carrier_lincoln_request_inbound",
+        "vosk_integration::vosk_wav_dynamic_flight_colt_close_formation",
+        "vosk_integration::vosk_wav_structured_awacs_request_picture_universal",
+        "vosk_integration::vosk_wav_structured_magic_bogey_dope_universal",
+        "vosk_integration::vosk_wav_structured_flight_close_formation_universal",
+        "vosk_integration::vosk_wav_structured_tower_request_takeoff_universal",
+        "vosk_integration::vosk_wav_structured_tanker_request_refuel_universal",
+        "vosk_integration::vosk_wav_structured_carrier_request_inbound_universal",
+        "vosk_integration::vosk_wav_structured_flight_engage_bandits_universal",
+        "vosk_integration::vosk_wav_structured_flight_attack_air_defenses_universal",
+        "vosk_integration::vosk_e2e_wav_to_dispatch_atc",
+        "vosk_integration::vosk_e2e_wav_to_dispatch_carrier"
+      ],
+      "basis": "fixed source-derived witnesses; NOT Windows-discovered complete inventory or execution proof",
+      "requiredOutcome": "all witnesses discovered as nonignored tests and executed ok in both selections"
+    },
+    {
+      "package": "kiki-core",
+      "kind": "lib",
+      "target": "kiki_core",
+      "sourcePath": "crates/kiki-core/src/paths.rs",
+      "sourceSha256": "e5259831576ec16f7740b5625fbdb96a453f3dd13c917c34802c111040a7c408",
+      "expectedRequiredWitnesses": [
+        "paths::tests::resolves_platform_installed_fallback"
+      ],
+      "basis": "fixed source-derived witnesses; NOT Windows-discovered complete inventory or execution proof",
+      "requiredOutcome": "all witnesses discovered as nonignored tests and executed ok in both selections"
+    },
+    {
+      "package": "kiki-tools",
+      "kind": "lib",
+      "target": "kiki_tools",
+      "sourcePath": "crates/kiki-tools/src/patcher/detection.rs",
+      "sourceSha256": "7b17c7adb0d4bd7d2c998f25856aacf60a4430ecca64e070329a3ed60506d7ed",
+      "expectedRequiredWitnesses": [
+        "patcher::detection::tests::saved_games_base_uses_userprofile",
+        "patcher::detection::tests::first_existing_installation_prefers_candidate_order",
+        "patcher::detection::tests::default_install_candidates_prefer_openbeta_first"
+      ],
+      "basis": "fixed source-derived witnesses; NOT Windows-discovered complete inventory or execution proof",
+      "requiredOutcome": "all witnesses discovered as nonignored tests and executed ok in both selections"
+    },
+    {
+      "package": "kiki-vr",
+      "kind": "lib",
+      "target": "kiki_vr",
+      "sourcePath": "crates/kiki-vr/src/vr_bridge.rs",
+      "sourceSha256": "42e011e1d51ce9d834ea88bce85d46ff56cbb8615aaeb26fd2c48a09620fbe69",
+      "expectedRequiredWitnesses": [
+        "vr_bridge::tests::update_settings_preserves_publisher",
+        "vr_bridge::tests::update_layout_only_writes_visibility_without_atlas",
+        "vr_bridge::tests::tick_transitions_expired_to_dismissing_not_immediate_remove"
+      ],
+      "basis": "fixed source-derived witnesses; NOT Windows-discovered complete inventory or execution proof",
+      "requiredOutcome": "all witnesses discovered as nonignored tests and executed ok in both selections"
+    },
+    {
+      "package": "kiki-headless",
+      "kind": "bin",
+      "target": "kiki-headless",
+      "sourcePath": "crates/kiki-headless/src/main.rs",
+      "sourceSha256": "69743327c3a7c422fc3e504f7bdd945e5f7f6087c83e983eb0a1db7b3f142a4e",
+      "expectedRequiredWitnesses": [
+        "tests::normal_lifecycle_supports_sync_blocking_and_async_wait",
+        "tests::startup_failure_propagates_without_waiting",
+        "tests::simulation_dispatch_awaits_each_scenario_without_normal_services"
+      ],
+      "basis": "fixed source-derived witnesses; NOT Windows-discovered complete inventory or execution proof",
+      "requiredOutcome": "all witnesses discovered as nonignored tests and executed ok in both selections"
+    },
+    {
+      "package": "kiki-desktop",
+      "kind": "bin",
+      "target": "kiki-desktop",
+      "sourcePath": "crates/kiki-desktop/src/bootstrap.rs",
+      "sourceSha256": "bf8be19d39699d91fbb13def8a5509902499d73649790a584bdc395185a52be8",
+      "expectedRequiredWitnesses": [
+        "bootstrap::tests::missing_defaults_and_invalid_values_fail_closed",
+        "bootstrap::tests::save_requires_restart_and_reloads_fresh_mode"
+      ],
+      "basis": "fixed source-derived witnesses; NOT Windows-discovered complete inventory or execution proof",
+      "requiredOutcome": "all witnesses discovered as nonignored tests and executed ok in both selections"
+    }
+  ],
+  "products": [
+    {
+      "package": "kiki-tools",
+      "binary": "kiki-cli",
+      "enabledFeatures": [],
+      "expectedWorkspaceFeatures": {
+        "kiki-tools": [
+          "audio-hardware",
+          "default",
+          "gamepad",
+          "scenario-yaml",
+          "vosk-recognition"
+        ],
+        "kiki-core": [],
+        "kiki-dcs": ["default", "scenario-yaml"],
+        "kiki-runtime": ["audio-hardware", "gamepad", "vosk-recognition"],
+        "kiki-api": [],
+        "kiki-speech": ["vosk-recognition"],
+        "kiki-vr": [],
+        "kiki-vr-compositor": ["default"]
+      }
+    },
+    {
+      "package": "kiki-headless",
+      "binary": "kiki-headless",
+      "enabledFeatures": [],
+      "expectedWorkspaceFeatures": {
+        "kiki-headless": [
+          "audio-hardware",
+          "default",
+          "gamepad",
+          "vosk-recognition"
+        ],
+        "kiki-core": [],
+        "kiki-runtime": ["audio-hardware", "gamepad", "vosk-recognition"],
+        "kiki-api": [],
+        "kiki-dcs": ["default", "scenario-yaml"],
+        "kiki-speech": ["vosk-recognition"],
+        "kiki-vr": [],
+        "kiki-vr-compositor": ["default"]
+      }
+    },
+    {
+      "package": "kiki-desktop",
+      "binary": "kiki-desktop",
+      "enabledFeatures": ["tauri/custom-protocol"],
+      "expectedWorkspaceFeatures": {
+        "kiki-desktop": ["default", "vosk-recognition"],
+        "kiki-core": [],
+        "kiki-runtime": [
+          "audio-hardware",
+          "default",
+          "gamepad",
+          "vosk-recognition"
+        ],
+        "kiki-api": [],
+        "kiki-dcs": ["default", "scenario-yaml"],
+        "kiki-speech": ["vosk-recognition"],
+        "kiki-vr": [],
+        "kiki-vr-compositor": ["default"],
+        "kiki-tools": [
+          "audio-hardware",
+          "default",
+          "gamepad",
+          "scenario-yaml",
+          "vosk-recognition"
+        ]
+      }
+    }
+  ]
+}
