@@ -32,7 +32,7 @@ identities; the table assigns responsibility rather than replacing that inventor
 | Windows native (#386) | Windows process/Job Object behavior, default/native audio/gamepad/Vosk combinations, tools/CLI and headless/native desktop build/startup/cleanup, VR producer/compositor/shared-memory and DirectWrite execution, OpenXR C++ reader smoke | No live DCS, microphone, HOTAS or VR headset requirement for offline checks. A no-op non-Windows placeholder never proves Windows behavior |
 | Apple native (#387) | ARM64 macOS client transport/media execution, offline-native and offline-remote tests, native macOS application and applicable CLI/headless build/startup/cleanup; iOS aarch64 Simulator Rust/Swift/app/library-test compile/link | Simulator execution needs separate boot/audio qualification; physical device, signing and publishing remain separate. Confirm Xcode/SDK/runtime compatibility before selecting runner image |
 | Frontend (#389/#390) | Rio build/tests and desktop Vite/TypeScript build/tests on Linux; scenario-by-scenario portable browser classification | Existing native E2E remains advisory until individually qualified and explicitly promoted |
-| Release (#391) | Clean Windows x86_64 native desktop/CLI/headless and applicable VR/OpenXR artifacts; macOS ARM64 app/CLI/headless; unsigned ARM64 iOS Simulator app/library-test builds, with offline smokes where executable | Persist schedule/manual qualification and diagnostics. Linux Core/CLI/headless release qualification belongs to Linux scope. Full Linux GUI, physical iOS and distribution are outside this batch; Intel Mac remains unsupported under the getting-started guide |
+| Release (#391) | Clean Windows x86_64 native desktop/CLI/headless and applicable VR/OpenXR artifacts; macOS ARM64 app/CLI/headless; unsigned ARM64 iOS Simulator app/library-test builds, with offline smokes where executable | Explicit manual/RC qualification and candidate-bound diagnostics; no recurring heavy schedule. Linux Core/CLI/headless release qualification belongs to Linux scope. Full Linux GUI, physical iOS and distribution are outside this batch; Intel Mac remains unsupported under the getting-started guide |
 
 The manifest must cover every workspace member and every native conditional behavior, including Linux-specific desktop source: assign applicable portable/unit compile/test responsibility, or explicit reviewable exclusion with rationale and follow-up. The absence of a Linux GUI build does not waive existing Linux initialization tests. Hardware-dependent tests are explicit exclusions with owner, reason, alternative evidence and revisit trigger; ignored tests remain visible and cannot silently become passing obligations.
 
@@ -48,7 +48,7 @@ Before removing broad Windows execution, use one representative SHA and matched 
 
 The fixed check display names are `Code Gate` and `Docs Gate`, unique across workflows. Both workflows remain eligible on every PR and default-branch push, including documentation-only changes; no workflow-level path filter hides either result. No merge queue is currently claimed. If introduced, merge_group support and its revision semantics are qualified before enablement.
 
-A bounded selector reads the complete base-to-head changed-path set, including renamed/deleted paths, with explicit base/head identities. It returns a versioned schema with explicit booleans for each known lane and reasons. Unknown paths conservatively select all applicable correctness/native lanes. Shared Cargo/npm manifests/lockfiles, toolchains, build scripts, contracts/codegen, workflow/actions/selectors and manifest changes select all affected consumers/native lanes. Mixed docs/code changes take the union. Docs Gate retains existing hard validators for all changes; coverage/conformance remain advisory.
+A bounded selector reads the complete base-to-head changed-path set, including renamed/deleted paths, with explicit base/head identities. It returns a versioned schema with explicit booleans for each known lane and reasons. Unknown paths conservatively select all applicable ordinary correctness/native lanes. Full Apple qualification and Windows desktop E2E are independent explicit manual/RC workloads, never selected by ordinary changed paths. Shared Cargo/npm manifests/lockfiles, toolchains, build scripts, contracts/codegen, workflow/actions/selectors and manifest changes select all affected consumers/native lanes. Mixed docs/code changes take the union. Docs Gate retains existing hard validators for all changes; coverage/conformance remain advisory.
 
 No missing/empty/base-unavailable/truncated/malformed/unknown-selector-version output may mean an empty selection. Enumeration and selector failures fail the gate; normal unknown paths conservatively select coverage. A lane is allowed to skip only after a successful validated explicit false selection, with recorded reason; advisory status is separate and never an implicit skip. Gate jobs use direct needs for every obligation they assess, run after upstream failures with bounded always-eligible evaluation, and require selection success plus success for every selected required job. Failure, cancellation, absent/unknown result or unexpected skip fails closed. Deliberate unselected skips are accepted only through that selector proof. Retrying qualification cannot discard failed attempts; capture all diagnostics and document any allowed retry semantics.
 
@@ -83,6 +83,14 @@ Unavailable compatible tools remain an execution limitation, not permission to
 omit native qualification.
 
 ### Qualification and promotion
+
+Full Apple qualification and Windows native desktop E2E run only on explicit
+manual or release-candidate requests through independent entrypoints. PRs,
+pushes and recurring schedules do not activate them. Ordinary Code Gate retains
+the full Windows baseline until replacement coverage is accepted. Omitted heavy
+work supplies neither ordinary gate failure nor native-success evidence.
+Manual entrypoint availability does not establish hosted Windows migration,
+current-source native execution or RC clean Release qualification.
 
 Apple promotion requires proven runner/tool availability, actual native test identities executed, app build and owned startup/cleanup, unsigned Simulator compile/link, clean and representative changed-input runs, and forced failure/skip propagation through #384. A compile-only success cannot promote native execution. If unavailable, #387 remains unresolved or requires an explicit umbrella-scope exclusion.
 
@@ -138,7 +146,7 @@ operating documentation and executable inventory together. The inventory and
 coverage guard realize and verify this decision; they do not create a second
 policy owner. Public runtime IPC/schema changes are outside this decision.
 
-Release qualification is persistent scheduled/manual clean build and offline
+Release qualification is persistent explicit manual/RC clean build and offline
 artifact smoke evidence, not a one-time report. Cache experiments remain
 independent of platform delivery; a fixed no-wrapper baseline is valid. Profile
 work coordinates with [#88](https://github.com/ryumiel/kiki/issues/88), without

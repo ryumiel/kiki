@@ -95,31 +95,26 @@ test("qualification requires one owner dispatch with exact revisions and release
     assert.throws(() => validateActivation({ ...value, ...patch }));
 });
 
-test("only the CI caller can reach the owned Apple allocation after authorization", () => {
+test("manual Apple allocation uses trusted dispatch authorization", () => {
   const workflow = readFileSync(
     new URL("../.github/workflows/apple-qualification.yml", import.meta.url),
     "utf8",
   );
   assert.match(workflow, /workflow_call:/);
-  assert.doesNotMatch(workflow, /^ {2}(pull_request|workflow_dispatch):/m);
-  assert.match(workflow, /ACTIVATION_ACTOR: \$\{\{ github.actor \}\}/);
+  assert.match(workflow, /^ {2}workflow_dispatch:/m);
+  assert.doesNotMatch(workflow, /^ {2}(pull_request|push|schedule):/m);
   assert.match(
     workflow,
-    /ACTIVATION_APPROVED_HEAD: \$\{\{ vars.APPLE_QUALIFICATION_HEAD \}\}/,
+    /QUALIFICATION_COST_REVIEWED: \$\{\{ inputs.cost_reviewed \}\}/,
   );
   assert.match(
     workflow,
-    /ACTIVATION_RESOURCE_EVIDENCE: \$\{\{ inputs.resource_evidence \}\}/,
+    /node \.\.\/\.qualification-source\/scripts\/platform-qualification.mjs authorize apple/,
   );
-  assert.match(
-    workflow,
-    /ACTIVATION_APPROVED_EVIDENCE: \$\{\{ vars.APPLE_QUALIFICATION_RESOURCE_EVIDENCE \}\}/,
+  assert(
+    workflow.indexOf("cargo fetch --locked --target x86_64-unknown-linux-gnu") <
+      workflow.indexOf("apple-qualification.mjs harness"),
   );
-  assert.match(
-    workflow,
-    /ACTIVATION_COST_REVIEWED: \$\{\{ inputs.cost_reviewed \}\}/,
-  );
-  assert.match(workflow, /ci-policy\.mjs verify-context/);
   assert.equal((workflow.match(/runs-on: macos-15/g) || []).length, 1);
   assert.doesNotMatch(workflow, /zero_spend_verified/);
   assert.match(workflow, /needs: authorize/);

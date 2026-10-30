@@ -23,15 +23,6 @@ on:
         required: false
         default: ''
         type: string
-      apple_cost_reviewed:
-        description: Owner reviewed fresh usage, bounded cost and possible overage
-        required: true
-        default: false
-        type: boolean
-      resource_evidence:
-        description: Exact dated repository resource-evidence snapshot binding base/source/checkout
-        required: true
-        type: string
 
 permissions:
   contents: read
@@ -63,7 +54,7 @@ jobs:
           fetch-depth: 0
       - uses: ./.github/actions/setup-node
       - name: Test gate and selector policy
-        run: node --test scripts/ci-policy.test.mjs scripts/ci-native-workspace.test.mjs
+        run: node --test scripts/ci-policy.test.mjs scripts/ci-native-workspace.test.mjs scripts/platform-qualification.test.mjs
       - name: Enumerate and select jobs
         id: select
         env:
@@ -407,70 +398,6 @@ jobs:
       - name: Simulate transcripts
         run: npm run simulate:transcripts
 
-  e2e:
-    name: Desktop E2E (Playwright)
-    needs: [select, rust]
-    runs-on: [self-hosted, Windows, X64]
-    timeout-minutes: 30
-    continue-on-error: true
-    env:
-      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: link.exe
-      E2E_CDP_TIMEOUT_MS: "300000"
-      CI: "true"
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
-          fetch-depth: 0
-          clean: false
-
-      - name: Add Git bash to PATH
-        shell: pwsh
-        run: echo "C:\Program Files\Git\bin" >> $env:GITHUB_PATH
-
-      - uses: ./.github/actions/setup-node
-        with:
-          cache-dependency-path: desktop/package-lock.json
-
-      - name: Preserve data and prepare native workspace
-        shell: pwsh
-        run: node scripts/ci-native-workspace.mjs --prepare-e2e
-
-      - name: Restore LFS cache
-        uses: ./.github/actions/restore-lfs-cache
-
-      - uses: ./.github/actions/setup-rust
-
-      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
-
-      - name: Install tauri-cli
-        run: cargo install tauri-cli@2.10.1 --locked
-
-      - name: Install desktop dependencies
-        run: npm ci
-        working-directory: desktop
-
-      - name: Install Playwright Chromium
-        run: npx --no-install playwright install chromium
-        working-directory: desktop
-
-      - name: Refuse existing native data before launch
-        shell: pwsh
-        run: node scripts/ci-native-workspace.mjs --check-only "$env:KIKI_DATA_DIR"
-
-      - name: Run e2e tests
-        id: e2e
-        run: npm run test:e2e
-        working-directory: desktop
-
-      - name: Upload test results
-        if: always() && steps.e2e.outcome == 'failure'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: playwright-results
-          path: desktop/test-results/
-          retention-days: 7
-
   desktop-ipc-boundary:
     needs: [select]
     if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['desktop-ipc-boundary'].selected }}
@@ -487,26 +414,13 @@ jobs:
       - name: Check desktop IPC boundary
         run: node scripts/check-desktop-ipc-boundary.mjs
 
-  apple:
-    name: Apple native workload
-    needs: [select]
-    if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes.apple.selected }}
-    permissions:
-      contents: read
-      pull-requests: read
-    uses: ./.github/workflows/apple-qualification.yml
-    with:
-      context: ${{ needs.select.outputs.context }}
-      cost_reviewed: ${{ inputs.apple_cost_reviewed || false }}
-      resource_evidence: ${{ inputs.resource_evidence || '' }}
-
   code-gate:
     permissions:
       contents: read
       pull-requests: read
     name: Code Gate
     if: ${{ always() }}
-    needs: [select, hydrate-lfs, style, rust, typescript-tests, desktop-tests, contract-validation, desktop-ipc-boundary, apple]
+    needs: [select, hydrate-lfs, style, rust, typescript-tests, desktop-tests, contract-validation, desktop-ipc-boundary]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
