@@ -21,8 +21,8 @@ Workflow below.
 
 The controlled [Apple Qualification workflow](../../.github/workflows/apple-qualification.yml)
 provides #387's ARM64 native workload as a reusable job directly needed by
-Code Gate. The call graph does not complete the separate #385 ownership/expected
-membership guard integration or establish the remaining promotion evidence.
+Code Gate. Its desktop-test adapter consumes the reviewed #385 ownership guard;
+full native ownership integration and representative promotion evidence remain pending.
 It allocates a standard `macos-15` runner only after explicit execution-owner
 resource inputs. Before each attempt, check fresh included compute usage, record
 the job counts and timeout-based cost, and flag likely overage. The workflow has
@@ -121,8 +121,14 @@ configuration. Matching compiler and feature-tree records own that distinction;
 offline peer driver remains ignored in ordinary harness execution and runs under
 both full Unix and TCP Rio journeys. The separate live cloud/physical CPAL driver
 is an explicit offline exclusion, revisited with physical qualification. This
-discovery feeds #385's single ownership manifest; it does not replace that guard's
-expected-identity and source-coverage checks.
+discovery and outcomes are checked against the fixed 223 expected identities in
+the single `scripts/ci-lanes.json` manifest owned by #385. The adapter derives configuration
+from the actual Cargo invocation, current target metadata and compiler records;
+the verified CI caller supplies the independent tested-checkout SHA. Removed
+members, changed feature contexts and unowned ignores fail the shared guard.
+Its desktop-test result explicitly retains `laneQualified:false`. Product
+lifecycle/external journeys and iOS compile/link still need shared-manifest
+adapters; their existing workload assertions remain required.
 
 Native application evidence separately builds the macOS app, CLI and headless
 binaries. The [lifecycle smoke](../../scripts/apple-native-smoke.mjs) allocates
@@ -153,9 +159,12 @@ host/SDK/runtime, selected-versus-system toolchain consistency,
 missing-suite/outcome, failed/ignored-test, timeout and cleanup regression checks.
 These portable controller tests do not establish native execution. Inspect the
 actual native run before any promotion. Code Gate failure/skip propagation needs
-representative call-graph qualification, and #385's actual shared membership/ownership
-guard must be integrated before promotion. The adapter must consume that reviewed
-API; no duplicate Apple manifest or passing placeholder supplies ownership coverage.
+representative call-graph qualification. Full Apple ownership integration still
+requires #385's product/lifecycle/external and iOS compile/link contracts. The
+current desktop-test adapter cannot grant full-lane qualification. Run
+`node --test scripts/apple-coverage.test.mjs scripts/ci-coverage.test.mjs` for
+fixed-membership, actual-configuration and ownership regression checks; historical
+fixture acceptance supplies no current native execution credit.
 
 ---
 

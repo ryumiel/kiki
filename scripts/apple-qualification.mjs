@@ -5,6 +5,11 @@ import { arch, platform } from "node:os";
 import { dirname, isAbsolute, join, posix, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { runOwnedCommand } from "./apple-command.mjs";
+import {
+  desktopTestBuildArgs,
+  validateDesktopCoverage,
+} from "./apple-coverage.mjs";
+import { loadOwnership } from "./ci-coverage.mjs";
 
 export const MAC_TARGET = "aarch64-apple-darwin";
 export const IOS_TARGET = "aarch64-apple-ios-sim";
@@ -282,7 +287,12 @@ export function desktopTestArtifact(text) {
 // exclusive in a sibling directory, so it cannot adopt harness fixture evidence.
 export async function captureHarness(
   output,
-  args = ["--test", "scripts/apple-qualification.test.mjs"],
+  args = [
+    "--test",
+    "scripts/apple-qualification.test.mjs",
+    "scripts/apple-coverage.test.mjs",
+    "scripts/ci-coverage.test.mjs",
+  ],
 ) {
   assert(
     typeof output === "string" && isAbsolute(output),
@@ -356,6 +366,7 @@ async function main() {
   mkdirSync(diagnostics); // Exclusive: never reuse old evidence.
   const report = {
     version: 1,
+    laneQualified: false,
     checkout: "",
     runner: {
       os: process.env.RUNNER_OS,
@@ -433,6 +444,11 @@ async function main() {
     report.checkout = (
       await run("checkout", "git", ["rev-parse", "HEAD"])
     ).trim();
+    assert.equal(
+      process.env.APPLE_EXPECTED_CHECKOUT,
+      report.checkout,
+      "CI caller tested checkout differs from actual Apple checkout",
+    );
     assert.equal(
       await run("tracked-inputs", "git", [
         "status",
@@ -534,17 +550,8 @@ async function main() {
       "-e",
       "features",
     ]);
-    const build = await run("macos-test-build", "cargo", [
-      "test",
-      "--locked",
-      "-p",
-      "kiki-desktop",
-      "--bin",
-      "kiki-desktop",
-      "--no-default-features",
-      "--no-run",
-      "--message-format=json",
-    ]);
+    const ownership = loadOwnership(root);
+    const build = await run("macos-test-build", "cargo", desktopTestBuildArgs);
     const test = desktopTestArtifact(build);
     const inventory = parseTests(
       await run("macos-test-inventory", test, ["--list", "--format=terse"]),
@@ -565,6 +572,17 @@ async function main() {
         "--color=never",
         "--test-threads=1",
       ]),
+    );
+    report.desktopCoverage = validateDesktopCoverage(
+      ownership,
+      {
+        args: desktopTestBuildArgs,
+        compilerMessages: build,
+        checkout: report.checkout,
+        inventory,
+        outcomes,
+      },
+      process.env.APPLE_EXPECTED_CHECKOUT,
     );
     report.macosTests = {
       target: MAC_TARGET,

@@ -1,0 +1,1102 @@
+{
+  "version": 1,
+  "configurations": [
+    {
+      "id": "windows-workspace",
+      "lane": "windows-native",
+      "target": "x86_64-pc-windows-msvc",
+      "packages": [
+        "kiki-core",
+        "kiki-test-util",
+        "kiki-speech",
+        "kiki-dcs",
+        "kiki-api",
+        "kiki-runtime",
+        "kiki-vr",
+        "kiki-vr-compositor",
+        "kiki-tools",
+        "kiki-desktop",
+        "kiki-headless"
+      ],
+      "defaultFeatures": true,
+      "enabledFeatures": [],
+      "profile": "test",
+      "cargoTargets": [
+        {
+          "package": "kiki-core",
+          "kind": ["lib"],
+          "name": "kiki_core",
+          "test": true,
+          "doctest": true,
+          "requiredFeatures": []
+        },
+        {
+          "package": "kiki-test-util",
+          "kind": ["lib"],
+          "name": "kiki_test_util",
+          "test": true,
+          "doctest": true,
+          "requiredFeatures": []
+        },
+        {
+          "package": "kiki-speech",
+          "kind": ["lib"],
+          "name": "kiki_speech",
+          "test": true,
+          "doctest": true,
+          "requiredFeatures": []
+        },
+        {
+          "package": "kiki-speech",
+          "kind": ["test"],
+          "name": "vosk_build_support",
+          "test": true,
+          "doctest": false,
+          "requiredFeatures": []
+        },
+        {
+          "package": "kiki-speech",
+          "kind": ["custom-build"],
+          "name": "build-script-build",
+          "test": false,
+          "doctest": false,
+          "requiredFeatures": []
+        },
+        {
+          "package": "kiki-dcs",
+          "kind": ["lib"],
+          "name": "kiki_dcs",
+          "test": true,
+          "doctest": true,
+          "requiredFeatures": []
+        },
+        {
+          "package": "kiki-dcs",
+          "kind": ["example"],
+          "name": "gauge_capture",
+          "test": false,
+          "doctest": false,
+          "requiredFeatures": []
+        },
+        {
+          "package": "kiki-dcs",
+          "kind": ["test"],
+          "name": "jester_integration",
+          "test": true,
+          "doctest": false,
+          "requiredFeatures": []
+        },
+        {
+          "package": "kiki-dcs",
+          "kind": ["test"],
+          "name": "vaicom_integration",
+          "test": true,
+          "doctest": false,
+          "requiredFeatures": []
+        },
+        {
+          "package": "kiki-dcs",
+          "kind": ["custom-build"],
+          "name": "build-script-build",
+          "test": false,
+          "doctest": false,
+          "requiredFeatures": []
+        },
+        {
+          "package": "kiki-api",
+          "kind": ["lib"],
+          "name": "kiki_api",
+          "test": true,
+          "doctest": true,
+          "requiredFeatures": []
+        },
+        {
+          "package": "kiki-api",
+          "kind": ["test"],
+          "name": "stream_integration",
+          "test": true,
+          "doctest": false,
+          "requiredFeatures": []
+        },
+        {
+          "package": "kiki-runtime",
+          "kind": ["lib"],
+          "name": "kiki_runtime",
+          "test": true,
+          "doctest": true,
+          "requiredFeatures": []
+        },
+        {
+          "package": "kiki-runtime",
+          "kind": ["example"],
+          "name": "replay_gauges",
+          "test": false,
+          "doctest": false,
+          "requiredFeatures": []
+        },
+        {
+          "package": "kiki-runtime",
+          "kind": ["test"],
+          "name": "speech_integration",
+          "test": true,
+          "doctest": false,
+          "requiredFeatures": []
+        },
+        {
+          "package": "kiki-vr",
+          "kind": ["lib"],
+          "name": "kiki_vr",
+          "test": true,
+          "doctest": true,
+          "requiredFeatures": []
+        },
+        {
+          "package": "kiki-vr",
+          "kind": ["test"],
+          "name": "integration_pipeline",
+          "test": true,
+          "doctest": false,
+          "requiredFeatures": []
+        },
+        {
+          "package": "kiki-vr-compositor",
+          "kind": ["lib"],
+          "name": "kiki_vr_compositor",
+          "test": true,
+          "doctest": true,
+          "requiredFeatures": []
+        },
+        {
+          "package": "kiki-vr-compositor",
+          "kind": ["bin"],
+          "name": "preview",
+          "test": true,
+          "doctest": false,
+          "requiredFeatures": []
+        },
+        {
+          "package": "kiki-vr-compositor",
+          "kind": ["example"],
+          "name": "egui_wgpu_smoke",
+          "test": false,
+          "doctest": false,
+          "requiredFeatures": []
+        },
+        {
+          "package": "kiki-vr-compositor",
+          "kind": ["test"],
+          "name": "directwrite_png",
+          "test": true,
+          "doctest": false,
+          "requiredFeatures": []
+        },
+        {
+          "package": "kiki-vr-compositor",
+          "kind": ["test"],
+          "name": "integration",
+          "test": true,
+          "doctest": false,
+          "requiredFeatures": []
+        },
+        {
+          "package": "kiki-tools",
+          "kind": ["lib"],
+          "name": "kiki_tools",
+          "test": true,
+          "doctest": true,
+          "requiredFeatures": []
+        },
+        {
+          "package": "kiki-tools",
+          "kind": ["bin"],
+          "name": "dcs-backup",
+          "test": true,
+          "doctest": false,
+          "requiredFeatures": []
+        },
+        {
+          "package": "kiki-tools",
+          "kind": ["bin"],
+          "name": "dcs-patcher",
+          "test": true,
+          "doctest": false,
+          "requiredFeatures": []
+        },
+        {
+          "package": "kiki-tools",
+          "kind": ["bin"],
+          "name": "kiki-cli",
+          "test": true,
+          "doctest": false,
+          "requiredFeatures": []
+        },
+        {
+          "package": "kiki-tools",
+          "kind": ["bin"],
+          "name": "terrain-preset-export",
+          "test": true,
+          "doctest": false,
+          "requiredFeatures": []
+        },
+        {
+          "package": "kiki-tools",
+          "kind": ["bin"],
+          "name": "vaicom-live-test",
+          "test": true,
+          "doctest": false,
+          "requiredFeatures": []
+        },
+        {
+          "package": "kiki-tools",
+          "kind": ["test"],
+          "name": "backup_integration",
+          "test": true,
+          "doctest": false,
+          "requiredFeatures": []
+        },
+        {
+          "package": "kiki-tools",
+          "kind": ["test"],
+          "name": "vaicom_live_test",
+          "test": true,
+          "doctest": false,
+          "requiredFeatures": []
+        },
+        {
+          "package": "kiki-desktop",
+          "kind": ["staticlib", "cdylib", "rlib"],
+          "name": "kiki_desktop_lib",
+          "test": true,
+          "doctest": true,
+          "requiredFeatures": []
+        },
+        {
+          "package": "kiki-desktop",
+          "kind": ["bin"],
+          "name": "kiki-desktop",
+          "test": true,
+          "doctest": false,
+          "requiredFeatures": []
+        },
+        {
+          "package": "kiki-desktop",
+          "kind": ["custom-build"],
+          "name": "build-script-build",
+          "test": false,
+          "doctest": false,
+          "requiredFeatures": []
+        },
+        {
+          "package": "kiki-headless",
+          "kind": ["bin"],
+          "name": "kiki-headless",
+          "test": true,
+          "doctest": false,
+          "requiredFeatures": []
+        }
+      ],
+      "resolvedWorkspaceFeatures": null
+    },
+    {
+      "id": "linux-source-platform",
+      "lane": "linux-portable",
+      "target": "x86_64-unknown-linux-gnu",
+      "packages": ["kiki-desktop"],
+      "defaultFeatures": false,
+      "enabledFeatures": [],
+      "profile": "test",
+      "cargoTargets": [],
+      "resolvedWorkspaceFeatures": null
+    },
+    {
+      "id": "apple-macos-desktop-tests",
+      "lane": "apple-native",
+      "target": "aarch64-apple-darwin",
+      "packages": ["kiki-desktop"],
+      "defaultFeatures": false,
+      "enabledFeatures": [],
+      "profile": "test",
+      "cargoTargets": [
+        {
+          "package": "kiki-desktop",
+          "kind": ["bin"],
+          "name": "kiki-desktop",
+          "test": true,
+          "doctest": false,
+          "requiredFeatures": []
+        }
+      ],
+      "resolvedWorkspaceFeatures": [
+        {
+          "package": "kiki-core",
+          "kind": ["lib"],
+          "name": "kiki_core",
+          "context": "build",
+          "features": []
+        },
+        {
+          "package": "kiki-speech",
+          "kind": ["custom-build"],
+          "name": "build-script-build",
+          "context": "build",
+          "features": ["vosk-recognition"]
+        },
+        {
+          "package": "kiki-dcs",
+          "kind": ["custom-build"],
+          "name": "build-script-build",
+          "context": "build",
+          "features": ["default", "scenario-yaml"]
+        },
+        {
+          "package": "kiki-dcs",
+          "kind": ["lib"],
+          "name": "kiki_dcs",
+          "context": "build",
+          "features": ["default", "scenario-yaml"]
+        },
+        {
+          "package": "kiki-speech",
+          "kind": ["lib"],
+          "name": "kiki_speech",
+          "context": "build",
+          "features": ["vosk-recognition"]
+        },
+        {
+          "package": "kiki-api",
+          "kind": ["lib"],
+          "name": "kiki_api",
+          "context": "build",
+          "features": []
+        },
+        {
+          "package": "kiki-vr-compositor",
+          "kind": ["lib"],
+          "name": "kiki_vr_compositor",
+          "context": "build",
+          "features": ["default"]
+        },
+        {
+          "package": "kiki-desktop",
+          "kind": ["custom-build"],
+          "name": "build-script-build",
+          "context": "build",
+          "features": []
+        },
+        {
+          "package": "kiki-tools",
+          "kind": ["lib"],
+          "name": "kiki_tools",
+          "context": "build",
+          "features": ["default", "scenario-yaml"]
+        },
+        {
+          "package": "kiki-vr",
+          "kind": ["lib"],
+          "name": "kiki_vr",
+          "context": "build",
+          "features": []
+        },
+        {
+          "package": "kiki-runtime",
+          "kind": ["lib"],
+          "name": "kiki_runtime",
+          "context": "build",
+          "features": [
+            "audio-hardware",
+            "default",
+            "gamepad",
+            "vosk-recognition"
+          ]
+        },
+        {
+          "package": "kiki-desktop",
+          "kind": ["staticlib", "cdylib", "rlib"],
+          "name": "kiki_desktop_lib",
+          "context": "build",
+          "features": []
+        },
+        {
+          "package": "kiki-desktop",
+          "kind": ["bin"],
+          "name": "kiki-desktop",
+          "context": "test",
+          "features": []
+        }
+      ]
+    },
+    {
+      "id": "apple-ios-library-tests",
+      "lane": "apple-native",
+      "target": "aarch64-apple-ios-sim",
+      "packages": ["kiki-desktop"],
+      "defaultFeatures": false,
+      "enabledFeatures": [],
+      "profile": "test",
+      "cargoTargets": [
+        {
+          "package": "kiki-desktop",
+          "kind": ["staticlib", "cdylib", "rlib"],
+          "name": "kiki_desktop_lib",
+          "test": true,
+          "doctest": true,
+          "requiredFeatures": []
+        }
+      ],
+      "resolvedWorkspaceFeatures": null
+    },
+    {
+      "id": "linux-portable-coverage",
+      "lane": "linux-portable",
+      "target": "x86_64-unknown-linux-gnu",
+      "packages": [
+        "kiki-core",
+        "kiki-api",
+        "kiki-dcs",
+        "kiki-speech",
+        "kiki-runtime",
+        "kiki-headless",
+        "kiki-test-util"
+      ],
+      "defaultFeatures": false,
+      "enabledFeatures": [],
+      "profile": "test",
+      "cargoTargets": [],
+      "resolvedWorkspaceFeatures": null
+    },
+    {
+      "id": "apple-macos-products",
+      "lane": "apple-native",
+      "target": "aarch64-apple-darwin",
+      "packages": ["kiki-desktop", "kiki-tools", "kiki-headless"],
+      "defaultFeatures": true,
+      "enabledFeatures": [],
+      "profile": "dev",
+      "cargoTargets": [],
+      "resolvedWorkspaceFeatures": null
+    }
+  ],
+  "obligations": [
+    {
+      "id": "windows-workspace",
+      "configuration": "windows-workspace",
+      "kind": "rust-tests",
+      "cargoTarget": null,
+      "sourceAnchors": [
+        {
+          "path": "crates/kiki-core/src/paths.rs",
+          "platform": "windows"
+        },
+        {
+          "path": "crates/kiki-desktop/src/commands/vr.rs",
+          "platform": "windows"
+        },
+        {
+          "path": "crates/kiki-desktop/src/main.rs",
+          "platform": "windows"
+        },
+        {
+          "path": "crates/kiki-desktop/src/wiring.rs",
+          "platform": "windows"
+        },
+        {
+          "path": "crates/kiki-headless/src/main.rs",
+          "platform": "windows"
+        },
+        {
+          "path": "crates/kiki-runtime/src/settings.rs",
+          "platform": "windows"
+        },
+        {
+          "path": "crates/kiki-runtime/src/supervisor/process.rs",
+          "platform": "windows"
+        },
+        {
+          "path": "crates/kiki-runtime/src/tool_bridge.rs",
+          "platform": "windows"
+        },
+        {
+          "path": "crates/kiki-runtime/src/wiring.rs",
+          "platform": "windows"
+        },
+        {
+          "path": "crates/kiki-tools/src/bin/vaicom_patcher.rs",
+          "platform": "windows"
+        },
+        {
+          "path": "crates/kiki-tools/src/patcher/backup.rs",
+          "platform": "windows"
+        },
+        {
+          "path": "crates/kiki-tools/src/patcher/detection.rs",
+          "platform": "windows"
+        },
+        {
+          "path": "crates/kiki-tools/src/patcher/operations.rs",
+          "platform": "windows"
+        },
+        {
+          "path": "crates/kiki-tools/src/patcher/state.rs",
+          "platform": "windows"
+        },
+        {
+          "path": "crates/kiki-vr-compositor/src/atlas.rs",
+          "platform": "windows"
+        },
+        {
+          "path": "crates/kiki-vr-compositor/src/bin/preview.rs",
+          "platform": "windows"
+        },
+        {
+          "path": "crates/kiki-vr-compositor/src/lib.rs",
+          "platform": "windows"
+        },
+        {
+          "path": "crates/kiki-vr-compositor/src/preview/mod.rs",
+          "platform": "windows"
+        },
+        {
+          "path": "crates/kiki-vr-compositor/tests/directwrite_png.rs",
+          "platform": "windows"
+        },
+        {
+          "path": "crates/kiki-vr-compositor/tests/integration.rs",
+          "platform": "windows"
+        },
+        {
+          "path": "crates/kiki-vr/src/lib.rs",
+          "platform": "windows"
+        },
+        {
+          "path": "crates/kiki-vr/src/vr_bridge.rs",
+          "platform": "windows"
+        }
+      ],
+      "featureOwners": [
+        "kiki-speech/default",
+        "kiki-speech/vosk-recognition",
+        "kiki-dcs/default",
+        "kiki-dcs/scenario-yaml",
+        "kiki-runtime/audio-hardware",
+        "kiki-runtime/default",
+        "kiki-runtime/gamepad",
+        "kiki-runtime/vosk-recognition",
+        "kiki-vr-compositor/default",
+        "kiki-vr-compositor/shmem",
+        "kiki-tools/default",
+        "kiki-tools/scenario-yaml",
+        "kiki-desktop/default",
+        "kiki-desktop/vosk-recognition",
+        "kiki-headless/audio-hardware",
+        "kiki-headless/default",
+        "kiki-headless/gamepad",
+        "kiki-headless/vosk-recognition"
+      ],
+      "expectedTests": null,
+      "requiredFamilies": [],
+      "evidence": {
+        "state": "pending",
+        "reason": "Retained broad Windows CI source .github/workflows/ci.yml. #386 must contribute exact matched harness inventory/outcomes; metadata ownership is not execution qualification."
+      }
+    },
+    {
+      "id": "linux-source-platform",
+      "configuration": "linux-source-platform",
+      "kind": "source-tests",
+      "cargoTarget": null,
+      "sourceAnchors": [
+        {
+          "path": "crates/kiki-desktop/src/platform.rs",
+          "platform": "linux"
+        }
+      ],
+      "featureOwners": [],
+      "expectedTests": [
+        "tests::test_wsl_detection_microsoft",
+        "tests::test_wsl_detection_wsl",
+        "tests::test_wsl_detection_native",
+        "tests::test_wsl_detection_empty",
+        "tests::test_tray_functional_with_dbus",
+        "tests::test_tray_functional_without_dbus",
+        "tests::test_is_wsl_smoke"
+      ],
+      "requiredFamilies": [],
+      "evidence": {
+        "state": "pending",
+        "reason": "Standalone existing source unit suite; actual Linux rustc test execution remains #385 work, not GUI qualification."
+      }
+    },
+    {
+      "id": "apple-macos-desktop-tests",
+      "configuration": "apple-macos-desktop-tests",
+      "kind": "rust-tests",
+      "cargoTarget": {
+        "package": "kiki-desktop",
+        "kind": ["bin"],
+        "name": "kiki-desktop",
+        "test": true,
+        "doctest": false,
+        "requiredFeatures": []
+      },
+      "sourceAnchors": [
+        {
+          "path": "crates/kiki-desktop/src/bootstrap.rs",
+          "platform": "macos"
+        },
+        {
+          "path": "crates/kiki-desktop/src/client.rs",
+          "platform": "macos"
+        },
+        {
+          "path": "crates/kiki-desktop/src/client_transport.rs",
+          "platform": "macos"
+        },
+        {
+          "path": "crates/kiki-desktop/src/error.rs",
+          "platform": "macos"
+        },
+        {
+          "path": "crates/kiki-desktop/src/main.rs",
+          "platform": "macos"
+        },
+        {
+          "path": "crates/kiki-desktop/src/native_client.rs",
+          "platform": "macos"
+        },
+        {
+          "path": "crates/kiki-desktop/src/native_media.rs",
+          "platform": "macos"
+        }
+      ],
+      "featureOwners": [
+        "kiki-dcs/default",
+        "kiki-dcs/scenario-yaml",
+        "kiki-runtime/audio-hardware",
+        "kiki-runtime/default",
+        "kiki-runtime/gamepad",
+        "kiki-runtime/vosk-recognition",
+        "kiki-speech/vosk-recognition",
+        "kiki-tools/default",
+        "kiki-tools/scenario-yaml",
+        "kiki-vr-compositor/default"
+      ],
+      "expectedTests": [
+        "audio_status::export_bindings_audiostatussnapshot",
+        "audio_status::tests::accepts_current_metadata_and_rejects_stale_owner_work",
+        "audio_status::tests::invalid_metadata_is_unavailable_without_inventing_native_state",
+        "audio_status::tests::invalid_or_paused_observations_clear_prior_truth",
+        "bootstrap::export_bindings_bootstrapsnapshot",
+        "bootstrap::export_bindings_deploymentmode",
+        "bootstrap::tests::dangling_config_symlink_is_not_treated_as_missing",
+        "bootstrap::tests::failed_save_keeps_running_mode_and_has_no_pending_claim",
+        "bootstrap::tests::missing_defaults_and_invalid_values_fail_closed",
+        "bootstrap::tests::mode_change_closes_client_and_repeated_launch_reloads_persisted_choice",
+        "bootstrap::tests::parallel_fixtures_preserve_siblings_during_cleanup",
+        "bootstrap::tests::save_requires_restart_and_reloads_fresh_mode",
+        "bootstrap::tests::unreadable_configuration_is_a_visible_error",
+        "client::export_bindings_clientsnapshot",
+        "client::tests::connect_replaces_with_fresh_hello_and_fences_retired_snapshots_without_start",
+        "client::tests::connect_validates_before_storage_and_preserves_current_worker_on_failure",
+        "client::tests::each_readiness_requirement_independently_denies_start_and_ptt",
+        "client::tests::end_after_actual_worker_exit_is_idempotent_and_reaps_before_recovery",
+        "client::tests::explicit_start_does_not_require_provider_readiness",
+        "client::tests::fixture_operation_is_idempotent_and_ptt_is_explicit",
+        "client::tests::general_uses_bound_mode_without_core_and_unknown_mode_denies_controls",
+        "client::tests::malformed_endpoint_has_no_worker_device_inventory_or_socket_traffic",
+        "client::tests::production_device_inventory_does_not_authorize_service_or_start",
+        "client::tests::production_is_unavailable_and_runtime_commands_are_denied",
+        "client::tests::training_uses_bound_mode_without_core",
+        "client_transport::client_endpoint::tests::explicit_endpoint_rejects_each_invalid_dimension",
+        "client_transport::client_endpoint::tests::explicit_tcp_accepts_numeric_addresses_and_absence_preserves_unix",
+        "client_transport::client_endpoint::tests::non_utf8_endpoint_is_invalid_instead_of_absent",
+        "client_transport::client_transport_live_training_driver::live_desktop_training_driver",
+        "client_transport::client_transport_offline_peer_driver::offline_native_peer_driver",
+        "client_transport::tests::absent_rio_recovers_then_only_explicit_start_begins_operation",
+        "client_transport::tests::accepted_revoked_media_readiness_keeps_fault_visible_and_capture_off",
+        "client_transport::tests::actual_socket_hello_media_ready_and_start_precede_capture",
+        "client_transport::tests::admitted_capture_sends_contiguous_full_frames_before_exact_release",
+        "client_transport::tests::admitted_press_starts_next_transcript_group_even_after_early_release",
+        "client_transport::tests::changed_status_mode_disconnects_and_reconnect_starts_unknown",
+        "client_transport::tests::command_capacity_is_distinct_from_disconnected_worker",
+        "client_transport::tests::denied_press_preserves_pending_transcript_identity",
+        "client_transport::tests::end_does_not_renew_readiness_after_device_cleanup_failure",
+        "client_transport::tests::end_renews_sent_initial_readiness_without_accepting_old_ack",
+        "client_transport::tests::end_renews_wholly_unsent_initial_readiness",
+        "client_transport::tests::failed_device_cleanup_keeps_owner_and_blocks_reattachment",
+        "client_transport::tests::failed_output_interruption_cannot_admit_successor_press",
+        "client_transport::tests::general_handshake_projects_applicability_with_integral_wire_numbers",
+        "client_transport::tests::general_peer_failure_interruption_end_and_fresh_start_preserve_authority",
+        "client_transport::tests::generation_done_waits_for_measured_drain_and_retired_audio_stays_silent",
+        "client_transport::tests::held_upload_backpressure_aborts_without_release_or_successor_audio",
+        "client_transport::tests::invalid_handshakes_never_prepare_media",
+        "client_transport::tests::late_accepted_ready_cannot_override_newer_revocation",
+        "client_transport::tests::live_ordinary_cancellation_replies_remain_valid",
+        "client_transport::tests::live_outcomes_query_rejects_ordinary_reply",
+        "client_transport::tests::live_outcomes_snapshot_rejects_wrong_operation_identity",
+        "client_transport::tests::one_dimensional_final_count_mismatch_aborts_without_complete",
+        "client_transport::tests::oversized_transcript_is_rejected_before_snapshot_admission",
+        "client_transport::tests::panicked_worker_cleanup_failure_survives_repeated_end",
+        "client_transport::tests::partially_transmitted_control_line_finishes_before_end",
+        "client_transport::tests::provider_status_never_hides_revoked_media_readiness",
+        "client_transport::tests::queued_press_preserves_pending_transcript_identity",
+        "client_transport::tests::queued_start_deadline_revokes_attachment_and_fails_waiter",
+        "client_transport::tests::refined_transcript_role_rejects_non_training_attachment",
+        "client_transport::tests::rejected_hello_version_never_admits_media",
+        "client_transport::tests::rejected_nonempty_and_unexpected_empty_replies_revoke_the_operation",
+        "client_transport::tests::release_while_press_pending_commits_empty_without_opening_microphone",
+        "client_transport::tests::repeated_acknowledged_end_drops_wholly_unsent_query_metadata",
+        "client_transport::tests::repeated_end_retains_original_unsent_line_until_acknowledged",
+        "client_transport::tests::retired_completions_require_known_id_kind_and_outcomes_identity",
+        "client_transport::tests::retired_media_keeps_causal_disconnect_reason_through_final_end",
+        "client_transport::tests::saturated_media_is_purged_for_end_without_truncating_a_partial_line",
+        "client_transport::tests::sent_outcomes_snapshot_after_another_end_keeps_attachment",
+        "client_transport::tests::sent_retirement_keeps_its_queued_deadline",
+        "client_transport::tests::sent_retirements_count_against_control_admission",
+        "client_transport::tests::server_silence_revokes_attachment_without_replay",
+        "client_transport::tests::stop_flag_does_not_authorize_finished_cleanup",
+        "client_transport::tests::successful_press_reply_for_wrong_operation_disconnects",
+        "client_transport::tests::tcp_failed_connect_keeps_media_unallocated",
+        "client_transport::tests::tcp_incompatible_version_never_prepares_media_and_explains_update",
+        "client_transport::tests::tcp_worker_orders_hello_start_capture_release_playback_and_end",
+        "client_transport::tests::training_failure_guidance_identifies_the_service_and_explicit_restart",
+        "client_transport::tests::training_runtime_failure_guidance_survives_ordinary_status",
+        "client_transport::tests::transcript_partials_replace_one_stable_message_until_final",
+        "client_transport::tests::transcript_roles_and_identity_survive_bounded_rotation",
+        "client_transport::tests::unsafe_socket_mode_sends_no_bytes",
+        "client_transport::tests::urgent_end_consumes_original_acknowledgement_after_local_revocation",
+        "client_transport::tests::urgent_end_consumes_sent_outcomes_snapshot_after_local_revocation",
+        "client_transport::tests::validated_transcript_preserves_full_text_at_schema_limit",
+        "commands::audio::tests::test_resolve_voice_path_returns_error_for_nonexistent_id",
+        "commands::session_events::tests::empty_dir_returns_empty_vec",
+        "commands::session_events::tests::filter_by_kind_error",
+        "commands::session_events::tests::filter_by_kind_tool_executed",
+        "commands::session_events::tests::limit_is_capped_at_five_hundred",
+        "commands::session_events::tests::pagination_offset_and_limit",
+        "commands::session_events::tests::parses_error_event",
+        "commands::session_events::tests::parses_tool_executed_event",
+        "commands::session_events::tests::production_reader_never_queries_legacy_session_logs",
+        "commands::session_events::tests::production_reader_reports_line_io_errors_without_partial_success",
+        "commands::session_events::tests::production_reader_reports_unavailable_and_non_directory_paths",
+        "commands::session_events::tests::production_reader_retrieves_event_logger_records_after_drop",
+        "commands::session_events::tests::search_filters_by_intent",
+        "commands::session_events::tests::skips_malformed_lines",
+        "commands::session_events::tests::test_session_id_filter",
+        "commands::session_events::tests::test_skip_then_collect_pagination",
+        "commands::session_events::tests::zero_limit_returns_empty_only_after_reading_accessible_directory",
+        "commands::status::tests::comms_payload_maps_populated_comms",
+        "commands::status::tests::comms_payload_normalizes_absent_comms_to_empty_shape",
+        "commands::status::tests::connectivity_payload_maps_runtime_snapshot",
+        "commands::status::tests::flight_context_payload_maps_runtime_snapshot",
+        "env_config::tests::config_file_label_mapping",
+        "env_config::tests::config_key_info_serializes",
+        "env_config::tests::field_spec_type_label_mapping",
+        "error::export_bindings_desktoperrorcode",
+        "error::export_bindings_desktoperrorkind",
+        "error::tests::audio_error_codes_serialize_to_expected_wire_strings",
+        "error::tests::bootstrap_error_to_io_error_preserves_kind_and_message",
+        "error::tests::every_error_code_serializes_to_expected_wire_string",
+        "error::tests::platform_error_serializes_kind_and_code",
+        "error::tests::process_error_codes_serialize_to_expected_wire_strings",
+        "error::tests::runtime_error_maps_to_structured_payload",
+        "error::tests::serialization_produces_exact_contract_shape",
+        "error::tests::settings_error_codes_serialize_to_expected_wire_strings",
+        "error::tests::settings_value_parse_error_maps_to_specific_code",
+        "error::tests::unknown_settings_key_error_maps_to_specific_code",
+        "error::tests::validation_error_preserves_message",
+        "events::export_bindings_commschangedpayload",
+        "events::export_bindings_connectivitychangedpayload",
+        "events::export_bindings_flightcontextchangedpayload",
+        "events::tests::comms_payload_preserves_value_subtree",
+        "events::tests::connectivity_payload_serializes_with_snake_case",
+        "events::tests::flight_context_payload_emits_pascalcase_phase",
+        "media_policy::tests::capture_framing_and_streamed_count_preserve_exact_partial_final",
+        "media_policy::tests::capture_rejects_nonfinal_partial_and_mismatched_final_without_accounting",
+        "media_policy::tests::delayed_qualified_prefix_does_not_extend_stalled_suffix_deadline",
+        "media_policy::tests::final_count_and_played_evidence_require_successful_cleanup_for_completion",
+        "media_policy::tests::playback_bounds_outstanding_wire_samples_and_admits_after_qualified_progress",
+        "media_policy::tests::playback_rejects_gap_overlap_oversize_and_final_mismatch",
+        "media_policy::tests::qualified_prefix_rejects_missing_future_and_regressed_completion_time",
+        "media_policy::tests::qualified_ranges_reconcile_only_contiguous_prefix_and_ignore_duplicates",
+        "media_policy::tests::repeated_observations_do_not_extend_no_progress_deadline",
+        "media_policy::tests::repeated_ptt_requires_fresh_uses_and_new_operation_clears_retirements",
+        "media_policy::tests::stale_identity_and_regressing_evidence_cannot_advance_playback",
+        "native_client::tests::accepts_exact_lf_inclusive_cap_and_rejects_excess",
+        "native_client::tests::accepts_integral_json_numeric_spellings",
+        "native_client::tests::bounded_unsupported_hello_and_serialization",
+        "native_client::tests::dedicated_handshake_and_mode_consistency",
+        "native_client::tests::fragmented_coalesced_and_terminal_errors",
+        "native_client::tests::rejects_bom_and_escaped_lone_surrogates_but_accepts_scalar_text",
+        "native_client::tests::shared_fixtures_use_the_actual_codec",
+        "native_media::tests::actual_callback_handoff_preserves_967_tail_until_measured_drain",
+        "native_media::tests::actual_callback_handoff_saturation_fails_closed",
+        "native_media::tests::actual_capture_handoff_saturation_aborts",
+        "native_media::tests::admitted_callback_worker_drains_and_loss_aborts_release",
+        "native_media::tests::bad_position_retires_actual_output_and_rejects_late_data",
+        "native_media::tests::callback_fault_denies_more_output_before_monitor_poll",
+        "native_media::tests::callback_fault_is_visible_before_monitor_poll",
+        "native_media::tests::callback_silences_on_route_notification_without_native_query",
+        "native_media::tests::capture_admission_rejects_malformed_identity_before_starting_worker",
+        "native_media::tests::capture_finalizes_two_frames_and_a_tail",
+        "native_media::tests::capture_release_rejects_backend_final_count_mismatch",
+        "native_media::tests::capture_worker_join_failure_revokes_owner_on_end",
+        "native_media::tests::changed_default_identity_is_rejected_before_notification_arrives",
+        "native_media::tests::changed_output_route_rejects_original_device_progress_and_readiness",
+        "native_media::tests::complete_967_waits_for_both_submitted_ranges",
+        "native_media::tests::completed_output_cleanup_fault_retains_owner_and_revokes_readiness",
+        "native_media::tests::conversion_mixes_channels_and_preserves_non_wire_rate_tail",
+        "native_media::tests::conversion_rejects_partial_raw_frames_and_input_cap",
+        "native_media::tests::delivery_during_clock_query_cannot_anchor_that_reading",
+        "native_media::tests::delivery_limit_includes_monitor_ranges_and_callback_handoff",
+        "native_media::tests::device_owner_rejects_malformed_wire_identities_before_activation",
+        "native_media::tests::empty_output_can_complete_without_a_sample_anchor",
+        "native_media::tests::failed_end_cleanup_revokes_readiness_and_retains_owner",
+        "native_media::tests::first_eligible_reading_rejects_regressing_callback_metadata",
+        "native_media::tests::interrupt_after_output_fault_keeps_successor_admission_revoked",
+        "native_media::tests::interrupt_after_timing_fault_returns_conservative_cursor",
+        "native_media::tests::listener_removal_failure_is_visible_on_interrupt_and_revokes_successor",
+        "native_media::tests::measured_completion_releases_healthy_output_for_successor",
+        "native_media::tests::measured_monitor_step_updates_the_same_progress_read_by_client",
+        "native_media::tests::missing_accounting_faults_before_advancing_and_queue_is_bounded",
+        "native_media::tests::missing_accounting_revokes_device_readiness_until_recreated",
+        "native_media::tests::native_input_change_survives_end_cleanup",
+        "native_media::tests::native_selected_input_change_aborts_final_release",
+        "native_media::tests::non_integral_device_rate_drains_exact_wire_tail",
+        "native_media::tests::old_playback_callback_cannot_resume_after_interrupt",
+        "native_media::tests::phase_records_separate_operation_results_from_cleanup_outcomes",
+        "native_media::tests::playback_faults_on_changed_or_regressing_timing",
+        "native_media::tests::playback_monitor_join_failure_revokes_owner_on_end",
+        "native_media::tests::playback_rejects_gap_final_mismatch_and_retired_identity",
+        "native_media::tests::range_metadata_overflow_revokes_the_output",
+        "native_media::tests::ready_has_no_capture_and_repeated_admission_is_denied",
+        "native_media::tests::release_drains_packet_published_after_worker_observes_empty",
+        "native_media::tests::repeated_reports_do_not_hide_blocked_progress",
+        "native_media::tests::retired_output_cannot_reopen_until_explicit_new_operation",
+        "native_media::tests::route_away_and_back_cannot_restore_readiness",
+        "native_media::tests::route_change_during_accounting_rolls_back_provisional_cursor",
+        "native_media::tests::short_final_releases_reserve_and_cancel_before_open_stays_silent",
+        "native_media::tests::startup_clock_validation_preserves_host_accounting_and_sample_guards",
+        "native_media::tests::startup_reserve_holds_evidence_and_still_times_out",
+        "native_media::tests::startup_reserve_over_capacity_fails_closed",
+        "native_media::tests::startup_reserve_uses_actual_callback_demand_and_opens_once",
+        "native_media::tests::startup_sample_history_waits_for_observed_delivery",
+        "native_media::tests::starvation_counts_only_admitted_pre_final_device_frames",
+        "native_media::tests::streaming_capture_matches_whole_conversion_across_device_rates",
+        "native_media::tests::streaming_handoff_overflow_fails_without_committing_and_successor_is_clean",
+        "native_media::tests::submitted_playback_waits_for_measured_deadline",
+        "native_media::tests::synthetic_corrected_cadence_reserve",
+        "native_media::tests::synthetic_relative_timer_gaps_under_device_consumption",
+        "native_media::tests::synthetic_resampling_is_continuous_across_packet_boundaries",
+        "native_media::tests::unanchored_nonempty_output_still_times_out_without_delivery",
+        "native_media::tests::unknown_default_route_revokes_readiness",
+        "native_media::tests::wrong_interrupt_identity_keeps_current_output_active",
+        "native_media::timing::tests::current_time_request_asks_coreaudio_for_both_clocks",
+        "native_media::timing::tests::failed_output_registration_never_marks_listener_owned",
+        "native_media::timing::tests::sdk_layout_and_selectors_match_checked_bindings",
+        "overlay_bridge::tests::test_overlay_payload_serialization",
+        "platform::tests::test_is_wsl_smoke",
+        "platform::tests::test_wsl_detection_empty",
+        "platform::tests::test_wsl_detection_microsoft",
+        "platform::tests::test_wsl_detection_native",
+        "platform::tests::test_wsl_detection_wsl",
+        "tests::client_admission_skips_network_resolution_even_with_occupied_port",
+        "tests::test_decode_invalid_ogg_opus_returns_descriptive_error",
+        "tests::test_decode_valid_ogg_opus_returns_pcm16_bytes",
+        "tests::test_ptt_binding_clear_removes_hashmap_entry",
+        "tests::test_ptt_binding_save_reload_round_trip",
+        "wiring::tests::heartbeat_emits_and_stops_on_shutdown"
+      ],
+      "requiredFamilies": [
+        "client_transport::tests::",
+        "native_media::tests::",
+        "media_policy::tests::",
+        "native_client::tests::"
+      ],
+      "evidence": {
+        "state": "inventory",
+        "url": "https://github.com/ryumiel/kiki/actions/runs/41002420994",
+        "sourceHead": "1ffeaa912a1536cdd184219bbdbc2e4dbb07e655",
+        "checkout": "6a7ac3c8be418e6c7aa91b3e91ed6b024e5fecab",
+        "reportSha256": "0bf9e21e068829fe2c861afe928abaf081420068f333ccaf67bf61a40a40bb1f",
+        "selectionSha256": "2ca8ff0f72a7e71d294e8e1eb199ae8858a2b8169fca4d51ab703e9045c86da8"
+      }
+    },
+    {
+      "id": "apple-ios-library-tests",
+      "configuration": "apple-ios-library-tests",
+      "kind": "compile-link",
+      "cargoTarget": {
+        "package": "kiki-desktop",
+        "kind": ["staticlib", "cdylib", "rlib"],
+        "name": "kiki_desktop_lib",
+        "test": true,
+        "doctest": true,
+        "requiredFeatures": []
+      },
+      "sourceAnchors": [
+        {
+          "path": "crates/kiki-desktop/src/audio_status.rs",
+          "platform": "ios"
+        },
+        {
+          "path": "crates/kiki-desktop/src/client.rs",
+          "platform": "ios"
+        },
+        {
+          "path": "crates/kiki-desktop/src/client_transport.rs",
+          "platform": "ios"
+        },
+        {
+          "path": "crates/kiki-desktop/src/error.rs",
+          "platform": "ios"
+        },
+        {
+          "path": "crates/kiki-desktop/src/lib.rs",
+          "platform": "ios"
+        },
+        {
+          "path": "crates/kiki-desktop/src/media_policy.rs",
+          "platform": "ios"
+        },
+        {
+          "path": "crates/kiki-desktop/src/native_client.rs",
+          "platform": "ios"
+        }
+      ],
+      "featureOwners": [],
+      "expectedTests": [],
+      "requiredFamilies": [],
+      "evidence": {
+        "state": "pending",
+        "reason": "Observed1ffe unsigned library-test compile/link is historical. #387 adapter supplies current compiler-artifact/link proof, not Simulator execution."
+      }
+    },
+    {
+      "id": "linux-portable-coverage",
+      "configuration": "linux-portable-coverage",
+      "kind": "rust-tests",
+      "cargoTarget": null,
+      "sourceAnchors": [
+        {
+          "path": "crates/kiki-core/src/ipc_token.rs",
+          "platform": "linux"
+        },
+        {
+          "path": "crates/kiki-core/src/paths.rs",
+          "platform": "linux"
+        },
+        {
+          "path": "crates/kiki-desktop/src/bootstrap.rs",
+          "platform": "linux"
+        },
+        {
+          "path": "crates/kiki-desktop/src/client_transport.rs",
+          "platform": "linux"
+        },
+        {
+          "path": "crates/kiki-desktop/src/main.rs",
+          "platform": "linux"
+        },
+        {
+          "path": "crates/kiki-headless/src/main.rs",
+          "platform": "linux"
+        },
+        {
+          "path": "crates/kiki-runtime/src/settings.rs",
+          "platform": "linux"
+        },
+        {
+          "path": "crates/kiki-runtime/src/supervisor/process.rs",
+          "platform": "linux"
+        },
+        {
+          "path": "crates/kiki-tools/src/backup/wsl.rs",
+          "platform": "linux"
+        },
+        {
+          "path": "crates/kiki-tools/src/bin/vaicom_patcher.rs",
+          "platform": "linux"
+        },
+        {
+          "path": "crates/kiki-tools/src/patcher/backup.rs",
+          "platform": "linux"
+        },
+        {
+          "path": "crates/kiki-tools/src/patcher/state.rs",
+          "platform": "linux"
+        }
+      ],
+      "featureOwners": [],
+      "expectedTests": null,
+      "requiredFamilies": [],
+      "evidence": {
+        "state": "pending",
+        "reason": "Pending explicit portable harness inventories and actual Linux evidence; tools feature-interface decision remains unapproved."
+      }
+    },
+    {
+      "id": "apple-macos-products",
+      "configuration": "apple-macos-products",
+      "kind": "lifecycle",
+      "cargoTarget": null,
+      "sourceAnchors": [
+        {
+          "path": "crates/kiki-core/src/ipc_token.rs",
+          "platform": "macos"
+        },
+        {
+          "path": "crates/kiki-core/src/paths.rs",
+          "platform": "macos"
+        },
+        {
+          "path": "crates/kiki-headless/src/main.rs",
+          "platform": "macos"
+        },
+        {
+          "path": "crates/kiki-runtime/src/settings.rs",
+          "platform": "macos"
+        },
+        {
+          "path": "crates/kiki-runtime/src/supervisor/process.rs",
+          "platform": "macos"
+        },
+        {
+          "path": "crates/kiki-tools/src/bin/vaicom_patcher.rs",
+          "platform": "macos"
+        },
+        {
+          "path": "crates/kiki-tools/src/patcher/backup.rs",
+          "platform": "macos"
+        },
+        {
+          "path": "crates/kiki-tools/src/patcher/state.rs",
+          "platform": "macos"
+        }
+      ],
+      "featureOwners": [],
+      "expectedTests": null,
+      "requiredFamilies": [],
+      "evidence": {
+        "state": "pending",
+        "reason": "Pending shared guard adapter for existing authenticated app/CLI/headless and complete Unix/TCP journeys. Historical41002420994 is not current-head evidence."
+      }
+    }
+  ],
+  "exclusions": [
+    {
+      "obligation": "apple-macos-desktop-tests",
+      "test": "client_transport::client_transport_offline_peer_driver::offline_native_peer_driver",
+      "owner": "#387",
+      "reason": "Orchestrated child, ignored by plain harness",
+      "alternativeEvidence": "Actually executed under both complete Unix/TCP journeys",
+      "revisit": "Reassess if peer harness/orchestration ownership changes"
+    },
+    {
+      "obligation": "apple-macos-desktop-tests",
+      "test": "client_transport::client_transport_live_training_driver::live_desktop_training_driver",
+      "owner": "#387",
+      "reason": "Live cloud/physical CPAL outside offline CI",
+      "alternativeEvidence": "Fixture Training/offline media coverage only, not physical audio substitution",
+      "revisit": "Separate physical device/live media qualification"
+    }
+  ]
+}
