@@ -1,7 +1,7 @@
 {
   "version": 1,
   "basis": "Source-reviewed selection; actual Windows inventory and accepted Linux mapping remain separate. Never implies retirement.",
-  "sourceBasis": "b64036db22cddc93ed2e4283fdf2583e35f4831c",
+  "sourceBasis": "d6f693d2f68e7436695130f6db343649601904ca",
   "target": "x86_64-pc-windows-msvc",
   "focusedPackages": [
     "kiki-core",
@@ -223,7 +223,7 @@
       "kind": "bin",
       "target": "kiki-desktop",
       "sourcePath": "crates/kiki-desktop/src/bootstrap.rs",
-      "sourceSha256": "bf8be19d39699d91fbb13def8a5509902499d73649790a584bdc395185a52be8",
+      "sourceSha256": "35a7bd0a304172ea4bb661b5f571ff4843ee40581649e78202b079dd8cd98881",
       "expectedRequiredWitnesses": [
         "bootstrap::tests::missing_defaults_and_invalid_values_fail_closed",
         "bootstrap::tests::save_requires_restart_and_reloads_fresh_mode"
