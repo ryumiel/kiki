@@ -202,22 +202,128 @@ npm exec --prefix desktop -- tauri dev
 
 ## Testing
 
-The desktop app uses Playwright for E2E testing, connecting via CDP.
+Playwright distinguishes presentation qualification from native application
+qualification. The executable [scenario inventory](e2e/scenarios.json) records
+all scenario identities, fixture/platform owners and concrete advisory follow-ups.
+Check inventory completeness with `node scripts/check-desktop-e2e-inventory.mjs`
+from the repository root after installing desktop dependencies.
 
-```powershell
-# Recommended: uses e2e/playwright.config.ts (global setup + teardown)
-npm run test:e2e
-
-# Single spec
-npx playwright test --config e2e/playwright.config.ts e2e/specs/ptt-smoke.spec.ts
+```sh
+# From desktop/: the same navigation/dashboard assertions in isolated Chromium
+npm run test:e2e:browser
+# Repeatability qualification; native Windows selection remains intact
+npm run test:e2e:browser -- --repeat-each=2
+# From the repository root: deliberate browser fixture/lifecycle failures
+node scripts/qualify-desktop-browser.mjs
 ```
 
-Notes:
+The [browser configuration](e2e/browser.config.ts) owns Vite startup and rejects
+an occupied endpoint. Each test gets a fresh context. Its explicit
+[command fixture](e2e/browser-state.ts) represents disconnected presentation;
+unmodeled commands fail qualification. This proves frontend assertions, not
+native IPC, persistence, audio, PTT, VR or Tauri CSP enforcement. The Linux
+[advisory workflow](../.github/workflows/desktop-browser.yml) executes the shared
+assertions twice and checks deliberate failure propagation. Windows selection
+is retained until matched Linux/Windows evidence justifies moving ownership.
 
-- `global-setup.ts` probes `http://127.0.0.1:9222/json/version`.
-- If CDP is unavailable, it auto-starts `cargo tauri dev`; the Windows debug build applies the CDP browser arguments programmatically, while the harness supplies a unique temporary WebView2 profile to that child only, then waits for readiness.
-- Startup stdout and stderr are retained at `desktop/test-results/tauri-e2e.stdout.log` and `desktop/test-results/tauri-e2e.stderr.log`; startup failures include bounded log tails and their paths.
-- If setup started Tauri, teardown removes only its temporary profile after confirming the spawned process tree stopped. If shutdown is uncertain, it retains that exact profile and warns with its path; manually remove it only after confirming the related processes have stopped. A pre-existing CDP endpoint is reused and is not owned or cleaned by the harness.
+```powershell
+# From desktop/: Windows only, owned native application via CDP
+npm run test:e2e
+npx --no-install playwright test --config e2e/playwright.config.ts e2e/specs/ptt-smoke.spec.ts
+```
+
+The native [setup](e2e/global-setup.ts) reserves distinct run-specific loopback
+ports for the frontend, CDP and HMR, and exclusively creates its data directory.
+By default it selects the checkout's `.kiki-dev`; an existing directory is
+refused. To leave unrelated checkout data untouched, set the existing
+`KIKI_DATA_DIR` variable to a fresh absolute path before starting qualification.
+The parent must already exist, but do not create the selected directory: setup
+creates it exclusively and refuses any existing target. Choose a trusted parent
+outside the checkout and CI automatic-cleanup locations so uncertain cleanup
+can retain the evidence. Blank or absent overrides keep the default refusal.
+Native qualification forwards the selected directory through `KIKI_DATA_DIR`,
+so both default and custom allocations report `custom` mode and omit the `DEV`
+badge. The shared navigation assertion checks the reported app mode; the browser
+fixture retains `dev` mode and explicit visible-DEV coverage. Application
+resolution semantics are unchanged. From the repository root,
+`node scripts/check-desktop-dev-badge.mjs` checks this shared assertion against
+controlled Chromium DOM states, including wrong badges and unknown modes. It
+uses the existing Playwright Chromium installation and supplies no native or
+application-execution evidence.
+Ordinary development keeps its configured port.
+The selected endpoints and launch phases are recorded in
+`desktop/test-results/native-endpoints.json`. Socket reservations are held
+until launch; a subsequent bind race fails rather than adopting an unrelated
+listener or falling back to a default port. Every selected listener must match
+a captured owned PID and UTC creation identity before readiness HTTP or CDP
+interaction. It never reuses an ambient app or removes pre-existing data.
+The launcher passes the selected CDP port as repository-owned browser arguments
+through Tauri's per-run CLI configuration. The same configuration sets
+`appDirectoriesOverride.localData` to the freshly allocated private profile:
+this isolates Tauri local-data consumers as well as the default Windows WebView
+data directory. It does not depend on WebView2 environment overrides being
+honored. Ordinary development retains its frontend 1420 and Windows debug CDP
+9222 defaults. The forced checkout-local Cargo target binds the
+launched app to that checkout; CDP listener identity and the app's bootstrap
+configuration path must match the owned launch and selected data directory.
+Owned data and the profile are removed only after confirmed process shutdown;
+uncertainty retains them and fails qualification. Selecting external test data
+does not protect old checkout data from CI workspace cleanup; that cleanup must
+preserve unrelated data independently. Each native test reloads the
+owned page, awaits navigation to the allocated origin and bootstrap hydration,
+and resets PTT listening in teardown.
+
+The [PowerShell launcher](../scripts/run-e2e-launcher.ps1) delegates startup and
+cleanup to this same setup. Its legacy `-SkipBuild` argument fails because
+an already-running app cannot establish fixture ownership. The
+[wrapper regression](../scripts/run-e2e-launcher.cleanup.test.ps1) verifies
+argument/result propagation and caller-state restoration; actual native
+process-identity/cleanup tests belong to [global-setup.test.ts](e2e/global-setup.test.ts).
+
+The native configuration registers a separate runner-owned teardown before
+setup starts. On interruption it requests cancellation, joins setup (including
+its current bounded readiness observer), then awaits idempotent cleanup. This
+keeps disposal and retained evidence behind the observer's settlement while
+preventing a later launch from escaping teardown. A genuine query failure still
+fails setup after cancellation; cancellation does not suppress its cause. The
+[native launcher](e2e/native-launcher.mjs) waits on a private IPC grant before
+creating application children. Setup captures its exact root
+identity first. Its hidden separate console keeps a runner Ctrl+C from
+destroying the launcher before runner-owned cleanup can join startup and stop
+the owned tree. Missing ownership or uncertain shutdown still fails and retains
+resources. Fixed application endpoints still require serialized qualification;
+frontend port isolation does not establish parallel native
+qualification.
+
+Both configurations record every attempt, disable automatic retries, and write
+traces, screenshots and structured reports under `desktop/test-results/`.
+Native startup stdout/stderr are retained there even before CDP is available;
+no browser trace exists before a browser connection. Unconfirmed native
+shutdown or data/profile deletion fails qualification. Uncertain shutdown
+retains the exact owned resources: remove them manually only after confirming
+the related processes have stopped. The native cleanup unit simulations are
+not substitutes for the Windows-only process and wrapper regressions.
+
+For Windows qualification, run a clean positive launch plus deliberate startup,
+assertion and teardown failures using the test-only injection branches in
+[the setup](e2e/global-setup.ts) and [fixtures](e2e/fixtures.ts). Each negative
+run must exit nonzero, retain its diagnostics, leave no owned processes or data,
+and preserve unrelated endpoint owners. Include actual startup and ready-phase
+Ctrl+C, an occupied selected CDP endpoint, and a run while an unrelated server
+occupies the ordinary frontend development port. That server must survive
+unchanged and receive no test traffic. `KIKI_E2E_TEST_CDP_PORT` selects an
+explicit test-only CDP reservation for collision-refusal controls; an occupied
+selection fails before interaction. Copy results between separate runs:
+a later run uses the same configured output locations. These native acceptance
+runs are required evidence, not established by the browser controls.
+
+All scenarios remain advisory under the
+[qualification/promotion contract](../docs/adr/ci-platform-ownership-and-merge-gates.md#qualification-and-promotion).
+Remaining mixed/native scenarios have concrete fixture, assertion-hardening or
+platform-execution follow-ups in the inventory. Successful browser checks do
+not establish those application behaviors, and overall CI success does not
+establish native E2E success. Required promotion needs implemented #384 plus
+its reliability and intentional-failure evidence.
 
 ## Troubleshooting
 

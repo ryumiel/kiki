@@ -49,6 +49,8 @@ kiki-tools = { path = "../kiki-tools" }
 kiki-vr = { path = "../kiki-vr" }
 
 [target.'cfg(windows)'.dependencies]
+webview2-com = "=0.39.1"
+windows-core = "=0.62.2"
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

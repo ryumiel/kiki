@@ -4,6 +4,19 @@ import { defineConfig } from "vite";
 // @ts-expect-error process is a nodejs global
 const host = process.env.TAURI_DEV_HOST;
 
+// Test-only overrides leave the ordinary Tauri development defaults intact.
+function qualificationPort(name: string): number | undefined {
+  // @ts-expect-error process is a nodejs global
+  const value = process.env[name];
+  if (value === undefined) return undefined;
+  const port = Number(value);
+  if (!Number.isInteger(port) || port < 1 || port > 65535)
+    throw new Error(`Invalid ${name}`);
+  return port;
+}
+const frontendPort = qualificationPort("KIKI_E2E_FRONTEND_PORT");
+const hmrPort = qualificationPort("KIKI_E2E_HMR_PORT");
+
 // https://vite.dev/config/
 export default defineConfig(async () => ({
   plugins: [react()],
@@ -16,16 +29,23 @@ export default defineConfig(async () => ({
   clearScreen: false,
   // 2. tauri expects a fixed port, fail if that port is not available
   server: {
-    port: 1420,
+    port: frontendPort ?? 1420,
     strictPort: true,
-    host: host || false,
-    hmr: host
+    host: frontendPort ? "127.0.0.1" : host || false,
+    hmr: hmrPort
       ? {
           protocol: "ws",
-          host,
-          port: 1421,
+          host: "127.0.0.1",
+          port: hmrPort,
+          clientPort: hmrPort,
         }
-      : undefined,
+      : host
+        ? {
+            protocol: "ws",
+            host,
+            port: 1421,
+          }
+        : undefined,
     watch: {
       // 3. tell Vite to ignore watching Tauri build artifacts
       ignored: ["**/target/**"],

@@ -213,15 +213,420 @@ fn admit_local_network(
 const DEBUG_WEBVIEW2_BROWSER_ARGUMENTS: &str =
     "--remote-debugging-port=9222 --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
 
+#[cfg(all(debug_assertions, windows))]
+#[derive(Clone, Copy)]
+enum NativeStartupStage {
+    Preconstruction,
+    SetupReached,
+}
+
+#[cfg(all(debug_assertions, windows))]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+struct NativeTokenObservation {
+    integrity_rid: Option<u32>,
+    elevated: Option<bool>,
+}
+
+#[cfg(all(debug_assertions, windows))]
+const TOKEN_LABEL_MAX_BYTES: usize = 4096;
+
+#[cfg(all(debug_assertions, windows))]
+fn bounded_token_label_size(bytes: u32) -> Option<usize> {
+    let bytes = usize::try_from(bytes).ok()?;
+    (std::mem::size_of::<windows::Win32::Security::TOKEN_MANDATORY_LABEL>()..=TOKEN_LABEL_MAX_BYTES)
+        .contains(&bytes)
+        .then_some(bytes)
+}
+
+#[cfg(all(debug_assertions, windows))]
+fn decode_token_integrity(storage: &[usize], bytes: usize) -> Option<u32> {
+    use windows::Win32::Security::TOKEN_MANDATORY_LABEL;
+    if bytes > std::mem::size_of_val(storage)
+        || bounded_token_label_size(u32::try_from(bytes).ok()?).is_none()
+    {
+        return None;
+    }
+    // SAFETY: Initialized storage contains a complete label. Copying unaligned
+    // avoids assuming alignment beyond the checked bounds.
+    let label = unsafe {
+        storage
+            .as_ptr()
+            .cast::<TOKEN_MANDATORY_LABEL>()
+            .read_unaligned()
+    };
+    let offset = (label.Label.Sid.0 as usize).checked_sub(storage.as_ptr() as usize)?;
+    if offset < std::mem::size_of::<TOKEN_MANDATORY_LABEL>()
+        || offset % std::mem::align_of::<u32>() != 0
+    {
+        return None;
+    }
+    // SAFETY: bytes is within initialized storage. Never dereference the SID
+    // pointer; validate its offset through slice bounds instead.
+    let data = unsafe { std::slice::from_raw_parts(storage.as_ptr().cast::<u8>(), bytes) };
+    let sid = data.get(offset..offset.checked_add(12)?)?;
+    // Integrity labels have SID form S-1-16-RID: revision 1, one subauthority,
+    // and SECURITY_MANDATORY_LABEL_AUTHORITY. Other shapes remain unknown.
+    if sid[..8] != [1, 1, 0, 0, 0, 0, 0, 16] {
+        return None;
+    }
+    Some(u32::from_le_bytes(sid[8..12].try_into().ok()?))
+}
+
+#[cfg(all(debug_assertions, windows))]
+fn decode_token_elevation(
+    value: windows::Win32::Security::TOKEN_ELEVATION,
+    bytes: u32,
+) -> Option<bool> {
+    (usize::try_from(bytes).ok()? == std::mem::size_of_val(&value))
+        .then_some(value.TokenIsElevated != 0)
+}
+
+#[cfg(all(debug_assertions, windows))]
+fn native_token_observation_with<H>(
+    open: impl FnOnce() -> Option<H>,
+    integrity: impl FnOnce(&H) -> Option<u32>,
+    elevation: impl FnOnce(&H) -> Option<bool>,
+) -> NativeTokenObservation {
+    let Some(handle) = open() else {
+        return NativeTokenObservation::default();
+    };
+    NativeTokenObservation {
+        integrity_rid: integrity(&handle),
+        elevated: elevation(&handle),
+    }
+}
+
+#[cfg(all(debug_assertions, windows))]
+fn current_process_token_observation() -> NativeTokenObservation {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows::Win32::{
+        Foundation::{ERROR_INSUFFICIENT_BUFFER, HANDLE},
+        Security::{
+            GetTokenInformation, TokenElevation, TokenIntegrityLevel, TOKEN_ELEVATION, TOKEN_QUERY,
+        },
+        System::Threading::{GetCurrentProcess, OpenProcessToken},
+    };
+    native_token_observation_with(
+        || {
+            let mut token = HANDLE::default();
+            // SAFETY: Query only this process's primary token. Output is
+            // initialized; successful ownership transfers exactly once.
+            unsafe {
+                OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
+                if token.is_invalid() {
+                    return None;
+                }
+                Some(OwnedHandle::from_raw_handle(token.0))
+            }
+        },
+        |token| {
+            let handle = HANDLE(token.as_raw_handle());
+            let mut required = 0;
+            // SAFETY: Null/zero buffer requests size; required is a live DWORD.
+            let error =
+                unsafe { GetTokenInformation(handle, TokenIntegrityLevel, None, 0, &mut required) }
+                    .err()?;
+            if error.code() != windows::core::HRESULT::from_win32(ERROR_INSUFFICIENT_BUFFER.0) {
+                return None;
+            }
+            let capacity = bounded_token_label_size(required)?;
+            let mut storage = [0usize; TOKEN_LABEL_MAX_BYTES / std::mem::size_of::<usize>()];
+            let mut returned = 0;
+            // SAFETY: Initialized aligned storage covers the bounded request.
+            // OwnedHandle keeps the query-only token alive until decoding ends.
+            unsafe {
+                GetTokenInformation(
+                    handle,
+                    TokenIntegrityLevel,
+                    Some(storage.as_mut_ptr().cast()),
+                    required,
+                    &mut returned,
+                )
+                .ok()?;
+            }
+            let returned = usize::try_from(returned).ok()?;
+            if returned > capacity {
+                return None;
+            }
+            decode_token_integrity(&storage, returned)
+        },
+        |token| {
+            let mut value = TOKEN_ELEVATION::default();
+            let mut returned = 0;
+            // SAFETY: Typed initialized output and size match TOKEN_ELEVATION;
+            // token remains owned and valid. Decode checks returned length.
+            unsafe {
+                GetTokenInformation(
+                    HANDLE(token.as_raw_handle()),
+                    TokenElevation,
+                    Some((&mut value as *mut TOKEN_ELEVATION).cast()),
+                    std::mem::size_of_val(&value) as u32,
+                    &mut returned,
+                )
+                .ok()?;
+            }
+            decode_token_elevation(value, returned)
+        },
+    )
+}
+
+#[cfg(all(debug_assertions, windows))]
+fn selected_cdp_port(value: &str) -> Option<u16> {
+    let port = value.strip_prefix("--remote-debugging-port=")?;
+    if port.is_empty() || port.len() > 5 || !port.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    port.parse::<u16>().ok().filter(|port| *port != 0)
+}
+
+#[cfg(all(debug_assertions, windows))]
+fn configured_cdp_port(config: &tauri::utils::config::Config) -> Option<u16> {
+    let mut ports = config.app.windows.iter().map(|window| {
+        let mut switches = window
+            .additional_browser_args
+            .as_deref()?
+            .split_ascii_whitespace()
+            .filter(|value| value.starts_with("--remote-debugging-port"));
+        let port = selected_cdp_port(switches.next()?)?;
+        switches.next().is_none().then_some(port)
+    });
+    let port = ports.next()??;
+    ports.all(|other| other == Some(port)).then_some(port)
+}
+
+#[cfg(all(debug_assertions, windows))]
+fn native_startup_receipt(
+    stage: NativeStartupStage,
+    pid: u32,
+    configured_cdp: Option<u16>,
+    token: Option<NativeTokenObservation>,
+    read_env: impl Fn(&str) -> Result<String, std::env::VarError>,
+) -> String {
+    let configured_cdp =
+        configured_cdp.map_or_else(|| "unknown".to_owned(), |port| port.to_string());
+    let selected_cdp = read_env("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
+        .ok()
+        .and_then(|value| selected_cdp_port(&value))
+        .map_or_else(|| "unknown".to_string(), |port| port.to_string());
+    let profile_env = match read_env("WEBVIEW2_USER_DATA_FOLDER") {
+        Ok(value) if value.is_empty() => "empty",
+        Ok(_) => "present",
+        Err(std::env::VarError::NotPresent) => "missing",
+        Err(std::env::VarError::NotUnicode(_)) => "unreadable",
+    };
+    let (stage, setup_reached) = match stage {
+        NativeStartupStage::Preconstruction => ("preconstruction", false),
+        NativeStartupStage::SetupReached => ("setup-reached", true),
+    };
+    let integrity_rid = token
+        .and_then(|value| value.integrity_rid)
+        .map_or_else(|| "unknown".into(), |rid| rid.to_string());
+    let elevated = token
+        .and_then(|value| value.elevated)
+        .map_or_else(|| "unknown".into(), |value| value.to_string());
+    let token_query = if token.is_some() {
+        "attempted"
+    } else {
+        "not-attempted"
+    };
+    format!(
+        "[native-startup] stage={stage} pid={pid} selected_cdp_input={selected_cdp} profile_env={profile_env} configured_api_cdp={configured_cdp} setup_reached={setup_reached} token_query={token_query} integrity_rid={integrity_rid} elevated={elevated}"
+    )
+}
+
+#[cfg(all(debug_assertions, windows))]
+fn emit_native_startup_receipt(
+    stage: NativeStartupStage,
+    configured_cdp: Option<u16>,
+    read_env: impl Fn(&str) -> Result<String, std::env::VarError> + std::panic::UnwindSafe,
+    observe_token: impl FnOnce() -> Option<NativeTokenObservation> + std::panic::UnwindSafe,
+    emit: impl FnOnce(&str) + std::panic::UnwindSafe,
+) {
+    // Observation must not turn an otherwise successful startup into a failure.
+    let _ = std::panic::catch_unwind(move || {
+        let token = observe_token();
+        emit(&native_startup_receipt(
+            stage,
+            std::process::id(),
+            configured_cdp,
+            token,
+            read_env,
+        ));
+    });
+}
+
+#[cfg(all(debug_assertions, windows))]
+fn log_native_startup_receipt(stage: NativeStartupStage, config: &tauri::utils::config::Config) {
+    emit_native_startup_receipt(
+        stage,
+        configured_cdp_port(config),
+        |key| std::env::var(key),
+        || match stage {
+            NativeStartupStage::Preconstruction => Some(current_process_token_observation()),
+            NativeStartupStage::SetupReached => None,
+        },
+        |receipt| log::info!("{receipt}"),
+    );
+}
+
+#[cfg(all(debug_assertions, windows))]
+const PROFILE_PATH_MAX_UTF16: usize = 32_768;
+
+#[cfg(all(debug_assertions, windows))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum NativeProfileAdmission {
+    Match,
+    Mismatch,
+    Unknown,
+}
+
+#[cfg(all(debug_assertions, windows))]
+fn expected_native_profile(
+    config: &tauri::utils::config::Config,
+    input: Option<std::ffi::OsString>,
+) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStrExt;
+    use tauri::utils::config::AppDirectoriesOverride;
+
+    let AppDirectoriesOverride::Directories(dirs) = config.app.app_directories_override.as_ref()?
+    else {
+        return None;
+    };
+    if dirs.config.is_some() || dirs.data.is_some() || dirs.cache.is_some() || dirs.log.is_some() {
+        return None;
+    }
+    let expected = dirs.local_data.as_ref()?;
+    let input = std::path::PathBuf::from(input?);
+    let valid = |path: &std::path::Path| {
+        let units = path
+            .as_os_str()
+            .encode_wide()
+            .take(PROFILE_PATH_MAX_UTF16)
+            .collect::<Vec<_>>();
+        path.is_absolute() && units.len() < PROFILE_PATH_MAX_UTF16 && !units.contains(&0)
+    };
+    // Exact native-path equality only: no filesystem lookup or alias expansion.
+    (valid(expected) && valid(&input) && expected == &input).then(|| expected.clone())
+}
+
+#[cfg(all(debug_assertions, windows))]
+/// # Safety
+/// On success, getter must keep raw valid through the returned owner until its
+/// NUL terminator or PROFILE_PATH_MAX_UTF16 readable units, whichever is first.
+unsafe fn native_profile_admission_with<H>(
+    expected: Option<&std::path::Path>,
+    getter: impl FnOnce(&mut windows_core::PWSTR) -> (bool, H),
+) -> NativeProfileAdmission {
+    use std::os::windows::ffi::OsStringExt;
+
+    let Some(expected) = expected.filter(|path| path.is_absolute()) else {
+        return NativeProfileAdmission::Unknown;
+    };
+    let mut raw = windows_core::PWSTR::null();
+    let (succeeded, _allocation) = getter(&mut raw);
+    if !succeeded || raw.is_null() {
+        return NativeProfileAdmission::Unknown;
+    }
+    let mut units = Vec::new();
+    for index in 0..PROFILE_PATH_MAX_UTF16 {
+        // SAFETY: The caller supplies a valid owned COM string or bounded test buffer.
+        let unit = unsafe { raw.as_ptr().add(index).read() };
+        if unit == 0 {
+            let actual = std::path::PathBuf::from(std::ffi::OsString::from_wide(&units));
+            return if units.is_empty() || !actual.is_absolute() {
+                NativeProfileAdmission::Unknown
+            } else if actual == expected {
+                NativeProfileAdmission::Match
+            } else {
+                NativeProfileAdmission::Mismatch
+            };
+        }
+        units.push(unit);
+    }
+    NativeProfileAdmission::Unknown
+}
+
+#[cfg(all(debug_assertions, windows))]
+fn emit_native_profile_receipt(
+    port: Option<u16>,
+    observe: impl FnOnce() -> NativeProfileAdmission + std::panic::UnwindSafe,
+    emit: impl FnOnce(&str) + std::panic::UnwindSafe,
+) {
+    let admission = match std::panic::catch_unwind(observe) {
+        Ok(NativeProfileAdmission::Match) => "match",
+        Ok(NativeProfileAdmission::Mismatch) => "mismatch",
+        Ok(NativeProfileAdmission::Unknown) | Err(_) => "unknown",
+    };
+    let port = port.map_or_else(|| "unknown".to_owned(), |port| port.to_string());
+    let receipt = format!(
+        "[native-profile] pid={} configured_api_cdp={port} admission={admission}",
+        std::process::id(),
+    );
+    let _ = std::panic::catch_unwind(|| emit(&receipt));
+}
+
+#[cfg(all(debug_assertions, windows))]
+fn schedule_native_profile_receipt(app: &tauri::App) {
+    // This existing harness marker gates observation; it grants no resource authority.
+    if std::env::var_os("KIKI_E2E_FRONTEND_PORT").is_none() {
+        return;
+    }
+    // Read-only observer setup must not make ordinary application startup fail.
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let port = configured_cdp_port(app.config());
+        let expected = port.and_then(|_| {
+            expected_native_profile(app.config(), std::env::var_os("WEBVIEW2_USER_DATA_FOLDER"))
+        });
+        let Some(window) = app.get_webview_window("main") else {
+            return;
+        };
+        // A missing/undelivered receipt remains unknown; never wait or retry.
+        let _ = window.with_webview(move |webview| {
+            emit_native_profile_receipt(
+                port,
+                std::panic::AssertUnwindSafe(move || {
+                    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment7;
+                    use windows_core::Interface;
+                    if expected.is_none() {
+                        return NativeProfileAdmission::Unknown;
+                    }
+                    let Ok(environment) = webview.environment().cast::<ICoreWebView2Environment7>()
+                    else {
+                        return NativeProfileAdmission::Unknown;
+                    };
+                    // SAFETY: UserDataFolder returns a valid NUL-terminated COM string.
+                    // The matching SDK owner retains it through the bounded read, including
+                    // nonnull output on HRESULT failure, and frees it on every return.
+                    unsafe {
+                        native_profile_admission_with(expected.as_deref(), |raw| {
+                            let result = environment.UserDataFolder(raw);
+                            let allocation = webview2_com::CoTaskMemPWSTR::from(*raw);
+                            (result.is_ok(), allocation)
+                        })
+                    }
+                }),
+                |receipt| log::info!("{receipt}"),
+            );
+        });
+    }));
+}
+
+#[cfg(all(debug_assertions, windows))]
+fn configure_debug_webviews(config: &mut tauri::utils::config::Config) {
+    for window in &mut config.app.windows {
+        window
+            .additional_browser_args
+            .get_or_insert_with(|| DEBUG_WEBVIEW2_BROWSER_ARGUMENTS.to_owned());
+    }
+}
+
 fn desktop_context() -> tauri::Context<tauri::Wry> {
     let context = tauri::generate_context!();
 
     #[cfg(all(debug_assertions, windows))]
     {
         let mut context = context;
-        for window in &mut context.config_mut().app.windows {
-            window.additional_browser_args = Some(DEBUG_WEBVIEW2_BROWSER_ARGUMENTS.to_string());
-        }
+        configure_debug_webviews(context.config_mut());
         context
     }
 
@@ -262,6 +667,11 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .manage(bootstrap)
         .setup(move |app| {
+            // Configured WebViews have been created; debugger readiness is still unknown.
+            #[cfg(all(debug_assertions, windows))]
+            log_native_startup_receipt(NativeStartupStage::SetupReached, app.config());
+            #[cfg(all(debug_assertions, windows))]
+            schedule_native_profile_receipt(app);
             let preflight_network = admit_local_network(
                 deployment_mode,
                 kiki_core::bootstrap::resolve_network_config,
@@ -427,7 +837,12 @@ fn main() {
                 runtime_handler(invoke)
             }
         })
-        .build(desktop_context())
+        .build({
+            let context = desktop_context();
+            #[cfg(all(debug_assertions, windows))]
+            log_native_startup_receipt(NativeStartupStage::Preconstruction, context.config());
+            context
+        })
         .expect("error while building tauri application");
 
     let shutdown_guard = Arc::clone(&speech_shutdown_started);
@@ -548,6 +963,568 @@ mod tests {
         assert!(context.config().app.windows.iter().all(|window| {
             window.additional_browser_args.as_deref() == Some(DEBUG_WEBVIEW2_BROWSER_ARGUMENTS)
         }));
+    }
+
+    #[cfg(all(debug_assertions, windows))]
+    #[test]
+    fn selected_native_config_survives_debug_defaults() {
+        let mut config: tauri::utils::config::Config = serde_json::from_value(serde_json::json!({
+            "identifier": "com.kiki.desktop",
+            "app": {
+                "windows": [{
+                    "title": "Kiki", "width": 800, "height": 600, "visible": false,
+                    "additionalBrowserArgs": "--remote-debugging-port=56380 --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"
+                }],
+                "appDirectoriesOverride": {"localData": r"C:\private\owned-profile"}
+            }
+        })).unwrap();
+        let original = config.clone();
+        configure_debug_webviews(&mut config);
+        assert_eq!(config, original);
+    }
+
+    #[cfg(all(debug_assertions, windows))]
+    #[test]
+    fn configured_cdp_observation_rejects_ambiguous_or_missing_ports() {
+        let mut config = tauri::utils::config::Config::default();
+        config.app.windows.push(Default::default());
+        for (args, expected) in [
+            (None, None),
+            (
+                Some("--remote-debugging-port=56380 --disable-features=msWebOOUI"),
+                Some(56380),
+            ),
+            (Some("--remote-debugging-port=0"), None),
+            (
+                Some("--remote-debugging-port=56380 --remote-debugging-port=56380"),
+                None,
+            ),
+            (
+                Some("--remote-debugging-port=56380 --remote-debugging-port=1"),
+                None,
+            ),
+            (Some("--remote-debugging-port=56380SECRET"), None),
+        ] {
+            config.app.windows[0].additional_browser_args = args.map(str::to_owned);
+            assert_eq!(configured_cdp_port(&config), expected);
+        }
+        config.app.windows[0].additional_browser_args =
+            Some(DEBUG_WEBVIEW2_BROWSER_ARGUMENTS.into());
+        config.app.windows.push(Default::default());
+        assert_eq!(configured_cdp_port(&config), None);
+        config.app.windows[1].additional_browser_args =
+            Some(DEBUG_WEBVIEW2_BROWSER_ARGUMENTS.into());
+        assert_eq!(configured_cdp_port(&config), Some(9222));
+        config.app.windows.clear();
+        assert_eq!(configured_cdp_port(&config), None);
+    }
+
+    #[cfg(all(debug_assertions, windows))]
+    #[test]
+    fn native_startup_receipt_accepts_only_one_bounded_cdp_switch() {
+        for port in [1, 54564, u16::MAX] {
+            assert_eq!(
+                selected_cdp_port(&format!("--remote-debugging-port={port}")),
+                Some(port)
+            );
+        }
+        for value in [
+            "",
+            "--remote-debugging-port=",
+            "--remote-debugging-port=0",
+            "--remote-debugging-port=65536",
+            "--remote-debugging-port=000001",
+            "--remote-debugging-port=-1",
+            "--remote-debugging-port=+1",
+            "--remote-debugging-port=５４５６４",
+            " --remote-debugging-port=54564",
+            "--remote-debugging-port=54564 ",
+            "--remote-debugging-port=\"54564\"",
+            "--remote-debugging-port=9222 --remote-debugging-port=54564",
+            "--token=SECRET --remote-debugging-port=54564",
+        ] {
+            assert_eq!(selected_cdp_port(value), None);
+        }
+    }
+
+    #[cfg(all(debug_assertions, windows))]
+    #[test]
+    fn native_startup_receipt_redacts_values_and_reports_stage() {
+        for (stage, expected_stage, reached) in [
+            (
+                NativeStartupStage::Preconstruction,
+                "preconstruction",
+                false,
+            ),
+            (NativeStartupStage::SetupReached, "setup-reached", true),
+        ] {
+            let receipt = native_startup_receipt(stage, 42, Some(54564), None, |key| {
+                Ok(match key {
+                    "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS" => {
+                        "--remote-debugging-port=54564".into()
+                    }
+                    "WEBVIEW2_USER_DATA_FOLDER" => "C:\\private\\SECRET\nINJECTED".repeat(10000),
+                    _ => panic!("unexpected environment key"),
+                })
+            });
+            assert_eq!(receipt, format!("[native-startup] stage={expected_stage} pid=42 selected_cdp_input=54564 profile_env=present configured_api_cdp=54564 setup_reached={reached} token_query=not-attempted integrity_rid=unknown elevated=unknown"));
+            assert!(receipt.len() <= 1024);
+            assert!(!receipt.contains("SECRET"));
+            assert!(!receipt.contains('\n'));
+        }
+    }
+
+    #[cfg(all(debug_assertions, windows))]
+    #[test]
+    fn native_startup_receipt_preserves_unknown_and_profile_presence_states() {
+        use std::env::VarError;
+        for (profile, expected) in [
+            (Ok(String::new()), "empty"),
+            (Err(VarError::NotPresent), "missing"),
+            (Err(VarError::NotUnicode("SECRET".into())), "unreadable"),
+        ] {
+            let receipt = native_startup_receipt(
+                NativeStartupStage::Preconstruction,
+                42,
+                None,
+                None,
+                |key| {
+                    if key == "WEBVIEW2_USER_DATA_FOLDER" {
+                        profile.clone()
+                    } else {
+                        Ok("--remote-debugging-port=54564\nSECRET".into())
+                    }
+                },
+            );
+            assert!(receipt.contains("selected_cdp_input=unknown"));
+            assert!(receipt.contains(&format!("profile_env={expected} ")));
+            assert!(!receipt.contains("SECRET"));
+            assert!(receipt.len() <= 1024);
+        }
+        let receipt =
+            native_startup_receipt(NativeStartupStage::SetupReached, 42, None, None, |_| {
+                Err(VarError::NotPresent)
+            });
+        assert!(receipt.contains("selected_cdp_input=unknown"));
+    }
+
+    #[cfg(all(debug_assertions, windows))]
+    #[test]
+    fn native_startup_receipt_observer_failures_do_not_escape() {
+        emit_native_startup_receipt(
+            NativeStartupStage::Preconstruction,
+            None,
+            |_| panic!("environment observer failure"),
+            || None,
+            |_| panic!("must not emit"),
+        );
+        emit_native_startup_receipt(
+            NativeStartupStage::SetupReached,
+            None,
+            |_| Err(std::env::VarError::NotPresent),
+            || None,
+            |_| panic!("logger failure"),
+        );
+    }
+
+    #[cfg(all(debug_assertions, windows))]
+    #[test]
+    fn native_token_decoder_checks_bounds_and_sid_shape() {
+        use windows::Win32::Security::{PSID, TOKEN_MANDATORY_LABEL};
+        let mut storage = [0usize; 8];
+        let offset = std::mem::size_of::<TOKEN_MANDATORY_LABEL>();
+        let size = offset + 12;
+        let mut label = TOKEN_MANDATORY_LABEL::default();
+        // SAFETY: Initialized aligned fixture storage fits label and its SID.
+        unsafe {
+            label.Label.Sid = PSID(storage.as_mut_ptr().cast::<u8>().add(offset).cast());
+            storage
+                .as_mut_ptr()
+                .cast::<TOKEN_MANDATORY_LABEL>()
+                .write(label);
+            std::ptr::copy_nonoverlapping(
+                [1u8, 1, 0, 0, 0, 0, 0, 16, 0, 48, 0, 0].as_ptr(),
+                storage.as_mut_ptr().cast::<u8>().add(offset),
+                12,
+            );
+        }
+        assert_eq!(decode_token_integrity(&storage, size), Some(0x3000));
+        for bytes in [
+            0,
+            offset - 1,
+            size - 1,
+            std::mem::size_of_val(&storage) + 1,
+            TOKEN_LABEL_MAX_BYTES + 1,
+        ] {
+            assert_eq!(decode_token_integrity(&storage, bytes), None);
+        }
+        for (index, invalid) in [(0, 2), (1, 0), (1, 2), (7, 5)] {
+            // SAFETY: Only mutate a byte within the initialized fixture SID.
+            let byte = unsafe { storage.as_mut_ptr().cast::<u8>().add(offset + index) };
+            let original = unsafe { *byte };
+            unsafe { *byte = invalid };
+            assert_eq!(decode_token_integrity(&storage, size), None);
+            unsafe { *byte = original };
+        }
+        for pointer in [
+            0usize,
+            storage.as_ptr() as usize,
+            storage.as_ptr() as usize - 1,
+            storage.as_ptr() as usize + offset + 1,
+            usize::MAX,
+        ] {
+            // SAFETY: Store but never dereference deliberately invalid pointers.
+            unsafe {
+                (*storage.as_mut_ptr().cast::<TOKEN_MANDATORY_LABEL>())
+                    .Label
+                    .Sid = PSID(pointer as *mut _)
+            };
+            assert_eq!(decode_token_integrity(&storage, size), None);
+        }
+    }
+
+    #[cfg(all(debug_assertions, windows))]
+    #[test]
+    fn native_token_decoder_checks_sizes_and_elevation_independently() {
+        use windows::Win32::Security::TOKEN_ELEVATION;
+        assert_eq!(bounded_token_label_size(0), None);
+        assert_eq!(
+            bounded_token_label_size(TOKEN_LABEL_MAX_BYTES as u32 + 1),
+            None
+        );
+        assert_eq!(
+            bounded_token_label_size(TOKEN_LABEL_MAX_BYTES as u32),
+            Some(TOKEN_LABEL_MAX_BYTES)
+        );
+        let bytes = std::mem::size_of::<TOKEN_ELEVATION>() as u32;
+        assert_eq!(
+            decode_token_elevation(TOKEN_ELEVATION { TokenIsElevated: 0 }, bytes),
+            Some(false)
+        );
+        assert_eq!(
+            decode_token_elevation(TOKEN_ELEVATION { TokenIsElevated: 1 }, bytes),
+            Some(true)
+        );
+        assert_eq!(
+            decode_token_elevation(TOKEN_ELEVATION { TokenIsElevated: 1 }, bytes - 1),
+            None
+        );
+    }
+
+    #[cfg(all(debug_assertions, windows))]
+    #[test]
+    fn native_token_observation_releases_handles_on_success_failure_and_unwind() {
+        use std::cell::Cell;
+        struct Handle<'a>(&'a Cell<usize>);
+        impl Drop for Handle<'_> {
+            fn drop(&mut self) {
+                self.0.set(self.0.get() + 1);
+            }
+        }
+        let closed = Cell::new(0);
+        for (rid, elevated) in [(Some(0x3000), None), (None, Some(false)), (None, None)] {
+            let result =
+                native_token_observation_with(|| Some(Handle(&closed)), |_| rid, |_| elevated);
+            assert_eq!(
+                result,
+                NativeTokenObservation {
+                    integrity_rid: rid,
+                    elevated
+                }
+            );
+        }
+        assert_eq!(closed.get(), 3);
+        assert_eq!(
+            native_token_observation_with(
+                || None::<Handle<'_>>,
+                |_| panic!("no handle"),
+                |_| panic!("no handle")
+            ),
+            NativeTokenObservation::default()
+        );
+        assert_eq!(closed.get(), 3);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            native_token_observation_with(
+                || Some(Handle(&closed)),
+                |_| panic!("observer failure"),
+                |_| None,
+            )
+        }));
+        assert!(result.is_err());
+        assert_eq!(closed.get(), 4);
+    }
+
+    #[cfg(all(debug_assertions, windows))]
+    #[test]
+    fn native_token_receipt_bounds_unknowns_and_contains_observer_failure() {
+        for token in [
+            NativeTokenObservation::default(),
+            NativeTokenObservation {
+                integrity_rid: Some(u32::MAX),
+                elevated: Some(false),
+            },
+        ] {
+            let receipt = native_startup_receipt(
+                NativeStartupStage::Preconstruction,
+                u32::MAX,
+                None,
+                Some(token),
+                |_| Err(std::env::VarError::NotPresent),
+            );
+            assert!(receipt.contains("token_query=attempted"));
+            assert!(receipt.contains(&format!(
+                "integrity_rid={}",
+                token
+                    .integrity_rid
+                    .map_or_else(|| "unknown".into(), |rid| rid.to_string())
+            )));
+            assert!(receipt.contains(&format!(
+                "elevated={}",
+                token
+                    .elevated
+                    .map_or_else(|| "unknown".into(), |value| value.to_string())
+            )));
+            assert!(receipt.len() <= 1024);
+        }
+        emit_native_startup_receipt(
+            NativeStartupStage::Preconstruction,
+            None,
+            |_| Err(std::env::VarError::NotPresent),
+            || panic!("token observer failure"),
+            |_| panic!("must not emit"),
+        );
+    }
+
+    #[cfg(all(debug_assertions, windows))]
+    struct ProfileTestBuffer {
+        units: Vec<u16>,
+        drops: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[cfg(all(debug_assertions, windows))]
+    impl Drop for ProfileTestBuffer {
+        fn drop(&mut self) {
+            self.drops.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[cfg(all(debug_assertions, windows))]
+    fn profile_test_observation(
+        expected: &std::path::Path,
+        units: Vec<u16>,
+        succeeded: bool,
+        null: bool,
+    ) -> NativeProfileAdmission {
+        let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        // SAFETY: The owned fixture is NUL-terminated or contains MAX readable units.
+        let result = unsafe {
+            native_profile_admission_with(Some(expected), |raw| {
+                let mut allocation = ProfileTestBuffer {
+                    units,
+                    drops: drops.clone(),
+                };
+                *raw = windows_core::PWSTR(if null {
+                    std::ptr::null_mut()
+                } else {
+                    allocation.units.as_mut_ptr()
+                });
+                (succeeded, allocation)
+            })
+        };
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        result
+    }
+
+    #[cfg(all(debug_assertions, windows))]
+    #[test]
+    fn native_profile_expected_requires_the_paired_bounded_absolute_input() {
+        use std::os::windows::ffi::OsStringExt;
+        use tauri::utils::config::{AppDirectoriesOverride, AppDirectoryOverrides};
+        let expected = std::path::PathBuf::from(r"C:\private\profile");
+        let mut config = tauri::utils::config::Config::default();
+        config.app.app_directories_override =
+            Some(AppDirectoriesOverride::Directories(AppDirectoryOverrides {
+                local_data: Some(expected.clone()),
+                ..Default::default()
+            }));
+        assert_eq!(
+            expected_native_profile(&config, Some(expected.clone().into_os_string())),
+            Some(expected)
+        );
+        for input in [
+            None,
+            Some("relative".into()),
+            Some(r"C:\different\profile".into()),
+        ] {
+            assert_eq!(expected_native_profile(&config, input), None);
+        }
+        config.app.app_directories_override =
+            Some(AppDirectoriesOverride::Directories(AppDirectoryOverrides {
+                local_data: Some(r"C:\private\profile".into()),
+                data: Some(r"C:\other".into()),
+                ..Default::default()
+            }));
+        assert!(expected_native_profile(&config, Some(r"C:\private\profile".into())).is_none());
+        for invalid in [
+            std::path::PathBuf::from("relative"),
+            std::path::PathBuf::from(std::ffi::OsString::from_wide(&[67, 58, 92, 0, 88])),
+        ] {
+            config.app.app_directories_override =
+                Some(AppDirectoriesOverride::Directories(AppDirectoryOverrides {
+                    local_data: Some(invalid.clone()),
+                    ..Default::default()
+                }));
+            assert!(expected_native_profile(&config, Some(invalid.into_os_string())).is_none());
+        }
+        config.app.app_directories_override =
+            Some(AppDirectoriesOverride::Root(r"C:\private\profile".into()));
+        assert!(expected_native_profile(&config, Some(r"C:\private\profile".into())).is_none());
+        config.app.app_directories_override = None;
+        assert!(expected_native_profile(&config, Some(r"C:\private\profile".into())).is_none());
+        let oversized =
+            std::path::PathBuf::from(format!("C:\\{}", "x".repeat(PROFILE_PATH_MAX_UTF16)));
+        config.app.app_directories_override =
+            Some(AppDirectoriesOverride::Directories(AppDirectoryOverrides {
+                local_data: Some(oversized.clone()),
+                ..Default::default()
+            }));
+        assert!(expected_native_profile(&config, Some(oversized.into_os_string())).is_none());
+    }
+
+    #[cfg(all(debug_assertions, windows))]
+    #[test]
+    fn native_profile_getter_results_keep_the_owner_on_all_returns() {
+        let expected = std::path::Path::new(r"C:\private\profile");
+        for (actual, result) in [
+            (r"C:\private\profile", NativeProfileAdmission::Match),
+            (r"C:\private\other", NativeProfileAdmission::Mismatch),
+            (r"C:\private\PROFILE", NativeProfileAdmission::Mismatch),
+            (r"\\?\C:\private\profile", NativeProfileAdmission::Mismatch),
+            ("relative", NativeProfileAdmission::Unknown),
+            ("", NativeProfileAdmission::Unknown),
+        ] {
+            let units = actual.encode_utf16().chain(Some(0)).collect();
+            assert_eq!(
+                profile_test_observation(expected, units, true, false),
+                result
+            );
+        }
+        let units = r"C:\private\profile"
+            .encode_utf16()
+            .chain(Some(0))
+            .collect::<Vec<_>>();
+        // Includes an allocated, nonnull output with HRESULT failure.
+        assert_eq!(
+            profile_test_observation(expected, units.clone(), false, false),
+            NativeProfileAdmission::Unknown
+        );
+        assert_eq!(
+            profile_test_observation(expected, units, true, true),
+            NativeProfileAdmission::Unknown
+        );
+        // SAFETY: Missing/invalid expected input returns without invoking the getter.
+        unsafe {
+            assert_eq!(
+                native_profile_admission_with::<()>(None, |_| panic!("must not query")),
+                NativeProfileAdmission::Unknown
+            );
+            assert_eq!(
+                native_profile_admission_with::<()>(
+                    Some(std::path::Path::new("relative")),
+                    |_| panic!("must not query")
+                ),
+                NativeProfileAdmission::Unknown
+            );
+        }
+    }
+
+    #[cfg(all(debug_assertions, windows))]
+    #[test]
+    fn native_profile_path_read_is_bounded_and_preserves_native_utf16() {
+        use std::os::windows::ffi::OsStringExt;
+        let mut units = "C:\\".encode_utf16().collect::<Vec<_>>();
+        units.resize(PROFILE_PATH_MAX_UTF16 - 1, b'x' as u16);
+        let expected = std::path::PathBuf::from(std::ffi::OsString::from_wide(&units));
+        units.push(0);
+        assert_eq!(
+            profile_test_observation(&expected, units, true, false),
+            NativeProfileAdmission::Match
+        );
+        assert_eq!(
+            profile_test_observation(
+                &expected,
+                vec![b'x' as u16; PROFILE_PATH_MAX_UTF16],
+                true,
+                false
+            ),
+            NativeProfileAdmission::Unknown
+        );
+        let mut over = vec![b'x' as u16; PROFILE_PATH_MAX_UTF16];
+        over.push(0);
+        assert_eq!(
+            profile_test_observation(&expected, over, true, false),
+            NativeProfileAdmission::Unknown
+        );
+        let mut native = "C:\\private\\".encode_utf16().collect::<Vec<_>>();
+        native.push(0xd800);
+        let expected = std::path::PathBuf::from(std::ffi::OsString::from_wide(&native));
+        native.push(0);
+        assert_eq!(
+            profile_test_observation(&expected, native.clone(), true, false),
+            NativeProfileAdmission::Match
+        );
+        let changed_unit = native.len() - 2;
+        native[changed_unit] = 0xd801;
+        assert_eq!(
+            profile_test_observation(&expected, native, true, false),
+            NativeProfileAdmission::Mismatch
+        );
+    }
+
+    #[cfg(all(debug_assertions, windows))]
+    #[test]
+    fn native_profile_receipt_is_bounded_and_observer_failure_stays_unknown() {
+        let records = std::sync::Mutex::new(Vec::new());
+        for admission in [
+            NativeProfileAdmission::Match,
+            NativeProfileAdmission::Mismatch,
+            NativeProfileAdmission::Unknown,
+        ] {
+            emit_native_profile_receipt(
+                Some(u16::MAX),
+                || admission,
+                |record| {
+                    assert!(record.len() <= 256);
+                    assert!(record.is_ascii());
+                    assert!(!record.contains('\n'));
+                    records.lock().unwrap().push(record.to_owned());
+                },
+            );
+        }
+        let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        emit_native_profile_receipt(
+            None,
+            || {
+                let _allocation = ProfileTestBuffer {
+                    units: vec![0],
+                    drops: drops.clone(),
+                };
+                panic!("getter unavailable");
+            },
+            |record| records.lock().unwrap().push(record.to_owned()),
+        );
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        let records = records.lock().unwrap();
+        assert_eq!(records.len(), 4);
+        assert!(records[0].ends_with("admission=match"));
+        assert!(records[1].ends_with("admission=mismatch"));
+        assert!(records[2].ends_with("admission=unknown"));
+        assert!(records[3].ends_with("configured_api_cdp=unknown admission=unknown"));
+        emit_native_profile_receipt(
+            None,
+            || NativeProfileAdmission::Unknown,
+            |_| panic!("logger unavailable"),
+        );
     }
 
     const TEST_OPUS: &[u8] = include_bytes!("tests/fixtures/test_voice_sample.opus");
