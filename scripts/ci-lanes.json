@@ -1002,10 +1002,6 @@
           "platform": "linux"
         },
         {
-          "path": "crates/kiki-desktop/src/client_transport.rs",
-          "platform": "linux"
-        },
-        {
           "path": "crates/kiki-desktop/src/main.rs",
           "platform": "linux"
         },

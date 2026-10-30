@@ -263,6 +263,16 @@ validation checks locked workspace declarations and tracked native source
 anchors. It does not establish that a lane ran successfully. Unknown anchors,
 targets or features must be reconciled with their source owner.
 
+Source discovery remains conservative rather than proving branch execution.
+The desktop client transport has one explicit enclosing-module correction:
+its only entrypoints are the macOS desktop declaration and iOS library
+declaration. Their nested Unix branches do not create a Linux implementation.
+The guard recognizes only those exact enclosing gates for that source; missing,
+changed or extra declarations, explicit path aliases or an `include!` restore
+conservative Linux ownership requirements. Apple owners remain present. This
+correction excludes no test and provides no execution credit; reachable Linux
+bootstrap units and existing platform initialization tests remain required.
+
 The Apple producer supplies current-checkout evidence to `validateAppleLane`
 before declaring the job complete. Partial desktop validation and individual
 `validateAppleBuild` results keep `laneQualified:false`. Full qualification

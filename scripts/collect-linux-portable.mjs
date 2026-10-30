@@ -77,8 +77,14 @@ export function parseOutcomes(stdout, inventory) {
   for (const line of stdout.split(/\r?\n/)) {
     const match = line.match(/^test (.+) \.\.\. (ok|ignored(?:, .*)?|FAILED)$/);
     if (!match) continue;
-    assert(!Object.hasOwn(outcomes, match[1]), "Duplicate harness outcome");
-    outcomes[match[1]] = match[2].startsWith("ignored") ? "ignored" : match[2];
+    let name = match[1];
+    // Pretty libtest adds this display annotation to should_panic tests.
+    // Preserve an exact listed identity before removing one optional suffix.
+    const panicSuffix = " - should panic";
+    if (!inventory.includes(name) && name.endsWith(panicSuffix))
+      name = name.slice(0, -panicSuffix.length);
+    assert(!Object.hasOwn(outcomes, name), "Duplicate harness outcome");
+    outcomes[name] = match[2].startsWith("ignored") ? "ignored" : match[2];
   }
   assert.deepEqual(
     Object.keys(outcomes).sort(),

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
@@ -79,6 +79,41 @@ test("listing adapter consumes actual pinned source-built libtest output", () =>
       timeout: 10_000,
     });
     assert.throws(() => parseInventory(terse), /completion/);
+    // A std-only formatter probe supplements the actual production source
+    // listing above; it proves no application/native behavior.
+    const panicSource = join(directory, "panic.rs");
+    const panicExecutable = join(
+      directory,
+      process.platform === "win32" ? "panic-tests.exe" : "panic-tests",
+    );
+    writeFileSync(
+      panicSource,
+      '#[test]\n#[should_panic(expected="formatter fixture")]\nfn formatter_panic() { panic!("formatter fixture"); }\n',
+      { flag: "wx" },
+    );
+    execFileSync(
+      "rustc",
+      ["--test", "--edition=2021", panicSource, "-o", panicExecutable],
+      { cwd: root, timeout: 30_000, stdio: "pipe" },
+    );
+    const panicNames = parseInventory(
+      execFileSync(panicExecutable, LIBTEST_LIST_ARGS, {
+        encoding: "utf8",
+        timeout: 10_000,
+      }),
+    );
+    const panicOutput = execFileSync(panicExecutable, ["--format", "pretty"], {
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.match(
+      panicOutput,
+      /^test formatter_panic - should panic \.\.\. ok$/m,
+    );
+    assert.deepEqual(
+      { ...parseOutcomes(panicOutput, panicNames) },
+      { formatter_panic: "ok" },
+    );
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -98,6 +133,28 @@ test("inventory rejects truncation, duplicates, benchmarks and mixed completion"
     "0 tests, 0 benchmarks\n0 tests, 0 benchmarks",
   ])
     assert.throws(() => parseInventory(output));
+});
+
+test("pretty panic annotation maps the existing headless identity without weakening rejection", () => {
+  const name = "tests::same_startup_inside_async_context_is_invalid";
+  const summary =
+    "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s\n";
+  const output = `test ${name} - should panic ... ok\n${summary}`;
+  assert.deepEqual({ ...parseOutcomes(output, [name]) }, { [name]: "ok" });
+  // An exact listed identity wins over display normalization.
+  assert.deepEqual(
+    { ...parseOutcomes(output, [`${name} - should panic`]) },
+    { [`${name} - should panic`]: "ok" },
+  );
+  for (const bad of [
+    output.replace(name, "unexpected"),
+    output.replace(" - should panic", " - should panic - should panic"),
+    output.replace("... ok", "... FAILED"),
+    output.replace("1 passed", "2 passed"),
+    output.replace(`test ${name}`, `test missing`),
+    output.replace(summary, `test ${name} ... ok\n${summary}`),
+  ])
+    assert.throws(() => parseOutcomes(bad, [name]));
 });
 
 test("outcomes preserve ignored identities and fail missing, unknown or false completion", () => {

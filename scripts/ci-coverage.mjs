@@ -87,15 +87,84 @@ export function collectWorkspaceFeatures(messages, metadata) {
   );
 }
 
+// This one file has two closed enclosing entrypoints: desktop/macOS and
+// library/iOS. Unknown declarations, aliases or includes retain conservative
+// discovery; this is not a general Rust cfg/module resolver or an exclusion.
+function desktopTransportHasOnlyAppleEntrypoints(sources) {
+  const expected = new Map([
+    [
+      "crates/kiki-desktop/src/main.rs",
+      '#[cfg(target_os="macos")]modclient_transport;',
+    ],
+    [
+      "crates/kiki-desktop/src/lib.rs",
+      '#[cfg(target_os="ios")]modclient_transport;',
+    ],
+  ]);
+  // Existing explicit paths resolve other tracked .rs units. A new path may
+  // alias this source through an arbitrary filename, so require owner review.
+  const knownPaths = new Map([
+    ["crates/kiki-speech/src/orchestrator.rs", ["orchestrator_tests.rs"]],
+    ["crates/kiki-speech/tests/vosk_build_support.rs", ["../build_support.rs"]],
+    [
+      "crates/kiki-desktop/src/client_transport.rs",
+      [
+        "client_transport_offline_peer_driver.rs",
+        "client_transport_live_training_driver.rs",
+        "client_endpoint.rs",
+      ],
+    ],
+    ["crates/kiki-desktop/src/lib.rs", ["ios_media.rs"]],
+  ]);
+  const declarations = [];
+  for (const [path, rawSource] of sources) {
+    // Inspect raw and comment-normalized forms. Raw checks retain references
+    // after URL-like strings; normalization also detects comments between
+    // Rust tokens. Unrecognized references keep conservative ownership.
+    const variants = [
+      rawSource,
+      rawSource.replace(/\/\*[\s\S]*?\*\//g, " "),
+      rawSource.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, " "),
+    ];
+    for (const [index, source] of variants.entries()) {
+      for (const match of source.matchAll(
+        /#\s*\[\s*(?:r#)?path\b([^\]]*)\]/g,
+      )) {
+        const value = match[1].match(/^\s*=\s*"([^"]+)"\s*$/)?.[1];
+        if (!value || !knownPaths.get(path)?.includes(value)) return false;
+      }
+      for (const match of source.matchAll(
+        /#\s*\[\s*(?:r#)?cfg_attr\b([^\]]*)\]/g,
+      ))
+        if (/\bpath\b/.test(match[1])) return false;
+      if (
+        /\binclude\s*!|\bmod\s+\$/.test(source) ||
+        source.includes("client_transport.rs")
+      )
+        return false;
+      for (const match of source.matchAll(
+        /(?:#\s*\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+(?:r#)?client_transport\s*[;{]/g,
+      )) {
+        if (match[0].replace(/\s+/g, "") !== expected.get(path)) return false;
+        if (index === variants.length - 1) declarations.push(path);
+      }
+    }
+  }
+  return declarations.length === 2 && new Set(declarations).size === 2;
+}
+
 // Conservative source discovery is an ownership check, never semantic test proof.
-// Native branch/test mapping still needs independent review. Scan tracked Rust
-// cfg attributes only; do not infer platform execution from a crate's name.
+// Native branch/test mapping still needs independent review. Except for the
+// closed entrypoints above, scan tracked cfg attributes only; never infer
+// platform execution from a crate's name.
 export function discoverNativeSources(files, read) {
   const result = [];
-  for (const path of files.filter(
-    (p) => p.startsWith("crates/") && p.endsWith(".rs"),
-  )) {
-    const source = read(path).replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "");
+  const sources = files
+    .filter((p) => p.startsWith("crates/") && p.endsWith(".rs"))
+    .map((path) => [path, read(path)]);
+  const appleOnlyTransport = desktopTransportHasOnlyAppleEntrypoints(sources);
+  for (const [path, rawSource] of sources) {
+    const source = rawSource.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "");
     const platforms = new Set();
     for (const [, cfg] of source.matchAll(
       /#\s*\[\s*cfg(?:_attr)?\s*\(([\s\S]*?)\)\s*\]/g,
@@ -109,6 +178,11 @@ export function discoverNativeSources(files, read) {
       for (const [, os] of cfg.matchAll(/target_os\s*=\s*"(linux|macos|ios)"/g))
         platforms.add(os);
     }
+    if (
+      path === "crates/kiki-desktop/src/client_transport.rs" &&
+      appleOnlyTransport
+    )
+      platforms.delete("linux");
     for (const os of platforms) result.push({ path, platform: os });
   }
   return result;
