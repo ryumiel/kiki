@@ -207,3 +207,36 @@ for (const failedSmoke of [false, true]) {
     );
   });
 }
+
+for (const platform of ["windows", "linux"]) {
+  test(`${platform} fresh workflow layout allocates parents but refuses a reused release leaf`, async (t) => {
+    const runnerTemp = mkdtempSync(join(tmpdir(), "kiki-release-layout-"));
+    t.after(() => rmSync(runnerTemp, { recursive: true, force: true }));
+    const output = join(runnerTemp, `${platform}-qualification`, "release");
+    let commands = 0;
+    const run = async () => {
+      commands++;
+      throw new Error("injected first native command failure");
+    };
+    await assert.rejects(
+      qualifyRelease(platform, output, { run }),
+      /injected first native command failure/,
+    );
+    assert.equal(commands, 1, "Fresh layout must reach the owned command");
+    const reportPath = join(output, "report.json");
+    const evidence = readFileSync(reportPath);
+    assert.equal(JSON.parse(evidence).completed, false);
+    const sentinel = join(output, "previous-attempt.txt");
+    writeFileSync(sentinel, "retain failed attempt");
+    await assert.rejects(qualifyRelease(platform, output, { run }), {
+      code: "EEXIST",
+    });
+    assert.equal(
+      commands,
+      1,
+      "Existing release output must refuse before commands",
+    );
+    assert.deepEqual(readFileSync(reportPath), evidence);
+    assert.equal(readFileSync(sentinel, "utf8"), "retain failed attempt");
+  });
+}

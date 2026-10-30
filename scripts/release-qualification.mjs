@@ -78,6 +78,7 @@ export async function qualifyRelease(platform, output, operations = {}) {
     isAbsolute(output),
     "Absolute new release diagnostics directory required",
   );
+  mkdirSync(dirname(output), { recursive: true });
   mkdirSync(output); // No reuse of a target, artifact or earlier receipt.
   const target = join(output, "target");
   const env = {
