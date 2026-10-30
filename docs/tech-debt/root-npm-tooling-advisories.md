@@ -35,7 +35,7 @@ and resolutions. Relevant consumers are:
 | --- | --- | --- |
 | Mermaid CLI | 11.17.1 | Supports the Puppeteer 25 peer and supplies renderer/layout/font dependencies. |
 | Mermaid | 11.17.2 | Updates the diagram/configuration parsers; its embedded sanitizer still needs remediation below. |
-| Puppeteer / core / browsers | 25.16.0 / 25.16.0 / 3.2.6 | Replaces the old extract-zip and FTP/proxy acquisition chains. Browser acquisition now uses modern-tar; this is a changed installer implementation, not a claim that arbitrary archives are safe. |
+| Puppeteer / core / browsers | 25.16.0 / 25.16.0 / 3.2.6 | Replaces the old extract-zip and FTP/proxy acquisition chains. Chrome and chrome-headless-shell ZIP downloads use native extraction tools or an optional yauzl fallback; modern-tar handles tar-format archives. This does not establish arbitrary-archive safety. |
 | chromium-bidi → Zod | 157.0.8090-0 → 4.6.7 | Removes the installed graph's older constrained-collection validation finding. |
 | markdownlint-cli2 / markdownlint | 0.24.0 / 0.42.0 | Updates Markdown/YAML/TOML parsing; the RE2JS patch override below repairs the parent's pinned regex dependency. |
 | markdown-it / smol-toml | 15.0.3 / 1.9.1 | Removes the older parser findings from the installed graph. |
