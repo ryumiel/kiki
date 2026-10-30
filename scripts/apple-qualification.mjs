@@ -1,10 +1,20 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { arch, platform } from "node:os";
 import { dirname, isAbsolute, join, posix, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import buildEvidence from "./apple-build-evidence.cjs";
 import { runOwnedCommand } from "./apple-command.mjs";
+
+const { saveBuildCapture, captureJourneyPhases } = buildEvidence;
+
 import {
   desktopTestBuildArgs,
   validateDesktopCoverage,
@@ -291,6 +301,7 @@ export async function captureHarness(
     "--test",
     "scripts/apple-qualification.test.mjs",
     "scripts/apple-coverage.test.mjs",
+    "scripts/apple-build-evidence.test.mjs",
     "scripts/ci-coverage.test.mjs",
   ],
 ) {
@@ -381,6 +392,8 @@ async function main() {
     simulatorEvidence:
       "unsigned compile/link only; no Simulator boot/audio/device/signing evidence",
     steps: [],
+    buildCaptures: {},
+    journeys: [],
   };
   const save = () =>
     writeFileSync(
@@ -425,6 +438,27 @@ async function main() {
       throw new Error(`${name} failed; see ${diagnostics}`, { cause: error });
     } finally {
       step.elapsedMs = Date.now() - started;
+      save();
+    }
+  }
+  async function build(name, executable, args, timeout) {
+    await run(name, executable, args, timeout);
+    try {
+      const capture = saveBuildCapture(diagnostics, name, {
+        checkout: report.checkout,
+        host: report.rustHost,
+        cwd: root,
+        command: [executable, ...args],
+      });
+      report.buildCaptures[name] = {
+        file: capture.file,
+        compilerArtifactCount: capture.receipt.compilerArtifactCount,
+      };
+      return capture.receipt.compilerMessages;
+    } catch (error) {
+      report.captureError = { step: name, message: error.message };
+      throw error;
+    } finally {
       save();
     }
   }
@@ -486,9 +520,11 @@ async function main() {
     });
     report.tools = tools;
     await run("toolchain", "npm", ["run", "validate:toolchain"]);
-    assert.match(
-      await run("rustc", "rustc", ["-vV"]),
-      /host: aarch64-apple-darwin/,
+    const rustc = await run("rustc", "rustc", ["-vV"]);
+    report.rustHost = /^host: ([a-z0-9_-]+)$/m.exec(rustc)?.[1];
+    assert.equal(
+      report.rustHost,
+      MAC_TARGET,
       "Rust host differs from native baseline",
     );
     await run("swift", "xcrun", ["swiftc", "--version"]);
@@ -551,8 +587,12 @@ async function main() {
       "features",
     ]);
     const ownership = loadOwnership(root);
-    const build = await run("macos-test-build", "cargo", desktopTestBuildArgs);
-    const test = desktopTestArtifact(build);
+    const compilerMessages = await build(
+      "macos-test-build",
+      "cargo",
+      desktopTestBuildArgs,
+    );
+    const test = desktopTestArtifact(compilerMessages);
     const inventory = parseTests(
       await run("macos-test-inventory", test, ["--list", "--format=terse"]),
     );
@@ -577,7 +617,7 @@ async function main() {
       ownership,
       {
         args: desktopTestBuildArgs,
-        compilerMessages: build,
+        compilerMessages,
         checkout: report.checkout,
         inventory,
         outcomes,
@@ -594,19 +634,50 @@ async function main() {
     };
     save();
     await run("tsrs-validation", "npm", ["run", "validate:tsrs"]);
-    await run("offline-unix", "npm", [
-      "--prefix",
-      "rio",
-      "run",
-      "test:offline-native",
-    ]);
-    await run("offline-tcp", "npm", [
-      "--prefix",
-      "rio",
-      "run",
-      "test:offline-remote",
-    ]);
-    await run("native-builds", "cargo", [
+    for (const [transport, script] of [
+      ["unix", "test:offline-native"],
+      ["tcp", "test:offline-remote"],
+    ]) {
+      const name = `offline-${transport}`;
+      const captureDirectory = join(diagnostics, `${name}-builds`);
+      mkdirSync(captureDirectory);
+      const args = ["--prefix", "rio", "run", script];
+      const stdout = await run(name, "npm", args, undefined, {
+        ...env,
+        KIKI_APPLE_BUILD_CAPTURE_DIR: captureDirectory,
+        KIKI_APPLE_BUILD_CAPTURE_CHECKOUT: report.checkout,
+        KIKI_APPLE_BUILD_CAPTURE_HOST: report.rustHost,
+      });
+      const builds = readdirSync(captureDirectory)
+        .filter((file) => file.endsWith(".build.json"))
+        .sort()
+        .map((file) => {
+          const path = join(captureDirectory, file);
+          const receipt = JSON.parse(readFileSync(path, "utf8"));
+          assert.equal(
+            receipt.invocation.checkout,
+            report.checkout,
+            "Journey build checkout differs",
+          );
+          assert.equal(
+            receipt.invocation.host,
+            report.rustHost,
+            "Journey build host differs",
+          );
+          return path;
+        });
+      assert(builds.length > 0, "Journey build capture missing");
+      report.journeys.push({
+        transport,
+        checkout: report.checkout,
+        command: ["npm", ...args],
+        phases: captureJourneyPhases(stdout),
+        buildCaptures: builds,
+        success: true, // run returned only after the existing cleanup checks.
+      });
+      save();
+    }
+    await build("native-builds", "cargo", [
       "build",
       "--locked",
       "-p",
@@ -617,8 +688,9 @@ async function main() {
       "kiki-headless",
       "--bin",
       "kiki-headless",
+      "--message-format=json",
     ]);
-    await run(
+    await build(
       "macos-app-build",
       "npm",
       [
@@ -634,6 +706,7 @@ async function main() {
         "--no-sign",
         "--",
         "--locked",
+        "--message-format=json",
       ],
       30 * 60_000,
     );
@@ -647,13 +720,17 @@ async function main() {
       "-o",
       join(diagnostics, "app-terminate"),
     ]);
-    await run("native-lifecycle", process.execPath, [
-      join(root, "scripts/apple-native-smoke.mjs"),
-      target,
-      diagnostics,
-      root,
-    ]);
-    await run(
+    report.lifecycles = JSON.parse(
+      await run("native-lifecycle", process.execPath, [
+        join(root, "scripts/apple-native-smoke.mjs"),
+        target,
+        diagnostics,
+        root,
+      ]),
+    );
+    assert(Array.isArray(report.lifecycles), "Lifecycle results missing");
+    save();
+    await build(
       "ios-library-test-link",
       "cargo",
       [
@@ -670,7 +747,7 @@ async function main() {
       ],
       30 * 60_000,
     );
-    await run(
+    await build(
       "ios-app-link",
       "npm",
       [
@@ -679,6 +756,7 @@ async function main() {
         "desktop",
         "--",
         "tauri",
+        "-vv",
         "ios",
         "build",
         "--debug",
@@ -686,6 +764,9 @@ async function main() {
         "aarch64-sim",
         "--ci",
         "--no-sign",
+        "--",
+        "--locked",
+        "--message-format=json",
       ],
       30 * 60_000,
     );

@@ -145,10 +145,27 @@ This is application bootstrap/cleanup evidence, not UI scenario or physical
 audio qualification. Existing fixed DCS/VAICOM UDP listeners remain confined to
 the fresh runner; no DCS or provider peer is supplied.
 
+Compilation acquisition retains original stdout/stderr and a separate capture
+file with the actual invocation, enclosing checkout, Rust host and Cargo compiler
+messages, including dependency records. The [capture helper](../../scripts/apple-build-evidence.cjs)
+rejects missing, failed, malformed or multiple build contexts. Existing journey
+builds retain their current JSON output per transport and selected executable;
+no additional build is introduced. The parent collects actual phase names only
+after the full journey command and cleanup succeed. Expected membership remains
+with the shared manifest. Lifecycle output reuses the existing smoke records.
+
+The iOS app command forwards `--locked --message-format=json` and uses Tauri's
+`-vv` option to avoid the pinned cargo-mobile2 archive path's `-quiet` output.
+Actual Xcode delivery of complete compiler JSON remains unqualified until a
+separately released native run demonstrates it. Missing or prefixed output fails
+capture; library-test records cannot substitute for the app. These acquisition
+records do not grant full Apple qualification: the reviewed shared aggregate
+still needs to be connected before accepting complete-lane success.
+
 Unsigned Simulator app and library-test compilation/linking are separate steps.
 Direct Cargo commands use `--locked`; dependencies for both target triples are
 prefetched with the lock, and subsequent Cargo work is offline. Tauri's macOS
-build also forwards `--locked`. The final tracked-input check rejects generated
+and iOS builds also forward `--locked`. The final tracked-input check rejects generated
 contract, scaffolding or lock drift. Simulator test execution, native audio,
 signing, physical-device behavior and release packaging remain separate proof.
 The retained workload/report is the no-wrapper baseline input for #392, not a

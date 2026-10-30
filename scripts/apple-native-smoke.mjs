@@ -408,13 +408,16 @@ async function main() {
     .slice(2)
     .map((path) => resolve(path));
   assert(target && diagnostics && workspace);
+  const records = [];
   for (const name of ["kiki-cli", "kiki-headless"])
-    await nativeSmoke({
-      name,
-      executable: join(target, name),
-      diagnostics,
-      workspace,
-    });
+    records.push(
+      await nativeSmoke({
+        name,
+        executable: join(target, name),
+        diagnostics,
+        workspace,
+      }),
+    );
   const app = join(target, "bundle/macos/Kiki.app/Contents");
   const identity = spawnSync(
     "/usr/libexec/PlistBuddy",
@@ -431,13 +434,16 @@ async function main() {
     binary && !/[\\/]/.test(binary) && !binary.includes(".."),
     "Invalid app executable identity",
   );
-  await nativeSmoke({
-    name: "macos-app",
-    executable: join(app, "MacOS", binary),
-    diagnostics,
-    workspace,
-    appTerminator: join(diagnostics, "app-terminate"),
-  });
+  records.push(
+    await nativeSmoke({
+      name: "macos-app",
+      executable: join(app, "MacOS", binary),
+      diagnostics,
+      workspace,
+      appTerminator: join(diagnostics, "app-terminate"),
+    }),
+  );
+  console.log(JSON.stringify(records));
 }
 
 if (
