@@ -39,7 +39,7 @@
     "github-slugger": "^2.0.0",
     "json-schema-to-typescript": "^15.0.4",
     "lint-staged": "^16.4.0",
-    "markdownlint-cli2": "^0.21.0",
+    "markdownlint-cli2": "^0.24.0",
     "mdast-util-from-markdown": "^2.0.3",
     "mdast-util-gfm-table": "^2.0.0",
     "micromark-extension-gfm-table": "^2.1.2",
@@ -52,5 +52,10 @@
   "volta": {
     "node": "24.22.2"
   },
-  "packageManager": "npm@11.19.1"
+  "packageManager": "npm@11.19.1",
+  "overrides": {
+    "markdownlint": {
+      "re2js": "2.8.7"
+    }
+  }
 }
