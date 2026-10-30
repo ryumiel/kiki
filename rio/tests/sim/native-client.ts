@@ -15,6 +15,7 @@ import WebSocket, { WebSocketServer } from "ws";
 import type { ClientSnapshot } from "../../../desktop/src/contracts/ClientSnapshot";
 import { CONTRACT_VERSION } from "../../src/contracts/index";
 import { DeterministicProvider } from "../../src/conversation/deterministic";
+import type { NativeTurnIdentity } from "../../src/conversation/provider";
 import { ConversationSession } from "../../src/conversation/session";
 import { LESSON } from "../../src/conversation/training-drill";
 import { createDeterministicTrainingFixture } from "../../src/conversation/training-fixture";
@@ -149,8 +150,130 @@ type PeerEvent = {
     capturing: boolean;
     output_active: boolean;
     played_samples: number;
+    output_samples?: number;
+    output_done?: boolean;
+    live?: { output_id: number | null; played: number; completed: boolean };
   };
 };
+type TrainingPlaybackProof = {
+  turn: NativeTurnIdentity;
+  generation: number;
+  operation: () => string | null;
+  output: () => {
+    turn: NativeTurnIdentity;
+    outputId: number;
+    finalSamples: number;
+  } | null;
+  acknowledged: () => NativeTurnIdentity | null;
+  ended: () => string | null;
+};
+// Private offline-harness seam; importing this file launches no peers.
+export async function waitForTrainingPlayback(
+  client: Pick<Peer, "send" | "event">,
+  proof: TrainingPlaybackProof,
+) {
+  const deadline = Date.now() + 7000;
+  const sameTurn = (turn: NativeTurnIdentity | null) =>
+    turn?.operationId === proof.turn.operationId &&
+    turn.utteranceId === proof.turn.utteranceId &&
+    turn.authorityEpoch === proof.turn.authorityEpoch;
+  let last: PeerEvent | undefined;
+  let drained = false;
+  let outputId: number | null = null;
+  const active = () => {
+    assert.equal(
+      proof.operation(),
+      proof.turn.operationId,
+      "Training operation lost",
+    );
+    if (last) {
+      assert.equal(
+        last.snapshot.operation_active,
+        true,
+        "Training worker operation lost",
+      );
+      assert.equal(
+        last.snapshot.operation_generation,
+        proof.generation,
+        "Training operation replaced",
+      );
+    }
+  };
+  const event = async (name: string) => {
+    last = await client.event(
+      name,
+      () => true,
+      Math.max(1, deadline - Date.now()),
+    );
+    assert(Date.now() < deadline, "Training playback deadline elapsed");
+    active();
+    return last;
+  };
+  try {
+    await until(async () => {
+      active();
+      client.send({ op: "media" });
+      const { media } = await event("media");
+      const output = proof.output();
+      if (!output || !sameTurn(output.turn)) return false;
+      assert.equal(
+        output.finalSamples,
+        960,
+        "Training fixture wire frame count",
+      );
+      if (!drained) {
+        if (
+          media?.output_active !== true ||
+          media.output_samples !== 960 ||
+          media.output_done !== true ||
+          media.live?.output_id !== output.outputId
+        )
+          return false;
+        outputId = output.outputId;
+        client.send({ op: "drain", frames: 1920 });
+        drained = true;
+        await event("drain");
+        return false;
+      }
+      return (
+        output.outputId === outputId &&
+        media?.output_active === false &&
+        media.live?.output_id === outputId &&
+        media.live.completed === true &&
+        media.live.played === 960 &&
+        sameTurn(proof.acknowledged())
+      );
+    }, "measured Training playback");
+  } catch (cause) {
+    // Whitelist private proof facts, not transcript/provider context or env.
+    const bounded = (value: unknown) => String(value ?? "none").slice(0, 512);
+    const facts = JSON.stringify({
+      turn: proof.turn,
+      operation: proof.operation(),
+      ended: bounded(proof.ended()),
+      drained,
+      outputId,
+      worker: last && {
+        active: last.snapshot.operation_active,
+        generation: last.snapshot.operation_generation,
+        recovery: bounded(last.snapshot.recovery),
+        media: last.media && {
+          active: last.media.output_active,
+          samples: last.media.output_samples,
+          done: last.media.output_done,
+          outputId: last.media.live?.output_id,
+          played: last.media.live?.played,
+          completed: last.media.live?.completed,
+        },
+      },
+      acknowledged: proof.acknowledged(),
+    });
+    throw new Error(
+      `Training playback failure: ${credentialDiagnostic(facts) ? "[credential-bearing diagnostics omitted]" : facts.slice(-4096)}`,
+      { cause },
+    );
+  }
+}
 // Follow the offline trace convention: omit credential-bearing text rather
 // than guessing which fragment is safe. Never inspect or print ambient env.
 function credentialDiagnostic(text: string): boolean {
@@ -658,6 +781,8 @@ async function trainingJourney(workerBinary: string) {
   let gateway!: NativeGateway;
   let worker: Peer | undefined;
   let dispatches = 0;
+  let output: ReturnType<TrainingPlaybackProof["output"]> = null;
+  let ended: string | null = null;
   const session = new ConversationSession(
     {
       sendToolRequest: async () => {
@@ -668,10 +793,18 @@ async function trainingJourney(workerBinary: string) {
     {
       nativeTranscript: (...args) => gateway.nativeTranscript(...args),
       nativeAudio: (...args) => gateway.nativeAudio(...args),
-      nativeOutputDone: (...args) => gateway.nativeOutputDone(...args),
+      nativeOutputDone: (operationId, outputId, finalSamples) => {
+        const turn = fixture.currentTurn;
+        if (turn?.operationId === operationId)
+          output = { turn, outputId, finalSamples };
+        gateway.nativeOutputDone(operationId, outputId, finalSamples);
+      },
       nativeInputAborted: (...args) => gateway.nativeInputAborted(...args),
       nativeOutputAborted: (...args) => gateway.nativeOutputAborted(...args),
-      nativeOperationEnded: (...args) => gateway.nativeOperationEnded(...args),
+      nativeOperationEnded: (operationId, reason) => {
+        ended = reason;
+        gateway.nativeOperationEnded(operationId, reason);
+      },
       health: () => gateway.refreshStatus("provider_changed"),
     },
     10_000,
@@ -702,7 +835,9 @@ async function trainingJourney(workerBinary: string) {
     assert.equal(ready.conversation_mode, "training");
     assert.equal(ready.core_applicable, false);
     client.send({ op: "start" });
-    assert.equal((await client.event("start")).snapshot.operation_active, true);
+    const started = (await client.event("start")).snapshot;
+    assert.equal(started.operation_active, true);
+    let generation = started.operation_generation;
     assert.equal(
       underlying.nativeCommits,
       0,
@@ -802,14 +937,14 @@ async function trainingJourney(workerBinary: string) {
           (line) => line.text.includes(expected),
         );
       }, "approved Training transcript");
-      await sleep(50);
-      client.send({ op: "drain", frames: 1920 });
-      await client.event("drain");
-      await until(async () => {
-        client.send({ op: "media" });
-        return (await client.event("media")).media?.output_active === false;
-      }, "measured Training playback");
-      await sleep(30);
+      await waitForTrainingPlayback(client, {
+        turn: turnId,
+        generation,
+        operation: () => session.nativeOperationId(),
+        output: () => output,
+        acknowledged: () => fixture.playbackTurn,
+        ended: () => ended,
+      });
     };
     const instructorDirection = (
       action: "brief" | "instructor",
@@ -858,7 +993,10 @@ async function trainingJourney(workerBinary: string) {
     client.send({ op: "end" });
     await client.event("end");
     client.send({ op: "start" });
-    assert.equal((await client.event("start")).snapshot.operation_active, true);
+    const restarted = (await client.event("start")).snapshot;
+    assert.equal(restarted.operation_active, true);
+    generation = restarted.operation_generation;
+    ended = null;
     await turn(
       "review",
       "No attempt evaluated yet.",

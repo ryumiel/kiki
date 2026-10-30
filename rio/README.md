@@ -444,6 +444,13 @@ interruption, End/fresh Start, stale callbacks and provider/media/Rio loss are
 checked through the actual Rust worker. A failed device owner is recovered by
 explicit client restart; provider and Rio recovery remain idle until Start.
 
+Training advances only after its current output is fully admitted, the single
+fixture drain is measured complete, and Rio acknowledges playback for that turn
+while the same operation remains active. Inactive output alone is insufficient;
+operation loss fails with bounded private diagnostics before cleanup. This is
+test evidence, not a guarantee that a prior hosted startup or authority-loss
+failure has been fixed.
+
 For the Core-free phase alone, append `-- --general-only` to the command above.
 The default then builds and starts authenticated Core simulation for the
 separate DCS regression journey. Both phases use private `/private/tmp`
