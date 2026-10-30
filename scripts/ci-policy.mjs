@@ -235,6 +235,9 @@ export async function currentContext() {
           ".github/workflows/linux-portable-collection.yml",
           "scripts/ci-policy.mjs",
           "scripts/platform-qualification.mjs",
+          "scripts/apple-build-evidence.cjs",
+          "package.json",
+          "rust-toolchain.toml",
         ]).status === 0,
       pullRequest: async (number) => {
         check(

@@ -63,14 +63,36 @@ jobs:
       request: ${{ steps.authorize.outputs.request }}
       checkout_sha: ${{ steps.authorize.outputs.checkout_sha }}
     steps:
+      - name: Require the owner and first manual attempt before checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_ACTOR" = "$GITHUB_REPOSITORY_OWNER"
+          test "$GITHUB_RUN_ATTEMPT" = 1
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ inputs.context && fromJSON(inputs.context).head || inputs.checkout_sha }}
+          path: candidate
           fetch-depth: 0
           persist-credentials: false
-      - uses: ./.github/actions/setup-node
+      - name: Read dispatch-owned authorization and toolchain inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          mkdir .qualification-source
+          mkdir .qualification-source/scripts
+          for file in package.json rust-toolchain.toml scripts/platform-qualification.mjs scripts/ci-policy.mjs scripts/apple-build-evidence.cjs; do
+            git -C candidate show "$GITHUB_SHA:$file" > ".qualification-source/$file"
+          done
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .qualification-source/package.json
+          package-manager-cache: false
       - name: Validate candidate and release before native runner allocation
         id: authorize
+        working-directory: candidate
         env:
           CI_GITHUB_TOKEN: ${{ github.token }}
           QUALIFICATION_CONTEXT: ${{ inputs.context || '' }}
@@ -79,7 +101,7 @@ jobs:
           QUALIFICATION_EVIDENCE: ${{ inputs.resource_evidence }}
           QUALIFICATION_APPROVED_HEAD: ${{ inputs.mode == 'release-candidate' && vars.QUALIFICATION_HEAD || vars.APPLE_QUALIFICATION_HEAD }}
           QUALIFICATION_APPROVED_EVIDENCE: ${{ inputs.mode == 'release-candidate' && vars.QUALIFICATION_RESOURCE_EVIDENCE || vars.APPLE_QUALIFICATION_RESOURCE_EVIDENCE }}
-        run: node scripts/platform-qualification.mjs authorize apple
+        run: node ../.qualification-source/scripts/platform-qualification.mjs authorize apple
 
   apple:
     name: ARM64 Apple native workload

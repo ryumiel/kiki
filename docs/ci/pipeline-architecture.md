@@ -58,7 +58,16 @@ agree between source and tested merge. Reusable calls preserve the caller's
 dispatch identity, and only the explicit platform/RC callers are allowed.
 
 [`platform-qualification.mjs`](../../scripts/platform-qualification.mjs) owns
-request, receipt and aggregate validation. RC consumes only same-run/attempt
+request, receipt and aggregate validation. Before candidate code runs, each
+qualification authorizer checks the manual event, owner and first attempt,
+then reads its scripts and complete authorization dependency/toolchain inputs
+from the dispatch commit into an isolated sibling directory. Pinned official
+Node setup reads that trusted manifest without candidate project configuration.
+The trusted authorizer checks source and release binding against the candidate;
+PR test merges must preserve those scripts and toolchain inputs. Candidate local
+setup actions and authorizers cannot supply authorization outputs. Portable
+regressions execute these workflow adapters with hostile candidate replacements.
+RC consumes only same-run/attempt
 proof with candidate, workload, target/toolchain and profile bindings, validates
 required diagnostic digests, and directly requires both platform results.
 Missing uploads, incomplete/failed/cancelled/skipped work, stale or mismatched
