@@ -304,6 +304,10 @@ retains the exact owned resources: remove them manually only after confirming
 the related processes have stopped. The native cleanup unit simulations are
 not substitutes for the Windows-only process and wrapper regressions.
 
+The explicit manual Windows workflow runs the positive native suite; a requested
+run fails when that suite fails. That result alone does not satisfy the full
+native acceptance and promotion requirements below.
+
 For Windows qualification, run a clean positive launch plus deliberate startup,
 assertion and teardown failures using the test-only injection branches in
 [the setup](e2e/global-setup.ts) and [fixtures](e2e/fixtures.ts). Each negative

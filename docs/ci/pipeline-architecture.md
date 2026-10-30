@@ -69,7 +69,10 @@ branch checkout before emitting allocation outputs. Source and tested merge must
 preserve both workflow definitions, authorization sources and toolchain inputs.
 Candidate local setup actions and authorizers cannot authorize their own code.
 Only source-metadata jobs receive a read-only PR token; offline native work
-receives no provider credentials. Portable executable adapter tests exercise valid
+receives no provider credentials. The Windows worker uses the pinned checkout to
+fetch LFS inputs and recursive submodules during authenticated preparation, with
+credential persistence disabled before candidate setup and execution. Portable
+executable adapter tests exercise valid
 requests and malicious setup/controller, source, actor, attempt and release cases.
 
 GitHub must first make a manual workflow available from the default branch;
@@ -225,7 +228,7 @@ provenance remain with the subsequent owners.
 | [#386](https://github.com/ryumiel/kiki/issues/386) | Windows native tests/builds/smokes and accepted same-revision coverage comparison before removing broad Windows execution |
 | [#387](https://github.com/ryumiel/kiki/issues/387) | Hosted ARM64 Apple cost-aware bounded execution, actual native qualification and required-lane promotion |
 | [#390](https://github.com/ryumiel/kiki/issues/390) | Browser/native scenario ownership and equivalence; required promotion remains conditional on #384 |
-| [#391](https://github.com/ryumiel/kiki/issues/391) | Qualified local commands and persistent scheduled/manual clean release qualification |
+| [#391](https://github.com/ryumiel/kiki/issues/391) | Qualified local commands and persistent manual/RC clean release qualification |
 
 The planning bodies were rechecked on 2026-10-29. #384 has the structural gate/audit
 contract to plan against after #381 acceptance. #385 still needs #383/#384;

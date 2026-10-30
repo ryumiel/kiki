@@ -109,6 +109,8 @@ jobs:
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 30
     env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: link.exe
       E2E_CDP_TIMEOUT_MS: "300000"
       CI: "true"
@@ -117,6 +119,9 @@ jobs:
         with:
           ref: ${{ needs.authorize.outputs.checkout_sha }}
           fetch-depth: 0
+          lfs: true
+          submodules: recursive
+          persist-credentials: false
           clean: false
 
       - name: Add Git bash to PATH
