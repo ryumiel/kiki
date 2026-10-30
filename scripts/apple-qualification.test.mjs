@@ -30,81 +30,97 @@ import {
   validateNativeResults,
 } from "./apple-qualification.mjs";
 
-test("qualification requires owner activation, fresh exact-head release and resource evidence", () => {
+test("qualification requires one owner dispatch with exact revisions and released evidence", () => {
+  const head = "a".repeat(40),
+    base = "b".repeat(40),
+    checkout = "c".repeat(40);
+  const evidence = `2026-10-30T04:19:54Z fresh included usage and bounded cost/overage review; source ${head} base ${base} checkout ${checkout}`;
   const value = {
-    event: "pull_request",
+    event: "workflow_dispatch",
     actor: "owner",
     owner: "owner",
-    label: "qualify-apple",
-    head: "a".repeat(40),
-    approvedHead: "a".repeat(40),
-    evidence:
-      "Dated included usage, bounded attempt cost and possible overage assessment",
+    runAttempt: "1",
+    repository: "owner/kiki",
+    ref: "refs/heads/topic",
+    callerWorkflow: "owner/kiki/.github/workflows/ci.yml@refs/heads/topic",
+    head,
+    base,
+    checkout,
+    approvedHead: head,
+    costReviewed: "true",
+    evidence,
+    approvedEvidence: evidence,
   };
   assert.equal(validateActivation(value), true);
   for (const patch of [
+    { event: "pull_request", label: "qualify-apple" },
+    { event: "push" },
+    { event: "workflow_call" },
     { event: "pull_request_target" },
     { actor: "other" },
     { owner: "" },
-    { evidence: " " },
-    { label: "other" },
-    { approvedHead: "b".repeat(40) },
+    { runAttempt: "2" },
+    { runAttempt: undefined },
+    {
+      callerWorkflow: "owner/kiki/.github/workflows/other.yml@refs/heads/topic",
+    },
+    { callerWorkflow: undefined },
+    { costReviewed: "false" },
+    { costReviewed: undefined },
+    { approvedHead: base },
     { approvedHead: "" },
     { head: "" },
     { head: "0".repeat(40), approvedHead: "0".repeat(40) },
+    { base: "" },
+    { checkout: "" },
+    { evidence: " " },
+    { approvedEvidence: `${evidence} changed` },
+    {
+      evidence: evidence.replace(head, "missing"),
+      approvedEvidence: evidence.replace(head, "missing"),
+    },
+    {
+      evidence: evidence.replace(base, "missing"),
+      approvedEvidence: evidence.replace(base, "missing"),
+    },
+    {
+      evidence: evidence.replace(checkout, "missing"),
+      approvedEvidence: evidence.replace(checkout, "missing"),
+    },
+    {
+      evidence: evidence.replace("2026-10-30T", "undated "),
+      approvedEvidence: evidence.replace("2026-10-30T", "undated "),
+    },
   ])
     assert.throws(() => validateActivation({ ...value, ...patch }));
-  assert.equal(
-    validateActivation({
-      ...value,
-      event: "workflow_dispatch",
-      costReviewed: "true",
-    }),
-    true,
-  );
-  assert.throws(() =>
-    validateActivation({
-      ...value,
-      event: "workflow_dispatch",
-      costReviewed: "false",
-    }),
-  );
-  assert.throws(() =>
-    validateActivation({
-      ...value,
-      event: "workflow_dispatch",
-      verified: "true",
-    }),
-  );
 });
 
-test("PR bootstrap cannot allocate qualification on publication or reuse manual evidence", () => {
+test("only the CI caller can reach the owned Apple allocation after authorization", () => {
   const workflow = readFileSync(
     new URL("../.github/workflows/apple-qualification.yml", import.meta.url),
     "utf8",
   );
-  assert.match(workflow, /pull_request:\s*types: \[labeled\]/);
-  assert.doesNotMatch(
-    workflow,
-    /pull_request_target|types:.*(?:opened|synchronize|reopened)/,
-  );
-  assert.match(workflow, /github.actor == github.repository_owner/);
+  assert.match(workflow, /workflow_call:/);
+  assert.doesNotMatch(workflow, /^ {2}(pull_request|workflow_dispatch):/m);
+  assert.match(workflow, /ACTIVATION_ACTOR: \$\{\{ github.actor \}\}/);
   assert.match(
     workflow,
     /ACTIVATION_APPROVED_HEAD: \$\{\{ vars.APPLE_QUALIFICATION_HEAD \}\}/,
   );
   assert.match(
     workflow,
-    /ACTIVATION_MANUAL_EVIDENCE: \$\{\{ inputs.resource_evidence \}\}/,
+    /ACTIVATION_RESOURCE_EVIDENCE: \$\{\{ inputs.resource_evidence \}\}/,
   );
   assert.match(
     workflow,
-    /ACTIVATION_PR_EVIDENCE: \$\{\{ vars.APPLE_QUALIFICATION_RESOURCE_EVIDENCE \}\}/,
+    /ACTIVATION_APPROVED_EVIDENCE: \$\{\{ vars.APPLE_QUALIFICATION_RESOURCE_EVIDENCE \}\}/,
   );
   assert.match(
     workflow,
     /ACTIVATION_COST_REVIEWED: \$\{\{ inputs.cost_reviewed \}\}/,
   );
+  assert.match(workflow, /ci-policy\.mjs verify-context/);
+  assert.equal((workflow.match(/runs-on: macos-15/g) || []).length, 1);
   assert.doesNotMatch(workflow, /zero_spend_verified/);
   assert.match(workflow, /needs: authorize/);
   assert.match(

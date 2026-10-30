@@ -27,36 +27,53 @@ export function validateActivation(value) {
     "Only the repository owner may activate qualification",
   );
   assert(
-    typeof value.evidence === "string" && value.evidence.trim(),
+    typeof value.evidence === "string" &&
+      value.evidence.trim() &&
+      value.evidence.length <= 8192,
     "Dated resource verification evidence is required",
   );
-  if (value.event === "workflow_dispatch") {
-    assert.equal(
-      value.costReviewed,
-      "true",
-      "Explicit bounded-cost review is required",
-    );
-  } else {
-    assert.equal(
-      value.event,
-      "pull_request",
-      "Unsupported qualification event",
-    );
-    assert.equal(
-      value.label,
-      "qualify-apple",
-      "Explicit qualification label is required",
-    );
+  assert.equal(
+    value.event,
+    "workflow_dispatch",
+    "Only an explicit CI dispatch may allocate Apple execution",
+  );
+  assert.equal(value.runAttempt, "1", "Reruns cannot allocate Apple execution");
+  assert.equal(
+    value.callerWorkflow,
+    `${value.repository}/.github/workflows/ci.yml@${value.ref}`,
+    "Only the CI workflow may call Apple allocation",
+  );
+  assert.equal(
+    value.costReviewed,
+    "true",
+    "Explicit bounded-cost review is required",
+  );
+  for (const name of ["head", "base", "checkout"])
     assert(
-      /^[a-f0-9]{40}$/.test(value.head) && !/^0+$/.test(value.head),
-      "Exact PR head required",
+      typeof value[name] === "string" &&
+        /^[a-f0-9]{40}$/.test(value[name]) &&
+        !/^0+$/.test(value[name]),
+      `Exact ${name} required`,
     );
-    assert.equal(
-      value.approvedHead,
-      value.head,
-      "Qualification release does not match current PR head",
+  assert.equal(
+    value.approvedHead,
+    value.head,
+    "Qualification release does not match source head",
+  );
+  assert.equal(
+    value.approvedEvidence,
+    value.evidence,
+    "Resource evidence differs from released snapshot",
+  );
+  assert(
+    /^\d{4}-\d{2}-\d{2}T/.test(value.evidence),
+    "Dated resource evidence required",
+  );
+  for (const name of ["head", "base", "checkout"])
+    assert(
+      value.evidence.includes(value[name]),
+      `Resource evidence must bind ${name}`,
     );
-  }
   return true;
 }
 
@@ -314,14 +331,17 @@ async function main() {
       event: process.env.ACTIVATION_EVENT,
       actor: process.env.ACTIVATION_ACTOR,
       owner: process.env.ACTIVATION_OWNER,
-      label: process.env.ACTIVATION_LABEL,
+      repository: process.env.ACTIVATION_REPOSITORY,
+      ref: process.env.ACTIVATION_REF,
+      callerWorkflow: process.env.ACTIVATION_CALLER_WORKFLOW,
       head: process.env.ACTIVATION_HEAD,
+      base: process.env.ACTIVATION_BASE,
+      checkout: process.env.ACTIVATION_CHECKOUT,
+      runAttempt: process.env.GITHUB_RUN_ATTEMPT,
       approvedHead: process.env.ACTIVATION_APPROVED_HEAD,
+      approvedEvidence: process.env.ACTIVATION_APPROVED_EVIDENCE,
       costReviewed: process.env.ACTIVATION_COST_REVIEWED,
-      evidence:
-        process.env.ACTIVATION_EVENT === "workflow_dispatch"
-          ? process.env.ACTIVATION_MANUAL_EVIDENCE
-          : process.env.ACTIVATION_PR_EVIDENCE,
+      evidence: process.env.ACTIVATION_RESOURCE_EVIDENCE,
     });
     console.log(
       "Cost-aware activation inputs validated; billing settings remain unchanged and included usage is not reserved.",

@@ -20,8 +20,9 @@ Workflow below.
 ## Apple qualification workload
 
 The controlled [Apple Qualification workflow](../../.github/workflows/apple-qualification.yml)
-stages #387's ARM64 native workload. It is separate from Code Gate and does not
-establish required Apple coverage until the accepted promotion criteria pass.
+provides #387's ARM64 native workload as a reusable job directly needed by
+Code Gate. The call graph does not complete the separate #385 ownership/expected
+membership guard integration or establish the remaining promotion evidence.
 It allocates a standard `macos-15` runner only after explicit execution-owner
 resource inputs. Before each attempt, check fresh included compute usage, record
 the job counts and timeout-based cost, and flag likely overage. The workflow has
@@ -34,21 +35,44 @@ requires explicit release; failure does not authorize automatic retries.
 
 Ordinary local `npm run validate:local` is independent of the hosted-runner
 resource gate. Local success does not establish standard hosted Apple acceptance.
-The initial PR can qualify its new workflow through the ordinary `pull_request`
-`labeled` event, avoiding the default-branch prerequisite for first manual
-dispatch. Opening, publishing or synchronizing a PR triggers no Apple
-qualification job. After current resource verification and explicit release,
-the repository owner records the exact PR head in `APPLE_QUALIFICATION_HEAD`,
-records dated usage, bounded-cost and possible-overage evidence in
-`APPLE_QUALIFICATION_RESOURCE_EVIDENCE`, and applies `qualify-apple`. The activation
-check rejects a missing/stale head, wrong actor/label or blank evidence before
-allocating the Apple runner. Changes to the PR require fresh exact-head release
-and a new explicit label event; old release inputs cannot activate a new head.
-These variables are activation controls, not billing controls or merge approval.
-This uses read-only ordinary PR execution, never `pull_request_target`.
-After default-branch installation, manual dispatch remains available with explicit
-`cost_reviewed`/evidence inputs. This records cost review, not a zero-overage
-promise. Both routes retain the explicit release and cost-review gate.
+The only paid activation entrypoint is an explicit owner `workflow_dispatch` of
+the existing CI workflow. The Apple workflow has only `workflow_call`; it cannot
+also allocate from a label or standalone dispatch. Ordinary PR/default-branch
+pushes still select affected Apple work, but authorization fails before macOS
+allocation. A selected unauthorized/unavailable lane blocks Code Gate; it is not
+an accepted skip. Documentation-only explicit false selection permits a skip.
+
+Before dispatch, the owner checks fresh usage/cost and records the exact source
+head in `APPLE_QUALIFICATION_HEAD` and dated evidence in
+`APPLE_QUALIFICATION_RESOURCE_EVIDENCE`. The evidence must name the exact base,
+source head and tested checkout; dispatch passes that same snapshot. These
+variables are activation controls, not billing controls or merge approval.
+Freshness is the owner's explicit review, not an automated billing query or a
+reservation. Each new run needs its own release; reruns are refused.
+
+CI dispatch inputs are:
+
+| Input | Binding |
+| --- | --- |
+| `base_sha` | Exact changed-path base, available and ancestral to the tested revision |
+| `source_head` | Exact dispatch branch SHA, matching `GITHUB_SHA` and the approved head |
+| `checkout_sha` | Current PR test merge, or the exact source head for default-branch dispatch |
+| `pull_request` | Positive PR number; empty only for the repository default branch |
+| `apple_cost_reviewed` | Explicit true after fresh usage, bounded-cost and possible-overage review |
+| `resource_evidence` | Exact dated repository evidence snapshot binding all three revisions |
+
+For a PR dispatch, current read-only GitHub metadata must match the repository,
+open PR, source branch/head, base and merge SHA. Git merge parents must be the
+exact base/source pair; caller CI/Apple workflow definitions must agree between
+source and tested merge. Default-branch dispatch requires the actual default
+branch and an explicit ancestor base. Select emits one strict checkout context;
+all jobs use that tested revision. Code Gate and the Apple authorizer independently
+reconstruct it. Only those metadata-reading jobs receive a read-only PR token;
+offline native work receives no provider credentials.
+
+Verify dispatch availability and current revision bindings before releasing an
+attempt. Provider availability or mismatches block execution; they do not
+authorize label fallback, duplicate allocation or `pull_request_target` use.
 
 The workflow selects an installed Xcode 26 toolchain and provisions the declared
 Rust targets and existing native build tools. On the ephemeral hosted runner it
@@ -76,8 +100,9 @@ node scripts/apple-qualification.mjs run "$RUNNER_TEMP/apple-qualification"
 The command records checkout and runner/image identities, exact tool versions,
 resolved target feature trees, profile, cache state, commands and timings. Each
 command has a deadline and owned process-group cleanup. Failures retain their
-logs and fail the workload; reruns produce separate run/attempt artifacts rather
-than replacing failed evidence. The workflow retains diagnostics for three days.
+logs and fail the workload. A separately released new run preserves earlier
+failed evidence; reruns cannot allocate Apple execution. Diagnostics are retained
+for three days, so the owner retains needed evidence before remote expiry.
 Before harness execution,
 `node scripts/apple-qualification.mjs harness <new-absolute-output-directory>`
 exclusively allocates that artifact root. Its `harness/` directory retains test
@@ -89,6 +114,10 @@ workload only starts after success and exclusively allocates the sibling
 macOS execution builds the desktop **binary** test harness, discovers it through
 Cargo JSON, records its exact test inventory and compares every outcome. Missing
 native families, missing outcomes and newly ignored tests fail. The existing
+test command disables the selected desktop package's defaults; transitive runtime
+defaults still compile audio-hardware/gamepad/Vosk behavior in the qualified
+configuration. Matching compiler and feature-tree records own that distinction;
+`--no-default-features` is not a global native-feature exclusion. The existing
 offline peer driver remains ignored in ordinary harness execution and runs under
 both full Unix and TCP Rio journeys. The separate live cloud/physical CPAL driver
 is an explicit offline exclusion, revisited with physical qualification. This
@@ -123,9 +152,10 @@ Use `node --test scripts/apple-qualification.test.mjs` for activation/head custo
 host/SDK/runtime, selected-versus-system toolchain consistency,
 missing-suite/outcome, failed/ignored-test, timeout and cleanup regression checks.
 These portable controller tests do not establish native execution. Inspect the
-actual native run before any promotion; affected-change selection, direct Code
-Gate dependencies and forced failure/skip propagation must be integrated with
-the existing selector and #385 manifest after qualification.
+actual native run before any promotion. Code Gate failure/skip propagation needs
+representative call-graph qualification, and #385's actual shared membership/ownership
+guard must be integrated before promotion. The adapter must consume that reviewed
+API; no duplicate Apple manifest or passing placeholder supplies ownership coverage.
 
 ---
 
@@ -200,7 +230,8 @@ hydrate-lfs (Ubuntu, 5 min)
 
 style (Ubuntu, 10 min)
 desktop-ipc-boundary (Ubuntu, 5 min)
-Code Gate (Ubuntu, 5 min; direct needs: select + all seven correctness jobs)
+apple (reusable workflow: Ubuntu authorization, then macOS ARM64 workload)
+Code Gate (Ubuntu, 5 min; direct needs: select + all eight correctness jobs)
 ```
 
 - `hydrate-lfs` populates the shared LFS cache before every LFS-consuming job.
@@ -234,7 +265,7 @@ old path and added new path participate. Enumeration is limited to 10,000 paths
 and 2 MiB; missing/zero/unavailable base, empty or truncated output, command
 failure and exceeded bounds fail selection. They never mean documentation-only.
 
-Schema version 1 records revisions, path count and explicit booleans/reasons for
+Schema version 2 records revisions, path count and explicit booleans/reasons for
 every known correctness job and audit surface. The
 [selector source](../../scripts/ci-policy.mjs) defines accepted input classes.
 Conservative selection retains correctness/native coverage when inputs are
@@ -243,8 +274,9 @@ coverage migration is accepted.
 Owners adding required native jobs must extend the selector inventory, direct
 Code Gate needs and negative tests together.
 
-`Code Gate` runs with `always()` and directly needs selection and all seven
-required jobs shown above. It validates the exact selector schema and checkout
+`Code Gate` runs with `always()` and directly needs selection and all eight
+required jobs shown above. It reconstructs the source/base/tested-checkout
+context and validates the exact selector schema and checkout
 SHA, then requires success for selected jobs and an explicit skip for unselected
 jobs. Missing/unknown/cancelled/failed results and selected skips fail. Fixture
 upload and both independent artifact consumers remain required: a failed upload,

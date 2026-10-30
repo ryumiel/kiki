@@ -4,6 +4,34 @@ on:
   push:
     branches: [main, master]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      base_sha:
+        description: Exact changed-path base SHA
+        required: true
+        type: string
+      source_head:
+        description: Exact source branch SHA (must match dispatch ref)
+        required: true
+        type: string
+      checkout_sha:
+        description: Exact PR test-merge SHA or default-branch source SHA
+        required: true
+        type: string
+      pull_request:
+        description: PR number; leave empty only for default-branch qualification
+        required: false
+        default: ''
+        type: string
+      apple_cost_reviewed:
+        description: Owner reviewed fresh usage, bounded cost and possible overage
+        required: true
+        default: false
+        type: boolean
+      resource_evidence:
+        description: Exact dated repository resource-evidence snapshot binding base/source/checkout
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -18,14 +46,20 @@ env:
 
 jobs:
   select:
+    permissions:
+      contents: read
+      pull-requests: read
     name: Select Correctness Jobs
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       selection: ${{ steps.select.outputs.selection }}
+      context: ${{ steps.select.outputs.context }}
+      checkout_sha: ${{ steps.select.outputs.checkout_sha }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.checkout_sha || github.sha }}
           fetch-depth: 0
       - uses: ./.github/actions/setup-node
       - name: Test gate and selector policy
@@ -33,7 +67,7 @@ jobs:
       - name: Enumerate and select jobs
         id: select
         env:
-          CI_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          CI_GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/ci-policy.mjs select
 
   hydrate-lfs:
@@ -44,6 +78,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
 
       - name: Restore LFS cache
         id: lfs
@@ -65,6 +101,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
 
       - uses: ./.github/actions/setup-rust
         with:
@@ -98,6 +136,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
           fetch-depth: 0
           clean: false          # keep target/ between runs on self-hosted runner
 
@@ -243,6 +282,8 @@ jobs:
         working-directory: rio
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
 
       - name: Restore LFS cache
         uses: ./.github/actions/restore-lfs-cache
@@ -279,6 +320,8 @@ jobs:
         working-directory: desktop
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
 
       - name: Restore LFS cache
         uses: ./.github/actions/restore-lfs-cache
@@ -312,6 +355,8 @@ jobs:
         working-directory: rio
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
 
       - name: Restore LFS cache
         uses: ./.github/actions/restore-lfs-cache
@@ -364,7 +409,7 @@ jobs:
 
   e2e:
     name: Desktop E2E (Playwright)
-    needs: [rust]
+    needs: [select, rust]
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 30
     continue-on-error: true
@@ -375,6 +420,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
           fetch-depth: 0
           clean: false
 
@@ -433,22 +479,44 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
 
       - uses: ./.github/actions/setup-node
 
       - name: Check desktop IPC boundary
         run: node scripts/check-desktop-ipc-boundary.mjs
 
+  apple:
+    name: Apple native workload
+    needs: [select]
+    if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes.apple.selected }}
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/apple-qualification.yml
+    with:
+      context: ${{ needs.select.outputs.context }}
+      cost_reviewed: ${{ inputs.apple_cost_reviewed || false }}
+      resource_evidence: ${{ inputs.resource_evidence || '' }}
+
   code-gate:
+    permissions:
+      contents: read
+      pull-requests: read
     name: Code Gate
     if: ${{ always() }}
-    needs: [select, hydrate-lfs, style, rust, typescript-tests, desktop-tests, contract-validation, desktop-ipc-boundary]
+    needs: [select, hydrate-lfs, style, rust, typescript-tests, desktop-tests, contract-validation, desktop-ipc-boundary, apple]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
+          fetch-depth: 0
       - uses: ./.github/actions/setup-node
       - name: Evaluate selected correctness results
         env:
           CI_NEEDS: ${{ toJSON(needs) }}
+          CI_GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/ci-policy.mjs code-gate
