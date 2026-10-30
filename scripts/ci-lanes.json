@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "configurations": [
     {
       "id": "windows-workspace",
@@ -1098,5 +1098,769 @@
       "alternativeEvidence": "Fixture Training/offline media coverage only, not physical audio substitution",
       "revisit": "Separate physical device/live media qualification"
     }
-  ]
+  ],
+  "appleLane": {
+    "builds": [
+      {
+        "id": "desktopTests",
+        "command": [
+          "cargo",
+          "test",
+          "--locked",
+          "-p",
+          "kiki-desktop",
+          "--bin",
+          "kiki-desktop",
+          "--target",
+          "aarch64-apple-darwin",
+          "--no-default-features",
+          "--no-run",
+          "--message-format=json"
+        ],
+        "targetMode": "explicit",
+        "target": "aarch64-apple-darwin",
+        "packages": ["kiki-desktop"],
+        "defaultFeatures": false,
+        "enabledFeatures": [],
+        "profile": "test",
+        "dependencyFeatures": [],
+        "resolvedWorkspaceFeatures": [
+          {
+            "package": "kiki-desktop",
+            "kind": ["staticlib", "cdylib", "rlib"],
+            "name": "kiki_desktop_lib",
+            "context": "build",
+            "features": []
+          },
+          {
+            "package": "kiki-desktop",
+            "kind": ["bin"],
+            "name": "kiki-desktop",
+            "context": "test",
+            "features": []
+          },
+          {
+            "package": "kiki-desktop",
+            "kind": ["custom-build"],
+            "name": "build-script-build",
+            "context": "build",
+            "features": []
+          },
+          {
+            "package": "kiki-core",
+            "kind": ["lib"],
+            "name": "kiki_core",
+            "context": "build",
+            "features": []
+          },
+          {
+            "package": "kiki-runtime",
+            "kind": ["lib"],
+            "name": "kiki_runtime",
+            "context": "build",
+            "features": [
+              "audio-hardware",
+              "default",
+              "gamepad",
+              "vosk-recognition"
+            ]
+          },
+          {
+            "package": "kiki-api",
+            "kind": ["lib"],
+            "name": "kiki_api",
+            "context": "build",
+            "features": []
+          },
+          {
+            "package": "kiki-dcs",
+            "kind": ["lib"],
+            "name": "kiki_dcs",
+            "context": "build",
+            "features": ["default", "scenario-yaml"]
+          },
+          {
+            "package": "kiki-dcs",
+            "kind": ["custom-build"],
+            "name": "build-script-build",
+            "context": "build",
+            "features": ["default", "scenario-yaml"]
+          },
+          {
+            "package": "kiki-speech",
+            "kind": ["lib"],
+            "name": "kiki_speech",
+            "context": "build",
+            "features": ["vosk-recognition"]
+          },
+          {
+            "package": "kiki-speech",
+            "kind": ["custom-build"],
+            "name": "build-script-build",
+            "context": "build",
+            "features": ["vosk-recognition"]
+          },
+          {
+            "package": "kiki-tools",
+            "kind": ["lib"],
+            "name": "kiki_tools",
+            "context": "build",
+            "features": ["default", "scenario-yaml"]
+          },
+          {
+            "package": "kiki-vr",
+            "kind": ["lib"],
+            "name": "kiki_vr",
+            "context": "build",
+            "features": []
+          },
+          {
+            "package": "kiki-vr-compositor",
+            "kind": ["lib"],
+            "name": "kiki_vr_compositor",
+            "context": "build",
+            "features": ["default"]
+          }
+        ],
+        "outputs": [
+          {
+            "package": "kiki-desktop",
+            "kind": ["bin"],
+            "name": "kiki-desktop",
+            "context": "test"
+          }
+        ],
+        "expectationBasis": "locked Cargo normal/build dependency tree, package target declarations and pinned Tauri2.12 wrapper selection; actual matching compiler receipt required"
+      },
+      {
+        "id": "macosApp",
+        "command": [
+          "npm",
+          "exec",
+          "--prefix",
+          "desktop",
+          "--",
+          "tauri",
+          "build",
+          "--debug",
+          "--bundles",
+          "app",
+          "--no-sign",
+          "--",
+          "--locked",
+          "--message-format=json"
+        ],
+        "targetMode": "tauri",
+        "target": "aarch64-apple-darwin",
+        "packages": ["kiki-desktop"],
+        "defaultFeatures": true,
+        "enabledFeatures": [],
+        "profile": "dev",
+        "dependencyFeatures": [
+          {
+            "package": "tauri",
+            "version": "2.12.0",
+            "feature": "custom-protocol"
+          }
+        ],
+        "resolvedWorkspaceFeatures": [
+          {
+            "package": "kiki-desktop",
+            "kind": ["staticlib", "cdylib", "rlib"],
+            "name": "kiki_desktop_lib",
+            "context": "build",
+            "features": ["default", "vosk-recognition"]
+          },
+          {
+            "package": "kiki-desktop",
+            "kind": ["bin"],
+            "name": "kiki-desktop",
+            "context": "build",
+            "features": ["default", "vosk-recognition"]
+          },
+          {
+            "package": "kiki-desktop",
+            "kind": ["custom-build"],
+            "name": "build-script-build",
+            "context": "build",
+            "features": ["default", "vosk-recognition"]
+          },
+          {
+            "package": "kiki-core",
+            "kind": ["lib"],
+            "name": "kiki_core",
+            "context": "build",
+            "features": []
+          },
+          {
+            "package": "kiki-runtime",
+            "kind": ["lib"],
+            "name": "kiki_runtime",
+            "context": "build",
+            "features": [
+              "audio-hardware",
+              "default",
+              "gamepad",
+              "vosk-recognition"
+            ]
+          },
+          {
+            "package": "kiki-api",
+            "kind": ["lib"],
+            "name": "kiki_api",
+            "context": "build",
+            "features": []
+          },
+          {
+            "package": "kiki-dcs",
+            "kind": ["lib"],
+            "name": "kiki_dcs",
+            "context": "build",
+            "features": ["default", "scenario-yaml"]
+          },
+          {
+            "package": "kiki-dcs",
+            "kind": ["custom-build"],
+            "name": "build-script-build",
+            "context": "build",
+            "features": ["default", "scenario-yaml"]
+          },
+          {
+            "package": "kiki-speech",
+            "kind": ["lib"],
+            "name": "kiki_speech",
+            "context": "build",
+            "features": ["vosk-recognition"]
+          },
+          {
+            "package": "kiki-speech",
+            "kind": ["custom-build"],
+            "name": "build-script-build",
+            "context": "build",
+            "features": ["vosk-recognition"]
+          },
+          {
+            "package": "kiki-tools",
+            "kind": ["lib"],
+            "name": "kiki_tools",
+            "context": "build",
+            "features": ["default", "scenario-yaml"]
+          },
+          {
+            "package": "kiki-vr",
+            "kind": ["lib"],
+            "name": "kiki_vr",
+            "context": "build",
+            "features": []
+          },
+          {
+            "package": "kiki-vr-compositor",
+            "kind": ["lib"],
+            "name": "kiki_vr_compositor",
+            "context": "build",
+            "features": ["default"]
+          }
+        ],
+        "outputs": [
+          {
+            "package": "kiki-desktop",
+            "kind": ["bin"],
+            "name": "kiki-desktop",
+            "context": "build"
+          }
+        ],
+        "expectationBasis": "locked Cargo normal/build dependency tree, package target declarations and pinned Tauri2.12 wrapper selection; actual matching compiler receipt required"
+      },
+      {
+        "id": "cliHeadless",
+        "command": [
+          "cargo",
+          "build",
+          "--locked",
+          "-p",
+          "kiki-tools",
+          "--bin",
+          "kiki-cli",
+          "-p",
+          "kiki-headless",
+          "--bin",
+          "kiki-headless",
+          "--message-format=json"
+        ],
+        "targetMode": "host",
+        "target": "aarch64-apple-darwin",
+        "packages": ["kiki-tools", "kiki-headless"],
+        "defaultFeatures": true,
+        "enabledFeatures": [],
+        "profile": "dev",
+        "dependencyFeatures": [],
+        "resolvedWorkspaceFeatures": [
+          {
+            "package": "kiki-headless",
+            "kind": ["bin"],
+            "name": "kiki-headless",
+            "context": "build",
+            "features": [
+              "audio-hardware",
+              "default",
+              "gamepad",
+              "vosk-recognition"
+            ]
+          },
+          {
+            "package": "kiki-core",
+            "kind": ["lib"],
+            "name": "kiki_core",
+            "context": "build",
+            "features": []
+          },
+          {
+            "package": "kiki-runtime",
+            "kind": ["lib"],
+            "name": "kiki_runtime",
+            "context": "build",
+            "features": [
+              "audio-hardware",
+              "default",
+              "gamepad",
+              "vosk-recognition"
+            ]
+          },
+          {
+            "package": "kiki-api",
+            "kind": ["lib"],
+            "name": "kiki_api",
+            "context": "build",
+            "features": []
+          },
+          {
+            "package": "kiki-dcs",
+            "kind": ["lib"],
+            "name": "kiki_dcs",
+            "context": "build",
+            "features": ["default", "scenario-yaml"]
+          },
+          {
+            "package": "kiki-dcs",
+            "kind": ["custom-build"],
+            "name": "build-script-build",
+            "context": "build",
+            "features": ["default", "scenario-yaml"]
+          },
+          {
+            "package": "kiki-speech",
+            "kind": ["lib"],
+            "name": "kiki_speech",
+            "context": "build",
+            "features": ["vosk-recognition"]
+          },
+          {
+            "package": "kiki-speech",
+            "kind": ["custom-build"],
+            "name": "build-script-build",
+            "context": "build",
+            "features": ["vosk-recognition"]
+          },
+          {
+            "package": "kiki-tools",
+            "kind": ["lib"],
+            "name": "kiki_tools",
+            "context": "build",
+            "features": ["default", "scenario-yaml"]
+          },
+          {
+            "package": "kiki-tools",
+            "kind": ["bin"],
+            "name": "kiki-cli",
+            "context": "build",
+            "features": ["default", "scenario-yaml"]
+          }
+        ],
+        "outputs": [
+          {
+            "package": "kiki-tools",
+            "kind": ["bin"],
+            "name": "kiki-cli",
+            "context": "build"
+          },
+          {
+            "package": "kiki-headless",
+            "kind": ["bin"],
+            "name": "kiki-headless",
+            "context": "build"
+          }
+        ],
+        "expectationBasis": "locked Cargo normal/build dependency tree, package target declarations and pinned Tauri2.12 wrapper selection; actual matching compiler receipt required"
+      },
+      {
+        "id": "iosLibrary",
+        "command": [
+          "cargo",
+          "test",
+          "--locked",
+          "-p",
+          "kiki-desktop",
+          "--lib",
+          "--target",
+          "aarch64-apple-ios-sim",
+          "--no-default-features",
+          "--no-run",
+          "--message-format=json"
+        ],
+        "targetMode": "explicit",
+        "target": "aarch64-apple-ios-sim",
+        "packages": ["kiki-desktop"],
+        "defaultFeatures": false,
+        "enabledFeatures": [],
+        "profile": "test",
+        "dependencyFeatures": [],
+        "resolvedWorkspaceFeatures": [
+          {
+            "package": "kiki-desktop",
+            "kind": ["staticlib", "cdylib", "rlib"],
+            "name": "kiki_desktop_lib",
+            "context": "test",
+            "features": []
+          },
+          {
+            "package": "kiki-desktop",
+            "kind": ["custom-build"],
+            "name": "build-script-build",
+            "context": "build",
+            "features": []
+          }
+        ],
+        "outputs": [
+          {
+            "package": "kiki-desktop",
+            "kind": ["staticlib", "cdylib", "rlib"],
+            "name": "kiki_desktop_lib",
+            "context": "test"
+          }
+        ],
+        "expectationBasis": "locked Cargo normal/build dependency tree, package target declarations and pinned Tauri2.12 wrapper selection; actual matching compiler receipt required"
+      },
+      {
+        "id": "iosApp",
+        "command": [
+          "npm",
+          "exec",
+          "--prefix",
+          "desktop",
+          "--",
+          "tauri",
+          "-vv",
+          "ios",
+          "build",
+          "--debug",
+          "--target",
+          "aarch64-sim",
+          "--ci",
+          "--no-sign",
+          "--",
+          "--locked",
+          "--message-format=json"
+        ],
+        "targetMode": "tauri",
+        "target": "aarch64-apple-ios-sim",
+        "packages": ["kiki-desktop"],
+        "defaultFeatures": true,
+        "enabledFeatures": [],
+        "profile": "dev",
+        "dependencyFeatures": [
+          {
+            "package": "tauri",
+            "version": "2.12.0",
+            "feature": "custom-protocol"
+          }
+        ],
+        "resolvedWorkspaceFeatures": [
+          {
+            "package": "kiki-desktop",
+            "kind": ["staticlib", "cdylib", "rlib"],
+            "name": "kiki_desktop_lib",
+            "context": "build",
+            "features": ["default", "vosk-recognition"]
+          },
+          {
+            "package": "kiki-desktop",
+            "kind": ["custom-build"],
+            "name": "build-script-build",
+            "context": "build",
+            "features": ["default", "vosk-recognition"]
+          }
+        ],
+        "outputs": [
+          {
+            "package": "kiki-desktop",
+            "kind": ["staticlib", "cdylib", "rlib"],
+            "name": "kiki_desktop_lib",
+            "context": "build"
+          }
+        ],
+        "expectationBasis": "locked Cargo normal/build dependency tree, package target declarations and pinned Tauri2.12 wrapper selection; actual matching compiler receipt required"
+      },
+      {
+        "id": "journeyWorker",
+        "command": [
+          "cargo",
+          "test",
+          "-p",
+          "kiki-desktop",
+          "--bin",
+          "kiki-desktop",
+          "--no-default-features",
+          "--no-run",
+          "--locked",
+          "--message-format=json"
+        ],
+        "targetMode": "host",
+        "target": "aarch64-apple-darwin",
+        "packages": ["kiki-desktop"],
+        "defaultFeatures": false,
+        "enabledFeatures": [],
+        "profile": "test",
+        "dependencyFeatures": [],
+        "resolvedWorkspaceFeatures": [
+          {
+            "package": "kiki-desktop",
+            "kind": ["staticlib", "cdylib", "rlib"],
+            "name": "kiki_desktop_lib",
+            "context": "build",
+            "features": []
+          },
+          {
+            "package": "kiki-desktop",
+            "kind": ["bin"],
+            "name": "kiki-desktop",
+            "context": "test",
+            "features": []
+          },
+          {
+            "package": "kiki-desktop",
+            "kind": ["custom-build"],
+            "name": "build-script-build",
+            "context": "build",
+            "features": []
+          },
+          {
+            "package": "kiki-core",
+            "kind": ["lib"],
+            "name": "kiki_core",
+            "context": "build",
+            "features": []
+          },
+          {
+            "package": "kiki-runtime",
+            "kind": ["lib"],
+            "name": "kiki_runtime",
+            "context": "build",
+            "features": [
+              "audio-hardware",
+              "default",
+              "gamepad",
+              "vosk-recognition"
+            ]
+          },
+          {
+            "package": "kiki-api",
+            "kind": ["lib"],
+            "name": "kiki_api",
+            "context": "build",
+            "features": []
+          },
+          {
+            "package": "kiki-dcs",
+            "kind": ["lib"],
+            "name": "kiki_dcs",
+            "context": "build",
+            "features": ["default", "scenario-yaml"]
+          },
+          {
+            "package": "kiki-dcs",
+            "kind": ["custom-build"],
+            "name": "build-script-build",
+            "context": "build",
+            "features": ["default", "scenario-yaml"]
+          },
+          {
+            "package": "kiki-speech",
+            "kind": ["lib"],
+            "name": "kiki_speech",
+            "context": "build",
+            "features": ["vosk-recognition"]
+          },
+          {
+            "package": "kiki-speech",
+            "kind": ["custom-build"],
+            "name": "build-script-build",
+            "context": "build",
+            "features": ["vosk-recognition"]
+          },
+          {
+            "package": "kiki-tools",
+            "kind": ["lib"],
+            "name": "kiki_tools",
+            "context": "build",
+            "features": ["default", "scenario-yaml"]
+          },
+          {
+            "package": "kiki-vr",
+            "kind": ["lib"],
+            "name": "kiki_vr",
+            "context": "build",
+            "features": []
+          },
+          {
+            "package": "kiki-vr-compositor",
+            "kind": ["lib"],
+            "name": "kiki_vr_compositor",
+            "context": "build",
+            "features": ["default"]
+          }
+        ],
+        "outputs": [
+          {
+            "package": "kiki-desktop",
+            "kind": ["bin"],
+            "name": "kiki-desktop",
+            "context": "test"
+          }
+        ],
+        "expectationBasis": "locked Cargo normal/build dependency tree, package target declarations and pinned Tauri2.12 wrapper selection; actual matching compiler receipt required"
+      },
+      {
+        "id": "journeySimulation",
+        "command": [
+          "cargo",
+          "build",
+          "-p",
+          "kiki-headless",
+          "--no-default-features",
+          "--locked",
+          "--message-format=json"
+        ],
+        "targetMode": "host",
+        "target": "aarch64-apple-darwin",
+        "packages": ["kiki-headless"],
+        "defaultFeatures": false,
+        "enabledFeatures": [],
+        "profile": "dev",
+        "dependencyFeatures": [],
+        "resolvedWorkspaceFeatures": [
+          {
+            "package": "kiki-headless",
+            "kind": ["bin"],
+            "name": "kiki-headless",
+            "context": "build",
+            "features": []
+          },
+          {
+            "package": "kiki-core",
+            "kind": ["lib"],
+            "name": "kiki_core",
+            "context": "build",
+            "features": []
+          },
+          {
+            "package": "kiki-runtime",
+            "kind": ["lib"],
+            "name": "kiki_runtime",
+            "context": "build",
+            "features": []
+          },
+          {
+            "package": "kiki-api",
+            "kind": ["lib"],
+            "name": "kiki_api",
+            "context": "build",
+            "features": []
+          },
+          {
+            "package": "kiki-dcs",
+            "kind": ["lib"],
+            "name": "kiki_dcs",
+            "context": "build",
+            "features": ["default", "scenario-yaml"]
+          },
+          {
+            "package": "kiki-dcs",
+            "kind": ["custom-build"],
+            "name": "build-script-build",
+            "context": "build",
+            "features": ["default", "scenario-yaml"]
+          },
+          {
+            "package": "kiki-speech",
+            "kind": ["lib"],
+            "name": "kiki_speech",
+            "context": "build",
+            "features": []
+          },
+          {
+            "package": "kiki-speech",
+            "kind": ["custom-build"],
+            "name": "build-script-build",
+            "context": "build",
+            "features": []
+          }
+        ],
+        "outputs": [
+          {
+            "package": "kiki-headless",
+            "kind": ["bin"],
+            "name": "kiki-headless",
+            "context": "build"
+          }
+        ],
+        "expectationBasis": "locked Cargo normal/build dependency tree, package target declarations and pinned Tauri2.12 wrapper selection; actual matching compiler receipt required"
+      }
+    ],
+    "primaryBuilds": [
+      "desktopTests",
+      "macosApp",
+      "cliHeadless",
+      "iosLibrary",
+      "iosApp"
+    ],
+    "desktopConfiguration": "apple-macos-desktop-tests",
+    "journeys": [
+      {
+        "transport": "unix",
+        "command": ["npm", "--prefix", "rio", "run", "test:offline-native"]
+      },
+      {
+        "transport": "tcp",
+        "command": ["npm", "--prefix", "rio", "run", "test:offline-remote"]
+      }
+    ],
+    "phases": [
+      "PASS production General startup with no Core token/process, zero Core control/state/audio attempts and no legacy PCM listener; Rio survives client quit",
+      "PASS deterministic Training startup rejects unavailable fixture controls before accepting a session",
+      "PASS Training actual Rust/Rio peers: mode, Core isolation, silent Start, PTT brief/call/correction/retry/review, measured fixture playback, End/fresh Start (no physical audio)",
+      "PASS Core-free General actual Rust/Rio gateway/session: mode, PTT, fixture playback, interruption, End/fresh Start, stale fencing, provider/media/Rio loss and explicit recovery without replay (no physical audio)",
+      "PASS production native-source process: client admitted without legacy PCM or Core audio; Rio and Core survive client quit",
+      "PASS actual Rust worker, Rio gateway/session/coordinator/state and authenticated simulated Core"
+    ],
+    "lifecycles": [
+      {
+        "product": "macos-app",
+        "build": "macosApp",
+        "package": "kiki-desktop",
+        "target": "kiki-desktop"
+      },
+      {
+        "product": "kiki-cli",
+        "build": "cliHeadless",
+        "package": "kiki-tools",
+        "target": "kiki-cli"
+      },
+      {
+        "product": "kiki-headless",
+        "build": "cliHeadless",
+        "package": "kiki-headless",
+        "target": "kiki-headless"
+      }
+    ]
+  }
 }

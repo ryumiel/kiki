@@ -54,6 +54,7 @@ for (const [name, text] of [
   ["empty", ""],
   ["missing artifact", finished],
   ["partial", message],
+  ["trailing compiler record", `${message}\n${finished}\n${message}`],
   ["failed", `${message}\n{"reason":"build-finished","success":false}`],
   ["multiple invocations", `${message}\n${finished}\n${message}\n${finished}`],
   ["unknown reason", `${message}\n{"reason":"unreviewed"}\n${finished}`],
@@ -72,7 +73,10 @@ test("capture preserves original streams and exclusive invocation association", 
       `frontend\n${message}\n`,
       `${finished}\n`,
     );
-    const { file, receipt } = saveBuildCapture(directory, "app", invocation);
+    const { file, receipt } = saveBuildCapture(directory, "app", invocation, {
+      code: 0,
+      signal: null,
+    });
     assert.deepEqual(receipt.invocation, invocation);
     assert.equal(receipt.buildFinished.success, true);
     assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), receipt);
@@ -81,7 +85,11 @@ test("capture preserves original streams and exclusive invocation association", 
       `frontend\n${message}\n`,
     );
     assert.throws(
-      () => saveBuildCapture(directory, "app", invocation),
+      () =>
+        saveBuildCapture(directory, "app", invocation, {
+          code: 0,
+          signal: null,
+        }),
       /EEXIST/,
     );
     assert.throws(
@@ -111,7 +119,11 @@ test("invalid context or output paths and symlink streams cannot produce a recei
     symlinkSync(join(directory, "real"), join(directory, "app.stdout.log"));
     writeFileSync(join(directory, "app.stderr.log"), "");
     assert.throws(
-      () => saveBuildCapture(directory, "app", invocation),
+      () =>
+        saveBuildCapture(directory, "app", invocation, {
+          code: 0,
+          signal: null,
+        }),
       /regular file/,
     );
     assert(!existsSync(join(directory, "app.build.json")));
@@ -123,8 +135,8 @@ test("actual journey witnesses retain names and reject duplicates without owning
   assert.deepEqual(
     captureJourneyPhases("banner\nPASS actual first\nPASS actual second\n"),
     [
-      { name: "actual first", outcome: "ok" },
-      { name: "actual second", outcome: "ok" },
+      { name: "PASS actual first", outcome: "ok" },
+      { name: "PASS actual second", outcome: "ok" },
     ],
   );
   assert.throws(

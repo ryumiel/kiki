@@ -4,6 +4,8 @@ import {
   collectWorkspaceFeatures,
   discoverNativeSources,
   loadOwnership,
+  validateAppleBuild,
+  validateAppleLane,
   validateExecution,
   validateOwnership,
 } from "./ci-coverage.mjs";
@@ -369,7 +371,7 @@ test("changed target/features/profile/build context and stale/zero checkout are 
 test("strict schema, empty witnesses, duplicate owners and unknown metadata features are rejected", () => {
   for (const mutate of [
     (m) => {
-      m.version = 2;
+      m.version = 99;
     },
     (m) => {
       m.unknown = true;
@@ -452,4 +454,395 @@ test("tracked Rust cfg discovery observes source/platform ownership without clai
     "linux",
     "macos",
   ]);
+});
+
+// Entirely synthetic compiler/process receipts exercise rejection and aggregation.
+// They never claim this machine built or executed an Apple product. Production
+// expectations were derived separately from locked source/metadata, not these.
+function appleFixture() {
+  const context = clone();
+  const tauri = {
+    id: "registry+locked#tauri@2.12.0",
+    name: "tauri",
+    version: "2.12.0",
+    features: { "custom-protocol": [] },
+    targets: [{ name: "tauri", kind: ["lib"] }],
+  };
+  const desktop = context.metadata.packages.find(
+    (p) => p.name === "kiki-desktop",
+  );
+  context.dependencyMetadata = {
+    ...structuredClone(context.metadata),
+    packages: [...structuredClone(context.metadata.packages), tauri],
+    resolve: {
+      nodes: [
+        ...context.metadata.packages.map((p) => ({
+          id: p.id,
+          deps: p.id === desktop.id ? [{ pkg: tauri.id }] : [],
+        })),
+        { id: tauri.id, deps: [] },
+      ],
+    },
+  };
+  const policy = context.manifest.appleLane;
+  function receipt(id, scope = id) {
+    const b = policy.builds.find((v) => v.id === id);
+    const records = b.resolvedWorkspaceFeatures.map((r) => ({
+      reason: "compiler-artifact",
+      package_id: context.metadata.packages.find((p) => p.name === r.package)
+        .id,
+      target: { kind: r.kind, name: r.name },
+      profile: { test: r.context === "test", opt_level: "0" },
+      features: r.features,
+      filenames: [`/synthetic/${scope}/${r.package}-${r.name}`],
+      executable:
+        r.kind.includes("bin") || r.context === "test"
+          ? `/synthetic/${scope}/${r.package}-${r.name}`
+          : null,
+    }));
+    if (b.dependencyFeatures.length)
+      records.push({
+        reason: "compiler-artifact",
+        package_id: tauri.id,
+        target: { name: "tauri", kind: ["lib"] },
+        profile: { test: false },
+        features: ["custom-protocol"],
+        filenames: ["/synthetic/libtauri.rlib"],
+        executable: null,
+      });
+    return {
+      id,
+      scope,
+      checkout,
+      command: [...b.command],
+      targetMode: b.targetMode,
+      host: "aarch64-apple-darwin",
+      target: b.target,
+      packages: [...b.packages],
+      defaultFeatures: b.defaultFeatures,
+      enabledFeatures: [...b.enabledFeatures],
+      profile: b.profile,
+      dependencyFeatures: structuredClone(b.dependencyFeatures),
+      compilerMessages: [
+        ...records,
+        { reason: "build-finished", success: true },
+      ]
+        .map((r) => JSON.stringify(r))
+        .join("\n"),
+      result: { code: 0, signal: null, ownedGroupAbsent: true },
+    };
+  }
+  const actual = {
+    checkout,
+    desktop: injected(context),
+    builds: policy.primaryBuilds.map((id) => receipt(id)),
+    journeys: policy.journeys.map((j) => {
+      const worker = receipt("journeyWorker", `${j.transport}/worker`);
+      const simulation = receipt(
+        "journeySimulation",
+        `${j.transport}/simulation`,
+      );
+      const executable = (r, target) =>
+        JSON.parse(
+          r.compilerMessages
+            .split("\n")
+            .find((l) => JSON.parse(l).target?.name === target),
+        ).executable;
+      return {
+        ...structuredClone(j),
+        checkout,
+        worker,
+        simulation,
+        workerExecutable: executable(worker, "kiki-desktop"),
+        simulationExecutable: executable(simulation, "kiki-headless"),
+        phases: policy.phases.map((name) => ({ name, outcome: "ok" })),
+        result: { code: 0, signal: null, ownedGroupAbsent: true },
+      };
+    }),
+    lifecycles: policy.lifecycles.map((l) => {
+      const compiledExecutable = `/synthetic/${l.build}/${l.package}-${l.target}`;
+      const packagedExecutable =
+        l.product === "macos-app"
+          ? "/synthetic/Kiki.app/Contents/MacOS/Kiki"
+          : null;
+      return {
+        product: l.product,
+        checkout,
+        build: l.build,
+        compiledExecutable,
+        packagedExecutable,
+        record: {
+          name: l.product,
+          executable: packagedExecutable ?? compiledExecutable,
+          health: { status: "ok", uptime_seconds: 1, ready: false },
+          authenticatedReadiness: true,
+          cleanup:
+            "Owned process group absent; private data retained for diagnostics",
+          exit: { code: 0, signal: null },
+          finishedAt: "2026-10-30T00:00:00Z",
+          success: true,
+        },
+        result: { code: 0, signal: null, ownedGroupAbsent: true },
+      };
+    }),
+  };
+  return { context, actual };
+}
+function mutateMessages(receipt, fn) {
+  const records = receipt.compilerMessages
+    .split("\n")
+    .map((l) => JSON.parse(l));
+  fn(records);
+  receipt.compilerMessages = records.map((r) => JSON.stringify(r)).join("\n");
+}
+
+test("full Apple aggregate requires distinct builds, complete journeys and lifecycles while desktop remains partial", () => {
+  const { context, actual } = appleFixture();
+  assert.equal(
+    validateAppleLane(context, actual, checkout).laneQualified,
+    true,
+  );
+  assert.equal(
+    validateExecution(context, apple, actual.desktop, checkout).laneQualified,
+    false,
+  );
+  assert.equal(
+    validateAppleBuild(
+      context,
+      "iosLibrary",
+      actual.builds.find((b) => b.id === "iosLibrary"),
+      checkout,
+    ).laneQualified,
+    false,
+  );
+  assert(
+    validateOwnership(
+      context.manifest,
+      context.metadata,
+      context.sources,
+    ).pending.includes("windows-workspace"),
+  );
+  for (const role of context.manifest.appleLane.primaryBuilds) {
+    const a = structuredClone(actual);
+    a.builds = a.builds.filter((b) => b.id !== role);
+    assert.throws(
+      () => validateAppleLane(context, a, checkout),
+      /Missing Apple build receipt/,
+    );
+  }
+  for (const key of ["builds", "journeys", "lifecycles"]) {
+    const a = structuredClone(actual);
+    a[key].pop();
+    assert.throws(() => validateAppleLane(context, a, checkout));
+  }
+});
+
+test("Apple compile receipts reject changed selection, pending expectations, missing outputs and unfinished/mixed compiler streams", () => {
+  const mutations = [
+    (a) =>
+      mutateMessages(a, (rs) => {
+        rs[0].profile.opt_level = "3";
+      }),
+    (a) => {
+      a.command.push("--release");
+    },
+    (a) => {
+      a.target = "x86_64-apple-darwin";
+    },
+    (a) => {
+      a.host = "x86_64-apple-darwin";
+    },
+    (a) => {
+      a.profile = "test";
+    },
+    (a) => {
+      a.defaultFeatures = false;
+    },
+    (a) => {
+      a.checkout = "b".repeat(40);
+    },
+    (a) => {
+      a.result.ownedGroupAbsent = false;
+    },
+    (a) => {
+      a.result.code = 1;
+    },
+    (a) => {
+      a.compilerMessages = "";
+    },
+    (a) => {
+      a.compilerMessages += '\n{"reason":"build-finished","success":true}';
+    },
+    (a) =>
+      mutateMessages(a, (rs) => {
+        rs.at(-1).success = false;
+      }),
+    (a) =>
+      mutateMessages(a, (rs) => {
+        rs.splice(0, 1);
+      }),
+    (a) =>
+      mutateMessages(a, (rs) => {
+        rs[0].features = ["default"];
+      }),
+    (a) =>
+      mutateMessages(a, (rs) => {
+        rs.find((r) => r.target?.name === "kiki-cli").executable = null;
+      }),
+    (a) =>
+      mutateMessages(a, (rs) => {
+        rs.find((r) => r.target?.name === "kiki-cli").profile.test = true;
+      }),
+  ];
+  for (const mutate of mutations) {
+    const { context, actual } = appleFixture();
+    mutate(actual.builds.find((b) => b.id === "cliHeadless"));
+    assert.throws(() => validateAppleLane(context, actual, checkout));
+  }
+  const { context, actual } = appleFixture();
+  context.manifest.appleLane.builds.find(
+    (b) => b.id === "iosApp",
+  ).resolvedWorkspaceFeatures = null;
+  assert.throws(
+    () => validateAppleLane(context, actual, checkout),
+    /Pending Apple compiler expectations/,
+  );
+  assert.throws(() =>
+    validateAppleLane(context, { checkout, desktop: actual.desktop }, checkout),
+  );
+});
+
+test("Tauri dependency intent requires declared reachable exact locked dependency and actual custom-protocol compiler record", () => {
+  const cases = [
+    (c) => {
+      delete c.dependencyMetadata;
+    },
+    (c) => {
+      c.dependencyMetadata.packages.find((p) => p.name === "tauri").version =
+        "2.11.0";
+    },
+    (c) => {
+      c.dependencyMetadata.packages.find((p) => p.name === "tauri").features =
+        {};
+    },
+    (c) => {
+      for (const n of c.dependencyMetadata.resolve.nodes) n.deps = [];
+    },
+    (_c, a) =>
+      mutateMessages(
+        a.builds.find((b) => b.id === "iosApp"),
+        (rs) => {
+          rs.find(
+            (r) => r.package_id === "registry+locked#tauri@2.12.0",
+          ).features = [];
+        },
+      ),
+    (_c, a) => {
+      a.builds.find((b) => b.id === "macosApp").dependencyFeatures = [];
+    },
+    (_c, a) => {
+      a.builds.find((b) => b.id === "macosApp").enabledFeatures = [
+        "tauri/custom-protocol",
+      ];
+    },
+  ];
+  for (const mutate of cases) {
+    const { context, actual } = appleFixture();
+    mutate(context, actual);
+    assert.throws(() => validateAppleLane(context, actual, checkout));
+  }
+});
+
+test("both full transports require all six named phases, their own actual peer build receipts and final cleanup", () => {
+  const mutations = [
+    (j) => {
+      j.phases.pop();
+    },
+    (j) => {
+      j.phases[0].name = "unknown phase";
+    },
+    (j) => {
+      j.phases[0].outcome = "failed";
+    },
+    (j) => {
+      j.phases[0] = j.phases[1];
+    },
+    (j) => {
+      j.command.push("--general-only");
+    },
+    (j) => {
+      j.result.code = 1;
+    },
+    (j) => {
+      j.result.ownedGroupAbsent = false;
+    },
+    (j) => {
+      j.worker.scope = "desktopTests";
+    },
+    (j) => {
+      j.simulation.defaultFeatures = true;
+    },
+    (j) => {
+      delete j.worker;
+    },
+    (j) => {
+      j.simulationExecutable = "/synthetic/wrong";
+    },
+  ];
+  for (const transport of ["unix", "tcp"])
+    for (const mutate of mutations) {
+      const { context, actual } = appleFixture();
+      mutate(actual.journeys.find((j) => j.transport === transport));
+      assert.throws(() => validateAppleLane(context, actual, checkout));
+    }
+  const { context, actual } = appleFixture();
+  actual.journeys[1].worker = structuredClone(actual.journeys[0].worker);
+  assert.throws(() => validateAppleLane(context, actual, checkout), /scope/);
+});
+
+test("each product requires authenticated healthy normal exit and consistent owned cleanup/current artifact", () => {
+  const mutations = [
+    (l) => {
+      l.record.authenticatedReadiness = false;
+    },
+    (l) => {
+      l.record.health.status = "failed";
+    },
+    (l) => {
+      l.record.exit.code = 1;
+    },
+    (l) => {
+      l.record.exit.signal = "SIGKILL";
+    },
+    (l) => {
+      l.record.success = false;
+    },
+    (l) => {
+      l.result.ownedGroupAbsent = false;
+    },
+    (l) => {
+      l.record.cleanup = "unknown";
+    },
+    (l) => {
+      l.record.cleanupError = "cleanup failed";
+    },
+    (l) => {
+      l.compiledExecutable = "/wrong/product";
+    },
+    (l) => {
+      l.record.executable = "/wrong/product";
+    },
+    (l) => {
+      l.checkout = "b".repeat(40);
+    },
+    (l) => {
+      l.build = "iosApp";
+    },
+  ];
+  for (const product of ["macos-app", "kiki-cli", "kiki-headless"])
+    for (const mutate of mutations) {
+      const { context, actual } = appleFixture();
+      mutate(actual.lifecycles.find((l) => l.product === product));
+      assert.throws(() => validateAppleLane(context, actual, checkout));
+    }
 });

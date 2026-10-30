@@ -115,8 +115,14 @@ export function discoverNativeSources(files, read) {
 }
 
 export function validateOwnership(manifest, metadata, nativeSources) {
-  keys(manifest, ["version", "configurations", "obligations", "exclusions"]);
-  assert.equal(manifest.version, 1, "Unknown manifest version");
+  assert([1, 2].includes(manifest.version), "Unknown manifest version");
+  keys(manifest, [
+    "version",
+    "configurations",
+    "obligations",
+    "exclusions",
+    ...(manifest.version === 2 ? ["appleLane"] : []),
+  ]);
   for (const name of ["configurations", "obligations", "exclusions"])
     assert(Array.isArray(manifest[name]));
   const packages = new Map(
@@ -424,6 +430,7 @@ export function validateOwnership(manifest, metadata, nativeSources) {
   }
   // Static ownership is not lane qualification. Pending entries cannot receive
   // execution credit; callers must validate every configuration of a lane.
+  if (manifest.version === 2) validateApplePolicy(manifest.appleLane, metadata);
   return { ownership: "valid", pending };
 }
 
@@ -530,6 +537,528 @@ export function validateExecution(
       );
   }
   return { configuration: c.id, execution: "valid", laneQualified: false };
+}
+
+// Selection expectations below come from locked source/metadata, not the run
+// being judged. Compiler receipts prove a matching build; they do not prove
+// execution. Full lane qualification additionally requires every runtime role.
+function validateApplePolicy(policy, metadata) {
+  keys(policy, [
+    "builds",
+    "primaryBuilds",
+    "desktopConfiguration",
+    "journeys",
+    "phases",
+    "lifecycles",
+  ]);
+  assert.equal(policy.desktopConfiguration, "apple-macos-desktop-tests");
+  const primary = [
+    "desktopTests",
+    "macosApp",
+    "cliHeadless",
+    "iosLibrary",
+    "iosApp",
+  ];
+  strings(policy.primaryBuilds, true);
+  assert.deepEqual(
+    sorted(policy.primaryBuilds),
+    sorted(primary),
+    "Missing primary Apple build role",
+  );
+  unique(
+    policy.builds.map((b) => b.id),
+    "Apple build roles",
+  );
+  assert.deepEqual(
+    sorted(policy.builds.map((b) => b.id)),
+    sorted([...primary, "journeyWorker", "journeySimulation"]),
+    "Missing Apple build selection",
+  );
+  const packages = new Map(
+    metadata.packages
+      .filter((p) => metadata.workspace_members.includes(p.id))
+      .map((p) => [p.name, p]),
+  );
+  const declarations = new Set(
+    [...packages.values()].flatMap((p) =>
+      p.targets.map((t) => targetKey({ package: p.name, ...t })),
+    ),
+  );
+  for (const b of policy.builds) {
+    keys(b, [
+      "id",
+      "command",
+      "targetMode",
+      "target",
+      "packages",
+      "defaultFeatures",
+      "enabledFeatures",
+      "profile",
+      "dependencyFeatures",
+      "resolvedWorkspaceFeatures",
+      "outputs",
+      "expectationBasis",
+    ]);
+    argv(b.command);
+    assert(["host", "explicit", "tauri"].includes(b.targetMode));
+    assert(LANE_TARGETS["apple-native"].includes(b.target));
+    strings(b.packages, true);
+    for (const name of b.packages)
+      assert(packages.has(name), "Unknown selected Apple package");
+    assert.equal(typeof b.defaultFeatures, "boolean");
+    strings(b.enabledFeatures);
+    for (const f of b.enabledFeatures) {
+      const [name, feature, extra] = f.split("/");
+      assert(
+        !extra && packages.get(name)?.features[feature],
+        "Unknown workspace feature selection",
+      );
+    }
+    assert(["test", "dev"].includes(b.profile));
+    text(b.expectationBasis);
+    unique(
+      b.dependencyFeatures.map((f) => `${f.package}/${f.version}/${f.feature}`),
+    );
+    for (const f of b.dependencyFeatures) {
+      keys(f, ["package", "version", "feature"]);
+      Object.values(f).forEach(text);
+      assert(
+        !packages.has(f.package),
+        "Dependency feature is not a workspace flag",
+      );
+    }
+    for (const records of [
+      b.outputs,
+      ...(b.resolvedWorkspaceFeatures === null
+        ? []
+        : [b.resolvedWorkspaceFeatures]),
+    ]) {
+      assert(
+        Array.isArray(records) && records.length,
+        "Empty Apple compiler expectations",
+      );
+      unique(records.map(featureKey));
+      for (const r of records) {
+        keys(r, [
+          "package",
+          "kind",
+          "name",
+          "context",
+          ...(records === b.outputs ? [] : ["features"]),
+        ]);
+        assert(declarations.has(targetKey(r)), "Unknown Apple compiler target");
+        assert(["test", "build"].includes(r.context));
+        if (records !== b.outputs) {
+          strings(r.features);
+          for (const f of r.features)
+            assert(
+              Object.hasOwn(packages.get(r.package).features, f),
+              "Undeclared Apple compiler feature",
+            );
+        } else
+          assert(
+            b.packages.includes(r.package),
+            "Output outside selected package",
+          );
+      }
+    }
+  }
+  unique(policy.journeys.map((j) => j.transport));
+  assert.deepEqual(sorted(policy.journeys.map((j) => j.transport)), [
+    "tcp",
+    "unix",
+  ]);
+  for (const j of policy.journeys) {
+    keys(j, ["transport", "command"]);
+    argv(j.command);
+  }
+  strings(policy.phases, true);
+  assert.equal(policy.phases.length, 6, "Full journey requires all six phases");
+  unique(policy.lifecycles.map((l) => l.product));
+  assert.deepEqual(sorted(policy.lifecycles.map((l) => l.product)), [
+    "kiki-cli",
+    "kiki-headless",
+    "macos-app",
+  ]);
+  for (const l of policy.lifecycles) {
+    keys(l, ["product", "build", "package", "target"]);
+    assert(
+      policy.builds
+        .find((b) => b.id === l.build)
+        ?.outputs.some(
+          (o) =>
+            o.package === l.package &&
+            o.name === l.target &&
+            o.context === "build",
+        ),
+      "Lifecycle lacks actual product build selection",
+    );
+  }
+}
+
+function argv(values) {
+  assert(Array.isArray(values) && values.length, "Missing actual invocation");
+  values.forEach(text);
+}
+function completed(result) {
+  keys(result, ["code", "signal", "ownedGroupAbsent"]);
+  assert.equal(result.code, 0, "Owned command failed");
+  assert.equal(result.signal, null, "Owned command signaled");
+  assert.equal(result.ownedGroupAbsent, true, "Owned cleanup incomplete");
+}
+function sameFeatures(actual, expected) {
+  const order = (rs) =>
+    rs
+      .map((r) => ({ ...r, features: sorted(r.features) }))
+      .sort((a, b) => featureKey(a).localeCompare(featureKey(b)));
+  assert.deepEqual(
+    order(actual),
+    order(expected),
+    "Changed Apple compiler features/contexts",
+  );
+}
+function appleContext(context, expectedCheckout) {
+  validateOwnership(context.manifest, context.metadata, context.sources);
+  assert.equal(context.manifest.version, 2, "Full Apple policy required");
+  assert(sha(expectedCheckout), "Independent expected checkout required");
+  return context.manifest.appleLane;
+}
+
+export function validateAppleBuild(context, id, actual, expectedCheckout) {
+  const policy = appleContext(context, expectedCheckout);
+  return appleBuild(context, policy, id, actual, expectedCheckout);
+}
+function appleBuild(context, policy, id, actual, expectedCheckout, scope = id) {
+  const b = policy.builds.find((v) => v.id === id);
+  assert(b, "Unknown Apple build role");
+  assert(
+    b.resolvedWorkspaceFeatures !== null,
+    "Pending Apple compiler expectations",
+  );
+  keys(actual, [
+    "id",
+    "scope",
+    "checkout",
+    "command",
+    "targetMode",
+    "host",
+    "target",
+    "packages",
+    "defaultFeatures",
+    "enabledFeatures",
+    "profile",
+    "dependencyFeatures",
+    "compilerMessages",
+    "result",
+  ]);
+  assert.equal(actual.id, id);
+  assert.equal(actual.scope, scope, "Wrong build receipt scope");
+  assert.equal(actual.checkout, expectedCheckout, "Changed source checkout");
+  for (const key of [
+    "command",
+    "targetMode",
+    "target",
+    "packages",
+    "defaultFeatures",
+    "enabledFeatures",
+    "profile",
+    "dependencyFeatures",
+  ])
+    assert.deepEqual(actual[key], b[key], `Changed Apple selection: ${key}`);
+  assert.equal(actual.host, "aarch64-apple-darwin", "Changed Apple build host");
+  completed(actual.result);
+  assert.equal(typeof actual.compilerMessages, "string");
+  const messages = actual.compilerMessages
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+  const finished = messages.filter((m) => m.reason === "build-finished");
+  assert.equal(finished.length, 1, "Missing or mixed compiler invocation");
+  assert.equal(
+    finished[0].success,
+    true,
+    "Compiler build did not finish successfully",
+  );
+  assert.equal(
+    messages.at(-1)?.reason,
+    "build-finished",
+    "Truncated/mixed compiler receipt",
+  );
+  sameFeatures(
+    collectWorkspaceFeatures(actual.compilerMessages, context.metadata),
+    b.resolvedWorkspaceFeatures,
+  );
+  const packageMap = new Map(context.metadata.packages.map((p) => [p.id, p]));
+  const artifacts = messages.filter((m) => m.reason === "compiler-artifact");
+  // Full locked dependency metadata is mandatory for injected dependency flags.
+  if (b.dependencyFeatures.length) {
+    const full = context.dependencyMetadata;
+    assert(
+      full?.resolve?.nodes && Array.isArray(full.packages),
+      "Locked full dependency metadata required",
+    );
+    const fullPackages = new Map(full.packages.map((p) => [p.id, p]));
+    const nodes = new Map(full.resolve.nodes.map((n) => [n.id, n]));
+    const reachable = new Set();
+    const visit = (id) => {
+      if (reachable.has(id)) return;
+      reachable.add(id);
+      assert(nodes.has(id), "Incomplete locked dependency graph");
+      for (const dep of nodes.get(id).deps) visit(dep.pkg);
+    };
+    for (const name of b.packages) {
+      const p = context.metadata.packages.find(
+        (p) =>
+          p.name === name && context.metadata.workspace_members.includes(p.id),
+      );
+      assert(
+        full.workspace_members.includes(p.id),
+        "Changed locked workspace identity",
+      );
+      visit(p.id);
+    }
+    for (const f of b.dependencyFeatures) {
+      const candidates = full.packages.filter(
+        (p) =>
+          p.name === f.package &&
+          p.version === f.version &&
+          reachable.has(p.id),
+      );
+      assert.equal(
+        candidates.length,
+        1,
+        "Missing/ambiguous selected locked dependency",
+      );
+      const p = candidates[0];
+      assert(
+        Object.hasOwn(p.features, f.feature),
+        "Undeclared dependency feature",
+      );
+      assert(
+        artifacts.some(
+          (a) =>
+            a.package_id === p.id &&
+            a.target.kind.includes("lib") &&
+            a.features.includes(f.feature),
+        ),
+        "Selected dependency feature did not compile",
+      );
+    }
+    for (const [id, p] of fullPackages) packageMap.set(id, p);
+  }
+  for (const a of artifacts) {
+    assert(a.profile && typeof a.profile.test === "boolean");
+    if (context.metadata.workspace_members.includes(a.package_id))
+      assert.equal(
+        a.profile.opt_level,
+        "0",
+        "Changed Apple compiler optimization profile",
+      );
+    strings(a.features);
+    // No unknown workspace target can hide in the compiler context set.
+    const p = packageMap.get(a.package_id);
+    if (p)
+      assert(
+        p.targets.some(
+          (t) =>
+            t.name === a.target.name &&
+            JSON.stringify(t.kind) === JSON.stringify(a.target.kind),
+        ),
+        "Unknown actual compiler target",
+      );
+  }
+  const outputs = b.outputs.map((o) => {
+    const candidates = artifacts.filter(
+      (a) =>
+        packageMap.get(a.package_id)?.name === o.package &&
+        a.target.name === o.name &&
+        JSON.stringify(a.target.kind) === JSON.stringify(o.kind) &&
+        a.profile.test === (o.context === "test"),
+    );
+    assert.equal(
+      candidates.length,
+      1,
+      "Missing/duplicate selected linked artifact",
+    );
+    const a = candidates[0];
+    strings(a.filenames, true);
+    if (o.kind.includes("bin") || o.context === "test") text(a.executable);
+    else assert(a.executable === null || typeof a.executable === "string");
+    return { ...o, filenames: a.filenames, executable: a.executable };
+  });
+  return { build: id, compilation: "valid", outputs, laneQualified: false };
+}
+
+export function validateAppleLane(context, actual, expectedCheckout) {
+  const policy = appleContext(context, expectedCheckout);
+  keys(actual, ["checkout", "desktop", "builds", "journeys", "lifecycles"]);
+  assert.equal(actual.checkout, expectedCheckout, "Changed source checkout");
+  validateExecution(
+    context,
+    policy.desktopConfiguration,
+    actual.desktop,
+    expectedCheckout,
+  );
+  unique(
+    actual.builds.map((b) => b.id),
+    "actual primary builds",
+  );
+  assert.deepEqual(
+    sorted(actual.builds.map((b) => b.id)),
+    sorted(policy.primaryBuilds),
+    "Missing Apple build receipt",
+  );
+  const builds = new Map(
+    actual.builds.map((b) => [
+      b.id,
+      appleBuild(context, policy, b.id, b, expectedCheckout),
+    ]),
+  );
+  sameFeatures(
+    actual.desktop.resolvedWorkspaceFeatures,
+    collectWorkspaceFeatures(
+      actual.builds.find((b) => b.id === "desktopTests").compilerMessages,
+      context.metadata,
+    ),
+  );
+  unique(
+    actual.journeys.map((j) => j.transport),
+    "actual journeys",
+  );
+  assert.deepEqual(
+    sorted(actual.journeys.map((j) => j.transport)),
+    sorted(policy.journeys.map((j) => j.transport)),
+    "Missing full Apple journey",
+  );
+  for (const j of actual.journeys) {
+    keys(j, [
+      "transport",
+      "checkout",
+      "command",
+      "phases",
+      "worker",
+      "simulation",
+      "workerExecutable",
+      "simulationExecutable",
+      "result",
+    ]);
+    assert.equal(j.checkout, expectedCheckout, "Changed journey checkout");
+    assert.deepEqual(
+      j.command,
+      policy.journeys.find((v) => v.transport === j.transport).command,
+      "Changed full journey command",
+    );
+    unique(
+      j.phases.map((p) => p.name),
+      "journey phase outcomes",
+    );
+    assert.deepEqual(
+      sorted(j.phases.map((p) => p.name)),
+      sorted(policy.phases),
+      "Incomplete full journey membership",
+    );
+    for (const p of j.phases) {
+      keys(p, ["name", "outcome"]);
+      assert.equal(p.outcome, "ok", "Journey phase failed");
+    }
+    const worker = appleBuild(
+      context,
+      policy,
+      "journeyWorker",
+      j.worker,
+      expectedCheckout,
+      `${j.transport}/worker`,
+    );
+    const simulation = appleBuild(
+      context,
+      policy,
+      "journeySimulation",
+      j.simulation,
+      expectedCheckout,
+      `${j.transport}/simulation`,
+    );
+    assert.equal(
+      j.workerExecutable,
+      worker.outputs[0].executable,
+      "Journey worker differs from built output",
+    );
+    assert.equal(
+      j.simulationExecutable,
+      simulation.outputs[0].executable,
+      "Journey simulation differs from built output",
+    );
+    completed(j.result); // PASS text before finally is insufficient.
+  }
+  unique(
+    actual.lifecycles.map((l) => l.product),
+    "actual product lifecycles",
+  );
+  assert.deepEqual(
+    sorted(actual.lifecycles.map((l) => l.product)),
+    sorted(policy.lifecycles.map((l) => l.product)),
+    "Missing Apple product lifecycle",
+  );
+  for (const l of actual.lifecycles) {
+    keys(l, [
+      "product",
+      "checkout",
+      "build",
+      "compiledExecutable",
+      "packagedExecutable",
+      "record",
+      "result",
+    ]);
+    const required = policy.lifecycles.find((p) => p.product === l.product);
+    assert.equal(l.checkout, expectedCheckout, "Changed lifecycle checkout");
+    assert.equal(l.build, required.build, "Wrong lifecycle build");
+    const output = builds
+      .get(l.build)
+      .outputs.find(
+        (o) => o.package === required.package && o.name === required.target,
+      );
+    assert.equal(
+      l.compiledExecutable,
+      output.executable,
+      "Lifecycle product differs from built output",
+    );
+    const r = l.record;
+    assert(r && typeof r === "object");
+    assert.equal(r.name, l.product);
+    if (l.product === "macos-app") {
+      text(l.packagedExecutable);
+      assert.equal(r.executable, l.packagedExecutable);
+    } else {
+      assert.equal(l.packagedExecutable, null);
+      assert.equal(r.executable, output.executable);
+    }
+    assert.equal(r.success, true, "Product lifecycle failed");
+    assert.equal(
+      r.authenticatedReadiness,
+      true,
+      "Missing authenticated readiness",
+    );
+    assert.equal(r.health?.status, "ok", "Product health failed");
+    assert(
+      Number.isFinite(r.health.uptime_seconds) && r.health.uptime_seconds >= 0,
+    );
+    assert.deepEqual(
+      r.exit,
+      { code: 0, signal: null },
+      "Abnormal product exit",
+    );
+    assert.equal(
+      r.cleanup,
+      "Owned process group absent; private data retained for diagnostics",
+      "Unknown or inconsistent product cleanup",
+    );
+    text(r.finishedAt);
+    assert(
+      !r.operationError && !r.cleanupError,
+      "Lifecycle operation/cleanup failed",
+    );
+    completed(l.result);
+  }
+  return { lane: "apple-native", laneQualified: true };
 }
 
 export function loadOwnership(root = process.cwd()) {

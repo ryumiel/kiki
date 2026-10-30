@@ -19,7 +19,8 @@ import {
   desktopTestBuildArgs,
   validateDesktopCoverage,
 } from "./apple-coverage.mjs";
-import { loadOwnership } from "./ci-coverage.mjs";
+import { assembleAppleEvidence } from "./apple-lane-evidence.mjs";
+import { loadOwnership, validateAppleLane } from "./ci-coverage.mjs";
 
 export const MAC_TARGET = "aarch64-apple-darwin";
 export const IOS_TARGET = "aarch64-apple-ios-sim";
@@ -302,6 +303,7 @@ export async function captureHarness(
     "scripts/apple-qualification.test.mjs",
     "scripts/apple-coverage.test.mjs",
     "scripts/apple-build-evidence.test.mjs",
+    "scripts/apple-lane-evidence.test.mjs",
     "scripts/ci-coverage.test.mjs",
   ],
 ) {
@@ -378,6 +380,7 @@ async function main() {
   const report = {
     version: 1,
     laneQualified: false,
+    completed: false,
     checkout: "",
     runner: {
       os: process.env.RUNNER_OS,
@@ -430,6 +433,7 @@ async function main() {
         timeoutMs: timeout,
       });
       step.success = true;
+      step.result = { code: 0, signal: null, ownedGroupAbsent: true };
       console.log(`PASS ${name} (${Date.now() - started} ms)`);
       return stdout;
     } catch (error) {
@@ -441,16 +445,22 @@ async function main() {
       save();
     }
   }
-  async function build(name, executable, args, timeout) {
+  async function build(id, name, executable, args, timeout) {
     await run(name, executable, args, timeout);
     try {
-      const capture = saveBuildCapture(diagnostics, name, {
-        checkout: report.checkout,
-        host: report.rustHost,
-        cwd: root,
-        command: [executable, ...args],
-      });
-      report.buildCaptures[name] = {
+      const capture = saveBuildCapture(
+        diagnostics,
+        name,
+        {
+          checkout: report.checkout,
+          host: report.rustHost,
+          cwd: root,
+          command: [executable, ...args],
+        },
+        { code: 0, signal: null },
+      );
+      report.buildCaptures[id] = {
+        step: name,
         file: capture.file,
         compilerArtifactCount: capture.receipt.compilerArtifactCount,
       };
@@ -588,6 +598,7 @@ async function main() {
     ]);
     const ownership = loadOwnership(root);
     const compilerMessages = await build(
+      "desktopTests",
       "macos-test-build",
       "cargo",
       desktopTestBuildArgs,
@@ -669,6 +680,7 @@ async function main() {
       assert(builds.length > 0, "Journey build capture missing");
       report.journeys.push({
         transport,
+        step: name,
         checkout: report.checkout,
         command: ["npm", ...args],
         phases: captureJourneyPhases(stdout),
@@ -677,7 +689,7 @@ async function main() {
       });
       save();
     }
-    await build("native-builds", "cargo", [
+    await build("cliHeadless", "native-builds", "cargo", [
       "build",
       "--locked",
       "-p",
@@ -691,6 +703,7 @@ async function main() {
       "--message-format=json",
     ]);
     await build(
+      "macosApp",
       "macos-app-build",
       "npm",
       [
@@ -731,6 +744,7 @@ async function main() {
     assert(Array.isArray(report.lifecycles), "Lifecycle results missing");
     save();
     await build(
+      "iosLibrary",
       "ios-library-test-link",
       "cargo",
       [
@@ -748,6 +762,7 @@ async function main() {
       30 * 60_000,
     );
     await build(
+      "iosApp",
       "ios-app-link",
       "npm",
       [
@@ -770,6 +785,34 @@ async function main() {
       ],
       30 * 60_000,
     );
+    ownership.dependencyMetadata = JSON.parse(
+      await run("locked-dependency-metadata", "cargo", [
+        "metadata",
+        "--locked",
+        "--offline",
+        "--filter-platform",
+        MAC_TARGET,
+        "--filter-platform",
+        IOS_TARGET,
+        "--format-version",
+        "1",
+      ]),
+    );
+    const actual = assembleAppleEvidence(
+      ownership,
+      report,
+      process.env.APPLE_EXPECTED_CHECKOUT,
+    );
+    report.appleCoverage = validateAppleLane(
+      ownership,
+      actual,
+      process.env.APPLE_EXPECTED_CHECKOUT,
+    );
+    assert.equal(
+      report.appleCoverage.laneQualified,
+      true,
+      "Full Apple coverage did not qualify",
+    );
     const tracked = await run("tracked-output-drift", "git", [
       "diff",
       "--name-only",
@@ -780,6 +823,7 @@ async function main() {
       "",
       "Qualification changed tracked inputs; inspect generated exports/scaffolding",
     );
+    report.laneQualified = report.appleCoverage.laneQualified;
     report.completed = true;
   } finally {
     report.finishedAt = new Date().toISOString();

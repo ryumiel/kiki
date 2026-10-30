@@ -21,8 +21,9 @@ Workflow below.
 
 The controlled [Apple Qualification workflow](../../.github/workflows/apple-qualification.yml)
 provides #387's ARM64 native workload as a reusable job directly needed by
-Code Gate. Its desktop-test adapter consumes the reviewed #385 ownership guard;
-full native ownership integration and representative promotion evidence remain pending.
+Code Gate. Its producer invokes the shared full Apple aggregate before declaring
+completion. Current native qualification and representative promotion evidence
+remain pending; implemented validation is not evidence that this candidate ran.
 It allocates a standard `macos-15` runner only after explicit execution-owner
 resource inputs. Before each attempt, check fresh included compute usage, record
 the job counts and timeout-based cost, and flag likely overage. The workflow has
@@ -94,6 +95,7 @@ or `run` followed by a new diagnostic directory. For example, from a clean
 qualification checkout with dependencies and LFS inputs installed:
 
 ```bash
+# APPLE_EXPECTED_CHECKOUT comes from the verified caller's tested checkout.
 node scripts/apple-qualification.mjs run "$RUNNER_TEMP/apple-qualification"
 ```
 
@@ -126,9 +128,10 @@ the single `scripts/ci-lanes.json` manifest owned by #385. The adapter derives c
 from the actual Cargo invocation, current target metadata and compiler records;
 the verified CI caller supplies the independent tested-checkout SHA. Removed
 members, changed feature contexts and unowned ignores fail the shared guard.
-Its desktop-test result explicitly retains `laneQualified:false`. Product
-lifecycle/external journeys and iOS compile/link still need shared-manifest
-adapters; their existing workload assertions remain required.
+Its desktop-test result explicitly retains `laneQualified:false`. The full
+aggregate also requires the product lifecycles, both external journeys and
+separate iOS compile/link receipts; their existing workload assertions remain
+mandatory.
 
 Native application evidence separately builds the macOS app, CLI and headless
 binaries. The [lifecycle smoke](../../scripts/apple-native-smoke.mjs) allocates
@@ -159,8 +162,10 @@ The iOS app command forwards `--locked --message-format=json` and uses Tauri's
 Actual Xcode delivery of complete compiler JSON remains unqualified until a
 separately released native run demonstrates it. Missing or prefixed output fails
 capture; library-test records cannot substitute for the app. These acquisition
-records do not grant full Apple qualification: the reviewed shared aggregate
-still needs to be connected before accepting complete-lane success.
+records alone do not grant full Apple qualification. The producer must receive
+`laneQualified:true` from the shared full aggregate, then pass the final tracked
+input check before setting `completed:true`. Current native capture and provider
+qualification still require separately released execution evidence.
 
 Unsigned Simulator app and library-test compilation/linking are separate steps.
 Direct Cargo commands use `--locked`; dependencies for both target triples are
@@ -176,12 +181,13 @@ host/SDK/runtime, selected-versus-system toolchain consistency,
 missing-suite/outcome, failed/ignored-test, timeout and cleanup regression checks.
 These portable controller tests do not establish native execution. Inspect the
 actual native run before any promotion. Code Gate failure/skip propagation needs
-representative call-graph qualification. Full Apple ownership integration still
-requires #385's product/lifecycle/external and iOS compile/link contracts. The
-current desktop-test adapter cannot grant full-lane qualification. Run
-`node --test scripts/apple-coverage.test.mjs scripts/ci-coverage.test.mjs` for
-fixed-membership, actual-configuration and ownership regression checks; historical
-fixture acceptance supplies no current native execution credit.
+representative call-graph qualification. The producer normalizes current build,
+journey and lifecycle results for the shared aggregate; desktop validation alone
+cannot grant full-lane qualification. Run
+`node --test scripts/apple-coverage.test.mjs scripts/apple-build-evidence.test.mjs scripts/apple-lane-evidence.test.mjs scripts/ci-coverage.test.mjs`
+for fixed membership, actual configuration, result association and ownership
+regressions. Historical or synthetic fixture acceptance supplies no current
+native execution credit.
 
 ---
 
@@ -212,6 +218,47 @@ dependency. #391 needs the qualified #385/#386/#387 commands. These statements d
 not establish predecessor completion or native execution. Recheck live issues
 and their native dependencies before implementation. Cache results from #392
 are not prerequisites for those coverage deliveries.
+
+### Coverage evidence validation
+
+The manifest and validator APIs are integrated with the Apple producer.
+Current native qualification remains pending; implemented APIs and portable
+validation do not promote a lane or replace existing required checks.
+
+[`ci-lanes.json`](../../scripts/ci-lanes.json) owns the executable coverage
+inventory; [`ci-coverage.mjs`](../../scripts/ci-coverage.mjs) validates its
+ownership and supplied evidence. Run `node scripts/ci-coverage.mjs ownership`
+against the integrated source checkout and
+`node --test scripts/ci-coverage.test.mjs` for focused rejection tests. Ownership
+validation checks locked workspace declarations and tracked native source
+anchors. It does not establish that a lane ran successfully. Unknown anchors,
+targets or features must be reconciled with their source owner.
+
+The Apple producer supplies current-checkout evidence to `validateAppleLane`
+before declaring the job complete. Partial desktop validation and individual
+`validateAppleBuild` results keep `laneQualified:false`. Full qualification
+requires all five primary builds, both full Unix/TCP journeys with their own
+no-default desktop-worker and headless-simulation build receipts, and the
+packaged app, CLI and headless lifecycles. The manifest defines exact selection
+and witness membership; producer adapters derive actual values from their
+invocations, compiler records and existing process checks. A missing role,
+pending expectation, changed compiler context or failed final cleanup rejects
+qualification. Unrelated pending Windows/Linux execution does not satisfy or
+block the Apple-specific roles.
+
+Keep default CLI/headless joint compilation separate from Tauri app builds and
+journey peer builds. Tauri's injected dependency feature is validated separately
+from workspace feature flags using locked dependency metadata and actual
+compiler output. The full dependency query filters both Apple target triples
+with repeated `--filter-platform` arguments; its declaration/reachability graph
+is not substituted for per-invocation compiler contexts. iOS library-test and unsigned app records prove compile/link
+only. Retain current-run records from the existing builds; historical logs,
+feature trees and synthetic fixtures cannot replace actual compiler receipts.
+Per-product evidence requires authenticated health, normal exit and owned
+cleanup; `health.ready:false` is valid when external peers are absent. An iOS
+compiler-output capture failure leaves qualification failed. Neither this API
+nor local validator tests establish native qualification, runner availability
+or authority to promote required gates.
 
 ### Current enforcement and resource observations
 

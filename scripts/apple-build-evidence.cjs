@@ -24,6 +24,11 @@ function captureCargoOutput(text) {
   const finished = messages.filter((m) => m.reason === "build-finished");
   assert.equal(finished.length, 1, "Expected one complete Cargo invocation");
   assert.equal(finished[0].success, true, "Cargo compilation failed");
+  assert.equal(
+    messages.at(-1)?.reason,
+    "build-finished",
+    "Trailing or mixed compiler records",
+  );
   const artifacts = messages.filter((m) => m.reason === "compiler-artifact");
   assert(artifacts.length > 0, "Missing compiler artifacts");
   for (const artifact of artifacts) {
@@ -85,7 +90,13 @@ function retainBuildOutput(directory, name, stdout, stderr) {
     });
 }
 
-function saveBuildCapture(directory, name, invocation, selectedExecutable) {
+function saveBuildCapture(
+  directory,
+  name,
+  invocation,
+  processResult,
+  selectedExecutable,
+) {
   validateBuildCapture(directory, name, invocation);
   const read = (stream) => {
     const file = capturePath(directory, name, `${stream}.log`);
@@ -102,6 +113,7 @@ function saveBuildCapture(directory, name, invocation, selectedExecutable) {
   const receipt = {
     version: 1,
     invocation,
+    processResult,
     ...captured,
     ...(selectedExecutable === undefined ? {} : { selectedExecutable }),
   };
@@ -114,10 +126,10 @@ function captureJourneyPhases(text) {
   const phases = text
     .split(/\r?\n/)
     .filter((line) => line.startsWith("PASS "))
-    .map((line) => ({ name: line.slice(5), outcome: "ok" }));
+    .map((line) => ({ name: line, outcome: "ok" }));
   assert(phases.length > 0, "Missing journey outcomes");
   assert(
-    phases.every((phase) => phase.name.trim().length > 0),
+    phases.every((phase) => phase.name.slice(5).trim().length > 0),
     "Empty journey outcome",
   );
   assert.equal(

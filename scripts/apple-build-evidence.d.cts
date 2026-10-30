@@ -12,6 +12,7 @@ interface CompilerCapture {
 interface BuildReceipt extends CompilerCapture {
   version: 1;
   invocation: BuildInvocation;
+  processResult: { code: number | null; signal: string | null };
   selectedExecutable?: string;
 }
 declare const evidence: {
@@ -31,6 +32,7 @@ declare const evidence: {
     directory: string,
     name: string,
     invocation: BuildInvocation,
+    processResult: { code: number | null; signal: string | null },
     selectedExecutable?: string,
   ): {
     file: string;

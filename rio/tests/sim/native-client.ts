@@ -473,6 +473,7 @@ export function builtBinary(args: string[], expected: string): string {
       captureDirectory,
       expected,
       invocation,
+      { code: result.status, signal: result.signal },
       binary,
     );
   return binary;
