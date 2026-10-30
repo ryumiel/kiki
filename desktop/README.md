@@ -281,10 +281,13 @@ argument/result propagation and caller-state restoration; actual native
 process-identity/cleanup tests belong to [global-setup.test.ts](e2e/global-setup.test.ts).
 
 The native configuration registers a separate runner-owned teardown before
-setup starts. It awaits in-flight allocation/launch and idempotent cleanup when
-startup is interrupted; cancellation prevents a later launch from escaping
-teardown. The [native launcher](e2e/native-launcher.mjs) waits on a private IPC
-grant before creating application children. Setup captures its exact root
+setup starts. On interruption it requests cancellation, joins setup (including
+its current bounded readiness observer), then awaits idempotent cleanup. This
+keeps disposal and retained evidence behind the observer's settlement while
+preventing a later launch from escaping teardown. A genuine query failure still
+fails setup after cancellation; cancellation does not suppress its cause. The
+[native launcher](e2e/native-launcher.mjs) waits on a private IPC grant before
+creating application children. Setup captures its exact root
 identity first. Its hidden separate console keeps a runner Ctrl+C from
 destroying the launcher before runner-owned cleanup can join startup and stop
 the owned tree. Missing ownership or uncertain shutdown still fails and retains

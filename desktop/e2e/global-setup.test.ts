@@ -37,6 +37,7 @@ import {
   startupFailure,
   stopProcessTree,
   type TauriLaunch,
+  teardownNativeLifecycle,
   terminateValidatedTrackedProcesses,
 } from "./global-setup";
 
@@ -966,6 +967,57 @@ describe("runner-owned native startup cancellation", () => {
     await cleanup;
     expect(disposeLaunch).toHaveBeenCalledExactlyOnceWith(owned);
     expect(disposeResources).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "allocation",
+    "launch",
+  ])("teardown joins pending %s before exactly-once disposal", async (phase) => {
+    const pending = deferred<TauriLaunch>();
+    const entered = deferred<void>();
+    const owned = fakeLaunch();
+    const disposeResources = vi.fn(async () => undefined);
+    const disposeLaunch = vi.fn(async () => undefined);
+    const launch = vi.fn(async () => {
+      if (phase === "launch") {
+        entered.resolve();
+        return pending.promise;
+      }
+      return owned;
+    });
+    const lifecycle = createNativeLifecycle({
+      allocate: async () => {
+        if (phase === "allocation") {
+          entered.resolve();
+          return pending.promise;
+        }
+        return owned;
+      },
+      launch,
+      disposeResources,
+      disposeLaunch,
+    });
+    const setup = lifecycle.start().then(() => undefined);
+    await entered.promise;
+    let finished = false;
+    const teardown = teardownNativeLifecycle(lifecycle, setup).then(() => {
+      finished = true;
+    });
+    expect(lifecycle.cancelled).toBe(true);
+    await Promise.resolve();
+    expect(finished).toBe(false);
+    expect(disposeResources).not.toHaveBeenCalled();
+    expect(disposeLaunch).not.toHaveBeenCalled();
+    pending.resolve(owned);
+    await teardown;
+    await teardownNativeLifecycle(lifecycle, setup);
+    expect(
+      phase === "allocation" ? disposeResources : disposeLaunch,
+    ).toHaveBeenCalledExactlyOnceWith(owned);
+    expect(
+      phase === "allocation" ? disposeLaunch : disposeResources,
+    ).not.toHaveBeenCalled();
+    expect(launch).toHaveBeenCalledTimes(phase === "allocation" ? 0 : 1);
   });
 
   it("cancellation before setup prevents resource allocation", async () => {
@@ -2252,6 +2304,10 @@ describe("startup polling budget", () => {
     options: {
       delay?: number;
       beforeQuery?: (index: number) => void;
+      holdQuery?: (
+        index: number,
+        complete: (error?: string) => void,
+      ) => boolean;
       phase?: (phase: string) => void;
       dispose?: () => Promise<void>;
     } = {},
@@ -2287,10 +2343,12 @@ describe("startup polling budget", () => {
         .exec(script)?.[1]
         .split(",")
         .map(Number);
-      const close = () => {
-        queryChild.stdout?.emit("data", Buffer.from(rows(ports)));
-        queryChild.emit("close", 0);
+      const close = (error?: string) => {
+        if (error) queryChild.stderr?.emit("data", Buffer.from(error));
+        else queryChild.stdout?.emit("data", Buffer.from(rows(ports)));
+        queryChild.emit("close", error ? 1 : 0);
       };
+      if (options.holdQuery?.(queries.length, close)) return queryChild;
       if (options.delay) setTimeout(close, options.delay);
       else queueMicrotask(close);
       return queryChild;
@@ -2316,6 +2374,145 @@ describe("startup polling budget", () => {
       recordPhase,
     };
   }
+  describe("teardown readiness join", () => {
+    it.runIf(process.platform === "win32")(
+      "cleans a completed ready setup exactly once",
+      async () => {
+        const h = setupHarness();
+        const setup = runNativeSetup(h.lifecycle, h.query, h.recordPhase);
+        await setup;
+        expect(h.phases.at(-1)).toBe("ready");
+        await Promise.all([
+          teardownNativeLifecycle(h.lifecycle, setup),
+          teardownNativeLifecycle(h.lifecycle, setup),
+        ]);
+        expect(h.lifecycle.cancelled).toBe(true);
+        expect(h.dispose).toHaveBeenCalledOnce();
+        expect(h.queries).toHaveLength(2);
+      },
+    );
+    it.runIf(process.platform === "win32").each([1, 2])(
+      "settles query %i before disposal and evidence retention",
+      async (heldQuery) => {
+        let complete!: (error?: string) => void;
+        const retained: string[] = [];
+        const remove = vi.fn(async () => undefined);
+        const stop = vi.fn(async () => ({ stopped: true }));
+        const h = setupHarness({
+          holdQuery: (index, close) => {
+            if (index !== heldQuery) return false;
+            complete = close;
+            return true;
+          },
+          dispose: () =>
+            cleanupLaunch(h.launch, {
+              stopProcessTree: stop,
+              removeOwnedProfile: remove,
+              writeEvidence: async () => {
+                retained.push(serializeNativeEvidence(h.launch));
+              },
+            }),
+        });
+        const setup = runNativeSetup(h.lifecycle, h.query, h.recordPhase);
+        const outcome = setup.catch((error: unknown) => error);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(complete).toBeTypeOf("function");
+        const teardown = teardownNativeLifecycle(h.lifecycle, setup);
+        const repeated = teardownNativeLifecycle(h.lifecycle, setup);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(h.lifecycle.cancelled).toBe(true);
+        expect(stop).not.toHaveBeenCalled();
+        expect(remove).not.toHaveBeenCalled();
+        expect(retained).toEqual([]);
+        complete();
+        expect(await outcome).toMatchObject({
+          message: expect.stringMatching(/^Native startup cancelled\n/),
+        });
+        await Promise.all([teardown, repeated]);
+        expect(stop).toHaveBeenCalledOnce();
+        expect(remove).toHaveBeenCalledOnce();
+        expect(retained).toHaveLength(1);
+        const evidence = JSON.parse(retained[0]);
+        expect(evidence.cleanup).toBe("completed");
+        expect(
+          evidence.queries.find((q: { role: string }) => q.role === "readiness")
+            .last.state,
+        ).toBe("completed");
+        expect(h.queries).toHaveLength(heldQuery);
+        expect(h.messages).toHaveLength(heldQuery);
+        expect(h.fetch).not.toHaveBeenCalled();
+      },
+    );
+
+    it.runIf(process.platform === "win32").each(["before", "after"])(
+      "preserves a query rejection %s cancellation",
+      async (timing) => {
+        let complete!: (error?: string) => void;
+        const h = setupHarness({
+          holdQuery: (_index, close) => {
+            complete = close;
+            return true;
+          },
+        });
+        const setup = runNativeSetup(h.lifecycle, h.query, h.recordPhase);
+        const outcome = setup.catch((error: unknown) => error);
+        await vi.advanceTimersByTimeAsync(0);
+        if (timing === "before") {
+          complete("provider denied");
+          await outcome;
+        }
+        const teardown = teardownNativeLifecycle(h.lifecycle, setup);
+        if (timing === "after") complete("provider denied");
+        expect(await outcome).toMatchObject({ message: "provider denied" });
+        await teardown;
+        expect(h.dispose).toHaveBeenCalledOnce();
+        expect(h.launch.readinessObservation?.listenerQuery).toBe("failed");
+        expect(h.queries).toHaveLength(1);
+        expect(h.fetch).not.toHaveBeenCalled();
+      },
+    );
+
+    it.runIf(process.platform === "win32").each(["shutdown", "removal"])(
+      "still fails strict %s cleanup after joining the query",
+      async (failure) => {
+        let complete!: (error?: string) => void;
+        let evidence = "";
+        const remove = vi.fn(async () => {
+          if (failure === "removal") throw new Error("removal denied");
+        });
+        const h = setupHarness({
+          holdQuery: (_index, close) => {
+            complete = close;
+            return true;
+          },
+          dispose: () =>
+            cleanupLaunch(h.launch, {
+              stopProcessTree: async () => ({
+                stopped: failure !== "shutdown",
+              }),
+              removeOwnedProfile: remove,
+              writeEvidence: async () => {
+                evidence = serializeNativeEvidence(h.launch);
+              },
+            }),
+        });
+        const setup = runNativeSetup(h.lifecycle, h.query, h.recordPhase);
+        const setupResult = setup.catch((error: unknown) => error);
+        await vi.advanceTimersByTimeAsync(0);
+        const teardown = teardownNativeLifecycle(h.lifecycle, setup);
+        const teardownResult = teardown.catch((error: unknown) => error);
+        complete();
+        expect(await setupResult).toMatchObject({
+          message: expect.stringContaining("cleanup failed"),
+        });
+        expect(await teardownResult).toBe(await setupResult);
+        expect(h.dispose).toHaveBeenCalledOnce();
+        expect(remove).toHaveBeenCalledTimes(failure === "shutdown" ? 0 : 1);
+        expect(JSON.parse(evidence).cleanup).toBe("failed");
+      },
+    );
+  });
+
   it.runIf(process.platform === "win32")(
     "uses the deadline at both startup sites and allows seven seconds per valid query",
     async () => {

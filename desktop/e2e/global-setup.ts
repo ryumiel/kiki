@@ -2044,6 +2044,9 @@ export function createNativeLifecycle(operations: NativeLifecycleOperations) {
   let launch: TauriLaunch | undefined;
   let pending: Promise<TauriLaunch | undefined> | undefined;
   let cleanupPromise: Promise<void> | undefined;
+  function requestCancellation() {
+    cancelled = true;
+  }
   return {
     get cancelled() {
       return cancelled;
@@ -2058,8 +2061,9 @@ export function createNativeLifecycle(operations: NativeLifecycleOperations) {
       })();
       return pending;
     },
+    requestCancellation,
     cleanup() {
-      cancelled = true;
+      requestCancellation();
       cleanupPromise ??= (async () => {
         // Setup reports startup errors; teardown still owns any acquired resources.
         try {
@@ -2080,11 +2084,21 @@ let activeSetup: Promise<void> | undefined;
 
 /** Playwright registers this separate teardown task before invoking global setup. */
 export async function teardownNativeQualification() {
+  await teardownNativeLifecycle(activeLifecycle, activeSetup);
+}
+
+/** The runner and injected regressions use the same startup/cleanup join. */
+export async function teardownNativeLifecycle(
+  lifecycle: ReturnType<typeof createNativeLifecycle> | undefined,
+  setup: Promise<void> | undefined,
+) {
+  lifecycle?.requestCancellation();
   try {
-    await activeLifecycle?.cleanup();
+    // Setup owns its error reporting and catch-driven cleanup. Let its current
+    // bounded observer settle before disposing the tree it is inspecting.
+    await setup?.catch(() => undefined);
   } finally {
-    // Also join bounded readiness probes before the runner may exit.
-    await activeSetup?.catch(() => undefined);
+    await lifecycle?.cleanup();
   }
 }
 
