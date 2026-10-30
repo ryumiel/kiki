@@ -17,6 +17,22 @@ Workflow below.
 
 ---
 
+## Linux collection workflow registration
+
+The [Linux Portable Collection workflow](../../.github/workflows/linux-portable-collection.yml)
+on this ref only registers its manual entrypoint. Every invocation fails with
+an explicit unavailable message in one Ubuntu job bounded to one minute. It
+checks out no source, runs no candidate code, grants no repository permissions,
+and produces no collection or qualification evidence. Its four inputs preserve
+the collection interface but cannot enable work in this registration version.
+
+GitHub requires a manual workflow file on the default branch before it can be
+[dispatched against another ref](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow).
+The selected ref supplies the workflow implementation. Select a separately
+reviewed implementation ref only after its execution release; that implementation
+must perform its own current source/candidate authorization and evidence checks.
+Registration supplies neither execution approval nor a successful collection.
+
 ## Apple qualification workload
 
 The controlled [Apple Qualification workflow](../../.github/workflows/apple-qualification.yml)
