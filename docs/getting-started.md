@@ -32,11 +32,18 @@ consumed. Larger-runner upgrades and unbounded retries are outside this policy.
 
 The [Apple qualification workload](ci/pipeline-architecture.md#apple-qualification-workload)
 provides the manual no-wrapper ARM64 command, resource prerequisites, retained
-diagnostics and promotion boundary. Its portable controller tests can run with
+diagnostics and evidence boundary. Its portable controller tests can run with
 `node --test scripts/apple-qualification.test.mjs`; those tests do not execute
 macOS media or compile the Simulator app. Qualification runs the desktop binary
 test target, both offline native journeys and separate native application
 lifecycle checks before unsigned Simulator app/library-test linking.
+
+Full Apple and Windows desktop E2E have independent explicit manual entrypoints;
+clean release-profile qualification uses the manual RC coordinator. These heavy
+workloads do not run on ordinary PRs, pushes or recurring schedules. Follow the
+[CI activation procedure](ci/pipeline-architecture.md#apple-qualification-workload).
+Ordinary local/macOS preparation commands remain separate and do not establish
+release artifact startup or unsigned Simulator release linking.
 
 ## Prerequisites
 
@@ -92,6 +99,27 @@ cargo build --locked --workspace
 **Note**: MSVC build tools are still required. Self-hosted Windows CI uses a
 distinct setup: it overrides the configured linker with `link.exe` and
 initializes the MSVC build environment explicitly.
+
+The [hosted Windows setup action](../.github/actions/setup-windows-native/action.yml)
+prepares declared Rust, x64 MSVC and pinned sccache with the GitHub Actions backend.
+Callers install declared Node, prepare private native data before installing
+dependencies, and materialize LFS assets before invoking it. The action selects
+checkout-local Vosk assets, verifies native tools and records image, tool, SDK and
+runtime provenance in `logs/windows-hosted-setup.json`. Desktop execution requires
+a nonzero installed WebView2 Runtime version; Edge alone does not satisfy it.
+Missing prerequisites fail setup. This setup evidence does not establish native
+test execution or permission to retire an existing runner.
+
+Compiler caching defaults to read-only. The `cache-write` input permits writes
+only for a push or manual invocation on `main` whose actual checkout matches the
+event SHA; requesting writes for another candidate fails setup. Leave this input
+false for PRs and other candidate revisions. The `cache-namespace` input can
+isolate a cold-cache qualification. Dependency download caches stay separate,
+and every required build and test still runs on cache misses. Preserve the
+setup report, sccache statistics and native startup/cleanup diagnostics as run
+artifacts before a hosted VM is disposed; retained machine-local paths alone
+are insufficient qualification evidence. See the
+[CI architecture](ci/pipeline-architecture.md) for migration and invocation policy.
 
 ### macOS native tests
 
@@ -393,6 +421,25 @@ cargo build --locked -p kiki-headless --no-default-features
 For explicit simulation, use `-- --simulate ready` with an IPC test token. See
 [the exact two-terminal commands](../rio/README.md#offline-macos-two-process-simulation).
 The default binary without `--simulate` retains the normal runtime composition.
+
+### Portable Rust feature selection
+
+Tools and headless builds forward their hardware features explicitly. A
+portable selection names its packages and disables their defaults; do not use
+full-workspace `--no-default-features` as the Linux coverage policy.
+
+```bash
+cargo test --locked -p kiki-core -p kiki-api -p kiki-dcs -p kiki-speech -p kiki-runtime -p kiki-tools -p kiki-test-util -p kiki-headless --no-default-features
+cargo build --locked -p kiki-tools --bin kiki-cli -p kiki-headless --bin kiki-headless --no-default-features
+```
+
+These commands select the portable Rust crates and CLI/headless products; they
+do not build a Linux Tauri app or establish complete CI coverage by themselves.
+The [tools feature contract](../crates/kiki-tools/README.md#runtime-features)
+owns available forwarding flags. Other selected packages can still enable
+features through Cargo's additive dependency resolution; inspect the resolved
+selection and use the [coverage guard](ci/pipeline-architecture.md#coverage-evidence-validation)
+for the declared lane obligations.
 
 ### Terminal 2: Rio
 

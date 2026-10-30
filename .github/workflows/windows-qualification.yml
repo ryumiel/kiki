@@ -1,0 +1,162 @@
+name: Windows Desktop Qualification
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_sha:
+        description: Exact changed-path base SHA
+        required: true
+        type: string
+      source_head:
+        description: Exact source branch SHA matching dispatch ref
+        required: true
+        type: string
+      checkout_sha:
+        description: Exact PR test-merge SHA or default-branch candidate SHA
+        required: true
+        type: string
+      pull_request:
+        description: PR number; empty only for default branch
+        default: ''
+        type: string
+      cost_reviewed:
+        description: Owner reviewed fresh usage and bounded cost/overage
+        required: true
+        default: false
+        type: boolean
+      resource_evidence:
+        description: Released dated resource snapshot binding base/source/checkout
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      context:
+        required: true
+        type: string
+      mode:
+        required: true
+        type: string
+      resource_evidence:
+        required: true
+        type: string
+      cost_reviewed:
+        required: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-desktop-qualification
+  cancel-in-progress: false
+
+jobs:
+  authorize:
+    name: Verify explicit qualification request
+    permissions:
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      context: ${{ steps.authorize.outputs.context }}
+      request: ${{ steps.authorize.outputs.request }}
+      checkout_sha: ${{ steps.authorize.outputs.checkout_sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.context && fromJSON(inputs.context).head || inputs.checkout_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node
+      - name: Validate candidate and release before native runner allocation
+        id: authorize
+        env:
+          CI_GITHUB_TOKEN: ${{ github.token }}
+          QUALIFICATION_CONTEXT: ${{ inputs.context || '' }}
+          QUALIFICATION_MODE: ${{ inputs.mode || 'manual' }}
+          QUALIFICATION_COST_REVIEWED: ${{ inputs.cost_reviewed }}
+          QUALIFICATION_EVIDENCE: ${{ inputs.resource_evidence }}
+          QUALIFICATION_APPROVED_HEAD: ${{ inputs.mode == 'release-candidate' && vars.QUALIFICATION_HEAD || vars.WINDOWS_QUALIFICATION_HEAD }}
+          QUALIFICATION_APPROVED_EVIDENCE: ${{ inputs.mode == 'release-candidate' && vars.QUALIFICATION_RESOURCE_EVIDENCE || vars.WINDOWS_QUALIFICATION_RESOURCE_EVIDENCE }}
+        run: node scripts/platform-qualification.mjs authorize windows
+
+  windows:
+    name: Desktop E2E (Playwright)
+    needs: authorize
+    runs-on: windows-2022
+    timeout-minutes: 120
+    env:
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: link.exe
+      E2E_CDP_TIMEOUT_MS: "300000"
+      CI: "true"
+      QUALIFICATION_REQUEST: ${{ needs.authorize.outputs.request }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.authorize.outputs.checkout_sha }}
+          fetch-depth: 0
+
+      - name: Add Git bash to PATH
+        shell: pwsh
+        run: echo "C:\Program Files\Git\bin" >> $env:GITHUB_PATH
+
+      - uses: ./.github/actions/setup-node
+        with:
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Preserve data and prepare native workspace
+        shell: pwsh
+        run: node scripts/ci-native-workspace.mjs --prepare-e2e
+
+      - name: Restore LFS cache
+        uses: ./.github/actions/restore-lfs-cache
+
+      - uses: ./.github/actions/setup-windows-native
+        with:
+          cache-write: 'false'
+
+      - name: Install desktop dependencies
+        run: npm ci
+        working-directory: desktop
+
+      - name: Install Playwright Chromium
+        run: npx --no-install playwright install chromium
+        working-directory: desktop
+
+      - name: Refuse existing native data before launch
+        shell: pwsh
+        run: node scripts/ci-native-workspace.mjs --check-only "$env:KIKI_DATA_DIR"
+
+      - name: Run e2e tests
+        id: e2e
+        run: npm run test:e2e
+        working-directory: desktop
+
+      - name: Qualify clean release artifacts
+        if: ${{ inputs.mode == 'release-candidate' }}
+        shell: pwsh
+        run: node scripts/release-qualification.mjs windows "$env:RUNNER_TEMP/windows-qualification/release"
+      - name: Validate and bind platform proof
+        shell: pwsh
+        run: node scripts/platform-qualification.mjs receipt windows "$env:RUNNER_TEMP/windows-qualification"
+      - name: Publish candidate proof
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: qualification-windows-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/windows-qualification/proof/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Retain native diagnostics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-qualification-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            logs/windows-hosted-setup.json
+            desktop/test-results/
+            ${{ runner.temp }}/windows-qualification/
+            !${{ runner.temp }}/windows-qualification/release/target/**
+            !${{ runner.temp }}/windows-qualification/release/openxr-layer/**
+          if-no-files-found: error
+          retention-days: 7

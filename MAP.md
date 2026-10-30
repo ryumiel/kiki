@@ -127,7 +127,7 @@
 
 - Where are CI pipeline notes indexed? → [docs/ci/README.md](docs/ci/README.md)
 - Where is the CI pipeline architecture documented? → [docs/ci/pipeline-architecture.md](docs/ci/pipeline-architecture.md)
-- Where is the manual ARM64 Apple qualification workload? → [Apple CI workload](docs/ci/pipeline-architecture.md#apple-qualification-workload)
+- Where are explicit Apple, Windows desktop and RC qualification entrypoints? → [Apple CI workload](docs/ci/pipeline-architecture.md#apple-qualification-workload)
 - Where is the documentation validation CI workflow? → [.github/workflows/docs.yml](.github/workflows/docs.yml)
 
 ## Supporting References

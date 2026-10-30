@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import {
   collectWorkspaceFeatures,
@@ -845,4 +846,50 @@ test("each product requires authenticated healthy normal exit and consistent own
       mutate(actual.lifecycles.find((l) => l.product === product));
       assert.throws(() => validateAppleLane(context, actual, checkout));
     }
+});
+
+// Resolve actual Linux dependency selections without compiling or requiring
+// hardware. These tests catch transitive defaults escaping the tools boundary.
+function toolsRuntimeFeatures(args = []) {
+  const output = execFileSync(
+    "cargo",
+    [
+      "tree",
+      "--locked",
+      "--offline",
+      "--target",
+      "x86_64-unknown-linux-gnu",
+      "-p",
+      "kiki-tools",
+      "--edges",
+      "normal,build",
+      "--prefix",
+      "none",
+      "--format",
+      "{p}|{f}",
+      ...args,
+    ],
+    { encoding: "utf8" },
+  );
+  const lines = output.split("\n").filter((l) => l.startsWith("kiki-runtime "));
+  assert(lines.length, "Missing actual tools runtime dependency");
+  return [
+    ...new Set(
+      lines.flatMap((l) => l.split("|")[1].split(",").filter(Boolean)),
+    ),
+  ].sort();
+}
+test("tools defaults retain runtime hardware capabilities while no-default selection disables them transitively", () => {
+  const hardware = ["audio-hardware", "gamepad", "vosk-recognition"];
+  assert.deepEqual(toolsRuntimeFeatures(), hardware);
+  assert.deepEqual(toolsRuntimeFeatures(["--no-default-features"]), []);
+  for (const feature of hardware)
+    assert.deepEqual(
+      toolsRuntimeFeatures([
+        "--no-default-features",
+        "--features",
+        `kiki-tools/${feature}`,
+      ]),
+      [feature],
+    );
 });

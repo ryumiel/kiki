@@ -388,7 +388,13 @@
           "kind": ["lib"],
           "name": "kiki_tools",
           "context": "build",
-          "features": ["default", "scenario-yaml"]
+          "features": [
+            "audio-hardware",
+            "default",
+            "gamepad",
+            "scenario-yaml",
+            "vosk-recognition"
+          ]
         },
         {
           "package": "kiki-vr",
@@ -573,24 +579,27 @@
         }
       ],
       "featureOwners": [
-        "kiki-speech/default",
-        "kiki-speech/vosk-recognition",
         "kiki-dcs/default",
         "kiki-dcs/scenario-yaml",
-        "kiki-runtime/audio-hardware",
-        "kiki-runtime/default",
-        "kiki-runtime/gamepad",
-        "kiki-runtime/vosk-recognition",
-        "kiki-vr-compositor/default",
-        "kiki-vr-compositor/shmem",
-        "kiki-tools/default",
-        "kiki-tools/scenario-yaml",
         "kiki-desktop/default",
         "kiki-desktop/vosk-recognition",
         "kiki-headless/audio-hardware",
         "kiki-headless/default",
         "kiki-headless/gamepad",
-        "kiki-headless/vosk-recognition"
+        "kiki-headless/vosk-recognition",
+        "kiki-runtime/audio-hardware",
+        "kiki-runtime/default",
+        "kiki-runtime/gamepad",
+        "kiki-runtime/vosk-recognition",
+        "kiki-speech/default",
+        "kiki-speech/vosk-recognition",
+        "kiki-tools/audio-hardware",
+        "kiki-tools/default",
+        "kiki-tools/gamepad",
+        "kiki-tools/scenario-yaml",
+        "kiki-tools/vosk-recognition",
+        "kiki-vr-compositor/default",
+        "kiki-vr-compositor/shmem"
       ],
       "expectedTests": null,
       "requiredFamilies": [],
@@ -676,8 +685,11 @@
         "kiki-runtime/gamepad",
         "kiki-runtime/vosk-recognition",
         "kiki-speech/vosk-recognition",
+        "kiki-tools/audio-hardware",
         "kiki-tools/default",
+        "kiki-tools/gamepad",
         "kiki-tools/scenario-yaml",
+        "kiki-tools/vosk-recognition",
         "kiki-vr-compositor/default"
       ],
       "expectedTests": [
@@ -1205,7 +1217,13 @@
             "kind": ["lib"],
             "name": "kiki_tools",
             "context": "build",
-            "features": ["default", "scenario-yaml"]
+            "features": [
+              "audio-hardware",
+              "default",
+              "gamepad",
+              "scenario-yaml",
+              "vosk-recognition"
+            ]
           },
           {
             "package": "kiki-vr",
@@ -1230,7 +1248,7 @@
             "context": "test"
           }
         ],
-        "expectationBasis": "locked Cargo normal/build dependency tree, package target declarations and pinned Tauri2.12 wrapper selection; actual matching compiler receipt required"
+        "expectationBasis": "locked Cargo normal/build dependency tree with approved default-preserving tools forwarding, package target declarations and pinned Tauri2.12 wrapper selection; actual matching compiler receipt required"
       },
       {
         "id": "macosApp",
@@ -1344,7 +1362,13 @@
             "kind": ["lib"],
             "name": "kiki_tools",
             "context": "build",
-            "features": ["default", "scenario-yaml"]
+            "features": [
+              "audio-hardware",
+              "default",
+              "gamepad",
+              "scenario-yaml",
+              "vosk-recognition"
+            ]
           },
           {
             "package": "kiki-vr",
@@ -1369,7 +1393,7 @@
             "context": "build"
           }
         ],
-        "expectationBasis": "locked Cargo normal/build dependency tree, package target declarations and pinned Tauri2.12 wrapper selection; actual matching compiler receipt required"
+        "expectationBasis": "locked Cargo normal/build dependency tree with approved default-preserving tools forwarding, package target declarations and pinned Tauri2.12 wrapper selection; actual matching compiler receipt required"
       },
       {
         "id": "cliHeadless",
@@ -1419,12 +1443,7 @@
             "kind": ["lib"],
             "name": "kiki_runtime",
             "context": "build",
-            "features": [
-              "audio-hardware",
-              "default",
-              "gamepad",
-              "vosk-recognition"
-            ]
+            "features": ["audio-hardware", "gamepad", "vosk-recognition"]
           },
           {
             "package": "kiki-api",
@@ -1466,14 +1485,26 @@
             "kind": ["lib"],
             "name": "kiki_tools",
             "context": "build",
-            "features": ["default", "scenario-yaml"]
+            "features": [
+              "audio-hardware",
+              "default",
+              "gamepad",
+              "scenario-yaml",
+              "vosk-recognition"
+            ]
           },
           {
             "package": "kiki-tools",
             "kind": ["bin"],
             "name": "kiki-cli",
             "context": "build",
-            "features": ["default", "scenario-yaml"]
+            "features": [
+              "audio-hardware",
+              "default",
+              "gamepad",
+              "scenario-yaml",
+              "vosk-recognition"
+            ]
           }
         ],
         "outputs": [
@@ -1490,7 +1521,7 @@
             "context": "build"
           }
         ],
-        "expectationBasis": "locked Cargo normal/build dependency tree, package target declarations and pinned Tauri2.12 wrapper selection; actual matching compiler receipt required"
+        "expectationBasis": "locked Cargo normal/build dependency tree with approved default-preserving tools forwarding, package target declarations and pinned Tauri2.12 wrapper selection; actual matching compiler receipt required"
       },
       {
         "id": "iosLibrary",
@@ -1538,7 +1569,7 @@
             "context": "test"
           }
         ],
-        "expectationBasis": "locked Cargo normal/build dependency tree, package target declarations and pinned Tauri2.12 wrapper selection; actual matching compiler receipt required"
+        "expectationBasis": "locked Cargo normal/build dependency tree with approved default-preserving tools forwarding, package target declarations and pinned Tauri2.12 wrapper selection; actual matching compiler receipt required"
       },
       {
         "id": "iosApp",
@@ -1598,7 +1629,7 @@
             "context": "build"
           }
         ],
-        "expectationBasis": "locked Cargo normal/build dependency tree, package target declarations and pinned Tauri2.12 wrapper selection; actual matching compiler receipt required"
+        "expectationBasis": "locked Cargo normal/build dependency tree with approved default-preserving tools forwarding, package target declarations and pinned Tauri2.12 wrapper selection; actual matching compiler receipt required"
       },
       {
         "id": "journeyWorker",
@@ -1702,7 +1733,13 @@
             "kind": ["lib"],
             "name": "kiki_tools",
             "context": "build",
-            "features": ["default", "scenario-yaml"]
+            "features": [
+              "audio-hardware",
+              "default",
+              "gamepad",
+              "scenario-yaml",
+              "vosk-recognition"
+            ]
           },
           {
             "package": "kiki-vr",
@@ -1727,7 +1764,7 @@
             "context": "test"
           }
         ],
-        "expectationBasis": "locked Cargo normal/build dependency tree, package target declarations and pinned Tauri2.12 wrapper selection; actual matching compiler receipt required"
+        "expectationBasis": "locked Cargo normal/build dependency tree with approved default-preserving tools forwarding, package target declarations and pinned Tauri2.12 wrapper selection; actual matching compiler receipt required"
       },
       {
         "id": "journeySimulation",
@@ -1813,7 +1850,7 @@
             "context": "build"
           }
         ],
-        "expectationBasis": "locked Cargo normal/build dependency tree, package target declarations and pinned Tauri2.12 wrapper selection; actual matching compiler receipt required"
+        "expectationBasis": "locked Cargo normal/build dependency tree with approved default-preserving tools forwarding, package target declarations and pinned Tauri2.12 wrapper selection; actual matching compiler receipt required"
       }
     ],
     "primaryBuilds": [

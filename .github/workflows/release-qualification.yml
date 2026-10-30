@@ -1,0 +1,164 @@
+name: Release Candidate Qualification
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_sha:
+        description: Exact changed-path base SHA
+        required: true
+        type: string
+      source_head:
+        description: Exact source branch SHA matching dispatch ref
+        required: true
+        type: string
+      checkout_sha:
+        description: Exact PR test-merge SHA or default-branch candidate SHA
+        required: true
+        type: string
+      pull_request:
+        description: PR number; empty only for default branch
+        default: ''
+        type: string
+      cost_reviewed:
+        description: Owner reviewed fresh usage and bounded cost/overage
+        required: true
+        default: false
+        type: boolean
+      resource_evidence:
+        description: Released dated resource snapshot binding base/source/checkout
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-qualification
+  cancel-in-progress: false
+
+jobs:
+  authorize:
+    name: Verify explicit qualification request
+    permissions:
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      context: ${{ steps.authorize.outputs.context }}
+      request: ${{ steps.authorize.outputs.request }}
+      checkout_sha: ${{ steps.authorize.outputs.checkout_sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.checkout_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node
+      - name: Validate candidate and release before native runner allocation
+        id: authorize
+        env:
+          CI_GITHUB_TOKEN: ${{ github.token }}
+          QUALIFICATION_MODE: release-candidate
+          QUALIFICATION_COST_REVIEWED: ${{ inputs.cost_reviewed }}
+          QUALIFICATION_EVIDENCE: ${{ inputs.resource_evidence }}
+          QUALIFICATION_APPROVED_HEAD: ${{ vars.QUALIFICATION_HEAD }}
+          QUALIFICATION_APPROVED_EVIDENCE: ${{ vars.QUALIFICATION_RESOURCE_EVIDENCE }}
+        run: node scripts/platform-qualification.mjs authorize apple
+
+  apple:
+    needs: authorize
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/apple-qualification.yml
+    with:
+      context: ${{ needs.authorize.outputs.context }}
+      mode: release-candidate
+      cost_reviewed: ${{ inputs.cost_reviewed }}
+      resource_evidence: ${{ inputs.resource_evidence }}
+  windows:
+    needs: authorize
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/windows-qualification.yml
+    with:
+      context: ${{ needs.authorize.outputs.context }}
+      mode: release-candidate
+      cost_reviewed: ${{ inputs.cost_reviewed }}
+      resource_evidence: ${{ inputs.resource_evidence }}
+  linux:
+    name: Clean Linux Release products
+    needs: authorize
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      QUALIFICATION_REQUEST: ${{ needs.authorize.outputs.request }}
+      CARGO_INCREMENTAL: 0
+      RUSTC_WRAPPER: ''
+      RUSTC_WORKSPACE_WRAPPER: ''
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.authorize.outputs.checkout_sha }}
+          lfs: true
+          submodules: recursive
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node
+      - uses: ./.github/actions/setup-rust
+      - name: Install locked controller dependencies
+        run: npm ci
+      - name: Build and smoke clean portable Release products
+        run: node scripts/release-qualification.mjs linux "$RUNNER_TEMP/linux-qualification/release"
+      - name: Validate and bind Linux Release proof
+        run: node scripts/platform-qualification.mjs receipt linux "$RUNNER_TEMP/linux-qualification"
+      - name: Publish candidate proof
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: qualification-linux-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/linux-qualification/proof/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Retain Linux Release diagnostics and products
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/linux-qualification/
+            !${{ runner.temp }}/linux-qualification/release/target/**
+          if-no-files-found: error
+          retention-days: 7
+  qualification:
+    name: Release Qualification
+    if: ${{ always() }}
+    needs: [authorize, apple, windows, linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.authorize.outputs.checkout_sha || github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: qualification-apple-${{ github.run_id }}-${{ github.run_attempt }}
+          path: qualification/apple
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: ${{ !cancelled() }}
+        with:
+          name: qualification-windows-${{ github.run_id }}-${{ github.run_attempt }}
+          path: qualification/windows
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: ${{ !cancelled() }}
+        with:
+          name: qualification-linux-${{ github.run_id }}-${{ github.run_attempt }}
+          path: qualification/linux
+      - name: Evaluate exact candidate and all required platform proof
+        if: ${{ always() }}
+        env:
+          QUALIFICATION_REQUEST: ${{ needs.authorize.outputs.request }}
+          QUALIFICATION_NEEDS: ${{ toJSON(needs) }}
+        run: node scripts/platform-qualification.mjs gate qualification

@@ -10,7 +10,6 @@ export const CODE_JOBS = [
   "desktop-tests",
   "contract-validation",
   "desktop-ipc-boundary",
-  "apple",
 ];
 export const DOCS_JOBS = ["link-check", "markdown-lint", "validate-docs"];
 const AUDITS = ["cargo", "root", "rio", "desktop"];
@@ -202,7 +201,7 @@ function gitText(args) {
   return r.stdout.trim();
 }
 
-async function currentContext() {
+export async function currentContext() {
   return workflowContext(
     {
       eventName: process.env.GITHUB_EVENT_NAME,
@@ -230,6 +229,9 @@ async function currentContext() {
           "--",
           ".github/workflows/ci.yml",
           ".github/workflows/apple-qualification.yml",
+          ".github/workflows/windows-qualification.yml",
+          ".github/workflows/release-qualification.yml",
+          "scripts/platform-qualification.mjs",
         ]).status === 0,
       pullRequest: async (number) => {
         check(

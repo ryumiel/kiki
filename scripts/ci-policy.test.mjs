@@ -278,45 +278,18 @@ test("workflow wiring directly covers all obligations and isolates audits/adviso
   }
 });
 
-test("Apple is a strict required lane for native, shared, mixed and unknown input", () => {
-  assert(CODE_JOBS.includes("apple"));
-  for (const path of [
-    "crates/kiki-desktop/ios/DeviceMedia.swift",
-    "crates/kiki-runtime/src/lib.rs",
-    "rio/tests/sim/native-client.ts",
-    "Cargo.toml",
-    "Cargo.lock",
-    "package-lock.json",
-    "desktop/package-lock.json",
-    "rio/package-lock.json",
-    "rust-toolchain.toml",
-    "crates/kiki-desktop/build.rs",
-    "contracts/unified-state.schema.json",
-    "scripts/codegen/generate-enums.js",
-    ".github/actions/setup-node/action.yml",
-    ".github/workflows/apple-qualification.yml",
-    "scripts/ci-lanes.json",
-    ".lfs-assets-id",
-    "unknown-input",
-  ]) {
-    assert.equal(
-      select(["README.md", path], base, head).lanes.apple.selected,
-      true,
-    );
+test("unrequested heavy qualification is outside ordinary Code Gate", () => {
+  assert(!CODE_JOBS.includes("apple"));
+  assert(!CODE_JOBS.includes("e2e"));
+  const needs = needsFor(["Cargo.lock"]);
+  assert(
+    !Object.hasOwn(JSON.parse(needs.select.outputs.selection).lanes, "apple"),
+  );
+  for (const result of ["skipped", "failure", "cancelled", undefined]) {
+    needs.apple = { result };
+    needs.e2e = { result };
+    assert.equal(codeGate(needs, head), true);
   }
-  const docs = needsFor(["docs/ci/README.md"]);
-  assert.equal(docs.apple.result, "skipped");
-  assert.equal(codeGate(docs, head), true);
-  docs.apple.result = "success";
-  assert.throws(() => codeGate(docs, head), /apple/);
-  for (const version of [1, 3]) {
-    const selection = select(["Cargo.lock"], base, head);
-    selection.version = version;
-    assert.throws(() => validateSelection(selection), /version/);
-  }
-  const missing = select(["Cargo.lock"], base, head);
-  delete missing.lanes.apple;
-  assert.throws(() => validateSelection(missing));
 });
 
 const source = "c".repeat(40),
@@ -570,11 +543,11 @@ test("actual selector and Code Gate CLIs preserve one tested PR checkout", () =>
         stdio: "pipe",
       });
     run();
-    needs.apple.result = "skipped";
+    needs.rust.result = "skipped";
     assert.throws(run);
-    needs.apple.result = "failure";
+    needs.rust.result = "failure";
     assert.throws(run);
-    needs.apple.result = "success";
+    needs.rust.result = "success";
     needs.select.outputs.context = JSON.stringify({
       ...JSON.parse(outputs.context),
       sourceHead: tested,
@@ -585,43 +558,52 @@ test("actual selector and Code Gate CLIs preserve one tested PR checkout", () =>
   }
 });
 
-test("one reusable Apple allocation and all consumers use the validated checkout", () => {
+test("heavy manual/call entrypoints cannot be activated by ordinary CI", () => {
   const ci = readFileSync(
     new URL("../.github/workflows/ci.yml", import.meta.url),
     "utf8",
   );
-  const apple = readFileSync(
-    new URL("../.github/workflows/apple-qualification.yml", import.meta.url),
+  assert.doesNotMatch(
+    ci,
+    /workflow_dispatch:|apple-qualification|windows-qualification|  e2e:/,
+  );
+  for (const platform of ["apple", "windows"]) {
+    const workflow = readFileSync(
+      new URL(
+        `../.github/workflows/${platform}-qualification.yml`,
+        import.meta.url,
+      ),
+      "utf8",
+    );
+    assert.match(workflow, /^  workflow_dispatch:/m);
+    assert.match(workflow, /^  workflow_call:/m);
+    assert.doesNotMatch(
+      workflow,
+      /^  (pull_request|push|schedule|workflow_run|pull_request_target):/m,
+    );
+    assert.match(workflow, /needs: authorize/);
+    assert.match(
+      workflow,
+      new RegExp(`platform-qualification.mjs authorize ${platform}`),
+    );
+    assert.match(workflow, /if-no-files-found: error/);
+    assert.doesNotMatch(workflow, /continue-on-error/);
+  }
+  const windows = readFileSync(
+    new URL("../.github/workflows/windows-qualification.yml", import.meta.url),
     "utf8",
   );
-  assert.match(ci, /workflow_dispatch:/);
-  assert.doesNotMatch(ci, /types:.*labeled|qualify-apple/);
-  assert.equal(
-    (ci.match(/uses: \.\/\.github\/workflows\/apple-qualification.yml/g) || [])
-      .length,
-    1,
+  assert.doesNotMatch(
+    windows,
+    /cargo install tauri-cli|self-hosted|clean: false/,
   );
-  assert.match(ci, /code-gate:[\s\S]*needs: \[[^\]]*apple\]/);
-  assert.match(
-    ci,
-    /cost_reviewed: \$\{\{ inputs.apple_cost_reviewed \|\| false \}\}/,
+  assert.match(windows, /runs-on: windows-2022/);
+  assert.match(windows, /uses: \.\/.github\/actions\/setup-windows-native/);
+  const rc = readFileSync(
+    new URL("../.github/workflows/release-qualification.yml", import.meta.url),
+    "utf8",
   );
-  assert.equal(
-    (
-      ci.match(
-        /ref: \$\{\{ needs.select.outputs.checkout_sha \|\| github.sha \}\}/g,
-      ) || []
-    ).length,
-    9,
-  );
-  assert.match(apple, /workflow_call:/);
-  assert.doesNotMatch(apple, /^ {2}(workflow_dispatch|pull_request):/m);
-  assert.equal(
-    (apple.match(/ref: \$\{\{ fromJSON\(inputs.context\).head \}\}/g) || [])
-      .length,
-    2,
-  );
-  assert.match(apple, /ci-policy.mjs verify-context/);
-  assert.match(apple, /needs: authorize/);
-  assert.doesNotMatch(apple, /continue-on-error/);
+  assert.match(rc, /needs: \[authorize, apple, windows, linux\]/);
+  assert.match(rc, /platform-qualification.mjs gate qualification/);
+  assert.doesNotMatch(rc, /^  (push|pull_request|schedule):/m);
 });

@@ -1,18 +1,45 @@
 name: Apple Qualification
 
 on:
+  workflow_dispatch:
+    inputs:
+      base_sha:
+        description: Exact changed-path base SHA
+        required: true
+        type: string
+      source_head:
+        description: Exact source branch SHA matching dispatch ref
+        required: true
+        type: string
+      checkout_sha:
+        description: Exact PR test-merge SHA or default-branch candidate SHA
+        required: true
+        type: string
+      pull_request:
+        description: PR number; empty only for default branch
+        default: ''
+        type: string
+      cost_reviewed:
+        description: Owner reviewed fresh usage and bounded cost/overage
+        required: true
+        default: false
+        type: boolean
+      resource_evidence:
+        description: Released dated resource snapshot binding base/source/checkout
+        required: true
+        type: string
   workflow_call:
     inputs:
       context:
-        description: Validated caller source/base/tested-checkout context
+        required: true
+        type: string
+      mode:
         required: true
         type: string
       resource_evidence:
-        description: Exact dated repository resource-evidence snapshot
         required: true
         type: string
       cost_reviewed:
-        description: Owner reviewed fresh usage, bounded cost and possible overage
         required: true
         type: boolean
 
@@ -25,40 +52,34 @@ concurrency:
 
 jobs:
   authorize:
-    name: Verify Apple execution inputs
+    name: Verify explicit qualification request
     permissions:
       contents: read
       pull-requests: read
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 5
+    outputs:
+      context: ${{ steps.authorize.outputs.context }}
+      request: ${{ steps.authorize.outputs.request }}
+      checkout_sha: ${{ steps.authorize.outputs.checkout_sha }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ fromJSON(inputs.context).head }}
+          ref: ${{ inputs.context && fromJSON(inputs.context).head || inputs.checkout_sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/setup-node
-      - name: Verify caller checkout identity
+      - name: Validate candidate and release before native runner allocation
+        id: authorize
         env:
-          CI_CONTEXT: ${{ inputs.context }}
           CI_GITHUB_TOKEN: ${{ github.token }}
-        run: node scripts/ci-policy.mjs verify-context
-      - name: Require resource verification before allocating Apple runner
-        env:
-          ACTIVATION_EVENT: ${{ github.event_name }}
-          ACTIVATION_ACTOR: ${{ github.actor }}
-          ACTIVATION_OWNER: ${{ github.repository_owner }}
-          ACTIVATION_REPOSITORY: ${{ fromJSON(inputs.context).repository }}
-          ACTIVATION_REF: ${{ fromJSON(inputs.context).ref }}
-          ACTIVATION_CALLER_WORKFLOW: ${{ github.workflow_ref }}
-          ACTIVATION_HEAD: ${{ fromJSON(inputs.context).sourceHead }}
-          ACTIVATION_BASE: ${{ fromJSON(inputs.context).base }}
-          ACTIVATION_CHECKOUT: ${{ fromJSON(inputs.context).head }}
-          ACTIVATION_APPROVED_HEAD: ${{ vars.APPLE_QUALIFICATION_HEAD }}
-          ACTIVATION_COST_REVIEWED: ${{ inputs.cost_reviewed }}
-          ACTIVATION_RESOURCE_EVIDENCE: ${{ inputs.resource_evidence }}
-          ACTIVATION_APPROVED_EVIDENCE: ${{ vars.APPLE_QUALIFICATION_RESOURCE_EVIDENCE }}
-        run: node scripts/apple-qualification.mjs activation
+          QUALIFICATION_CONTEXT: ${{ inputs.context || '' }}
+          QUALIFICATION_MODE: ${{ inputs.mode || 'manual' }}
+          QUALIFICATION_COST_REVIEWED: ${{ inputs.cost_reviewed }}
+          QUALIFICATION_EVIDENCE: ${{ inputs.resource_evidence }}
+          QUALIFICATION_APPROVED_HEAD: ${{ inputs.mode == 'release-candidate' && vars.QUALIFICATION_HEAD || vars.APPLE_QUALIFICATION_HEAD }}
+          QUALIFICATION_APPROVED_EVIDENCE: ${{ inputs.mode == 'release-candidate' && vars.QUALIFICATION_RESOURCE_EVIDENCE || vars.APPLE_QUALIFICATION_RESOURCE_EVIDENCE }}
+        run: node scripts/platform-qualification.mjs authorize apple
 
   apple:
     name: ARM64 Apple native workload
@@ -73,11 +94,12 @@ jobs:
       RUSTC_WRAPPER: ""
       RUSTC_WORKSPACE_WRAPPER: ""
       CI: true
-      APPLE_EXPECTED_CHECKOUT: ${{ fromJSON(inputs.context).head }}
+      QUALIFICATION_REQUEST: ${{ needs.authorize.outputs.request }}
+      APPLE_EXPECTED_CHECKOUT: ${{ needs.authorize.outputs.checkout_sha }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ fromJSON(inputs.context).head }}
+          ref: ${{ needs.authorize.outputs.checkout_sha }}
           lfs: true
           submodules: recursive
           persist-credentials: false
@@ -112,11 +134,25 @@ jobs:
         run: node scripts/apple-qualification.mjs harness "$RUNNER_TEMP/apple-qualification"
       - name: Qualify native execution and unsigned Simulator linking without wrappers
         run: node scripts/apple-qualification.mjs run "$RUNNER_TEMP/apple-qualification/workload"
+      - name: Qualify clean release artifacts
+        if: ${{ inputs.mode == 'release-candidate' }}
+        run: node scripts/release-qualification.mjs apple "$RUNNER_TEMP/apple-qualification/release"
+      - name: Validate and bind platform proof
+        run: node scripts/platform-qualification.mjs receipt apple "$RUNNER_TEMP/apple-qualification"
+      - name: Publish candidate proof
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: qualification-apple-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/apple-qualification/proof/
+          if-no-files-found: error
+          retention-days: 7
       - name: Retain qualification diagnostics
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: apple-qualification-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/apple-qualification/
+          path: |
+            ${{ runner.temp }}/apple-qualification/
+            !${{ runner.temp }}/apple-qualification/release/target/**
           if-no-files-found: error
           retention-days: 3

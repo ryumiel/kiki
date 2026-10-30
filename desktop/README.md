@@ -317,7 +317,9 @@ selection fails before interaction. Copy results between separate runs:
 a later run uses the same configured output locations. These native acceptance
 runs are required evidence, not established by the browser controls.
 
-All scenarios remain advisory under the
+Native scenarios run through the independent explicit manual/RC Windows
+qualification workflow; requested failures fail qualification. Ordinary PR CI
+does not run that heavy workload. Browser scenario promotion follows the
 [qualification/promotion contract](../docs/adr/ci-platform-ownership-and-merge-gates.md#qualification-and-promotion).
 Remaining mixed/native scenarios have concrete fixture, assertion-hardening or
 platform-execution follow-ups in the inventory. Successful browser checks do

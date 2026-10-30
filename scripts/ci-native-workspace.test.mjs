@@ -247,17 +247,27 @@ test("both Windows jobs prepare before native work and E2E checks again before l
     new URL("../.github/workflows/ci.yml", import.meta.url),
     "utf8",
   );
-  for (const job of ["rust", "e2e"]) {
-    const section = ci.split(`\n  ${job}:`)[1].split(/\n  [a-z][a-z-]*:/)[0];
+  const windows = readFileSync(
+    new URL("../.github/workflows/windows-qualification.yml", import.meta.url),
+    "utf8",
+  );
+  for (const [workflow, job] of [
+    [ci, "rust"],
+    [windows, "windows"],
+  ]) {
+    const section = workflow
+      .split(`\n  ${job}:`)[1]
+      .split(/\n  [a-z][a-z-]*:/)[0];
     const prepare = section.indexOf(
       "node scripts/ci-native-workspace.mjs --prepare",
     );
     assert.ok(prepare > section.indexOf("uses: ./.github/actions/setup-node"));
-    assert.ok(prepare < section.indexOf("uses: ./.github/actions/setup-rust"));
+    const setup = "setup-windows-native";
+    assert.ok(prepare < section.indexOf(`uses: ./.github/actions/${setup}`));
     assert.doesNotMatch(section, /git clean/);
-    assert.match(section, /clean: false/);
+    assert.doesNotMatch(section, /clean: false|self-hosted/);
   }
-  const e2e = ci.split("\n  e2e:")[1];
+  const e2e = windows.split("\n  windows:")[1];
   assert.ok(e2e.indexOf("--check-only") < e2e.indexOf("run: npm run test:e2e"));
   assert.match(
     ci.split("\n  rust:")[1].split("\n  typescript-tests:")[0],
@@ -286,10 +296,10 @@ test("E2E workflow exports a fresh absent child and checks the exact selected pa
   );
   const before = digest(sentinel);
   const section = readFileSync(
-    new URL("../.github/workflows/ci.yml", import.meta.url),
+    new URL("../.github/workflows/windows-qualification.yml", import.meta.url),
     "utf8",
   )
-    .split("\n  e2e:")[1]
+    .split("\n  windows:")[1]
     .split(/\n  [a-z][a-z-]*:/)[0];
   const commands = [
     ...section.matchAll(

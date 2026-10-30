@@ -19,61 +19,77 @@ Workflow below.
 
 ## Apple qualification workload
 
-The controlled [Apple Qualification workflow](../../.github/workflows/apple-qualification.yml)
-provides #387's ARM64 native workload as a reusable job directly needed by
-Code Gate. Its producer invokes the shared full Apple aggregate before declaring
-completion. Current native qualification and representative promotion evidence
-remain pending; implemented validation is not evidence that this candidate ran.
-It allocates a standard `macos-15` runner only after explicit execution-owner
-resource inputs. Before each attempt, check fresh included compute usage, record
-the job counts and timeout-based cost, and flag likely overage. The workflow has
-one two-minute Linux authorization job and one 90-minute Apple job. Included
-usage is shared and is not reserved; standard charges may apply after it is
-consumed. The release/evidence inputs record the execution owner's cost review;
-they cannot inspect or enforce account billing settings. Billing settings stay
-unchanged, and no larger-runner upgrade belongs to this workflow. Each attempt
-requires explicit release; failure does not authorize automatic retries.
+The independent [Apple workflow](../../.github/workflows/apple-qualification.yml)
+and [Windows desktop workflow](../../.github/workflows/windows-qualification.yml)
+accept explicit owner manual dispatches. The manual-only
+[RC coordinator](../../.github/workflows/release-qualification.yml) invokes both
+with clean Apple/Windows release-profile qualification and Linux portable
+Core/CLI/headless Release proof. Ordinary CI does not invoke these
+heavy workloads and Code Gate does not assess them. Necessary focused native
+checks remain ordinary obligations; omission never claims native success.
+There are no automatic PR, push or scheduled heavy entrypoints.
 
-Ordinary local `npm run validate:local` is independent of the hosted-runner
-resource gate. Local success does not establish standard hosted Apple acceptance.
-The only paid activation entrypoint is an explicit owner `workflow_dispatch` of
-the existing CI workflow. The Apple workflow has only `workflow_call`; it cannot
-also allocate from a label or standalone dispatch. Ordinary PR/default-branch
-pushes still select affected Apple work, but authorization fails before macOS
-allocation. A selected unauthorized/unavailable lane blocks Code Gate; it is not
-an accepted skip. Documentation-only explicit false selection permits a skip.
+The accepted Apple workload and diagnostics remain intact. Successful
+[run 41079344869](https://github.com/ryumiel/kiki/actions/runs/41079344869)
+qualifies its original no-wrapper debug/unsigned inputs only. Earlier failures
+remain failures. Neither that run nor portable controller tests establish
+release-profile, signing, distribution, device or changed-feature proof.
 
-Before dispatch, the owner checks fresh usage/cost and records the exact source
-head in `APPLE_QUALIFICATION_HEAD` and dated evidence in
-`APPLE_QUALIFICATION_RESOURCE_EVIDENCE`. The evidence must name the exact base,
-source head and tested checkout; dispatch passes that same snapshot. These
-variables are activation controls, not billing controls or merge approval.
-Freshness is the owner's explicit review, not an automated billing query or a
-reservation. Each new run needs its own release; reruns are refused.
+Each attempt requires fresh owner usage/cost review and an explicit release;
+included usage is shared and not reserved, standard overage may apply, and
+billing settings remain unchanged. Reruns are refused. Authorizers run on Linux
+before native allocation; Apple is bounded to one 90-minute macOS job and
+Windows to one 120-minute native job and Linux Release to one 40-minute job.
+Include all selected jobs in each cost review.
 
-CI dispatch inputs are:
+Before independent dispatch, bind `APPLE_QUALIFICATION_HEAD` or
+`WINDOWS_QUALIFICATION_HEAD` to the exact source SHA and the corresponding
+`*_QUALIFICATION_RESOURCE_EVIDENCE` variable to the dated reviewed snapshot.
+RC uses `QUALIFICATION_HEAD` and `QUALIFICATION_RESOURCE_EVIDENCE` for both
+platforms. Evidence must name exact base/source/tested checkout. These are
+execution controls, not billing enforcement or merge approval.
 
-| Input | Binding |
-| --- | --- |
-| `base_sha` | Exact changed-path base, available and ancestral to the tested revision |
-| `source_head` | Exact dispatch branch SHA, matching `GITHUB_SHA` and the approved head |
-| `checkout_sha` | Current PR test merge, or the exact source head for default-branch dispatch |
-| `pull_request` | Positive PR number; empty only for the repository default branch |
-| `apple_cost_reviewed` | Explicit true after fresh usage, bounded-cost and possible-overage review |
-| `resource_evidence` | Exact dated repository evidence snapshot binding all three revisions |
+Dispatch inputs are `base_sha`, `source_head`, `checkout_sha`, `pull_request`,
+`cost_reviewed` and `resource_evidence`. The source must match the dispatch ref
+head. Empty PR is allowed only on the actual default branch with an ancestral
+base; otherwise read-only current PR metadata and exact test-merge parents must
+match the declared source/base/checkout. Qualification workflow definitions must
+agree between source and tested merge. Reusable calls preserve the caller's
+dispatch identity, and only the explicit platform/RC callers are allowed.
 
-For a PR dispatch, current read-only GitHub metadata must match the repository,
-open PR, source branch/head, base and merge SHA. Git merge parents must be the
-exact base/source pair; caller CI/Apple workflow definitions must agree between
-source and tested merge. Default-branch dispatch requires the actual default
-branch and an explicit ancestor base. Select emits one strict checkout context;
-all jobs use that tested revision. Code Gate and the Apple authorizer independently
-reconstruct it. Only those metadata-reading jobs receive a read-only PR token;
-offline native work receives no provider credentials.
+[`platform-qualification.mjs`](../../scripts/platform-qualification.mjs) owns
+request, receipt and aggregate validation. RC consumes only same-run/attempt
+proof with candidate, workload, target/toolchain and profile bindings, validates
+required diagnostic digests, and directly requires both platform results.
+Missing uploads, incomplete/failed/cancelled/skipped work, stale or mismatched
+proof fail qualification. No previous or latest-success lookup supplies proof.
+Diagnostics upload on failure; runner loss can still leave missing evidence,
+which prevents qualification. Native work receives no provider credentials.
 
-Verify dispatch availability and current revision bindings before releasing an
-attempt. Provider availability or mismatches block execution; they do not
-authorize label fallback, duplicate allocation or `pull_request_target` use.
+Local controller verification is `npm run test:qualification`; both local
+aggregate commands run it. It exercises fail-closed selection, caller/candidate
+binding, missing/failed release artifacts, lifecycle errors and preserved Apple
+workload validation. Portable fixture tests do not prove native Windows or Apple
+execution.
+
+RC release builds use a new target allocation and the unchanged release profile,
+with compiler wrappers disabled for the clean baseline. Compiler messages must
+identify actual optimized products whose files exist under that allocation.
+Selected product files and the macOS app are retained with reports; temporary
+compiler/cache trees are excluded from diagnostic uploads. No profile or symbol
+stripping is introduced; profile tuning stays with #88. macOS uses its existing
+normal native lifecycle and packaged app shutdown driver. Windows runs normal
+native CLI/headless/desktop health and per-attempt authenticated state checks
+inside owned Job Objects, then terminates only those Jobs and verifies zero
+active processes; this claims bounded cleanup, not graceful Windows exit.
+Linux Release builds select explicit x86_64 portable Core/CLI/headless packages
+with no default native features, then reuse the POSIX native-smoke function for
+actual normal authenticated CLI/headless startup, exit and owned cleanup. No
+Linux Tauri application or native audio/gamepad/Vosk claim follows.
+VR libraries and OpenXR Release layer/reader builds are separate products.
+OpenXR's fetched SDK source SHA is recorded; its main branch is not called
+pinned. iOS release evidence is unsigned app/library-test compile/link only.
+Release reports cannot reuse dev E2E or earlier debug receipts.
 
 The workflow selects an installed Xcode 26 toolchain and provisions the declared
 Rust targets and existing native build tools. On the ephemeral hosted runner it
@@ -218,9 +234,9 @@ provenance remain with the subsequent owners.
 | [#384](https://github.com/ryumiel/kiki/issues/384) | Independent audits, stable Code Gate/Docs Gate, selection negative tests and required-check migration or verified manual enforcement |
 | [#385](https://github.com/ryumiel/kiki/issues/385) | Explicit Linux packages/features, executable coverage guard, independent current-run fixture and prebuilt Rio peer; qualified no-wrapper baseline |
 | [#386](https://github.com/ryumiel/kiki/issues/386) | Windows native tests/builds/smokes and accepted same-revision coverage comparison before removing broad Windows execution |
-| [#387](https://github.com/ryumiel/kiki/issues/387) | Hosted ARM64 Apple cost-aware bounded execution, actual native qualification and required-lane promotion |
+| [#387](https://github.com/ryumiel/kiki/issues/387) | Hosted ARM64 Apple cost-aware bounded execution, actual explicitly requested native qualification |
 | [#390](https://github.com/ryumiel/kiki/issues/390) | Browser/native scenario ownership and equivalence; required promotion remains conditional on #384 |
-| [#391](https://github.com/ryumiel/kiki/issues/391) | Qualified local commands and persistent scheduled/manual clean release qualification |
+| [#391](https://github.com/ryumiel/kiki/issues/391) | Qualified local commands, independent manual workloads and explicit RC clean release proof |
 
 The planning bodies were rechecked on 2026-10-29. #384 has the structural gate/audit
 contract to plan against after #381 acceptance. #385 still needs #383/#384;
@@ -235,8 +251,8 @@ are not prerequisites for those coverage deliveries.
 ### Coverage evidence validation
 
 The manifest and validator APIs are integrated with the Apple producer.
-Current native qualification remains pending; implemented APIs and portable
-validation do not promote a lane or replace existing required checks.
+The accepted historical Apple run covers its original inputs. Implemented APIs
+and portable validation do not establish execution for a changed candidate.
 
 [`ci-lanes.json`](../../scripts/ci-lanes.json) owns the executable coverage
 inventory; [`ci-coverage.mjs`](../../scripts/ci-coverage.mjs) validates its
@@ -272,6 +288,17 @@ cleanup; `health.ready:false` is valid when external peers are absent. An iOS
 compiler-output capture failure leaves qualification failed. Neither this API
 nor local validator tests establish native qualification, runner availability
 or authority to promote required gates.
+
+Tools now [forward runtime hardware features explicitly](../../crates/kiki-tools/README.md#runtime-features).
+Their normal builds preserve the existing capabilities, while explicit portable
+selections can omit audio hardware, gamepad and Vosk transitively. The guard's
+feature owners and Apple compiler expectations include the new tools feature
+labels; source-derived expectation updates do not refresh historical native
+qualification. Current compiler receipts must match the changed selection.
+Historical native fixtures stay unchanged, with explicitly synthetic variants
+used only for portable adapter tests. The remaining Linux workload, independent
+fixture producer and prebuilt peer delivery stay with #385; this feature
+boundary alone does not retire Windows tests or complete that migration.
 
 ### Current enforcement and resource observations
 
@@ -318,8 +345,8 @@ its selected assertions and exercises explicit unknown-command, teardown and
 occupied-endpoint failures through the
 [qualification controls](../../scripts/qualify-desktop-browser.mjs).
 
-The Windows `e2e` selection remains intact and advisory while equivalence is
-qualified. Its [native configuration](../../desktop/e2e/playwright.config.ts)
+The independent Windows qualification entrypoint retains the native scenario
+selection. Requested qualification requires its successful result. Its [native configuration](../../desktop/e2e/playwright.config.ts)
 and [setup](../../desktop/e2e/global-setup.ts) retain process-identity tracking,
 refuse ambient CDP/data reuse and fail on uncertain cleanup. Native setup
 reserves run-specific frontend/CDP/HMR endpoints and verifies their owned
@@ -339,8 +366,8 @@ browser fixtures cannot satisfy them. The
 [desktop testing guide](../../desktop/README.md#testing) owns invocation and
 lifecycle details. Both lanes retain per-attempt diagnostics, with automatic
 retries disabled so a later successful attempt cannot erase a failing result.
-The browser job uploads diagnostics on every outcome; the native job uploads
-its failure output, including startup failures before a trace can exist.
+Both jobs upload diagnostics on every outcome, including startup failures
+before a trace can exist.
 
 No E2E scenario is promoted to required status by this split. Promotion still
 uses the accepted ADR and implemented #384 gate; no unconditional dependency
@@ -352,16 +379,19 @@ execution remain acceptance evidence, separate from local fixture simulations.
 ```text
 select (Ubuntu, 5 min) → all selected correctness jobs
 hydrate-lfs (Ubuntu, 5 min)
-  ├── rust (self-hosted Windows, 50 min)
+  ├── rust (GitHub-hosted Windows, 50 min)
   │     ├── typescript-tests (Ubuntu, 10 min)
   │     ├── contract-validation (Ubuntu, 10 min)
-  │     └── e2e (self-hosted Windows, 30 min, non-blocking)
   └── desktop-tests (Ubuntu, 10 min)
 
 style (Ubuntu, 10 min)
 desktop-ipc-boundary (Ubuntu, 5 min)
-apple (reusable workflow: Ubuntu authorization, then macOS ARM64 workload)
-Code Gate (Ubuntu, 5 min; direct needs: select + all eight correctness jobs)
+Code Gate (Ubuntu, 5 min; direct needs: select + all ordinary correctness jobs)
+
+Independent explicit manual qualification:
+  Apple → Ubuntu authorization → macOS ARM64 native workload
+  Windows → Ubuntu authorization → hosted Windows desktop E2E
+Manual RC → both heavy platforms + Linux portable Release → Release Qualification
 ```
 
 - `hydrate-lfs` populates the shared LFS cache before every LFS-consuming job.
@@ -372,8 +402,8 @@ Code Gate (Ubuntu, 5 min; direct needs: select + all eight correctness jobs)
   artifact into `contracts/fixtures/`, and use artifact mode for fixture
   consumers. A failed Rust job or missing artifact blocks consumption; neither
   Linux job regenerates the fixture.
-- `e2e` runs after `rust` on the self-hosted Windows runner and is currently
-  non-blocking through `continue-on-error: true`.
+- Native desktop E2E is outside this ordinary job graph. Its independent
+  qualification has no `rust` prerequisite and fails when requested work fails.
 - `desktop-tests` runs separate TypeScript, unit-test, and frontend production
   build checks. Unit tests and the build run even if an earlier check fails,
   unless cancelled; each check can fail the job. The build uses
@@ -501,66 +531,43 @@ the test step. These `CARGO_TARGET_DIR` values are step-scoped. If an earlier
 required step fails, later build and test steps are skipped; failure-reporting
 steps with `always()` can still run.
 
-### Why `target/` persists locally
+### Hosted Windows workspace and diagnostics
 
-The `rust` job runs on `[self-hosted, Windows, X64]`. Both Windows jobs set
-checkout `clean: false` and use the declared Node setup before
-[`ci-native-workspace.mjs`](../../scripts/ci-native-workspace.mjs) prepares the
-workspace. The helper owns the exact cleanup arguments. Cleanup always preserves
-unknown `.kiki-dev` data independently of the execution data selected for a job.
+Ordinary `rust` and explicit desktop qualification use `windows-2022`, clean
+checkout and [hosted setup](../../.github/actions/setup-windows-native/action.yml).
+No job depends on persistent machine state or retained target output. Actual
+hosted acceptance remains #388 evidence; local script tests do not retire or
+teardown an existing runner service.
 
-Rust preparation exclusively allocates fresh job-private data and exports the
-existing `KIKI_DATA_DIR` setting for subsequent commands and subprocesses. It does
-not adopt an ambient setting or change source cwd. Allocation is outside the
-checkout and runner automatic-cleanup storage; unresolved separation from linked
-default data fails closed. The generated path is recorded in the job output and
-summary. Allocations are retained on success and failure: no job-completion or
-process-name inference authorizes deletion. The runner owner must verify process
-quiescence before retiring those exact owned paths.
+Both workflows run declared Node and the private workspace helper before
+installing dependencies. The helper preserves unknown `.kiki-dev` data and
+allocates a new job-owned path outside the checkout and automatic runner-temp
+cleanup. Rust exports its fresh data directory. E2E exports an absent child,
+checks the exact selected path immediately before launch, and exclusively
+creates it. Existing files, directories, links, ambiguous isolation and unknown
+ownership fail closed. The native harness removes only owned child data after
+confirmed shutdown and retains it when shutdown is uncertain.
 
-Default-data launch still refuses an existing `.kiki-dev` entry, including a
-file or link, without reading its contents or changing it. Inspection errors also
-fail closed. The E2E job uses `--prepare-e2e` to allocate a private parent and
-export its absent child through `KIKI_DATA_DIR`. Immediately before launch,
-`--check-only` checks that exact absolute selected path. The native harness
-exclusively creates the child and forwards it before application launch; an
-existing child is refused. Existing default data remains preserved. The harness
-removes only its owned child after confirmed shutdown and retains it when
-shutdown is uncertain; the job allocation parent remains recorded for the
-runner owner. An arbitrary environment value never establishes ownership.
+Setup verifies hosted architecture, declared Rust/MSVC, native assets, CMake,
+CTest and the actual WebView2 runtime. Read-only sccache is the default; ordinary
+main pushes may populate it only when actual checkout equals event SHA. Cache
+misses still compile and execute tests. Always-eligible steps retain setup and
+validated sccache JSON alongside existing native diagnostics. Hosted VM disposal
+removes local paths, so required evidence must be uploaded before disposal;
+missing evidence cannot become qualification success. Neither setup nor cache
+statistics prove native correctness or a speed benefit.
 
-Required Rust failures still fail Code Gate when selected. E2E retains its
-advisory policy, but refusal/failure is never native qualification success.
-These guards do not establish runner quiescence or prove historical cleanup.
-The focused [workspace tests](../../scripts/ci-native-workspace.test.mjs)
-exercise sentinel preservation, default and selected-data refusal, exclusive
-allocation and subprocess forwarding. Portable proof and actual Windows native
-qualification remain separate.
-
-This keeps `target/` on the runner's local disk between workflow runs instead of
-downloading it from GitHub's cache service. The workflow bounds disk growth by
-running `cargo clean` when `target/` exceeds 10 GiB. When the job reaches its
-final cleanup step, it removes all `.pdb` debug-symbol files under `target/` on a best-effort
-basis; an earlier required-step failure skips that cleanup. The workflow records
-a post-clean-build baseline of approximately 6.6 GB (`target/clippy` about
-1.2 GB and `target/dev` about 5.5 GB) from the self-hosted transition
-measurements.
-
-The `e2e` job uses the same preservation/refusal helper on whichever matching
-self-hosted runner executes it. Its dependency on `rust` prevents the two jobs
-from racing during the same workflow run; the labels alone do not guarantee that
-both jobs use the same physical runner. The size check and `.pdb` cleanup belong
-only to `rust`.
+The [workspace tests](../../scripts/ci-native-workspace.test.mjs) exercise
+sentinel preservation and allocation/refusal/forwarding. Actual hosted endpoint,
+process, private-profile and unrelated-process preservation remain required
+execution proof. No broad process-name or profile cleanup is introduced.
 
 ### Why source mtime restoration is no longer used
 
-`git-restore-mtime` addressed a hosted-runner problem: a fresh checkout gave
-source files new timestamps while Cargo artifacts came from a different VM.
-The self-hosted runner instead retains both the workspace and `target/` locally.
-Commit [`011ff0a`](https://github.com/ryumiel/kiki/commit/011ff0a1d15f42add7c2251bf8084b49405067f2)
-removed the action during the self-hosted migration, citing the persistent
-workspace and the action's Python requirement. Reassess mtime restoration if
-Rust CI returns to disposable runners.
+The current compiler cache does not restore an old Cargo target tree, so no
+source-mtime restoration step is introduced. Earlier target-cache timestamp
+handling is historical context below; it does not establish performance of the
+new hosted configuration.
 
 ### Why there is no remote Rust target cache
 
@@ -572,27 +579,26 @@ warm Rust job from approximately 6 minutes to approximately 1m11s. These are
 measurements from the cited transition runs, not a general benchmark for every
 runner or revision.
 
-No `actions/cache` restore or save step currently handles Rust `target/` or
-Cargo dependency directories. `actions/cache` remains in the workflow for the
-separate LFS object cache.
+The current hosted path uses the pinned sccache action and retains no remote
+Cargo target archive. The historical measurements above do not justify a
+performance claim for this new path. The separate LFS cache remains independent.
 
 ---
 
 ## Cache Strategy
 
-### Local Rust build state
+### Hosted compiler cache
 
-The Rust cache is the retained `target/` directory on the self-hosted Windows
-runner. Its lifecycle is:
-
-1. Preserve `target/` during checkout and workspace cleanup.
-2. Run `cargo clean` before validation only when the directory is over 10 GiB.
-3. Use separate `target/clippy` and shared `target/dev` trees.
-4. On the successful job path, remove all `.pdb` files under `target/` on a
-   best-effort basis.
-
-There is no remote key, branch-specific save policy, or Cargo registry bundle
-in the current Rust strategy.
+The [Windows setup helper](../../scripts/windows-native-setup.mjs) owns the
+compiler-cache configuration and strict main-write identity check. The pinned
+action provisions sccache; PR/off-main qualification remains read-only.
+Dependency downloads, LFS objects and compiler outputs are distinct caches.
+No target directory, fixture artifact or test result is accepted from cache as
+correctness evidence. Cache misses still execute the workload. Report actual
+fills/hits, failures and whole-job time before making performance claims.
+Apple and clean Release qualification retain the no-wrapper baseline. Rust
+sccache does not establish Swift/Xcode compilation caching. Comparative #392
+experiments remain separate and require their own execution release.
 
 ### LFS cache
 
@@ -713,11 +719,13 @@ runner indefinitely:
 | `select` / `code-gate` | Ubuntu | 5 min each |
 | `hydrate-lfs` | Ubuntu | 5 min |
 | `style` | Ubuntu | 10 min |
-| `rust` | Self-hosted Windows | 50 min |
+| `rust` | GitHub-hosted Windows | 50 min |
 | `typescript-tests` | Ubuntu | 10 min |
 | `desktop-tests` | Ubuntu | 10 min |
 | `contract-validation` | Ubuntu | 10 min |
-| `e2e` | Self-hosted Windows | 30 min |
+| Explicit Windows desktop/RC | GitHub-hosted Windows | 120 min |
+| Explicit Apple native/RC | GitHub-hosted macOS ARM64 | 90 min |
+| Explicit RC Linux Release | Ubuntu | 40 min |
 | `desktop-ipc-boundary` | Ubuntu | 5 min |
 | Docs validators / `docs-gate` | Ubuntu | 10 / 5 min |
 | Audit selector / each audit | Ubuntu | 5 / 15 min |

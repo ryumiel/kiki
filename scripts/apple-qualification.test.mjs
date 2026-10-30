@@ -42,7 +42,8 @@ test("qualification requires one owner dispatch with exact revisions and release
     runAttempt: "1",
     repository: "owner/kiki",
     ref: "refs/heads/topic",
-    callerWorkflow: "owner/kiki/.github/workflows/ci.yml@refs/heads/topic",
+    callerWorkflow:
+      "owner/kiki/.github/workflows/apple-qualification.yml@refs/heads/topic",
     head,
     base,
     checkout,
@@ -95,47 +96,21 @@ test("qualification requires one owner dispatch with exact revisions and release
     assert.throws(() => validateActivation({ ...value, ...patch }));
 });
 
-test("only the CI caller can reach the owned Apple allocation after authorization", () => {
+test("independent Apple entrypoint retains native workload and diagnostics", () => {
   const workflow = readFileSync(
     new URL("../.github/workflows/apple-qualification.yml", import.meta.url),
     "utf8",
   );
   assert.match(workflow, /workflow_call:/);
-  assert.doesNotMatch(workflow, /^ {2}(pull_request|workflow_dispatch):/m);
-  assert.match(workflow, /ACTIVATION_ACTOR: \$\{\{ github.actor \}\}/);
-  assert.match(
-    workflow,
-    /ACTIVATION_APPROVED_HEAD: \$\{\{ vars.APPLE_QUALIFICATION_HEAD \}\}/,
-  );
-  assert.match(
-    workflow,
-    /ACTIVATION_RESOURCE_EVIDENCE: \$\{\{ inputs.resource_evidence \}\}/,
-  );
-  assert.match(
-    workflow,
-    /ACTIVATION_APPROVED_EVIDENCE: \$\{\{ vars.APPLE_QUALIFICATION_RESOURCE_EVIDENCE \}\}/,
-  );
-  assert.match(
-    workflow,
-    /ACTIVATION_COST_REVIEWED: \$\{\{ inputs.cost_reviewed \}\}/,
-  );
-  assert.match(workflow, /ci-policy\.mjs verify-context/);
+  assert.match(workflow, /workflow_dispatch:/);
+  assert.doesNotMatch(workflow, /^ {2}(pull_request|push|schedule):/m);
+  assert.match(workflow, /platform-qualification.mjs authorize apple/);
   assert.equal((workflow.match(/runs-on: macos-15/g) || []).length, 1);
-  assert.doesNotMatch(workflow, /zero_spend_verified/);
   assert.match(workflow, /needs: authorize/);
-  assert.match(
-    workflow,
-    /apple-qualification\.mjs harness "\$RUNNER_TEMP\/apple-qualification"/,
-  );
-  assert.match(
-    workflow,
-    /apple-qualification\.mjs run "\$RUNNER_TEMP\/apple-qualification\/workload"/,
-  );
-  assert.match(
-    workflow,
-    /path: \$\{\{ runner.temp \}\}\/apple-qualification\//,
-  );
-  assert.match(workflow, /permissions:\s*contents: read/);
+  assert.match(workflow, /apple-qualification.mjs harness/);
+  assert.match(workflow, /apple-qualification.mjs run/);
+  assert.match(workflow, /if-no-files-found: error/);
+  assert.match(workflow, /QUALIFICATION_REQUEST:/);
 });
 
 const fixtureRoot = process.env.KIKI_APPLE_HARNESS_DIAGNOSTICS ?? tmpdir();
