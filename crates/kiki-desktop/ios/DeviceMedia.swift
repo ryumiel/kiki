@@ -649,8 +649,8 @@ private final class VoiceGraph {
         engine.inputNode.removeTap(onBus: 0)
     }
     func observedFlag(_ property: AudioUnitPropertyID) -> Bool? {
-        // Public SDK refined audioUnit getter on an already retained IO node.
-        guard let unit = observedInput?.__audioUnit else { return nil }
+        // Public audioUnit getter on the already retained IO node.
+        guard let unit = observedInput?.audioUnit else { return nil }
         var value = UInt32.max
         var bytes = UInt32(MemoryLayout<UInt32>.size)
         // SDK: both VoiceIO flags are UInt32 in Global scope, whose sole
@@ -2695,7 +2695,7 @@ func runVoiceProcessingCapability(activeInput: Bool = false) {
         input.isVoiceProcessingInputMuted = true
         input.isVoiceProcessingAGCEnabled = true
         Thread.sleep(forTimeInterval: 0.2)
-        if let unit = input.__audioUnit {
+        if let unit = input.audioUnit {
             let component = AudioComponentInstanceGetComponent(unit)
             var description = AudioComponentDescription()
             let componentStatus = AudioComponentGetDescription(component, &description)

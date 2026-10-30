@@ -10,6 +10,7 @@ export const CODE_JOBS = [
   "desktop-tests",
   "contract-validation",
   "desktop-ipc-boundary",
+  "apple",
 ];
 export const DOCS_JOBS = ["link-check", "markdown-lint", "validate-docs"];
 const AUDITS = ["cargo", "root", "rio", "desktop"];
@@ -25,6 +26,231 @@ const sha = (value) =>
 
 function check(condition, message) {
   if (!condition) throw new Error(message);
+}
+
+const CONTEXT_KEYS = [
+  "event",
+  "repository",
+  "base",
+  "head",
+  "sourceHead",
+  "pullRequest",
+  "ref",
+];
+
+export function validateContext(value) {
+  exactKeys(value, CONTEXT_KEYS, "checkout context");
+  check(
+    ["pull_request", "push", "workflow_dispatch"].includes(value.event),
+    "Unsupported checkout event",
+  );
+  check(
+    typeof value.repository === "string" &&
+      /^[\w.-]+\/[\w.-]+$/.test(value.repository),
+    "Invalid repository",
+  );
+  check(
+    sha(value.base) && sha(value.head) && sha(value.sourceHead),
+    "Invalid checkout revisions",
+  );
+  check(
+    typeof value.pullRequest === "string" &&
+      /^(?:|[1-9]\d*)$/.test(value.pullRequest),
+    "Invalid PR number",
+  );
+  check(
+    typeof value.ref === "string" && value.ref.startsWith("refs/"),
+    "Invalid checkout ref",
+  );
+  return value;
+}
+
+export function compareContexts(expected, actual) {
+  validateContext(expected);
+  validateContext(actual);
+  for (const key of CONTEXT_KEYS)
+    check(expected[key] === actual[key], `Checkout context differs: ${key}`);
+  return actual;
+}
+
+// The workflow definition runs at the dispatch branch, while PR code is tested
+// at its merge commit. Keep those identities distinct throughout the call graph.
+export async function workflowContext(value, proof) {
+  const event = value.event;
+  check(
+    typeof value.repository === "string" &&
+      /^[\w.-]+\/[\w.-]+$/.test(value.repository),
+    "Invalid repository",
+  );
+  check(
+    event?.repository?.full_name === value.repository,
+    "Event repository differs",
+  );
+  check(
+    sha(value.sha) && sha(value.checkout),
+    "Missing actual checkout identity",
+  );
+  let base,
+    sourceHead,
+    head,
+    pullRequest = "";
+  if (value.eventName === "pull_request") {
+    const pr = event.pull_request;
+    pullRequest = String(event.number);
+    base = pr?.base?.sha;
+    sourceHead = pr?.head?.sha;
+    head = value.sha;
+    check(
+      value.ref === `refs/pull/${pullRequest}/merge`,
+      "Expected PR merge ref",
+    );
+  } else if (value.eventName === "push") {
+    base = event.before;
+    sourceHead = head = value.sha;
+    check(
+      event.after === head &&
+        event.ref === value.ref &&
+        ["refs/heads/main", "refs/heads/master"].includes(value.ref),
+      "Push identity differs",
+    );
+  } else {
+    check(
+      value.eventName === "workflow_dispatch",
+      "Unsupported checkout event",
+    );
+    check(
+      value.actor === value.owner && value.actor,
+      "Only the owner may dispatch qualification",
+    );
+    check(
+      value.runAttempt === "1",
+      "Dispatch reruns cannot allocate Apple execution",
+    );
+    base = event.inputs?.base_sha;
+    sourceHead = event.inputs?.source_head;
+    head = event.inputs?.checkout_sha;
+    pullRequest = event.inputs?.pull_request ?? "";
+    check(
+      sourceHead === value.sha,
+      "Dispatch branch head differs from release",
+    );
+    check(
+      typeof pullRequest === "string" && /^(?:|[1-9]\d*)$/.test(pullRequest),
+      "Invalid dispatch PR number",
+    );
+    if (pullRequest) {
+      const pr = await proof.pullRequest(pullRequest);
+      check(
+        pr.state === "open" &&
+          pr.head?.repo?.full_name === value.repository &&
+          pr.base?.repo?.full_name === value.repository,
+        "Dispatch PR repository/state differs",
+      );
+      check(
+        pr.base.sha === base &&
+          pr.head.sha === sourceHead &&
+          pr.merge_commit_sha === head &&
+          value.ref === `refs/heads/${pr.head.ref}`,
+        "Dispatch PR revisions/ref differ",
+      );
+      check(
+        proof.workflowsMatch(sourceHead, head),
+        "Dispatch and tested workflow definitions differ",
+      );
+    } else {
+      check(
+        value.ref === `refs/heads/${event.repository.default_branch}` &&
+          head === sourceHead,
+        "Dispatch must name the current default branch or a bound PR",
+      );
+    }
+  }
+  const context = validateContext({
+    event: value.eventName,
+    repository: value.repository,
+    base,
+    head,
+    sourceHead,
+    pullRequest,
+    ref: value.ref,
+  });
+  check(
+    value.checkout === head,
+    "Actual checkout differs from tested revision",
+  );
+  if (pullRequest) {
+    const parents = proof.parents(head);
+    check(
+      parents.length === 2 && parents[0] === base && parents[1] === sourceHead,
+      "Test merge parents differ",
+    );
+  } else {
+    check(
+      proof.ancestor(base, head),
+      "Base is not an ancestor of tested revision",
+    );
+  }
+  return context;
+}
+
+function gitText(args) {
+  const r = spawnSync("git", args, {
+    encoding: "utf8",
+    maxBuffer: 2 * 1024 * 1024,
+  });
+  check(!r.error && r.status === 0, "Checkout identity verification failed");
+  return r.stdout.trim();
+}
+
+async function currentContext() {
+  return workflowContext(
+    {
+      eventName: process.env.GITHUB_EVENT_NAME,
+      event: JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8")),
+      repository: process.env.GITHUB_REPOSITORY,
+      sha: process.env.GITHUB_SHA,
+      ref: process.env.GITHUB_REF,
+      actor: process.env.GITHUB_ACTOR,
+      owner: process.env.GITHUB_REPOSITORY_OWNER,
+      runAttempt: process.env.GITHUB_RUN_ATTEMPT,
+      checkout: gitText(["rev-parse", "HEAD"]),
+    },
+    {
+      parents: (head) =>
+        gitText(["show", "-s", "--format=%P", head]).split(" "),
+      ancestor: (base, head) =>
+        spawnSync("git", ["merge-base", "--is-ancestor", base, head]).status ===
+        0,
+      workflowsMatch: (source, head) =>
+        spawnSync("git", [
+          "diff",
+          "--quiet",
+          source,
+          head,
+          "--",
+          ".github/workflows/ci.yml",
+          ".github/workflows/apple-qualification.yml",
+        ]).status === 0,
+      pullRequest: async (number) => {
+        check(
+          process.env.CI_GITHUB_TOKEN,
+          "PR identity lookup requires the read-only GitHub token",
+        );
+        const response = await fetch(
+          `https://api.github.com/repos/${process.env.GITHUB_REPOSITORY}/pulls/${number}`,
+          {
+            headers: {
+              Authorization: `Bearer ${process.env.CI_GITHUB_TOKEN}`,
+              Accept: "application/vnd.github+json",
+            },
+            signal: AbortSignal.timeout(10_000),
+          },
+        );
+        check(response.ok, "Current PR identity lookup failed");
+        return response.json();
+      },
+    },
+  );
 }
 
 export function changedPaths(base, head, run = spawnSync) {
@@ -90,7 +316,7 @@ export function select(paths, base, head) {
     ]),
   );
   return {
-    version: 1,
+    version: 2,
     base,
     head,
     pathCount: paths.length,
@@ -135,7 +361,7 @@ export function validateSelection(value) {
     "selection",
   );
   check(
-    value.version === 1 && sha(value.base) && sha(value.head),
+    value.version === 2 && sha(value.base) && sha(value.head),
     "Unknown selector version or invalid revisions",
   );
   check(
@@ -188,19 +414,20 @@ export function docsGate(needs) {
   return true;
 }
 
-function main() {
+async function main() {
   const command = process.argv[2];
   if (command === "select") {
+    const context = await currentContext();
     const selection = validateSelection(
       select(
-        changedPaths(process.env.CI_BASE, process.env.GITHUB_SHA),
-        process.env.CI_BASE,
-        process.env.GITHUB_SHA,
+        changedPaths(context.base, context.head),
+        context.base,
+        context.head,
       ),
     );
     appendFileSync(
       process.env.GITHUB_OUTPUT,
-      `selection=${JSON.stringify(selection)}\n`,
+      `selection=${JSON.stringify(selection)}\ncontext=${JSON.stringify(context)}\ncheckout_sha=${context.head}\n`,
     );
     console.log(JSON.stringify(selection, null, 2));
   } else if (command === "audit-selection") {
@@ -230,7 +457,15 @@ function main() {
       );
     console.log(JSON.stringify(audits, null, 2));
   } else if (command === "code-gate") {
-    codeGate(JSON.parse(process.env.CI_NEEDS), process.env.GITHUB_SHA);
+    const needs = JSON.parse(process.env.CI_NEEDS);
+    check(needs.select?.result === "success", "Selector did not succeed");
+    const context = compareContexts(
+      JSON.parse(needs.select.outputs.context),
+      await currentContext(),
+    );
+    codeGate(needs, context.head);
+  } else if (command === "verify-context") {
+    compareContexts(JSON.parse(process.env.CI_CONTEXT), await currentContext());
   } else if (command === "docs-gate") {
     docsGate(JSON.parse(process.env.CI_NEEDS));
   } else
@@ -238,4 +473,7 @@ function main() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
-  main();
+  main().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });

@@ -16,6 +16,12 @@ Responsibilities:
 - Tauri event-bus / UX event bridging
 - early deployment composition and private Rio client attachment, device media and presentation
 
+The [Apple qualification workload](../../../docs/ci/pipeline-architecture.md#apple-qualification-workload)
+owns CI invocation and diagnostic handling. macOS native tests use this crate's
+binary harness; the iOS library-test target supplies separate unsigned compile/link
+evidence. Existing offline peer journeys do not substitute for packaged app
+startup/cleanup proof, and neither route establishes physical audio behavior.
+
 ## Public API
 
 All `#[tauri::command]` functions are exported to the frontend via IPC:

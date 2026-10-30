@@ -1,0 +1,848 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  collectWorkspaceFeatures,
+  discoverNativeSources,
+  loadOwnership,
+  validateAppleBuild,
+  validateAppleLane,
+  validateExecution,
+  validateOwnership,
+} from "./ci-coverage.mjs";
+
+const checkoutContext = loadOwnership();
+// The consumer's reviewed headless startup regression adds #[cfg(unix)].
+// Keep this source fixture explicit: the guard's own older checkout has only
+// the Windows branch. Unioning the fixture preserves every discovered source;
+// production validation still rejects any missing or unknown source owner.
+const headlessPath = "crates/kiki-headless/src/main.rs";
+const integrationSources = [...checkoutContext.sources];
+for (const source of discoverNativeSources(
+  [headlessPath],
+  () => `
+  #[cfg(unix)]
+  #[test]
+  fn sigint_during_startup_is_retained_until_shutdown() {}
+`,
+)) {
+  if (
+    !integrationSources.some(
+      (s) => s.path === source.path && s.platform === source.platform,
+    )
+  )
+    integrationSources.push(source);
+}
+const baseline = { ...checkoutContext, sources: integrationSources };
+const clone = () => structuredClone(baseline);
+const apple = "apple-macos-desktop-tests";
+const checkout = "a".repeat(40);
+function injected(context = baseline) {
+  const c = context.manifest.configurations.find((v) => v.id === apple);
+  const { id: _id, lane: _lane, ...configuration } = structuredClone(c);
+  const o = context.manifest.obligations.find((v) => v.id === apple);
+  return {
+    ...configuration,
+    checkout,
+    suites: [
+      {
+        obligation: o.id,
+        kind: o.kind,
+        inventory: [...o.expectedTests],
+        outcomes: Object.fromEntries(
+          o.expectedTests.map((name) => [
+            name,
+            context.manifest.exclusions.some(
+              (e) => e.obligation === o.id && e.test === name,
+            )
+              ? "ignored"
+              : "ok",
+          ]),
+        ),
+      },
+    ],
+  };
+}
+
+test("integration source fixture ownership is explicit; pending configurations never qualify", () => {
+  const result = validateOwnership(
+    baseline.manifest,
+    baseline.metadata,
+    baseline.sources,
+  );
+  assert.equal(result.ownership, "valid");
+  assert(result.pending.includes("windows-workspace"));
+  assert(result.pending.includes("linux-portable-coverage"));
+  assert(result.pending.includes("apple-ios-library-tests"));
+  assert.throws(
+    () => validateExecution(baseline, "windows-workspace", {}, checkout),
+    /Unqualified/,
+  );
+  assert.throws(
+    () => validateExecution(baseline, "apple-ios-library-tests", {}, checkout),
+    /Unqualified/,
+  );
+  const result2 = validateExecution(baseline, apple, injected(), checkout);
+  assert.equal(result2.execution, "valid");
+  assert.equal(result2.laneQualified, false);
+});
+
+test("headless Unix startup regression requires both pending platform owners without execution credit", () => {
+  const result = validateOwnership(
+    baseline.manifest,
+    baseline.metadata,
+    baseline.sources,
+  );
+  for (const [platform, configuration] of [
+    ["linux", "linux-portable-coverage"],
+    ["macos", "apple-macos-products"],
+  ]) {
+    assert(result.pending.includes(configuration));
+    const c = clone();
+    const o = c.manifest.obligations.find((v) => v.id === configuration);
+    assert(
+      o.sourceAnchors.some(
+        (s) => s.path === headlessPath && s.platform === platform,
+      ),
+    );
+    o.sourceAnchors = o.sourceAnchors.filter(
+      (s) => !(s.path === headlessPath && s.platform === platform),
+    );
+    assert.throws(
+      () => validateOwnership(c.manifest, c.metadata, c.sources),
+      /Missing native source owner/,
+    );
+    assert.throws(
+      () => validateExecution(baseline, configuration, {}, checkout),
+      /Unqualified configuration/,
+    );
+  }
+});
+
+test("a new workspace member or target is unassigned even when the old crate names remain", () => {
+  for (const mutate of [
+    (c) => {
+      const p = structuredClone(c.metadata.packages[0]);
+      p.id = "new-member";
+      p.name = "new-member";
+      c.metadata.packages.push(p);
+      c.metadata.workspace_members.push(p.id);
+    },
+    (c) => {
+      c.metadata.packages[0].targets.push({
+        name: "new-native-test",
+        kind: ["test"],
+      });
+    },
+  ]) {
+    const c = clone();
+    mutate(c);
+    assert.throws(
+      () => validateOwnership(c.manifest, c.metadata, c.sources),
+      /Unassigned/,
+    );
+  }
+});
+
+test("removed native lane, platform source and declared/resolved feature owners fail static validation", () => {
+  for (const mutate of [
+    (m) => {
+      m.configurations.find((c) => c.id === apple).lane = "windows-native";
+    },
+    (m) => {
+      m.obligations.find((o) => o.id === apple).sourceAnchors.pop();
+    },
+    (m) => {
+      for (const o of m.obligations)
+        o.featureOwners = o.featureOwners.filter(
+          (f) => f !== "kiki-runtime/gamepad",
+        );
+    },
+    (m) => {
+      m.obligations.find((o) => o.id === apple).featureOwners = m.obligations
+        .find((o) => o.id === apple)
+        .featureOwners.filter((f) => f !== "kiki-speech/vosk-recognition");
+    },
+  ]) {
+    const c = clone();
+    mutate(c.manifest);
+    assert.throws(() => validateOwnership(c.manifest, c.metadata, c.sources));
+  }
+  const c = clone();
+  c.sources.push({
+    path: "crates/kiki-runtime/src/new_native.rs",
+    platform: "windows",
+  });
+  assert.throws(
+    () => validateOwnership(c.manifest, c.metadata, c.sources),
+    /Missing native source owner/,
+  );
+});
+
+test("Cargo test, doctest and required-feature selection changes cannot hide behind unchanged target names", () => {
+  for (const mutate of [
+    (target) => {
+      target.test = false;
+    },
+    (target) => {
+      target.doctest = true;
+    },
+    (target) => {
+      target["required-features"] = ["vosk-recognition"];
+    },
+  ]) {
+    const c = clone();
+    const target = c.metadata.packages
+      .find((p) => p.name === "kiki-desktop")
+      .targets.find((t) => t.name === "kiki-desktop");
+    mutate(target);
+    assert.throws(
+      () => validateOwnership(c.manifest, c.metadata, c.sources),
+      /Changed Cargo test/,
+    );
+  }
+});
+
+test("obligation target policy must exactly match its validated configuration for imported and pending inventories", () => {
+  for (const id of [apple, "apple-ios-library-tests"]) {
+    for (const mutate of [
+      (target) => {
+        target.doctest = { invalid: true };
+      },
+      (target) => {
+        target.test = "yes";
+      },
+      (target) => {
+        target.requiredFeatures = null;
+      },
+      (target) => {
+        target.doctest = !target.doctest;
+      },
+      (target) => {
+        target.requiredFeatures = ["vosk-recognition"];
+      },
+    ]) {
+      const c = clone();
+      mutate(c.manifest.obligations.find((o) => o.id === id).cargoTarget);
+      assert.throws(
+        () => validateOwnership(c.manifest, c.metadata, c.sources),
+        /Obligation target policy/,
+      );
+    }
+  }
+});
+
+test("removing one expected native member and outcome fails even when every family survives", () => {
+  const actual = injected();
+  // A non-family binding-export test demonstrates why family/count-only proof is insufficient.
+  const removed = "audio_status::export_bindings_audiostatussnapshot";
+  actual.suites[0].inventory = actual.suites[0].inventory.filter(
+    (n) => n !== removed,
+  );
+  delete actual.suites[0].outcomes[removed];
+  assert.throws(
+    () => validateExecution(baseline, apple, actual, checkout),
+    /expected test member/,
+  );
+  const c = clone();
+  c.manifest.obligations.find((o) => o.id === apple).expectedTests =
+    actual.suites[0].inventory;
+  assert.throws(
+    () => validateOwnership(c.manifest, c.metadata, c.sources),
+    /Changed expected test selection/,
+  );
+});
+
+test("missing suite, unexpected member, duplicate identity and incomplete/failed/neutral outcomes are rejected", () => {
+  for (const mutate of [
+    (a) => {
+      a.suites = [];
+    },
+    (a) => {
+      a.suites.push(a.suites[0]);
+    },
+    (a) => {
+      a.suites[0].inventory.push("test_placeholder");
+    },
+    (a) => {
+      a.suites[0].inventory.push(a.suites[0].inventory[0]);
+    },
+    (a) => {
+      delete a.suites[0].outcomes[a.suites[0].inventory[0]];
+    },
+    ...["FAILED", "skipped", "cancelled", "neutral", "ignored"].map(
+      (value) => (a) => {
+        a.suites[0].outcomes[a.suites[0].inventory[0]] = value;
+      },
+    ),
+  ]) {
+    const a = injected();
+    mutate(a);
+    assert.throws(() => validateExecution(baseline, apple, a, checkout));
+  }
+});
+
+test("unknown/empty exclusions, all-ignored witnesses and placeholder-only execution cannot pass", () => {
+  for (const field of ["owner", "reason", "alternativeEvidence", "revisit"]) {
+    const c = clone();
+    c.manifest.exclusions[0][field] = " ";
+    assert.throws(() => validateOwnership(c.manifest, c.metadata, c.sources));
+  }
+  const c = clone();
+  c.manifest.exclusions[0].test = "unknown";
+  assert.throws(
+    () => validateOwnership(c.manifest, c.metadata, c.sources),
+    /Unknown excluded test/,
+  );
+  const allIgnored = clone();
+  const o = allIgnored.manifest.obligations.find((v) => v.id === apple);
+  for (const name of o.expectedTests.filter((n) =>
+    n.startsWith(o.requiredFamilies[0]),
+  ))
+    allIgnored.manifest.exclusions.push({
+      obligation: o.id,
+      test: name,
+      owner: "#387",
+      reason: "injected",
+      alternativeEvidence: "injected",
+      revisit: "injected",
+    });
+  assert.throws(
+    () =>
+      validateOwnership(
+        allIgnored.manifest,
+        allIgnored.metadata,
+        allIgnored.sources,
+      ),
+    /Ignored-only/,
+  );
+  for (const inventory of [[], ["placeholder::no_op"]]) {
+    const a = injected();
+    a.suites[0].inventory = inventory;
+    a.suites[0].outcomes = {};
+    assert.throws(() => validateExecution(baseline, apple, a, checkout));
+  }
+});
+
+test("changed target/features/profile/build context and stale/zero checkout are rejected", () => {
+  for (const mutate of [
+    (a) => {
+      a.target = "aarch64-apple-ios-sim";
+    },
+    (a) => {
+      a.defaultFeatures = true;
+    },
+    (a) => {
+      a.enabledFeatures.push("kiki-desktop/vosk-recognition");
+    },
+    (a) => {
+      a.packages.push("kiki-runtime");
+    },
+    (a) => {
+      a.profile = "dev";
+    },
+    (a) => {
+      a.cargoTargets = [];
+    },
+    (a) => {
+      a.resolvedWorkspaceFeatures[0].context = "test";
+    },
+    (a) => {
+      a.resolvedWorkspaceFeatures.find(
+        (f) => f.package === "kiki-runtime",
+      ).features = [];
+    },
+    (a) => {
+      a.checkout = "b".repeat(40);
+    },
+    (a) => {
+      a.suites[0].kind = "compile-link";
+    },
+  ]) {
+    const a = injected();
+    mutate(a);
+    assert.throws(() => validateExecution(baseline, apple, a, checkout));
+  }
+  assert.throws(
+    () => validateExecution(baseline, apple, injected(), "0".repeat(40)),
+    /expected checkout/,
+  );
+});
+
+test("strict schema, empty witnesses, duplicate owners and unknown metadata features are rejected", () => {
+  for (const mutate of [
+    (m) => {
+      m.version = 99;
+    },
+    (m) => {
+      m.unknown = true;
+    },
+    (m) => {
+      m.configurations.push(m.configurations[0]);
+    },
+    (m) => {
+      m.obligations[0].featureOwners.push("kiki-runtime/unknown");
+    },
+    (m) => {
+      m.obligations[0].sourceAnchors.push(m.obligations[0].sourceAnchors[0]);
+    },
+    (m) => {
+      m.obligations.find((o) => o.id === apple).requiredFamilies = [];
+    },
+    (m) => {
+      m.obligations.find((o) => o.id === apple).expectedTests = [];
+    },
+    (m) => {
+      m.obligations.find((o) => o.id === apple).evidence = {
+        state: "pending",
+        reason: "",
+      };
+    },
+  ]) {
+    const c = clone();
+    mutate(c.manifest);
+    assert.throws(() => validateOwnership(c.manifest, c.metadata, c.sources));
+  }
+});
+
+test("Cargo artifact collection preserves transitive features/build contexts and rejects conflicting records", () => {
+  const p = baseline.metadata.packages.find((v) => v.name === "kiki-runtime");
+  const record = (test, features) => ({
+    reason: "compiler-artifact",
+    package_id: p.id,
+    target: { kind: ["lib"], name: "kiki_runtime" },
+    profile: { test },
+    features,
+  });
+  const compile = [
+    record(false, ["gamepad", "audio-hardware"]),
+    record(true, ["audio-hardware", "gamepad"]),
+  ];
+  const got = collectWorkspaceFeatures(
+    compile.map(JSON.stringify).join("\n"),
+    baseline.metadata,
+  );
+  assert.equal(got.length, 2);
+  assert.deepEqual(
+    got.map((r) => r.context),
+    ["build", "test"],
+  );
+  assert.deepEqual(got[0].features, ["audio-hardware", "gamepad"]);
+  assert.throws(
+    () =>
+      collectWorkspaceFeatures(
+        [compile[0], record(false, [])].map(JSON.stringify).join("\n"),
+        baseline.metadata,
+      ),
+    /Conflicting/,
+  );
+  assert.throws(
+    () => collectWorkspaceFeatures("", baseline.metadata),
+    /No workspace/,
+  );
+});
+
+test("tracked Rust cfg discovery observes source/platform ownership without claiming branch execution", () => {
+  const sources = discoverNativeSources(
+    ["crates/example/src/lib.rs", "docs/example.md"],
+    () => `
+    // #[cfg(windows)] ignored comment
+    #[cfg(any(unix, target_os = "ios"))] fn native() {}
+  `,
+  );
+  assert.deepEqual(sources.map((s) => s.platform).sort(), [
+    "ios",
+    "linux",
+    "macos",
+  ]);
+});
+
+// Entirely synthetic compiler/process receipts exercise rejection and aggregation.
+// They never claim this machine built or executed an Apple product. Production
+// expectations were derived separately from locked source/metadata, not these.
+function appleFixture() {
+  const context = clone();
+  const tauri = {
+    id: "registry+locked#tauri@2.12.0",
+    name: "tauri",
+    version: "2.12.0",
+    features: { "custom-protocol": [] },
+    targets: [{ name: "tauri", kind: ["lib"] }],
+  };
+  const desktop = context.metadata.packages.find(
+    (p) => p.name === "kiki-desktop",
+  );
+  context.dependencyMetadata = {
+    ...structuredClone(context.metadata),
+    packages: [...structuredClone(context.metadata.packages), tauri],
+    resolve: {
+      nodes: [
+        ...context.metadata.packages.map((p) => ({
+          id: p.id,
+          deps: p.id === desktop.id ? [{ pkg: tauri.id }] : [],
+        })),
+        { id: tauri.id, deps: [] },
+      ],
+    },
+  };
+  const policy = context.manifest.appleLane;
+  function receipt(id, scope = id) {
+    const b = policy.builds.find((v) => v.id === id);
+    const records = b.resolvedWorkspaceFeatures.map((r) => ({
+      reason: "compiler-artifact",
+      package_id: context.metadata.packages.find((p) => p.name === r.package)
+        .id,
+      target: { kind: r.kind, name: r.name },
+      profile: { test: r.context === "test", opt_level: "0" },
+      features: r.features,
+      filenames: [`/synthetic/${scope}/${r.package}-${r.name}`],
+      executable:
+        r.kind.includes("bin") || r.context === "test"
+          ? `/synthetic/${scope}/${r.package}-${r.name}`
+          : null,
+    }));
+    if (b.dependencyFeatures.length)
+      records.push({
+        reason: "compiler-artifact",
+        package_id: tauri.id,
+        target: { name: "tauri", kind: ["lib"] },
+        profile: { test: false },
+        features: ["custom-protocol"],
+        filenames: ["/synthetic/libtauri.rlib"],
+        executable: null,
+      });
+    return {
+      id,
+      scope,
+      checkout,
+      command: [...b.command],
+      targetMode: b.targetMode,
+      host: "aarch64-apple-darwin",
+      target: b.target,
+      packages: [...b.packages],
+      defaultFeatures: b.defaultFeatures,
+      enabledFeatures: [...b.enabledFeatures],
+      profile: b.profile,
+      dependencyFeatures: structuredClone(b.dependencyFeatures),
+      compilerMessages: [
+        ...records,
+        { reason: "build-finished", success: true },
+      ]
+        .map((r) => JSON.stringify(r))
+        .join("\n"),
+      result: { code: 0, signal: null, ownedGroupAbsent: true },
+    };
+  }
+  const actual = {
+    checkout,
+    desktop: injected(context),
+    builds: policy.primaryBuilds.map((id) => receipt(id)),
+    journeys: policy.journeys.map((j) => {
+      const worker = receipt("journeyWorker", `${j.transport}/worker`);
+      const simulation = receipt(
+        "journeySimulation",
+        `${j.transport}/simulation`,
+      );
+      const executable = (r, target) =>
+        JSON.parse(
+          r.compilerMessages
+            .split("\n")
+            .find((l) => JSON.parse(l).target?.name === target),
+        ).executable;
+      return {
+        ...structuredClone(j),
+        checkout,
+        worker,
+        simulation,
+        workerExecutable: executable(worker, "kiki-desktop"),
+        simulationExecutable: executable(simulation, "kiki-headless"),
+        phases: policy.phases.map((name) => ({ name, outcome: "ok" })),
+        result: { code: 0, signal: null, ownedGroupAbsent: true },
+      };
+    }),
+    lifecycles: policy.lifecycles.map((l) => {
+      const compiledExecutable = `/synthetic/${l.build}/${l.package}-${l.target}`;
+      const packagedExecutable =
+        l.product === "macos-app"
+          ? "/synthetic/Kiki.app/Contents/MacOS/Kiki"
+          : null;
+      return {
+        product: l.product,
+        checkout,
+        build: l.build,
+        compiledExecutable,
+        packagedExecutable,
+        record: {
+          name: l.product,
+          executable: packagedExecutable ?? compiledExecutable,
+          health: { status: "ok", uptime_seconds: 1, ready: false },
+          authenticatedReadiness: true,
+          cleanup:
+            "Owned process group absent; private data retained for diagnostics",
+          exit: { code: 0, signal: null },
+          finishedAt: "2026-10-30T00:00:00Z",
+          success: true,
+        },
+        result: { code: 0, signal: null, ownedGroupAbsent: true },
+      };
+    }),
+  };
+  return { context, actual };
+}
+function mutateMessages(receipt, fn) {
+  const records = receipt.compilerMessages
+    .split("\n")
+    .map((l) => JSON.parse(l));
+  fn(records);
+  receipt.compilerMessages = records.map((r) => JSON.stringify(r)).join("\n");
+}
+
+test("full Apple aggregate requires distinct builds, complete journeys and lifecycles while desktop remains partial", () => {
+  const { context, actual } = appleFixture();
+  assert.equal(
+    validateAppleLane(context, actual, checkout).laneQualified,
+    true,
+  );
+  assert.equal(
+    validateExecution(context, apple, actual.desktop, checkout).laneQualified,
+    false,
+  );
+  assert.equal(
+    validateAppleBuild(
+      context,
+      "iosLibrary",
+      actual.builds.find((b) => b.id === "iosLibrary"),
+      checkout,
+    ).laneQualified,
+    false,
+  );
+  assert(
+    validateOwnership(
+      context.manifest,
+      context.metadata,
+      context.sources,
+    ).pending.includes("windows-workspace"),
+  );
+  for (const role of context.manifest.appleLane.primaryBuilds) {
+    const a = structuredClone(actual);
+    a.builds = a.builds.filter((b) => b.id !== role);
+    assert.throws(
+      () => validateAppleLane(context, a, checkout),
+      /Missing Apple build receipt/,
+    );
+  }
+  for (const key of ["builds", "journeys", "lifecycles"]) {
+    const a = structuredClone(actual);
+    a[key].pop();
+    assert.throws(() => validateAppleLane(context, a, checkout));
+  }
+});
+
+test("Apple compile receipts reject changed selection, pending expectations, missing outputs and unfinished/mixed compiler streams", () => {
+  const mutations = [
+    (a) =>
+      mutateMessages(a, (rs) => {
+        rs[0].profile.opt_level = "3";
+      }),
+    (a) => {
+      a.command.push("--release");
+    },
+    (a) => {
+      a.target = "x86_64-apple-darwin";
+    },
+    (a) => {
+      a.host = "x86_64-apple-darwin";
+    },
+    (a) => {
+      a.profile = "test";
+    },
+    (a) => {
+      a.defaultFeatures = false;
+    },
+    (a) => {
+      a.checkout = "b".repeat(40);
+    },
+    (a) => {
+      a.result.ownedGroupAbsent = false;
+    },
+    (a) => {
+      a.result.code = 1;
+    },
+    (a) => {
+      a.compilerMessages = "";
+    },
+    (a) => {
+      a.compilerMessages += '\n{"reason":"build-finished","success":true}';
+    },
+    (a) =>
+      mutateMessages(a, (rs) => {
+        rs.at(-1).success = false;
+      }),
+    (a) =>
+      mutateMessages(a, (rs) => {
+        rs.splice(0, 1);
+      }),
+    (a) =>
+      mutateMessages(a, (rs) => {
+        rs[0].features = ["default"];
+      }),
+    (a) =>
+      mutateMessages(a, (rs) => {
+        rs.find((r) => r.target?.name === "kiki-cli").executable = null;
+      }),
+    (a) =>
+      mutateMessages(a, (rs) => {
+        rs.find((r) => r.target?.name === "kiki-cli").profile.test = true;
+      }),
+  ];
+  for (const mutate of mutations) {
+    const { context, actual } = appleFixture();
+    mutate(actual.builds.find((b) => b.id === "cliHeadless"));
+    assert.throws(() => validateAppleLane(context, actual, checkout));
+  }
+  const { context, actual } = appleFixture();
+  context.manifest.appleLane.builds.find(
+    (b) => b.id === "iosApp",
+  ).resolvedWorkspaceFeatures = null;
+  assert.throws(
+    () => validateAppleLane(context, actual, checkout),
+    /Pending Apple compiler expectations/,
+  );
+  assert.throws(() =>
+    validateAppleLane(context, { checkout, desktop: actual.desktop }, checkout),
+  );
+});
+
+test("Tauri dependency intent requires declared reachable exact locked dependency and actual custom-protocol compiler record", () => {
+  const cases = [
+    (c) => {
+      delete c.dependencyMetadata;
+    },
+    (c) => {
+      c.dependencyMetadata.packages.find((p) => p.name === "tauri").version =
+        "2.11.0";
+    },
+    (c) => {
+      c.dependencyMetadata.packages.find((p) => p.name === "tauri").features =
+        {};
+    },
+    (c) => {
+      for (const n of c.dependencyMetadata.resolve.nodes) n.deps = [];
+    },
+    (_c, a) =>
+      mutateMessages(
+        a.builds.find((b) => b.id === "iosApp"),
+        (rs) => {
+          rs.find(
+            (r) => r.package_id === "registry+locked#tauri@2.12.0",
+          ).features = [];
+        },
+      ),
+    (_c, a) => {
+      a.builds.find((b) => b.id === "macosApp").dependencyFeatures = [];
+    },
+    (_c, a) => {
+      a.builds.find((b) => b.id === "macosApp").enabledFeatures = [
+        "tauri/custom-protocol",
+      ];
+    },
+  ];
+  for (const mutate of cases) {
+    const { context, actual } = appleFixture();
+    mutate(context, actual);
+    assert.throws(() => validateAppleLane(context, actual, checkout));
+  }
+});
+
+test("both full transports require all six named phases, their own actual peer build receipts and final cleanup", () => {
+  const mutations = [
+    (j) => {
+      j.phases.pop();
+    },
+    (j) => {
+      j.phases[0].name = "unknown phase";
+    },
+    (j) => {
+      j.phases[0].outcome = "failed";
+    },
+    (j) => {
+      j.phases[0] = j.phases[1];
+    },
+    (j) => {
+      j.command.push("--general-only");
+    },
+    (j) => {
+      j.result.code = 1;
+    },
+    (j) => {
+      j.result.ownedGroupAbsent = false;
+    },
+    (j) => {
+      j.worker.scope = "desktopTests";
+    },
+    (j) => {
+      j.simulation.defaultFeatures = true;
+    },
+    (j) => {
+      delete j.worker;
+    },
+    (j) => {
+      j.simulationExecutable = "/synthetic/wrong";
+    },
+  ];
+  for (const transport of ["unix", "tcp"])
+    for (const mutate of mutations) {
+      const { context, actual } = appleFixture();
+      mutate(actual.journeys.find((j) => j.transport === transport));
+      assert.throws(() => validateAppleLane(context, actual, checkout));
+    }
+  const { context, actual } = appleFixture();
+  actual.journeys[1].worker = structuredClone(actual.journeys[0].worker);
+  assert.throws(() => validateAppleLane(context, actual, checkout), /scope/);
+});
+
+test("each product requires authenticated healthy normal exit and consistent owned cleanup/current artifact", () => {
+  const mutations = [
+    (l) => {
+      l.record.authenticatedReadiness = false;
+    },
+    (l) => {
+      l.record.health.status = "failed";
+    },
+    (l) => {
+      l.record.exit.code = 1;
+    },
+    (l) => {
+      l.record.exit.signal = "SIGKILL";
+    },
+    (l) => {
+      l.record.success = false;
+    },
+    (l) => {
+      l.result.ownedGroupAbsent = false;
+    },
+    (l) => {
+      l.record.cleanup = "unknown";
+    },
+    (l) => {
+      l.record.cleanupError = "cleanup failed";
+    },
+    (l) => {
+      l.compiledExecutable = "/wrong/product";
+    },
+    (l) => {
+      l.record.executable = "/wrong/product";
+    },
+    (l) => {
+      l.checkout = "b".repeat(40);
+    },
+    (l) => {
+      l.build = "iosApp";
+    },
+  ];
+  for (const product of ["macos-app", "kiki-cli", "kiki-headless"])
+    for (const mutate of mutations) {
+      const { context, actual } = appleFixture();
+      mutate(actual.lifecycles.find((l) => l.product === product));
+      assert.throws(() => validateAppleLane(context, actual, checkout));
+    }
+});

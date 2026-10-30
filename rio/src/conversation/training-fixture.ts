@@ -19,6 +19,7 @@ export function createDeterministicTrainingFixture() {
   let next: FixtureTurn | null = null;
   let current: FixtureTurn | null = null;
   let identity: NativeTurnIdentity | null = null;
+  let playback: NativeTurnIdentity | null = null;
   let commits = 0;
   const active = (signal: AbortSignal) => {
     signal.throwIfAborted();
@@ -29,7 +30,11 @@ export function createDeterministicTrainingFixture() {
     instructor,
     {
       connect: async () => {},
-      observe: () => {},
+      observe: (context) => {
+        const event = context as { phase?: string; turn?: NativeTurnIdentity };
+        if (event.phase === "playback" && event.turn)
+          playback = { ...event.turn };
+      },
       act: async (_context, signal) => ({ ...active(signal).direction }),
       disconnect: async () => {},
     },
@@ -43,6 +48,7 @@ export function createDeterministicTrainingFixture() {
       connect: async () => {},
       begin: (turn) => {
         identity = { ...turn };
+        playback = null;
         current = next;
         next = null;
       },
@@ -56,6 +62,7 @@ export function createDeterministicTrainingFixture() {
       disconnect: async () => {
         current = null;
         next = null;
+        playback = null;
       },
     },
     {
@@ -73,6 +80,9 @@ export function createDeterministicTrainingFixture() {
     },
     get currentTurn() {
       return identity ? { ...identity } : null;
+    },
+    get playbackTurn() {
+      return playback ? { ...playback } : null;
     },
     setTurn(
       text: string,

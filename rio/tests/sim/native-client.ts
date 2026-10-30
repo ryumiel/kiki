@@ -13,8 +13,10 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import WebSocket, { WebSocketServer } from "ws";
 import type { ClientSnapshot } from "../../../desktop/src/contracts/ClientSnapshot";
+import buildEvidence from "../../../scripts/apple-build-evidence.cjs";
 import { CONTRACT_VERSION } from "../../src/contracts/index";
 import { DeterministicProvider } from "../../src/conversation/deterministic";
+import type { NativeTurnIdentity } from "../../src/conversation/provider";
 import { ConversationSession } from "../../src/conversation/session";
 import { LESSON } from "../../src/conversation/training-drill";
 import { createDeterministicTrainingFixture } from "../../src/conversation/training-fixture";
@@ -149,14 +151,147 @@ type PeerEvent = {
     capturing: boolean;
     output_active: boolean;
     played_samples: number;
+    output_samples?: number;
+    output_done?: boolean;
+    live?: { output_id: number | null; played: number; completed: boolean };
   };
 };
-class Peer {
+type TrainingPlaybackProof = {
+  turn: NativeTurnIdentity;
+  generation: number;
+  operation: () => string | null;
+  output: () => {
+    turn: NativeTurnIdentity;
+    outputId: number;
+    finalSamples: number;
+  } | null;
+  acknowledged: () => NativeTurnIdentity | null;
+  ended: () => string | null;
+};
+// Private offline-harness seam; importing this file launches no peers.
+export async function waitForTrainingPlayback(
+  client: Pick<Peer, "send" | "event">,
+  proof: TrainingPlaybackProof,
+) {
+  const deadline = Date.now() + 7000;
+  const sameTurn = (turn: NativeTurnIdentity | null) =>
+    turn?.operationId === proof.turn.operationId &&
+    turn.utteranceId === proof.turn.utteranceId &&
+    turn.authorityEpoch === proof.turn.authorityEpoch;
+  let last: PeerEvent | undefined;
+  let drained = false;
+  let outputId: number | null = null;
+  const active = () => {
+    assert.equal(
+      proof.operation(),
+      proof.turn.operationId,
+      "Training operation lost",
+    );
+    if (last) {
+      assert.equal(
+        last.snapshot.operation_active,
+        true,
+        "Training worker operation lost",
+      );
+      assert.equal(
+        last.snapshot.operation_generation,
+        proof.generation,
+        "Training operation replaced",
+      );
+    }
+  };
+  const event = async (name: string) => {
+    last = await client.event(
+      name,
+      () => true,
+      Math.max(1, deadline - Date.now()),
+    );
+    assert(Date.now() < deadline, "Training playback deadline elapsed");
+    active();
+    return last;
+  };
+  try {
+    await until(async () => {
+      active();
+      client.send({ op: "media" });
+      const { media } = await event("media");
+      const output = proof.output();
+      if (!output || !sameTurn(output.turn)) return false;
+      assert.equal(
+        output.finalSamples,
+        960,
+        "Training fixture wire frame count",
+      );
+      if (!drained) {
+        if (
+          media?.output_active !== true ||
+          media.output_samples !== 960 ||
+          media.output_done !== true ||
+          media.live?.output_id !== output.outputId
+        )
+          return false;
+        outputId = output.outputId;
+        client.send({ op: "drain", frames: 1920 });
+        drained = true;
+        await event("drain");
+        return false;
+      }
+      return (
+        output.outputId === outputId &&
+        media?.output_active === false &&
+        media.live?.output_id === outputId &&
+        media.live.completed === true &&
+        media.live.played === 960 &&
+        sameTurn(proof.acknowledged())
+      );
+    }, "measured Training playback");
+  } catch (cause) {
+    // Whitelist private proof facts, not transcript/provider context or env.
+    const bounded = (value: unknown) => String(value ?? "none").slice(0, 512);
+    const facts = JSON.stringify({
+      turn: proof.turn,
+      operation: proof.operation(),
+      ended: bounded(proof.ended()),
+      drained,
+      outputId,
+      worker: last && {
+        active: last.snapshot.operation_active,
+        generation: last.snapshot.operation_generation,
+        recovery: bounded(last.snapshot.recovery),
+        media: last.media && {
+          active: last.media.output_active,
+          samples: last.media.output_samples,
+          done: last.media.output_done,
+          outputId: last.media.live?.output_id,
+          played: last.media.live?.played,
+          completed: last.media.live?.completed,
+        },
+      },
+      acknowledged: proof.acknowledged(),
+    });
+    throw new Error(
+      `Training playback failure: ${credentialDiagnostic(facts) ? "[credential-bearing diagnostics omitted]" : facts.slice(-4096)}`,
+      { cause },
+    );
+  }
+}
+// Follow the offline trace convention: omit credential-bearing text rather
+// than guessing which fragment is safe. Never inspect or print ambient env.
+function credentialDiagnostic(text: string): boolean {
+  return (
+    text.includes(token) ||
+    /Bearer\s|openai-insecure-api-key\.|sk-|(?:authorization|access_token|refresh_token|client_secret|api_key|KIKI_IPC_TOKEN|token)["']?\s*[:=]/i.test(
+      text,
+    )
+  );
+}
+export class Peer {
   readonly child: ChildProcessWithoutNullStreams;
   readonly events: PeerEvent[] = [];
   private partial = "";
   diagnostic = "";
   private spawnError: Error | null = null;
+  private credentialOutput = false;
   private readonly expectedEndpoint: string | undefined;
   constructor(
     command: string,
@@ -176,6 +311,7 @@ class Peer {
     });
     this.child.stdout.on("data", (data) => {
       this.partial += String(data);
+      this.credentialOutput ||= credentialDiagnostic(this.partial);
       let index = this.partial.indexOf("\n");
       while (index >= 0) {
         const line = this.partial.slice(0, index);
@@ -201,8 +337,24 @@ class Peer {
       }
     });
     this.child.stderr.on("data", (data) => {
+      // Check before truncation, including markers split across chunks. Once
+      // sensitive output is seen, a later tail cannot reveal its suffix.
+      this.credentialOutput ||= credentialDiagnostic(
+        `${this.diagnostic}${data}`,
+      );
       this.diagnostic = `${this.diagnostic}${data}`.slice(-4096);
     });
+  }
+  endpointFailure(endpoint: string, cause: unknown): Error {
+    const spawnError = this.spawnError ? String(this.spawnError) : "none";
+    const sensitive = this.credentialOutput || credentialDiagnostic(spawnError);
+    const diagnostic = sensitive
+      ? "[credential-bearing child diagnostics omitted]"
+      : `${this.diagnostic}${this.partial}`.slice(-4096);
+    return new Error(
+      `production native endpoint failure: endpoint=${endpoint} endpoint_bytes=${Buffer.byteLength(endpoint, "utf8")} pid=${this.child.pid ?? "unassigned"} exit=${this.child.exitCode} signal=${this.child.signalCode} spawn_error=${sensitive ? "[omitted]" : spawnError.slice(-512)} diagnostics=${diagnostic}`,
+      { cause },
+    );
   }
   send(command: unknown) {
     this.child.stdin.write(`${JSON.stringify(command)}\n`);
@@ -248,50 +400,101 @@ class Peer {
   }
 }
 
-function builtBinary(args: string[], expected: string): string {
-  const result = spawnSync(
-    "cargo",
-    [...args, "--locked", "--message-format=json"],
-    {
-      cwd: root,
-      env: {
-        PATH: process.env.PATH,
-        HOME: process.env.HOME,
-        CARGO_HOME: process.env.CARGO_HOME,
-        RUSTUP_HOME: process.env.RUSTUP_HOME,
-        CARGO_TARGET_DIR: process.env.CARGO_TARGET_DIR,
-        VOSK_LIB_DIR: process.env.VOSK_LIB_DIR,
-        TMPDIR: process.env.TMPDIR,
-        SDKROOT: process.env.SDKROOT,
-        MACOSX_DEPLOYMENT_TARGET: process.env.MACOSX_DEPLOYMENT_TARGET,
-        CARGO_BUILD_JOBS: "2",
-      },
-      encoding: "utf8",
-      timeout: 600_000,
-      maxBuffer: 64 * 1024 * 1024,
+export function builtBinary(args: string[], expected: string): string {
+  const command = ["cargo", ...args, "--locked", "--message-format=json"];
+  const captureDirectory = process.env.KIKI_APPLE_BUILD_CAPTURE_DIR;
+  const invocation = {
+    checkout: process.env.KIKI_APPLE_BUILD_CAPTURE_CHECKOUT ?? "",
+    host: process.env.KIKI_APPLE_BUILD_CAPTURE_HOST ?? "",
+    cwd: root,
+    command,
+  };
+  if (captureDirectory)
+    buildEvidence.validateBuildCapture(captureDirectory, expected, invocation);
+  const result = spawnSync(command[0], command.slice(1), {
+    cwd: root,
+    env: {
+      PATH: process.env.PATH,
+      HOME: process.env.HOME,
+      CARGO_HOME: process.env.CARGO_HOME,
+      RUSTUP_HOME: process.env.RUSTUP_HOME,
+      CARGO_TARGET_DIR: process.env.CARGO_TARGET_DIR,
+      VOSK_LIB_DIR: process.env.VOSK_LIB_DIR,
+      TMPDIR: process.env.TMPDIR,
+      SDKROOT: process.env.SDKROOT,
+      MACOSX_DEPLOYMENT_TARGET: process.env.MACOSX_DEPLOYMENT_TARGET,
+      DEVELOPER_DIR: process.env.DEVELOPER_DIR,
+      CARGO_NET_OFFLINE: process.env.CARGO_NET_OFFLINE,
+      CARGO_INCREMENTAL: process.env.CARGO_INCREMENTAL,
+      RUSTC_WRAPPER: process.env.RUSTC_WRAPPER,
+      RUSTC_WORKSPACE_WRAPPER: process.env.RUSTC_WORKSPACE_WRAPPER,
+      CARGO_BUILD_JOBS: "2",
     },
-  );
-  if (result.error || result.status !== 0)
+    encoding: "utf8",
+    timeout: 600_000,
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  if (captureDirectory) {
+    // The owning parent exclusively allocated this per-transport directory.
+    // Preserve even failed build output; only successful compilation gets a receipt.
+    buildEvidence.retainBuildOutput(
+      captureDirectory,
+      expected,
+      result.stdout ?? "",
+      result.stderr ?? "",
+    );
+  }
+  if (result.error || result.status !== 0 || result.signal !== null)
     throw new Error(
       `${expected} build failed: ${String(result.error ?? result.stderr).slice(-4096)}`,
     );
   const artifacts = result.stdout.split("\n").flatMap((line) => {
     try {
       const value = JSON.parse(line);
-      return value.executable && value.target?.name === expected
+      return value.reason === "compiler-artifact" &&
+        value.executable &&
+        value.target?.name === expected
         ? [value.executable as string]
         : [];
     } catch {
       return [];
     }
   });
-  const binary = artifacts.at(-1);
+  assert.equal(
+    artifacts.length,
+    1,
+    `${expected} build emitted ambiguous executable artifacts`,
+  );
+  const binary = artifacts[0];
   if (!binary || !path.isAbsolute(binary) || !existsSync(binary))
     throw new Error(`${expected} build emitted no executable artifact`);
+  if (captureDirectory)
+    buildEvidence.saveBuildCapture(
+      captureDirectory,
+      expected,
+      invocation,
+      { code: result.status, signal: result.signal },
+      binary,
+    );
   return binary;
 }
 
-async function productionSourceRace(
+export async function waitForProductionEndpoint(rio: Peer, endpoint: string) {
+  try {
+    await until(
+      () =>
+        tcp
+          ? rio.diagnostic.includes("Native client listener ready")
+          : existsSync(endpoint),
+      "production native endpoint",
+    );
+  } catch (error) {
+    // Freeze current child facts before productionSourceRace starts cleanup.
+    throw rio.endpointFailure(endpoint, error);
+  }
+}
+
+export async function productionSourceRace(
   workerBinary: string,
   coreUrl: string,
   stateUrl: string,
@@ -334,13 +537,7 @@ async function productionSourceRace(
   let testError: unknown;
   const cleanupFailures: unknown[] = [];
   try {
-    await until(
-      () =>
-        tcp
-          ? rio.diagnostic.includes("Native client listener ready")
-          : existsSync(endpoint),
-      `production native endpoint: ${rio.diagnostic}`,
-    );
+    await waitForProductionEndpoint(rio, endpoint);
     await assertSocketRefused(`ws://127.0.0.1:${audioPort}/?token=${token}`);
     client = new Peer(
       workerBinary,
@@ -616,6 +813,8 @@ async function trainingJourney(workerBinary: string) {
   let gateway!: NativeGateway;
   let worker: Peer | undefined;
   let dispatches = 0;
+  let output: ReturnType<TrainingPlaybackProof["output"]> = null;
+  let ended: string | null = null;
   const session = new ConversationSession(
     {
       sendToolRequest: async () => {
@@ -626,10 +825,18 @@ async function trainingJourney(workerBinary: string) {
     {
       nativeTranscript: (...args) => gateway.nativeTranscript(...args),
       nativeAudio: (...args) => gateway.nativeAudio(...args),
-      nativeOutputDone: (...args) => gateway.nativeOutputDone(...args),
+      nativeOutputDone: (operationId, outputId, finalSamples) => {
+        const turn = fixture.currentTurn;
+        if (turn?.operationId === operationId)
+          output = { turn, outputId, finalSamples };
+        gateway.nativeOutputDone(operationId, outputId, finalSamples);
+      },
       nativeInputAborted: (...args) => gateway.nativeInputAborted(...args),
       nativeOutputAborted: (...args) => gateway.nativeOutputAborted(...args),
-      nativeOperationEnded: (...args) => gateway.nativeOperationEnded(...args),
+      nativeOperationEnded: (operationId, reason) => {
+        ended = reason;
+        gateway.nativeOperationEnded(operationId, reason);
+      },
       health: () => gateway.refreshStatus("provider_changed"),
     },
     10_000,
@@ -660,7 +867,9 @@ async function trainingJourney(workerBinary: string) {
     assert.equal(ready.conversation_mode, "training");
     assert.equal(ready.core_applicable, false);
     client.send({ op: "start" });
-    assert.equal((await client.event("start")).snapshot.operation_active, true);
+    const started = (await client.event("start")).snapshot;
+    assert.equal(started.operation_active, true);
+    let generation = started.operation_generation;
     assert.equal(
       underlying.nativeCommits,
       0,
@@ -760,14 +969,14 @@ async function trainingJourney(workerBinary: string) {
           (line) => line.text.includes(expected),
         );
       }, "approved Training transcript");
-      await sleep(50);
-      client.send({ op: "drain", frames: 1920 });
-      await client.event("drain");
-      await until(async () => {
-        client.send({ op: "media" });
-        return (await client.event("media")).media?.output_active === false;
-      }, "measured Training playback");
-      await sleep(30);
+      await waitForTrainingPlayback(client, {
+        turn: turnId,
+        generation,
+        operation: () => session.nativeOperationId(),
+        output: () => output,
+        acknowledged: () => fixture.playbackTurn,
+        ended: () => ended,
+      });
     };
     const instructorDirection = (
       action: "brief" | "instructor",
@@ -816,7 +1025,10 @@ async function trainingJourney(workerBinary: string) {
     client.send({ op: "end" });
     await client.event("end");
     client.send({ op: "start" });
-    assert.equal((await client.event("start")).snapshot.operation_active, true);
+    const restarted = (await client.event("start")).snapshot;
+    assert.equal(restarted.operation_active, true);
+    generation = restarted.operation_generation;
+    ended = null;
     await turn(
       "review",
       "No attempt evaluated yet.",
@@ -1241,9 +1453,10 @@ async function generalJourney(workerBinary: string) {
       "Rio absence clears authority",
     );
     assert.match((await snapshot()).recovery, /Rio/);
-    assert.equal((await snapshot()).operation_active, false);
+    // Media inspection waits for the worker to finish local retirement.
     assert.equal((await media()).capturing, false);
     assert.equal((await media()).output_active, false);
+    assert.equal((await snapshot()).operation_active, false);
     assert.equal(
       provider.nativeInput.length,
       0,
@@ -1753,14 +1966,17 @@ const cancel = (signal: NodeJS.Signals) => {
   process.exitCode = 1;
   cancellation.abort(new Error(`offline qualification cancelled by ${signal}`));
 };
-process.on("SIGINT", cancel);
-process.on("SIGTERM", cancel);
-void main()
-  .catch((error) => {
-    console.error(error);
-    process.exitCode = 1;
-  })
-  .finally(() => {
-    process.off("SIGINT", cancel);
-    process.off("SIGTERM", cancel);
-  });
+export function runOfflineNative() {
+  process.on("SIGINT", cancel);
+  process.on("SIGTERM", cancel);
+  return main()
+    .catch((error) => {
+      console.error(error);
+      process.exitCode = 1;
+    })
+    .finally(() => {
+      process.off("SIGINT", cancel);
+      process.off("SIGTERM", cancel);
+    });
+}
+if (require.main === module) void runOfflineNative();

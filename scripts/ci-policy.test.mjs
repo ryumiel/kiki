@@ -14,10 +14,12 @@ import {
   CODE_JOBS,
   changedPaths,
   codeGate,
+  compareContexts,
   DOCS_JOBS,
   docsGate,
   select,
   validateSelection,
+  workflowContext,
 } from "./ci-policy.mjs";
 
 const base = "a".repeat(40);
@@ -102,7 +104,7 @@ test("selector failures, stale revision, empty and malformed output cannot autho
   assert.throws(() => codeGate(needsFor(["README.md"]), base), /head differs/);
   for (const mutate of [
     (s) => {
-      s.version = 2;
+      s.version = 3;
     },
     (s) => {
       s.lanes.rust.selected = "false";
@@ -274,4 +276,352 @@ test("workflow wiring directly covers all obligations and isolates audits/adviso
     needs[consumer].result = "failure";
     assert.throws(() => codeGate(needs, head));
   }
+});
+
+test("Apple is a strict required lane for native, shared, mixed and unknown input", () => {
+  assert(CODE_JOBS.includes("apple"));
+  for (const path of [
+    "crates/kiki-desktop/ios/DeviceMedia.swift",
+    "crates/kiki-runtime/src/lib.rs",
+    "rio/tests/sim/native-client.ts",
+    "Cargo.toml",
+    "Cargo.lock",
+    "package-lock.json",
+    "desktop/package-lock.json",
+    "rio/package-lock.json",
+    "rust-toolchain.toml",
+    "crates/kiki-desktop/build.rs",
+    "contracts/unified-state.schema.json",
+    "scripts/codegen/generate-enums.js",
+    ".github/actions/setup-node/action.yml",
+    ".github/workflows/apple-qualification.yml",
+    "scripts/ci-lanes.json",
+    ".lfs-assets-id",
+    "unknown-input",
+  ]) {
+    assert.equal(
+      select(["README.md", path], base, head).lanes.apple.selected,
+      true,
+    );
+  }
+  const docs = needsFor(["docs/ci/README.md"]);
+  assert.equal(docs.apple.result, "skipped");
+  assert.equal(codeGate(docs, head), true);
+  docs.apple.result = "success";
+  assert.throws(() => codeGate(docs, head), /apple/);
+  for (const version of [1, 3]) {
+    const selection = select(["Cargo.lock"], base, head);
+    selection.version = version;
+    assert.throws(() => validateSelection(selection), /version/);
+  }
+  const missing = select(["Cargo.lock"], base, head);
+  delete missing.lanes.apple;
+  assert.throws(() => validateSelection(missing));
+});
+
+const source = "c".repeat(40),
+  merge = "d".repeat(40);
+const repository = { full_name: "owner/kiki", default_branch: "main" };
+function dispatchContext() {
+  return {
+    eventName: "workflow_dispatch",
+    actor: "owner",
+    owner: "owner",
+    runAttempt: "1",
+    repository: repository.full_name,
+    sha: source,
+    checkout: merge,
+    ref: "refs/heads/topic",
+    event: {
+      repository,
+      inputs: {
+        base_sha: base,
+        source_head: source,
+        checkout_sha: merge,
+        pull_request: "7",
+      },
+    },
+  };
+}
+function contextProof(patch = {}) {
+  return {
+    parents: () => [base, source],
+    ancestor: () => true,
+    workflowsMatch: () => true,
+    pullRequest: async () => ({
+      state: "open",
+      base: { sha: base, repo: repository },
+      head: { sha: source, ref: "topic", repo: repository },
+      merge_commit_sha: merge,
+    }),
+    ...patch,
+  };
+}
+
+test("checkout context keeps PR source, merge and default-branch identities distinct", async () => {
+  const dispatched = await workflowContext(dispatchContext(), contextProof());
+  assert.equal(dispatched.sourceHead, source);
+  assert.equal(dispatched.head, merge);
+  const pr = {
+    eventName: "pull_request",
+    repository: repository.full_name,
+    sha: merge,
+    checkout: merge,
+    ref: "refs/pull/7/merge",
+    event: {
+      repository,
+      number: 7,
+      pull_request: { base: { sha: base }, head: { sha: source } },
+    },
+  };
+  assert.equal((await workflowContext(pr, contextProof())).head, merge);
+  const push = {
+    eventName: "push",
+    repository: repository.full_name,
+    sha: head,
+    checkout: head,
+    ref: "refs/heads/main",
+    event: { repository, before: base, after: head, ref: "refs/heads/main" },
+  };
+  assert.equal((await workflowContext(push, contextProof())).sourceHead, head);
+  const main = dispatchContext();
+  main.ref = "refs/heads/main";
+  main.checkout = source;
+  main.event.inputs = {
+    ...main.event.inputs,
+    checkout_sha: source,
+    pull_request: "",
+  };
+  assert.equal((await workflowContext(main, contextProof())).head, source);
+  assert.deepEqual(compareContexts(dispatched, { ...dispatched }), dispatched);
+  for (const key of Object.keys(dispatched))
+    assert.throws(() =>
+      compareContexts(dispatched, { ...dispatched, [key]: "different" }),
+    );
+  assert.throws(() =>
+    compareContexts(dispatched, { ...dispatched, extra: true }),
+  );
+});
+
+for (const [name, mutate, proof] of [
+  [
+    "nonowner",
+    (v) => {
+      v.actor = "other";
+    },
+  ],
+  [
+    "rerun",
+    (v) => {
+      v.runAttempt = "2";
+    },
+  ],
+  [
+    "wrong source branch",
+    (v) => {
+      v.sha = head;
+    },
+  ],
+  [
+    "wrong checkout",
+    (v) => {
+      v.checkout = head;
+    },
+  ],
+  [
+    "wrong base",
+    (v) => {
+      v.event.inputs.base_sha = head;
+    },
+  ],
+  [
+    "wrong merge",
+    (v) => {
+      v.event.inputs.checkout_sha = head;
+    },
+  ],
+  [
+    "zero source",
+    (v) => {
+      v.event.inputs.source_head = "0".repeat(40);
+    },
+  ],
+  [
+    "wrong repo",
+    (v) => {
+      v.event.repository = { full_name: "other/repo" };
+    },
+  ],
+  [
+    "wrong PR ref",
+    (v) => {
+      v.ref = "refs/heads/main";
+    },
+  ],
+  [
+    "invalid PR number",
+    (v) => {
+      v.event.inputs.pull_request = "../7";
+    },
+  ],
+  [
+    "nondefault without PR",
+    (v) => {
+      v.event.inputs.pull_request = "";
+      v.event.inputs.checkout_sha = source;
+      v.checkout = source;
+    },
+  ],
+  ["workflow drift", () => {}, { workflowsMatch: () => false }],
+  ["wrong parents", () => {}, { parents: () => [source, base] }],
+  ["not a merge", () => {}, { parents: () => [source] }],
+  ["closed PR", () => {}, { pullRequest: async () => ({ state: "closed" }) }],
+  [
+    "missing PR",
+    () => {},
+    {
+      pullRequest: async () => {
+        throw new Error("missing");
+      },
+    },
+  ],
+  [
+    "unavailable metadata",
+    () => {},
+    {
+      pullRequest: async () => {
+        throw new Error("lookup failed");
+      },
+    },
+  ],
+]) {
+  test(`dispatch context rejects ${name} before native allocation`, async () => {
+    const value = dispatchContext();
+    mutate(value);
+    await assert.rejects(workflowContext(value, contextProof(proof)));
+  });
+}
+
+test("actual selector and Code Gate CLIs preserve one tested PR checkout", () => {
+  const dir = mkdtempSync(join(tmpdir(), "kiki-ci-context-"));
+  const git = (...args) =>
+    execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
+  const script = new URL("./ci-policy.mjs", import.meta.url).pathname;
+  try {
+    git("init", "-q", "-b", "main");
+    git("config", "user.email", "test@example.invalid");
+    git("config", "user.name", "Test");
+    writeFileSync(join(dir, "Cargo.lock"), "base");
+    git("add", ".");
+    git("commit", "-qm", "base");
+    const before = git("rev-parse", "HEAD");
+    git("checkout", "-qb", "topic");
+    writeFileSync(join(dir, "Cargo.lock"), "changed");
+    git("commit", "-qam", "source");
+    const raw = git("rev-parse", "HEAD");
+    git("checkout", "-q", "main");
+    git("merge", "--no-ff", "-qm", "test merge", "topic");
+    const tested = git("rev-parse", "HEAD");
+    const event = join(dir, "event.json"),
+      output = join(dir, "output");
+    writeFileSync(
+      event,
+      JSON.stringify({
+        repository,
+        number: 7,
+        pull_request: { base: { sha: before }, head: { sha: raw } },
+      }),
+    );
+    const env = {
+      ...process.env,
+      GITHUB_EVENT_NAME: "pull_request",
+      GITHUB_EVENT_PATH: event,
+      GITHUB_SHA: tested,
+      GITHUB_REF: "refs/pull/7/merge",
+      GITHUB_REPOSITORY: repository.full_name,
+      GITHUB_OUTPUT: output,
+    };
+    execFileSync(process.execPath, [script, "select"], {
+      cwd: dir,
+      env,
+      stdio: "pipe",
+    });
+    const outputs = Object.fromEntries(
+      readFileSync(output, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => {
+          const i = line.indexOf("=");
+          return [line.slice(0, i), line.slice(i + 1)];
+        }),
+    );
+    assert.equal(outputs.checkout_sha, tested);
+    assert.equal(JSON.parse(outputs.context).sourceHead, raw);
+    const needs = {
+      select: { result: "success", outputs },
+      ...Object.fromEntries(
+        CODE_JOBS.map((job) => [job, { result: "success" }]),
+      ),
+    };
+    const run = () =>
+      execFileSync(process.execPath, [script, "code-gate"], {
+        cwd: dir,
+        env: { ...env, CI_NEEDS: JSON.stringify(needs) },
+        stdio: "pipe",
+      });
+    run();
+    needs.apple.result = "skipped";
+    assert.throws(run);
+    needs.apple.result = "failure";
+    assert.throws(run);
+    needs.apple.result = "success";
+    needs.select.outputs.context = JSON.stringify({
+      ...JSON.parse(outputs.context),
+      sourceHead: tested,
+    });
+    assert.throws(run);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("one reusable Apple allocation and all consumers use the validated checkout", () => {
+  const ci = readFileSync(
+    new URL("../.github/workflows/ci.yml", import.meta.url),
+    "utf8",
+  );
+  const apple = readFileSync(
+    new URL("../.github/workflows/apple-qualification.yml", import.meta.url),
+    "utf8",
+  );
+  assert.match(ci, /workflow_dispatch:/);
+  assert.doesNotMatch(ci, /types:.*labeled|qualify-apple/);
+  assert.equal(
+    (ci.match(/uses: \.\/\.github\/workflows\/apple-qualification.yml/g) || [])
+      .length,
+    1,
+  );
+  assert.match(ci, /code-gate:[\s\S]*needs: \[[^\]]*apple\]/);
+  assert.match(
+    ci,
+    /cost_reviewed: \$\{\{ inputs.apple_cost_reviewed \|\| false \}\}/,
+  );
+  assert.equal(
+    (
+      ci.match(
+        /ref: \$\{\{ needs.select.outputs.checkout_sha \|\| github.sha \}\}/g,
+      ) || []
+    ).length,
+    9,
+  );
+  assert.match(apple, /workflow_call:/);
+  assert.doesNotMatch(apple, /^ {2}(workflow_dispatch|pull_request):/m);
+  assert.equal(
+    (apple.match(/ref: \$\{\{ fromJSON\(inputs.context\).head \}\}/g) || [])
+      .length,
+    2,
+  );
+  assert.match(apple, /ci-policy.mjs verify-context/);
+  assert.match(apple, /needs: authorize/);
+  assert.doesNotMatch(apple, /continue-on-error/);
 });

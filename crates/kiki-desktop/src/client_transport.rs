@@ -471,6 +471,8 @@ impl Worker {
                 let _ = reply.send(json!({
                     "capturing": self.media.as_ref().is_some_and(DeviceMedia::is_capturing),
                     "output_active": self.output.is_some(),
+                    "output_samples": self.output.as_ref().map_or(0, |output| output.count),
+                    "output_done": self.output.as_ref().is_some_and(|output| output.done),
                     "played_samples": self.output.as_ref().map_or(0, |output| output.played),
                     "live": {
                         "first_pcm_ms": self.live_metrics.first_pcm_ms,

@@ -111,6 +111,12 @@ npm exec --prefix desktop -- tauri ios build --debug --target aarch64-sim --ci
 For unsigned Simulator compilation/linking, append `--no-sign`. That build does
 not establish signing or installation qualification.
 
+The [Apple CI workload](../ci/pipeline-architecture.md#apple-qualification-workload)
+records this unsigned app build separately from the library-test link command
+and macOS native execution. It verifies the selected SDK/runtime but does not
+boot the Simulator. Its application lifecycle smoke checks native macOS
+bootstrap and owned exit; it supplies no iOS execution or physical-media proof.
+
 The iOS configuration merges `crates/kiki-desktop/tauri.ios.conf.json`; the native
 bridge is compiled by `build.rs` using the selected Swift compiler. Generated
 project metadata under `crates/kiki-desktop/gen/apple` stays aligned with the

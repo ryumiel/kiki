@@ -429,7 +429,12 @@ npm --prefix rio run test:offline-remote
 ```
 
 The [runner](tests/sim/native-client.ts) first builds the existing Rust client
-test executable with `--no-default-features` and two Cargo jobs. It exercises
+test executable with `--no-default-features` and two Cargo jobs. Its bounded build
+environment preserves the caller's selected Xcode, offline, incremental-build
+and compiler-wrapper controls, including intentional empty wrapper overrides.
+The [Apple workload](../docs/ci/pipeline-architecture.md#apple-qualification-workload)
+sets those controls for its no-wrapper baseline. Unrelated ambient credential
+variables are not inherited by Cargo. It exercises
 General against the production Rio process and a separately controlled production
 gateway/session with the deterministic native provider. This phase starts no
 Core or simulated Core, supplies no Core authentication token, and counts any
@@ -438,6 +443,13 @@ Core behavior. General mode/readiness, PTT, measured fixture playback,
 interruption, End/fresh Start, stale callbacks and provider/media/Rio loss are
 checked through the actual Rust worker. A failed device owner is recovered by
 explicit client restart; provider and Rio recovery remain idle until Start.
+
+Training advances only after its current output is fully admitted, the single
+fixture drain is measured complete, and Rio acknowledges playback for that turn
+while the same operation remains active. Inactive output alone is insufficient;
+operation loss fails with bounded private diagnostics before cleanup. This is
+test evidence, not a guarantee that a prior hosted startup or authority-loss
+failure has been fixed.
 
 For the Core-free phase alone, append `-- --general-only` to the command above.
 The default then builds and starts authenticated Core simulation for the

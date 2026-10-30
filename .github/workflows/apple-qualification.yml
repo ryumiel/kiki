@@ -1,0 +1,122 @@
+name: Apple Qualification
+
+on:
+  workflow_call:
+    inputs:
+      context:
+        description: Validated caller source/base/tested-checkout context
+        required: true
+        type: string
+      resource_evidence:
+        description: Exact dated repository resource-evidence snapshot
+        required: true
+        type: string
+      cost_reviewed:
+        description: Owner reviewed fresh usage, bounded cost and possible overage
+        required: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apple-qualification
+  cancel-in-progress: false
+
+jobs:
+  authorize:
+    name: Verify Apple execution inputs
+    permissions:
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ fromJSON(inputs.context).head }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node
+      - name: Verify caller checkout identity
+        env:
+          CI_CONTEXT: ${{ inputs.context }}
+          CI_GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/ci-policy.mjs verify-context
+      - name: Require resource verification before allocating Apple runner
+        env:
+          ACTIVATION_EVENT: ${{ github.event_name }}
+          ACTIVATION_ACTOR: ${{ github.actor }}
+          ACTIVATION_OWNER: ${{ github.repository_owner }}
+          ACTIVATION_REPOSITORY: ${{ fromJSON(inputs.context).repository }}
+          ACTIVATION_REF: ${{ fromJSON(inputs.context).ref }}
+          ACTIVATION_CALLER_WORKFLOW: ${{ github.workflow_ref }}
+          ACTIVATION_HEAD: ${{ fromJSON(inputs.context).sourceHead }}
+          ACTIVATION_BASE: ${{ fromJSON(inputs.context).base }}
+          ACTIVATION_CHECKOUT: ${{ fromJSON(inputs.context).head }}
+          ACTIVATION_APPROVED_HEAD: ${{ vars.APPLE_QUALIFICATION_HEAD }}
+          ACTIVATION_COST_REVIEWED: ${{ inputs.cost_reviewed }}
+          ACTIVATION_RESOURCE_EVIDENCE: ${{ inputs.resource_evidence }}
+          ACTIVATION_APPROVED_EVIDENCE: ${{ vars.APPLE_QUALIFICATION_RESOURCE_EVIDENCE }}
+        run: node scripts/apple-qualification.mjs activation
+
+  apple:
+    name: ARM64 Apple native workload
+    permissions:
+      contents: read
+    needs: authorize
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_BUILD_JOBS: 2
+      RUSTC_WRAPPER: ""
+      RUSTC_WORKSPACE_WRAPPER: ""
+      CI: true
+      APPLE_EXPECTED_CHECKOUT: ${{ fromJSON(inputs.context).head }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ fromJSON(inputs.context).head }}
+          lfs: true
+          submodules: recursive
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node
+        with:
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+            rio/package-lock.json
+      - name: Select installed Xcode 26 and provision declared prerequisites
+        run: |
+          set -euo pipefail
+          selected=$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' -type d | sort -V | tail -1)
+          test -n "$selected"
+          developer="$selected/Contents/Developer"
+          test -d "$developer"
+          sudo /usr/bin/xcode-select --switch "$developer"
+          system_developer=$(/usr/bin/env -u DEVELOPER_DIR -u SDKROOT /usr/bin/xcode-select -p)
+          test "$system_developer" = "$developer"
+          echo "DEVELOPER_DIR=$selected/Contents/Developer" >> "$GITHUB_ENV"
+          rustup show active-toolchain
+          rustup target add aarch64-apple-darwin aarch64-apple-ios-sim
+          rustup component add llvm-tools
+          command -v xcodegen || brew install xcodegen
+          command -v pod || brew install cocoapods
+      - name: Install locked npm dependencies
+        run: |
+          npm ci
+          npm --prefix desktop ci
+          npm --prefix rio ci
+      - name: Test workload failure and cleanup checks
+        run: node scripts/apple-qualification.mjs harness "$RUNNER_TEMP/apple-qualification"
+      - name: Qualify native execution and unsigned Simulator linking without wrappers
+        run: node scripts/apple-qualification.mjs run "$RUNNER_TEMP/apple-qualification/workload"
+      - name: Retain qualification diagnostics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: apple-qualification-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/apple-qualification/
+          if-no-files-found: error
+          retention-days: 3
