@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
@@ -263,5 +263,87 @@ test("both Windows jobs prepare before native work and E2E checks again before l
     ci.split("\n  rust:")[1].split("\n  typescript-tests:")[0],
     /--prepare-rust/,
   );
-  assert.doesNotMatch(e2e, /--prepare-e2e/);
+  assert.match(e2e, /--prepare-e2e/);
+});
+
+test("E2E workflow exports a fresh absent child and checks the exact selected path", (t) => {
+  const root = workspace(t);
+  mkdirSync(join(root, "scripts"));
+  const script = join(root, "scripts", "ci-native-workspace.mjs");
+  copyFileSync(
+    fileURLToPath(new URL("./ci-native-workspace.mjs", import.meta.url)),
+    script,
+  );
+  execFileSync("git", ["add", "scripts/ci-native-workspace.mjs"], {
+    cwd: root,
+  });
+  const oldData = join(root, ".kiki-dev");
+  mkdirSync(oldData);
+  const sentinel = join(oldData, "sentinel");
+  writeFileSync(
+    sentinel,
+    "existing default must survive selected-data execution",
+  );
+  const before = digest(sentinel);
+  const section = readFileSync(
+    new URL("../.github/workflows/ci.yml", import.meta.url),
+    "utf8",
+  )
+    .split("\n  e2e:")[1]
+    .split(/\n  [a-z][a-z-]*:/)[0];
+  const commands = [
+    ...section.matchAll(
+      /run: node scripts\/ci-native-workspace\.mjs ([^\r\n]+)/g,
+    ),
+  ].map((match) => match[1]);
+  assert.equal(commands.length, 2);
+  const environmentFile = join(dirname(root), "e2e.env");
+  const outputFile = join(dirname(root), "e2e.output");
+  const summaryFile = join(dirname(root), "e2e.summary");
+  const env = {
+    ...process.env,
+    KIKI_DATA_DIR: oldData,
+    GITHUB_ENV: environmentFile,
+    GITHUB_OUTPUT: outputFile,
+    GITHUB_STEP_SUMMARY: summaryFile,
+  };
+  const prepared = spawnSync(process.execPath, [script, commands[0]], {
+    env,
+    encoding: "utf8",
+  });
+  assert.equal(prepared.status, 0, prepared.stderr);
+  const data = readFileSync(environmentFile, "utf8")
+    .trim()
+    .slice("KIKI_DATA_DIR=".length);
+  assert.equal(isAbsolute(data), true);
+  const allocationRoot = dirname(data);
+  t.after(() => rmSync(allocationRoot, { recursive: true, force: true }));
+  assert.notEqual(data, oldData);
+  assert.equal(existsSync(data), false);
+  assert.equal(readFileSync(outputFile, "utf8"), `data_path=${data}\n`);
+  assert.match(readFileSync(summaryFile, "utf8"), /No automatic deletion/);
+  // Execute the workflow's quoted PowerShell environment argument as the
+  // corresponding literal subprocess argument, without running a native app.
+  assert.equal(commands[1], '--check-only "$env:KIKI_DATA_DIR"');
+  const selectedEnv = { ...env, KIKI_DATA_DIR: data };
+  const check = () =>
+    spawnSync(
+      process.execPath,
+      [script, "--check-only", selectedEnv.KIKI_DATA_DIR],
+      { env: selectedEnv, encoding: "utf8" },
+    );
+  assert.equal(check().status, 0);
+  execFileSync(
+    process.execPath,
+    [
+      "-e",
+      'require("node:fs").mkdirSync(process.env.KIKI_DATA_DIR);require("node:fs").writeFileSync(require("node:path").join(process.env.KIKI_DATA_DIR,"owned.txt"),"owned")',
+    ],
+    { env: selectedEnv },
+  );
+  assert.equal(readFileSync(join(data, "owned.txt"), "utf8"), "owned");
+  const occupied = check();
+  assert.equal(occupied.status, 1);
+  assert.match(occupied.stderr, /Native execution unavailable/);
+  assert.equal(digest(sentinel), before);
 });

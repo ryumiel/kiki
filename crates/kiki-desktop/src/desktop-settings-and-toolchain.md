@@ -99,13 +99,15 @@ environment explicitly.
     structs field-for-field; avoid `as T` casts on IPC responses. A future improvement is
     `tauri-specta` for auto-generated bindings.
 
-14. **E2E tests connect to the Tauri app via CDP on port 9222.**
-    Playwright config uses `baseURL: 'http://tauri.localhost'`. Global setup connects to an
-    existing CDP endpoint or starts `cargo tauri dev` from the repo root. All E2E specs live in
-    `desktop/e2e/specs/`. CI runs them in the
-    separate self-hosted Windows `e2e` job after `rust`; the job currently uses
-    `continue-on-error: true`. Build and source checks can verify structure when CDP is
-    unavailable, but do not verify the running application's E2E behavior.
+14. **Native E2E owns its frontend, CDP and HMR endpoints.**
+    Debug builds normally expose CDP on port 9222. Native qualification selects
+    run-specific loopback endpoints, starts an owned application and verifies
+    listener identities before interaction; it never reuses an existing app.
+    The [desktop testing guidance](../../../desktop/README.md#testing) owns
+    invocation, process/data ownership and interruption controls. All scenario
+    bodies live in `desktop/e2e/specs/`. Windows `e2e` remains advisory through
+    `continue-on-error: true`; source/build checks do not verify running E2E
+    behavior.
 
 ## Common Pitfalls
 

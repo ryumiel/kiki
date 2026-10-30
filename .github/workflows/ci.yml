@@ -434,7 +434,7 @@ jobs:
 
       - name: Preserve data and prepare native workspace
         shell: pwsh
-        run: node scripts/ci-native-workspace.mjs --prepare
+        run: node scripts/ci-native-workspace.mjs --prepare-e2e
 
       - name: Restore LFS cache
         uses: ./.github/actions/restore-lfs-cache
@@ -456,7 +456,7 @@ jobs:
 
       - name: Refuse existing native data before launch
         shell: pwsh
-        run: node scripts/ci-native-workspace.mjs --check-only
+        run: node scripts/ci-native-workspace.mjs --check-only "$env:KIKI_DATA_DIR"
 
       - name: Run e2e tests
         id: e2e

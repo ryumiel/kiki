@@ -1,3 +1,4 @@
+import { expectDevBadge } from "../dev-badge";
 import { expect, test } from "../fixtures";
 
 /** Expand the Monitor & Debug sidebar section if it is collapsed. */
@@ -98,10 +99,6 @@ test.describe("Kiki Launcher - Tab Navigation", () => {
   });
 
   test("should display DEV badge in dev mode", async ({ tauriPage }) => {
-    const devBadge = tauriPage.locator(".dev-badge");
-    await expect(devBadge).toBeVisible();
-
-    const badgeText = await devBadge.textContent();
-    expect(badgeText).toContain("DEV");
+    await expectDevBadge(tauriPage);
   });
 });

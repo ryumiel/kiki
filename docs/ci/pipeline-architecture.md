@@ -290,6 +290,50 @@ runner registration, required-check setting or trust isolation is changed here.
 
 ---
 
+### Browser and native desktop qualification
+
+The [browser workflow](../../.github/workflows/desktop-browser.yml) runs a
+bounded advisory presentation subset on Linux. Its
+[configuration](../../desktop/e2e/browser.config.ts) selects the same scenario
+files as native qualification, supplies an explicit disconnected command
+fixture, owns Vite and fresh browser contexts, and rejects ambient endpoint
+reuse. The [inventory guard](../../scripts/check-desktop-e2e-inventory.mjs)
+compares every native-discovered scenario with its accountable fixture/platform
+owner and advisory follow-up in the
+[scenario inventory](../../desktop/e2e/scenarios.json). The Linux job repeats
+its selected assertions and exercises explicit unknown-command, teardown and
+occupied-endpoint failures through the
+[qualification controls](../../scripts/qualify-desktop-browser.mjs).
+
+The Windows `e2e` selection remains intact and advisory while equivalence is
+qualified. Its [native configuration](../../desktop/e2e/playwright.config.ts)
+and [setup](../../desktop/e2e/global-setup.ts) retain process-identity tracking,
+refuse ambient CDP/data reuse and fail on uncertain cleanup. Native setup
+reserves run-specific frontend/CDP/HMR endpoints and verifies their owned
+process identities before network interaction. An IPC-gated separate-console
+launcher establishes root ownership before application child startup. Ordinary
+development retains its frontend port, while fixed application endpoints
+still require serialized qualification. Native setup can exclusively create a
+fresh path selected by the existing `KIKI_DATA_DIR` setting; its default remains
+checkout-local. The CI workspace helper separately preserves existing
+checkout-local data while allocating the selected job data outside the checkout.
+The
+[desktop testing guidance](../../desktop/README.md#testing) owns invocation and
+failure/interruption proof, including coexistence with an unrelated development
+server. Native persistence,
+PTT, VR health, shell/process behavior and Tauri CSP are distinct obligations;
+browser fixtures cannot satisfy them. The
+[desktop testing guide](../../desktop/README.md#testing) owns invocation and
+lifecycle details. Both lanes retain per-attempt diagnostics, with automatic
+retries disabled so a later successful attempt cannot erase a failing result.
+The browser job uploads diagnostics on every outcome; the native job uploads
+its failure output, including startup failures before a trace can exist.
+
+No E2E scenario is promoted to required status by this split. Promotion still
+uses the accepted ADR and implemented #384 gate; no unconditional dependency
+on #384 is introduced. Actual Linux equivalence and Windows startup/cleanup
+execution remain acceptance evidence, separate from local fixture simulations.
+
 ## Job Topology
 
 ```text
@@ -463,12 +507,14 @@ quiescence before retiring those exact owned paths.
 
 Default-data launch still refuses an existing `.kiki-dev` entry, including a
 file or link, without reading its contents or changing it. Inspection errors also
-fail closed. The current E2E job retains this default refusal and rechecks
-immediately before launch. An isolated E2E handoff instead supplies an absent
-child under its exclusively allocated private parent; a compatible harness must
-exclusively create that child and forward `KIKI_DATA_DIR` before any application
-launch. The guard must not mistake a proven job-owned Rust directory for foreign
-data or assume an arbitrary environment value establishes ownership.
+fail closed. The E2E job uses `--prepare-e2e` to allocate a private parent and
+export its absent child through `KIKI_DATA_DIR`. Immediately before launch,
+`--check-only` checks that exact absolute selected path. The native harness
+exclusively creates the child and forwards it before application launch; an
+existing child is refused. Existing default data remains preserved. The harness
+removes only its owned child after confirmed shutdown and retains it when
+shutdown is uncertain; the job allocation parent remains recorded for the
+runner owner. An arbitrary environment value never establishes ownership.
 
 Required Rust failures still fail Code Gate when selected. E2E retains its
 advisory policy, but refusal/failure is never native qualification success.
