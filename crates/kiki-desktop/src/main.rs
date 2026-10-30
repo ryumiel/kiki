@@ -470,6 +470,148 @@ fn log_native_startup_receipt(stage: NativeStartupStage, config: &tauri::utils::
 }
 
 #[cfg(all(debug_assertions, windows))]
+const PROFILE_PATH_MAX_UTF16: usize = 32_768;
+
+#[cfg(all(debug_assertions, windows))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum NativeProfileAdmission {
+    Match,
+    Mismatch,
+    Unknown,
+}
+
+#[cfg(all(debug_assertions, windows))]
+fn expected_native_profile(
+    config: &tauri::utils::config::Config,
+    input: Option<std::ffi::OsString>,
+) -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStrExt;
+    use tauri::utils::config::AppDirectoriesOverride;
+
+    let AppDirectoriesOverride::Directories(dirs) = config.app.app_directories_override.as_ref()?
+    else {
+        return None;
+    };
+    if dirs.config.is_some() || dirs.data.is_some() || dirs.cache.is_some() || dirs.log.is_some() {
+        return None;
+    }
+    let expected = dirs.local_data.as_ref()?;
+    let input = std::path::PathBuf::from(input?);
+    let valid = |path: &std::path::Path| {
+        let units = path
+            .as_os_str()
+            .encode_wide()
+            .take(PROFILE_PATH_MAX_UTF16)
+            .collect::<Vec<_>>();
+        path.is_absolute() && units.len() < PROFILE_PATH_MAX_UTF16 && !units.contains(&0)
+    };
+    // Exact native-path equality only: no filesystem lookup or alias expansion.
+    (valid(expected) && valid(&input) && expected == &input).then(|| expected.clone())
+}
+
+#[cfg(all(debug_assertions, windows))]
+/// # Safety
+/// On success, getter must keep raw valid through the returned owner until its
+/// NUL terminator or PROFILE_PATH_MAX_UTF16 readable units, whichever is first.
+unsafe fn native_profile_admission_with<H>(
+    expected: Option<&std::path::Path>,
+    getter: impl FnOnce(&mut windows_core::PWSTR) -> (bool, H),
+) -> NativeProfileAdmission {
+    use std::os::windows::ffi::OsStringExt;
+
+    let Some(expected) = expected.filter(|path| path.is_absolute()) else {
+        return NativeProfileAdmission::Unknown;
+    };
+    let mut raw = windows_core::PWSTR::null();
+    let (succeeded, _allocation) = getter(&mut raw);
+    if !succeeded || raw.is_null() {
+        return NativeProfileAdmission::Unknown;
+    }
+    let mut units = Vec::new();
+    for index in 0..PROFILE_PATH_MAX_UTF16 {
+        // SAFETY: The caller supplies a valid owned COM string or bounded test buffer.
+        let unit = unsafe { raw.as_ptr().add(index).read() };
+        if unit == 0 {
+            let actual = std::path::PathBuf::from(std::ffi::OsString::from_wide(&units));
+            return if units.is_empty() || !actual.is_absolute() {
+                NativeProfileAdmission::Unknown
+            } else if actual == expected {
+                NativeProfileAdmission::Match
+            } else {
+                NativeProfileAdmission::Mismatch
+            };
+        }
+        units.push(unit);
+    }
+    NativeProfileAdmission::Unknown
+}
+
+#[cfg(all(debug_assertions, windows))]
+fn emit_native_profile_receipt(
+    port: Option<u16>,
+    observe: impl FnOnce() -> NativeProfileAdmission + std::panic::UnwindSafe,
+    emit: impl FnOnce(&str) + std::panic::UnwindSafe,
+) {
+    let admission = match std::panic::catch_unwind(observe) {
+        Ok(NativeProfileAdmission::Match) => "match",
+        Ok(NativeProfileAdmission::Mismatch) => "mismatch",
+        Ok(NativeProfileAdmission::Unknown) | Err(_) => "unknown",
+    };
+    let port = port.map_or_else(|| "unknown".to_owned(), |port| port.to_string());
+    let receipt = format!(
+        "[native-profile] pid={} configured_api_cdp={port} admission={admission}",
+        std::process::id(),
+    );
+    let _ = std::panic::catch_unwind(|| emit(&receipt));
+}
+
+#[cfg(all(debug_assertions, windows))]
+fn schedule_native_profile_receipt(app: &tauri::App) {
+    // This existing harness marker gates observation; it grants no resource authority.
+    if std::env::var_os("KIKI_E2E_FRONTEND_PORT").is_none() {
+        return;
+    }
+    // Read-only observer setup must not make ordinary application startup fail.
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let port = configured_cdp_port(app.config());
+        let expected = port.and_then(|_| {
+            expected_native_profile(app.config(), std::env::var_os("WEBVIEW2_USER_DATA_FOLDER"))
+        });
+        let Some(window) = app.get_webview_window("main") else {
+            return;
+        };
+        // A missing/undelivered receipt remains unknown; never wait or retry.
+        let _ = window.with_webview(move |webview| {
+            emit_native_profile_receipt(
+                port,
+                std::panic::AssertUnwindSafe(move || {
+                    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment7;
+                    use windows_core::Interface;
+                    if expected.is_none() {
+                        return NativeProfileAdmission::Unknown;
+                    }
+                    let Ok(environment) = webview.environment().cast::<ICoreWebView2Environment7>()
+                    else {
+                        return NativeProfileAdmission::Unknown;
+                    };
+                    // SAFETY: UserDataFolder returns a valid NUL-terminated COM string.
+                    // The matching SDK owner retains it through the bounded read, including
+                    // nonnull output on HRESULT failure, and frees it on every return.
+                    unsafe {
+                        native_profile_admission_with(expected.as_deref(), |raw| {
+                            let result = environment.UserDataFolder(raw);
+                            let allocation = webview2_com::CoTaskMemPWSTR::from(*raw);
+                            (result.is_ok(), allocation)
+                        })
+                    }
+                }),
+                |receipt| log::info!("{receipt}"),
+            );
+        });
+    }));
+}
+
+#[cfg(all(debug_assertions, windows))]
 fn configure_debug_webviews(config: &mut tauri::utils::config::Config) {
     for window in &mut config.app.windows {
         window
@@ -528,6 +670,8 @@ fn main() {
             // Configured WebViews have been created; debugger readiness is still unknown.
             #[cfg(all(debug_assertions, windows))]
             log_native_startup_receipt(NativeStartupStage::SetupReached, app.config());
+            #[cfg(all(debug_assertions, windows))]
+            schedule_native_profile_receipt(app);
             let preflight_network = admit_local_network(
                 deployment_mode,
                 kiki_core::bootstrap::resolve_network_config,
@@ -1148,6 +1292,238 @@ mod tests {
             |_| Err(std::env::VarError::NotPresent),
             || panic!("token observer failure"),
             |_| panic!("must not emit"),
+        );
+    }
+
+    #[cfg(all(debug_assertions, windows))]
+    struct ProfileTestBuffer {
+        units: Vec<u16>,
+        drops: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[cfg(all(debug_assertions, windows))]
+    impl Drop for ProfileTestBuffer {
+        fn drop(&mut self) {
+            self.drops.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[cfg(all(debug_assertions, windows))]
+    fn profile_test_observation(
+        expected: &std::path::Path,
+        units: Vec<u16>,
+        succeeded: bool,
+        null: bool,
+    ) -> NativeProfileAdmission {
+        let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        // SAFETY: The owned fixture is NUL-terminated or contains MAX readable units.
+        let result = unsafe {
+            native_profile_admission_with(Some(expected), |raw| {
+                let mut allocation = ProfileTestBuffer {
+                    units,
+                    drops: drops.clone(),
+                };
+                *raw = windows_core::PWSTR(if null {
+                    std::ptr::null_mut()
+                } else {
+                    allocation.units.as_mut_ptr()
+                });
+                (succeeded, allocation)
+            })
+        };
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        result
+    }
+
+    #[cfg(all(debug_assertions, windows))]
+    #[test]
+    fn native_profile_expected_requires_the_paired_bounded_absolute_input() {
+        use std::os::windows::ffi::OsStringExt;
+        use tauri::utils::config::{AppDirectoriesOverride, AppDirectoryOverrides};
+        let expected = std::path::PathBuf::from(r"C:\private\profile");
+        let mut config = tauri::utils::config::Config::default();
+        config.app.app_directories_override =
+            Some(AppDirectoriesOverride::Directories(AppDirectoryOverrides {
+                local_data: Some(expected.clone()),
+                ..Default::default()
+            }));
+        assert_eq!(
+            expected_native_profile(&config, Some(expected.clone().into_os_string())),
+            Some(expected)
+        );
+        for input in [
+            None,
+            Some("relative".into()),
+            Some(r"C:\different\profile".into()),
+        ] {
+            assert_eq!(expected_native_profile(&config, input), None);
+        }
+        config.app.app_directories_override =
+            Some(AppDirectoriesOverride::Directories(AppDirectoryOverrides {
+                local_data: Some(r"C:\private\profile".into()),
+                data: Some(r"C:\other".into()),
+                ..Default::default()
+            }));
+        assert!(expected_native_profile(&config, Some(r"C:\private\profile".into())).is_none());
+        for invalid in [
+            std::path::PathBuf::from("relative"),
+            std::path::PathBuf::from(std::ffi::OsString::from_wide(&[67, 58, 92, 0, 88])),
+        ] {
+            config.app.app_directories_override =
+                Some(AppDirectoriesOverride::Directories(AppDirectoryOverrides {
+                    local_data: Some(invalid.clone()),
+                    ..Default::default()
+                }));
+            assert!(expected_native_profile(&config, Some(invalid.into_os_string())).is_none());
+        }
+        config.app.app_directories_override =
+            Some(AppDirectoriesOverride::Root(r"C:\private\profile".into()));
+        assert!(expected_native_profile(&config, Some(r"C:\private\profile".into())).is_none());
+        config.app.app_directories_override = None;
+        assert!(expected_native_profile(&config, Some(r"C:\private\profile".into())).is_none());
+        let oversized =
+            std::path::PathBuf::from(format!("C:\\{}", "x".repeat(PROFILE_PATH_MAX_UTF16)));
+        config.app.app_directories_override =
+            Some(AppDirectoriesOverride::Directories(AppDirectoryOverrides {
+                local_data: Some(oversized.clone()),
+                ..Default::default()
+            }));
+        assert!(expected_native_profile(&config, Some(oversized.into_os_string())).is_none());
+    }
+
+    #[cfg(all(debug_assertions, windows))]
+    #[test]
+    fn native_profile_getter_results_keep_the_owner_on_all_returns() {
+        let expected = std::path::Path::new(r"C:\private\profile");
+        for (actual, result) in [
+            (r"C:\private\profile", NativeProfileAdmission::Match),
+            (r"C:\private\other", NativeProfileAdmission::Mismatch),
+            (r"C:\private\PROFILE", NativeProfileAdmission::Mismatch),
+            (r"\\?\C:\private\profile", NativeProfileAdmission::Mismatch),
+            ("relative", NativeProfileAdmission::Unknown),
+            ("", NativeProfileAdmission::Unknown),
+        ] {
+            let units = actual.encode_utf16().chain(Some(0)).collect();
+            assert_eq!(
+                profile_test_observation(expected, units, true, false),
+                result
+            );
+        }
+        let units = r"C:\private\profile"
+            .encode_utf16()
+            .chain(Some(0))
+            .collect::<Vec<_>>();
+        // Includes an allocated, nonnull output with HRESULT failure.
+        assert_eq!(
+            profile_test_observation(expected, units.clone(), false, false),
+            NativeProfileAdmission::Unknown
+        );
+        assert_eq!(
+            profile_test_observation(expected, units, true, true),
+            NativeProfileAdmission::Unknown
+        );
+        // SAFETY: Missing/invalid expected input returns without invoking the getter.
+        unsafe {
+            assert_eq!(
+                native_profile_admission_with::<()>(None, |_| panic!("must not query")),
+                NativeProfileAdmission::Unknown
+            );
+            assert_eq!(
+                native_profile_admission_with::<()>(
+                    Some(std::path::Path::new("relative")),
+                    |_| panic!("must not query")
+                ),
+                NativeProfileAdmission::Unknown
+            );
+        }
+    }
+
+    #[cfg(all(debug_assertions, windows))]
+    #[test]
+    fn native_profile_path_read_is_bounded_and_preserves_native_utf16() {
+        use std::os::windows::ffi::OsStringExt;
+        let mut units = "C:\\".encode_utf16().collect::<Vec<_>>();
+        units.resize(PROFILE_PATH_MAX_UTF16 - 1, b'x' as u16);
+        let expected = std::path::PathBuf::from(std::ffi::OsString::from_wide(&units));
+        units.push(0);
+        assert_eq!(
+            profile_test_observation(&expected, units, true, false),
+            NativeProfileAdmission::Match
+        );
+        assert_eq!(
+            profile_test_observation(
+                &expected,
+                vec![b'x' as u16; PROFILE_PATH_MAX_UTF16],
+                true,
+                false
+            ),
+            NativeProfileAdmission::Unknown
+        );
+        let mut over = vec![b'x' as u16; PROFILE_PATH_MAX_UTF16];
+        over.push(0);
+        assert_eq!(
+            profile_test_observation(&expected, over, true, false),
+            NativeProfileAdmission::Unknown
+        );
+        let mut native = "C:\\private\\".encode_utf16().collect::<Vec<_>>();
+        native.push(0xd800);
+        let expected = std::path::PathBuf::from(std::ffi::OsString::from_wide(&native));
+        native.push(0);
+        assert_eq!(
+            profile_test_observation(&expected, native.clone(), true, false),
+            NativeProfileAdmission::Match
+        );
+        let changed_unit = native.len() - 2;
+        native[changed_unit] = 0xd801;
+        assert_eq!(
+            profile_test_observation(&expected, native, true, false),
+            NativeProfileAdmission::Mismatch
+        );
+    }
+
+    #[cfg(all(debug_assertions, windows))]
+    #[test]
+    fn native_profile_receipt_is_bounded_and_observer_failure_stays_unknown() {
+        let records = std::sync::Mutex::new(Vec::new());
+        for admission in [
+            NativeProfileAdmission::Match,
+            NativeProfileAdmission::Mismatch,
+            NativeProfileAdmission::Unknown,
+        ] {
+            emit_native_profile_receipt(
+                Some(u16::MAX),
+                || admission,
+                |record| {
+                    assert!(record.len() <= 256);
+                    assert!(record.is_ascii());
+                    assert!(!record.contains('\n'));
+                    records.lock().unwrap().push(record.to_owned());
+                },
+            );
+        }
+        let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        emit_native_profile_receipt(
+            None,
+            || {
+                let _allocation = ProfileTestBuffer {
+                    units: vec![0],
+                    drops: drops.clone(),
+                };
+                panic!("getter unavailable");
+            },
+            |record| records.lock().unwrap().push(record.to_owned()),
+        );
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        let records = records.lock().unwrap();
+        assert_eq!(records.len(), 4);
+        assert!(records[0].ends_with("admission=match"));
+        assert!(records[1].ends_with("admission=mismatch"));
+        assert!(records[2].ends_with("admission=unknown"));
+        assert!(records[3].ends_with("configured_api_cdp=unknown admission=unknown"));
+        emit_native_profile_receipt(
+            None,
+            || NativeProfileAdmission::Unknown,
+            |_| panic!("logger unavailable"),
         );
     }
 
