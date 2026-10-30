@@ -6,6 +6,7 @@ export const CODE_JOBS = [
   "hydrate-lfs",
   "style",
   "rust",
+  "unified-state-fixture",
   "typescript-tests",
   "desktop-tests",
   "contract-validation",
@@ -318,7 +319,7 @@ export function select(paths, base, head) {
     ]),
   );
   return {
-    version: 2,
+    version: 3,
     base,
     head,
     pathCount: paths.length,
@@ -363,7 +364,7 @@ export function validateSelection(value) {
     "selection",
   );
   check(
-    value.version === 2 && sha(value.base) && sha(value.head),
+    value.version === 3 && sha(value.base) && sha(value.head),
     "Unknown selector version or invalid revisions",
   );
   check(
@@ -387,6 +388,13 @@ export function validateSelection(value) {
       );
     }
   }
+  check(
+    !(
+      value.lanes["typescript-tests"].selected ||
+      value.lanes["contract-validation"].selected
+    ) || value.lanes["unified-state-fixture"].selected,
+    "Selected fixture consumers require the serialization producer",
+  );
   return value;
 }
 

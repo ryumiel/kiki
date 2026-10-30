@@ -300,6 +300,43 @@ used only for portable adapter tests. The remaining Linux workload, independent
 fixture producer and prebuilt peer delivery stay with #385; this feature
 boundary alone does not retire Windows tests or complete that migration.
 
+### Portable Linux preparation tools
+
+`node scripts/collect-linux-portable.mjs` collects an inventory on an actual
+Linux x86_64 host from a clean committed checkout. It selects core, API, DCS,
+speech, runtime, tools, test-util and headless explicitly without default
+features. It retains Cargo compiler records, every declared test harness's
+actual list and outcomes, resolved workspace features, doctests, the explicit
+Rust/Rio fallback integration, existing standalone Linux platform units,
+normal CLI/headless lifecycles and the deterministic two-process simulation.
+Install Rio dependencies before collection. Compiler output uses a fresh target
+directory with wrappers unset; dependency-cache presence is recorded separately.
+Each command has a bounded deadline and owned process-group cleanup.
+
+Reports under `target/ci/linux-portable-*/` always have `laneQualified:false`.
+Collection does not establish fixed accepted inventory, discharge unresolved
+native-source ownership or promote a required job. Existing `platform.rs` tests
+prove their own assertions; they do not exercise desktop bootstrap configuration,
+tray/window effects or native client transport. Current-source Linux execution
+and independent inventory/native-boundary review remain necessary before a
+separate qualification can replace Windows coverage. Development profile
+lifecycles do not establish Linux release qualification. The separate Linux
+Release controller calls the same product producer and lifecycle APIs with
+explicit `release` profile, a fresh target and exclusive receipt allocation,
+retaining compiler logs and selected products alongside the Core library build.
+
+`node rio/scripts/unified-state-artifact.cjs produce` is the independent Linux
+serialization producer helper. It requires repository/run/attempt context plus
+`KIKI_FIXTURE_EXPECTED_CHECKOUT` from the independently selected checkout and
+runs the exact API fixture test with no default features. The helper checks its
+successful named-test outcome and writes the payload's provenance alongside it.
+`verify` and Rio artifact mode validate the fixed producer configuration, current
+schema identities and payload hash against independent consumer expectations.
+They fail on missing or mismatched input without regeneration. The dedicated
+`unified-state-fixture` job uploads the verified pair. Consumers download its
+immutable artifact ID and independently check its run/attempt name, configuration,
+checkout, schema identities and payload digest before testing.
+
 ### Current enforcement and resource observations
 
 Read-only GitHub checks on 2026-10-29 found no required status-check or independent
@@ -406,9 +443,11 @@ execution remain acceptance evidence, separate from local fixture simulations.
 select (Ubuntu, 5 min) → all selected correctness jobs
 hydrate-lfs (Ubuntu, 5 min)
   ├── rust (GitHub-hosted Windows, 50 min)
-  │     ├── typescript-tests (Ubuntu, 10 min)
-  │     ├── contract-validation (Ubuntu, 10 min)
   └── desktop-tests (Ubuntu, 10 min)
+
+unified-state-fixture (Ubuntu, 15 min; needs select)
+  ├── typescript-tests (Ubuntu, 15 min)
+  └── contract-validation (Ubuntu, 15 min)
 
 style (Ubuntu, 10 min)
 desktop-ipc-boundary (Ubuntu, 5 min)
@@ -422,12 +461,15 @@ Manual RC → both heavy platforms + Linux portable Release → Release Qualific
 
 - `hydrate-lfs` populates the shared LFS cache before every LFS-consuming job.
 - `rust` runs Clippy, Rust tests, the OpenXR smoke test, the CLI build,
-  and the Core ↔ Rio IPC smoke test in one job. Its required fixture upload
-  publishes `unified-state-fixture` from the current run for one day.
-- `typescript-tests` and `contract-validation` run after `rust`, download that
-  artifact into `contracts/fixtures/`, and use artifact mode for fixture
-  consumers. A failed Rust job or missing artifact blocks consumption; neither
-  Linux job regenerates the fixture.
+  and the Core ↔ Rio IPC smoke test in one job.
+- `unified-state-fixture` runs the portable serialization producer independently
+  of Windows. Its artifact binds the current run, attempt, checkout, schemas and
+  fixed no-default-features configuration.
+- `typescript-tests` and `contract-validation` require that producer, download by
+  immutable artifact ID, and verify provenance before artifact-mode consumption.
+  Missing or mismatched evidence fails without regeneration. TypeScript tests
+  prepare a matching no-default-features Core peer before Vitest workers start.
+  Code Gate directly requires the producer whenever either consumer is selected.
 - Native desktop E2E is outside this ordinary job graph. Its independent
   qualification has no `rust` prerequisite and fails when requested work fails.
 - `desktop-tests` runs separate TypeScript, unit-test, and frontend production
@@ -451,7 +493,7 @@ old path and added new path participate. Enumeration is limited to 10,000 paths
 and 2 MiB; missing/zero/unavailable base, empty or truncated output, command
 failure and exceeded bounds fail selection. They never mean documentation-only.
 
-Schema version 2 records revisions, path count and explicit booleans/reasons for
+Schema version 3 records revisions, path count and explicit booleans/reasons for
 every known correctness job and audit surface. The
 [selector source](../../scripts/ci-policy.mjs) defines accepted input classes.
 Conservative selection retains correctness/native coverage when inputs are
@@ -884,5 +926,5 @@ LFS-consuming jobs restore it. See
 | `sccache` for Rust compilation caching | The historical review rejected it without recording a Kiki benchmark. The upstream concerns are distinct: [issue #218](https://github.com/Mozilla-Actions/sccache-action/issues/218) requests skipping the action's binary download; [issue #238](https://github.com/Mozilla-Actions/sccache-action/issues/238) reports cache upload-rate limits and cache thrashing. Neither issue measures Kiki's performance. |
 | Strip `target/clippy` or shared `target/dev` from the hosted cache | Rejected under the historical hosted strategy because it forced warm-run recompilation in the most expensive Windows steps. |
 | Keep a standalone IPC smoke Windows job | The extra LFS restore and artifact hop outweighed the isolation benefit. |
-| Keep `typescript-tests` independent of `rust` | TypeScript tests consume the fixture generated in the current Rust run. Independence would leave no artifact to consume or require prohibited Linux regeneration. |
+| Keep fixture production inside Windows `rust` | The dedicated portable producer now supplies immutable current-run provenance to both consumers without waiting for the broad Windows workload. |
 | Merge `typescript-tests` and `contract-validation` | Both consume the current-run fixture, but separate jobs preserve their distinct package checks: TypeScript tests versus codegen, schema, and focused integration validation. |

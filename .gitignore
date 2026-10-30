@@ -65,3 +65,6 @@ contracts/fixtures/unified-state-full.json
 /logs/ipc-qualification-*/
 /logs/openxr-smoke-*/
 /logs/openxr-qualification-*/
+
+# Current-run serialization producer metadata (never a dependency cache input)
+contracts/fixtures/unified-state-provenance.json

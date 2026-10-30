@@ -11,9 +11,9 @@ import {
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import portableProducts from "../rio/scripts/prepare-portable-products.cjs";
 import buildEvidence from "./apple-build-evidence.cjs";
 import { runOwnedCommand } from "./apple-command.mjs";
-import { nativeSmoke } from "./apple-native-smoke.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -88,6 +88,7 @@ export async function qualifyRelease(platform, output, operations = {}) {
     CARGO_TERM_COLOR: "never",
     RUSTC_WRAPPER: "",
     RUSTC_WORKSPACE_WRAPPER: "",
+    KIKI_PORTABLE_PRODUCTS_MANIFEST: join(output, "portable-products.json"),
   };
   for (const name of Object.keys(env))
     if (/(API_KEY|TOKEN|SECRET|PASSWORD)/i.test(name)) delete env[name];
@@ -202,31 +203,30 @@ export async function qualifyRelease(platform, output, operations = {}) {
     );
     await run("declared-toolchain", "npm", ["run", "validate:toolchain"]);
     await run("rustc", "rustc", ["-vV"]);
-    await build(
-      "cli-headless",
-      "cargo",
-      [
-        "build",
-        "--locked",
-        "--release",
-        ...(platform === "linux"
-          ? ["--target", "x86_64-unknown-linux-gnu", "--no-default-features"]
-          : []),
-        "-p",
-        "kiki-tools",
-        "--bin",
-        "kiki-cli",
-        "-p",
-        "kiki-headless",
-        "--bin",
-        "kiki-headless",
-        "--message-format=json",
-      ],
-      [
-        { name: "kiki-cli", kind: "bin" },
-        { name: "kiki-headless", kind: "bin" },
-      ],
-    );
+    if (platform !== "linux") {
+      await build(
+        "cli-headless",
+        "cargo",
+        [
+          "build",
+          "--locked",
+          "--release",
+          "-p",
+          "kiki-tools",
+          "--bin",
+          "kiki-cli",
+          "-p",
+          "kiki-headless",
+          "--bin",
+          "kiki-headless",
+          "--message-format=json",
+        ],
+        [
+          { name: "kiki-cli", kind: "bin" },
+          { name: "kiki-headless", kind: "bin" },
+        ],
+      );
+    }
     if (platform === "linux") {
       await build(
         "core-library",
@@ -245,16 +245,50 @@ export async function qualifyRelease(platform, output, operations = {}) {
         ],
         [{ name: "kiki_core", kind: "lib" }],
       );
-      for (const name of ["kiki-cli", "kiki-headless"]) {
-        const record = await (operations.smoke ?? nativeSmoke)({
-          name,
-          executable: join(target, "x86_64-unknown-linux-gnu/release", name),
-          diagnostics: output,
-          workspace: root,
+      const lifecycle = JSON.parse(
+        await run("portable-release", process.execPath, [
+          join(root, "scripts/linux-release-portable.mjs"),
+          join(output, "portable"),
+        ]),
+      );
+      assert.equal(lifecycle.checkout, report.checkout);
+      assert.equal(lifecycle.profile, "release");
+      assert.equal(lifecycle.target, "x86_64-unknown-linux-gnu");
+      assert.deepEqual(
+        lifecycle.records.map((record) => record.name),
+        ["kiki-cli", "kiki-headless"],
+      );
+      assert(lifecycle.records.every((record) => record.success === true));
+      const selected = (
+        operations.verifyPortableProducts ??
+        portableProducts.verifyPortableProducts
+      )({ root, env, profile: "release" });
+      assert.deepEqual(
+        selected.map((product) => product.name),
+        ["kiki-cli", "kiki-headless"],
+      );
+      mkdirSync(join(output, "products"), { recursive: true });
+      for (const product of selected) {
+        const retained = `products/portable-${product.name}`;
+        cpSync(product.executable, join(output, retained), {
+          errorOnExist: true,
+          force: false,
         });
-        report.smokes.push(record);
-        save();
+        report.artifacts.push({
+          name: product.name,
+          kind: "bin",
+          test: false,
+          path: product.executable,
+          retained,
+          profile: { test: false, opt_level: product.optLevel },
+          features: product.features,
+          package: product.packageId,
+          bytes: statSync(product.executable).size,
+          sha256: product.sha256,
+        });
       }
+      report.smokes.push(...lifecycle.records);
+      save();
     } else {
       const tauri = ["exec", "--prefix", "desktop", "--", "tauri"];
       await build(

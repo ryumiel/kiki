@@ -461,8 +461,9 @@
         "kiki-dcs",
         "kiki-speech",
         "kiki-runtime",
-        "kiki-headless",
-        "kiki-test-util"
+        "kiki-tools",
+        "kiki-test-util",
+        "kiki-headless"
       ],
       "defaultFeatures": false,
       "enabledFeatures": [],
@@ -1042,7 +1043,7 @@
       "requiredFamilies": [],
       "evidence": {
         "state": "pending",
-        "reason": "Pending explicit portable harness inventories and actual Linux evidence; tools feature-interface decision remains unapproved."
+        "reason": "Pending independently reviewed actual Linux harness inventory/outcomes and unresolved Tauri-dependent Linux conditional ownership. Tools forwarding is approved and included; no collection alone qualifies this lane."
       }
     },
     {

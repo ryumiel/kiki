@@ -129,15 +129,45 @@ for (const fault of [
   });
 }
 
-for (const failedSmoke of [false, true]) {
-  test(`Linux Release preserves explicit portable features and actual product smokes (${failedSmoke ? "failure" : "success"})`, async (t) => {
+for (const fault of [
+  "none",
+  "smoke",
+  "checkout",
+  "profile",
+  "target",
+  "receipt",
+]) {
+  test(`Linux Release reuses portable product custody and matching lifecycle (${fault})`, async (t) => {
     const allocation = mkdtempSync(join(tmpdir(), "kiki-linux-release-"));
     t.after(() => rmSync(allocation, { recursive: true, force: true }));
-    const output = join(allocation, "attempt"),
-      smoked = [];
-    const run = async (name, _command, args, env) => {
+    const output = join(allocation, "attempt");
+    let verified = false;
+    const run = async (name, command, args, env) => {
       if (name === "checkout") return "a".repeat(40);
-      if (["cli-headless", "core-library"].includes(name)) {
+      if (name === "portable-release") {
+        assert.equal(command, process.execPath);
+        assert(args[0].endsWith("/scripts/linux-release-portable.mjs"));
+        assert.equal(args[1], join(output, "portable"));
+        assert.equal(
+          env.KIKI_PORTABLE_PRODUCTS_MANIFEST,
+          join(output, "portable-products.json"),
+        );
+        if (fault === "smoke")
+          throw new Error("injected native startup failure");
+        return JSON.stringify({
+          checkout: (fault === "checkout" ? "b" : "a").repeat(40),
+          profile: fault === "profile" ? "dev" : "release",
+          target:
+            fault === "target"
+              ? "aarch64-apple-darwin"
+              : "x86_64-unknown-linux-gnu",
+          records: ["kiki-cli", "kiki-headless"].map((name) => ({
+            name,
+            success: true,
+          })),
+        });
+      }
+      if (name === "core-library") {
         assert(
           args.includes("--release") &&
             args.includes("--locked") &&
@@ -147,63 +177,72 @@ for (const failedSmoke of [false, true]) {
           args[args.indexOf("--target") + 1],
           "x86_64-unknown-linux-gnu",
         );
-        const products =
-          name === "core-library"
-            ? ["kiki_core"]
-            : ["kiki-cli", "kiki-headless"];
+        const path = join(
+          env.CARGO_TARGET_DIR,
+          "x86_64-unknown-linux-gnu/release/kiki_core",
+        );
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, "core");
         return (
-          products
-            .map((product) => {
-              const path = join(
-                env.CARGO_TARGET_DIR,
-                "x86_64-unknown-linux-gnu/release",
-                product,
-              );
-              mkdirSync(dirname(path), { recursive: true });
-              writeFileSync(path, "product");
-              return JSON.stringify({
-                reason: "compiler-artifact",
-                package_id: product,
-                target: {
-                  name: product,
-                  kind: [product === "kiki_core" ? "lib" : "bin"],
-                },
-                profile: { test: false, opt_level: "3" },
-                executable: product === "kiki_core" ? null : path,
-                filenames: [path],
-                features: [],
-              });
-            })
-            .join("\n") +
-          `\n${JSON.stringify({ reason: "build-finished", success: true })}`
+          JSON.stringify({
+            reason: "compiler-artifact",
+            package_id: "core",
+            target: { name: "kiki_core", kind: ["lib"] },
+            profile: { test: false, opt_level: "3" },
+            executable: null,
+            filenames: [path],
+            features: [],
+          }) +
+          "\n" +
+          JSON.stringify({ reason: "build-finished", success: true })
         );
       }
+      assert.notEqual(
+        name,
+        "cli-headless",
+        "Linux must use the shared portable producer",
+      );
       return "";
     };
-    const smoke = async (input) => {
-      assert.equal(
-        input.executable,
-        join(output, "target/x86_64-unknown-linux-gnu/release", input.name),
-      );
-      smoked.push(input.name);
-      if (failedSmoke) throw new Error("injected native startup failure");
-      return {
-        name: input.name,
-        success: true,
-        authenticatedReadiness: true,
-        cleanup: "owned group absent",
-      };
+    const verifyPortableProducts = ({ env, profile }) => {
+      assert.equal(profile, "release");
+      verified = true;
+      if (fault === "receipt")
+        throw new Error("injected stale portable receipt");
+      return ["kiki-cli", "kiki-headless"].map((name) => {
+        const executable = join(
+          env.CARGO_TARGET_DIR,
+          "x86_64-unknown-linux-gnu/release",
+          name,
+        );
+        writeFileSync(executable, "product");
+        return {
+          name,
+          executable,
+          packageId: name,
+          features: [],
+          optLevel: "3",
+          sha256: "fixture-digest",
+        };
+      });
     };
-    const result = qualifyRelease("linux", output, { run, smoke });
-    if (failedSmoke) await assert.rejects(result, /injected/);
+    const result = qualifyRelease("linux", output, {
+      run,
+      verifyPortableProducts,
+    });
+    if (fault !== "none") await assert.rejects(result);
     else {
       const report = await result;
-      assert(report.completed);
-      assert.deepEqual(smoked, ["kiki-cli", "kiki-headless"]);
+      assert(report.completed && verified);
+      assert.equal(report.artifacts.length, 3);
+      assert.deepEqual(
+        report.smokes.map((record) => record.name),
+        ["kiki-cli", "kiki-headless"],
+      );
     }
     assert.equal(
       JSON.parse(readFileSync(join(output, "report.json"), "utf8")).completed,
-      !failedSmoke,
+      fault === "none",
     );
   });
 }

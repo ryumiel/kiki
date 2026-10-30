@@ -48,9 +48,15 @@ separately proves the queue, executor and serialized UDP command path.
 npm test -- ipc-chain.test.ts
 ```
 
-Cargo and the Rust workspace prerequisites are required. The helper builds the private
-runtime test executable, waits for a bounded readiness record, and closes stdin and waits
-for child shutdown on teardown. Connection handlers are signalled and joined. Readiness,
+Cargo and the Rust workspace prerequisites are required. Vitest session setup
+prebuilds the private runtime test executable once, before selected E2E suites
+start their test timeouts. Focused unit suites require no peer build. CI can run
+`node rio/scripts/prepare-core-peer.cjs` from the repository root first and set
+`KIKI_RIO_E2E_PEER_MANIFEST` to the resulting `target/ci/rio-peer.json`; an explicit
+manifest is verified without regeneration. The per-test helper verifies the
+checkout, host/toolchain, target directory, features and executable digest, then
+launches the recorded executable without invoking Cargo. It waits for a bounded
+readiness record, closes stdin and waits for child shutdown on teardown. Connection handlers are signalled and joined. Readiness,
 authentication and child-exit failures are test failures; there is no availability skip.
 
 For deliberate live IPC qualification only, set `KIKI_E2E_LIVE_CORE=1` together with an

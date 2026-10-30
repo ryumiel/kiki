@@ -1,0 +1,533 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
+import os from "node:os";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { runOwnedCommand } from "./apple-command.mjs";
+import {
+  collectWorkspaceFeatures,
+  loadOwnership,
+  validateOwnership,
+} from "./ci-coverage.mjs";
+import {
+  allocateJobData,
+  assertNativeWorkspaceAvailable,
+} from "./ci-native-workspace.mjs";
+
+export const PORTABLE_PACKAGES = Object.freeze([
+  "kiki-core",
+  "kiki-api",
+  "kiki-dcs",
+  "kiki-speech",
+  "kiki-runtime",
+  "kiki-tools",
+  "kiki-test-util",
+  "kiki-headless",
+]);
+export const FALLBACK_INTEGRATION =
+  "rio_audio_sender::tests::fallback_authenticated_sender_reaches_real_rio_transport";
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const sha256 = (value) => createHash("sha256").update(value).digest("hex");
+const targetKey = (p, t) => `${p}/${[...t.kind].sort().join("+")}/${t.name}`;
+
+export function parseInventory(stdout) {
+  const names = stdout.split(/\r?\n/).flatMap((line) => {
+    const match = line.match(/^(.+): test$/);
+    return match ? [match[1]] : [];
+  });
+  assert.equal(
+    new Set(names).size,
+    names.length,
+    "Duplicate harness test identity",
+  );
+  const summaries = [...stdout.matchAll(/^(\d+) tests?, (\d+) benchmarks?$/gm)];
+  assert.equal(
+    summaries.length,
+    1,
+    "Missing/mixed harness inventory completion",
+  );
+  assert.equal(
+    Number(summaries[0][1]),
+    names.length,
+    "Truncated harness inventory",
+  );
+  assert.equal(
+    Number(summaries[0][2]),
+    0,
+    "Benchmark execution is not collected",
+  );
+  return names.sort();
+}
+export function parseOutcomes(stdout, inventory) {
+  const outcomes = Object.create(null);
+  for (const line of stdout.split(/\r?\n/)) {
+    const match = line.match(/^test (.+) \.\.\. (ok|ignored(?:, .*)?|FAILED)$/);
+    if (!match) continue;
+    assert(!Object.hasOwn(outcomes, match[1]), "Duplicate harness outcome");
+    outcomes[match[1]] = match[2].startsWith("ignored") ? "ignored" : match[2];
+  }
+  assert.deepEqual(
+    Object.keys(outcomes).sort(),
+    [...inventory].sort(),
+    "Missing/unknown harness outcome",
+  );
+  assert(
+    Object.values(outcomes).every((o) => o === "ok" || o === "ignored"),
+    "Failed harness outcome",
+  );
+  const summaries = [
+    ...stdout.matchAll(
+      /^test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored;.*$/gm,
+    ),
+  ];
+  assert.equal(summaries.length, 1, "Missing/mixed harness completion");
+  const [passed, failed, ignored] = summaries[0].slice(1).map(Number);
+  assert.equal(failed, 0);
+  assert.equal(
+    passed,
+    Object.values(outcomes).filter((v) => v === "ok").length,
+  );
+  assert.equal(
+    ignored,
+    Object.values(outcomes).filter((v) => v === "ignored").length,
+  );
+  return outcomes;
+}
+export function selectHarnesses(messages, metadata) {
+  const records = messages
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+  const finished = records.filter((r) => r.reason === "build-finished");
+  assert(
+    finished.length === 1 &&
+      finished[0].success === true &&
+      records.at(-1) === finished[0],
+    "Incomplete/mixed portable test build",
+  );
+  const packages = metadata.packages.filter(
+    (p) =>
+      metadata.workspace_members.includes(p.id) &&
+      PORTABLE_PACKAGES.includes(p.name),
+  );
+  assert.equal(
+    packages.length,
+    PORTABLE_PACKAGES.length,
+    "Missing selected portable package",
+  );
+  const expected = packages.flatMap((p) =>
+    p.targets
+      .filter(
+        (t) =>
+          t.test &&
+          t.kind.some((k) => ["lib", "bin", "test"].includes(k)) &&
+          !t["required-features"]?.length,
+      )
+      .map((t) => ({ p, t })),
+  );
+  const actual = records.filter(
+    (r) =>
+      r.reason === "compiler-artifact" &&
+      r.profile?.test &&
+      packages.some((p) => p.id === r.package_id),
+  );
+  assert.equal(
+    actual.length,
+    expected.length,
+    "Missing/extra portable harness target",
+  );
+  return expected
+    .map(({ p, t }) => {
+      const matches = actual.filter(
+        (a) =>
+          a.package_id === p.id &&
+          a.target.name === t.name &&
+          JSON.stringify(a.target.kind) === JSON.stringify(t.kind),
+      );
+      assert.equal(matches.length, 1, "Missing/duplicate declared test target");
+      const a = matches[0];
+      assert(typeof a.executable === "string" && isAbsolute(a.executable));
+      assert.equal(
+        a.profile.opt_level,
+        "0",
+        "Unexpected portable test profile",
+      );
+      assert.deepEqual(a.features, [], "Unexpected selected portable features");
+      return {
+        package: p.name,
+        cargoTarget: {
+          package: p.name,
+          name: t.name,
+          kind: t.kind,
+          test: t.test,
+          doctest: t.doctest,
+          requiredFeatures: t["required-features"] || [],
+        },
+        executable: a.executable,
+        compiler: a,
+      };
+    })
+    .sort((a, b) =>
+      targetKey(a.package, a.cargoTarget).localeCompare(
+        targetKey(b.package, b.cargoTarget),
+      ),
+    );
+}
+
+// Collection intentionally supplies no lane qualification. Fixed expectations
+// and unresolved native ownership must be independently reviewed before a
+// separate current-source run can establish the required Linux result.
+export async function collectLinuxPortable(workspace = root) {
+  assert.equal(
+    process.platform,
+    "linux",
+    "Linux inventory requires actual Linux execution",
+  );
+  assert.equal(
+    process.arch,
+    "x64",
+    "Linux inventory requires the declared x86_64 target",
+  );
+  assert(
+    !process.env.RUSTC_WRAPPER && !process.env.RUSTC_WORKSPACE_WRAPPER,
+    "No-wrapper baseline requires compiler wrappers unset",
+  );
+  assertNativeWorkspaceAvailable(workspace);
+  assert.equal(
+    execFileSync("git", ["status", "--porcelain", "--untracked-files=normal"], {
+      cwd: workspace,
+      encoding: "utf8",
+    }).trim(),
+    "",
+    "Inventory collection requires a clean committed candidate",
+  );
+  const parent = join(workspace, "target/ci");
+  mkdirSync(parent, { recursive: true });
+  const output = mkdtempSync(join(parent, "linux-portable-"));
+  const compilerTarget = mkdtempSync(join(os.tmpdir(), "kiki-linux-target-"));
+  const data = allocateJobData(workspace, "rust");
+  const env = {
+    ...process.env,
+    CARGO_TARGET_DIR: compilerTarget,
+    CARGO_INCREMENTAL: "0",
+    KIKI_DATA_DIR: data.dataPath,
+  };
+  const checkout = execFileSync("git", ["rev-parse", "HEAD"], {
+    cwd: workspace,
+    encoding: "utf8",
+  }).trim();
+  if (env.GITHUB_ACTIONS === "true")
+    assert.equal(
+      checkout,
+      env.KIKI_LINUX_EXPECTED_CHECKOUT,
+      "Linux checkout differs from selected context",
+    );
+  const report = {
+    version: 1,
+    configuration: "linux-portable-coverage",
+    checkout,
+    target: "x86_64-unknown-linux-gnu",
+    profile: "test",
+    packages: [...PORTABLE_PACKAGES],
+    defaultFeatures: false,
+    enabledFeatures: [],
+    laneQualified: false,
+    collection: "incomplete",
+    runner: {
+      platform: os.platform(),
+      architecture: os.arch(),
+      release: os.release(),
+      cpus: os.cpus().length,
+      node: process.version,
+      environment: env.RUNNER_ENVIRONMENT || null,
+      image: env.ImageOS || null,
+    },
+    compilerTarget,
+    compilerTargetInitiallyEmpty: true,
+    compilerWrapper: null,
+    dependencyCache: {
+      restoreRequested: false,
+      registryPresentBefore: existsSync(
+        join(env.CARGO_HOME || join(os.homedir(), ".cargo"), "registry/src"),
+      ),
+      gitPresentBefore: existsSync(
+        join(env.CARGO_HOME || join(os.homedir(), ".cargo"), "git/db"),
+      ),
+    },
+    steps: [],
+    harnesses: [],
+  };
+  const reportFile = join(output, "report.json");
+  const save = () =>
+    writeFileSync(reportFile, JSON.stringify(report, null, 2) + "\n");
+  async function run(name, executable, args, timeoutMs = 600_000) {
+    const step = {
+      name,
+      command: [executable, ...args],
+      success: false,
+      startedAt: new Date().toISOString(),
+    };
+    report.steps.push(step);
+    save();
+    const start = performance.now();
+    try {
+      const stdout = await runOwnedCommand(executable, args, {
+        cwd: workspace,
+        env,
+        stdoutPath: join(output, `${name}.stdout.log`),
+        stderrPath: join(output, `${name}.stderr.log`),
+        timeoutMs,
+      });
+      step.success = true;
+      return stdout;
+    } finally {
+      step.elapsedMs = performance.now() - start;
+      save();
+    }
+  }
+  try {
+    report.rustc = await run("rustc", "rustc", ["--version", "--verbose"]);
+    assert(/^host: x86_64-unknown-linux-gnu\r?$/m.test(report.rustc));
+    report.npm = (await run("npm", "npm", ["--version"])).trim();
+    // Resolve only metadata first; this may fetch declared registry index data,
+    // never a target/compiler cache. The guard then runs offline against it.
+    await run("metadata", "cargo", [
+      "metadata",
+      "--locked",
+      "--no-deps",
+      "--format-version",
+      "1",
+    ]);
+    const context = loadOwnership(workspace);
+    report.ownership = validateOwnership(
+      context.manifest,
+      context.metadata,
+      context.sources,
+    );
+    const packageArgs = PORTABLE_PACKAGES.flatMap((p) => ["-p", p]);
+    const selection = [
+      "--locked",
+      "--target",
+      report.target,
+      ...packageArgs,
+      "--no-default-features",
+    ];
+    await run("clippy", "cargo", [
+      "clippy",
+      ...selection,
+      "--all-targets",
+      "--",
+      "-D",
+      "warnings",
+    ]);
+    const compiled = await run("test-build", "cargo", [
+      "test",
+      ...selection,
+      "--no-run",
+      "--message-format=json",
+    ]);
+    report.resolvedWorkspaceFeatures = collectWorkspaceFeatures(
+      compiled,
+      context.metadata,
+    );
+    assert(
+      !report.resolvedWorkspaceFeatures.some((r) =>
+        r.features.some((f) =>
+          ["audio-hardware", "gamepad", "vosk-recognition"].includes(f),
+        ),
+      ),
+      "Hardware feature escaped portable selection",
+    );
+    const harnesses = selectHarnesses(compiled, context.metadata);
+    for (let index = 0; index < harnesses.length; index++) {
+      const h = harnesses[index];
+      const executablePath = relative(
+        realpathSync(compilerTarget),
+        realpathSync(h.executable),
+      );
+      assert(
+        !isAbsolute(executablePath) &&
+          !executablePath.startsWith("..") &&
+          executablePath.startsWith(`${report.target}/debug/`),
+        "Harness outside selected compiler target/profile",
+      );
+      const executableSha256 = sha256(readFileSync(h.executable));
+      const inventory = parseInventory(
+        await run(
+          `list-${index}`,
+          h.executable,
+          ["--list", "--format", "terse"],
+          30_000,
+        ),
+      );
+      const outcomes = parseOutcomes(
+        await run(
+          `test-${index}`,
+          h.executable,
+          ["--format", "pretty"],
+          180_000,
+        ),
+        inventory,
+      );
+      assert.equal(
+        sha256(readFileSync(h.executable)),
+        executableSha256,
+        "Harness changed during collection",
+      );
+      report.harnesses.push({
+        ...h,
+        executableSha256,
+        inventory,
+        outcomes,
+        classification: inventory.length
+          ? "test-execution"
+          : "compile-only-no-test-credit",
+      });
+      save();
+    }
+    const runtime = report.harnesses.find(
+      (h) => h.package === "kiki-runtime" && h.cargoTarget.kind.includes("lib"),
+    );
+    assert(
+      runtime?.inventory.includes(FALLBACK_INTEGRATION),
+      "Required Rust/Rio fallback integration disappeared",
+    );
+    const integration = parseOutcomes(
+      await run(
+        "fallback-integration",
+        runtime.executable,
+        [FALLBACK_INTEGRATION, "--ignored", "--exact", "--format", "pretty"],
+        90_000,
+      ),
+      [FALLBACK_INTEGRATION],
+    );
+    assert.equal(integration[FALLBACK_INTEGRATION], "ok");
+    report.explicitFallbackIntegration = {
+      test: FALLBACK_INTEGRATION,
+      outcomes: integration,
+    };
+    const docPackages = PORTABLE_PACKAGES.filter((name) =>
+      context.metadata.packages
+        .find((p) => p.name === name)
+        .targets.some((t) => t.doctest && t.kind.includes("lib")),
+    );
+    await run("doctests", "cargo", [
+      "test",
+      "--locked",
+      "--target",
+      report.target,
+      ...docPackages.flatMap((p) => ["-p", p]),
+      "--no-default-features",
+      "--doc",
+    ]);
+    const source = "crates/kiki-desktop/src/platform.rs";
+    const sourceBytes = readFileSync(join(workspace, source));
+    assert.equal(
+      sha256(sourceBytes),
+      sha256(
+        execFileSync("git", ["show", `${checkout}:${source}`], {
+          cwd: workspace,
+        }),
+      ),
+      "Source-unit input differs from checkout",
+    );
+    const sourceExecutable = join(compilerTarget, "kiki-linux-platform");
+    await run("platform-build", "rustc", [
+      "--test",
+      "--edition=2021",
+      "--target",
+      report.target,
+      join(workspace, source),
+      "-o",
+      sourceExecutable,
+    ]);
+    const sourceInventory = parseInventory(
+      await run("platform-list", sourceExecutable, [
+        "--list",
+        "--format",
+        "terse",
+      ]),
+    );
+    const expectedSource = context.manifest.obligations.find(
+      (o) => o.id === "linux-source-platform",
+    ).expectedTests;
+    assert.deepEqual(
+      sourceInventory,
+      [...expectedSource].sort(),
+      "Missing/extra existing Linux initialization unit",
+    );
+    const sourceOutcomes = parseOutcomes(
+      await run("platform-tests", sourceExecutable, ["--format", "pretty"]),
+      sourceInventory,
+    );
+    report.sourcePlatform = {
+      source,
+      sourceSha256: sha256(sourceBytes),
+      executableSha256: sha256(readFileSync(sourceExecutable)),
+      inventory: sourceInventory,
+      outcomes: sourceOutcomes,
+      limit:
+        "Only actual platform.rs assertions; no Tauri shell or desktop Unix adapter execution credit",
+    };
+    await run("products", "node", [
+      "rio/scripts/prepare-portable-products.cjs",
+    ]);
+    await run(
+      "lifecycles",
+      "node",
+      ["scripts/portable-lifecycle.mjs", output],
+      90_000,
+    );
+    await run(
+      "simulation",
+      "npm",
+      ["--prefix", "rio", "run", "test:simulation"],
+      180_000,
+    );
+    assert.equal(
+      execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: workspace,
+        encoding: "utf8",
+      }).trim(),
+      checkout,
+      "Linux source revision changed",
+    );
+    report.collection = "complete";
+    report.qualification =
+      "Pending independent fixed-inventory and native ownership review; collection is not qualification";
+    return { output, reportFile, report };
+  } catch (error) {
+    report.error = String(error);
+    throw error;
+  } finally {
+    report.finishedAt = new Date().toISOString();
+    save();
+  }
+}
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(resolve(process.argv[1])).href
+) {
+  assert.equal(
+    process.argv.length,
+    2,
+    "Usage: node scripts/collect-linux-portable.mjs (collection only, never lane qualification)",
+  );
+  const result = await collectLinuxPortable();
+  console.log(
+    JSON.stringify({
+      report: relative(root, result.reportFile),
+      laneQualified: false,
+      collection: result.report.collection,
+    }),
+  );
+}
