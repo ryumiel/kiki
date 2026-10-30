@@ -9,8 +9,9 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import buildEvidence from "./apple-build-evidence.cjs";
 import {
   compareContexts,
   currentContext,
@@ -263,6 +264,215 @@ export function workloadProof(platform, report, nativeEvidence = []) {
   return true;
 }
 
+export const WINDOWS_CONTROL_IDS = [
+  "windows-regressions",
+  "occupied-cdp",
+  "startup",
+  "assertion",
+  "teardown",
+  "positive",
+];
+
+export function validateWindowsControls(checkout, evidence) {
+  const { report, cache, before, after, afterPrebuild } = evidence;
+  assert.equal(report.checkout, checkout, "Hosted controls candidate differs");
+  assert.equal(report.completed, true, "Hosted controls incomplete");
+  validateDesktopPrebuild(checkout, report.prebuild);
+  assert.deepEqual(
+    report.cases.map((c) => c.id),
+    WINDOWS_CONTROL_IDS,
+    "Required hosted cases missing, reordered or duplicated",
+  );
+  for (const record of report.cases) {
+    const expected =
+      record.id === "windows-regressions"
+        ? "passed"
+        : record.id === "positive"
+          ? "positive"
+          : "expected-negative";
+    assert.equal(
+      record.outcome,
+      expected,
+      `Hosted control ${record.id} failed`,
+    );
+    if (record.id !== "windows-regressions") {
+      assert(Number.isInteger(record.exitCode));
+      assert(
+        record.id === "positive"
+          ? record.exitCode === 0
+          : record.exitCode !== 0,
+      );
+      assert.equal(
+        record.cleanup,
+        record.id === "occupied-cdp"
+          ? "refused before native root; absent data"
+          : "completed; independently observed process exit and absent data/profile",
+        "Hosted control cleanup missing",
+      );
+    }
+  }
+  assert(
+    ["available", "degraded"].includes(cache.status),
+    "Malformed cache observation",
+  );
+  if (cache.status === "degraded")
+    assert.equal(
+      cache.statistics,
+      undefined,
+      "Degraded cache cannot invent statistics",
+    );
+  else
+    assert(
+      cache.statistics &&
+        typeof cache.statistics === "object" &&
+        !Array.isArray(cache.statistics),
+    );
+  for (const disk of [before, afterPrebuild, after]) {
+    assert(
+      ["observed", "unknown"].includes(disk.status),
+      "Malformed disk observation",
+    );
+    if (disk.status === "unknown")
+      assert(typeof disk.errorCode === "string" && disk.errorCode);
+    else
+      for (const key of ["availableBytes", "totalBytes"])
+        assert(/^\d+$/.test(disk[key]));
+  }
+  assert(
+    typeof report.limitation === "string" &&
+      report.limitation.includes("No real console Ctrl+C"),
+    "Console evidence limitation missing",
+  );
+  return true;
+}
+
+export function validateDesktopPrebuild(checkout, report) {
+  assert.equal(report.checkout, checkout, "Prebuild candidate differs");
+  assert.equal(report.completed, true, "Desktop prebuild incomplete");
+  assert.equal(report.requestedProfile, "dev (default cargo build)");
+  assert.equal(
+    report.targetExistedBefore,
+    false,
+    "Cold prebuild adopted previous target output",
+  );
+  assert.equal(report.exitCode, 0);
+  assert.deepEqual(report.command, [
+    "cargo",
+    "build",
+    "--locked",
+    "-p",
+    "kiki-desktop",
+    "--bin",
+    "kiki-desktop",
+    "--message-format=json",
+  ]);
+  assert(
+    typeof report.artifact.package === "string" && report.artifact.package,
+    "Prebuild package identity missing",
+  );
+  assert.equal(report.artifact.profile.test, false);
+  assert.equal(report.artifact.profile.opt_level, "0");
+  assert(report.artifact.features.includes("default"));
+  assert.equal(
+    resolve(report.artifact.executable),
+    resolve(report.target, "debug/kiki-desktop.exe"),
+  );
+  assert.equal(resolve(report.target), resolve(report.cwd, "target"));
+  assert.match(report.rust, /^host: x86_64-pc-windows-msvc$/m);
+  assert(typeof report.cargo === "string" && report.cargo.startsWith("cargo "));
+  assert.equal(report.linker, "link.exe");
+  const elapsed = Date.parse(report.finishedAt) - Date.parse(report.startedAt);
+  assert(
+    Number.isFinite(elapsed) && elapsed >= 0,
+    "Prebuild timing missing or inconsistent",
+  );
+  return true;
+}
+
+function windowsControlFiles(directory, checkout) {
+  const controls = join(directory, "controls");
+  const names = [
+    "report.json",
+    "windows-sccache.json",
+    "disk-before-controls.json",
+    "disk-after-controls.json",
+    "disk-after-prebuild.json",
+  ];
+  const files = names.map((name) => join(controls, name));
+  const [report, cache, before, after, afterPrebuild] = files.map((path) =>
+    JSON.parse(readFileSync(path, "utf8")),
+  );
+  validateWindowsControls(checkout, {
+    report,
+    cache,
+    before,
+    after,
+    afterPrebuild,
+  });
+  const buildOutput = ["stdout.log", "stderr.log"]
+    .map((name) =>
+      readFileSync(join(controls, "desktop-prebuild", name), "utf8"),
+    )
+    .join("\n");
+  const captured = buildEvidence.captureCargoOutput(buildOutput);
+  const products = captured.compilerMessages
+    .split("\n")
+    .map((line) => JSON.parse(line))
+    .filter(
+      (row) =>
+        row.reason === "compiler-artifact" &&
+        row.target?.name === "kiki-desktop" &&
+        row.target.kind.includes("bin"),
+    );
+  assert.equal(
+    products.length,
+    1,
+    "Archived prebuild compiler product missing/ambiguous",
+  );
+  const actual = products[0];
+  for (const [field, value] of Object.entries({
+    package: actual.package_id,
+    executable: actual.executable,
+    profile: actual.profile,
+    features: actual.features,
+    fresh: actual.fresh,
+  }))
+    assert.deepEqual(
+      report.prebuild.artifact[field],
+      value,
+      `Archived prebuild ${field} differs`,
+    );
+
+  for (const id of ["desktop-prebuild", ...WINDOWS_CONTROL_IDS]) {
+    const path = join(controls, id);
+    const logs = ["stdout.log", "stderr.log"].map((name) => join(path, name));
+    assert(
+      logs.some((file) => readFileSync(file).length > 0),
+      "Hosted control diagnostics empty",
+    );
+    for (const file of logs) if (readFileSync(file).length) files.push(file);
+    const archive = join(path, "desktop-results");
+    if (
+      id !== "desktop-prebuild" &&
+      id !== "windows-regressions" &&
+      id !== "occupied-cdp"
+    ) {
+      const entries = readdirSync(archive);
+      assert(
+        entries.includes("native-endpoints.json"),
+        "Archived endpoint proof missing",
+      );
+      assert(
+        entries.some((name) => /^native-process-evidence-.*\.json$/.test(name)),
+        "Archived cleanup proof missing",
+      );
+      for (const name of entries.filter((name) => name.endsWith(".json")))
+        files.push(join(archive, name));
+    }
+  }
+  return files;
+}
+
 async function main() {
   const [command, platform, directory] = process.argv.slice(2);
   if (command === "authorize") {
@@ -326,11 +536,35 @@ async function main() {
       cleanupPaths.map((p) => JSON.parse(readFileSync(p, "utf8"))),
     );
     if (platform !== "windows") assert.equal(report.checkout, checkout);
+    else {
+      const inventory = JSON.parse(
+        readFileSync(
+          new URL("../desktop/e2e/scenarios.json", import.meta.url),
+          "utf8",
+        ),
+      );
+      assert(inventory.version === 1 && inventory.scenarios.length > 0);
+      assert.equal(
+        report.stats.expected,
+        inventory.scenarios.length,
+        "Final native suite differs from fixed scenario inventory",
+      );
+    }
     mkdirSync(directory, { recursive: true });
     const root = join(directory, "proof");
     mkdirSync(root); // Exclusive: previous receipt cannot supply current proof.
     const files = [];
     const inputs = [source, ...cleanupPaths];
+    if (platform === "windows") {
+      inputs.push(...windowsControlFiles(directory, checkout));
+      assert.equal(
+        execFileSync("git", ["diff", "HEAD", "--name-only"], {
+          encoding: "utf8",
+        }),
+        "",
+        "Native qualification changed tracked inputs",
+      );
+    }
     const workloads = {
       [platform === "linux"
         ? "linux-release"
@@ -351,7 +585,17 @@ async function main() {
       workloads[`${platform}-release`] = "success";
     }
     for (const [i, path] of inputs.entries()) {
-      const leaf = `evidence-${i}.json`;
+      const controlSuffix =
+        platform === "windows"
+          ? relative(join(directory, "controls"), resolve(path))
+          : "";
+      const leaf =
+        controlSuffix &&
+        !isAbsolute(controlSuffix) &&
+        !controlSuffix.split(/[\\/]/).includes("..")
+          ? `controls/${controlSuffix.replaceAll("\\", "/")}`
+          : `evidence-${i}.json`;
+      mkdirSync(dirname(join(root, leaf)), { recursive: true });
       copyFileSync(path, join(root, leaf));
       const bytes = readFileSync(path);
       files.push({ path: leaf, bytes: bytes.length, sha256: digest(bytes) });

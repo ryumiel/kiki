@@ -367,7 +367,33 @@ browser fixtures cannot satisfy them. The
 lifecycle details. Both lanes retain per-attempt diagnostics, with automatic
 retries disabled so a later successful attempt cannot erase a failing result.
 Both jobs upload diagnostics on every outcome, including startup failures
-before a trace can exist.
+before a trace can exist. The Windows
+[controls adapter](../../scripts/windows-hosted-controls.mjs) runs direct existing
+harness entrypoints: one default native dependency prebuild, Windows regressions,
+occupied-CDP refusal, startup/assertion/teardown negatives and a final full
+positive suite with an unrelated development-port sentinel. Earlier case outputs
+are archived before the positive report is consumed. Candidate proof requires
+the exact six-case sequence, intended outcomes, cleanup, prebuild identity and
+nonempty diagnostics. The existing scenario ownership/discovery guard runs
+before controls, and the final positive count must match its fixed tracked
+inventory. This is portable controller structure until actually run
+on hosted Windows; it is not native proof by itself.
+
+The prebuild records actual checkout, command, tool versions, profile/features,
+product paths and time in the checkout-owned target. Tauri dev still embeds its
+per-run configuration and adjusts default feature labels, so this prepares
+dependencies without claiming an identical final harness binary or speed gain.
+The wrapper adds no outer Job/console topology. Historical actual console
+interruption controls remain source-bound under the
+[desktop evidence guidance](../../desktop/README.md#testing); actual hosted
+console Ctrl+C is explicitly unproven.
+
+Required cache/disk observation files accompany the receipt. Degraded cache
+statistics and unknown disk observations are truthful states, not correctness
+failures or invented hits/capacity. Observation-file writes and required uploads
+still fail if missing; actual compiler/test/ownership failures remain failures.
+Ordinary Windows cache statistics use the same
+[observation helper](../../scripts/windows-hosted-observations.mjs).
 
 No E2E scenario is promoted to required status by this split. Promotion still
 uses the accepted ADR and implemented #384 gate; no unconditional dependency
@@ -542,9 +568,10 @@ teardown an existing runner service.
 Both workflows run declared Node and the private workspace helper before
 installing dependencies. The helper preserves unknown `.kiki-dev` data and
 allocates a new job-owned path outside the checkout and automatic runner-temp
-cleanup. Rust exports its fresh data directory. E2E exports an absent child,
-checks the exact selected path immediately before launch, and exclusively
-creates it. Existing files, directories, links, ambiguous isolation and unknown
+cleanup. Rust exports its fresh data directory. The E2E workspace preflight exports and
+checks an absent child before starting the controls adapter. The adapter then
+allocates a separate fresh child for each case; native setup exclusively creates
+that exact case-selected path and verifies its identity in the retained evidence. Existing files, directories, links, ambiguous isolation and unknown
 ownership fail closed. The native harness removes only owned child data after
 confirmed shutdown and retains it when shutdown is uncertain.
 

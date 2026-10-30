@@ -35,7 +35,7 @@ jobs:
           fetch-depth: 0
       - uses: ./.github/actions/setup-node
       - name: Test gate and selector policy
-        run: node --test scripts/ci-policy.test.mjs scripts/ci-native-workspace.test.mjs scripts/platform-qualification.test.mjs scripts/release-qualification.test.mjs scripts/windows-native-setup.test.mjs
+        run: node --test scripts/ci-policy.test.mjs scripts/ci-native-workspace.test.mjs scripts/platform-qualification.test.mjs scripts/release-qualification.test.mjs scripts/windows-native-setup.test.mjs scripts/windows-hosted-controls.test.mjs
       - name: Enumerate and select jobs
         id: select
         env:
@@ -225,10 +225,7 @@ jobs:
       - name: Capture compiler cache statistics
         if: ${{ always() && steps.windows-setup.outcome == 'success' }}
         shell: pwsh
-        run: |
-          sccache --show-stats --stats-format=json > logs/windows-sccache.json
-          if ($LASTEXITCODE -ne 0) { throw "sccache statistics failed (exit $LASTEXITCODE)" }
-          Get-Content -Raw logs/windows-sccache.json | ConvertFrom-Json | Out-Null
+        run: node scripts/windows-hosted-observations.mjs cache logs
 
       - name: Retain hosted setup and compiler diagnostics
         if: ${{ always() }}

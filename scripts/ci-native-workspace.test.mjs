@@ -268,7 +268,10 @@ test("both Windows jobs prepare before native work and E2E checks again before l
     assert.doesNotMatch(section, /clean: false|self-hosted/);
   }
   const e2e = windows.split("\n  windows:")[1];
-  assert.ok(e2e.indexOf("--check-only") < e2e.indexOf("run: npm run test:e2e"));
+  assert.ok(
+    e2e.indexOf("--check-only") <
+      e2e.indexOf("run: node scripts/windows-hosted-controls.mjs"),
+  );
   assert.match(
     ci.split("\n  rust:")[1].split("\n  typescript-tests:")[0],
     /--prepare-rust/,

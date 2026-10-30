@@ -115,6 +115,7 @@ jobs:
       - uses: ./.github/actions/setup-windows-native
         with:
           cache-write: 'false'
+          cache-namespace: kiki-windows-${{ github.run_id }}
 
       - name: Install desktop dependencies
         run: npm ci
@@ -124,14 +125,17 @@ jobs:
         run: npx --no-install playwright install chromium
         working-directory: desktop
 
+      - name: Verify fixed native and browser scenario ownership
+        run: node scripts/check-desktop-e2e-inventory.mjs
+
       - name: Refuse existing native data before launch
         shell: pwsh
         run: node scripts/ci-native-workspace.mjs --check-only "$env:KIKI_DATA_DIR"
 
-      - name: Run e2e tests
+      - name: Qualify hosted native failures, isolation and final positive suite
         id: e2e
-        run: npm run test:e2e
-        working-directory: desktop
+        shell: pwsh
+        run: node scripts/windows-hosted-controls.mjs "$env:RUNNER_TEMP/windows-qualification/controls"
 
       - name: Qualify clean release artifacts
         if: ${{ inputs.mode == 'release-candidate' }}
