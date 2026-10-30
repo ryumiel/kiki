@@ -90,7 +90,8 @@ it.each([
 
   // Execute the real script through its real builtBinary/spawnSync call site.
   // The capture stops before Cargo or any native peer can actually launch.
-  await import("../sim/native-client");
+  const { runOfflineNative } = await import("../sim/native-client");
+  await runOfflineNative();
   await vi.waitFor(() => expect(failure).toHaveBeenCalledWith(stopped));
   await vi.waitFor(() => expect(scoped.off).toHaveBeenCalledTimes(2));
   expect(scoped.exitCode).toBe(1);

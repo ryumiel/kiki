@@ -151,12 +151,23 @@ type PeerEvent = {
     played_samples: number;
   };
 };
-class Peer {
+// Follow the offline trace convention: omit credential-bearing text rather
+// than guessing which fragment is safe. Never inspect or print ambient env.
+function credentialDiagnostic(text: string): boolean {
+  return (
+    text.includes(token) ||
+    /Bearer\s|openai-insecure-api-key\.|sk-|(?:authorization|access_token|refresh_token|client_secret|api_key|KIKI_IPC_TOKEN|token)["']?\s*[:=]/i.test(
+      text,
+    )
+  );
+}
+export class Peer {
   readonly child: ChildProcessWithoutNullStreams;
   readonly events: PeerEvent[] = [];
   private partial = "";
   diagnostic = "";
   private spawnError: Error | null = null;
+  private credentialOutput = false;
   private readonly expectedEndpoint: string | undefined;
   constructor(
     command: string,
@@ -176,6 +187,7 @@ class Peer {
     });
     this.child.stdout.on("data", (data) => {
       this.partial += String(data);
+      this.credentialOutput ||= credentialDiagnostic(this.partial);
       let index = this.partial.indexOf("\n");
       while (index >= 0) {
         const line = this.partial.slice(0, index);
@@ -201,8 +213,24 @@ class Peer {
       }
     });
     this.child.stderr.on("data", (data) => {
+      // Check before truncation, including markers split across chunks. Once
+      // sensitive output is seen, a later tail cannot reveal its suffix.
+      this.credentialOutput ||= credentialDiagnostic(
+        `${this.diagnostic}${data}`,
+      );
       this.diagnostic = `${this.diagnostic}${data}`.slice(-4096);
     });
+  }
+  endpointFailure(endpoint: string, cause: unknown): Error {
+    const spawnError = this.spawnError ? String(this.spawnError) : "none";
+    const sensitive = this.credentialOutput || credentialDiagnostic(spawnError);
+    const diagnostic = sensitive
+      ? "[credential-bearing child diagnostics omitted]"
+      : `${this.diagnostic}${this.partial}`.slice(-4096);
+    return new Error(
+      `production native endpoint failure: endpoint=${endpoint} endpoint_bytes=${Buffer.byteLength(endpoint, "utf8")} pid=${this.child.pid ?? "unassigned"} exit=${this.child.exitCode} signal=${this.child.signalCode} spawn_error=${sensitive ? "[omitted]" : spawnError.slice(-512)} diagnostics=${diagnostic}`,
+      { cause },
+    );
   }
   send(command: unknown) {
     this.child.stdin.write(`${JSON.stringify(command)}\n`);
@@ -296,7 +324,22 @@ function builtBinary(args: string[], expected: string): string {
   return binary;
 }
 
-async function productionSourceRace(
+export async function waitForProductionEndpoint(rio: Peer, endpoint: string) {
+  try {
+    await until(
+      () =>
+        tcp
+          ? rio.diagnostic.includes("Native client listener ready")
+          : existsSync(endpoint),
+      "production native endpoint",
+    );
+  } catch (error) {
+    // Freeze current child facts before productionSourceRace starts cleanup.
+    throw rio.endpointFailure(endpoint, error);
+  }
+}
+
+export async function productionSourceRace(
   workerBinary: string,
   coreUrl: string,
   stateUrl: string,
@@ -339,13 +382,7 @@ async function productionSourceRace(
   let testError: unknown;
   const cleanupFailures: unknown[] = [];
   try {
-    await until(
-      () =>
-        tcp
-          ? rio.diagnostic.includes("Native client listener ready")
-          : existsSync(endpoint),
-      `production native endpoint: ${rio.diagnostic}`,
-    );
+    await waitForProductionEndpoint(rio, endpoint);
     await assertSocketRefused(`ws://127.0.0.1:${audioPort}/?token=${token}`);
     client = new Peer(
       workerBinary,
@@ -1759,14 +1796,17 @@ const cancel = (signal: NodeJS.Signals) => {
   process.exitCode = 1;
   cancellation.abort(new Error(`offline qualification cancelled by ${signal}`));
 };
-process.on("SIGINT", cancel);
-process.on("SIGTERM", cancel);
-void main()
-  .catch((error) => {
-    console.error(error);
-    process.exitCode = 1;
-  })
-  .finally(() => {
-    process.off("SIGINT", cancel);
-    process.off("SIGTERM", cancel);
-  });
+export function runOfflineNative() {
+  process.on("SIGINT", cancel);
+  process.on("SIGTERM", cancel);
+  return main()
+    .catch((error) => {
+      console.error(error);
+      process.exitCode = 1;
+    })
+    .finally(() => {
+      process.off("SIGINT", cancel);
+      process.off("SIGTERM", cancel);
+    });
+}
+if (require.main === module) void runOfflineNative();
