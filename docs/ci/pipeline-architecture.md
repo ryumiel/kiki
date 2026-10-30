@@ -151,8 +151,9 @@ configuration. Matching compiler and feature-tree records own that distinction;
 offline peer driver remains ignored in ordinary harness execution and runs under
 both full Unix and TCP Rio journeys. The separate live cloud/physical CPAL driver
 is an explicit offline exclusion, revisited with physical qualification. This
-discovery and outcomes are checked against the fixed 223 expected identities in
-the single `scripts/ci-lanes.json` manifest owned by #385. The adapter derives configuration
+discovery and outcomes are checked against the current expected identities in
+the single [coverage manifest](../../scripts/ci-lanes.json) owned by #385. The
+adapter derives configuration
 from the actual Cargo invocation, current target metadata and compiler records;
 the verified CI caller supplies the independent tested-checkout SHA. Removed
 members, changed feature contexts and unowned ignores fail the shared guard.
