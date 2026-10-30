@@ -67,6 +67,27 @@ function fakeLaunch(processOverrides: Partial<ChildProcess> = {}): TauriLaunch {
   };
 }
 
+function syntheticListenerQuery(
+  launch: TauriLaunch,
+  id = "CmdletizationQuery_NotFound_LocalPort",
+  category = "ObjectNotFound",
+  missing: number[] = [],
+): typeof runPowerShell {
+  const root = launch.rootProcessIdentity;
+  if (!root) throw new Error("fixture root unavailable");
+  const fixture = `
+$fixtureRoot = [pscustomobject]@{ProcessId=${root.pid};ParentProcessId=1;CreationDate=[DateTime]::Parse('${root.creationDate}');Name='node.exe'}
+function Get-CimInstance { param($ClassName,$Filter,$ErrorAction) $fixtureRoot }
+function Get-NetTCPConnection {
+ param($LocalPort,$State,$ErrorAction,$ErrorVariable)
+ Set-Variable -Scope 1 -Name $ErrorVariable -Value @([pscustomobject]@{FullyQualifiedErrorId='${id}';CategoryInfo=[pscustomobject]@{Category='${category}'}})
+ foreach($p in $LocalPort){if(@(${missing.join(",")}) -notcontains $p){[pscustomobject]@{LocalPort=$p;OwningProcess=${root.pid}}}}
+}
+`;
+  return (script, timeout, context) =>
+    runPowerShell(fixture + script, timeout, context);
+}
+
 async function startSleepingProcess(): Promise<ChildProcess> {
   const child = spawn(
     "powershell.exe",
@@ -1112,7 +1133,7 @@ describe("per-run native endpoints and startup grant", () => {
         identity = "4242|root-created",
         status = "OWNED",
       ) =>
-        `PROCESS|4242|root-created\nPROCESS|4343|new-child-created\n${status}|${port}|${identity}`;
+        `PROCESS|4242|root-created\nPROCESS|4343|new-child-created\n${status}|${port}|${identity}\nDIAGNOSTIC|{"complete":true}`;
       await expect(
         nativeListenersReady(launch, async () => "PROCESS|4242|root-created"),
       ).resolves.toBe(false);
@@ -1327,6 +1348,90 @@ describe("native readiness diagnostics", () => {
   }
 
   it.each([
+    ["false", '{"complete":false}'],
+    ["missing field", "{}"],
+    ["string", '{"complete":"true"}'],
+    ["number", '{"complete":1}'],
+    ["null", '{"complete":null}'],
+    ["malformed", "{"],
+    ["unavailable", null],
+  ])("denies all owned rows with %s completeness", async (_name, metadata) => {
+    const output = snapshot()
+      .split("\n")
+      .filter((line) => !line.startsWith("DIAGNOSTIC|"));
+    if (metadata !== null) output.push("DIAGNOSTIC|" + metadata);
+    await expect(
+      nativeListenersReady(trackedLaunch(), async () => output.join("\n")),
+    ).resolves.toBe(false);
+  });
+
+  it("requires completeness independently of ownership and empty observations", async () => {
+    await expect(
+      nativeListenersReady(trackedLaunch(), async () => snapshot()),
+    ).resolves.toBe(true);
+    await expect(
+      nativeListenersReady(trackedLaunch(), async () =>
+        snapshot([31000, 31001, 31002]),
+      ),
+    ).resolves.toBe(false);
+    await expect(
+      nativeListenersReady(trackedLaunch(), async () =>
+        snapshot([], { complete: false }).replace(
+          "OWNED|31001",
+          "FOREIGN|31001",
+        ),
+      ),
+    ).rejects.toThrow("captured owned");
+    await expect(
+      nativeListenersReady(trackedLaunch(), async () =>
+        snapshot([], { complete: false }).replace(
+          "OWNED|31001",
+          "INVALID|31001",
+        ),
+      ),
+    ).rejects.toThrow("Malformed native listener");
+  });
+
+  it.runIf(process.platform === "win32").each([
+    ["CimJob_AccessDenied", "PermissionDenied"],
+    ["CimJob_AccessDenied", "ObjectNotFound"],
+    ["CmdletizationQuery_NotFound_LocalPort", "PermissionDenied"],
+  ])(
+    "rejects generated producer error %s/%s despite all owned listeners",
+    async (id, category) => {
+      const launch = trackedLaunch();
+      await expect(
+        nativeListenersReady(
+          launch,
+          syntheticListenerQuery(launch, id, category),
+        ),
+      ).rejects.toThrow(id);
+      expect(launch.readinessObservation?.listenerQuery).toBe("failed");
+      expect(launch.measurement?.queries.readiness?.last?.state).toBe("failed");
+    },
+  );
+
+  it.runIf(process.platform === "win32")(
+    "accepts the exact benign producer error as a complete empty snapshot",
+    async () => {
+      const launch = trackedLaunch();
+      await expect(
+        nativeListenersReady(
+          launch,
+          syntheticListenerQuery(
+            launch,
+            undefined,
+            undefined,
+            [31000, 31001, 31002],
+          ),
+        ),
+      ).resolves.toBe(false);
+      expect(launch.readinessObservation?.listenerQuery).toBe("complete");
+      expect(launch.readinessObservation?.listeners.cdp.state).toBe("absent");
+    },
+  );
+
+  it.each([
     [31000, "frontend"],
     [31001, "cdp"],
     [31002, "hmr"],
@@ -1525,7 +1630,7 @@ function Get-NetTCPConnection { param($LocalPort,$State,$ErrorAction,$ErrorVaria
       nativeListenersReady(launch, async () =>
         snapshot().replace(/DIAGNOSTIC\|.*/, "DIAGNOSTIC|{invalid"),
       ),
-    ).resolves.toBe(true);
+    ).resolves.toBe(false);
     expect(launch).toHaveProperty(
       "readinessObservation.listenerQuery",
       "unknown",
@@ -1624,32 +1729,21 @@ function Get-NetTCPConnection { param($LocalPort,$State,$ErrorAction,$ErrorVaria
   });
 
   it.runIf(process.platform === "win32")(
-    "keeps real snapshot query errors unknown while treating explicit no-match as absent",
+    "rejects real snapshot query errors while treating explicit no-match as absent",
     async () => {
       for (const [id, category, state] of [
         ["CmdletizationQuery_NotFound_LocalPort", "ObjectNotFound", "absent"],
         ["CimJob_AccessDenied", "PermissionDenied", "unknown"],
       ]) {
         const launch = trackedLaunch();
-        const fixture = `
-$fixtureProcesses = @(
- [pscustomobject]@{ProcessId=4242;ParentProcessId=1;CreationDate=[DateTime]::Parse('2026-10-29T17:01:47.5739780Z');Name='node.exe'},
- [pscustomobject]@{ProcessId=4343;ParentProcessId=4242;CreationDate=[DateTime]::Parse('2026-10-29T17:01:48.0000000Z');Name='node.exe'}
-)
-function Get-CimInstance { param($ClassName,$Filter,$ErrorAction) if($Filter){$fixtureProcesses[0]}else{$fixtureProcesses} }
-function Get-NetTCPConnection {
- param($LocalPort,$State,$ErrorAction,$ErrorVariable)
- Set-Variable -Scope 1 -Name $ErrorVariable -Value @([pscustomobject]@{FullyQualifiedErrorId='${id}';CategoryInfo=[pscustomobject]@{Category='${category}'}})
- foreach($p in $LocalPort){if($p -ne 31001){[pscustomobject]@{LocalPort=$p;OwningProcess=4343}}}
-}
-`;
-        const query = async (script: string) =>
-          execFileSync(
-            "powershell.exe",
-            ["-NoProfile", "-NonInteractive", "-Command", fixture + script],
-            { encoding: "utf8", windowsHide: true },
+        const query = syntheticListenerQuery(launch, id, category, [31001]);
+        if (state === "unknown") {
+          await expect(nativeListenersReady(launch, query)).rejects.toThrow(id);
+        } else {
+          await expect(nativeListenersReady(launch, query)).resolves.toBe(
+            false,
           );
-        await expect(nativeListenersReady(launch, query)).resolves.toBe(false);
+        }
         expect(launch).toHaveProperty(
           "readinessObservation.listeners.cdp.state",
           state,
@@ -2303,6 +2397,7 @@ describe("startup polling budget", () => {
   function setupHarness(
     options: {
       delay?: number;
+      output?: (index: number, ports: number[] | undefined) => string;
       beforeQuery?: (index: number) => void;
       holdQuery?: (
         index: number,
@@ -2345,7 +2440,11 @@ describe("startup polling budget", () => {
         .map(Number);
       const close = (error?: string) => {
         if (error) queryChild.stderr?.emit("data", Buffer.from(error));
-        else queryChild.stdout?.emit("data", Buffer.from(rows(ports)));
+        else
+          queryChild.stdout?.emit(
+            "data",
+            Buffer.from(options.output?.(queries.length, ports) ?? rows(ports)),
+          );
         queryChild.emit("close", error ? 1 : 0);
       };
       if (options.holdQuery?.(queries.length, close)) return queryChild;
@@ -2374,6 +2473,88 @@ describe("startup polling budget", () => {
       recordPhase,
     };
   }
+  it.runIf(process.platform === "win32").each(["frontend", "all"] as const)(
+    "does not cross the %s admission boundary on incomplete owned rows",
+    async (phase) => {
+      const h = setupHarness({
+        output: (_index, ports) =>
+          rows(ports).replace(
+            '"complete":true',
+            phase === "frontend" || ports?.length === 3
+              ? '"complete":false'
+              : '"complete":true',
+          ),
+      });
+      const setup = runNativeSetup(h.lifecycle, h.query, h.recordPhase);
+      const outcome = setup.catch((error: unknown) => error);
+      try {
+        await advance(0);
+        expect(h.messages).toHaveLength(phase === "frontend" ? 1 : 2);
+        expect(h.fetch).not.toHaveBeenCalled();
+        expect(h.phases).not.toContain("ready");
+        if (phase === "frontend") {
+          expect(h.launch.endpoints?.release).toHaveBeenCalledExactlyOnceWith([
+            31000, 31002,
+          ]);
+        }
+      } finally {
+        const teardown = teardownNativeLifecycle(h.lifecycle, setup);
+        await advance(1000);
+        await teardown;
+      }
+      expect(await outcome).toMatchObject({
+        message: expect.stringContaining("cancelled"),
+      });
+      expect(h.dispose).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.runIf(process.platform === "win32")(
+    "joins a generated producer failure before owned setup cleanup and preserves its error",
+    async () => {
+      vi.useRealTimers();
+      const h = setupHarness({
+        dispose: async () => {
+          expect(
+            h.launch.measurement?.queries.readiness?.last?.events.some(
+              (event) => event.kind === "close",
+            ),
+          ).toBe(true);
+        },
+      });
+      const producer = syntheticListenerQuery(
+        h.launch,
+        "CimJob_AccessDenied",
+        "ObjectNotFound",
+      );
+      let failure: unknown;
+      const query: typeof runPowerShell = async (...args) => {
+        try {
+          return await producer(...args);
+        } catch (error) {
+          failure = error;
+          throw error;
+        }
+      };
+      const setup = runNativeSetup(h.lifecycle, query, h.recordPhase);
+      const outcome = await setup.catch((error: unknown) => error);
+      expect(outcome).toBe(failure);
+      expect(outcome).toMatchObject({
+        message: expect.stringContaining("CimJob_AccessDenied"),
+      });
+      expect(
+        h.launch.measurement?.queries.readiness?.last?.events.some(
+          (event) => event.kind === "close",
+        ),
+      ).toBe(true);
+      expect(h.dispose).toHaveBeenCalledOnce();
+      expect(h.messages).toHaveLength(1);
+      expect(h.fetch).not.toHaveBeenCalled();
+      await teardownNativeLifecycle(h.lifecycle, setup);
+      expect(h.dispose).toHaveBeenCalledOnce();
+    },
+  );
+
   describe("teardown readiness join", () => {
     it.runIf(process.platform === "win32")(
       "cleans a completed ready setup exactly once",

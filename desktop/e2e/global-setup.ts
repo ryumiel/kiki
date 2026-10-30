@@ -1851,8 +1851,9 @@ export async function nativeListenersReady(
     "  if ($profileMatches.Count) { $m = $profileMatches[-1]; $value = if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }; $profileMatch = if ([string]::Equals($value, $expectedProfile, [StringComparison]::OrdinalIgnoreCase)) { 'match' } else { 'mismatch' } }",
     "  [pscustomobject]@{pid=[int]$p.ProcessId;parentPid=[int]$p.ParentProcessId;creationDate=$p.CreationDate.ToUniversalTime().ToString('o');name='msedgewebview2.exe';argumentsAvailable=$available;remotePorts=$remotePorts;remotePortsTruncated=($portMatches.Count -gt 4);processType=$kind;profileMatch=$profileMatch}",
     "})",
-    "$complete = @($listenerQueryErrors | Where-Object { $_.FullyQualifiedErrorId -notlike 'CmdletizationQuery_NotFound*' -or $_.CategoryInfo.Category -ne 'ObjectNotFound' }).Count -eq 0",
-    "$diagnostic = @{complete=$complete;webviews=$diagWebviews;webviewsTruncated=($diagBrowsers.Count -gt 8)} | ConvertTo-Json -Compress -Depth 4",
+    "$listenerQueryFailures = @($listenerQueryErrors | Where-Object { $_.FullyQualifiedErrorId -notlike 'CmdletizationQuery_NotFound*' -or $_.CategoryInfo.Category -ne 'ObjectNotFound' })",
+    "if ($listenerQueryFailures.Count -gt 0) { throw $listenerQueryFailures[0] }",
+    "$diagnostic = @{complete=$true;webviews=$diagWebviews;webviewsTruncated=($diagBrowsers.Count -gt 8)} | ConvertTo-Json -Compress -Depth 4",
     '$rows.Add("DIAGNOSTIC|$diagnostic")',
     "foreach ($row in $rows) { Write-Output $row }",
     queryStage("format", "end"),
@@ -1967,7 +1968,7 @@ export async function nativeListenersReady(
           ),
       )
       .map((listener) => listener.port as number);
-  const ready = ports.every((port) => found.has(port));
+  const ready = snapshotComplete && ports.every((port) => found.has(port));
   try {
     const closedAtMs = completedQuery?.events.find(
       (event) => event.kind === "close",
