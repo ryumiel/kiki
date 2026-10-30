@@ -74,6 +74,11 @@ jobs:
           set -euo pipefail
           selected=$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' -type d | sort -V | tail -1)
           test -n "$selected"
+          developer="$selected/Contents/Developer"
+          test -d "$developer"
+          sudo /usr/bin/xcode-select --switch "$developer"
+          system_developer=$(/usr/bin/env -u DEVELOPER_DIR -u SDKROOT /usr/bin/xcode-select -p)
+          test "$system_developer" = "$developer"
           echo "DEVELOPER_DIR=$selected/Contents/Developer" >> "$GITHUB_ENV"
           rustup show active-toolchain
           rustup target add aarch64-apple-darwin aarch64-apple-ios-sim

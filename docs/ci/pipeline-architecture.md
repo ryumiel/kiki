@@ -51,7 +51,16 @@ After default-branch installation, manual dispatch remains available with explic
 promise. Both routes retain the explicit release and cost-review gate.
 
 The workflow selects an installed Xcode 26 toolchain and provisions the declared
-Rust targets and existing native build tools. It restores no target/compiler
+Rust targets and existing native build tools. On the ephemeral hosted runner it
+also switches the system developer directory to that Xcode, retaining the
+`DEVELOPER_DIR` override. Tauri's archive subprocess replaces its environment
+without that override, so both selections must agree. Before native work,
+preflight compares developer directories, Xcode identities, Swift compiler paths
+and Simulator SDK paths/versions with and without `DEVELOPER_DIR`/`SDKROOT`.
+Missing, malformed or differing identities fail qualification; the bounded
+probe logs are retained. These probes establish selection consistency, not the
+SDK path used by a later nested Swift invocation.
+It restores no target/compiler
 cache and uses no compiler wrapper. The shared Node action may reuse npm registry
 downloads. The workload preflights the actual host architecture, selected Xcode,
 Simulator SDK and available iOS 26+ runtime; it never boots the Simulator.
@@ -111,7 +120,7 @@ The retained workload/report is the no-wrapper baseline input for #392, not a
 cache-backend recommendation or performance claim.
 
 Use `node --test scripts/apple-qualification.test.mjs` for activation/head custody,
-host/SDK/runtime,
+host/SDK/runtime, selected-versus-system toolchain consistency,
 missing-suite/outcome, failed/ignored-test, timeout and cleanup regression checks.
 These portable controller tests do not establish native execution. Inspect the
 actual native run before any promotion; affected-change selection, direct Code

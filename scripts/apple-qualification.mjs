@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { arch, platform } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, posix, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { runOwnedCommand } from "./apple-command.mjs";
 
@@ -97,6 +97,100 @@ export function validateAppleTools(value) {
     "Workspace compiler wrapper is forbidden",
   );
   return value;
+}
+
+// Tauri's archive command replaces the environment without DEVELOPER_DIR.
+// Verify the system fallback before any native workload, not only the override.
+export async function probeAppleSelection(run, env) {
+  function path(value, label) {
+    assert(
+      typeof value === "string" &&
+        value.length <= 4096 &&
+        posix.isAbsolute(value) &&
+        !/[\r\n\0]/.test(value) &&
+        value === value.trim() &&
+        !value.split("/").includes(".."),
+      `Missing or malformed ${label}`,
+    );
+    return posix.normalize(value);
+  }
+  const expected = path(env.DEVELOPER_DIR, "selected developer directory");
+  assert(
+    expected.endsWith(".app/Contents/Developer"),
+    "Expected Xcode developer directory",
+  );
+  const selectedEnv = { ...env };
+  const systemEnv = { ...env };
+  delete systemEnv.DEVELOPER_DIR;
+  delete systemEnv.SDKROOT;
+  const selections = {};
+  for (const [name, probeEnv] of [
+    ["selected", selectedEnv],
+    ["system", systemEnv],
+  ]) {
+    const read = async (suffix, executable, args) => {
+      const output = await run(`${name}-${suffix}`, executable, args, probeEnv);
+      assert(
+        typeof output === "string" && output.length <= 4096,
+        "Oversized toolchain identity",
+      );
+      return output.trim();
+    };
+    const developer = path(
+      await read("developer", "/usr/bin/xcode-select", ["-p"]),
+      `${name} developer directory`,
+    );
+    assert.equal(
+      developer,
+      expected,
+      `${name} Xcode developer directory differs`,
+    );
+    const xcode = await read("xcode", "/usr/bin/xcodebuild", ["-version"]);
+    assert.match(
+      xcode,
+      /^Xcode (26|27)\.\d+(?:\.\d+)?\nBuild version \S+$/,
+      "Malformed or unqualified Xcode identity",
+    );
+    const swift = path(
+      await read("swift-path", "/usr/bin/xcrun", ["--find", "swiftc"]),
+      `${name} Swift compiler`,
+    );
+    assert(
+      swift.startsWith(`${developer}/Toolchains/`) &&
+        swift.endsWith("/usr/bin/swiftc"),
+      "Swift compiler is outside selected Xcode",
+    );
+    const sdkPath = path(
+      await read("simulator-sdk-path", "/usr/bin/xcrun", [
+        "--sdk",
+        "iphonesimulator",
+        "--show-sdk-path",
+      ]),
+      `${name} Simulator SDK path`,
+    );
+    assert(
+      sdkPath.startsWith(
+        `${developer}/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator`,
+      ) && sdkPath.endsWith(".sdk"),
+      "Simulator SDK is outside selected Xcode",
+    );
+    const sdk = await read("simulator-sdk", "/usr/bin/xcrun", [
+      "--sdk",
+      "iphonesimulator",
+      "--show-sdk-version",
+    ]);
+    assert(
+      /^\d+\.\d+(?:\.\d+)?$/.test(sdk) && Number.parseInt(sdk, 10) >= 26,
+      "iOS Simulator SDK 26+ required",
+    );
+    selections[name] = { developer, xcode, swift, sdkPath, sdk };
+  }
+  assert.deepEqual(
+    selections.system,
+    selections.selected,
+    "System and selected Apple toolchains differ",
+  );
+  return selections;
 }
 
 export function parseTests(text) {
@@ -273,14 +367,20 @@ async function main() {
   // Offline workload inherits tools and SDK paths, never provider credentials.
   for (const name of Object.keys(env))
     if (/(API_KEY|TOKEN|SECRET|PASSWORD)/i.test(name)) delete env[name];
-  async function run(name, executable, args, timeout = 15 * 60_000) {
+  async function run(
+    name,
+    executable,
+    args,
+    timeout = 15 * 60_000,
+    commandEnv = env,
+  ) {
     const started = Date.now();
     const step = { name, command: [executable, ...args] };
     report.steps.push(step);
     try {
       const stdout = await runOwnedCommand(executable, args, {
         cwd: root,
-        env,
+        env: commandEnv,
         stdoutPath: join(diagnostics, `${name}.stdout.log`),
         stderrPath: join(diagnostics, `${name}.stderr.log`),
         timeoutMs: timeout,
@@ -322,17 +422,16 @@ async function main() {
       "",
       "Start qualification with clean tracked inputs",
     );
+    report.appleSelection = await probeAppleSelection(
+      (name, executable, args, probeEnv) =>
+        run(name, executable, args, 30_000, probeEnv),
+      env,
+    );
     const tools = validateAppleTools({
       platform: platform(),
       arch: arch(),
-      xcode: await run("xcode", "xcodebuild", ["-version"]),
-      sdk: (
-        await run("simulator-sdk", "xcrun", [
-          "--sdk",
-          "iphonesimulator",
-          "--show-sdk-version",
-        ])
-      ).trim(),
+      xcode: report.appleSelection.selected.xcode,
+      sdk: report.appleSelection.selected.sdk,
       runtimes: JSON.parse(
         await run("simulator-runtimes", "xcrun", [
           "simctl",

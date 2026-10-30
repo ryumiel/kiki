@@ -24,6 +24,7 @@ import {
   MAC_TARGET,
   NATIVE_FAMILIES,
   parseTests,
+  probeAppleSelection,
   validateActivation,
   validateAppleTools,
   validateNativeResults,
@@ -200,6 +201,121 @@ test("preflight rejects wrong host, SDK, runtime, target and wrappers", () => {
     { workspaceWrapper: "cache" },
   ])
     assert.throws(() => validateAppleTools({ ...tools(), ...patch }));
+});
+
+const developer = "/Applications/Xcode_26.3.app/Contents/Developer";
+function selectionProbe(overrides = {}) {
+  const calls = [];
+  const values = {
+    developer,
+    xcode: tools().xcode,
+    "swift-path": `${developer}/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc`,
+    "simulator-sdk-path": `${developer}/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator26.2.sdk`,
+    "simulator-sdk": "26.2",
+  };
+  return {
+    calls,
+    run: async (name, executable, args, env) => {
+      calls.push({ name, executable, args, env });
+      return Object.hasOwn(overrides, name)
+        ? overrides[name]
+        : `${values[name.replace(/^(selected|system)-/, "")]}\n`;
+    },
+  };
+}
+
+test("preflight verifies matching selected and system toolchains without inherited overrides", async () => {
+  const env = {
+    DEVELOPER_DIR: developer,
+    SDKROOT: "/ambient/sdk",
+    PATH: "/usr/bin",
+    CARGO_BUILD_JOBS: "2",
+  };
+  const before = { ...env };
+  const probe = selectionProbe();
+  const result = await probeAppleSelection(probe.run, env);
+  assert.deepEqual(result.selected, result.system);
+  assert.equal(result.system.sdk, "26.2");
+  assert.equal(probe.calls.length, 10);
+  assert.deepEqual(env, before);
+  for (const call of probe.calls) {
+    assert.equal(call.env.PATH, env.PATH);
+    assert.equal(call.env.CARGO_BUILD_JOBS, "2");
+    if (call.name.startsWith("system-")) {
+      assert.equal(Object.hasOwn(call.env, "DEVELOPER_DIR"), false);
+      assert.equal(Object.hasOwn(call.env, "SDKROOT"), false);
+    } else {
+      assert.equal(call.env.DEVELOPER_DIR, developer);
+      assert.equal(call.env.SDKROOT, env.SDKROOT);
+    }
+  }
+  assert.deepEqual(
+    probe.calls.slice(0, 5).map(({ executable, args }) => [executable, args]),
+    [
+      ["/usr/bin/xcode-select", ["-p"]],
+      ["/usr/bin/xcodebuild", ["-version"]],
+      ["/usr/bin/xcrun", ["--find", "swiftc"]],
+      ["/usr/bin/xcrun", ["--sdk", "iphonesimulator", "--show-sdk-path"]],
+      ["/usr/bin/xcrun", ["--sdk", "iphonesimulator", "--show-sdk-version"]],
+    ],
+  );
+});
+
+test("preflight rejects selected26/system16 before proceeding beyond selection probes", async () => {
+  // The original override-only preflight accepts this selected identity.
+  validateAppleTools(tools());
+  const probe = selectionProbe({
+    "system-developer": "/Applications/Xcode_16.4.app/Contents/Developer\n",
+  });
+  await assert.rejects(
+    probeAppleSelection(probe.run, { DEVELOPER_DIR: developer }),
+    /system Xcode developer directory differs/,
+  );
+  assert.equal(probe.calls.length, 6);
+});
+
+for (const [name, value] of [
+  ["selected-developer", ""],
+  ["system-developer", "relative/path"],
+  ["system-developer", `${developer}/../Developer`],
+  ["system-developer", `${developer}\nextra`],
+  ["selected-xcode", "Xcode 16.4\nBuild version 16F6"],
+  ["system-xcode", "Xcode 26.3"],
+  ["system-xcode", "Xcode 26.3\nBuild version different"],
+  ["selected-swift-path", ""],
+  ["system-swift-path", "/other/Toolchains/default/usr/bin/swiftc"],
+  ["selected-simulator-sdk-path", "relative.sdk"],
+  ["system-simulator-sdk-path", ""],
+  [
+    "system-simulator-sdk-path",
+    `${developer}/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.2.sdk`,
+  ],
+  [
+    "system-simulator-sdk-path",
+    `${developer}/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator26.1.sdk`,
+  ],
+  ["selected-simulator-sdk", ""],
+  ["system-simulator-sdk", "26garbage"],
+  ["system-simulator-sdk", "18.5"],
+  ["system-simulator-sdk", "26.1"],
+  ["selected-developer", "x".repeat(4097)],
+]) {
+  test(`preflight rejects missing, malformed or mismatched identity: ${name} ${value.slice(0, 30)}`, async () => {
+    const probe = selectionProbe({ [name]: value });
+    await assert.rejects(
+      probeAppleSelection(probe.run, { DEVELOPER_DIR: developer }),
+    );
+    assert(probe.calls.length <= 10);
+  });
+}
+
+test("preflight rejects absent developer override without executing tools", async () => {
+  const probe = selectionProbe();
+  await assert.rejects(
+    probeAppleSelection(probe.run, {}),
+    /selected developer directory/,
+  );
+  assert.deepEqual(probe.calls, []);
 });
 
 test("inventory and execution proof reject silently absent or ignored native tests", () => {
