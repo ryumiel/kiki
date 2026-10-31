@@ -190,7 +190,10 @@ test("ordinary graph has independent consumers, asset-free checks and a nonfatal
       /name: End authenticated source preparation\n        if: \$\{\{ always\(\) \}\}/,
     );
   }
+  assert(!section("select").includes("prepare-lfs-assets.test.mjs"));
   const producer = section("unified-state-fixture");
+  assert(producer.includes("prepare-lfs-assets.test.mjs"));
+  assert(producer.includes("ci-lfs-preparation.test.mjs"));
   assert.match(
     producer,
     /github.event_name == 'push' && github.ref == 'refs\/heads\/main'/,
