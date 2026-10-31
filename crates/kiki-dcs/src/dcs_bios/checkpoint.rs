@@ -288,6 +288,15 @@ mod tests {
             .join("../../test-data/dcs-bios/dcsbios_data_cold_start_takeoff_land_full.json")
     }
 
+    // These tests inspect the same immutable capture. Replay it once per process
+    // so each named assertion does not decode the full flight again.
+    fn full_flight_results() -> &'static [CheckpointResult] {
+        static RESULTS: std::sync::OnceLock<Vec<CheckpointResult>> = std::sync::OnceLock::new();
+        RESULTS.get_or_init(|| {
+            run_checkpoint_test(full_flight_capture_path()).expect("full flight replay should work")
+        })
+    }
+
     fn skip_if_missing(path: &Path) -> bool {
         if !path.exists() {
             println!("Skipping: {} not found", path.display());
@@ -304,7 +313,7 @@ mod tests {
             return;
         }
 
-        let results = run_checkpoint_test(&path).unwrap();
+        let results = full_flight_results();
         let first = results
             .first()
             .expect("expected at least one checkpoint result");
@@ -318,7 +327,7 @@ mod tests {
             return;
         }
 
-        let results = run_checkpoint_test(&path).unwrap();
+        let results = full_flight_results();
         let cold_start = results.iter().find(|r| r.checkpoint == "Cold Start");
 
         if let Some(result) = cold_start {
@@ -344,7 +353,7 @@ mod tests {
             return;
         }
 
-        let results = run_checkpoint_test(&path).unwrap();
+        let results = full_flight_results();
         let taxi = results.iter().find(|r| r.checkpoint == "Taxi");
 
         if let Some(result) = taxi {
@@ -370,7 +379,7 @@ mod tests {
             return;
         }
 
-        let results = run_checkpoint_test(&path).unwrap();
+        let results = full_flight_results();
         let takeoff = results.iter().find(|r| r.checkpoint == "Takeoff");
 
         if let Some(result) = takeoff {
@@ -396,7 +405,7 @@ mod tests {
             return;
         }
 
-        let results = run_checkpoint_test(&path).unwrap();
+        let results = full_flight_results();
         let enroute = results.iter().find(|r| r.checkpoint == "Enroute");
 
         if let Some(result) = enroute {
@@ -422,7 +431,7 @@ mod tests {
             return;
         }
 
-        let results = run_checkpoint_test(&path).unwrap();
+        let results = full_flight_results();
         let approach = results.iter().find(|r| r.checkpoint == "Approach");
 
         if let Some(result) = approach {
@@ -448,7 +457,7 @@ mod tests {
             return;
         }
 
-        let results = run_checkpoint_test(&path).unwrap();
+        let results = full_flight_results();
         let landing = results.iter().find(|r| r.checkpoint == "Landing");
 
         if let Some(result) = landing {
@@ -474,10 +483,10 @@ mod tests {
             return;
         }
 
-        let results = run_checkpoint_test(&path).unwrap();
+        let results = full_flight_results();
 
         println!("\n=== All Checkpoints Validation ===");
-        for result in &results {
+        for result in results {
             let status = if result.passed { "PASS" } else { "FAIL" };
             println!(
                 "[{}] {} @ t={:.1}s, phase={:?}",
@@ -492,7 +501,7 @@ mod tests {
         let total = results.len();
         println!("\nResult: {}/{} checkpoints passed", passed, total);
 
-        for result in &results {
+        for result in results {
             assert!(
                 result.passed,
                 "Checkpoint {} failed: {:?}",
@@ -508,10 +517,10 @@ mod tests {
             return;
         }
 
-        let results = run_checkpoint_test(&path).unwrap();
+        let results = full_flight_results();
 
         println!("\n=== Checkpoint Summary ===");
-        for result in &results {
+        for result in results {
             let status = if result.passed { "PASS" } else { "FAIL" };
             println!(
                 "[{}] {} @ t={:.1}s, phase={:?}",
