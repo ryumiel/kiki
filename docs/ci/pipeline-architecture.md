@@ -355,14 +355,12 @@ Install Rio dependencies before collection. Compiler output uses a fresh target
 directory with wrappers unset; dependency-cache presence is recorded separately.
 Each command has a bounded deadline and owned process-group cleanup.
 
-The no-default selection does not disable defaults on dependency edges.
-Runtime/tools dependencies and API dev-dependencies retain DCS's portable
-`scenario-yaml` loader. The collector therefore requires exactly `default` and
-`scenario-yaml` for DCS, and empty feature sets for the other seven selected
-packages, across test and dependency/example/build-script compiler contexts.
-Unexpected features, including audio hardware, gamepad and Vosk, still fail.
-This preserves YAML scenario coverage without changing normal defaults or
-disabling dependency features merely to satisfy a blanket empty-list check.
+The no-default selection does not disable defaults on dependency edges, so
+DCS retains its portable YAML scenario loader. The collector's
+[`selectHarnesses` check](../../scripts/collect-linux-portable.mjs) owns the
+exact accepted feature sets across compiler contexts and rejects unexpected
+features. This preserves YAML scenario coverage without changing normal defaults
+or disabling dependency features to satisfy a blanket empty-list check.
 
 Reports under `target/ci/linux-portable-*/` always have `laneQualified:false`.
 Collection does not establish fixed accepted inventory, discharge unresolved
