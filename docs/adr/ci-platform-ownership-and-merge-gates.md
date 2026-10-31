@@ -60,13 +60,22 @@ Issue #385 moves JSON production to an independent Linux serialization test, not
 
 ### Runner resources and trust
 
-Windows native validation targets GitHub-hosted Windows X64 runners. Retire
-self-hosted execution only after hosted toolchains/assets, native execution,
-builds and cleanup have passed on the combined candidate. No persistent target
-output or machine-specific configuration supplies correctness evidence. Retain
-read-only permissions, no provider credentials in offline qualification, owned
-endpoints/processes and bounded cleanup with diagnostics. Untrusted PR code must
-not execute through privileged `pull_request_target`.
+Ordinary Windows validation retains the existing Windows X64 self-hosted class
+until replacement coverage is accepted. Native qualification workflows target
+GitHub-hosted Windows X64 runners; retire self-hosted execution only after hosted
+toolchains/assets, native execution, builds and cleanup have passed on the
+combined candidate. Entrypoint availability alone does not establish migration.
+Private repository access does not make every PR safe for a persistent runner.
+The maintainer must establish trusted authorship/revision and runner isolation
+before executing PR code there; approval alone is not isolation. Untrusted
+changes wait for a safe, authorized runner route and are not skipped as passing
+native coverage. No persistent target output or machine-specific configuration
+supplies correctness evidence. Retain read-only permissions, no provider
+credentials in offline qualification, owned endpoints/processes and bounded
+cleanup with diagnostics. Do not execute untrusted PR code through privileged
+`pull_request_target`.
+GitHub's [self-hosted runner security guidance](https://docs.github.com/en/actions/reference/security/secure-use#hardening-for-self-hosted-runners)
+owns the platform constraints.
 
 Apple CI uses standard GitHub-hosted ARM64 macOS with cost-aware bounded
 execution. Before each attempt, the execution owner checks fresh included usage,
@@ -84,9 +93,11 @@ omit native qualification.
 Full Apple qualification and Windows native desktop E2E run only on an explicit
 manual request or explicit release-candidate request, through independent
 entrypoints. They never run automatically on PRs, pushes or recurring schedules.
-Ordinary Code Gate retains fast portable and focused native obligations under
-the coverage inventory. Omitted heavy work supplies neither Code Gate failure
-nor native-success evidence.
+Ordinary Code Gate retains the full Windows baseline until replacement coverage
+is accepted, alongside portable and focused native obligations under the
+coverage inventory. Omitted heavy work supplies neither Code Gate failure nor
+native-success evidence. Manual entrypoint availability alone does not establish
+current-source native execution or RC clean Release qualification.
 
 RC qualification names the actual candidate source/base/checkout and requires
 both heavy platform workloads plus Linux portable Release and clean release-profile builds and offline artifact
@@ -96,6 +107,8 @@ Failed, cancelled, missing, stale, mismatched or unexpectedly skipped proof
 fails closed, retaining diagnostics. Debug/unsigned historical Apple success is
 preserved for its actual inputs; it cannot prove release profiles or later
 feature changes. No signing, distribution or physical-device claim follows.
+
+Apple promotion requires proven runner/tool availability, actual native test identities executed, app build and owned startup/cleanup, unsigned Simulator compile/link, clean and representative changed-input runs, and forced failure/skip propagation through #384. A compile-only success cannot promote native execution. If unavailable, #387 remains unresolved or requires an explicit umbrella-scope exclusion.
 
 Issue #390 may classify and qualify advisory scenarios after this contract is accepted. Move browser scenarios only after same-assertion Linux equivalence and isolated fixture lifecycle are proven. Required promotion is conditional on #384 and requires intentional failure, cleanup on failure, diagnostic capture and representative repeatability. Remaining advisories carry a concrete follow-up. Promotion does not become a completion requirement here; no unconditional new dependency edge is introduced.
 

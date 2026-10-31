@@ -338,6 +338,10 @@ Native scenarios run through the independent explicit manual/RC Windows
 qualification workflow; requested failures fail qualification. Ordinary PR CI
 does not run that heavy workload. Browser scenario promotion follows the
 [qualification/promotion contract](../docs/adr/ci-platform-ownership-and-merge-gates.md#qualification-and-promotion).
+A passing positive suite alone does not establish full native acceptance or
+required scenario promotion. Required negative, cancellation and cleanup
+evidence remains necessary.
+
 Remaining mixed/native scenarios have concrete fixture, assertion-hardening or
 platform-execution follow-ups in the inventory. Successful browser checks do
 not establish those application behaviors, and overall CI success does not

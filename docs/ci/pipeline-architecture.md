@@ -57,6 +57,12 @@ match the declared source/base/checkout. Qualification workflow definitions must
 agree between source and tested merge. Reusable calls preserve the caller's
 dispatch identity, and only the explicit platform/RC callers are allowed.
 
+Manual dispatch requires the workflow on the default branch; `--ref` selects
+the implementation version. Verify registry availability, exact revision
+bindings and execution release before dispatch. Registration alone does not
+collect tests or establish native success. Missing work remains unavailable; no
+fallback trigger or `pull_request_target` execution is authorized.
+
 [`platform-qualification.mjs`](../../scripts/platform-qualification.mjs) owns
 request, receipt and aggregate validation. Before candidate code runs, each
 qualification authorizer checks the manual event, owner and first attempt,
