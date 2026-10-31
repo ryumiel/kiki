@@ -261,7 +261,10 @@ test("workflow wiring directly covers all obligations and isolates audits/adviso
   for (const job of CODE_JOBS)
     assert.match(ci.slice(ci.indexOf("  code-gate:")), new RegExp(job));
   assert.match(ci, /name: Code Gate/);
-  assert.match(docs, /name: Documentation Gate/);
+  const documentationGateJob = docs
+    .split("\n  docs-gate:")[1]
+    ?.split(/\n  [A-Za-z_][A-Za-z0-9_-]*:/)[0];
+  assert.match(documentationGateJob ?? "", /^    name: Documentation Gate$/m);
   assert.equal((docs.match(/continue-on-error: true/g) || []).length, 2);
   for (const surface of ["cargo", "root", "rio", "desktop"])
     assert.match(audits, new RegExp(`  audit-${surface}:`));
