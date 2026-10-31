@@ -641,8 +641,9 @@ coverage migration is accepted.
 Owners adding required native jobs must extend the selector inventory, direct
 Code Gate needs and negative tests together.
 
-`Code Gate` runs with `always()` and directly needs selection and all eight
-required jobs shown above. It reconstructs the source/base/tested-checkout
+`Code Gate` runs with `always()` and directly needs the selector and the
+[source-owned ordinary job inventory](../../scripts/ci-policy.mjs).
+It reconstructs the source/base/tested-checkout
 context and validates the exact selector schema and checkout
 SHA, then requires success for selected jobs and an explicit skip for unselected
 jobs. Missing/unknown/cancelled/failed results and selected skips fail. Fixture
