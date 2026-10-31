@@ -169,7 +169,7 @@
       "kind": "lib",
       "target": "kiki_core",
       "sourcePath": "crates/kiki-core/src/paths.rs",
-      "sourceSha256": "e5259831576ec16f7740b5625fbdb96a453f3dd13c917c34802c111040a7c408",
+      "sourceSha256": "d06ee7adda664dc51b46b8cbb20537995f76118e2ba5e37dd0eb876e9a96dd31",
       "expectedRequiredWitnesses": [
         "paths::tests::resolves_platform_installed_fallback"
       ],
