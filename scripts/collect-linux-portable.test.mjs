@@ -250,13 +250,114 @@ function fixture() {
     package_id: p.id,
     target: p.targets[0],
     profile: { test: true, opt_level: "0" },
-    features: [],
+    features: p.name === "kiki-dcs" ? ["default", "scenario-yaml"] : [],
     executable: `/tmp/target/x86_64-unknown-linux-gnu/debug/deps/${p.name}-abc`,
   }));
   records.push({ reason: "build-finished", success: true });
   return { metadata, records };
 }
 const encode = (records) => records.map((r) => JSON.stringify(r)).join("\n");
+test("portable compiler expectations match the locked selected dependency feature graph", () => {
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  const tree = execFileSync(
+    "cargo",
+    [
+      "tree",
+      "--locked",
+      "--offline",
+      "--target",
+      "x86_64-unknown-linux-gnu",
+      ...PORTABLE_PACKAGES.flatMap((name) => ["-p", name]),
+      "--no-default-features",
+      "--edges",
+      "features",
+      "--prefix",
+      "none",
+      "--format",
+      "{p}|{f}",
+    ],
+    { cwd: root, encoding: "utf8", timeout: 30_000 },
+  );
+  for (const name of PORTABLE_PACKAGES) {
+    const rows = tree
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith(`${name} v`) && line.includes("|"));
+    assert(rows.length, `Missing selected dependency ${name}`);
+    for (const row of rows) {
+      const features = row
+        .split("|")
+        .at(-1)
+        .replace(/\s*\(\*\)$/, "")
+        .trim()
+        .split(",")
+        .filter(Boolean)
+        .sort();
+      assert.deepEqual(
+        features,
+        name === "kiki-dcs" ? ["default", "scenario-yaml"] : [],
+      );
+    }
+  }
+  assert(!/^(?:cpal|gilrs|vosk|vosk-sys|alsa-sys) v/m.test(tree));
+  const { metadata, records } = fixture();
+  assert.equal(
+    selectHarnesses(encode(records), metadata).length,
+    PORTABLE_PACKAGES.length,
+  );
+});
+
+test("exact portable features are enforced for test, dependency, example and build-script artifacts", () => {
+  const { metadata, records } = fixture();
+  const dcs = metadata.packages.find((p) => p.name === "kiki-dcs");
+  for (const kind of ["lib", "example", "custom-build"]) {
+    const artifact = {
+      reason: "compiler-artifact",
+      package_id: dcs.id,
+      target: { name: "dependency", kind: [kind] },
+      profile: { test: false, opt_level: "0" },
+      features: ["default", "scenario-yaml"],
+      executable: null,
+    };
+    const complete = [...records.slice(0, -1), artifact, records.at(-1)];
+    assert.equal(
+      selectHarnesses(encode(complete), metadata).length,
+      PORTABLE_PACKAGES.length,
+    );
+    for (const features of [
+      [],
+      ["default"],
+      ["scenario-yaml"],
+      ["default", "scenario-yaml", "other"],
+      ...["audio-hardware", "gamepad", "vosk-recognition"].map((feature) => [
+        "default",
+        "scenario-yaml",
+        feature,
+      ]),
+    ]) {
+      const changed = structuredClone(complete);
+      changed.at(-2).features = features;
+      assert.throws(
+        () => selectHarnesses(encode(changed), metadata),
+        /Unexpected selected portable features/,
+      );
+    }
+  }
+  for (const features of [
+    ["default"],
+    ["scenario-yaml"],
+    ["audio-hardware"],
+    ["gamepad"],
+    ["vosk-recognition"],
+  ]) {
+    const changed = structuredClone(records);
+    changed[0].features = features;
+    assert.throws(
+      () => selectHarnesses(encode(changed), metadata),
+      /Unexpected selected portable features/,
+    );
+  }
+});
+
 test("harness selection requires every declared selected target and successful final Cargo completion", () => {
   const { metadata, records } = fixture();
   assert.equal(

@@ -135,6 +135,20 @@ export function selectHarnesses(messages, metadata) {
     PORTABLE_PACKAGES.length,
     "Missing selected portable package",
   );
+  // --no-default-features controls the selected packages, not dependency edges.
+  // Runtime/tools and API dev-dependencies retain DCS's portable YAML loader.
+  // Check every selected compiler context, including dependency/example/build
+  // artifacts, without admitting any other feature or hardware capability.
+  for (const artifact of records) {
+    if (artifact.reason !== "compiler-artifact") continue;
+    const pkg = packages.find((p) => p.id === artifact.package_id);
+    if (!pkg) continue;
+    assert.deepEqual(
+      [...artifact.features].sort(),
+      pkg.name === "kiki-dcs" ? ["default", "scenario-yaml"] : [],
+      "Unexpected selected portable features",
+    );
+  }
   const expected = packages.flatMap((p) =>
     p.targets
       .filter(
@@ -172,7 +186,6 @@ export function selectHarnesses(messages, metadata) {
         "0",
         "Unexpected portable test profile",
       );
-      assert.deepEqual(a.features, [], "Unexpected selected portable features");
       return {
         package: p.name,
         cargoTarget: {
