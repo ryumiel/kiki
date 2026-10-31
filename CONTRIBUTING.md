@@ -109,7 +109,7 @@ Unrequested heavy work does not block ordinary Code Gate and supplies no native
 success claim. RC acceptance requires matching candidate-specific release proof.
 
 The [platform/gate decision](docs/adr/ci-platform-ownership-and-merge-gates.md)
-defines replacement Code Gate/Docs Gate semantics and migration proof. Until
+defines replacement Code Gate/Documentation Gate semantics and migration proof. Until
 implemented and verified, those names supply no evidence and waive no existing
 check. A green overall workflow, review request, unexpected skip or cancelled run
 is insufficient. Where repository settings do not enforce the intended checks,
