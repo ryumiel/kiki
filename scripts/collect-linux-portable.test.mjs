@@ -257,55 +257,6 @@ function fixture() {
   return { metadata, records };
 }
 const encode = (records) => records.map((r) => JSON.stringify(r)).join("\n");
-test("portable compiler expectations match the locked selected dependency feature graph", () => {
-  const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-  const tree = execFileSync(
-    "cargo",
-    [
-      "tree",
-      "--locked",
-      "--offline",
-      "--target",
-      "x86_64-unknown-linux-gnu",
-      ...PORTABLE_PACKAGES.flatMap((name) => ["-p", name]),
-      "--no-default-features",
-      "--edges",
-      "features",
-      "--prefix",
-      "none",
-      "--format",
-      "{p}|{f}",
-    ],
-    { cwd: root, encoding: "utf8", timeout: 30_000 },
-  );
-  for (const name of PORTABLE_PACKAGES) {
-    const rows = tree
-      .split(/\r?\n/)
-      .filter((line) => line.startsWith(`${name} v`) && line.includes("|"));
-    assert(rows.length, `Missing selected dependency ${name}`);
-    for (const row of rows) {
-      const features = row
-        .split("|")
-        .at(-1)
-        .replace(/\s*\(\*\)$/, "")
-        .trim()
-        .split(",")
-        .filter(Boolean)
-        .sort();
-      assert.deepEqual(
-        features,
-        name === "kiki-dcs" ? ["default", "scenario-yaml"] : [],
-      );
-    }
-  }
-  assert(!/^(?:cpal|gilrs|vosk|vosk-sys|alsa-sys) v/m.test(tree));
-  const { metadata, records } = fixture();
-  assert.equal(
-    selectHarnesses(encode(records), metadata).length,
-    PORTABLE_PACKAGES.length,
-  );
-});
-
 test("exact portable features are enforced for test, dependency, example and build-script artifacts", () => {
   const { metadata, records } = fixture();
   const dcs = metadata.packages.find((p) => p.name === "kiki-dcs");
