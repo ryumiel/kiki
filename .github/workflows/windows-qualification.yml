@@ -124,6 +124,9 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
+      - name: Verify prepared LFS assets
+        shell: bash
+        run: bash scripts/prepare-lfs-assets.sh
       - name: Add Git bash to PATH
         shell: pwsh
         run: echo "C:\Program Files\Git\bin" >> $env:GITHUB_PATH
@@ -135,9 +138,6 @@ jobs:
       - name: Preserve data and prepare native workspace
         shell: pwsh
         run: node scripts/ci-native-workspace.mjs --prepare-e2e
-
-      - name: Restore LFS cache
-        uses: ./.github/actions/restore-lfs-cache
 
       - uses: ./.github/actions/setup-windows-native
         with:

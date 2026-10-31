@@ -32,38 +32,16 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.sha }}
+          persist-credentials: false
           fetch-depth: 0
       - uses: ./.github/actions/setup-node
       - name: Test gate and selector policy
-        run: node --test scripts/ci-policy.test.mjs scripts/ci-native-workspace.test.mjs scripts/platform-qualification.test.mjs scripts/release-qualification.test.mjs scripts/windows-native-setup.test.mjs scripts/windows-hosted-controls.test.mjs
+        run: node --test scripts/prepare-lfs-assets.test.mjs scripts/ci-lfs-preparation.test.mjs scripts/ci-policy.test.mjs scripts/ci-native-workspace.test.mjs scripts/platform-qualification.test.mjs scripts/release-qualification.test.mjs scripts/windows-native-setup.test.mjs scripts/windows-hosted-controls.test.mjs
       - name: Enumerate and select jobs
         id: select
         env:
           CI_GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/ci-policy.mjs select
-
-  hydrate-lfs:
-    needs: [select]
-    if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['hydrate-lfs'].selected }}
-    name: Hydrate LFS Cache
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
-
-      - name: Restore LFS cache
-        id: lfs
-        uses: ./.github/actions/restore-lfs-cache
-
-      - name: Save LFS cache
-        if: steps.lfs.outputs.cache-hit != 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
-        with:
-          path: .git/lfs
-          key: lfs-v1-${{ hashFiles('.lfs-assets-id') }}
-          enableCrossOsArchive: true
 
   style:
     needs: [select]
@@ -75,6 +53,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
+          persist-credentials: false
 
       - uses: ./.github/actions/setup-rust
         with:
@@ -99,7 +78,7 @@ jobs:
   rust:
     if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['rust'].selected }}
     name: Windows Checks
-    needs: [select, hydrate-lfs]
+    needs: [select]
     runs-on: windows-2022
     timeout-minutes: 50
     env:
@@ -117,6 +96,19 @@ jobs:
         shell: pwsh
         run: echo "C:\Program Files\Git\bin" >> $env:GITHUB_PATH
 
+      - name: Fetch DCS-BIOS submodule
+        run: git submodule update --init third_party/dcs-bios
+
+      - name: Restore LFS cache
+        id: lfs
+        uses: ./.github/actions/restore-lfs-cache
+
+      - name: End authenticated source preparation
+        if: ${{ always() }}
+        shell: bash
+        run: bash scripts/finish-ci-source.sh
+        working-directory: ${{ github.workspace }}
+
       - uses: ./.github/actions/setup-node
         with:
           cache-dependency-path: |
@@ -128,12 +120,6 @@ jobs:
         shell: pwsh
         run: node scripts/ci-native-workspace.mjs --prepare-rust
 
-      - name: Fetch DCS-BIOS submodule
-        run: git submodule update --init third_party/dcs-bios
-
-      - name: Restore LFS cache
-        id: lfs
-        uses: ./.github/actions/restore-lfs-cache
 
       - uses: ./.github/actions/setup-windows-native
         id: windows-setup
@@ -231,7 +217,7 @@ jobs:
           retention-days: 7
 
   unified-state-fixture:
-    needs: [select, hydrate-lfs]
+    needs: [select]
     if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['unified-state-fixture'].selected }}
     name: Linux Fixture
     runs-on: ubuntu-latest
@@ -247,7 +233,30 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ needs.select.outputs.checkout_sha }}
-      - uses: ./.github/actions/restore-lfs-cache
+      - name: Prepare LFS assets
+        id: lfs
+        uses: ./.github/actions/restore-lfs-cache
+
+      - name: End authenticated source preparation
+        if: ${{ always() }}
+        shell: bash
+        run: bash scripts/finish-ci-source.sh
+        working-directory: ${{ github.workspace }}
+
+      - name: Check optional LFS cache publication
+        id: cache-save-check
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.lfs.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        shell: bash
+        run: bash scripts/check-lfs-cache-save.sh
+      - name: Save verified LFS objects
+        if: ${{ steps.cache-save-check.outputs.allowed == 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .git/lfs/objects
+          key: lfs-objects-v2-${{ hashFiles('.lfs-assets-id') }}
+          enableCrossOsArchive: true
       - uses: ./.github/actions/setup-rust
       - uses: ./.github/actions/setup-node
         with:
@@ -292,6 +301,13 @@ jobs:
 
       - name: Restore LFS cache
         uses: ./.github/actions/restore-lfs-cache
+
+      - name: End authenticated source preparation
+        if: ${{ always() }}
+        shell: bash
+        run: bash scripts/finish-ci-source.sh
+        working-directory: ${{ github.workspace }}
+
 
       - name: Require exact producer output
         env:
@@ -350,7 +366,7 @@ jobs:
   desktop-tests:
     if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['desktop-tests'].selected }}
     name: Shared Desktop Checks
-    needs: [select, hydrate-lfs]
+    needs: [select]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -363,6 +379,11 @@ jobs:
 
       - name: Restore LFS cache
         uses: ./.github/actions/restore-lfs-cache
+      - name: End authenticated source preparation
+        if: ${{ always() }}
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: bash scripts/finish-ci-source.sh
 
       - uses: ./.github/actions/setup-node
         with:
@@ -400,6 +421,11 @@ jobs:
 
       - name: Restore LFS cache
         uses: ./.github/actions/restore-lfs-cache
+      - name: End authenticated source preparation
+        if: ${{ always() }}
+        shell: bash
+        working-directory: ${{ github.workspace }}
+        run: bash scripts/finish-ci-source.sh
 
       - name: Require exact producer output
         env:
@@ -473,6 +499,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
+          persist-credentials: false
 
       - uses: ./.github/actions/setup-node
 
@@ -485,13 +512,14 @@ jobs:
       pull-requests: read
     name: Code Gate
     if: ${{ always() }}
-    needs: [select, hydrate-lfs, style, rust, unified-state-fixture, typescript-tests, desktop-tests, contract-validation, desktop-ipc-boundary]
+    needs: [select, style, rust, unified-state-fixture, typescript-tests, desktop-tests, contract-validation, desktop-ipc-boundary]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
+          persist-credentials: false
           fetch-depth: 0
       - uses: ./.github/actions/setup-node
       - name: Evaluate selected correctness results

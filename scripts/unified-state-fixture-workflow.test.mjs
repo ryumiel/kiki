@@ -90,10 +90,19 @@ test("binary fixture LFS pointers fail the actual validator before cache checkou
     path.join(root, ".github/actions/restore-lfs-cache/action.yml"),
     "utf8",
   );
-  const command = /run: (git lfs checkout)/.exec(
-    action.split("- name: Checkout LFS files from cache")[1],
+  const command = /run: (bash [^\n]+)/.exec(
+    action.split("- name: Materialize and verify committed LFS assets")[1],
   )?.[1];
-  assert(command, "Exercise the actual existing cache-hit hydration command");
-  git(...command.split(" ").slice(1));
+  assert(command, "Exercise the actual shared materialization command");
+  execFileSync("bash", ["-c", command], {
+    cwd: directory,
+    env: {
+      ...process.env,
+      GITHUB_ACTIONS: "true",
+      GITHUB_WORKSPACE: directory,
+      GITHUB_ACTION_PATH: path.join(root, ".github/actions/restore-lfs-cache"),
+    },
+    encoding: "utf8",
+  });
   assert.doesNotThrow(validate);
 });
