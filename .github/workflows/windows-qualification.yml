@@ -1,0 +1,176 @@
+name: Windows Desktop Qualification
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_sha:
+        description: Exact changed-path base SHA
+        required: true
+        type: string
+      source_head:
+        description: Exact source branch SHA matching dispatch ref
+        required: true
+        type: string
+      checkout_sha:
+        description: Exact PR test-merge SHA or default-branch candidate SHA
+        required: true
+        type: string
+      pull_request:
+        description: PR number; empty only for default branch
+        default: ''
+        type: string
+      cost_reviewed:
+        description: Owner reviewed fresh usage and bounded cost/overage
+        required: true
+        default: false
+        type: boolean
+      resource_evidence:
+        description: Released dated resource snapshot binding base/source/checkout
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      context:
+        required: true
+        type: string
+      mode:
+        required: true
+        type: string
+      resource_evidence:
+        required: true
+        type: string
+      cost_reviewed:
+        required: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-desktop-qualification
+  cancel-in-progress: false
+
+jobs:
+  authorize:
+    name: Verify explicit qualification request
+    permissions:
+      contents: read
+      pull-requests: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      context: ${{ steps.authorize.outputs.context }}
+      request: ${{ steps.authorize.outputs.request }}
+      checkout_sha: ${{ steps.authorize.outputs.checkout_sha }}
+    steps:
+      - name: Require the owner and first manual attempt before checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_ACTOR" = "$GITHUB_REPOSITORY_OWNER"
+          test "$GITHUB_RUN_ATTEMPT" = 1
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.context && fromJSON(inputs.context).head || inputs.checkout_sha }}
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Read dispatch-owned authorization and toolchain inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          mkdir .qualification-source
+          mkdir .qualification-source/scripts
+          for file in package.json rust-toolchain.toml scripts/platform-qualification.mjs scripts/ci-policy.mjs; do
+            git -C candidate show "$GITHUB_SHA:$file" > ".qualification-source/$file"
+          done
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .qualification-source/package.json
+          package-manager-cache: false
+      - name: Validate candidate and release before native runner allocation
+        id: authorize
+        working-directory: candidate
+        env:
+          CI_GITHUB_TOKEN: ${{ github.token }}
+          QUALIFICATION_CONTEXT: ${{ inputs.context || '' }}
+          QUALIFICATION_MODE: ${{ inputs.mode || 'manual' }}
+          QUALIFICATION_COST_REVIEWED: ${{ inputs.cost_reviewed }}
+          QUALIFICATION_EVIDENCE: ${{ inputs.resource_evidence }}
+          QUALIFICATION_APPROVED_HEAD: ${{ inputs.mode == 'release-candidate' && vars.QUALIFICATION_HEAD || vars.WINDOWS_QUALIFICATION_HEAD }}
+          QUALIFICATION_APPROVED_EVIDENCE: ${{ inputs.mode == 'release-candidate' && vars.QUALIFICATION_RESOURCE_EVIDENCE || vars.WINDOWS_QUALIFICATION_RESOURCE_EVIDENCE }}
+        run: node ../.qualification-source/scripts/platform-qualification.mjs authorize windows
+
+  e2e:
+    name: Desktop E2E (Playwright)
+    needs: authorize
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: link.exe
+      E2E_CDP_TIMEOUT_MS: "300000"
+      CI: "true"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.authorize.outputs.checkout_sha }}
+          fetch-depth: 0
+          lfs: true
+          submodules: recursive
+          persist-credentials: false
+          clean: false
+
+      - name: Add Git bash to PATH
+        shell: pwsh
+        run: echo "C:\Program Files\Git\bin" >> $env:GITHUB_PATH
+
+      - uses: ./.github/actions/setup-node
+        with:
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Preserve data and prepare native workspace
+        shell: pwsh
+        run: node scripts/ci-native-workspace.mjs --prepare-e2e
+
+      - name: Fetch DCS-BIOS submodule
+        run: git submodule update --init third_party/dcs-bios
+
+      - name: Restore LFS cache
+        uses: ./.github/actions/restore-lfs-cache
+
+      - uses: ./.github/actions/setup-rust
+
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+
+      - name: Install tauri-cli
+        run: cargo install tauri-cli@2.10.1 --locked
+
+      - name: Install desktop dependencies
+        run: npm ci
+        working-directory: desktop
+
+      - name: Install Playwright Chromium
+        run: npx --no-install playwright install chromium
+        working-directory: desktop
+
+      - name: Refuse existing native data before launch
+        shell: pwsh
+        run: node scripts/ci-native-workspace.mjs --check-only "$env:KIKI_DATA_DIR"
+
+      - name: Run e2e tests
+        id: e2e
+        run: npm run test:e2e
+        working-directory: desktop
+
+      - name: Upload test results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-native-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: desktop/test-results/
+          if-no-files-found: error
+          retention-days: 7

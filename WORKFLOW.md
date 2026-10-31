@@ -134,6 +134,15 @@ Record whether enforcement was server-side or explicitly verified manually.
 
 ---
 
+## Explicit Platform Qualification
+
+Use the independent Apple or Windows workflow only for an explicitly released
+manual qualification, following the [activation procedure](docs/ci/pipeline-architecture.md#apple-qualification-workload).
+Do not invoke ordinary CI to allocate heavy platform work. Each attempt needs
+fresh source/resource binding; missing, failed or unavailable work is not native
+success. RC clean Release orchestration and platform execution evidence remain
+separate delivery obligations. Linux registration alone does not collect tests.
+
 ## Post-Merge
 
 1. **Verify the milestone.** Confirm the issue is closed and milestone

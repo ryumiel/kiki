@@ -10,7 +10,6 @@ export const CODE_JOBS = [
   "desktop-tests",
   "contract-validation",
   "desktop-ipc-boundary",
-  "apple",
 ];
 export const DOCS_JOBS = ["link-check", "markdown-lint", "validate-docs"];
 const AUDITS = ["cargo", "root", "rio", "desktop"];
@@ -124,7 +123,7 @@ export async function workflowContext(value, proof) {
     );
     check(
       value.runAttempt === "1",
-      "Dispatch reruns cannot allocate Apple execution",
+      "Dispatch reruns cannot allocate validation work",
     );
     base = event.inputs?.base_sha;
     sourceHead = event.inputs?.source_head;
@@ -202,7 +201,7 @@ function gitText(args) {
   return r.stdout.trim();
 }
 
-async function currentContext() {
+export async function currentContext() {
   return workflowContext(
     {
       eventName: process.env.GITHUB_EVENT_NAME,
@@ -230,6 +229,12 @@ async function currentContext() {
           "--",
           ".github/workflows/ci.yml",
           ".github/workflows/apple-qualification.yml",
+          ".github/workflows/windows-qualification.yml",
+          ".github/workflows/linux-portable-collection.yml",
+          "scripts/ci-policy.mjs",
+          "scripts/platform-qualification.mjs",
+          "package.json",
+          "rust-toolchain.toml",
         ]).status === 0,
       pullRequest: async (number) => {
         check(
@@ -316,7 +321,7 @@ export function select(paths, base, head) {
     ]),
   );
   return {
-    version: 2,
+    version: 3,
     base,
     head,
     pathCount: paths.length,
@@ -361,7 +366,7 @@ export function validateSelection(value) {
     "selection",
   );
   check(
-    value.version === 2 && sha(value.base) && sha(value.head),
+    value.version === 3 && sha(value.base) && sha(value.head),
     "Unknown selector version or invalid revisions",
   );
   check(

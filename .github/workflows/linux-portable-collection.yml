@@ -1,0 +1,36 @@
+name: Linux Portable Collection
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_sha:
+        description: Exact changed-path base SHA
+        required: true
+        type: string
+      source_head:
+        description: Exact source branch SHA matching dispatch ref
+        required: true
+        type: string
+      checkout_sha:
+        description: Exact PR test-merge SHA or default-branch candidate SHA
+        required: true
+        type: string
+      pull_request:
+        description: PR number; empty only for default-branch candidate
+        default: ''
+        type: string
+
+permissions: {}
+
+jobs:
+  unavailable:
+    name: Collection unavailable on this ref (registration only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - name: Reject registration-only invocation
+        shell: bash
+        run: |
+          printf '%s\n' '::error::This ref registers Linux Portable Collection only. It cannot collect or qualify a lane.'
+          printf '%s\n' 'Select a separately reviewed implementation ref and obtain its execution release before dispatch.'
+          exit 1

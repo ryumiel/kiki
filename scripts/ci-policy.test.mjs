@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   mkdirSync,
   mkdtempSync,
@@ -104,7 +104,7 @@ test("selector failures, stale revision, empty and malformed output cannot autho
   assert.throws(() => codeGate(needsFor(["README.md"]), base), /head differs/);
   for (const mutate of [
     (s) => {
-      s.version = 3;
+      s.version = 2;
     },
     (s) => {
       s.lanes.rust.selected = "false";
@@ -278,8 +278,9 @@ test("workflow wiring directly covers all obligations and isolates audits/adviso
   }
 });
 
-test("Apple is a strict required lane for native, shared, mixed and unknown input", () => {
-  assert(CODE_JOBS.includes("apple"));
+test("ordinary native coverage stays required while heavy qualification is separate", () => {
+  assert(!CODE_JOBS.includes("apple"));
+  assert(CODE_JOBS.includes("rust"));
   for (const path of [
     "crates/kiki-desktop/ios/DeviceMedia.swift",
     "crates/kiki-runtime/src/lib.rs",
@@ -300,22 +301,22 @@ test("Apple is a strict required lane for native, shared, mixed and unknown inpu
     "unknown-input",
   ]) {
     assert.equal(
-      select(["README.md", path], base, head).lanes.apple.selected,
+      select(["README.md", path], base, head).lanes.rust.selected,
       true,
     );
   }
   const docs = needsFor(["docs/ci/README.md"]);
-  assert.equal(docs.apple.result, "skipped");
+  assert.equal(docs.style.result, "skipped");
   assert.equal(codeGate(docs, head), true);
-  docs.apple.result = "success";
-  assert.throws(() => codeGate(docs, head), /apple/);
-  for (const version of [1, 3]) {
+  docs.style.result = "success";
+  assert.throws(() => codeGate(docs, head), /style/);
+  for (const version of [1, 2, 4]) {
     const selection = select(["Cargo.lock"], base, head);
     selection.version = version;
     assert.throws(() => validateSelection(selection), /version/);
   }
   const missing = select(["Cargo.lock"], base, head);
-  delete missing.lanes.apple;
+  delete missing.lanes.rust;
   assert.throws(() => validateSelection(missing));
 });
 
@@ -570,11 +571,11 @@ test("actual selector and Code Gate CLIs preserve one tested PR checkout", () =>
         stdio: "pipe",
       });
     run();
-    needs.apple.result = "skipped";
+    needs.rust.result = "skipped";
     assert.throws(run);
-    needs.apple.result = "failure";
+    needs.rust.result = "failure";
     assert.throws(run);
-    needs.apple.result = "success";
+    needs.rust.result = "success";
     needs.select.outputs.context = JSON.stringify({
       ...JSON.parse(outputs.context),
       sourceHead: tested,
@@ -585,43 +586,119 @@ test("actual selector and Code Gate CLIs preserve one tested PR checkout", () =>
   }
 });
 
-test("one reusable Apple allocation and all consumers use the validated checkout", () => {
+test("manual platforms cannot be selected or invoked by ordinary CI", () => {
   const ci = readFileSync(
     new URL("../.github/workflows/ci.yml", import.meta.url),
     "utf8",
   );
-  const apple = readFileSync(
-    new URL("../.github/workflows/apple-qualification.yml", import.meta.url),
+  assert.doesNotMatch(
+    ci,
+    /apple-qualification|windows-qualification|^ {2}(apple|e2e):/m,
+  );
+  const gateNeeds = /code-gate:[\s\S]*?needs: \[([^\]]+)\]/
+    .exec(ci)[1]
+    .split(",")
+    .map((value) => value.trim());
+  assert.deepEqual(gateNeeds, ["select", ...CODE_JOBS]);
+  assert.equal(CODE_JOBS.length, 7);
+  assert.match(ci, /cargo test --locked --workspace --verbose/);
+  assert.match(ci, /runs-on: \[self-hosted, Windows, X64\]/);
+  for (const platform of ["apple", "windows"]) {
+    const workflow = readFileSync(
+      new URL(
+        `../.github/workflows/${platform}-qualification.yml`,
+        import.meta.url,
+      ),
+      "utf8",
+    );
+    assert.match(workflow, /^ {2}workflow_dispatch:/m);
+    assert.doesNotMatch(
+      workflow,
+      /^ {2}(push|pull_request|schedule|workflow_run|pull_request_target):/m,
+    );
+    assert.match(workflow, /needs: authorize/);
+    assert.doesNotMatch(workflow, /continue-on-error/);
+  }
+  const windows = readFileSync(
+    new URL("../.github/workflows/windows-qualification.yml", import.meta.url),
     "utf8",
   );
-  assert.match(ci, /workflow_dispatch:/);
-  assert.doesNotMatch(ci, /types:.*labeled|qualify-apple/);
-  assert.equal(
-    (ci.match(/uses: \.\/\.github\/workflows\/apple-qualification.yml/g) || [])
-      .length,
-    1,
+  assert.match(windows, /npm run test:e2e/);
+  assert.match(windows, /git submodule update --init third_party\/dcs-bios/);
+  assert.doesNotMatch(windows, /needs:.*rust/);
+});
+
+test("Linux registration preserves manual inputs without activating collection", () => {
+  const workflow = readFileSync(
+    new URL(
+      "../.github/workflows/linux-portable-collection.yml",
+      import.meta.url,
+    ),
+    "utf8",
   );
-  assert.match(ci, /code-gate:[\s\S]*needs: \[[^\]]*apple\]/);
-  assert.match(
-    ci,
-    /cost_reviewed: \$\{\{ inputs.apple_cost_reviewed \|\| false \}\}/,
+  const inputs = workflow.split("    inputs:\n")[1].split("\npermissions:")[0];
+  assert.deepEqual(
+    [...inputs.matchAll(/^ {6}([a-z_]+):$/gm)].map((match) => match[1]),
+    ["base_sha", "source_head", "checkout_sha", "pull_request"],
   );
-  assert.equal(
-    (
-      ci.match(
-        /ref: \$\{\{ needs.select.outputs.checkout_sha \|\| github.sha \}\}/g,
-      ) || []
-    ).length,
-    9,
+  assert.equal((inputs.match(/type: string/g) ?? []).length, 4);
+  assert.equal((inputs.match(/required: true/g) ?? []).length, 3);
+  assert.match(inputs, /pull_request:[\s\S]*default: ''/);
+  assert.deepEqual(
+    [...workflow.matchAll(/^ {2}([a-z_]+):$/gm)].map((match) => match[1]),
+    ["workflow_dispatch", "unavailable"],
   );
-  assert.match(apple, /workflow_call:/);
-  assert.doesNotMatch(apple, /^ {2}(workflow_dispatch|pull_request):/m);
-  assert.equal(
-    (apple.match(/ref: \$\{\{ fromJSON\(inputs.context\).head \}\}/g) || [])
-      .length,
-    2,
+  assert.match(workflow, /permissions: \{\}/);
+  assert.match(workflow, /runs-on: ubuntu-latest\n {4}timeout-minutes: 1/);
+  assert.doesNotMatch(
+    workflow,
+    /uses:|\$\{\{|workflow_call:|pull_request_target:|schedule:|^ {2}push:/m,
   );
-  assert.match(apple, /ci-policy.mjs verify-context/);
-  assert.match(apple, /needs: authorize/);
-  assert.doesNotMatch(apple, /continue-on-error/);
+});
+
+test("Linux registration's actual shell rejects every input without evidence", {
+  skip: process.platform === "win32",
+}, (t) => {
+  const workflow = readFileSync(
+    new URL(
+      "../.github/workflows/linux-portable-collection.yml",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const command = workflow
+    .split("        run: |\n")[1]
+    .split("\n")
+    .map((line) => line.slice(10))
+    .join("\n");
+  const directory = mkdtempSync(join(tmpdir(), "kiki-registration-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  for (const actor of ["owner", "other"]) {
+    const output = join(directory, "allocation-outputs");
+    const result = spawnSync("bash", ["-e", "-c", command], {
+      cwd: directory,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GITHUB_ACTOR: actor,
+        GITHUB_REPOSITORY_OWNER: "owner",
+        GITHUB_RUN_ATTEMPT: "1",
+        GITHUB_OUTPUT: output,
+        INPUT_BASE_SHA: "a".repeat(40),
+        INPUT_SOURCE_HEAD: "b".repeat(40),
+        INPUT_CHECKOUT_SHA: "c".repeat(40),
+        INPUT_PULL_REQUEST: "408; touch injected",
+      },
+    });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(
+      result.stdout,
+      /::error::.*registers.*only.*cannot collect or qualify/,
+    );
+    assert.match(result.stdout, /separately reviewed implementation ref/);
+    assert.throws(() => readFileSync(output), { code: "ENOENT" });
+    assert.throws(() => readFileSync(join(directory, "injected")), {
+      code: "ENOENT",
+    });
+  }
 });
