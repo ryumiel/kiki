@@ -410,6 +410,19 @@ export async function qualifyRelease(platform, output, operations = {}) {
           recursive: true,
           filter: (p) => !p.startsWith(join(root, "openxr-layer/build")),
         });
+        const protocol = join(
+          output,
+          "crates/kiki-vr-compositor/include/protocol.h",
+        );
+        mkdirSync(dirname(protocol), { recursive: true });
+        cpSync(
+          join(root, "crates/kiki-vr-compositor/include/protocol.h"),
+          protocol,
+          {
+            errorOnExist: true,
+            force: false,
+          },
+        );
         await run("openxr-configure", "cmake", [
           "-S",
           layer,

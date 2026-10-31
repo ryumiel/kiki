@@ -7,9 +7,105 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { qualifyRelease, releaseArtifacts } from "./release-qualification.mjs";
+
+test("Windows Release staging preserves the canonical protocol for both OpenXR consumers", async (t) => {
+  const allocation = mkdtempSync(join(tmpdir(), "kiki-openxr-stage-"));
+  t.after(() => rmSync(allocation, { recursive: true, force: true }));
+  const output = join(allocation, "attempt");
+  let staged = false;
+  const run = async (name, command, args, env) => {
+    if (name === "checkout") return "a".repeat(40);
+    const products = {
+      "cli-headless": [
+        ["kiki-cli", "bin"],
+        ["kiki-headless", "bin"],
+      ],
+      "desktop-app": [["kiki-desktop", "bin"]],
+      "vr-libraries": [
+        ["kiki_vr", "lib"],
+        ["kiki_vr_compositor", "lib"],
+      ],
+    }[name];
+    if (products) {
+      const records = products.map(([product, kind]) => {
+        const path = join(
+          env.CARGO_TARGET_DIR,
+          "release",
+          `${product}.${kind}`,
+        );
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, "synthetic compiler product; never executed");
+        return {
+          reason: "compiler-artifact",
+          package_id: product,
+          target: { name: product, kind: [kind] },
+          profile: { test: false, opt_level: "3" },
+          executable: kind === "bin" ? path : null,
+          filenames: [path],
+          features: [],
+        };
+      });
+      return [...records, { reason: "build-finished", success: true }]
+        .map((record) => JSON.stringify(record))
+        .join("\n");
+    }
+    if (name.endsWith("-startup")) {
+      const diagnostics = args[args.indexOf("-Diagnostics") + 1];
+      mkdirSync(diagnostics, { recursive: true });
+      writeFileSync(join(diagnostics, "report.json"), '{"success":true}');
+    }
+    if (name === "openxr-configure") {
+      assert.equal(command, "cmake");
+      const layer = args[args.indexOf("-S") + 1];
+      const wrapper = join(layer, "include/protocol.h");
+      const include = readFileSync(wrapper, "utf8").match(/#include "([^"]+)"/);
+      assert(include, "Layer wrapper must retain its canonical include");
+      assert.deepEqual(
+        readFileSync(resolve(dirname(wrapper), include[1])),
+        readFileSync(
+          new URL(
+            "../crates/kiki-vr-compositor/include/protocol.h",
+            import.meta.url,
+          ),
+        ),
+        "Staging must preserve the canonical generated header bytes",
+      );
+      const cmake = readFileSync(join(layer, "CMakeLists.txt"), "utf8");
+      for (const [target, consumer] of [
+        ["KikiVROverlay", "src/quad_math.h"],
+        ["shmem_smoke", "src/shmem_reader.h"],
+      ]) {
+        assert.match(
+          readFileSync(join(layer, consumer), "utf8"),
+          /#include "protocol.h"/,
+        );
+        assert.match(
+          cmake,
+          new RegExp(
+            `target_include_directories\\(${target} PRIVATE\\s+\\$\\{CMAKE_CURRENT_SOURCE_DIR\\}/include`,
+          ),
+        );
+      }
+      staged = true;
+      throw new Error(
+        "stop after staging verification; no native command executed",
+      );
+    }
+    return "";
+  };
+  await assert.rejects(
+    qualifyRelease("windows", output, { run }),
+    /stop after staging verification; no native command executed/,
+  );
+  assert(staged);
+  assert.equal(
+    JSON.parse(readFileSync(join(output, "report.json"))).completed,
+    false,
+  );
+});
 
 test("actual compiler products must exist inside the fresh release target and use optimized profile", (t) => {
   const root = mkdtempSync(join(tmpdir(), "kiki-release-artifact-"));
