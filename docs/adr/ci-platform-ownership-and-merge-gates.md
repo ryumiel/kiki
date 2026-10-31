@@ -60,9 +60,10 @@ Issue #385 moves JSON production to an independent Linux serialization test, not
 
 ### Runner resources and trust
 
-Ordinary Windows validation retains the existing Windows X64 self-hosted class
-until replacement coverage is accepted. Native qualification workflows target
-GitHub-hosted Windows X64 runners; retire self-hosted execution only after hosted
+Ordinary Windows validation retains the full Windows baseline until replacement
+coverage is accepted. Windows native validation and qualification workflows
+target GitHub-hosted Windows X64 runners. Source preparation alone does not
+establish migration: retire existing self-hosted execution only after hosted
 toolchains/assets, native execution, builds and cleanup have passed on the
 combined candidate. Entrypoint availability alone does not establish migration.
 Private repository access does not make every PR safe for a persistent runner.
