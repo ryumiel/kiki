@@ -36,7 +36,7 @@ const journey = JSON.parse(
     new URL("./fixtures/apple-journey-output.json", import.meta.url),
   ),
 );
-// Explicit synthetic current-source membership; historical fixture stays at223.
+// Synthetic current-source membership; historical fixture stays unchanged.
 const mediaAddition =
   "native_media::tests::raw_packet_queue_reports_loss_when_worker_is_held";
 fixture.inventory.push(mediaAddition);

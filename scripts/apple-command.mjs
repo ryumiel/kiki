@@ -46,6 +46,9 @@ export async function runOwnedCommand(
   process.on("SIGINT", onInt);
   process.on("SIGTERM", onTerm);
   const deadline = Date.now() + timeoutMs;
+  let output;
+  let operationError;
+  let cleanupError;
   try {
     while (!exit && !spawnError && !interruption && Date.now() < deadline)
       await delay(50);
@@ -61,26 +64,48 @@ export async function runOwnedCommand(
       !processGroupAlive(child.pid),
       "Command left owned descendants running",
     );
-    return readFileSync(stdoutPath, "utf8");
+    output = readFileSync(stdoutPath, "utf8");
+  } catch (error) {
+    operationError = error;
   } finally {
     try {
-      if (child.pid && processGroupAlive(child.pid)) {
-        process.kill(-child.pid, "SIGINT");
+      if (child.pid) {
         const deadline = Date.now() + 10_000;
+        if (processGroupAlive(child.pid)) process.kill(-child.pid, "SIGINT");
+        // Observe our direct child's reap before probing the group again.
+        // An exited leader still needs an independent descendant verdict.
+        while (!exit && !spawnError && Date.now() < deadline) await delay(25);
         while (processGroupAlive(child.pid) && Date.now() < deadline)
           await delay(25);
-        if (processGroupAlive(child.pid)) process.kill(-child.pid, "SIGKILL");
-        const killed = Date.now() + 2_000;
-        while (processGroupAlive(child.pid) && Date.now() < killed)
-          await delay(25);
+        if (processGroupAlive(child.pid)) {
+          process.kill(-child.pid, "SIGKILL");
+          const killed = Date.now() + 2_000;
+          while (!exit && !spawnError && Date.now() < killed) await delay(25);
+          while (processGroupAlive(child.pid) && Date.now() < killed)
+            await delay(25);
+        }
+        assert(exit, "Cannot prove command child exit");
         assert(
           !processGroupAlive(child.pid),
           "Cannot prove command process group cleanup",
         );
       }
+    } catch (error) {
+      cleanupError = error;
     } finally {
       process.off("SIGINT", onInt);
       process.off("SIGTERM", onTerm);
     }
   }
+  if (cleanupError) {
+    if (operationError)
+      throw new AggregateError(
+        [operationError, cleanupError],
+        "Cannot prove command cleanup",
+        { cause: operationError },
+      );
+    throw cleanupError;
+  }
+  if (operationError) throw operationError;
+  return output;
 }

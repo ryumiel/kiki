@@ -47,6 +47,39 @@ const baseline = { ...checkoutContext, sources: integrationSources };
 const clone = () => structuredClone(baseline);
 const apple = "apple-macos-desktop-tests";
 const checkout = "a".repeat(40);
+test("approved Linux filesystem bootstrap mapping remains separate and pending", () => {
+  const bootstrap = baseline.manifest.obligations.find(
+    (o) => o.id === "linux-bootstrap-file",
+  );
+  assert.equal(bootstrap.kind, "source-tests");
+  assert.deepEqual(bootstrap.sourceAnchors, [
+    { path: "crates/kiki-desktop/src/bootstrap.rs", platform: "linux" },
+  ]);
+  assert(bootstrap.expectedTests.includes("tests::dangling_symlink_is_error"));
+  assert.equal(bootstrap.evidence.state, "pending");
+  assert(
+    !baseline.manifest.obligations
+      .filter((o) => o.configuration === "linux-portable-coverage")
+      .some((o) =>
+        o.sourceAnchors.some(
+          (s) => s.path === "crates/kiki-desktop/src/bootstrap.rs",
+        ),
+      ),
+  );
+  assert.throws(
+    () => validateExecution(baseline, bootstrap.configuration, {}, checkout),
+    /Unqualified configuration/,
+  );
+  const missing = clone();
+  missing.manifest.obligations.find(
+    (o) => o.id === "linux-bootstrap-file",
+  ).sourceAnchors = [];
+  assert.throws(
+    () =>
+      validateOwnership(missing.manifest, missing.metadata, missing.sources),
+    /Missing native source owner/,
+  );
+});
 const mediaAddition =
   "native_media::tests::raw_packet_queue_reports_loss_when_worker_is_held";
 
@@ -125,37 +158,6 @@ test("Apple source supplement rejects omission, duplicates, unrelated changes an
   }
 });
 
-test("approved Linux filesystem bootstrap mapping remains separate and pending", () => {
-  const bootstrap = baseline.manifest.obligations.find(
-    (o) => o.id === "linux-bootstrap-file",
-  );
-  assert.equal(bootstrap.kind, "source-tests");
-  assert.deepEqual(bootstrap.sourceAnchors, [
-    { path: "crates/kiki-desktop/src/bootstrap.rs", platform: "linux" },
-  ]);
-  assert(bootstrap.expectedTests.includes("tests::dangling_symlink_is_error"));
-  assert.equal(bootstrap.evidence.state, "pending");
-  assert(
-    !baseline.manifest.obligations
-      .find((o) => o.id === "linux-portable-coverage")
-      .sourceAnchors.some(
-        (s) => s.path === "crates/kiki-desktop/src/bootstrap.rs",
-      ),
-  );
-  assert.throws(
-    () => validateExecution(baseline, bootstrap.configuration, {}, checkout),
-    /Unqualified configuration/,
-  );
-  const missing = clone();
-  missing.manifest.obligations.find(
-    (o) => o.id === "linux-bootstrap-file",
-  ).sourceAnchors = [];
-  assert.throws(
-    () =>
-      validateOwnership(missing.manifest, missing.metadata, missing.sources),
-    /Missing native source owner/,
-  );
-});
 function injected(context = baseline) {
   const c = context.manifest.configurations.find((v) => v.id === apple);
   const { id: _id, lane: _lane, ...configuration } = structuredClone(c);
@@ -191,7 +193,9 @@ test("integration source fixture ownership is explicit; pending configurations n
   );
   assert.equal(result.ownership, "valid");
   assert(result.pending.includes("windows-workspace"));
-  assert(result.pending.includes("linux-portable-coverage"));
+  assert(result.pending.includes("linux-headless-bin-kiki-headless"));
+  assert(result.pending.includes("linux-desktop-init-pending"));
+  assert(result.pending.includes("linux-runtime-fallback"));
   assert(result.pending.includes("apple-ios-library-tests"));
   assert.throws(
     () => validateExecution(baseline, "windows-workspace", {}, checkout),
@@ -213,7 +217,7 @@ test("headless Unix startup regression requires both pending platform owners wit
     baseline.sources,
   );
   for (const [platform, configuration] of [
-    ["linux", "linux-portable-coverage"],
+    ["linux", "linux-headless-bin-kiki-headless"],
     ["macos", "apple-macos-products"],
   ]) {
     assert(result.pending.includes(configuration));
@@ -232,7 +236,7 @@ test("headless Unix startup regression requires both pending platform owners wit
       /Missing native source owner/,
     );
     assert.throws(
-      () => validateExecution(baseline, configuration, {}, checkout),
+      () => validateExecution(baseline, o.configuration, {}, checkout),
       /Unqualified configuration/,
     );
   }

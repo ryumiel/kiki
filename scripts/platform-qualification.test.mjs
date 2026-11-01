@@ -625,6 +625,44 @@ test("wired cache observation CLI degrades for unavailable service but fails a r
   assert.doesNotMatch(statsStep, /throw|sccache --show-stats/);
 });
 
+test("wired cache observation CLI degrades for unavailable service but fails a required report write", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "kiki-cache-step-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const script = fileURLToPath(
+    new URL("./windows-hosted-observations.mjs", import.meta.url),
+  );
+  const invoke = (output) =>
+    execFileSync(process.execPath, [script, "cache", output], {
+      cwd: root,
+      env: { ...process.env, PATH: "" },
+      stdio: "pipe",
+    });
+  const output = join(root, "diagnostics");
+  invoke(output);
+  const report = JSON.parse(
+    readFileSync(join(output, "windows-sccache.json"), "utf8"),
+  );
+  assert.equal(report.status, "degraded");
+  assert.equal(report.errorCode, "ENOENT");
+  assert.equal(report.statistics, undefined);
+  const blocked = join(root, "file");
+  writeFileSync(blocked, "preserve");
+  assert.throws(() => invoke(blocked));
+  assert.equal(readFileSync(blocked, "utf8"), "preserve");
+  const ci = readFileSync(
+    new URL("../.github/workflows/ci.yml", import.meta.url),
+    "utf8",
+  );
+  const statsStep = ci
+    .split("- name: Capture compiler cache statistics")[1]
+    .split("- name: Retain hosted setup")[0];
+  assert.match(
+    statsStep,
+    /node scripts\/windows-hosted-observations.mjs cache logs/,
+  );
+  assert.doesNotMatch(statsStep, /throw|sccache --show-stats/);
+});
+
 // Execute the authorization job's actual shell adapters with a real Git source/
 // test-merge pair. Only provider actions are simulated; no native worker runs.
 for (const caller of ["apple", "windows", "release"]) {

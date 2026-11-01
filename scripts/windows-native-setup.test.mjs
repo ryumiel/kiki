@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -18,6 +24,32 @@ const trusted = {
   GITHUB_REF: "refs/heads/main",
   GITHUB_SHA: head,
 };
+
+test("pinned compiler setup disables the duplicate fatal upstream statistics post step", () => {
+  const action = readFileSync(
+    new URL(
+      "../.github/actions/setup-windows-native/action.yml",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  const pinnedStep = action
+    .split(
+      "uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba",
+    )[1]
+    ?.split("- name: Verify hosted native prerequisites")[0];
+  assert.ok(pinnedStep, "The reviewed compiler setup pin is required");
+  assert.match(pinnedStep, /version: v0\.19\.0/);
+  assert.match(pinnedStep, /disable_annotations: ['"]true['"]/);
+  const ci = readFileSync(
+    new URL("../.github/workflows/ci.yml", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    ci,
+    /Capture compiler cache statistics[\s\S]*?always\(\)[\s\S]*?windows-hosted-observations\.mjs cache logs/,
+  );
+});
 
 test("compiler writes require a main event and the actual candidate identity", () => {
   assert.equal(

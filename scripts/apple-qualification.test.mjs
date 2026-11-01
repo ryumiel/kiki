@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
+import { EventEmitter } from "node:events";
 import fs, {
   existsSync,
   lstatSync,
@@ -13,7 +14,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import test from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
+import timers, { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { runOwnedCommand } from "./apple-command.mjs";
 import { nativeSmoke } from "./apple-native-smoke.mjs";
@@ -437,34 +438,312 @@ test("Cargo discovery requires the executable binary test target", () => {
 
 test("command controller preserves failures and bounds a hung process", async () => {
   const directory = mkdtempSync(join(fixtureRoot, "kiki-apple-command-test-"));
-  const run = (name, source, timeoutMs = 2_000) =>
-    runOwnedCommand(process.execPath, ["-e", source], {
-      cwd: directory,
-      env: { PATH: process.env.PATH },
-      stdoutPath: join(directory, `${name}.stdout`),
-      stderrPath: join(directory, `${name}.stderr`),
-      timeoutMs,
+  const originalSpawn = childProcess.spawn;
+  const groups = [];
+  childProcess.spawn = (...args) => {
+    const child = originalSpawn(...args);
+    const record = { child, pid: child.pid };
+    record.onExit = (code, signal) => {
+      record.exit = { code, signal };
+    };
+    record.onError = (error) => {
+      record.spawnError = error.message;
+    };
+    child.once("exit", record.onExit);
+    child.once("error", record.onError);
+    groups.push(record);
+    return child;
+  };
+  syncBuiltinESMExports();
+  let operationError;
+  try {
+    const run = (name, source, timeoutMs = 2_000) =>
+      runOwnedCommand(process.execPath, ["-e", source], {
+        cwd: directory,
+        env: { PATH: process.env.PATH },
+        stdoutPath: join(directory, `${name}.stdout`),
+        stderrPath: join(directory, `${name}.stderr`),
+        timeoutMs,
+      });
+    assert.match(await run("pass", "console.log('observed')"), /observed/);
+    await assert.rejects(
+      run("fail", "console.error('failure retained'); process.exit(7)"),
+      /command failed/,
+    );
+    assert.match(
+      readFileSync(join(directory, "fail.stderr"), "utf8"),
+      /failure retained/,
+    );
+    await assert.rejects(
+      run("timeout", "setInterval(()=>{},100)", 100),
+      /timed out/,
+    );
+    await assert.rejects(
+      run(
+        "descendant",
+        "require('node:child_process').spawn(process.execPath,['-e','setInterval(()=>{},100)'],{stdio:'ignore'}).unref()",
+      ),
+      /owned descendants/,
+    );
+  } catch (error) {
+    operationError = error;
+  } finally {
+    childProcess.spawn = originalSpawn;
+    syncBuiltinESMExports();
+  }
+  const receipts = [];
+  const cleanupErrors = [];
+  for (const record of groups) {
+    const receipt = { pid: record.pid, exit: record.exit };
+    const alive = () => {
+      try {
+        process.kill(-record.pid, 0);
+        return true;
+      } catch (error) {
+        if (error.code === "ESRCH") return false;
+        throw error;
+      }
+    };
+    try {
+      assert(record.pid, "Owned host fixture must have a PID");
+      if (alive()) process.kill(-record.pid, "SIGKILL");
+      const deadline = Date.now() + 3_000;
+      while (!record.exit && !record.spawnError && Date.now() < deadline)
+        await delay(25);
+      assert(record.exit, "Outer cleanup must observe the direct child exit");
+      while (alive() && Date.now() < deadline) await delay(25);
+      assert(!alive(), "Outer cleanup must prove the owned group absent");
+      receipt.exit = record.exit;
+      receipt.groupAbsent = true;
+    } catch (error) {
+      cleanupErrors.push(error);
+      receipt.cleanupError = error.stack ?? String(error);
+    } finally {
+      record.child.off("exit", record.onExit);
+      record.child.off("error", record.onError);
+    }
+    receipts.push(receipt);
+  }
+  const evidencePath = join(directory, "owned-groups.json");
+  writeFileSync(evidencePath, JSON.stringify(receipts, null, 2));
+  console.log(`Command host ownership evidence: ${evidencePath}`);
+  if (cleanupErrors.length)
+    throw new AggregateError(
+      [...(operationError ? [operationError] : []), ...cleanupErrors],
+      "Owned host test cleanup unproved",
+    );
+  if (operationError) throw operationError;
+  assert.equal(groups.length, 4, "All four owned host cases must be observed");
+});
+
+// No OS signals: model the exit/reap boundary and reject any unowned target.
+test("command cleanup observes child exit before proving group absence", async (t) => {
+  for (const mode of [
+    "delayed-exit",
+    "immediate-exit",
+    "denied-before-signal",
+    "denied-after-exit",
+    "ignores-interrupt",
+    "descendant-survives",
+    "absent-without-exit",
+    "spawn-failure",
+    "cleanup-only",
+    "unreaped-after-kill",
+    "interrupted",
+  ]) {
+    await t.test(mode, async () => {
+      const directory = mkdtempSync(join(fixtureRoot, "kiki-command-order-"));
+      const originalSpawn = childProcess.spawn;
+      const originalKill = process.kill;
+      const originalDelay = timers.setTimeout;
+      const originalNow = Date.now;
+      const child = new EventEmitter();
+      const ownedPid = 123456789;
+      if (mode !== "spawn-failure") child.pid = ownedPid;
+      const signals = [];
+      const observations = [];
+      const probesBeforeExit = [];
+      let signalledAt;
+      const denied = Object.assign(new Error("cleanup probe denied"), {
+        code: "EPERM",
+      });
+      const spawnFailure = Object.assign(new Error("command missing"), {
+        code: "ENOENT",
+      });
+      const unrelated = () => {};
+      process.on("SIGINT", unrelated);
+      process.on("SIGTERM", unrelated);
+      const listeners = new Map(
+        ["SIGINT", "SIGTERM"].map((event) => [event, process.listeners(event)]),
+      );
+      let now = 0;
+      let phase = "running";
+      let reaped = false;
+      let alive = mode !== "absent-without-exit";
+      let interrupted = false;
+      let probes = 0;
+      const exit = (code, signal) => {
+        reaped = true;
+        observations.push("exit");
+        child.emit("exit", code, signal);
+      };
+      childProcess.spawn = (_executable, _args, options) => {
+        assert.equal(options.detached, true);
+        return child;
+      };
+      process.kill = (pid, signal) => {
+        assert.equal(pid, -ownedPid, "Never signal an unrelated process");
+        if (signal === 0) {
+          observations.push(`probe:${phase}:${reaped}`);
+          probes++;
+          if (phase === "SIGINT" && !reaped) probesBeforeExit.push(now);
+          if (
+            mode === "denied-before-signal" ||
+            (mode === "cleanup-only" && probes > 1) ||
+            (mode === "denied-after-exit" && reaped)
+          )
+            throw denied;
+          if (
+            phase !== "running" &&
+            !reaped &&
+            !["ignores-interrupt", "unreaped-after-kill"].includes(mode)
+          )
+            throw denied;
+          if (!alive)
+            throw Object.assign(new Error("absent"), { code: "ESRCH" });
+          return true;
+        }
+        assert(["SIGINT", "SIGKILL"].includes(signal));
+        signals.push(signal);
+        if (signal === "SIGINT") signalledAt = now;
+        phase = signal;
+        if (mode === "immediate-exit" && signal === "SIGINT") {
+          alive = false;
+          exit(null, "SIGINT");
+        }
+        return true;
+      };
+      timers.setTimeout = async (milliseconds) => {
+        now += milliseconds;
+        await Promise.resolve();
+        if (mode === "spawn-failure" && phase === "running") {
+          phase = "spawn-error";
+          child.emit("error", spawnFailure);
+        } else if (
+          ["descendant-survives", "cleanup-only"].includes(mode) &&
+          !reaped
+        ) {
+          if (mode === "cleanup-only") alive = false;
+          exit(0, null); // Descendant mode keeps the group after the leader exits.
+        } else if (
+          mode === "interrupted" &&
+          !interrupted &&
+          phase === "running"
+        ) {
+          interrupted = true;
+          process.emit("SIGTERM");
+        } else if (phase === "SIGKILL") {
+          alive = false;
+          if (!reaped && mode !== "unreaped-after-kill") exit(null, "SIGKILL");
+        } else if (
+          phase === "SIGINT" &&
+          !["ignores-interrupt", "unreaped-after-kill"].includes(mode) &&
+          !reaped
+        ) {
+          alive = false;
+          exit(null, "SIGINT");
+        }
+      };
+      Date.now = () => now;
+      syncBuiltinESMExports();
+      try {
+        let failure;
+        try {
+          await runOwnedCommand("fake-owned-command", [], {
+            cwd: directory,
+            env: {},
+            stdoutPath: join(directory, "stdout"),
+            stderrPath: join(directory, "stderr"),
+            timeoutMs: 100,
+          });
+        } catch (error) {
+          failure = error;
+        }
+        assert(
+          failure,
+          "A failed operation can never become successful cleanup",
+        );
+        assert(
+          now <= 12_100,
+          "Cleanup must retain the existing10s/2s ceilings",
+        );
+        if (mode === "spawn-failure") {
+          assert.equal(failure, spawnFailure);
+          assert.deepEqual(signals, []);
+          assert.equal(observations.length, 0);
+        } else if (mode === "cleanup-only") {
+          assert.equal(failure, denied);
+          assert.deepEqual(signals, []);
+        } else if (
+          [
+            "unreaped-after-kill",
+            "denied-before-signal",
+            "denied-after-exit",
+            "absent-without-exit",
+          ].includes(mode)
+        ) {
+          assert(failure instanceof AggregateError);
+          assert.match(failure.errors[0].message, /timed out/);
+          assert.equal(failure.cause, failure.errors[0]);
+          assert.doesNotMatch(
+            String(failure),
+            /timed out/,
+            "Unknown cleanup must not satisfy the timeout-only regression",
+          );
+          if (["absent-without-exit", "unreaped-after-kill"].includes(mode)) {
+            assert.match(failure.errors[1].message, /child.*exit/i);
+            assert.deepEqual(
+              signals,
+              mode === "absent-without-exit" ? [] : ["SIGINT", "SIGKILL"],
+            );
+          } else assert.equal(failure.errors[1], denied);
+          if (mode === "denied-before-signal") assert.deepEqual(signals, []);
+        } else {
+          assert(!(failure instanceof AggregateError));
+          assert.match(
+            failure.message,
+            mode === "descendant-survives"
+              ? /owned descendants/
+              : mode === "interrupted"
+                ? /interrupted/
+                : /timed out/,
+          );
+          assert(reaped, "Owned child exit must be observed before completion");
+          assert.equal(alive, false);
+          if (["ignores-interrupt", "descendant-survives"].includes(mode))
+            assert.deepEqual(signals, ["SIGINT", "SIGKILL"]);
+          else assert.deepEqual(signals, ["SIGINT"]);
+          assert(
+            probesBeforeExit.every((time) => time - signalledAt >= 10_000),
+            "Only an expired grace allows a probe before the child exits",
+          );
+        }
+        for (const [event, baseline] of listeners)
+          assert.deepEqual(process.listeners(event), baseline);
+      } finally {
+        childProcess.spawn = originalSpawn;
+        process.kill = originalKill;
+        timers.setTimeout = originalDelay;
+        Date.now = originalNow;
+        syncBuiltinESMExports();
+        for (const [event, baseline] of listeners)
+          for (const listener of process.listeners(event))
+            if (!baseline.includes(listener)) process.off(event, listener);
+        process.off("SIGINT", unrelated);
+        process.off("SIGTERM", unrelated);
+      }
     });
-  assert.match(await run("pass", "console.log('observed')"), /observed/);
-  await assert.rejects(
-    run("fail", "console.error('failure retained'); process.exit(7)"),
-    /command failed/,
-  );
-  assert.match(
-    readFileSync(join(directory, "fail.stderr"), "utf8"),
-    /failure retained/,
-  );
-  await assert.rejects(
-    run("timeout", "setInterval(()=>{},100)", 100),
-    /timed out/,
-  );
-  await assert.rejects(
-    run(
-      "descendant",
-      "require('node:child_process').spawn(process.execPath,['-e','setInterval(()=>{},100)'],{stdio:'ignore'}).unref()",
-    ),
-    /owned descendants/,
-  );
+  }
 });
 
 test("native smoke requires real health plus normal shutdown, and retains early-exit diagnostics", async () => {
