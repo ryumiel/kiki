@@ -89,9 +89,30 @@ configuration:
 cargo build --locked --workspace
 ```
 
-**Note**: MSVC build tools are still required. Self-hosted Windows CI uses a
-distinct setup: it overrides the configured linker with `link.exe` and
-initializes the MSVC build environment explicitly.
+**Note**: MSVC build tools are still required. Declared GitHub-hosted Windows
+CI overrides the configured linker with `link.exe` and initializes the MSVC
+build environment explicitly through the hosted setup below.
+
+The [hosted Windows setup action](../.github/actions/setup-windows-native/action.yml)
+prepares declared Rust, x64 MSVC and pinned sccache with the GitHub Actions backend.
+Callers install declared Node, prepare private native data before installing
+dependencies, and materialize LFS assets before invoking it. The action selects
+checkout-local Vosk assets, verifies native tools and records image, tool, SDK and
+runtime provenance in `logs/windows-hosted-setup.json`. Desktop execution requires
+a nonzero installed WebView2 Runtime version; Edge alone does not satisfy it.
+Missing prerequisites fail setup. This setup evidence does not establish native
+test execution or permission to retire an existing runner.
+
+Compiler caching defaults to read-only. The `cache-write` input permits writes
+only for a push or manual invocation on `main` whose actual checkout matches the
+event SHA; requesting writes for another candidate fails setup. Leave this input
+false for PRs and other candidate revisions. The `cache-namespace` input can
+isolate a cold-cache qualification. Dependency download caches stay separate,
+and every required build and test still runs on cache misses. Preserve the
+setup report, sccache statistics and native startup/cleanup diagnostics as run
+artifacts before a hosted VM is disposed; retained machine-local paths alone
+are insufficient qualification evidence. See the
+[CI architecture](ci/pipeline-architecture.md) for migration and invocation policy.
 
 ### macOS native tests
 

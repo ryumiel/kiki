@@ -304,25 +304,44 @@ retains the exact owned resources: remove them manually only after confirming
 the related processes have stopped. The native cleanup unit simulations are
 not substitutes for the Windows-only process and wrapper regressions.
 
-The explicit manual Windows workflow runs the positive native suite; a requested
-run fails when that suite fails. That result alone does not satisfy the full
-native acceptance and promotion requirements below.
+Windows qualification runs current process/wrapper regressions, a clean full
+positive suite, deliberate startup/assertion/teardown failures, occupied selected
+CDP refusal and unrelated development-port coexistence through the
+[hosted controls adapter](../scripts/windows-hosted-controls.mjs). It invokes
+the existing harness directly, with fresh owned data/profile/endpoints per case.
+Expected negatives need the exact intentional-error marker, nonzero normal exit,
+completed owned cleanup and absence of owned processes/data/profile; unknown
+ownership or an infrastructure error fails the attempt. The foreign listener
+must survive without receiving test traffic. Negative diagnostics are archived
+before the final positive result used by the candidate receipt.
 
-For Windows qualification, run a clean positive launch plus deliberate startup,
-assertion and teardown failures using the test-only injection branches in
-[the setup](e2e/global-setup.ts) and [fixtures](e2e/fixtures.ts). Each negative
-run must exit nonzero, retain its diagnostics, leave no owned processes or data,
-and preserve unrelated endpoint owners. Include actual startup and ready-phase
-Ctrl+C, an occupied selected CDP endpoint, and a run while an unrelated server
-occupies the ordinary frontend development port. That server must survive
-unchanged and receive no test traffic. `KIKI_E2E_TEST_CDP_PORT` selects an
-explicit test-only CDP reservation for collision-refusal controls; an occupied
-selection fails before interaction. Copy results between separate runs:
-a later run uses the same configured output locations. These native acceptance
-runs are required evidence, not established by the browser controls.
+Actual startup and ready-phase console Ctrl+C controls qualify cancellation,
+joined cleanup, hidden-console and launch-ownership behavior. Refresh those
+controls when those mechanisms change. Accepted source-bound controls may be
+retained when the mechanisms are unchanged, with their original revision, host,
+phase and limitations. [PR #401](https://github.com/ryumiel/kiki/pull/401) retains
+startup and post-native-ready/pre-worker interruption evidence on that basis.
+This does not establish actual hosted console interruption. Node process signals
+and unit cancellation simulations are not actual console Ctrl+C proof. The
+hosted adapter records this limitation; it adds no interruption driver or outer
+Job/console wrapper. A hang, timeout or uncertain teardown fails without a
+positive receipt; VM disposal is not called successful harness cleanup.
 
-All scenarios remain advisory under the
+`KIKI_E2E_TEST_CDP_PORT` selects an explicit test-only reservation for collision
+controls. A prebuild prepares default native Cargo dependencies in the same
+checkout target tree before readiness polling. Actual Tauri dev per-run
+configuration and feature labels may rebuild that output; the final owned launch
+and full positive suite remain required. These checks neither execute nor
+qualify packaged Release products; their separate lifecycle proof is required.
+
+Native scenarios run through the existing independent manual Windows
+qualification workflow; requested failures fail qualification. Ordinary PR CI
+does not run that heavy workload. Browser scenario promotion follows the
 [qualification/promotion contract](../docs/adr/ci-platform-ownership-and-merge-gates.md#qualification-and-promotion).
+A passing positive suite alone does not establish full native acceptance or
+required scenario promotion. Required negative, cancellation and cleanup
+evidence remains necessary.
+
 Remaining mixed/native scenarios have concrete fixture, assertion-hardening or
 platform-execution follow-ups in the inventory. Successful browser checks do
 not establish those application behaviors, and overall CI success does not
