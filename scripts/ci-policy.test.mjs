@@ -602,7 +602,7 @@ test("manual platforms cannot be selected or invoked by ordinary CI", () => {
   assert.deepEqual(gateNeeds, ["select", ...CODE_JOBS]);
   assert.equal(CODE_JOBS.length, 8);
   assert.match(ci, /cargo test --locked --workspace --verbose/);
-  assert.match(ci, /runs-on: \[self-hosted, Windows, X64\]/);
+  assert.match(ci, /runs-on: windows-2022/);
   for (const platform of ["apple", "windows"]) {
     const workflow = readFileSync(
       new URL(
@@ -623,8 +623,8 @@ test("manual platforms cannot be selected or invoked by ordinary CI", () => {
     new URL("../.github/workflows/windows-qualification.yml", import.meta.url),
     "utf8",
   );
-  assert.match(windows, /npm run test:e2e/);
-  assert.match(windows, /git submodule update --init third_party\/dcs-bios/);
+  assert.match(windows, /node scripts\/windows-hosted-controls.mjs/);
+  assert.match(windows, /submodules: recursive/);
   assert.doesNotMatch(windows, /needs:.*rust/);
 });
 

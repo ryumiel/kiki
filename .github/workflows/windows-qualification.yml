@@ -106,8 +106,8 @@ jobs:
   e2e:
     name: Desktop E2E (Playwright)
     needs: authorize
-    runs-on: [self-hosted, Windows, X64]
-    timeout-minutes: 30
+    runs-on: windows-2022
+    timeout-minutes: 120
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
@@ -122,7 +122,6 @@ jobs:
           lfs: true
           submodules: recursive
           persist-credentials: false
-          clean: false
 
       - name: Add Git bash to PATH
         shell: pwsh
@@ -136,18 +135,13 @@ jobs:
         shell: pwsh
         run: node scripts/ci-native-workspace.mjs --prepare-e2e
 
-      - name: Fetch DCS-BIOS submodule
-        run: git submodule update --init third_party/dcs-bios
-
       - name: Restore LFS cache
         uses: ./.github/actions/restore-lfs-cache
 
-      - uses: ./.github/actions/setup-rust
-
-      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
-
-      - name: Install tauri-cli
-        run: cargo install tauri-cli@2.10.1 --locked
+      - uses: ./.github/actions/setup-windows-native
+        with:
+          cache-write: 'false'
+          cache-namespace: kiki-windows-${{ github.run_id }}
 
       - name: Install desktop dependencies
         run: npm ci
@@ -157,20 +151,28 @@ jobs:
         run: npx --no-install playwright install chromium
         working-directory: desktop
 
+      - name: Verify fixed native and browser scenario ownership
+        run: node scripts/check-desktop-e2e-inventory.mjs
+
       - name: Refuse existing native data before launch
         shell: pwsh
         run: node scripts/ci-native-workspace.mjs --check-only "$env:KIKI_DATA_DIR"
 
-      - name: Run e2e tests
+      - name: Qualify hosted native failures, isolation and final positive suite
         id: e2e
-        run: npm run test:e2e
-        working-directory: desktop
+        shell: pwsh
+        run: node scripts/windows-hosted-controls.mjs "$env:RUNNER_TEMP/windows-qualification/controls"
 
       - name: Upload test results
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: windows-native-results-${{ github.run_id }}-${{ github.run_attempt }}
-          path: desktop/test-results/
+          name: windows-qualification-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            logs/windows-hosted-setup.json
+            desktop/test-results/
+            ${{ runner.temp }}/windows-qualification/
+            !${{ runner.temp }}/windows-qualification/release/target/**
+            !${{ runner.temp }}/windows-qualification/release/openxr-layer/**
           if-no-files-found: error
           retention-days: 7

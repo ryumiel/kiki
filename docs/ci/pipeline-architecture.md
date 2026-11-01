@@ -25,16 +25,19 @@ accept explicit owner manual dispatches without rerunning ordinary CI. Full
 Apple qualification and native desktop E2E are absent from ordinary selection
 and Code Gate; omission supplies no native-success claim. Requested workloads
 must succeed. There are no automatic PR, push or scheduled heavy entrypoints.
-The existing full self-hosted Windows Rust baseline stays required. Hosted
-Windows migration, replacement coverage and RC clean Release orchestration
-remain separate work; this policy slice supplies no execution or Release proof.
+The full Windows Rust baseline stays required in the declared hosted job.
+Accepted hosted native qualification, replacement coverage and RC clean Release
+orchestration remain separate work; this source slice supplies no native or
+Release execution proof.
 Its allocation controller rejects release-candidate mode before allocation.
 
 Before each attempt, review fresh usage, bounded job counts/durations and likely
 overage. Billing settings remain unchanged. Each platform has one five-minute
 Ubuntu authorizer. Apple retains one standard `macos-15` job capped at 90 minutes;
-Windows retains the existing self-hosted Windows X64 class capped at 30 minutes.
-No hosted migration or runner-availability claim follows from these definitions.
+Windows targets one `windows-2022` job capped at 120 minutes. The separate
+ordinary Windows Rust job is capped at 50 minutes and retains the full baseline.
+These source definitions do not establish hosted native acceptance, runner
+availability or permission to retire a runner.
 An attempt needs its own explicit release; reruns are refused.
 
 Set `APPLE_QUALIFICATION_HEAD` or `WINDOWS_QUALIFICATION_HEAD` to the exact source
@@ -477,8 +480,34 @@ browser fixtures cannot satisfy them. The
 [desktop testing guide](../../desktop/README.md#testing) owns invocation and
 lifecycle details. Both lanes retain per-attempt diagnostics, with automatic
 retries disabled so a later successful attempt cannot erase a failing result.
-The browser job uploads diagnostics on every outcome; the native job uploads
-its failure output, including startup failures before a trace can exist.
+Both jobs upload diagnostics on every outcome, including startup failures
+before a trace can exist. The Windows
+[controls adapter](../../scripts/windows-hosted-controls.mjs) runs direct existing
+harness entrypoints: one default native dependency prebuild, Windows regressions,
+occupied-CDP refusal, startup/assertion/teardown negatives and a final full
+positive suite with an unrelated development-port sentinel. Earlier case outputs
+are archived before the positive report is consumed. Candidate proof requires
+the exact six-case sequence, intended outcomes, cleanup, prebuild identity and
+nonempty diagnostics. The existing scenario ownership/discovery guard runs
+before controls, and the final positive count must match its fixed tracked
+inventory. This is portable controller structure until actually run
+on hosted Windows; it is not native proof by itself.
+
+The prebuild records actual checkout, command, tool versions, profile/features,
+product paths and time in the checkout-owned target. Tauri dev still embeds its
+per-run configuration and adjusts default feature labels, so this prepares
+dependencies without claiming an identical final harness binary or speed gain.
+The wrapper adds no outer Job/console topology. Historical actual console
+interruption controls remain source-bound under the
+[desktop evidence guidance](../../desktop/README.md#testing); actual hosted
+console Ctrl+C is explicitly unproven.
+
+Required cache/disk observation files accompany the receipt. Degraded cache
+statistics and unknown disk observations are truthful states, not correctness
+failures or invented hits/capacity. Observation-file writes and required uploads
+still fail if missing; actual compiler/test/ownership failures remain failures.
+Ordinary Windows cache statistics use the same
+[observation helper](../../scripts/windows-hosted-observations.mjs).
 
 No E2E scenario is promoted to required status by this split. Promotion still
 uses the accepted ADR and implemented #384 gate; no unconditional dependency
@@ -490,7 +519,7 @@ execution remain acceptance evidence, separate from local fixture simulations.
 ```text
 select (Ubuntu, 5 min) → all selected correctness jobs
 hydrate-lfs (Ubuntu, 5 min)
-  ├── rust (self-hosted Windows, 50 min)
+  ├── rust (GitHub-hosted Windows, 50 min)
   └── desktop-tests (Ubuntu, 10 min)
 
 unified-state-fixture (Ubuntu, 15 min; needs select + hydrate-lfs)
@@ -503,7 +532,7 @@ Code Gate (Ubuntu, 5 min; direct needs: select + all ordinary correctness jobs)
 
 Explicit manual workflows, outside this graph:
 apple: Ubuntu authorization (5 min) → macOS ARM64 workload (90 min)
-windows: Ubuntu authorization (5 min) → self-hosted native E2E (30 min)
+windows: Ubuntu authorization (5 min) → hosted windows-2022 native E2E (120 min)
 Manual Linux collection: Ubuntu source authorization (5 min) and collection-only worker (45 min)
 ```
 
@@ -645,68 +674,56 @@ the test step. These `CARGO_TARGET_DIR` values are step-scoped. If an earlier
 required step fails, later build and test steps are skipped; failure-reporting
 steps with `always()` can still run.
 
-### Why `target/` persists locally
+### Hosted Windows workspace and diagnostics
 
-The `rust` job runs on `[self-hosted, Windows, X64]`. Both Windows jobs set
-checkout `clean: false` and use the declared Node setup before
-[`ci-native-workspace.mjs`](../../scripts/ci-native-workspace.mjs) prepares the
-workspace. The helper owns the exact cleanup arguments. Cleanup always preserves
-unknown `.kiki-dev` data independently of the execution data selected for a job.
+Ordinary `rust` and explicit desktop qualification use `windows-2022`, clean
+checkout and [hosted setup](../../.github/actions/setup-windows-native/action.yml).
+No job depends on persistent machine state or retained target output. Actual
+hosted acceptance remains #388 evidence; local script tests do not retire or
+teardown an existing runner service.
 
-Rust preparation exclusively allocates fresh job-private data and exports the
-existing `KIKI_DATA_DIR` setting for subsequent commands and subprocesses. It does
-not adopt an ambient setting or change source cwd. Allocation is outside the
-checkout and runner automatic-cleanup storage; unresolved separation from linked
-default data fails closed. The generated path is recorded in the job output and
-summary. Allocations are retained on success and failure: no job-completion or
-process-name inference authorizes deletion. The runner owner must verify process
-quiescence before retiring those exact owned paths.
+Both workflows run declared Node and the private workspace helper before
+installing dependencies. The helper preserves unknown `.kiki-dev` data and
+allocates a new job-owned path outside the checkout and automatic runner-temp
+cleanup. Rust exports its fresh data directory. The E2E workspace preflight exports and
+checks an absent child before starting the controls adapter. The adapter then
+allocates a separate fresh child for each case; native setup exclusively creates
+that exact case-selected path and verifies its identity in the retained evidence. Existing files, directories, links, ambiguous isolation and unknown
+ownership fail closed. The native harness removes only owned child data after
+confirmed shutdown and retains it when shutdown is uncertain.
 
-Default-data launch still refuses an existing `.kiki-dev` entry, including a
-file or link, without reading its contents or changing it. Inspection errors also
-fail closed. The E2E job uses `--prepare-e2e` to allocate a private parent and
-export its absent child through `KIKI_DATA_DIR`. Immediately before launch,
-`--check-only` checks that exact absolute selected path. The native harness
-exclusively creates the child and forwards it before application launch; an
-existing child is refused. Existing default data remains preserved. The harness
-removes only its owned child after confirmed shutdown and retains it when
-shutdown is uncertain; the job allocation parent remains recorded for the
-runner owner. An arbitrary environment value never establishes ownership.
+Setup verifies hosted architecture, declared Rust/MSVC, native assets, CMake,
+CTest and the actual WebView2 runtime. Read-only sccache is the default; ordinary
+main pushes may populate it only when actual checkout equals event SHA. Cache
+misses still compile and execute tests. Always-eligible steps retain setup and
+validated sccache JSON alongside existing native diagnostics. Hosted VM disposal
+removes local paths, so required evidence must be uploaded before disposal;
+missing evidence cannot become qualification success. Neither setup nor cache
+statistics prove native correctness or a speed benefit.
 
-Required Rust failures still fail Code Gate when selected. Manual E2E is outside
-ordinary Code Gate; refusal/failure is never requested qualification success.
-These guards do not establish runner quiescence or prove historical cleanup.
-The focused [workspace tests](../../scripts/ci-native-workspace.test.mjs)
-exercise sentinel preservation, default and selected-data refusal, exclusive
-allocation and subprocess forwarding. Portable proof and actual Windows native
-qualification remain separate.
+The [workspace tests](../../scripts/ci-native-workspace.test.mjs) exercise
+sentinel preservation and allocation/refusal/forwarding. Actual hosted endpoint,
+process, private-profile and unrelated-process preservation remain required
+execution proof. No broad process-name or profile cleanup is introduced.
 
-This keeps `target/` on the runner's local disk between workflow runs instead of
-downloading it from GitHub's cache service. The workflow bounds disk growth by
-running `cargo clean` when `target/` exceeds 10 GiB. When the job reaches its
-final cleanup step, it removes all `.pdb` debug-symbol files under `target/` on a best-effort
-basis; an earlier required-step failure skips that cleanup. The workflow records
-a post-clean-build baseline of approximately 6.6 GB (`target/clippy` about
-1.2 GB and `target/dev` about 5.5 GB) from the self-hosted transition
-measurements.
-
-The explicit Windows `e2e` job uses the same preservation/refusal helper on
-whichever matching self-hosted runner executes it. It has no `rust` dependency;
-before releasing a manual attempt, the execution owner must verify the physical
-runner/workspace and serialize it against conflicting ordinary Rust work. Labels
-and the dated resource input do not themselves prove isolation or quiescence.
-Unverified resources hold the attempt. The size check and `.pdb` cleanup belong
-only to ordinary `rust`.
+The reusable [Windows normal-smoke helper](../../scripts/windows-release-smoke.ps1)
+accepts an explicit `-Executable` and a fresh `-Diagnostics` directory. It
+starts that executable with owned private data, WebView profile and loopback
+endpoints, checks normal-runtime health and token-authenticated state readiness,
+then requires its Windows Job Object to reach zero active processes. The helper
+is profile-agnostic: it neither builds Release products nor authorizes a run.
+It remains unwired until a separately delivered Windows comparison or explicit
+qualification caller selects a product. Job Object termination is not graceful
+exit, frontend-rendering or physical-device proof; diagnostic data/profile files
+are retained rather than claimed deleted. Source tests are not native execution
+evidence.
 
 ### Why source mtime restoration is no longer used
 
-`git-restore-mtime` addressed a hosted-runner problem: a fresh checkout gave
-source files new timestamps while Cargo artifacts came from a different VM.
-The self-hosted runner instead retains both the workspace and `target/` locally.
-Commit [`011ff0a`](https://github.com/ryumiel/kiki/commit/011ff0a1d15f42add7c2251bf8084b49405067f2)
-removed the action during the self-hosted migration, citing the persistent
-workspace and the action's Python requirement. Reassess mtime restoration if
-Rust CI returns to disposable runners.
+The current compiler cache does not restore an old Cargo target tree, so no
+source-mtime restoration step is introduced. Earlier target-cache timestamp
+handling is historical context below; it does not establish performance of the
+new hosted configuration.
 
 ### Why there is no remote Rust target cache
 
@@ -718,27 +735,26 @@ warm Rust job from approximately 6 minutes to approximately 1m11s. These are
 measurements from the cited transition runs, not a general benchmark for every
 runner or revision.
 
-No `actions/cache` restore or save step currently handles Rust `target/` or
-Cargo dependency directories. `actions/cache` remains in the workflow for the
-separate LFS object cache.
+The current hosted path uses the pinned sccache action and retains no remote
+Cargo target archive. The historical measurements above do not justify a
+performance claim for this new path. The separate LFS cache remains independent.
 
 ---
 
 ## Cache Strategy
 
-### Local Rust build state
+### Hosted compiler cache
 
-The Rust cache is the retained `target/` directory on the self-hosted Windows
-runner. Its lifecycle is:
-
-1. Preserve `target/` during checkout and workspace cleanup.
-2. Run `cargo clean` before validation only when the directory is over 10 GiB.
-3. Use separate `target/clippy` and shared `target/dev` trees.
-4. On the successful job path, remove all `.pdb` files under `target/` on a
-   best-effort basis.
-
-There is no remote key, branch-specific save policy, or Cargo registry bundle
-in the current Rust strategy.
+The [Windows setup helper](../../scripts/windows-native-setup.mjs) owns the
+compiler-cache configuration and strict main-write identity check. The pinned
+action provisions sccache; PR/off-main qualification remains read-only.
+Dependency downloads, LFS objects and compiler outputs are distinct caches.
+No target directory, fixture artifact or test result is accepted from cache as
+correctness evidence. Cache misses still execute the workload. Report actual
+fills/hits, failures and whole-job time before making performance claims.
+Apple and clean Release qualification retain the no-wrapper baseline. Rust
+sccache does not establish Swift/Xcode compilation caching. Comparative #392
+experiments remain separate and require their own execution release.
 
 ### LFS cache
 
@@ -859,12 +875,12 @@ runner indefinitely:
 | `select` / `code-gate` | Ubuntu | 5 min each |
 | `hydrate-lfs` | Ubuntu | 5 min |
 | `style` | Ubuntu | 10 min |
-| `rust` | Self-hosted Windows | 50 min |
+| `rust` | GitHub-hosted Windows | 50 min |
 | `unified-state-fixture` | Ubuntu | 15 min |
 | `typescript-tests` | Ubuntu | 15 min |
 | `desktop-tests` | Ubuntu | 10 min |
 | `contract-validation` | Ubuntu | 15 min |
-| Explicit Windows desktop E2E | Self-hosted Windows | 30 min |
+| Explicit Windows desktop E2E | GitHub-hosted Windows | 120 min |
 | Explicit platform authorization | Ubuntu | 5 min each |
 | Manual Linux collection source / worker | Ubuntu | 5 / 45 min |
 | `desktop-ipc-boundary` | Ubuntu | 5 min |

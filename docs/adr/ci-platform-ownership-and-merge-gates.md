@@ -60,16 +60,23 @@ Issue #385 moves JSON production to an independent Linux serialization test, not
 
 ### Runner resources and trust
 
-Windows native qualification uses the existing Windows X64 self-hosted class.
-Private repository access does not itself make every PR safe for a persistent
-runner. The maintainer must establish trusted authorship/revision and runner
-isolation before executing PR code there. Untrusted changes wait for a safe,
-authorized runner route; they are not skipped as passing native coverage.
-Use read-only repository permissions, no provider credentials in offline
-qualification, owned endpoints/processes, bounded cleanup and retained diagnostics.
-Do not run untrusted PR code through privileged `pull_request_target` execution.
+Ordinary Windows validation retains the full Windows baseline until replacement
+coverage is accepted. Windows native validation and qualification workflows
+target GitHub-hosted Windows X64 runners. Source preparation alone does not
+establish migration: retire existing self-hosted execution only after hosted
+toolchains/assets, native execution, builds and cleanup have passed on the
+combined candidate. Entrypoint availability alone does not establish migration.
+Private repository access does not make every PR safe for a persistent runner.
+The maintainer must establish trusted authorship/revision and runner isolation
+before executing PR code there; approval alone is not isolation. Untrusted
+changes wait for a safe, authorized runner route and are not skipped as passing
+native coverage. No persistent target output or machine-specific configuration
+supplies correctness evidence. Retain read-only permissions, no provider
+credentials in offline qualification, owned endpoints/processes and bounded
+cleanup with diagnostics. Do not execute untrusted PR code through privileged
+`pull_request_target`.
 GitHub's [self-hosted runner security guidance](https://docs.github.com/en/actions/reference/security/secure-use#hardening-for-self-hosted-runners)
-owns the platform constraints; approval alone is not isolation.
+owns the platform constraints.
 
 Apple CI uses standard GitHub-hosted ARM64 macOS with cost-aware bounded
 execution. Before each attempt, the execution owner checks fresh included usage,
