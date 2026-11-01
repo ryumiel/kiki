@@ -256,8 +256,22 @@ mod tests {
         let _custom = EnvGuard::remove("KIKI_DATA_DIR");
         let _dev = EnvGuard::set("KIKI_DEV", "1");
 
-        let resolved = AppPaths::resolve().expect("resolve should work");
+        // A fresh CARGO_TARGET_DIR may put this test binary outside the repo.
+        // Supply the repo/executable precondition instead of relying on its location.
+        let repo = tempfile::tempdir().expect("fixture repo should be allocated");
+        std::fs::write(
+            repo.path().join("Cargo.toml"),
+            "[package]\nname = \"fixture\"\n",
+        )
+        .expect("fixture manifest should be written");
+        let bin = repo.path().join("bin");
+        std::fs::create_dir(&bin).expect("fixture bin directory should be created");
+        let exe = bin.join("kiki-core-test");
+        std::fs::write(&exe, "fixture executable").expect("fixture executable should be written");
+
+        let resolved = AppPaths::resolve_from_exe(&exe).expect("resolve should work");
         assert!(resolved.root.ends_with(".kiki-dev"));
+        assert_eq!(resolved.root, repo.path().join(".kiki-dev"));
         assert_eq!(resolved.mode, AppMode::Dev);
     }
 
