@@ -433,6 +433,10 @@ jobs:
         run: npm ci
         working-directory: .
 
+      - name: Prepare locked dependencies for the offline Linux feature check
+        working-directory: .
+        run: cargo fetch --locked
+
       - name: Validate platform coverage ownership
         working-directory: .
         run: |

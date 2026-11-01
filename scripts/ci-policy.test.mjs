@@ -844,6 +844,10 @@ test("required contract lane runs coverage ownership and negative guard regressi
     .split(/\n  [a-z][a-z-]*:/)[0];
   assert.match(
     contract,
+    /name: Prepare locked dependencies for the offline Linux feature check\n        working-directory: \.\n        run: cargo fetch --locked\n\n      - name: Validate platform coverage ownership/,
+  );
+  assert.match(
+    contract,
     /name: Validate platform coverage ownership\n        working-directory: \.\n        run: \|\n          node scripts\/ci-coverage\.mjs ownership\n          node --test scripts\/ci-coverage\.test\.mjs/,
   );
   assert(CODE_JOBS.includes("contract-validation"));
