@@ -985,6 +985,62 @@ runner indefinitely:
 
 ---
 
+## Windows coverage comparison collection
+
+The bounded [Windows evidence wrapper](../../scripts/run-windows-native-evidence.ps1)
+supports explicit `compare` and `products` operations for the `rust` lane's
+coverage migration. Neither operation is automatically wired into ordinary CI.
+The ordinary full Windows baseline remains until the platform decision's Linux
+replacement and matched comparison requirements are accepted. Workflow
+activation, resource release and Linux mapping remain separate owner gates.
+
+The [collector](../../scripts/windows-native-comparison.mjs) owns its exact
+commands and consumes the [fixed native selection](../../scripts/windows-native-selection.json).
+`compare` compiles full and focused default-feature test selections, records
+actual Cargo targets/features/executable digests, then lists and executes each
+libtest in its package working directory. It uses the shared `pretty` listing
+contract, rejects filtered or incomplete outcomes and checks fixed native
+witnesses. Per-package doctests are separately listed/executed, including
+compile-fail and Rust 2024 merged groups; their context is the recorded individual
+package command, not the full workspace test context. Removed libtest and doctest
+identities remain pending independently accepted Linux mappings. A zero-test
+harness supplies compile evidence only, and ignored tests never supply required
+native execution credit.
+
+`products` explicitly installs locked desktop dependencies and builds frontend
+assets before building normal dev CLI, headless and desktop executables. The
+desktop build enables Tauri's `custom-protocol` dependency feature to embed the
+built assets instead of assuming an ambient dev server. Each build has its own
+compiler feature expectation; in particular, CLI/headless capability forwarding
+does not imply the `runtime/default` label. Each exact executable is hash-bound
+before and after the existing Windows normal-readiness smoke. The smoke proves
+authenticated normal runtime readiness and zero owned processes after Job Object
+termination; it does not prove graceful exit, frontend rendering, physical
+devices or Release qualification. Finish this evidence before the later stripped
+IPC build can overwrite a same-path executable. OpenXR and simulation IPC remain
+independent obligations.
+
+Both operations require an exact expected checkout and a fresh absolute output
+directory whose parent already exists. Invoke the PowerShell wrapper, which
+creates the controller inside the existing Windows Job Object and always stops
+its descendants. The output contains `report.json`, complete numbered command
+logs/argv/exit records, and the wrapper's separate `containment.json`; product
+output also retains each normal-smoke report. The consumer must verify both the
+collection report and successful zero-process containment receipt. Collection
+completion alone cannot establish Linux replacement, native qualification or
+retirement; those fields remain false. Missing/failing accepted mapping or the
+external coverage guard cannot be interpreted as comparison acceptance.
+
+The collector has a 45-minute operation deadline and the wrapper a 46-minute
+containment ceiling. These do not extend the ordinary job's 50-minute total
+bound or demonstrate that setup, both test selections, products and uploads fit.
+Failure, timeout or interruption retains partial diagnostics and fails the
+operation. There is no automatic retry, extra cache run or implicit activation.
+The [focused regression tests](../../scripts/windows-native-comparison.test.mjs)
+exercise actual declared-toolchain libtest/rustdoc output, source receipt
+validation, missing native witnesses and command failure capture; local formatter
+tests are not Windows execution evidence.
+
 ## Isolated IPC Smoke Qualification
 
 The end of `rust` builds `kiki-headless` and runs the ordinary
