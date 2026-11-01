@@ -1,4 +1,4 @@
-name: Dependency Audits
+name: Dependency Audit
 
 on:
   push:
