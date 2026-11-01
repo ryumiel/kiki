@@ -690,7 +690,11 @@ function coverageFixture() {
         executable: runtime.executable,
         executableSha256: runtime.executableSha256,
         compilerFeatures: [...runtime.compiler.features],
-        outcomes: { [FALLBACK_INTEGRATION]: "ok" },
+        // Exercise the actual parser shape retained by the live producer.
+        outcomes: parseOutcomes(
+          `test ${FALLBACK_INTEGRATION} ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 420 filtered out; finished in 2.13s\n`,
+          [FALLBACK_INTEGRATION],
+        ),
       },
     },
   };
@@ -702,6 +706,52 @@ function checkCollected(f) {
     encode(f.records),
     f.checkout,
   );
+}
+
+test("fallback producer adapter accepts parser null-prototype own outcomes", () => {
+  const f = coverageFixture();
+  assert.equal(
+    Object.getPrototypeOf(f.report.explicitFallbackIntegration.outcomes),
+    null,
+  );
+  const result = checkCollected(f);
+  assert.equal(result.fallback.execution, "valid");
+  assert.equal(result.primary.execution, "pending");
+  assert.equal(result.laneQualified, false);
+});
+
+for (const [name, inventory, stdout] of [
+  [
+    "missing",
+    [],
+    "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 421 filtered out; finished in 0.01s\n",
+  ],
+  [
+    "extra",
+    [FALLBACK_INTEGRATION, "unrelated"],
+    `test ${FALLBACK_INTEGRATION} ... ok\ntest unrelated ... ok\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 419 filtered out; finished in 0.01s\n`,
+  ],
+  [
+    "ignored",
+    [FALLBACK_INTEGRATION],
+    `test ${FALLBACK_INTEGRATION} ... ignored\ntest result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 420 filtered out; finished in 0.01s\n`,
+  ],
+  [
+    "failed",
+    [FALLBACK_INTEGRATION],
+    `test ${FALLBACK_INTEGRATION} ... FAILED\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 420 filtered out; finished in 0.01s\n`,
+  ],
+]) {
+  test(`fallback producer rejects ${name} parsed outcome content`, () => {
+    const f = coverageFixture();
+    assert.throws(() => {
+      f.report.explicitFallbackIntegration.outcomes = parseOutcomes(
+        stdout,
+        inventory,
+      );
+      checkCollected(f);
+    });
+  });
 }
 
 test("fixed production adapter checks16/20/36/4 and keeps pending evidence unqualified", () => {
