@@ -936,6 +936,7 @@
         "native_media::tests::playback_monitor_join_failure_revokes_owner_on_end",
         "native_media::tests::playback_rejects_gap_final_mismatch_and_retired_identity",
         "native_media::tests::range_metadata_overflow_revokes_the_output",
+        "native_media::tests::raw_packet_queue_reports_loss_when_worker_is_held",
         "native_media::tests::ready_has_no_capture_and_repeated_admission_is_denied",
         "native_media::tests::release_drains_packet_published_after_worker_observes_empty",
         "native_media::tests::repeated_reports_do_not_hide_blocked_progress",

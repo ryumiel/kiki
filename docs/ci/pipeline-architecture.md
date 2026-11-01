@@ -118,8 +118,9 @@ configuration. Matching compiler and feature-tree records own that distinction;
 offline peer driver remains ignored in ordinary harness execution and runs under
 both full Unix and TCP Rio journeys. The separate live cloud/physical CPAL driver
 is an explicit offline exclusion, revisited with physical qualification. This
-discovery and outcomes are checked against the fixed 223 expected identities in
-the single `scripts/ci-lanes.json` manifest owned by #385. The adapter derives configuration
+discovery and outcomes are checked against the current expected identities in
+the single [coverage manifest](../../scripts/ci-lanes.json) owned by #385. The
+adapter derives configuration
 from the actual Cargo invocation, current target metadata and compiler records;
 the verified CI caller supplies the independent tested-checkout SHA. Removed
 members, changed feature contexts and unowned ignores fail the shared guard.
@@ -230,6 +231,20 @@ are not prerequisites for those coverage deliveries.
 ### Coverage evidence validation
 
 The manifest and validator APIs are integrated with the Apple producer.
+
+The imported 223-test Apple receipt and its URL, source, checkout, report and
+selection digests remain historical and immutable. Current desktop expectations
+add `native_media::tests::raw_packet_queue_reports_loss_when_worker_is_held`
+from the reviewed test-only source correction. The guard requires that name and
+the exact reviewed `native_media.rs` source digest, while the original selection
+digest still validates all 223 baseline names and unchanged witness families.
+No other addition or removal is exempted. Fresh execution must match all 224
+current names and its independently selected checkout; the historical receipt
+cannot qualify the changed source. Synthetic adapter tests extend membership
+only in memory and keep the original on-disk fixture unchanged. A later source
+change needs explicit source/inventory review; no paid baseline is needed merely
+to update an expected list.
+
 Current native qualification remains pending; implemented APIs and portable
 validation do not promote a lane or replace existing required checks.
 

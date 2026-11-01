@@ -36,6 +36,11 @@ const journey = JSON.parse(
     new URL("./fixtures/apple-journey-output.json", import.meta.url),
   ),
 );
+// Synthetic current-source membership; historical fixture stays unchanged.
+const mediaAddition =
+  "native_media::tests::raw_packet_queue_reports_loss_when_worker_is_held";
+fixture.inventory.push(mediaAddition);
+fixture.outcomes[mediaAddition] = "ok";
 const checkout = "a".repeat(40),
   host = "aarch64-apple-darwin";
 const result = () => ({ code: 0, signal: null, ownedGroupAbsent: true });
