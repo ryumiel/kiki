@@ -68,7 +68,7 @@ jobs:
   style:
     needs: [select]
     if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['style'].selected }}
-    name: Style (Rustfmt + Biome)
+    name: Shared Style Checks
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -98,7 +98,7 @@ jobs:
 
   rust:
     if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['rust'].selected }}
-    name: Rust (Clippy + Test + VR Smoke + Build + IPC Smoke)
+    name: Windows Checks
     needs: [select, hydrate-lfs]
     runs-on: windows-2022
     timeout-minutes: 50
@@ -233,7 +233,7 @@ jobs:
   unified-state-fixture:
     needs: [select, hydrate-lfs]
     if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['unified-state-fixture'].selected }}
-    name: Unified State Fixture
+    name: Linux Fixture
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -275,7 +275,7 @@ jobs:
 
   typescript-tests:
     if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['typescript-tests'].selected }}
-    name: TypeScript Tests
+    name: Shared Rio Checks
     needs: [select, unified-state-fixture]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -349,7 +349,7 @@ jobs:
 
   desktop-tests:
     if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['desktop-tests'].selected }}
-    name: Desktop Tests
+    name: Shared Desktop Checks
     needs: [select, hydrate-lfs]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -384,7 +384,7 @@ jobs:
 
   contract-validation:
     if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['contract-validation'].selected }}
-    name: Contract Validation
+    name: Shared Contract Checks
     needs: [select, unified-state-fixture]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -476,7 +476,7 @@ jobs:
   desktop-ipc-boundary:
     needs: [select]
     if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['desktop-ipc-boundary'].selected }}
-    name: Desktop IPC Boundary
+    name: Shared IPC Boundary
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

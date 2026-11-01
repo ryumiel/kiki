@@ -10,10 +10,60 @@ handshake.
 
 **Workflow file:** [`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)
 
-Documentation checks run separately in
-[`.github/workflows/docs.yml`](../../.github/workflows/docs.yml), including for
+Documentation checks run separately in the
+[Documentation Gate workflow](../../.github/workflows/docs.yml), including for
 Markdown changes below module directories; see Documentation Validation
 Workflow below.
+
+## Check responsibilities and staged rollout
+
+The table defines the approved responsibilities. The
+[ordinary workflow](../../.github/workflows/ci.yml) and
+[selector and gate evaluator](../../scripts/ci-policy.mjs) own the implemented
+jobs, exact selection and result checks. Names do not establish coverage or
+server enforcement. During migration, Windows Checks retains the full Windows
+baseline until the [coverage replacement conditions](../adr/ci-platform-ownership-and-merge-gates.md)
+are accepted. Linux's broad portable responsibility and focused platform
+replacements require their own inventory and qualification; this naming step
+does not create a platform job merely to populate the table.
+
+| Check | Purpose | Platform | Trigger | LFS need | Merge-enforcement role |
+|---|---|---|---|---|---|
+| [Dependency Audit](../../.github/workflows/audits.yml) | Dependency findings across the selected ecosystems | Linux | Independent audit policy: PR, default-branch push, schedule and manual entrypoint | No product assets for the current manifest/lockfile audits | Independent and actionable under the [audit policy](../guidelines/dependency-audit-guideline.md#8-independent-audit-reporting); no new Code Gate dependency or exception |
+| [Documentation Gate](../../.github/workflows/docs.yml) | Required documentation validators, with conformance advisories kept distinct | Linux | Every PR and default-branch push; independent manual entrypoint | No product LFS assets; public submodule checkout for links is separate | Logical documentation gate; actual server requirements are observed separately |
+| [Shared checks](../../.github/workflows/ci.yml) | Formatting, frontend tests, platform-independent contracts and IPC-boundary checks without platform duplication | Linux | Ordinary selection | Only assets actually consumed by the selected command; formatting, lint and boundary checks require none | Selected results feed Code Gate |
+| [Linux Checks](../../scripts/ci-lanes.json) | Broad portable Rust coverage and independent current-run fixture production | Linux | Relevant portable and shared-input changes, subject to qualified ownership | Required test inputs must be materialized and verified in each consuming checkout; generated JSON fixtures use separate artifact custody | Required when selected under the accepted coverage policy; Linux Fixture alone is not broad portable qualification |
+| [Windows Checks](../../.github/workflows/ci.yml) | Focused native behavior, integration and smokes; retain the full compatibility baseline until replacement is accepted | Windows | Relevant platform and shared-input changes; current selection is unchanged by naming | Required native assets in the consuming checkout | Selected required Windows results feed Code Gate; no premature coverage retirement |
+| [macOS Checks](../../scripts/ci-lanes.json) | Only justified focused Apple compile or behavior checks | macOS ARM64 | Relevant owned platform and shared-input changes when a focused check is qualified | Only inputs consumed by that check | Required according to accepted selection; no full automatic Apple suite is added to fill a platform slot |
+| [Code Gate](../../scripts/ci-policy.mjs) | One stable aggregate for shared and required platform responsibilities | Linux | Every PR and default-branch push | None | Intended correctness merge result; failed or missing required evidence fails, while validated permitted omission stays distinct |
+| [Manual / Release Qualification](../../.github/workflows/release-qualification.yml) | Independently invocable heavy platform workloads and explicit RC orchestration | Workload-specific | Explicit manual or RC request only | Workload-specific verified inputs in each worker checkout | Requested proof fails closed; unrequested omission is neither qualification success nor an ordinary Code Gate failure |
+
+The initial naming/grouping step preserves job IDs, triggers, selection,
+dependencies, commands, runner resources, cache policy and qualification
+boundaries. Selection, parallelism and cache changes are a separate step.
+Shared checks do not move into platform suites merely to make those suites
+look complete. The manual workloads retain independent entrypoints.
+
+Consumer asset preparation uses the existing
+[shared LFS action](../../.github/actions/restore-lfs-cache/action.yml).
+Each checkout must restore or fetch, materialize and verify its own required
+inputs; another VM's filesystem and an exact cache hit are not proof. The
+verified leaf action and caller ordering are integrated separately from naming.
+Asset-free checks must not wait for unrelated assets. A shared warming dependency
+must justify its serialization with total elapsed-time evidence; retaining its
+current graph in the naming step makes no performance claim.
+
+Use [current enforcement observations](#current-enforcement-and-resource-observations)
+and the [merge procedure](../../WORKFLOW.md#verifying-a-merge) to assess actual
+required checks. Display names alone do not configure protection. Dependency
+Audit keeps its existing independent enforcement and follow-up obligations.
+
+Assess later changes using representative routine PR wall time, summed runner
+minutes and execution frequency, with explicit cost assumptions. Include setup,
+cache restore/save, compression, upload and storage overhead; account for manual
+qualification separately. Unmeasured savings and unavailable billing stay
+unknown. Linux/Apple compiler-cache studies follow stable workloads; hosted
+Windows uses the existing pinned sccache/GHA setup without a benchmark campaign.
 
 ---
 
@@ -253,7 +303,7 @@ provenance remain with the subsequent owners.
 
 | Delivery owner | Contract realization and evidence |
 | --- | --- |
-| [#384](https://github.com/ryumiel/kiki/issues/384) | Independent audits, stable Code Gate/Docs Gate, selection negative tests and required-check migration or verified manual enforcement |
+| [#384](https://github.com/ryumiel/kiki/issues/384) | Independent audits, stable Code Gate/Documentation Gate, selection negative tests and required-check migration or verified manual enforcement |
 | [#385](https://github.com/ryumiel/kiki/issues/385) | Explicit Linux packages/features, executable coverage guard, independent current-run fixture and prebuilt Rio peer; qualified no-wrapper baseline |
 | [#386](https://github.com/ryumiel/kiki/issues/386) | Windows native tests/builds/smokes and accepted same-revision coverage comparison before removing broad Windows execution |
 | [#387](https://github.com/ryumiel/kiki/issues/387) | Hosted ARM64 Apple cost-aware bounded execution, actual explicitly requested native qualification |
@@ -492,7 +542,7 @@ Read-only GitHub checks on 2026-10-29 found no required status-check or independ
 review entries in `main` branch protection. The repository review ruleset is
 disabled and the effective branch-rule response is empty. A review request is
 not completed review. This is absent configuration, not evidence that the account
-cannot configure protection. The workflow emits `Code Gate` and `Docs Gate`; neither is configured as a
+cannot configure protection. The workflow emits `Code Gate` and `Documentation Gate`; neither is configured as a
 server-side required check. No prior required status names exist to retire.
 Successful replacement reports and negative qualification must precede any
 future enforcement change; the merge owner explicitly verifies both gates and
@@ -701,7 +751,7 @@ authoritative for the exact commands.
   before/after acceptance; decision-record review remains manual under AFDS
   §7.4 and the documentation checklist.
 
-`Docs Gate` directly needs all three hard jobs, runs with `always()` and
+`Documentation Gate` directly needs all three hard jobs, runs with `always()` and
 rejects any result other than success. Workflow permissions are read-only,
 validator jobs have 10-minute bounds, the gate has a 5-minute bound, and obsolete
 PR runs are cancelled per ref. Default-branch documentation runs are retained.
