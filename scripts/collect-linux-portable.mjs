@@ -703,7 +703,7 @@ function validatePortableCollectedExecution(
   assert(fallback, "Separate runtime fallback pass required");
   assert.equal(fallback.checkout, checkout);
   assert.equal(fallback.test, FALLBACK_INTEGRATION);
-  assert.deepEqual(fallback.outcomes, { [FALLBACK_INTEGRATION]: "ok" });
+  assert.deepEqual({ ...fallback.outcomes }, { [FALLBACK_INTEGRATION]: "ok" });
   assert.equal(fallback.executable, runtime.executable);
   assert.equal(fallback.executableSha256, runtime.executableSha256);
   assert.deepEqual(fallback.cargoTarget, runtime.cargoTarget);
