@@ -19,56 +19,98 @@ Workflow below.
 
 ## Apple qualification workload
 
-The independent [Apple Qualification workflow](../../.github/workflows/apple-qualification.yml)
+The independent [Apple workflow](../../.github/workflows/apple-qualification.yml)
 and [Windows desktop workflow](../../.github/workflows/windows-qualification.yml)
-accept explicit owner manual dispatches without rerunning ordinary CI. Full
-Apple qualification and native desktop E2E are absent from ordinary selection
-and Code Gate; omission supplies no native-success claim. Requested workloads
-must succeed. There are no automatic PR, push or scheduled heavy entrypoints.
-The full Windows Rust baseline stays required in the declared hosted job.
-Accepted hosted native qualification, replacement coverage and RC clean Release
-orchestration remain separate work; this source slice supplies no native or
-Release execution proof.
-Its allocation controller rejects release-candidate mode before allocation.
+accept explicit owner manual dispatches. The manual-only
+[RC coordinator](../../.github/workflows/release-qualification.yml) invokes both
+with clean Apple/Windows release-profile qualification and Linux portable
+Core/CLI/headless Release proof. Ordinary CI does not invoke these
+heavy workloads and Code Gate does not assess them. Necessary focused native
+checks remain ordinary obligations; omission never claims native success.
+There are no automatic PR, push or scheduled heavy entrypoints.
 
-Before each attempt, review fresh usage, bounded job counts/durations and likely
-overage. Billing settings remain unchanged. Each platform has one five-minute
-Ubuntu authorizer. Apple retains one standard `macos-15` job capped at 90 minutes;
-Windows targets one `windows-2022` job capped at 120 minutes. The separate
-ordinary Windows Rust job is capped at 50 minutes and retains the full baseline.
-These source definitions do not establish hosted native acceptance, runner
-availability or permission to retire a runner.
-An attempt needs its own explicit release; reruns are refused.
+The accepted Apple workload and diagnostics remain intact. Successful
+[run 41079344869](https://github.com/ryumiel/kiki/actions/runs/41079344869)
+qualifies its original no-wrapper debug/unsigned inputs only. Earlier failures
+remain failures. Neither that run nor portable controller tests establish
+release-profile, signing, distribution, device or changed-feature proof.
 
-Set `APPLE_QUALIFICATION_HEAD` or `WINDOWS_QUALIFICATION_HEAD` to the exact source
-head and the corresponding `*_QUALIFICATION_RESOURCE_EVIDENCE` variable to the
-dated reviewed snapshot. Each standalone workflow accepts `base_sha`,
-`source_head`, `checkout_sha`, optional `pull_request`, `cost_reviewed` and
-`resource_evidence`. Evidence must name the exact base/source/tested checkout;
-these controls authorize execution, not billing or merge approval.
+Each attempt requires fresh owner usage/cost review and an explicit release;
+included usage is shared and not reserved, standard overage may apply, and
+billing settings remain unchanged. Reruns are refused. Authorizers run on Linux
+before native allocation; Apple is bounded to one 90-minute macOS job and
+Windows to one 120-minute native job and Linux Release to one 40-minute job.
+Include all selected jobs in each cost review. The separate ordinary hosted
+Windows Rust job retains its 50-minute bound and full baseline until accepted
+replacement coverage; these entrypoints provide no native execution or runner
+retirement approval.
 
-Before checkout, authorizers require the manual event, owner and first attempt.
-They extract their controller, source-context helper and both toolchain manifests
+Before independent dispatch, bind `APPLE_QUALIFICATION_HEAD` or
+`WINDOWS_QUALIFICATION_HEAD` to the exact source SHA and the corresponding
+`*_QUALIFICATION_RESOURCE_EVIDENCE` variable to the dated reviewed snapshot.
+RC uses `QUALIFICATION_HEAD` and `QUALIFICATION_RESOURCE_EVIDENCE` for both
+platforms. Evidence must name exact base/source/tested checkout. These are
+execution controls, not billing enforcement or merge approval.
+
+Dispatch inputs are `base_sha`, `source_head`, `checkout_sha`, `pull_request`,
+`cost_reviewed` and `resource_evidence`. The source must match the dispatch ref
+head. Empty PR is allowed only on the actual default branch with an ancestral
+base; otherwise read-only current PR metadata and exact test-merge parents must
+match the declared source/base/checkout. Qualification workflow definitions must
+agree between source and tested merge. Reusable calls preserve the caller's
+dispatch identity, and only the explicit platform/RC callers are allowed.
+
+Manual dispatch requires the workflow on the default branch; `--ref` selects
+the implementation version. Verify registry availability, exact revision
+bindings and execution release before dispatch. Registration alone does not
+collect tests or establish native success. Missing work remains unavailable; no
+fallback trigger or `pull_request_target` execution is authorized.
+
+[`platform-qualification.mjs`](../../scripts/platform-qualification.mjs) owns
+request, receipt and aggregate validation. Before candidate code runs, each
+qualification authorizer checks the manual event, owner and first attempt,
+then reads its scripts and complete authorization dependency/toolchain inputs
 from the dispatch commit into an isolated sibling directory. Pinned official
 Node setup reads that trusted manifest without candidate project configuration.
-The trusted controller binds the current PR source/base/test-merge or default
-branch checkout before emitting allocation outputs. Source and tested merge must
-preserve both workflow definitions, authorization sources and toolchain inputs.
-Candidate local setup actions and authorizers cannot authorize their own code.
-Only source-metadata jobs receive a read-only PR token; offline native work
-receives no provider credentials. The Windows worker uses the pinned checkout to
-fetch LFS inputs and recursive submodules during authenticated preparation, with
-credential persistence disabled before candidate setup and execution. Portable
-executable adapter tests exercise valid
-requests and malicious setup/controller, source, actor, attempt and release cases.
+The trusted authorizer checks source and release binding against the candidate;
+PR test merges must preserve those scripts and toolchain inputs. Candidate local
+setup actions and authorizers cannot supply authorization outputs. Portable
+regressions execute these workflow adapters with hostile candidate replacements.
+RC consumes only same-run/attempt
+proof with candidate, workload, target/toolchain and profile bindings, validates
+required diagnostic digests, and directly requires both platform results.
+Missing uploads, incomplete/failed/cancelled/skipped work, stale or mismatched
+proof fail qualification. No previous or latest-success lookup supplies proof.
+Diagnostics upload on failure; runner loss can still leave missing evidence,
+which prevents qualification. Native work receives no provider credentials. The Windows worker uses the pinned
+checkout to fetch LFS inputs and recursive submodules during authenticated
+preparation, with credential persistence disabled before candidate setup and
+execution.
 
-GitHub must first make a manual workflow available from the default branch;
-`--ref` then selects its implementation version. Verify availability, exact
-revision bindings and execution release before dispatch. Missing/unavailable
-work remains unavailable; registration, omitted jobs and local source tests do
-not establish native success. No fallback trigger or `pull_request_target`
-execution is authorized. Local verification is `npm run test:qualification` and
-both validation aggregates run it after the declared toolchain check.
+Local controller verification is `npm run test:qualification`; both local
+aggregate commands run it. It exercises fail-closed selection, caller/candidate
+binding, missing/failed release artifacts, lifecycle errors and preserved Apple
+workload validation. Portable fixture tests do not prove native Windows or Apple
+execution.
+
+RC release builds use a new target allocation and the unchanged release profile,
+with compiler wrappers disabled for the clean baseline. Compiler messages must
+identify actual optimized products whose files exist under that allocation.
+Selected product files and the macOS app are retained with reports; temporary
+compiler/cache trees are excluded from diagnostic uploads. No profile or symbol
+stripping is introduced; profile tuning stays with #88. macOS uses its existing
+normal native lifecycle and packaged app shutdown driver. Windows runs normal
+native CLI/headless/desktop health and per-attempt authenticated state checks
+inside owned Job Objects, then terminates only those Jobs and verifies zero
+active processes; this claims bounded cleanup, not graceful Windows exit.
+Linux Release builds select explicit x86_64 portable Core/CLI/headless packages
+with no default native features, then reuse the POSIX native-smoke function for
+actual normal authenticated CLI/headless startup, exit and owned cleanup. No
+Linux Tauri application or native audio/gamepad/Vosk claim follows.
+VR libraries and OpenXR Release layer/reader builds are separate products.
+OpenXR's fetched SDK source SHA is recorded; its main branch is not called
+pinned. iOS release evidence is unsigned app/library-test compile/link only.
+Release reports cannot reuse dev E2E or earlier debug receipts.
 
 The workflow selects an installed Xcode 26 toolchain and provisions the declared
 Rust targets and existing native build tools. On the ephemeral hosted runner it
@@ -214,9 +256,9 @@ provenance remain with the subsequent owners.
 | [#384](https://github.com/ryumiel/kiki/issues/384) | Independent audits, stable Code Gate/Docs Gate, selection negative tests and required-check migration or verified manual enforcement |
 | [#385](https://github.com/ryumiel/kiki/issues/385) | Explicit Linux packages/features, executable coverage guard, independent current-run fixture and prebuilt Rio peer; qualified no-wrapper baseline |
 | [#386](https://github.com/ryumiel/kiki/issues/386) | Windows native tests/builds/smokes and accepted same-revision coverage comparison before removing broad Windows execution |
-| [#387](https://github.com/ryumiel/kiki/issues/387) | Hosted ARM64 Apple cost-aware bounded execution, actual native qualification and required-lane promotion |
+| [#387](https://github.com/ryumiel/kiki/issues/387) | Hosted ARM64 Apple cost-aware bounded execution, actual explicitly requested native qualification |
 | [#390](https://github.com/ryumiel/kiki/issues/390) | Browser/native scenario ownership and equivalence; required promotion remains conditional on #384 |
-| [#391](https://github.com/ryumiel/kiki/issues/391) | Qualified local commands and persistent manual/RC clean release qualification |
+| [#391](https://github.com/ryumiel/kiki/issues/391) | Qualified local commands, independent manual workloads and explicit RC clean release proof |
 
 The planning bodies were rechecked on 2026-10-29. #384 has the structural gate/audit
 contract to plan against after #381 acceptance. #385 still needs #383/#384;
@@ -245,8 +287,8 @@ only in memory and keep the original on-disk fixture unchanged. A later source
 change needs explicit source/inventory review; no paid baseline is needed merely
 to update an expected list.
 
-Current native qualification remains pending; implemented APIs and portable
-validation do not promote a lane or replace existing required checks.
+The accepted historical Apple run covers its original inputs. Implemented APIs
+and portable validation do not establish execution for a changed candidate.
 
 [`ci-lanes.json`](../../scripts/ci-lanes.json) owns the executable coverage
 inventory; [`ci-coverage.mjs`](../../scripts/ci-coverage.mjs) validates its
@@ -340,6 +382,21 @@ library harness; the separate exact run retains that negative branch. Both
 configurations remain pending actual Linux collection and independent inventory
 acceptance. Normal build defaults, production loaders and hardware exclusions
 remain unchanged.
+
+The collector checks the frozen 20-target, 36-compiler-context selection before
+adapting the 16 nonempty Rust suites. The other four harnesses must remain empty
+and retain compile-only diagnostics without test execution credit. Missing,
+extra, duplicate or changed membership fails collection. The primary runtime
+fallback remains ignored; a separate exact ignored-test invocation must pass
+using the same executable bytes, checkout, target and compiler features. Its
+pending supplemental configuration retains the primary compilation contexts
+without claiming another build or adding a primary suite.
+
+These fixed checks do not turn pending expectations into accepted inventory.
+The adapter calls the existing execution validator only when both primary and
+supplemental obligations have inventory evidence. Desktop Linux initialization
+and captured-VAICOM acceptance remain separate pending obligations; no exclusion
+is added by recording the frozen expectations.
 
 Reports under `target/ci/linux-portable-*/` always have `laneQualified:false`.
 Collection does not establish fixed accepted inventory, discharge unresolved
@@ -444,8 +501,8 @@ its selected assertions and exercises explicit unknown-command, teardown and
 occupied-endpoint failures through the
 [qualification controls](../../scripts/qualify-desktop-browser.mjs).
 
-The Windows native E2E inventory remains intact in the explicit manual
-workflow; it is outside ordinary Code Gate and fails when requested work fails. Its [native configuration](../../desktop/e2e/playwright.config.ts)
+The independent Windows qualification entrypoint retains the native scenario
+selection. Requested qualification requires its successful result. Its [native configuration](../../desktop/e2e/playwright.config.ts)
 and [setup](../../desktop/e2e/global-setup.ts) retain process-identity tracking,
 refuse ambient CDP/data reuse and fail on uncertain cleanup. Native setup
 reserves run-specific frontend/CDP/HMR endpoints and verifies their owned
@@ -515,9 +572,10 @@ style (Ubuntu, 10 min)
 desktop-ipc-boundary (Ubuntu, 5 min)
 Code Gate (Ubuntu, 5 min; direct needs: select + all ordinary correctness jobs)
 
-Explicit manual workflows, outside this graph:
-apple: Ubuntu authorization (5 min) → macOS ARM64 workload (90 min)
-windows: Ubuntu authorization (5 min) → hosted windows-2022 native E2E (120 min)
+Independent explicit manual qualification:
+  Apple → Ubuntu authorization → macOS ARM64 native workload
+  Windows → Ubuntu authorization → hosted Windows desktop E2E
+Manual RC → both heavy platforms + Linux portable Release → Release Qualification
 Manual Linux collection: Ubuntu source authorization (5 min) and collection-only worker (45 min)
 ```
 
@@ -532,6 +590,8 @@ Manual Linux collection: Ubuntu source authorization (5 min) and collection-only
   Missing or mismatched evidence fails without regeneration. TypeScript tests
   prepare a matching no-default-features Core peer before Vitest workers start.
   Code Gate directly requires the producer whenever either consumer is selected.
+- Native desktop E2E is outside this ordinary job graph. Its independent
+  qualification has no `rust` prerequisite and fails when requested work fails.
 - `desktop-tests` runs separate TypeScript, unit-test, and frontend production
   build checks. Unit tests and the build run even if an earlier check fails,
   unless cancelled; each check can fail the job. The build uses
@@ -697,8 +757,7 @@ starts that executable with owned private data, WebView profile and loopback
 endpoints, checks normal-runtime health and token-authenticated state readiness,
 then requires its Windows Job Object to reach zero active processes. The helper
 is profile-agnostic: it neither builds Release products nor authorizes a run.
-It remains unwired until a separately delivered Windows comparison or explicit
-qualification caller selects a product. Job Object termination is not graceful
+The explicit RC controller selects Release products for this helper. Job Object termination is not graceful
 exit, frontend-rendering or physical-device proof; diagnostic data/profile files
 are retained rather than claimed deleted. Source tests are not native execution
 evidence.
@@ -865,7 +924,9 @@ runner indefinitely:
 | `typescript-tests` | Ubuntu | 15 min |
 | `desktop-tests` | Ubuntu | 10 min |
 | `contract-validation` | Ubuntu | 15 min |
-| Explicit Windows desktop E2E | GitHub-hosted Windows | 120 min |
+| Explicit Windows desktop/RC | GitHub-hosted Windows | 120 min |
+| Explicit Apple native/RC | GitHub-hosted macOS ARM64 | 90 min |
+| Explicit RC Linux Release | Ubuntu | 40 min |
 | Explicit platform authorization | Ubuntu | 5 min each |
 | Manual Linux collection source / worker | Ubuntu | 5 / 45 min |
 | `desktop-ipc-boundary` | Ubuntu | 5 min |

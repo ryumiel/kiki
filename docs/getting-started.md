@@ -32,11 +32,18 @@ consumed. Larger-runner upgrades and unbounded retries are outside this policy.
 
 The [Apple qualification workload](ci/pipeline-architecture.md#apple-qualification-workload)
 provides the manual no-wrapper ARM64 command, resource prerequisites, retained
-diagnostics and promotion boundary. Its portable controller tests can run with
+diagnostics and evidence boundary. Its portable controller tests can run with
 `node --test scripts/apple-qualification.test.mjs`; those tests do not execute
 macOS media or compile the Simulator app. Qualification runs the desktop binary
 test target, both offline native journeys and separate native application
 lifecycle checks before unsigned Simulator app/library-test linking.
+
+Full Apple and Windows desktop E2E have independent explicit manual entrypoints;
+clean release-profile qualification uses the manual RC coordinator. These heavy
+workloads do not run on ordinary PRs, pushes or recurring schedules. Follow the
+[CI activation procedure](ci/pipeline-architecture.md#apple-qualification-workload).
+Ordinary local/macOS preparation commands remain separate and do not establish
+release artifact startup or unsigned Simulator release linking.
 
 ## Prerequisites
 

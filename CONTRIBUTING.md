@@ -103,10 +103,10 @@ disposition discussions; refresh evidence after either revision changes. Audit
 findings remain independently actionable under the
 [dependency audit guideline](docs/guidelines/dependency-audit-guideline.md#8-independent-audit-reporting).
 Documentation conformance and coverage advisories retain their existing status.
-Full Apple and Windows desktop E2E use the explicit manual entrypoints in the
-[CI architecture](docs/ci/pipeline-architecture.md#apple-qualification-workload).
+Full Apple and Windows desktop E2E qualification use the explicit manual/RC
+entrypoints in the [CI architecture](docs/ci/pipeline-architecture.md#apple-qualification-workload).
 Unrequested heavy work does not block ordinary Code Gate and supplies no native
-success claim. RC clean Release acceptance remains a separate obligation.
+success claim. RC acceptance requires matching candidate-specific release proof.
 
 The [platform/gate decision](docs/adr/ci-platform-ownership-and-merge-gates.md)
 defines replacement Code Gate/Docs Gate semantics and migration proof. Until

@@ -26,8 +26,9 @@ Load the guidance relevant to the work you are doing; these links are not a mand
 
 - For declared Node/npm baseline checks, run `npm run validate:toolchain`; aggregate validation runs it first.
 - For documentation work, run `npm run validate:docs`.
-- For portable qualification policy checks, run `npm run test:qualification`.
-- For explicitly requested Apple/Windows native qualification, follow the [CI activation procedure](docs/ci/pipeline-architecture.md#apple-qualification-workload).
+- For portable qualification controller checks, run `npm run test:qualification`.
+- For explicitly requested heavy platform/RC qualification, follow the [CI activation procedure](docs/ci/pipeline-architecture.md#apple-qualification-workload).
+- For collection-only Linux preparation, follow the [manual collection guide](docs/ci/pipeline-architecture.md#portable-linux-preparation-tools).
 - For communication command verification policy, see [CONTRIBUTING.md](CONTRIBUTING.md#communication-command-verification).
 - For collection-only Linux preparation, follow the [manual collection guide](docs/ci/pipeline-architecture.md#portable-linux-preparation-tools).
 - For full local validation before pushing, run `npm run validate:local`; for offline macOS preparation, use `npm run validate:macos-preparation` as described in [the macOS guide](docs/getting-started.md#offline-macos-preparation).
