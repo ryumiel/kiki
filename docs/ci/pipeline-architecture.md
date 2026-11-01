@@ -461,8 +461,6 @@ execution remain acceptance evidence, separate from local fixture simulations.
 select (Ubuntu, 5 min) → all selected correctness jobs
 hydrate-lfs (Ubuntu, 5 min)
   ├── rust (self-hosted Windows, 50 min)
-  │     ├── typescript-tests (Ubuntu, 10 min)
-  │     ├── contract-validation (Ubuntu, 10 min)
   └── desktop-tests (Ubuntu, 10 min)
 
 unified-state-fixture (Ubuntu, 15 min; needs select + hydrate-lfs)
