@@ -41,16 +41,19 @@ accept explicit owner manual dispatches without rerunning ordinary CI. Full
 Apple qualification and native desktop E2E are absent from ordinary selection
 and Code Gate; omission supplies no native-success claim. Requested workloads
 must succeed. There are no automatic PR, push or scheduled heavy entrypoints.
-The existing full self-hosted Windows Rust baseline stays required. Hosted
-Windows migration, replacement coverage and RC clean Release orchestration
-remain separate work; this policy slice supplies no execution or Release proof.
+The full Windows Rust baseline stays required in the declared hosted job.
+Accepted hosted native qualification, replacement coverage and RC clean Release
+orchestration remain separate work; this source slice supplies no native or
+Release execution proof.
 Its allocation controller rejects release-candidate mode before allocation.
 
 Before each attempt, review fresh usage, bounded job counts/durations and likely
 overage. Billing settings remain unchanged. Each platform has one five-minute
 Ubuntu authorizer. Apple retains one standard `macos-15` job capped at 90 minutes;
-Windows retains the existing self-hosted Windows X64 class capped at 30 minutes.
-No hosted migration or runner-availability claim follows from these definitions.
+Windows targets one `windows-2022` job capped at 120 minutes. The separate
+ordinary Windows Rust job is capped at 50 minutes and retains the full baseline.
+These source definitions do not establish hosted native acceptance, runner
+availability or permission to retire a runner.
 An attempt needs its own explicit release; reruns are refused.
 
 Set `APPLE_QUALIFICATION_HEAD` or `WINDOWS_QUALIFICATION_HEAD` to the exact source
@@ -395,7 +398,7 @@ Code Gate (Ubuntu, 5 min; direct needs: select + all seven correctness jobs)
 
 Explicit manual workflows, outside this graph:
 apple: Ubuntu authorization (5 min) → macOS ARM64 workload (90 min)
-windows: Ubuntu authorization (5 min) → self-hosted native E2E (30 min)
+windows: Ubuntu authorization (5 min) → hosted windows-2022 native E2E (120 min)
 Linux registration: Ubuntu rejection (1 min), no collection
 ```
 

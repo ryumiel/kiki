@@ -89,9 +89,9 @@ configuration:
 cargo build --locked --workspace
 ```
 
-**Note**: MSVC build tools are still required. Self-hosted Windows CI uses a
-distinct setup: it overrides the configured linker with `link.exe` and
-initializes the MSVC build environment explicitly.
+**Note**: MSVC build tools are still required. Declared GitHub-hosted Windows
+CI overrides the configured linker with `link.exe` and initializes the MSVC
+build environment explicitly through the hosted setup below.
 
 The [hosted Windows setup action](../.github/actions/setup-windows-native/action.yml)
 prepares declared Rust, x64 MSVC and pinned sccache with the GitHub Actions backend.
