@@ -4,25 +4,6 @@ on:
   push:
     branches: [main, master]
   pull_request:
-  workflow_dispatch:
-    inputs:
-      base_sha:
-        description: Exact changed-path base SHA
-        required: true
-        type: string
-      source_head:
-        description: Exact source branch SHA (must match dispatch ref)
-        required: true
-        type: string
-      checkout_sha:
-        description: Exact PR test-merge SHA or default-branch source SHA
-        required: true
-        type: string
-      pull_request:
-        description: PR number; leave empty only for default-branch qualification
-        required: false
-        default: ''
-        type: string
 
 permissions:
   contents: read
@@ -50,11 +31,11 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.checkout_sha || github.sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
       - uses: ./.github/actions/setup-node
       - name: Test gate and selector policy
-        run: node --test scripts/ci-policy.test.mjs scripts/ci-native-workspace.test.mjs scripts/platform-qualification.test.mjs scripts/windows-native-setup.test.mjs scripts/windows-hosted-controls.test.mjs
+        run: node --test scripts/ci-policy.test.mjs scripts/ci-native-workspace.test.mjs scripts/platform-qualification.test.mjs scripts/release-qualification.test.mjs scripts/windows-native-setup.test.mjs scripts/windows-hosted-controls.test.mjs
       - name: Enumerate and select jobs
         id: select
         env:

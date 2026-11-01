@@ -83,7 +83,7 @@ jobs:
           [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
           mkdir .qualification-source
           mkdir .qualification-source/scripts
-          for file in package.json rust-toolchain.toml scripts/platform-qualification.mjs scripts/ci-policy.mjs; do
+          for file in package.json rust-toolchain.toml scripts/platform-qualification.mjs scripts/ci-policy.mjs scripts/apple-build-evidence.cjs; do
             git -C candidate show "$GITHUB_SHA:$file" > ".qualification-source/$file"
           done
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -103,7 +103,7 @@ jobs:
           QUALIFICATION_APPROVED_EVIDENCE: ${{ inputs.mode == 'release-candidate' && vars.QUALIFICATION_RESOURCE_EVIDENCE || vars.WINDOWS_QUALIFICATION_RESOURCE_EVIDENCE }}
         run: node ../.qualification-source/scripts/platform-qualification.mjs authorize windows
 
-  e2e:
+  windows:
     name: Desktop E2E (Playwright)
     needs: authorize
     runs-on: windows-2022
@@ -114,6 +114,7 @@ jobs:
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: link.exe
       E2E_CDP_TIMEOUT_MS: "300000"
       CI: "true"
+      QUALIFICATION_REQUEST: ${{ needs.authorize.outputs.request }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -163,7 +164,21 @@ jobs:
         shell: pwsh
         run: node scripts/windows-hosted-controls.mjs "$env:RUNNER_TEMP/windows-qualification/controls"
 
-      - name: Upload test results
+      - name: Qualify clean release artifacts
+        if: ${{ inputs.mode == 'release-candidate' }}
+        shell: pwsh
+        run: node scripts/release-qualification.mjs windows "$env:RUNNER_TEMP/windows-qualification/release"
+      - name: Validate and bind platform proof
+        shell: pwsh
+        run: node scripts/platform-qualification.mjs receipt windows "$env:RUNNER_TEMP/windows-qualification"
+      - name: Publish candidate proof
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: qualification-windows-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/windows-qualification/proof/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Retain native diagnostics
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
