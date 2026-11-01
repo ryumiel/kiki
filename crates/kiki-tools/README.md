@@ -39,6 +39,26 @@ cargo run -p kiki-tools --bin dcs-backup -- --help
 cargo test -p kiki-tools
 ```
 
+## Runtime features
+
+Normal tools builds enable `scenario-yaml`, `audio-hardware`, `gamepad` and
+`vosk-recognition`. The last three forward to the corresponding
+`kiki-runtime` features. The runtime dependency disables its implicit defaults,
+so selecting tools with `--no-default-features` also omits those hardware
+capabilities unless another selected package enables them.
+
+```bash
+cargo build --locked -p kiki-tools --bin kiki-cli --no-default-features
+cargo build --locked -p kiki-tools --bin kiki-cli --no-default-features --features kiki-tools/vosk-recognition
+```
+
+The first command builds the CLI without audio hardware, gamepad or Vosk; the
+second enables Vosk alone. Default builds retain all three capabilities and
+scenario YAML support. Cargo feature labels differ from the old implicit
+runtime-default selection, so compiler evidence must match the current
+manifest even when the enabled capabilities are unchanged. See the
+[portable validation guide](../../docs/getting-started.md#portable-rust-feature-selection).
+
 ## Related Docs
 
 - [crates/kiki-tools/src/backup/README.md](src/backup/README.md)

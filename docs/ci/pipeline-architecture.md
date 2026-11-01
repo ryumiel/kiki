@@ -17,22 +17,6 @@ Workflow below.
 
 ---
 
-## Linux collection workflow registration
-
-The [Linux Portable Collection workflow](../../.github/workflows/linux-portable-collection.yml)
-on this ref only registers its manual entrypoint. Every invocation fails with
-an explicit unavailable message in one Ubuntu job bounded to one minute. It
-checks out no source, runs no candidate code, grants no repository permissions,
-and produces no collection or qualification evidence. Its four inputs preserve
-the collection interface but cannot enable work in this registration version.
-
-GitHub requires a manual workflow file on the default branch before it can be
-[dispatched against another ref](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow).
-The selected ref supplies the workflow implementation. Select a separately
-reviewed implementation ref only after its execution release; that implementation
-must perform its own current source/candidate authorization and evidence checks.
-Registration supplies neither execution approval nor a successful collection.
-
 ## Apple qualification workload
 
 The independent [Apple Qualification workflow](../../.github/workflows/apple-qualification.yml)
@@ -299,6 +283,106 @@ compiler-output capture failure leaves qualification failed. Neither this API
 nor local validator tests establish native qualification, runner availability
 or authority to promote required gates.
 
+Source discovery remains conservative rather than proving branch execution.
+The desktop client transport has one explicit enclosing-module correction:
+its only entrypoints are the macOS desktop declaration and iOS library
+declaration. Their nested Unix branches do not create a Linux implementation.
+The guard recognizes only those exact enclosing gates for that source; missing,
+changed or extra declarations, explicit path aliases or an `include!` restore
+conservative Linux ownership requirements. Apple owners remain present. This
+correction excludes no test and provides no execution credit; reachable Linux
+bootstrap units and existing platform initialization tests remain required.
+
+Tools now [forward runtime hardware features explicitly](../../crates/kiki-tools/README.md#runtime-features).
+Their normal builds preserve the existing capabilities, while explicit portable
+selections can omit audio hardware, gamepad and Vosk transitively. The guard's
+feature owners and Apple compiler expectations include the new tools feature
+labels; source-derived expectation updates do not refresh historical native
+qualification. Current compiler receipts must match the changed selection.
+Historical native fixtures stay unchanged, with explicitly synthetic variants
+used only for portable adapter tests. The remaining Linux workload, independent
+fixture producer and prebuilt peer delivery stay with #385; this feature
+boundary alone does not retire Windows tests or complete that migration.
+
+### Portable Linux preparation tools
+
+`node scripts/collect-linux-portable.mjs` collects an inventory on an actual
+Linux x86_64 host from a clean committed checkout. It selects core, API, DCS,
+speech, runtime, tools, test-util and headless explicitly without default
+features. It retains Cargo compiler records, every declared test harness's
+actual list and outcomes, resolved workspace features, doctests, the explicit
+Rust/Rio fallback integration, existing standalone Linux platform units,
+normal CLI/headless lifecycles and the deterministic two-process simulation.
+Install Rio dependencies before collection. Compiler output uses a fresh target
+directory with wrappers unset; dependency-cache presence is recorded separately.
+Each command has a bounded deadline and owned process-group cleanup.
+
+The no-default selection does not disable defaults on dependency edges.
+Runtime/tools dependencies and API dev-dependencies retain DCS's portable
+`scenario-yaml` loader. The collector therefore requires exactly `default` and
+`scenario-yaml` for DCS, explicitly enables only `kiki-tools/scenario-yaml`,
+and requires empty feature sets for the other six selected packages, across
+test and dependency/example/build-script compiler contexts.
+Unexpected features, including audio hardware, gamepad and Vosk, still fail.
+This preserves YAML scenario coverage without changing normal defaults or
+disabling dependency features merely to satisfy a blanket empty-list check.
+
+The separate `linux-tools-yaml-disabled` obligation preserves
+`live_test::expectations::tests::test_load_expectations_disabled`. Its owned
+Cargo invocation selects only the tools library without defaults in a separate
+fresh compiler target. The collector verifies empty tools features, the actual
+compiler-emitted executable and declared source/target/profile, then requires
+an exact singleton listing and one successful outcome; an ignored or empty
+filtered run fails. This preserves the disabled branch while primary tools YAML
+unit tests and all four VAICOM live-test integration cases execute with YAML.
+The feature-dependent positive cases replace the disabled case in the primary
+library harness; the separate exact run retains that negative branch. Both
+configurations remain pending actual Linux collection and independent inventory
+acceptance. Normal build defaults, production loaders and hardware exclusions
+remain unchanged.
+
+Reports under `target/ci/linux-portable-*/` always have `laneQualified:false`.
+Collection does not establish fixed accepted inventory, discharge unresolved
+native-source ownership or promote a required job. Existing `platform.rs` tests
+prove their own assertions; they do not exercise desktop bootstrap configuration,
+tray/window effects or native client transport. The separate pending
+`linux-bootstrap-file` obligation compiles `scripts/bootstrap-file-tests.rs`,
+which imports the actual private production `bootstrap_file.rs` module. Its five
+Linux tests cover confirmed absence, preserved text, unreadable paths, invalid
+UTF-8 and dangling symlinks. This explicitly accepted narrower boundary proves
+only the filesystem-read decision used by `bootstrap::read_mode`; it supplies no
+Linux `BootstrapState` parsing, projection or persistence execution credit. The
+existing full bootstrap tests remain unchanged for desktop test runs. Collection
+records source and harness hashes and exact list/outcomes for both source suites;
+neither pending source obligation is qualified by collection. Current-source Linux execution
+and independent inventory/native-boundary review remain necessary before a
+separate qualification can replace Windows coverage. Development profile
+lifecycles do not establish Linux release qualification. The separate Linux
+Release controller calls the same product producer and lifecycle APIs with
+explicit `release` profile, a fresh target and exclusive receipt allocation,
+retaining compiler logs and selected products alongside the Core library build.
+
+The separate [Linux collection workflow](../../.github/workflows/linux-portable-collection.yml)
+accepts only an explicit owner dispatch on its first attempt. Supply the existing
+`base_sha`, `source_head`, `checkout_sha` and optional `pull_request` identity
+inputs. Its five-minute source check verifies the current default-branch
+candidate or the bound open PR test merge, including matching workflow and
+authorization source. It loads the toolchain manifest and existing context
+validator from the dispatch commit before executing candidate scripts, then
+emits only the verified checkout SHA. Resource, cost,
+storage and bootstrap execution release remains an operator/coordinator decision
+before dispatch; source authorization does not encode or grant that release.
+
+The collection worker uses Ubuntu 24.04 x86_64 with a 45-minute ceiling and
+three-day artifact retention. It reuses the existing collector, declared setup
+actions and lifecycle owners with compiler wrappers unset. The run/attempt-bound
+`linux-portable-collection` artifact retains collection reports and raw diagnostics.
+Missing or incomplete output fails collection, and a complete report must still
+have `laneQualified:false`. Bootstrap results cover only the filesystem-read
+helper; full BootstrapState tests remain desktop-owned. The carrier has no
+ordinary Code Gate role or RC receipt. Actual collection must precede
+independent fixed-inventory review and a separate qualification run.
+
 `node rio/scripts/unified-state-artifact.cjs produce` is the independent Linux
 serialization producer helper. It requires repository/run/attempt context plus
 `KIKI_FIXTURE_EXPECTED_CHECKOUT` from the independently selected checkout and
@@ -434,7 +518,7 @@ Code Gate (Ubuntu, 5 min; direct needs: select + all ordinary correctness jobs)
 Explicit manual workflows, outside this graph:
 apple: Ubuntu authorization (5 min) → macOS ARM64 workload (90 min)
 windows: Ubuntu authorization (5 min) → hosted windows-2022 native E2E (120 min)
-Linux registration: Ubuntu rejection (1 min), no collection
+Manual Linux collection: Ubuntu source authorization (5 min) and collection-only worker (45 min)
 ```
 
 - `hydrate-lfs` populates the shared LFS cache before every LFS-consuming job.
@@ -783,7 +867,7 @@ runner indefinitely:
 | `contract-validation` | Ubuntu | 15 min |
 | Explicit Windows desktop E2E | GitHub-hosted Windows | 120 min |
 | Explicit platform authorization | Ubuntu | 5 min each |
-| Linux collection registration rejection | Ubuntu | 1 min |
+| Manual Linux collection source / worker | Ubuntu | 5 / 45 min |
 | `desktop-ipc-boundary` | Ubuntu | 5 min |
 | Docs validators / `docs-gate` | Ubuntu | 10 / 5 min |
 | Audit selector / each audit | Ubuntu | 5 / 15 min |

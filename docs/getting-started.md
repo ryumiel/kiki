@@ -415,6 +415,25 @@ For explicit simulation, use `-- --simulate ready` with an IPC test token. See
 [the exact two-terminal commands](../rio/README.md#offline-macos-two-process-simulation).
 The default binary without `--simulate` retains the normal runtime composition.
 
+### Portable Rust feature selection
+
+Tools and headless builds forward their hardware features explicitly. A
+portable selection names its packages and disables their defaults; do not use
+full-workspace `--no-default-features` as the Linux coverage policy.
+
+```bash
+cargo test --locked -p kiki-core -p kiki-api -p kiki-dcs -p kiki-speech -p kiki-runtime -p kiki-tools -p kiki-test-util -p kiki-headless --no-default-features --features kiki-tools/scenario-yaml
+cargo build --locked -p kiki-tools --bin kiki-cli -p kiki-headless --bin kiki-headless --no-default-features
+```
+
+These commands select the portable Rust crates and CLI/headless products; they
+do not build a Linux Tauri app or establish complete CI coverage by themselves.
+The [tools feature contract](../crates/kiki-tools/README.md#runtime-features)
+owns available forwarding flags. Other selected packages can still enable
+features through Cargo's additive dependency resolution; inspect the resolved
+selection and use the [coverage guard](ci/pipeline-architecture.md#coverage-evidence-validation)
+for the declared lane obligations.
+
 ### Terminal 2: Rio
 
 ```bash

@@ -17,6 +17,20 @@ const fixture = JSON.parse(
     new URL("./fixtures/apple-desktop-coverage.json", import.meta.url),
   ),
 );
+// Explicit synthetic variant for the approved tools feature forwarding. Keep
+// the historical source fixture bytes unchanged; this models new feature labels
+// and never relabels historical native evidence as a current compilation.
+for (const a of fixture.compilerArtifacts) {
+  if (a.package === "kiki-tools")
+    a.features = [
+      "audio-hardware",
+      "default",
+      "gamepad",
+      "scenario-yaml",
+      "vosk-recognition",
+    ];
+}
+
 const journey = JSON.parse(
   readFileSync(
     new URL("./fixtures/apple-journey-output.json", import.meta.url),
@@ -165,10 +179,13 @@ function inputs() {
     defaultDesktop,
     true,
   );
-  const joint = base.filter(
+  const joint = structuredClone(base).filter(
     (a) =>
       !["kiki-desktop", "kiki-vr", "kiki-vr-compositor"].includes(a.package),
   );
+  for (const a of joint)
+    if (a.package === "kiki-runtime")
+      a.features = a.features.filter((f) => f !== "default");
   joint.push(
     bin("kiki-headless", "kiki-headless", [
       "audio-hardware",
@@ -176,7 +193,13 @@ function inputs() {
       "gamepad",
       "vosk-recognition",
     ]),
-    bin("kiki-tools", "kiki-cli", ["default", "scenario-yaml"]),
+    bin("kiki-tools", "kiki-cli", [
+      "audio-hardware",
+      "default",
+      "gamepad",
+      "scenario-yaml",
+      "vosk-recognition",
+    ]),
   );
   primary(
     "cliHeadless",
