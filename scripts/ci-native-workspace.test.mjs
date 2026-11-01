@@ -253,7 +253,7 @@ test("both Windows jobs prepare before native work and E2E checks again before l
   );
   for (const [workflow, job] of [
     [ci, "rust"],
-    [windows, "e2e"],
+    [windows, "windows"],
   ]) {
     const section = workflow
       .split(`\n  ${job}:`)[1]
@@ -267,7 +267,7 @@ test("both Windows jobs prepare before native work and E2E checks again before l
     assert.doesNotMatch(section, /git clean/);
     assert.doesNotMatch(section, /clean: false|self-hosted/);
   }
-  const e2e = windows.split("\n  e2e:")[1];
+  const e2e = windows.split("\n  windows:")[1];
   assert.ok(
     e2e.indexOf("--check-only") <
       e2e.indexOf("run: node scripts/windows-hosted-controls.mjs"),
@@ -302,7 +302,7 @@ test("E2E workflow exports a fresh absent child and checks the exact selected pa
     new URL("../.github/workflows/windows-qualification.yml", import.meta.url),
     "utf8",
   )
-    .split("\n  e2e:")[1]
+    .split("\n  windows:")[1]
     .split(/\n  [a-z][a-z-]*:/)[0];
   const commands = [
     ...section.matchAll(

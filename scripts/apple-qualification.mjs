@@ -54,10 +54,13 @@ export function validateActivation(value) {
     "Only an explicit CI dispatch may allocate Apple execution",
   );
   assert.equal(value.runAttempt, "1", "Reruns cannot allocate Apple execution");
-  assert.equal(
-    value.callerWorkflow,
-    `${value.repository}/.github/workflows/ci.yml@${value.ref}`,
-    "Only the CI workflow may call Apple allocation",
+  assert(
+    ["apple", "release"].some(
+      (name) =>
+        value.callerWorkflow ===
+        `${value.repository}/.github/workflows/${name}-qualification.yml@${value.ref}`,
+    ),
+    "Only explicit qualification workflows may call Apple allocation",
   );
   assert.equal(
     value.costReviewed,

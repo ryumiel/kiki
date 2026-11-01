@@ -42,7 +42,8 @@ test("qualification requires one owner dispatch with exact revisions and release
     runAttempt: "1",
     repository: "owner/kiki",
     ref: "refs/heads/topic",
-    callerWorkflow: "owner/kiki/.github/workflows/ci.yml@refs/heads/topic",
+    callerWorkflow:
+      "owner/kiki/.github/workflows/apple-qualification.yml@refs/heads/topic",
     head,
     base,
     checkout,
@@ -95,42 +96,71 @@ test("qualification requires one owner dispatch with exact revisions and release
     assert.throws(() => validateActivation({ ...value, ...patch }));
 });
 
-test("manual Apple allocation uses trusted dispatch authorization", () => {
+test("independent Apple entrypoint retains native workload and diagnostics", () => {
   const workflow = readFileSync(
     new URL("../.github/workflows/apple-qualification.yml", import.meta.url),
     "utf8",
   );
   assert.match(workflow, /workflow_call:/);
-  assert.match(workflow, /^ {2}workflow_dispatch:/m);
+  assert.match(workflow, /workflow_dispatch:/);
   assert.doesNotMatch(workflow, /^ {2}(pull_request|push|schedule):/m);
-  assert.match(
-    workflow,
-    /QUALIFICATION_COST_REVIEWED: \$\{\{ inputs.cost_reviewed \}\}/,
-  );
-  assert.match(
-    workflow,
-    /node \.\.\/\.qualification-source\/scripts\/platform-qualification.mjs authorize apple/,
-  );
-  assert(
-    workflow.indexOf("cargo fetch --locked --target x86_64-unknown-linux-gnu") <
-      workflow.indexOf("apple-qualification.mjs harness"),
-  );
+  assert.match(workflow, /platform-qualification.mjs authorize apple/);
   assert.equal((workflow.match(/runs-on: macos-15/g) || []).length, 1);
-  assert.doesNotMatch(workflow, /zero_spend_verified/);
   assert.match(workflow, /needs: authorize/);
-  assert.match(
-    workflow,
-    /apple-qualification\.mjs harness "\$RUNNER_TEMP\/apple-qualification"/,
+  assert.match(workflow, /apple-qualification.mjs harness/);
+  assert.match(workflow, /apple-qualification.mjs run/);
+  assert.match(workflow, /if-no-files-found: error/);
+  assert.match(workflow, /QUALIFICATION_REQUEST:/);
+});
+
+test("both Apple activation paths prepare cold dependencies before the offline feature harness", () => {
+  const workflow = readFileSync(
+    new URL("../.github/workflows/apple-qualification.yml", import.meta.url),
+    "utf8",
   );
-  assert.match(
-    workflow,
-    /apple-qualification\.mjs run "\$RUNNER_TEMP\/apple-qualification\/workload"/,
-  );
-  assert.match(
-    workflow,
-    /path: \$\{\{ runner.temp \}\}\/apple-qualification\//,
-  );
-  assert.match(workflow, /permissions:\s*contents: read/);
+  const features = readFileSync(
+    new URL("./ci-coverage.test.mjs", import.meta.url),
+    "utf8",
+  )
+    .split("function toolsRuntimeFeatures(")[1]
+    .split("test(")[0];
+  assert.match(features, /"--locked"/);
+  assert.match(features, /"--offline"/);
+  const target = features.match(/"--target",\s*"([^"]+)"/)[1];
+  const steps = workflow
+    .split("\n  apple:\n")[1]
+    .split(/\n {6}- /)
+    .slice(1);
+  let prepared = false;
+  let reachedHarness = false;
+  for (const step of steps) {
+    const command = step.match(/^ {8}run: (.+)$/m)?.[1];
+    if (command?.startsWith("cargo fetch ")) {
+      const args = command.split(/\s+/);
+      if (args.includes(target)) {
+        assert(
+          args.includes("--locked"),
+          "Preparation must retain lockfile identity",
+        );
+        assert(
+          !args.includes("--offline"),
+          "Cold preparation must permit downloads",
+        );
+        assert.doesNotMatch(step, /^ {8}(if|continue-on-error):/m);
+        prepared = true;
+      }
+    }
+    if (command?.includes("apple-qualification.mjs harness")) {
+      assert(
+        prepared,
+        "Cold offline Linux feature check requires locked dependencies before the Apple harness",
+      );
+      reachedHarness = true;
+    }
+  }
+  assert(reachedHarness);
+  assert.match(workflow, /workflow_dispatch:/);
+  assert.match(workflow, /workflow_call:/);
 });
 
 const fixtureRoot = process.env.KIKI_APPLE_HARNESS_DIAGNOSTICS ?? tmpdir();

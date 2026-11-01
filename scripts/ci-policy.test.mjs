@@ -698,3 +698,67 @@ test("fixture custody and peer prebuild are independent of Windows and precede c
     "Unqualified collector must not become a passing ordinary lane",
   );
 });
+
+test("unrequested heavy qualification is outside ordinary Code Gate", () => {
+  assert(!CODE_JOBS.includes("apple"));
+  assert(!CODE_JOBS.includes("e2e"));
+  const needs = needsFor(["Cargo.lock"]);
+  assert(
+    !Object.hasOwn(JSON.parse(needs.select.outputs.selection).lanes, "apple"),
+  );
+  for (const result of ["skipped", "failure", "cancelled", undefined]) {
+    needs.apple = { result };
+    needs.e2e = { result };
+    assert.equal(codeGate(needs, head), true);
+  }
+});
+
+test("heavy manual/call entrypoints cannot be activated by ordinary CI", () => {
+  const ci = readFileSync(
+    new URL("../.github/workflows/ci.yml", import.meta.url),
+    "utf8",
+  );
+  assert.doesNotMatch(
+    ci,
+    /workflow_dispatch:|apple-qualification|windows-qualification| {2}e2e:/,
+  );
+  for (const platform of ["apple", "windows"]) {
+    const workflow = readFileSync(
+      new URL(
+        `../.github/workflows/${platform}-qualification.yml`,
+        import.meta.url,
+      ),
+      "utf8",
+    );
+    assert.match(workflow, /^ {2}workflow_dispatch:/m);
+    assert.match(workflow, /^ {2}workflow_call:/m);
+    assert.doesNotMatch(
+      workflow,
+      /^ {2}(pull_request|push|schedule|workflow_run|pull_request_target):/m,
+    );
+    assert.match(workflow, /needs: authorize/);
+    assert.match(
+      workflow,
+      new RegExp(`platform-qualification.mjs authorize ${platform}`),
+    );
+    assert.match(workflow, /if-no-files-found: error/);
+    assert.doesNotMatch(workflow, /continue-on-error/);
+  }
+  const windows = readFileSync(
+    new URL("../.github/workflows/windows-qualification.yml", import.meta.url),
+    "utf8",
+  );
+  assert.doesNotMatch(
+    windows,
+    /cargo install tauri-cli|self-hosted|clean: false/,
+  );
+  assert.match(windows, /runs-on: windows-2022/);
+  assert.match(windows, /uses: \.\/.github\/actions\/setup-windows-native/);
+  const rc = readFileSync(
+    new URL("../.github/workflows/release-qualification.yml", import.meta.url),
+    "utf8",
+  );
+  assert.match(rc, /needs: \[authorize, apple, windows, linux\]/);
+  assert.match(rc, /platform-qualification.mjs gate qualification/);
+  assert.doesNotMatch(rc, /^ {2}(push|pull_request|schedule):/m);
+});
