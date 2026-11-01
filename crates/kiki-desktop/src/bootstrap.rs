@@ -122,18 +122,9 @@ impl BootstrapState {
 }
 
 fn read_mode(path: &Path) -> io::Result<DeploymentMode> {
-    let contents = match fs::read_to_string(path) {
-        Ok(contents) => contents,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return match fs::symlink_metadata(path) {
-                Ok(_) => Err(error),
-                Err(metadata_error) if metadata_error.kind() == io::ErrorKind::NotFound => {
-                    Ok(DeploymentMode::LocalRuntime)
-                }
-                Err(metadata_error) => Err(metadata_error),
-            }
-        }
-        Err(error) => return Err(error),
+    let contents = match crate::bootstrap_file::read_config_text(path)? {
+        Some(contents) => contents,
+        None => return Ok(DeploymentMode::LocalRuntime),
     };
     serde_json::from_str::<Config>(&contents)
         .map(|config| config.deployment_mode)

@@ -4,6 +4,7 @@
 mod audio;
 mod audio_status;
 mod bootstrap;
+mod bootstrap_file;
 mod bridge;
 mod client;
 #[cfg(target_os = "macos")]

@@ -128,6 +128,7 @@
 - Where are CI pipeline notes indexed? → [docs/ci/README.md](docs/ci/README.md)
 - Where is the CI pipeline architecture documented? → [docs/ci/pipeline-architecture.md](docs/ci/pipeline-architecture.md)
 - Where are the explicit Apple and Windows native qualification entrypoints? → [Apple CI workload](docs/ci/pipeline-architecture.md#apple-qualification-workload)
+- Where is manual Linux inventory collection documented? → [Portable Linux preparation](docs/ci/pipeline-architecture.md#portable-linux-preparation-tools)
 - Where is the documentation validation CI workflow? → [.github/workflows/docs.yml](.github/workflows/docs.yml)
 
 ## Supporting References

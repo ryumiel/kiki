@@ -1,0 +1,551 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import {
+  LIBTEST_LIST_ARGS,
+  PORTABLE_FEATURE_ARGS,
+  PORTABLE_PACKAGES,
+  parseInventory,
+  parseOutcomes,
+  selectHarnesses,
+  selectToolsYamlDisabledHarness,
+  TOOLS_YAML_DISABLED_TEST,
+  validateToolsYamlDisabledResults,
+} from "./collect-linux-portable.mjs";
+
+test("production listings share one canonical libtest argument declaration", () => {
+  const source = readFileSync(
+    new URL("./collect-linux-portable.mjs", import.meta.url),
+    "utf8",
+  );
+  assert.equal(
+    [...source.matchAll(/["']--list["']/g)].length,
+    1,
+    "Every production listing must use LIBTEST_LIST_ARGS; a separate literal can silently retain an incompatible format",
+  );
+});
+
+test("listing adapter consumes actual pinned source-built libtest output", () => {
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  const directory = mkdtempSync(join(tmpdir(), "kiki-libtest-list-"));
+  const executable = join(
+    directory,
+    process.platform === "win32" ? "platform-tests.exe" : "platform-tests",
+  );
+  try {
+    const declared = readFileSync(
+      join(root, "rust-toolchain.toml"),
+      "utf8",
+    ).match(/^channel\s*=\s*"([0-9.]+)"/m)?.[1];
+    assert(declared);
+    assert(
+      execFileSync("rustc", ["--version"], {
+        cwd: root,
+        encoding: "utf8",
+      }).startsWith(`rustc ${declared} (`),
+    );
+    // Actual existing std-only source, compiled for this host. This checks the
+    // external libtest invocation contract, not Linux behavior/qualification.
+    execFileSync(
+      "rustc",
+      [
+        "--test",
+        "--edition=2021",
+        join(root, "crates/kiki-desktop/src/platform.rs"),
+        "-o",
+        executable,
+      ],
+      { cwd: root, timeout: 30_000, stdio: "pipe" },
+    );
+    const pretty = execFileSync(executable, LIBTEST_LIST_ARGS, {
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    const names = parseInventory(pretty);
+    assert(names.includes("tests::test_is_wsl_smoke"));
+    assert.throws(
+      () =>
+        parseInventory(
+          pretty.replace(/^\d+ tests?, \d+ benchmarks?\r?\n?/m, ""),
+        ),
+      /completion/,
+    );
+    assert.throws(
+      () => parseInventory(pretty.replace(/^.+: test\r?\n/m, "")),
+      /Truncated/,
+    );
+    const terse = execFileSync(executable, ["--list", "--format", "terse"], {
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.throws(() => parseInventory(terse), /completion/);
+    // A std-only formatter probe supplements the actual production source
+    // listing above; it proves no application/native behavior.
+    const panicSource = join(directory, "panic.rs");
+    const panicExecutable = join(
+      directory,
+      process.platform === "win32" ? "panic-tests.exe" : "panic-tests",
+    );
+    writeFileSync(
+      panicSource,
+      '#[test]\n#[should_panic(expected="formatter fixture")]\nfn formatter_panic() { panic!("formatter fixture"); }\n',
+      { flag: "wx" },
+    );
+    execFileSync(
+      "rustc",
+      ["--test", "--edition=2021", panicSource, "-o", panicExecutable],
+      { cwd: root, timeout: 30_000, stdio: "pipe" },
+    );
+    const panicNames = parseInventory(
+      execFileSync(panicExecutable, LIBTEST_LIST_ARGS, {
+        encoding: "utf8",
+        timeout: 10_000,
+      }),
+    );
+    const panicOutput = execFileSync(panicExecutable, ["--format", "pretty"], {
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.match(
+      panicOutput,
+      /^test formatter_panic - should panic \.\.\. ok$/m,
+    );
+    assert.deepEqual(
+      { ...parseOutcomes(panicOutput, panicNames) },
+      { formatter_panic: "ok" },
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("inventory rejects truncation, duplicates, benchmarks and mixed completion", () => {
+  assert.deepEqual(
+    parseInventory("b: test\na: test\n\n2 tests, 0 benchmarks\n"),
+    ["a", "b"],
+  );
+  assert.deepEqual(parseInventory("0 tests, 0 benchmarks\n"), []);
+  for (const output of [
+    "a: test",
+    "a: test\n2 tests, 0 benchmarks",
+    "a: test\na: test\n2 tests, 0 benchmarks",
+    "0 tests, 1 benchmark",
+    "0 tests, 0 benchmarks\n0 tests, 0 benchmarks",
+  ])
+    assert.throws(() => parseInventory(output));
+});
+
+test("bootstrap source suite executes the actual private filesystem helper", () => {
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  const directory = mkdtempSync(join(tmpdir(), "kiki-bootstrap-source-"));
+  const executable = join(
+    directory,
+    process.platform === "win32" ? "bootstrap-tests.exe" : "bootstrap-tests",
+  );
+  try {
+    execFileSync(
+      "rustc",
+      [
+        "--test",
+        "--edition=2021",
+        join(root, "scripts/bootstrap-file-tests.rs"),
+        "-o",
+        executable,
+      ],
+      { cwd: root, timeout: 30_000, stdio: "pipe" },
+    );
+    const manifest = JSON.parse(
+      readFileSync(join(root, "scripts/ci-lanes.json"), "utf8"),
+    );
+    const expected = manifest.obligations.find(
+      (o) => o.id === "linux-bootstrap-file",
+    ).expectedTests;
+    const inventory = parseInventory(
+      execFileSync(executable, LIBTEST_LIST_ARGS, {
+        encoding: "utf8",
+        timeout: 10_000,
+      }),
+    );
+    assert.deepEqual(
+      inventory,
+      expected
+        .filter(
+          (name) =>
+            process.platform !== "win32" ||
+            name !== "tests::dangling_symlink_is_error",
+        )
+        .sort(),
+    );
+    const outcomes = parseOutcomes(
+      execFileSync(executable, ["--format", "pretty"], {
+        encoding: "utf8",
+        timeout: 10_000,
+      }),
+      inventory,
+    );
+    assert(Object.values(outcomes).every((outcome) => outcome === "ok"));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("pretty panic annotation maps the existing headless identity without weakening rejection", () => {
+  const name = "tests::same_startup_inside_async_context_is_invalid";
+  const summary =
+    "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s\n";
+  const output = `test ${name} - should panic ... ok\n${summary}`;
+  assert.deepEqual({ ...parseOutcomes(output, [name]) }, { [name]: "ok" });
+  // An exact listed identity wins over display normalization.
+  assert.deepEqual(
+    { ...parseOutcomes(output, [`${name} - should panic`]) },
+    { [`${name} - should panic`]: "ok" },
+  );
+  for (const bad of [
+    output.replace(name, "unexpected"),
+    output.replace(" - should panic", " - should panic - should panic"),
+    output.replace("... ok", "... FAILED"),
+    output.replace("1 passed", "2 passed"),
+    output.replace(`test ${name}`, `test missing`),
+    output.replace(summary, `test ${name} ... ok\n${summary}`),
+  ])
+    assert.throws(() => parseOutcomes(bad, [name]));
+});
+
+test("outcomes preserve ignored identities and fail missing, unknown or false completion", () => {
+  const output =
+    "test a ... ok\ntest b ... ignored, hardware\ntest result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n";
+  assert.deepEqual(
+    { ...parseOutcomes(output, ["b", "a"]) },
+    { a: "ok", b: "ignored" },
+  );
+  for (const bad of [
+    output.replace("test a ... ok\n", ""),
+    output.replace("test a", "test unknown"),
+    output.replace("1 passed", "2 passed"),
+    output.replace("test a ... ok", "test a ... FAILED"),
+    output + output,
+  ])
+    assert.throws(() => parseOutcomes(bad, ["a", "b"]));
+  const special =
+    "test __proto__ ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n";
+  assert.equal(parseOutcomes(special, ["__proto__"]).__proto__, "ok");
+});
+
+function fixture() {
+  const packages = PORTABLE_PACKAGES.map((name) => ({
+    id: `path+file:///repo/crates/${name}#0.1.0`,
+    name,
+    targets: [
+      {
+        name: name.replaceAll("-", "_"),
+        kind: ["lib"],
+        test: true,
+        doctest: true,
+      },
+    ],
+  }));
+  const metadata = { packages, workspace_members: packages.map((p) => p.id) };
+  const records = packages.map((p) => ({
+    reason: "compiler-artifact",
+    package_id: p.id,
+    target: p.targets[0],
+    profile: { test: true, opt_level: "0" },
+    features:
+      p.name === "kiki-dcs"
+        ? ["default", "scenario-yaml"]
+        : p.name === "kiki-tools"
+          ? ["scenario-yaml"]
+          : [],
+    executable: `/tmp/target/x86_64-unknown-linux-gnu/debug/deps/${p.name}-abc`,
+  }));
+  records.push({ reason: "build-finished", success: true });
+  return { metadata, records };
+}
+const encode = (records) => records.map((r) => JSON.stringify(r)).join("\n");
+test("exact portable features are enforced for test, dependency, example and build-script artifacts", () => {
+  const { metadata, records } = fixture();
+  const dcs = metadata.packages.find((p) => p.name === "kiki-dcs");
+  for (const kind of ["lib", "example", "custom-build"]) {
+    const artifact = {
+      reason: "compiler-artifact",
+      package_id: dcs.id,
+      target: { name: "dependency", kind: [kind] },
+      profile: { test: false, opt_level: "0" },
+      features: ["default", "scenario-yaml"],
+      executable: null,
+    };
+    const complete = [...records.slice(0, -1), artifact, records.at(-1)];
+    assert.equal(
+      selectHarnesses(encode(complete), metadata).length,
+      PORTABLE_PACKAGES.length,
+    );
+    for (const features of [
+      [],
+      ["default"],
+      ["scenario-yaml"],
+      ["default", "scenario-yaml", "other"],
+      ...["audio-hardware", "gamepad", "vosk-recognition"].map((feature) => [
+        "default",
+        "scenario-yaml",
+        feature,
+      ]),
+    ]) {
+      const changed = structuredClone(complete);
+      changed.at(-2).features = features;
+      assert.throws(
+        () => selectHarnesses(encode(changed), metadata),
+        /Unexpected selected portable features/,
+      );
+    }
+  }
+  for (const features of [
+    ["default"],
+    ["scenario-yaml"],
+    ["audio-hardware"],
+    ["gamepad"],
+    ["vosk-recognition"],
+  ]) {
+    const changed = structuredClone(records);
+    changed[0].features = features;
+    assert.throws(
+      () => selectHarnesses(encode(changed), metadata),
+      /Unexpected selected portable features/,
+    );
+  }
+});
+
+test("harness selection requires every declared selected target and successful final Cargo completion", () => {
+  const { metadata, records } = fixture();
+  assert.equal(
+    selectHarnesses(encode(records), metadata).length,
+    PORTABLE_PACKAGES.length,
+  );
+  for (const mutate of [
+    (r) => r.shift(),
+    (r) => r.splice(0, 0, structuredClone(r[0])),
+    (r) => {
+      r[0].package_id = "foreign";
+    },
+    (r) => {
+      r[0].target.kind = ["bin"];
+    },
+    (r) => {
+      r[0].profile.opt_level = "3";
+    },
+    (r) => {
+      r[0].features = ["audio-hardware"];
+    },
+    (r) => {
+      r[0].executable = "relative";
+    },
+    (r) => {
+      r.at(-1).success = false;
+    },
+    (r) => r.push({ reason: "compiler-artifact" }),
+  ]) {
+    const changed = structuredClone(records);
+    mutate(changed);
+    assert.throws(() => selectHarnesses(encode(changed), metadata));
+  }
+  const changed = structuredClone(metadata);
+  changed.packages.pop();
+  assert.throws(() => selectHarnesses(encode(records), changed));
+});
+
+function disabledFixture() {
+  const { metadata } = fixture();
+  const pkg = metadata.packages.find((p) => p.name === "kiki-tools");
+  pkg.manifest_path = "/repo/crates/kiki-tools/Cargo.toml";
+  pkg.targets[0].src_path = "/repo/crates/kiki-tools/src/lib.rs";
+  const artifact = {
+    reason: "compiler-artifact",
+    package_id: pkg.id,
+    manifest_path: pkg.manifest_path,
+    target: { ...pkg.targets[0] },
+    profile: { test: true, opt_level: "0" },
+    features: [],
+    executable:
+      "/tmp/target/x86_64-unknown-linux-gnu/debug/deps/kiki_tools-abc",
+  };
+  return {
+    metadata,
+    records: [
+      artifact,
+      {
+        ...artifact,
+        profile: { test: false, opt_level: "0" },
+        executable: null,
+      },
+      { reason: "build-finished", success: true },
+    ],
+  };
+}
+
+test("tools YAML is required in every primary compiler context", () => {
+  const { metadata, records } = fixture();
+  const tool = records.find(
+    (r) =>
+      r.package_id ===
+      metadata.packages.find((p) => p.name === "kiki-tools").id,
+  );
+  for (const kind of ["lib", "example", "custom-build"]) {
+    for (const features of [
+      [],
+      ["default"],
+      ["scenario-yaml", "scenario-yaml"],
+      ["scenario-yaml", "other"],
+      ...["audio-hardware", "gamepad", "vosk-recognition"].map((f) => [
+        "scenario-yaml",
+        f,
+      ]),
+    ]) {
+      const altered = [
+        ...records.slice(0, -1),
+        {
+          ...tool,
+          target: { name: "dependency", kind: [kind] },
+          profile: { test: false, opt_level: "0" },
+          features,
+          executable: null,
+        },
+        records.at(-1),
+      ];
+      assert.throws(
+        () => selectHarnesses(encode(altered), metadata),
+        /Unexpected selected portable features/,
+      );
+    }
+  }
+});
+
+test("disabled YAML selection requires exact empty features and actual declared library compiler context", () => {
+  const { metadata, records } = disabledFixture();
+  assert.equal(
+    selectToolsYamlDisabledHarness(encode(records), metadata).executable,
+    records[0].executable,
+  );
+  for (const mutate of [
+    (r) => r.pop(),
+    (r) => {
+      r.at(-1).success = false;
+    },
+    (r) => r.push({ reason: "build-finished", success: true }),
+    (r) => r.unshift({ ...r[0] }),
+    (r) => {
+      r[0].features = ["scenario-yaml"];
+    },
+    (r) => {
+      r[1].features = ["scenario-yaml"];
+    },
+    (r) => {
+      r[0].package_id = metadata.packages[0].id;
+    },
+    (r) => {
+      r[0].target.kind = ["bin"];
+    },
+    (r) => {
+      r[0].target.name = "other";
+    },
+    (r) => {
+      r[0].target.test = false;
+    },
+    (r) => {
+      r[0].target.doctest = false;
+    },
+    (r) => {
+      r[0].target["required-features"] = ["other"];
+    },
+    (r) => {
+      r[0].target.src_path = "/other/lib.rs";
+    },
+    (r) => {
+      r[0].manifest_path = "/other/Cargo.toml";
+    },
+    (r) => {
+      r[0].profile.opt_level = "1";
+    },
+    (r) => {
+      r[0].profile.test = false;
+    },
+    (r) => {
+      r[0].executable = null;
+    },
+    (r) => {
+      r[0].executable = "relative";
+    },
+    (r) => {
+      r[1].package_id = metadata.packages[0].id;
+      r[1].features = ["audio-hardware"];
+    },
+  ]) {
+    const changed = structuredClone(records);
+    mutate(changed);
+    assert.throws(() =>
+      selectToolsYamlDisabledHarness(encode(changed), metadata),
+    );
+  }
+});
+
+test("disabled YAML proof rejects empty, ignored, failed, missing and extra outcomes", () => {
+  const name = TOOLS_YAML_DISABLED_TEST;
+  const listing = `${name}: test\n1 test, 0 benchmarks\n`;
+  const success = `test ${name} ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n`;
+  assert.equal(
+    validateToolsYamlDisabledResults(listing, success).outcomes[name],
+    "ok",
+  );
+  for (const [list, out] of [
+    [
+      "0 tests, 0 benchmarks\n",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n",
+    ],
+    [
+      listing,
+      success
+        .replace("... ok", "... ignored")
+        .replace("1 passed", "0 passed")
+        .replace("0 ignored", "1 ignored"),
+    ],
+    [listing, success.replace("... ok", "... FAILED")],
+    [listing, success.split("\n")[1]],
+    [listing.replace(name, "other"), success],
+    [listing, success.replace(name, "other")],
+    [listing, `test ${name} ... ok\n${success}`],
+    [listing, success.split("\n")[0]],
+  ])
+    assert.throws(() => validateToolsYamlDisabledResults(list, out));
+});
+
+test("portable YAML configuration and retained disabled obligation match their executable selections", () => {
+  const manifest = JSON.parse(
+    readFileSync(new URL("./ci-lanes.json", import.meta.url), "utf8"),
+  );
+  const primary = manifest.configurations.find(
+    (c) => c.id === "linux-portable-coverage",
+  );
+  assert.deepEqual(PORTABLE_FEATURE_ARGS, [
+    "--no-default-features",
+    "--features",
+    ...primary.enabledFeatures,
+  ]);
+  assert.equal(primary.defaultFeatures, false);
+  assert.equal(primary.resolvedWorkspaceFeatures, null);
+  const config = manifest.configurations.find(
+    (c) => c.id === "linux-tools-yaml-disabled",
+  );
+  const obligation = manifest.obligations.find(
+    (o) => o.configuration === config.id,
+  );
+  assert.equal(config.defaultFeatures, false);
+  assert.deepEqual(config.enabledFeatures, []);
+  assert.deepEqual(config.packages, ["kiki-tools"]);
+  assert.deepEqual(config.cargoTargets, [obligation.cargoTarget]);
+  assert.deepEqual(obligation.expectedTests, [TOOLS_YAML_DISABLED_TEST]);
+  assert.deepEqual(obligation.requiredFamilies, [TOOLS_YAML_DISABLED_TEST]);
+  assert.equal(config.resolvedWorkspaceFeatures, null);
+  assert.equal(obligation.evidence.state, "pending");
+});

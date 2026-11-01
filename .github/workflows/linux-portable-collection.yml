@@ -20,17 +20,161 @@ on:
         default: ''
         type: string
 
-permissions: {}
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-portable-collection
+  cancel-in-progress: false
 
 jobs:
-  unavailable:
-    name: Collection unavailable on this ref (registration only)
+  authorize:
+    name: Verify manual collection source
+    permissions:
+      contents: read
+      pull-requests: read
     runs-on: ubuntu-latest
-    timeout-minutes: 1
+    timeout-minutes: 5
+    outputs:
+      checkout_sha: ${{ steps.authorize.outputs.checkout_sha }}
     steps:
-      - name: Reject registration-only invocation
+      - name: Require the owner and first manual attempt before checkout
         shell: bash
         run: |
-          printf '%s\n' '::error::This ref registers Linux Portable Collection only. It cannot collect or qualify a lane.'
-          printf '%s\n' 'Select a separately reviewed implementation ref and obtain its execution release before dispatch.'
-          exit 1
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_ACTOR" = "$GITHUB_REPOSITORY_OWNER"
+          test "$GITHUB_RUN_ATTEMPT" = 1
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ inputs.checkout_sha }}
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Read the dispatch toolchain manifest without candidate execution
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          mkdir .collection-source
+          git -C candidate show "$GITHUB_SHA:package.json" > .collection-source/package.json
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .collection-source/package.json
+          package-manager-cache: false
+      - name: Bind owner dispatch and candidate before collection allocation
+        id: authorize
+        working-directory: candidate
+        env:
+          CI_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { execFileSync } from 'node:child_process';
+          import { appendFileSync } from 'node:fs';
+          assert.match(process.env.GITHUB_SHA, /^[a-f0-9]{40}$/);
+          // Candidate code must not authorize itself before source binding.
+          const source = execFileSync('git', ['show', process.env.GITHUB_SHA + ':scripts/ci-policy.mjs'], { encoding: 'utf8' });
+          try {
+            const { currentContext } = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+            const context = await currentContext();
+            assert.equal(context.event, 'workflow_dispatch', 'Only explicit manual collection is allowed');
+            assert.equal(process.env.GITHUB_WORKFLOW_REF, context.repository + '/.github/workflows/linux-portable-collection.yml@' + context.ref, 'Collection caller differs');
+            appendFileSync(process.env.GITHUB_OUTPUT, 'checkout_sha=' + context.head + '\n');
+          } catch (error) {
+            console.error(error.message);
+            process.exitCode = 1;
+          }
+          NODE
+
+  # Worker source fragment for a separately released collection workflow.
+  # 391 must supply the real authorize job/caller. This fragment is not a workflow.
+  # authorize.outputs.checkout_sha is the independently verified committed checkout.
+  linux-portable-collection:
+    name: Collect Linux portable inventory (never qualification)
+    needs: [authorize]
+    if: ${{ needs.authorize.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      CI: true
+      CARGO_INCREMENTAL: 0
+      CARGO_TERM_COLOR: never
+      RUSTC_WRAPPER: ''
+      RUSTC_WORKSPACE_WRAPPER: ''
+      KIKI_LINUX_EXPECTED_CHECKOUT: ${{ needs.authorize.outputs.checkout_sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.authorize.outputs.checkout_sha }}
+          lfs: true
+          submodules: recursive
+          persist-credentials: false
+      - name: Bind clean collection checkout and retain host facts
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target/ci/linux-collection-carrier
+          exec > >(tee target/ci/linux-collection-carrier/setup.log) 2>&1
+          test "${#KIKI_LINUX_EXPECTED_CHECKOUT}" -eq 40
+          [[ "$KIKI_LINUX_EXPECTED_CHECKOUT" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$KIKI_LINUX_EXPECTED_CHECKOUT"
+          test -z "$(git status --porcelain --untracked-files=normal)"
+          test "$(uname -s)" = Linux
+          test "$(uname -m)" = x86_64
+          date -u +%Y-%m-%dT%H:%M:%SZ
+          git rev-parse HEAD
+          git submodule status --recursive
+          git lfs ls-files --long
+          uname -a
+          df -h . /tmp
+      - uses: ./.github/actions/setup-node
+        with:
+          cache-dependency-path: rio/package-lock.json
+      - uses: ./.github/actions/setup-rust
+        with:
+          components: clippy
+      - name: Install locked Rio dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm --prefix rio ci 2>&1 | tee target/ci/linux-collection-carrier/npm-ci.log
+      - name: Collect actual inventory without qualification
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/collect-linux-portable.mjs 2>&1 | tee target/ci/linux-collection-carrier/collector.log
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { readdirSync, readFileSync } from 'node:fs';
+          const entries = readdirSync('target/ci').filter(name => name.startsWith('linux-portable-'));
+          assert.equal(entries.length, 1, 'Expected one fresh collection report');
+          const report = JSON.parse(readFileSync(`target/ci/${entries[0]}/report.json`, 'utf8'));
+          assert.equal(report.checkout, process.env.KIKI_LINUX_EXPECTED_CHECKOUT);
+          assert.equal(report.configuration, 'linux-portable-coverage');
+          assert.equal(report.collection, 'complete');
+          assert.equal(report.laneQualified, false, 'Collection cannot qualify a lane');
+          assert.equal(report.bootstrapFile?.source, 'crates/kiki-desktop/src/bootstrap_file.rs');
+          assert.equal(report.bootstrapFile?.harness, 'scripts/bootstrap-file-tests.rs');
+          NODE
+      - name: Record remaining collection boundaries
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          mkdir -p target/ci/linux-collection-carrier
+          printf '%s\n' 'Collection only; laneQualified:false.' 'Bootstrap filesystem-read decision only; full BootstrapState remains desktop test coverage.' 'Separate reviewed fixed-inventory qualification remains required.' > target/ci/linux-collection-carrier/boundary.txt
+          date -u +%Y-%m-%dT%H:%M:%SZ > target/ci/linux-collection-carrier/finished-at.txt
+          df -h . /tmp > target/ci/linux-collection-carrier/disk-after.txt
+      - name: Retain collection reports and raw diagnostics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-portable-collection-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            target/ci/linux-collection-carrier/
+            target/ci/linux-portable-*/
+            target/ci/portable-products.json
+            target/ci/portable-products-build-*/
+          if-no-files-found: error
+          retention-days: 3

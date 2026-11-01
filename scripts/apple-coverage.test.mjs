@@ -15,8 +15,22 @@ const fixture = JSON.parse(
     "utf8",
   ),
 );
+// Explicit synthetic variant for the approved tools feature forwarding. Keep
+// the historical source fixture bytes unchanged; this models new feature labels
+// and never relabels historical native evidence as a current compilation.
+for (const a of fixture.compilerArtifacts) {
+  if (a.package === "kiki-tools")
+    a.features = [
+      "audio-hardware",
+      "default",
+      "gamepad",
+      "scenario-yaml",
+      "vosk-recognition",
+    ];
+}
+
+const checkout = "a".repeat(40); // Synthetic forwarding variant.
 // Explicit synthetic current membership; historical fixture remains unchanged.
-const checkout = "a".repeat(40);
 const mediaAddition =
   "native_media::tests::raw_packet_queue_reports_loss_when_worker_is_held";
 fixture.inventory.push(mediaAddition);
@@ -45,7 +59,7 @@ function check(actual = evidence(), expected = checkout, ownership = context) {
   return validateDesktopCoverage(ownership, actual, expected);
 }
 
-test("real guard accepts synthetic current membership only as partial desktop-test evidence", () => {
+test("real guard accepts synthetic current membership and forwarding only as partial desktop-test evidence", () => {
   const result = check();
   assert.deepEqual(result.guard, {
     configuration: "apple-macos-desktop-tests",
@@ -123,4 +137,21 @@ test("changed ownership exclusions and actual target policy fail through the sha
     .find((p) => p.name === "kiki-desktop")
     .targets.find((t) => t.kind.includes("bin")).doctest = true;
   assert.throws(() => check(evidence(), checkout, targets));
+});
+
+test("pre-forwarding historical feature labels cannot qualify the changed tools configuration", () => {
+  const actual = evidence();
+  actual.compilerMessages = actual.compilerMessages
+    .split("\n")
+    .map((line) => {
+      const record = JSON.parse(line);
+      if (
+        record.package_id ===
+        context.metadata.packages.find((p) => p.name === "kiki-tools").id
+      )
+        record.features = ["default", "scenario-yaml"];
+      return JSON.stringify(record);
+    })
+    .join("\n");
+  assert.throws(() => check(actual), /resolved workspace features/);
 });

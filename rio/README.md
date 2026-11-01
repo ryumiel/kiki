@@ -397,11 +397,31 @@ Use `CORE_WS_PORT`/`CORE_HTTP_PORT` on Core and matching URLs on Rio for distinc
 The automated suite allocates separate ephemeral loopback endpoints and a control fault proxy:
 
 ```bash
-cargo build -p kiki-headless --no-default-features
+node rio/scripts/prepare-portable-products.cjs
 npm --prefix rio run test:simulation
 npm --prefix rio test
 cargo test -p kiki-runtime --no-default-features simulation
 ```
+
+The product preparation command selects the host target explicitly and records the
+actual Cargo-emitted CLI/headless paths, checkout, toolchain, profile and hashes
+in `target/ci/portable-products.json`. The simulation verifies that manifest and
+uses its headless executable. Rebuild after changing checkout, target directory,
+toolchain or executable bytes. `--release` prepares a separate release profile;
+the ordinary simulation requires the development profile and supplies no release
+qualification. `KIKI_PORTABLE_PRODUCTS_MANIFEST` selects an explicit manifest
+path when separate invocations need separate profiles.
+
+Rio Vitest session setup prepares the runtime library test executable before
+selected `tests/e2e/` suites begin. Focused unit suites perform no peer build.
+Each Core fixture verifies the job-local `target/ci/rio-peer.json` checkout,
+Rust host/toolchain, no-default feature selection and executable hash before
+launching that exact executable; the per-test hook does not invoke Cargo.
+An explicit `KIKI_RIO_E2E_PEER_MANIFEST` is verified without regeneration.
+`KIKI_E2E_LIVE_CORE=1` with `CORE_WS_URL` and `KIKI_IPC_TOKEN` retains the
+explicitly supplied live-peer path. CI can prebuild once with `node rio/scripts/prepare-core-peer.cjs` and
+pass the resulting manifest to Vitest; the JSON serialization fixture cannot
+replace this executable peer.
 
 From the repository root, `npm run validate:macos-preparation` runs the aggregate preparation
 checks, including documentation, formatting/lint, Rust without native features, the two-process
