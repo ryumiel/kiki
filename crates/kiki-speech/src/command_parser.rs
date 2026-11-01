@@ -207,10 +207,24 @@ pub fn parse_command(text: &str, config: &CommandParserConfig) -> StructuredComm
 ///
 /// # Examples
 ///
-/// ```ignore
-/// let apps = parse_appendices("from the north with mavericks");
-/// // → [CommandAppendix { introducer: "from", value: "the north" },
-/// //    CommandAppendix { introducer: "with", value: "mavericks" }]
+/// ```
+/// use kiki_speech::command_parser::{parse_appendices, CommandAppendix};
+///
+/// let introducers = vec!["from".to_owned(), "with".to_owned()];
+/// let apps = parse_appendices("from the north with mavericks", &introducers);
+/// assert_eq!(
+///     apps,
+///     vec![
+///         CommandAppendix {
+///             introducer: "from".to_owned(),
+///             value: "the north".to_owned(),
+///         },
+///         CommandAppendix {
+///             introducer: "with".to_owned(),
+///             value: "mavericks".to_owned(),
+///         },
+///     ]
+/// );
 /// ```
 pub fn parse_appendices(text: &str, slot_introducers: &[String]) -> Vec<CommandAppendix> {
     let words: Vec<&str> = text.split_whitespace().collect();

@@ -59,9 +59,11 @@ test("approved Linux filesystem bootstrap mapping remains separate and pending",
   assert.equal(bootstrap.evidence.state, "pending");
   assert(
     !baseline.manifest.obligations
-      .find((o) => o.id === "linux-portable-coverage")
-      .sourceAnchors.some(
-        (s) => s.path === "crates/kiki-desktop/src/bootstrap.rs",
+      .filter((o) => o.configuration === "linux-portable-coverage")
+      .some((o) =>
+        o.sourceAnchors.some(
+          (s) => s.path === "crates/kiki-desktop/src/bootstrap.rs",
+        ),
       ),
   );
   assert.throws(
@@ -191,7 +193,9 @@ test("integration source fixture ownership is explicit; pending configurations n
   );
   assert.equal(result.ownership, "valid");
   assert(result.pending.includes("windows-workspace"));
-  assert(result.pending.includes("linux-portable-coverage"));
+  assert(result.pending.includes("linux-headless-bin-kiki-headless"));
+  assert(result.pending.includes("linux-desktop-init-pending"));
+  assert(result.pending.includes("linux-runtime-fallback"));
   assert(result.pending.includes("apple-ios-library-tests"));
   assert.throws(
     () => validateExecution(baseline, "windows-workspace", {}, checkout),
@@ -213,7 +217,7 @@ test("headless Unix startup regression requires both pending platform owners wit
     baseline.sources,
   );
   for (const [platform, configuration] of [
-    ["linux", "linux-portable-coverage"],
+    ["linux", "linux-headless-bin-kiki-headless"],
     ["macos", "apple-macos-products"],
   ]) {
     assert(result.pending.includes(configuration));
@@ -232,7 +236,7 @@ test("headless Unix startup regression requires both pending platform owners wit
       /Missing native source owner/,
     );
     assert.throws(
-      () => validateExecution(baseline, configuration, {}, checkout),
+      () => validateExecution(baseline, o.configuration, {}, checkout),
       /Unqualified configuration/,
     );
   }
