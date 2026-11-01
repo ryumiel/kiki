@@ -309,6 +309,17 @@
       "resolvedWorkspaceFeatures": null
     },
     {
+      "id": "linux-bootstrap-file",
+      "lane": "linux-portable",
+      "target": "x86_64-unknown-linux-gnu",
+      "packages": ["kiki-desktop"],
+      "defaultFeatures": false,
+      "enabledFeatures": [],
+      "profile": "test",
+      "cargoTargets": [],
+      "resolvedWorkspaceFeatures": null
+    },
+    {
       "id": "apple-macos-desktop-tests",
       "lane": "apple-native",
       "target": "aarch64-apple-darwin",
@@ -388,7 +399,13 @@
           "kind": ["lib"],
           "name": "kiki_tools",
           "context": "build",
-          "features": ["default", "scenario-yaml"]
+          "features": [
+            "audio-hardware",
+            "default",
+            "gamepad",
+            "scenario-yaml",
+            "vosk-recognition"
+          ]
         },
         {
           "package": "kiki-vr",
@@ -455,13 +472,34 @@
         "kiki-dcs",
         "kiki-speech",
         "kiki-runtime",
-        "kiki-headless",
-        "kiki-test-util"
+        "kiki-tools",
+        "kiki-test-util",
+        "kiki-headless"
       ],
+      "defaultFeatures": false,
+      "enabledFeatures": ["kiki-tools/scenario-yaml"],
+      "profile": "test",
+      "cargoTargets": [],
+      "resolvedWorkspaceFeatures": null
+    },
+    {
+      "id": "linux-tools-yaml-disabled",
+      "lane": "linux-portable",
+      "target": "x86_64-unknown-linux-gnu",
+      "packages": ["kiki-tools"],
       "defaultFeatures": false,
       "enabledFeatures": [],
       "profile": "test",
-      "cargoTargets": [],
+      "cargoTargets": [
+        {
+          "package": "kiki-tools",
+          "kind": ["lib"],
+          "name": "kiki_tools",
+          "test": true,
+          "doctest": true,
+          "requiredFeatures": []
+        }
+      ],
       "resolvedWorkspaceFeatures": null
     },
     {
@@ -573,24 +611,27 @@
         }
       ],
       "featureOwners": [
-        "kiki-speech/default",
-        "kiki-speech/vosk-recognition",
         "kiki-dcs/default",
         "kiki-dcs/scenario-yaml",
-        "kiki-runtime/audio-hardware",
-        "kiki-runtime/default",
-        "kiki-runtime/gamepad",
-        "kiki-runtime/vosk-recognition",
-        "kiki-vr-compositor/default",
-        "kiki-vr-compositor/shmem",
-        "kiki-tools/default",
-        "kiki-tools/scenario-yaml",
         "kiki-desktop/default",
         "kiki-desktop/vosk-recognition",
         "kiki-headless/audio-hardware",
         "kiki-headless/default",
         "kiki-headless/gamepad",
-        "kiki-headless/vosk-recognition"
+        "kiki-headless/vosk-recognition",
+        "kiki-runtime/audio-hardware",
+        "kiki-runtime/default",
+        "kiki-runtime/gamepad",
+        "kiki-runtime/vosk-recognition",
+        "kiki-speech/default",
+        "kiki-speech/vosk-recognition",
+        "kiki-tools/audio-hardware",
+        "kiki-tools/default",
+        "kiki-tools/gamepad",
+        "kiki-tools/scenario-yaml",
+        "kiki-tools/vosk-recognition",
+        "kiki-vr-compositor/default",
+        "kiki-vr-compositor/shmem"
       ],
       "expectedTests": null,
       "requiredFamilies": [],
@@ -624,6 +665,31 @@
       "evidence": {
         "state": "pending",
         "reason": "Standalone existing source unit suite; actual Linux rustc test execution remains #385 work, not GUI qualification."
+      }
+    },
+    {
+      "id": "linux-bootstrap-file",
+      "configuration": "linux-bootstrap-file",
+      "kind": "source-tests",
+      "cargoTarget": null,
+      "sourceAnchors": [
+        {
+          "path": "crates/kiki-desktop/src/bootstrap.rs",
+          "platform": "linux"
+        }
+      ],
+      "featureOwners": [],
+      "expectedTests": [
+        "tests::missing_path_is_absent",
+        "tests::existing_text_is_preserved",
+        "tests::unreadable_path_is_error",
+        "tests::invalid_utf8_is_error",
+        "tests::dangling_symlink_is_error"
+      ],
+      "requiredFamilies": [],
+      "evidence": {
+        "state": "pending",
+        "reason": "Approved narrower Linux boundary: actual production bootstrap_file filesystem-read decision via std-only scripts/bootstrap-file-tests.rs. Existing complete BootstrapState tests remain unchanged on desktop platforms; no Linux parsing, projection or persistence execution credit. Actual Linux source execution remains required."
       }
     },
     {
@@ -676,8 +742,11 @@
         "kiki-runtime/gamepad",
         "kiki-runtime/vosk-recognition",
         "kiki-speech/vosk-recognition",
+        "kiki-tools/audio-hardware",
         "kiki-tools/default",
+        "kiki-tools/gamepad",
         "kiki-tools/scenario-yaml",
+        "kiki-tools/vosk-recognition",
         "kiki-vr-compositor/default"
       ],
       "expectedTests": [
@@ -985,14 +1054,6 @@
           "platform": "linux"
         },
         {
-          "path": "crates/kiki-desktop/src/bootstrap.rs",
-          "platform": "linux"
-        },
-        {
-          "path": "crates/kiki-desktop/src/client_transport.rs",
-          "platform": "linux"
-        },
-        {
           "path": "crates/kiki-desktop/src/main.rs",
           "platform": "linux"
         },
@@ -1030,7 +1091,7 @@
       "requiredFamilies": [],
       "evidence": {
         "state": "pending",
-        "reason": "Pending explicit portable harness inventories and actual Linux evidence; tools feature-interface decision remains unapproved."
+        "reason": "Pending independently reviewed actual Linux harness inventory/outcomes; accepted filesystem-only bootstrap coverage has its separate pending source obligation. No collection alone qualifies this lane."
       }
     },
     {
@@ -1078,6 +1139,31 @@
       "evidence": {
         "state": "pending",
         "reason": "Pending shared guard adapter for existing authenticated app/CLI/headless and complete Unix/TCP journeys. Historical41002420994 is not current-head evidence."
+      }
+    },
+    {
+      "id": "linux-tools-yaml-disabled",
+      "configuration": "linux-tools-yaml-disabled",
+      "kind": "rust-tests",
+      "cargoTarget": {
+        "package": "kiki-tools",
+        "kind": ["lib"],
+        "name": "kiki_tools",
+        "test": true,
+        "doctest": true,
+        "requiredFeatures": []
+      },
+      "sourceAnchors": [],
+      "featureOwners": [],
+      "expectedTests": [
+        "live_test::expectations::tests::test_load_expectations_disabled"
+      ],
+      "requiredFamilies": [
+        "live_test::expectations::tests::test_load_expectations_disabled"
+      ],
+      "evidence": {
+        "state": "pending",
+        "reason": "Separate no-default tools library invocation must execute the exact disabled YAML test with tools features empty. Primary portable tests enable tools YAML; actual Linux collection and independent acceptance remain pending."
       }
     }
   ],
@@ -1205,7 +1291,13 @@
             "kind": ["lib"],
             "name": "kiki_tools",
             "context": "build",
-            "features": ["default", "scenario-yaml"]
+            "features": [
+              "audio-hardware",
+              "default",
+              "gamepad",
+              "scenario-yaml",
+              "vosk-recognition"
+            ]
           },
           {
             "package": "kiki-vr",
@@ -1230,7 +1322,7 @@
             "context": "test"
           }
         ],
-        "expectationBasis": "locked Cargo normal/build dependency tree, package target declarations and pinned Tauri2.12 wrapper selection; actual matching compiler receipt required"
+        "expectationBasis": "locked Cargo normal/build dependency tree with approved default-preserving tools forwarding, package target declarations and pinned Tauri2.12 wrapper selection; actual matching compiler receipt required"
       },
       {
         "id": "macosApp",
@@ -1344,7 +1436,13 @@
             "kind": ["lib"],
             "name": "kiki_tools",
             "context": "build",
-            "features": ["default", "scenario-yaml"]
+            "features": [
+              "audio-hardware",
+              "default",
+              "gamepad",
+              "scenario-yaml",
+              "vosk-recognition"
+            ]
           },
           {
             "package": "kiki-vr",
@@ -1369,7 +1467,7 @@
             "context": "build"
           }
         ],
-        "expectationBasis": "locked Cargo normal/build dependency tree, package target declarations and pinned Tauri2.12 wrapper selection; actual matching compiler receipt required"
+        "expectationBasis": "locked Cargo normal/build dependency tree with approved default-preserving tools forwarding, package target declarations and pinned Tauri2.12 wrapper selection; actual matching compiler receipt required"
       },
       {
         "id": "cliHeadless",
@@ -1419,12 +1517,7 @@
             "kind": ["lib"],
             "name": "kiki_runtime",
             "context": "build",
-            "features": [
-              "audio-hardware",
-              "default",
-              "gamepad",
-              "vosk-recognition"
-            ]
+            "features": ["audio-hardware", "gamepad", "vosk-recognition"]
           },
           {
             "package": "kiki-api",
@@ -1466,14 +1559,26 @@
             "kind": ["lib"],
             "name": "kiki_tools",
             "context": "build",
-            "features": ["default", "scenario-yaml"]
+            "features": [
+              "audio-hardware",
+              "default",
+              "gamepad",
+              "scenario-yaml",
+              "vosk-recognition"
+            ]
           },
           {
             "package": "kiki-tools",
             "kind": ["bin"],
             "name": "kiki-cli",
             "context": "build",
-            "features": ["default", "scenario-yaml"]
+            "features": [
+              "audio-hardware",
+              "default",
+              "gamepad",
+              "scenario-yaml",
+              "vosk-recognition"
+            ]
           }
         ],
         "outputs": [
@@ -1490,7 +1595,7 @@
             "context": "build"
           }
         ],
-        "expectationBasis": "locked Cargo normal/build dependency tree, package target declarations and pinned Tauri2.12 wrapper selection; actual matching compiler receipt required"
+        "expectationBasis": "locked Cargo normal/build dependency tree with approved default-preserving tools forwarding, package target declarations and pinned Tauri2.12 wrapper selection; actual matching compiler receipt required"
       },
       {
         "id": "iosLibrary",
@@ -1538,7 +1643,7 @@
             "context": "test"
           }
         ],
-        "expectationBasis": "locked Cargo normal/build dependency tree, package target declarations and pinned Tauri2.12 wrapper selection; actual matching compiler receipt required"
+        "expectationBasis": "locked Cargo normal/build dependency tree with approved default-preserving tools forwarding, package target declarations and pinned Tauri2.12 wrapper selection; actual matching compiler receipt required"
       },
       {
         "id": "iosApp",
@@ -1598,7 +1703,7 @@
             "context": "build"
           }
         ],
-        "expectationBasis": "locked Cargo normal/build dependency tree, package target declarations and pinned Tauri2.12 wrapper selection; actual matching compiler receipt required"
+        "expectationBasis": "locked Cargo normal/build dependency tree with approved default-preserving tools forwarding, package target declarations and pinned Tauri2.12 wrapper selection; actual matching compiler receipt required"
       },
       {
         "id": "journeyWorker",
@@ -1702,7 +1807,13 @@
             "kind": ["lib"],
             "name": "kiki_tools",
             "context": "build",
-            "features": ["default", "scenario-yaml"]
+            "features": [
+              "audio-hardware",
+              "default",
+              "gamepad",
+              "scenario-yaml",
+              "vosk-recognition"
+            ]
           },
           {
             "package": "kiki-vr",
@@ -1727,7 +1838,7 @@
             "context": "test"
           }
         ],
-        "expectationBasis": "locked Cargo normal/build dependency tree, package target declarations and pinned Tauri2.12 wrapper selection; actual matching compiler receipt required"
+        "expectationBasis": "locked Cargo normal/build dependency tree with approved default-preserving tools forwarding, package target declarations and pinned Tauri2.12 wrapper selection; actual matching compiler receipt required"
       },
       {
         "id": "journeySimulation",
@@ -1813,7 +1924,7 @@
             "context": "build"
           }
         ],
-        "expectationBasis": "locked Cargo normal/build dependency tree, package target declarations and pinned Tauri2.12 wrapper selection; actual matching compiler receipt required"
+        "expectationBasis": "locked Cargo normal/build dependency tree with approved default-preserving tools forwarding, package target declarations and pinned Tauri2.12 wrapper selection; actual matching compiler receipt required"
       }
     ],
     "primaryBuilds": [

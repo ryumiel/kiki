@@ -1,6 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
+const { verifyFixtureArtifact } = require("./unified-state-artifact.cjs");
 
 const repositoryRoot = path.resolve(__dirname, "../..");
 const unifiedStateFixturePath = path.join(
@@ -53,6 +54,7 @@ const prepareUnifiedStateFixture = ({
   env = process.env,
   fileSystem = fs,
   runCommand = spawnSync,
+  verifyArtifact = verifyFixtureArtifact,
 } = {}) => {
   const mode = resolveMode(env);
 
@@ -61,6 +63,7 @@ const prepareUnifiedStateFixture = ({
       fileSystem,
       "Artifact mode requires a readable unified-state fixture",
     );
+    verifyArtifact({ root: repositoryRoot, env });
     return unifiedStateFixturePath;
   }
 

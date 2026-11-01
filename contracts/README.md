@@ -82,7 +82,18 @@ Rio/desktop types. Runtime publishes records separately from BIOS and Lua maps.
 
 ### Generated verification artifacts
 
-Authoritative artifact: the generator or the schema the artifact instantiates. `fixtures/` holds the binary wire fixtures and the fallback metadata frame that `fixtures/gen_fixtures.ps1` writes from the wire format recorded in [fixtures/README.md](fixtures/README.md) and `fixtures/manifest.json`; neither codec writes them, and the Rust and TypeScript codec tests read them to prove byte-for-byte agreement, so a wire-format change updates the script, the fixtures, and both codecs in one PR. The same folder holds the sample JSON payloads (`capabilities-catalog.json`, `capability-*.json`, `stream-frame-*.json`) that Rio's `validate:contracts` checks against their schemas, and `unified-state-full.json`, which the Rust test in `crates/kiki-api/src/server.rs` generates and Rio's state-client integration test and AJV consumer `rio/scripts/validate-contracts.js` (`npm run validate:contracts`) read. The CI `rust` job uploads that file from the current run as `unified-state-fixture` for one day; `typescript-tests` and `contract-validation` download it before their artifact-mode consumers run. A missing producer, upload, download, or readable fixture fails the consuming path rather than regenerating on Linux. `fallback-audio-example.json` at the top level is a hand-maintained instance of `fallback-audio.schema.json` checked the same way. These verify agreement between implementations and are never edited to make a test pass.
+Authoritative artifact: the generator or the schema the artifact instantiates. `fixtures/` holds the binary wire fixtures and the fallback metadata frame that `fixtures/gen_fixtures.ps1` writes from the wire format recorded in [fixtures/README.md](fixtures/README.md) and `fixtures/manifest.json`; neither codec writes them, and the Rust and TypeScript codec tests read them to prove byte-for-byte agreement, so a wire-format change updates the script, the fixtures, and both codecs in one PR. The same folder holds the sample JSON payloads (`capabilities-catalog.json`, `capability-*.json`, `stream-frame-*.json`) that Rio's `validate:contracts` checks against their schemas, and `unified-state-full.json`, which the Rust test in `crates/kiki-api/src/server.rs` generates and Rio's state-client integration test and AJV consumer `rio/scripts/validate-contracts.js` (`npm run validate:contracts`) read. The independent CI `unified-state-fixture` job delivers the current-run payload and its provenance to `typescript-tests` and `contract-validation`; see [CI artifact custody](../docs/ci/pipeline-architecture.md#job-topology). Missing or mismatched artifacts fail consumption without Linux regeneration. `fallback-audio-example.json` at the top level is a hand-maintained instance of `fallback-audio.schema.json` checked the same way. These verify agreement between implementations and are never edited to make a test pass.
+
+`fixtures/unified-state-provenance.json` is ignored generated verification
+metadata owned by the producer and validator in
+[`unified-state-artifact.cjs`](../rio/scripts/unified-state-artifact.cjs).
+That helper owns its shape and current-run payload binding; it is not a runtime
+wire schema. Artifact-mode readers enter through
+[`prepare-unified-state-fixture.cjs`](../rio/scripts/prepare-unified-state-fixture.cjs)
+and verify the pair against independently supplied checkout expectations before
+Rio tests or contract validation consume the payload. This registry identifies
+the owner and consumers; the helper remains authoritative for the format.
+
 
 `fixtures/native-client.json` also belongs to this generated-verification tier.
 It is a hand-maintained set of positive and negative message instances; the

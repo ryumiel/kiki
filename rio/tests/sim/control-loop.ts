@@ -9,6 +9,12 @@ import WebSocket, { WebSocketServer } from "ws";
 import { CONTRACT_VERSION } from "../../src/contracts/index";
 
 const root = path.resolve(__dirname, "../../..");
+const {
+  verifyPortableProducts,
+} = require("../../scripts/prepare-portable-products.cjs");
+const headless = verifyPortableProducts({ root }).find(
+  (product: { name: string }) => product.name === "kiki-headless",
+).executable;
 const token = "kiki-local-simulation-fixture-token";
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 async function bounded<T>(
@@ -199,16 +205,12 @@ async function scenario(name: string, expected?: string) {
   const statePort = await port();
   const coreUrl = `ws://127.0.0.1:${controlPort}`;
   const stateUrl = `http://127.0.0.1:${statePort}`;
-  const core = new ProcessPeer(
-    path.join(root, "target/debug/kiki-headless"),
-    ["--simulate", name],
-    {
-      KIKI_IPC_TOKEN: token,
-      CORE_WS_PORT: String(controlPort),
-      CORE_HTTP_PORT: String(statePort),
-      CORE_ENABLE_CAPABILITY_STREAM: "true",
-    },
-  );
+  const core = new ProcessPeer(headless, ["--simulate", name], {
+    KIKI_IPC_TOKEN: token,
+    CORE_WS_PORT: String(controlPort),
+    CORE_HTTP_PORT: String(statePort),
+    CORE_ENABLE_CAPABILITY_STREAM: "true",
+  });
   let rio: ProcessPeer | null = null;
   let proxy: WebSocketServer | null = null;
   const peers = new Set<WebSocket>();
