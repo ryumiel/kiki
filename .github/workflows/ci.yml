@@ -378,8 +378,10 @@ jobs:
           ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
 
       - name: Restore LFS cache
+        id: lfs
         uses: ./.github/actions/restore-lfs-cache
       - name: End authenticated source preparation
+        id: source-preparation
         if: ${{ always() }}
         shell: bash
         working-directory: ${{ github.workspace }}
@@ -396,11 +398,11 @@ jobs:
         run: npx --no-install tsc --noEmit
 
       - name: Run tests
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.lfs.outcome == 'success' && steps.source-preparation.outcome == 'success' }}
         run: npm test
 
       - name: Build frontend
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.lfs.outcome == 'success' && steps.source-preparation.outcome == 'success' }}
         run: npm run build
 
   contract-validation:

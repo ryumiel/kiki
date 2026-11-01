@@ -187,7 +187,7 @@ test("ordinary graph has independent consumers, asset-free checks and a nonfatal
     assert(assets > 0 && cleanup > assets && setup > cleanup, name);
     assert.match(
       job,
-      /name: End authenticated source preparation\n        if: \$\{\{ always\(\) \}\}/,
+      /name: End authenticated source preparation\n(?:        id: source-preparation\n)?        if: \$\{\{ always\(\) \}\}/,
     );
   }
   assert(!section("select").includes("prepare-lfs-assets.test.mjs"));
@@ -231,4 +231,80 @@ test("manual workers retain authenticated pinned hydration without persistent cr
     );
     assert(!job.includes("restore-lfs-cache"), file);
   }
+});
+
+test("Desktop commands require successful assets and credential cleanup even with diagnostic continuation", () => {
+  const workflow = readFileSync(
+    new URL("../.github/workflows/ci.yml", import.meta.url),
+    "utf8",
+  );
+  const desktop = workflow
+    .split("\n  desktop-tests:")[1]
+    .split("\n  contract-validation:")[0];
+  const steps = desktop.split("\n      - ").slice(1);
+  const field = (step, name) =>
+    new RegExp(`^        ${name}: (.*)$`, "m").exec(step)?.[1];
+  const assets = steps.find((s) =>
+    s.includes("uses: ./.github/actions/restore-lfs-cache"),
+  );
+  const cleanup = steps.find((s) =>
+    s.includes("run: bash scripts/finish-ci-source.sh"),
+  );
+  const assetId = field(assets, "id") || "lfs";
+  const cleanupId = field(cleanup, "id") || "source-preparation";
+  function eligible(condition, outcomes, cancelled, laterFailure) {
+    assert(condition, "Explicit diagnostic continuation condition required");
+    return condition
+      .replace(/^\$\{\{\s*|\s*\}\}$/g, "")
+      .split(/\s*&&\s*/)
+      .every((clause) => {
+        if (clause === "!cancelled()") return !cancelled;
+        if (clause === "success()")
+          return (
+            !laterFailure &&
+            Object.values(outcomes).every((v) => v === "success")
+          );
+        const match = /^steps\.([a-zA-Z0-9_-]+)\.outcome == 'success'$/.exec(
+          clause,
+        );
+        assert(match, `Unmodeled GitHub condition: ${clause}`);
+        return outcomes[match[1]] === "success";
+      });
+  }
+  for (const name of ["Run tests", "Build frontend"]) {
+    const command = steps.find((s) => s.startsWith(`name: ${name}\n`));
+    assert(command, `Missing Desktop ${name}`);
+    const condition = field(command, "if");
+    for (const [assetResult, cleanupResult] of [
+      ["failure", "success"],
+      ["success", "failure"],
+      ["skipped", "success"],
+      ["success", "skipped"],
+      [undefined, "success"],
+      ["success", undefined],
+    ]) {
+      assert.equal(
+        eligible(
+          condition,
+          { [assetId]: assetResult, [cleanupId]: cleanupResult },
+          false,
+          true,
+        ),
+        false,
+        `${name} must not execute after failed or absent preparation`,
+      );
+    }
+    const prepared = { [assetId]: "success", [cleanupId]: "success" };
+    assert.equal(eligible(condition, prepared, false, false), true);
+    assert.equal(
+      eligible(condition, prepared, false, true),
+      true,
+      "Preserve diagnostics after a later check failure",
+    );
+    assert.equal(eligible(condition, prepared, true, false), false);
+  }
+  assert(
+    field(assets, "id") && field(cleanup, "id"),
+    "Prerequisite outcomes must refer to actual identified steps",
+  );
 });
