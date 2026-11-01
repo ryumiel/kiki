@@ -115,10 +115,14 @@ describe("unified-state fixture preparation", () => {
     const artifact = '{"from":"artifact"}\n';
     const fixture = createFixtureFileSystem(artifact);
     let launches = 0;
+    let verifications = 0;
 
     prepareUnifiedStateFixture({
       env: { KIKI_UNIFIED_STATE_FIXTURE_MODE: "artifact" },
       fileSystem: fixture.fileSystem,
+      verifyArtifact: () => {
+        verifications++;
+      },
       runCommand: () => {
         launches++;
         return { status: 0 };
@@ -126,6 +130,26 @@ describe("unified-state fixture preparation", () => {
     });
 
     expect(launches).toBe(0);
+    expect(verifications).toBe(1);
     expect(fixture.contents()).toBe(artifact);
+  });
+  it("fails closed on a readable artifact with invalid provenance without regenerating", () => {
+    const fixture = createFixtureFileSystem('{"stale":true}');
+    let launches = 0;
+    expect(() =>
+      prepareUnifiedStateFixture({
+        env: { KIKI_UNIFIED_STATE_FIXTURE_MODE: "artifact" },
+        fileSystem: fixture.fileSystem,
+        verifyArtifact: () => {
+          throw new Error("fixture checkout mismatch");
+        },
+        runCommand: () => {
+          launches++;
+          return { status: 0 };
+        },
+      }),
+    ).toThrow(/checkout mismatch/);
+    expect(launches).toBe(0);
+    expect(fixture.contents()).toBe('{"stale":true}');
   });
 });
