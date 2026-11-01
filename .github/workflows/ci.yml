@@ -461,6 +461,16 @@ jobs:
         run: npm ci
         working-directory: .
 
+      - name: Prepare locked dependencies for the offline Linux feature check
+        working-directory: .
+        run: cargo fetch --locked
+
+      - name: Validate platform coverage ownership
+        working-directory: .
+        run: |
+          node scripts/ci-coverage.mjs ownership
+          node --test scripts/ci-coverage.test.mjs
+
       - name: Test codegen suites
         run: npm run test:codegen
         working-directory: .

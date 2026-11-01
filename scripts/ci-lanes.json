@@ -306,7 +306,7 @@
       "enabledFeatures": [],
       "profile": "test",
       "cargoTargets": [],
-      "resolvedWorkspaceFeatures": null
+      "resolvedWorkspaceFeatures": []
     },
     {
       "id": "linux-bootstrap-file",
@@ -317,7 +317,7 @@
       "enabledFeatures": [],
       "profile": "test",
       "cargoTargets": [],
-      "resolvedWorkspaceFeatures": null
+      "resolvedWorkspaceFeatures": []
     },
     {
       "id": "apple-macos-desktop-tests",
@@ -924,17 +924,6 @@
       "defaultFeatures": true,
       "enabledFeatures": [],
       "profile": "dev",
-      "cargoTargets": [],
-      "resolvedWorkspaceFeatures": null
-    },
-    {
-      "id": "linux-desktop-init-pending",
-      "lane": "linux-portable",
-      "target": "x86_64-unknown-linux-gnu",
-      "packages": ["kiki-desktop"],
-      "defaultFeatures": false,
-      "enabledFeatures": [],
-      "profile": "test",
       "cargoTargets": [],
       "resolvedWorkspaceFeatures": null
     },
@@ -4040,6 +4029,7 @@
         "patcher::operations::tests::apply_writes_bom_free_outputs_and_installs_kiki_export",
         "patcher::operations::tests::apply_writes_committed_state",
         "patcher::operations::tests::build_state_entry_index_rejects_duplicate_file_id",
+        "patcher::operations::tests::captured_snapshot_paths_follow_catalog_on_unix_and_windows",
         "patcher::operations::tests::captured_vaicom_baseline_adopts_and_reverts_exactly",
         "patcher::operations::tests::created_root_replace_can_upgrade_and_revert_without_original_backup",
         "patcher::operations::tests::created_root_replace_rejects_inconsistent_metadata_and_forced_drift",
@@ -4162,25 +4152,6 @@
       }
     },
     {
-      "id": "linux-desktop-init-pending",
-      "configuration": "linux-desktop-init-pending",
-      "kind": "source-tests",
-      "cargoTarget": null,
-      "sourceAnchors": [
-        {
-          "path": "crates/kiki-desktop/src/main.rs",
-          "platform": "linux"
-        }
-      ],
-      "featureOwners": [],
-      "expectedTests": null,
-      "requiredFamilies": [],
-      "evidence": {
-        "state": "pending",
-        "reason": "Linux main tray/window initialization is uncompiled and unexecuted by collected targets. Platform predicates and accepted narrow bootstrap filesystem evidence do not discharge this anchor. No full Linux GUI build or implicit exclusion is authorized."
-      }
-    },
-    {
       "id": "apple-macos-products",
       "configuration": "apple-macos-products",
       "kind": "lifecycle",
@@ -4298,6 +4269,18 @@
       "reason": "Live cloud/physical CPAL outside offline CI",
       "alternativeEvidence": "Fixture Training/offline media coverage only, not physical audio substitution",
       "revisit": "Separate physical device/live media qualification"
+    },
+    {
+      "source": "crates/kiki-desktop/src/main.rs",
+      "platform": "linux",
+      "sourceSha256": "549ebbff976680bea92e259df5ad454495a71dc4779595868e21510d48b7de98",
+      "startLine": 707,
+      "endLine": 732,
+      "regionSha256": "a415ccbdb5b6f9bcd308224872369baa5a7ca11dc9ef57ab792978d549108626",
+      "owner": "#385 portable acceptance; #391 shared guard",
+      "reason": "Actual Linux Tauri tray registration, window visibility/focus and D-Bus GUI effects are explicitly outside portable qualification. Additional production startup-helper extraction is deferred.",
+      "alternativeEvidence": "None for these Linux GUI effects. Existing platform predicates and filesystem-only bootstrap assertions, and Windows/macOS native proof, retain only their own coverage.",
+      "revisit": "Renew explicit owner review for Linux GUI support/qualification, a changed source/region or any new Linux behavior in this file; no implicit scope expansion or native success."
     }
   ],
   "appleLane": {

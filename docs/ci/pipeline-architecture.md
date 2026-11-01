@@ -449,9 +449,9 @@ without claiming another build or adding a primary suite.
 
 These fixed checks do not turn pending expectations into accepted inventory.
 The adapter calls the existing execution validator only when both primary and
-supplemental obligations have inventory evidence. Desktop Linux initialization
-and captured-VAICOM acceptance remain separate pending obligations; no exclusion
-is added by recording the frozen expectations.
+supplemental obligations have inventory evidence. Captured-VAICOM acceptance
+remains pending. The explicit Linux GUI source exclusion below is a separate
+approved scope boundary; recording fixed expectations grants no execution credit.
 
 Reports under `target/ci/linux-portable-*/` always have `laneQualified:false`.
 Collection does not establish fixed accepted inventory, discharge unresolved
@@ -473,6 +473,36 @@ lifecycles do not establish Linux release qualification. The separate Linux
 Release controller calls the same product producer and lifecycle APIs with
 explicit `release` profile, a fresh target and exclusive receipt allocation,
 retaining compiler logs and selected products alongside the Core library build.
+
+The two standalone source-test configurations declare no Cargo targets and an
+explicit empty resolved-context array. The full locked workspace ownership map
+still applies; Cargo test/build and mixed configurations cannot use that empty
+array. The collector binds the production source and harness to the committed
+checkout, verifies the declared Rust release and Linux host/target, exact rustc
+arguments and successful command order, and checks executable hashes before and
+after raw listing/execution. Missing, changed or forged source, compiler, binary,
+membership or outcomes fail. The seven platform assertions and five filesystem
+assertions remain pending independently accepted inventory; none proves Tauri
+GUI behavior or full BootstrapState parsing, projection or persistence.
+
+Actual Linux Tauri tray registration, window visibility/focus and D-Bus GUI
+effects are explicitly excluded from #385 portable qualification. The manifest
+binds only the approved Linux main initialization region and complete source
+hash, with #385 ownership, rationale, absent substitute evidence and a revisit
+condition. Any source change or additional Linux behavior requires renewed owner
+review. Windows/macOS source owners and existing portable checks are preserved;
+the exclusion never becomes an executed suite or native success. Additional
+production startup-helper extraction solely for CI accounting is deferred.
+
+Captured compatibility has no exclusion. Its test-only path resolver handles
+Windows catalog separators on Unix fixture hosts, and its added member is a
+pending source supplement. The private captured baseline is still required;
+synthetic fixtures and historical Windows proof cannot supply current Linux
+compatibility evidence. Keep corresponding Windows coverage until acceptance.
+
+The required contract-validation job runs static ownership validation and its
+negative regressions before code generation. A failed ownership guard fails that
+selected job and Code Gate; a permitted docs-only omission is not native success.
 
 The separate [Linux collection workflow](../../.github/workflows/linux-portable-collection.yml)
 accepts only an explicit owner dispatch on its first attempt. Supply the existing
