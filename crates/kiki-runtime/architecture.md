@@ -60,7 +60,7 @@ start_services()
 
 ### 2. Separate audio ingress paths for recognition and fallback
 
-- `AudioCapture` hands the speech actor its one-shot 16 kHz receiver for recognition.
+- With `audio-hardware`, `AudioCapture` hands the speech actor its one-shot 16 kHz receiver for recognition.
 - `BridgeClient` forwards 24 kHz chunks into `SpeechHandle` for fallback-audio buffering.
 
 That split keeps the local recognizer on the low-latency path without losing full-fidelity audio for fallback dispatch.
@@ -77,7 +77,8 @@ The runtime validates the Vosk model path and performs a bounded health probe, b
 
 - `start_services()` must be called exactly once because it consumes the stored `ActiveTx` sender.
 - Workspace-root discovery walks upward until it finds `rio/`; unusual launch directories fall back to the current directory lineage instead of failing hard.
-- `AudioCapture::take_chunk_receiver_16k()` is a one-time handoff that is consumed during speech-pipeline construction.
+- With `audio-hardware`, `AudioCapture::take_chunk_receiver_16k()` is a one-time handoff consumed during speech-pipeline construction; an absent receiver remains an invariant failure.
+- Without `audio-hardware`, `NullAudioCapture` keeps returning `None`. Wiring supplies a closed, no-frame receiver to the speech actor, whose `Some(samples)` receive branch disables itself on closure. Control, remote audio and explicit shutdown remain available; no microphone stream or synthetic silence is reported as active capture.
 - Audio playback sink wiring is feature-gated by `audio-hardware`; non-audio builds keep the same runtime surface but skip the playback callback.
 - VR wiring is intentionally outside `RuntimeWiring::new` so non-Windows and headless callers do not pay for that setup path.
 

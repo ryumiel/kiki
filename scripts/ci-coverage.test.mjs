@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import {
   collectWorkspaceFeatures,
@@ -36,6 +37,37 @@ const baseline = { ...checkoutContext, sources: integrationSources };
 const clone = () => structuredClone(baseline);
 const apple = "apple-macos-desktop-tests";
 const checkout = "a".repeat(40);
+test("approved Linux filesystem bootstrap mapping remains separate and pending", () => {
+  const bootstrap = baseline.manifest.obligations.find(
+    (o) => o.id === "linux-bootstrap-file",
+  );
+  assert.equal(bootstrap.kind, "source-tests");
+  assert.deepEqual(bootstrap.sourceAnchors, [
+    { path: "crates/kiki-desktop/src/bootstrap.rs", platform: "linux" },
+  ]);
+  assert(bootstrap.expectedTests.includes("tests::dangling_symlink_is_error"));
+  assert.equal(bootstrap.evidence.state, "pending");
+  assert(
+    !baseline.manifest.obligations
+      .find((o) => o.id === "linux-portable-coverage")
+      .sourceAnchors.some(
+        (s) => s.path === "crates/kiki-desktop/src/bootstrap.rs",
+      ),
+  );
+  assert.throws(
+    () => validateExecution(baseline, bootstrap.configuration, {}, checkout),
+    /Unqualified configuration/,
+  );
+  const missing = clone();
+  missing.manifest.obligations.find(
+    (o) => o.id === "linux-bootstrap-file",
+  ).sourceAnchors = [];
+  assert.throws(
+    () =>
+      validateOwnership(missing.manifest, missing.metadata, missing.sources),
+    /Missing native source owner/,
+  );
+});
 function injected(context = baseline) {
   const c = context.manifest.configurations.find((v) => v.id === apple);
   const { id: _id, lane: _lane, ...configuration } = structuredClone(c);
@@ -439,6 +471,165 @@ test("Cargo artifact collection preserves transitive features/build contexts and
     () => collectWorkspaceFeatures("", baseline.metadata),
     /No workspace/,
   );
+});
+
+const desktopTransportPath = "crates/kiki-desktop/src/client_transport.rs";
+function appleTransportSources() {
+  return new Map([
+    [
+      desktopTransportPath,
+      '#[cfg(unix)] fn socket() {}\n#[cfg(target_os="ios")] fn mobile() {}',
+    ],
+    [
+      "crates/kiki-desktop/src/main.rs",
+      '#[cfg(target_os = "macos")]\nmod client_transport;',
+    ],
+    [
+      "crates/kiki-desktop/src/lib.rs",
+      '#[cfg(target_os = "ios")]\nmod client_transport;',
+    ],
+  ]);
+}
+function discoverFixture(sources) {
+  return discoverNativeSources([...sources.keys()], (path) =>
+    sources.get(path),
+  );
+}
+
+test("only the exact closed Apple transport entrypoints correct its unreachable Linux anchor", () => {
+  const sources = discoverFixture(appleTransportSources());
+  assert.deepEqual(
+    sources
+      .filter((s) => s.path === desktopTransportPath)
+      .map((s) => s.platform)
+      .sort(),
+    ["ios", "macos"],
+  );
+  assert(
+    !baseline.sources.some(
+      (s) => s.path === desktopTransportPath && s.platform === "linux",
+    ),
+  );
+  for (const platform of ["macos", "ios"])
+    assert(
+      baseline.manifest.obligations.some((o) =>
+        o.sourceAnchors.some(
+          (s) => s.path === desktopTransportPath && s.platform === platform,
+        ),
+      ),
+    );
+  const reopened = [
+    ...baseline.sources,
+    { path: desktopTransportPath, platform: "linux" },
+  ];
+  assert.throws(
+    () => validateOwnership(baseline.manifest, baseline.metadata, reopened),
+    /Missing native source owner/,
+  );
+});
+
+test("changed, missing or extra transport entrypoints and unclassified includes keep Linux discovery", () => {
+  for (const mutate of [
+    (m) => m.set("crates/kiki-desktop/src/main.rs", "mod client_transport;"),
+    (m) =>
+      m.set(
+        "crates/kiki-desktop/src/main.rs",
+        '#[cfg(any(target_os="macos",target_os="linux"))] mod client_transport;',
+      ),
+    (m) => m.delete("crates/kiki-desktop/src/lib.rs"),
+    (m) => m.set("crates/other/src/lib.rs", "mod client_transport;"),
+    (m) =>
+      m.set(
+        "crates/other/src/lib.rs",
+        '#[path="../../kiki-desktop/src/client_transport.rs"] mod alias;',
+      ),
+    (m) =>
+      m.set(
+        "crates/other/src/lib.rs",
+        'include!(concat!("client_", "transport.rs"));',
+      ),
+    (m) =>
+      m.set("crates/other/src/lib.rs", '#[path="linked-transport"] mod alias;'),
+    (m) =>
+      m.set(
+        "crates/other/src/lib.rs",
+        '#[path=r"linked-transport"] mod alias;',
+      ),
+    (m) =>
+      m.set(
+        "crates/other/src/lib.rs",
+        '#[cfg_attr(unix, path="linked-transport")] mod alias;',
+      ),
+    (m) =>
+      m.set(
+        "crates/kiki-desktop/src/main.rs",
+        '#[cfg(target_os="macos")] mod client_transport;\n#[cfg(target_os="linux")] mod r#client_transport;',
+      ),
+    (m) =>
+      m.set(
+        "crates/other/src/lib.rs",
+        "mod /* retained separator */ client_transport;",
+      ),
+    (m) =>
+      m.set(
+        "crates/other/src/lib.rs",
+        "macro_rules! declare { ($name:ident) => { mod $name; } } declare!(client_transport);",
+      ),
+    (m) =>
+      m.set(
+        "crates/other/src/lib.rs",
+        '#[r#cfg_attr(unix, path="linked-transport")] mod alias;',
+      ),
+    // Raw unknown references must not hide behind the ordinary cfg scanner's
+    // comment stripping (the URL contains a literal double slash).
+    (m) =>
+      m.set(
+        "crates/other/src/lib.rs",
+        'const URL: &str = "https://example.test"; mod client_transport;',
+      ),
+  ]) {
+    const sources = appleTransportSources();
+    mutate(sources);
+    assert(
+      discoverFixture(sources).some(
+        (s) => s.path === desktopTransportPath && s.platform === "linux",
+      ),
+    );
+  }
+});
+
+test("ordinary and raw conditional cooked path aliases require an actual Linux source owner", () => {
+  const root = baseline.metadata.workspace_root;
+  const files = execFileSync("git", ["ls-files", "-z", "--", "crates"], {
+    cwd: root,
+    encoding: "utf8",
+  }).split("\0");
+  const main = "crates/kiki-desktop/src/main.rs";
+  for (const declaration of [
+    String.raw`#[cfg(target_os = "linux")]
+#[cfg_attr(target_os = "linux", path = "clien\u{74}_transport.rs")]
+mod linux_alias;`,
+    String.raw`#[cfg(target_os = "linux")]
+#[r#cfg_attr(target_os = "linux", path = "clien\u{74}_transport.rs")]
+mod linux_alias;`,
+  ]) {
+    const sources = discoverNativeSources(
+      files,
+      (path) =>
+        readFileSync(resolve(root, path), "utf8") +
+        (path === main ? `\n${declaration}\n` : ""),
+    );
+    assert(
+      sources.some(
+        (s) => s.path === desktopTransportPath && s.platform === "linux",
+      ),
+      "An unknown conditional path must retain the Linux source obligation",
+    );
+    assert.throws(
+      () => validateOwnership(baseline.manifest, baseline.metadata, sources),
+      /Missing native source owner/,
+    );
+  }
 });
 
 test("tracked Rust cfg discovery observes source/platform ownership without claiming branch execution", () => {
@@ -845,4 +1036,50 @@ test("each product requires authenticated healthy normal exit and consistent own
       mutate(actual.lifecycles.find((l) => l.product === product));
       assert.throws(() => validateAppleLane(context, actual, checkout));
     }
+});
+
+// Resolve actual Linux dependency selections without compiling or requiring
+// hardware. These tests catch transitive defaults escaping the tools boundary.
+function toolsRuntimeFeatures(args = []) {
+  const output = execFileSync(
+    "cargo",
+    [
+      "tree",
+      "--locked",
+      "--offline",
+      "--target",
+      "x86_64-unknown-linux-gnu",
+      "-p",
+      "kiki-tools",
+      "--edges",
+      "normal,build",
+      "--prefix",
+      "none",
+      "--format",
+      "{p}|{f}",
+      ...args,
+    ],
+    { encoding: "utf8" },
+  );
+  const lines = output.split("\n").filter((l) => l.startsWith("kiki-runtime "));
+  assert(lines.length, "Missing actual tools runtime dependency");
+  return [
+    ...new Set(
+      lines.flatMap((l) => l.split("|")[1].split(",").filter(Boolean)),
+    ),
+  ].sort();
+}
+test("tools defaults retain runtime hardware capabilities while no-default selection disables them transitively", () => {
+  const hardware = ["audio-hardware", "gamepad", "vosk-recognition"];
+  assert.deepEqual(toolsRuntimeFeatures(), hardware);
+  assert.deepEqual(toolsRuntimeFeatures(["--no-default-features"]), []);
+  for (const feature of hardware)
+    assert.deepEqual(
+      toolsRuntimeFeatures([
+        "--no-default-features",
+        "--features",
+        `kiki-tools/${feature}`,
+      ]),
+      [feature],
+    );
 });

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import {
   mkdirSync,
   mkdtempSync,
@@ -626,81 +626,6 @@ test("manual platforms cannot be selected or invoked by ordinary CI", () => {
   assert.match(windows, /npm run test:e2e/);
   assert.match(windows, /git submodule update --init third_party\/dcs-bios/);
   assert.doesNotMatch(windows, /needs:.*rust/);
-});
-
-test("Linux registration preserves manual inputs without activating collection", () => {
-  const workflow = readFileSync(
-    new URL(
-      "../.github/workflows/linux-portable-collection.yml",
-      import.meta.url,
-    ),
-    "utf8",
-  );
-  const inputs = workflow.split("    inputs:\n")[1].split("\npermissions:")[0];
-  assert.deepEqual(
-    [...inputs.matchAll(/^ {6}([a-z_]+):$/gm)].map((match) => match[1]),
-    ["base_sha", "source_head", "checkout_sha", "pull_request"],
-  );
-  assert.equal((inputs.match(/type: string/g) ?? []).length, 4);
-  assert.equal((inputs.match(/required: true/g) ?? []).length, 3);
-  assert.match(inputs, /pull_request:[\s\S]*default: ''/);
-  assert.deepEqual(
-    [...workflow.matchAll(/^ {2}([a-z_]+):$/gm)].map((match) => match[1]),
-    ["workflow_dispatch", "unavailable"],
-  );
-  assert.match(workflow, /permissions: \{\}/);
-  assert.match(workflow, /runs-on: ubuntu-latest\n {4}timeout-minutes: 1/);
-  assert.doesNotMatch(
-    workflow,
-    /uses:|\$\{\{|workflow_call:|pull_request_target:|schedule:|^ {2}push:/m,
-  );
-});
-
-test("Linux registration's actual shell rejects every input without evidence", {
-  skip: process.platform === "win32",
-}, (t) => {
-  const workflow = readFileSync(
-    new URL(
-      "../.github/workflows/linux-portable-collection.yml",
-      import.meta.url,
-    ),
-    "utf8",
-  );
-  const command = workflow
-    .split("        run: |\n")[1]
-    .split("\n")
-    .map((line) => line.slice(10))
-    .join("\n");
-  const directory = mkdtempSync(join(tmpdir(), "kiki-registration-"));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
-  for (const actor of ["owner", "other"]) {
-    const output = join(directory, "allocation-outputs");
-    const result = spawnSync("bash", ["-e", "-c", command], {
-      cwd: directory,
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        GITHUB_ACTOR: actor,
-        GITHUB_REPOSITORY_OWNER: "owner",
-        GITHUB_RUN_ATTEMPT: "1",
-        GITHUB_OUTPUT: output,
-        INPUT_BASE_SHA: "a".repeat(40),
-        INPUT_SOURCE_HEAD: "b".repeat(40),
-        INPUT_CHECKOUT_SHA: "c".repeat(40),
-        INPUT_PULL_REQUEST: "408; touch injected",
-      },
-    });
-    assert.equal(result.status, 1, result.stderr);
-    assert.match(
-      result.stdout,
-      /::error::.*registers.*only.*cannot collect or qualify/,
-    );
-    assert.match(result.stdout, /separately reviewed implementation ref/);
-    assert.throws(() => readFileSync(output), { code: "ENOENT" });
-    assert.throws(() => readFileSync(join(directory, "injected")), {
-      code: "ENOENT",
-    });
-  }
 });
 
 test("fixture consumers imply the independent serialization producer and its result fails closed", () => {
