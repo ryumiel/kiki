@@ -1,4 +1,14 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { resolve } from "node:path";
 import { test } from "node:test";
 import {
   collectWorkspaceFeatures,
@@ -36,6 +46,84 @@ const baseline = { ...checkoutContext, sources: integrationSources };
 const clone = () => structuredClone(baseline);
 const apple = "apple-macos-desktop-tests";
 const checkout = "a".repeat(40);
+const mediaAddition =
+  "native_media::tests::raw_packet_queue_reports_loss_when_worker_is_held";
+
+test("reviewed Apple source addition preserves immutable historical inventory and rejects stale execution", () => {
+  const obligation = baseline.manifest.obligations.find((o) => o.id === apple);
+  assert(obligation.expectedTests.includes(mediaAddition));
+  assert.deepEqual(obligation.evidence, {
+    state: "inventory",
+    url: "https://github.com/ryumiel/kiki/actions/runs/41002420994",
+    sourceHead: "1ffeaa912a1536cdd184219bbdbc2e4dbb07e655",
+    checkout: "6a7ac3c8be418e6c7aa91b3e91ed6b024e5fecab",
+    reportSha256:
+      "0bf9e21e068829fe2c861afe928abaf081420068f333ccaf67bf61a40a40bb1f",
+    selectionSha256:
+      "2ca8ff0f72a7e71d294e8e1eb199ae8858a2b8169fca4d51ab703e9045c86da8",
+  });
+  const bytes = readFileSync(
+    new URL("./fixtures/apple-desktop-coverage.json", import.meta.url),
+  );
+  assert.equal(
+    createHash("sha256").update(bytes).digest("hex"),
+    "e984d9d6bbbaa6d52d37ef2b005bd9106fb79803bff688d42a59ec5106f90053",
+  );
+  const historical = JSON.parse(bytes);
+  assert.equal(historical.inventory.length, 223);
+  assert(!historical.inventory.includes(mediaAddition));
+  const actual = injected();
+  actual.suites[0].inventory = historical.inventory;
+  actual.suites[0].outcomes = historical.outcomes;
+  assert.throws(
+    () => validateExecution(baseline, apple, actual, checkout),
+    /Missing or unexpected expected test member/,
+  );
+});
+
+test("Apple source supplement rejects omission, duplicates, unrelated changes and a changed source snapshot", () => {
+  for (const mutate of [
+    (o) => {
+      o.expectedTests = o.expectedTests.filter(
+        (name) => name !== mediaAddition,
+      );
+    },
+    (o) => {
+      o.expectedTests.push(mediaAddition);
+    },
+    (o) => {
+      o.expectedTests.push("native_media::tests::unreviewed");
+    },
+    (o) => {
+      o.expectedTests.splice(0, 1);
+    },
+    (o) => {
+      o.requiredFamilies.push("unreviewed::");
+    },
+  ]) {
+    const context = clone();
+    mutate(context.manifest.obligations.find((o) => o.id === apple));
+    assert.throws(() =>
+      validateOwnership(context.manifest, context.metadata, context.sources),
+    );
+  }
+  const directory = mkdtempSync(resolve(tmpdir(), "kiki-apple-source-"));
+  try {
+    const path = resolve(directory, "crates/kiki-desktop/src/native_media.rs");
+    mkdirSync(resolve(path, ".."), { recursive: true });
+    writeFileSync(path, "// Unreviewed source snapshot\n", { flag: "wx" });
+    const context = clone();
+    context.metadata.workspace_root = directory;
+    assert.throws(
+      () =>
+        validateOwnership(context.manifest, context.metadata, context.sources),
+      /Changed reviewed Apple desktop source/,
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 function injected(context = baseline) {
   const c = context.manifest.configurations.find((v) => v.id === apple);
   const { id: _id, lane: _lane, ...configuration } = structuredClone(c);

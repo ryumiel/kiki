@@ -1,7 +1,9 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
+
+const { verifyCorePeer } = require("../../../scripts/prepare-core-peer.cjs");
 
 export interface CoreFixture {
   url: string;
@@ -19,45 +21,10 @@ export async function startCoreFixture(): Promise<CoreFixture> {
     return { url, token, close: async () => {} };
   }
   const root = resolve(__dirname, "../../../..");
-  const build = spawnSync(
-    "cargo",
-    [
-      "test",
-      "-p",
-      "kiki-runtime",
-      "--no-default-features",
-      "--lib",
-      "--locked",
-      "--no-run",
-      "--message-format=json",
-    ],
-    {
-      cwd: root,
-      encoding: "utf8",
-      timeout: 180_000,
-      maxBuffer: 8 * 1024 * 1024,
-    },
-  );
-  if (build.error || build.status !== 0)
-    throw new Error(
-      `Core fixture build failed: ${build.error ?? build.stderr}`,
-    );
-  const executables = new Set<string>();
-  for (const line of build.stdout.split("\n").filter(Boolean)) {
-    const artifact = JSON.parse(line);
-    if (
-      artifact.reason === "compiler-artifact" &&
-      artifact.target.name === "kiki_runtime" &&
-      artifact.profile.test &&
-      artifact.executable
-    )
-      executables.add(artifact.executable);
-  }
-  if (executables.size !== 1)
-    throw new Error("Expected exactly one runtime test executable");
+  const executable = verifyCorePeer({ root });
   const token = randomUUID();
   const child = spawn(
-    [...executables][0],
+    executable,
     [
       "runtime::ws_connection::tests::rio_e2e_fixture_peer",
       "--exact",

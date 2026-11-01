@@ -6,6 +6,7 @@ export const CODE_JOBS = [
   "hydrate-lfs",
   "style",
   "rust",
+  "unified-state-fixture",
   "typescript-tests",
   "desktop-tests",
   "contract-validation",
@@ -390,6 +391,13 @@ export function validateSelection(value) {
       );
     }
   }
+  check(
+    !(
+      value.lanes["typescript-tests"].selected ||
+      value.lanes["contract-validation"].selected
+    ) || value.lanes["unified-state-fixture"].selected,
+    "Selected fixture consumers require the serialization producer",
+  );
   return value;
 }
 

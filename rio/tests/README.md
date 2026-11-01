@@ -27,8 +27,11 @@ The cross-language state-client test and
 [fixture helper](../scripts/prepare-unified-state-fixture.cjs) invokes the Rust
 producer, so Cargo and the workspace's Rust prerequisites must be available. CI
 downloads the current-run Rust artifact first and sets
-`KIKI_UNIFIED_STATE_FIXTURE_MODE=artifact`; that mode requires a readable
-fixture and never generates one. See the
+`KIKI_UNIFIED_STATE_FIXTURE_MODE=artifact`; that mode requires the payload and
+its strict provenance. Set `KIKI_FIXTURE_EXPECTED_CHECKOUT` from the independent
+CI selection; repository, run/attempt, producer/configuration, schema identities
+and payload digest must match before parsing. Missing or mismatched input fails
+without generating a replacement. See the
 [contract registry](../../contracts/README.md#generated-verification-artifacts)
 for the artifact and retention policy.
 

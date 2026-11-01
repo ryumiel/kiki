@@ -134,8 +134,9 @@ configuration. Matching compiler and feature-tree records own that distinction;
 offline peer driver remains ignored in ordinary harness execution and runs under
 both full Unix and TCP Rio journeys. The separate live cloud/physical CPAL driver
 is an explicit offline exclusion, revisited with physical qualification. This
-discovery and outcomes are checked against the fixed 223 expected identities in
-the single `scripts/ci-lanes.json` manifest owned by #385. The adapter derives configuration
+discovery and outcomes are checked against the current expected identities in
+the single [coverage manifest](../../scripts/ci-lanes.json) owned by #385. The
+adapter derives configuration
 from the actual Cargo invocation, current target metadata and compiler records;
 the verified CI caller supplies the independent tested-checkout SHA. Removed
 members, changed feature contexts and unowned ignores fail the shared guard.
@@ -246,6 +247,20 @@ are not prerequisites for those coverage deliveries.
 ### Coverage evidence validation
 
 The manifest and validator APIs are integrated with the Apple producer.
+
+The imported 223-test Apple receipt and its URL, source, checkout, report and
+selection digests remain historical and immutable. Current desktop expectations
+add `native_media::tests::raw_packet_queue_reports_loss_when_worker_is_held`
+from the reviewed test-only source correction. The guard requires that name and
+the exact reviewed `native_media.rs` source digest, while the original selection
+digest still validates all 223 baseline names and unchanged witness families.
+No other addition or removal is exempted. Fresh execution must match all 224
+current names and its independently selected checkout; the historical receipt
+cannot qualify the changed source. Synthetic adapter tests extend membership
+only in memory and keep the original on-disk fixture unchanged. A later source
+change needs explicit source/inventory review; no paid baseline is needed merely
+to update an expected list.
+
 Current native qualification remains pending; implemented APIs and portable
 validation do not promote a lane or replace existing required checks.
 
@@ -283,6 +298,22 @@ cleanup; `health.ready:false` is valid when external peers are absent. An iOS
 compiler-output capture failure leaves qualification failed. Neither this API
 nor local validator tests establish native qualification, runner availability
 or authority to promote required gates.
+
+`node rio/scripts/unified-state-artifact.cjs produce` is the independent Linux
+serialization producer helper. It requires repository/run/attempt context plus
+`KIKI_FIXTURE_EXPECTED_CHECKOUT` from the independently selected checkout and
+runs the exact API fixture test with no default features. The helper checks its
+successful named-test outcome and writes the payload's provenance alongside it.
+`verify` and Rio artifact mode validate the fixed producer configuration, current
+schema identities and payload hash against independent consumer expectations.
+They fail on missing or mismatched input without regeneration. The dedicated
+`unified-state-fixture` job first restores the existing LFS cache so canonical
+binary contract fixtures are materialized before schema/semantic validation. Its
+regression reproduces pointer rejection and exercises actual cache checkout with
+committed binary objects; custody verification and the uploaded pair stay intact.
+Consumers download its
+immutable artifact ID and independently check its run/attempt name, configuration,
+checkout, schema identities and payload digest before testing.
 
 ### Current enforcement and resource observations
 
@@ -390,13 +421,15 @@ execution remain acceptance evidence, separate from local fixture simulations.
 select (Ubuntu, 5 min) → all selected correctness jobs
 hydrate-lfs (Ubuntu, 5 min)
   ├── rust (GitHub-hosted Windows, 50 min)
-  │    ├── typescript-tests (Ubuntu, 10 min)
-  │    └── contract-validation (Ubuntu, 10 min)
   └── desktop-tests (Ubuntu, 10 min)
+
+unified-state-fixture (Ubuntu, 15 min; needs select + hydrate-lfs)
+  ├── typescript-tests (Ubuntu, 15 min)
+  └── contract-validation (Ubuntu, 15 min)
 
 style (Ubuntu, 10 min)
 desktop-ipc-boundary (Ubuntu, 5 min)
-Code Gate (Ubuntu, 5 min; direct needs: select + all seven correctness jobs)
+Code Gate (Ubuntu, 5 min; direct needs: select + all ordinary correctness jobs)
 
 Explicit manual workflows, outside this graph:
 apple: Ubuntu authorization (5 min) → macOS ARM64 workload (90 min)
@@ -406,15 +439,15 @@ Linux registration: Ubuntu rejection (1 min), no collection
 
 - `hydrate-lfs` populates the shared LFS cache before every LFS-consuming job.
 - `rust` runs Clippy, Rust tests, the OpenXR smoke test, the CLI build,
-  and the Core ↔ Rio IPC smoke test in one job. Its required fixture upload
-  publishes `unified-state-fixture` from the current run for one day.
-- `typescript-tests` and `contract-validation` run after `rust`, download that
-  artifact into `contracts/fixtures/`, and use artifact mode for fixture
-  consumers. A failed Rust job or missing artifact blocks consumption; neither
-  Linux job regenerates the fixture.
-- Native E2E runs only in the independent Windows manual workflow. It provisions
-  its existing prerequisites and DCS-BIOS submodule without a `rust` dependency;
-  requested failure is fatal and its test diagnostics are retained.
+  and the Core ↔ Rio IPC smoke test in one job.
+- `unified-state-fixture` runs the portable serialization producer independently
+  of Windows. Its artifact binds the current run, attempt, checkout, schemas and
+  fixed no-default-features configuration.
+- `typescript-tests` and `contract-validation` require that producer, download by
+  immutable artifact ID, and verify provenance before artifact-mode consumption.
+  Missing or mismatched evidence fails without regeneration. TypeScript tests
+  prepare a matching no-default-features Core peer before Vitest workers start.
+  Code Gate directly requires the producer whenever either consumer is selected.
 - `desktop-tests` runs separate TypeScript, unit-test, and frontend production
   build checks. Unit tests and the build run even if an earlier check fails,
   unless cancelled; each check can fail the job. The build uses
@@ -445,15 +478,15 @@ coverage migration is accepted.
 Owners adding required native jobs must extend the selector inventory, direct
 Code Gate needs and negative tests together.
 
-`Code Gate` runs with `always()` and directly needs selection and all seven
+`Code Gate` runs with `always()` and directly needs selection and all eight
 required jobs shown above. It reconstructs the source/base/tested-checkout
 context and validates the exact selector schema and checkout
 SHA, then requires success for selected jobs and an explicit skip for unselected
 jobs. Missing/unknown/cancelled/failed results and selected skips fail. Fixture
 upload and both independent artifact consumers remain required: a failed upload,
 missing artifact or consumer validation fails their job and the gate. Full
-producer provenance validation is the separate #385 obligation. Full Apple and
-native desktop E2E qualification are excluded from this ordinary aggregate. Both CI and docs workflows have no path filter.
+producer provenance validation is the separate #385 obligation. Advisory E2E
+is excluded from this aggregate. Both CI and docs workflows have no path filter.
 
 [`audits.yml`](../../.github/workflows/audits.yml) is independent of correctness:
 Cargo, root npm, Rio npm and desktop npm are four separate failing jobs with no
@@ -744,9 +777,10 @@ runner indefinitely:
 | `hydrate-lfs` | Ubuntu | 5 min |
 | `style` | Ubuntu | 10 min |
 | `rust` | GitHub-hosted Windows | 50 min |
-| `typescript-tests` | Ubuntu | 10 min |
+| `unified-state-fixture` | Ubuntu | 15 min |
+| `typescript-tests` | Ubuntu | 15 min |
 | `desktop-tests` | Ubuntu | 10 min |
-| `contract-validation` | Ubuntu | 10 min |
+| `contract-validation` | Ubuntu | 15 min |
 | Explicit Windows desktop E2E | GitHub-hosted Windows | 120 min |
 | Explicit platform authorization | Ubuntu | 5 min each |
 | Linux collection registration rejection | Ubuntu | 1 min |
@@ -881,5 +915,5 @@ LFS-consuming jobs restore it. See
 | `sccache` for Rust compilation caching | The historical review rejected it without recording a Kiki benchmark. The upstream concerns are distinct: [issue #218](https://github.com/Mozilla-Actions/sccache-action/issues/218) requests skipping the action's binary download; [issue #238](https://github.com/Mozilla-Actions/sccache-action/issues/238) reports cache upload-rate limits and cache thrashing. Neither issue measures Kiki's performance. |
 | Strip `target/clippy` or shared `target/dev` from the hosted cache | Rejected under the historical hosted strategy because it forced warm-run recompilation in the most expensive Windows steps. |
 | Keep a standalone IPC smoke Windows job | The extra LFS restore and artifact hop outweighed the isolation benefit. |
-| Keep `typescript-tests` independent of `rust` | TypeScript tests consume the fixture generated in the current Rust run. Independence would leave no artifact to consume or require prohibited Linux regeneration. |
+| Keep fixture production inside Windows `rust` | The dedicated portable producer now supplies immutable current-run provenance to both consumers without waiting for the broad Windows workload. |
 | Merge `typescript-tests` and `contract-validation` | Both consume the current-run fixture, but separate jobs preserve their distinct package checks: TypeScript tests versus codegen, schema, and focused integration validation. |
