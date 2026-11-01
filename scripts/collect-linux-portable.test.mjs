@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
@@ -580,16 +587,18 @@ writeFileSync(
     (_, specifier) =>
       `from ${JSON.stringify(new URL(specifier, producerUrl).href)}`,
   ) +
-    "\nexport { validatePortableCollectedExecution, collectFallbackIntegration, validateSourceCollectedExecution };\n",
+    "\nexport { validatePortableCollectedExecution, collectFallbackIntegration, validateSourceCollectedExecution, validateToolsYamlDisabledCollectedExecution };\n",
 );
 const {
   validatePortableCollectedExecution,
   collectFallbackIntegration,
   validateSourceCollectedExecution,
+  validateToolsYamlDisabledCollectedExecution,
 } = await import(pathToFileURL(privateModule).href);
 const frozenManifest = JSON.parse(
   readFileSync(new URL("./ci-lanes.json", import.meta.url), "utf8"),
 );
+const actualOwnership = loadOwnership();
 const coverageKey = (t) => `${t.package}/${t.kind.join("+")}/${t.name}`;
 const fixtureHash = (value) => createHash("sha256").update(value).digest("hex");
 
@@ -598,20 +607,7 @@ function coverageFixture() {
   const configuration = manifest.configurations.find(
     (c) => c.id === "linux-portable-coverage",
   );
-  const metadata = {
-    packages: configuration.packages.map((name) => ({
-      id: `fixture:${name}`,
-      name,
-      features: Object.fromEntries(
-        configuration.resolvedWorkspaceFeatures
-          .filter((r) => r.package === name)
-          .flatMap((r) => r.features)
-          .map((f) => [f, []]),
-      ),
-      targets: [],
-    })),
-  };
-  metadata.workspace_members = metadata.packages.map((p) => p.id);
+  const metadata = structuredClone(actualOwnership.metadata);
   const records = configuration.resolvedWorkspaceFeatures.map((f) => {
     const pkg = metadata.packages.find((p) => p.name === f.package);
     let declared = pkg.targets.find(
@@ -671,7 +667,7 @@ function coverageFixture() {
   );
   const checkout = "b".repeat(40);
   return {
-    context: { manifest, metadata, sources: [] },
+    context: { manifest, metadata, sources: actualOwnership.sources },
     records,
     checkout,
     report: {
@@ -714,8 +710,17 @@ test("fixed production adapter checks16/20/36/4 and keeps pending evidence unqua
   assert.equal(f.records.length - 1, 36);
   assert.equal(f.report.harnesses.filter((h) => h.inventory.length).length, 16);
   assert.equal(f.report.harnesses.filter((h) => !h.inventory.length).length, 4);
-  assert.deepEqual(checkCollected(f), {
-    state: "pending",
+  const result = checkCollected(f);
+  assert.equal(result.state, "pending");
+  assert.equal(result.laneQualified, false);
+  assert.deepEqual(result.primary, {
+    configuration: "linux-portable-coverage",
+    execution: "pending",
+    laneQualified: false,
+  });
+  assert.deepEqual(result.fallback, {
+    configuration: "linux-runtime-fallback",
+    execution: "valid",
     laneQualified: false,
   });
   // Accepted non-tools inventories cannot turn a 15-suite subset into primary
@@ -971,30 +976,13 @@ test("exact fallback retains primary identity and rejects binary changes or igno
 // acceptance of tools is fixture-only; production tools/captured remain pending.
 function inventoryCoverageFixture() {
   const f = coverageFixture();
-  const configurations = f.context.manifest.configurations.filter((c) =>
-    ["linux-portable-coverage", "linux-runtime-fallback"].includes(c.id),
-  );
-  const primary = configurations[0];
-  const extraTargets = f.context.metadata.packages
-    .flatMap((p) =>
-      p.targets.map((t) => ({
-        package: p.name,
-        kind: t.kind,
-        name: t.name,
-        test: t.test,
-        doctest: t.doctest,
-        requiredFeatures: t["required-features"] ?? [],
-      })),
-    )
-    .filter(
-      (t) =>
-        !primary.cargoTargets.some((v) => coverageKey(v) === coverageKey(t)),
-    );
-  const obligations = f.context.manifest.obligations.filter((o) =>
-    configurations.some((c) => c.id === o.configuration),
-  );
-  for (const o of obligations) {
-    o.sourceAnchors = [];
+  // Fixture-only tools admission lets the full primary API be exercised; it
+  // does not change pending ownership or captured compatibility on disk.
+  for (const o of f.context.manifest.obligations.filter((o) =>
+    ["linux-portable-coverage", "linux-runtime-fallback"].includes(
+      o.configuration,
+    ),
+  )) {
     o.evidence = {
       state: "inventory",
       url: "https://github.com/ryumiel/kiki/actions/runs/1",
@@ -1009,60 +997,21 @@ function inventoryCoverageFixture() {
       ),
     };
   }
-  if (extraTargets.length) {
-    configurations.push({
-      ...structuredClone(primary),
-      id: "fixture-compile-declarations",
-      cargoTargets: extraTargets,
-      resolvedWorkspaceFeatures: null,
-    });
-    obligations.push({
-      id: "fixture-compile-declarations",
-      configuration: "fixture-compile-declarations",
-      kind: "rust-build",
-      cargoTarget: null,
-      sourceAnchors: [],
-      featureOwners: [],
-      expectedTests: null,
-      requiredFamilies: [],
-      evidence: {
-        state: "pending",
-        reason: "Synthetic compiler metadata ownership only",
-      },
-    });
-  }
-  const runtimeObligation = obligations.find(
-    (o) =>
-      o.configuration === primary.id &&
-      o.cargoTarget.package === "kiki-runtime" &&
-      o.cargoTarget.kind.includes("lib"),
-  );
-  f.context.manifest = {
-    version: 1,
-    configurations,
-    obligations,
-    exclusions: [
-      {
-        obligation: runtimeObligation.id,
-        test: FALLBACK_INTEGRATION,
-        owner: "synthetic fixture",
-        reason: "Primary remains ignored",
-        alternativeEvidence: "Mandatory separately bound singleton",
-        revisit: "Fixture only, no production acceptance",
-      },
-    ],
-  };
   return f;
 }
 
 test("private projection reaches unchanged execution API only with both inventory configurations", () => {
   const f = inventoryCoverageFixture();
-  assert.deepEqual(checkCollected(f), {
-    state: "validated",
-    laneQualified: false,
-  });
+  const result = checkCollected(f);
+  assert.equal(result.state, "validated");
+  assert.equal(result.laneQualified, false);
+  assert.equal(result.primary.execution, "valid");
+  assert.equal(result.fallback.execution, "valid");
   const missingExclusion = inventoryCoverageFixture();
-  missingExclusion.context.manifest.exclusions = [];
+  missingExclusion.context.manifest.exclusions =
+    missingExclusion.context.manifest.exclusions.filter(
+      (e) => e.test !== FALLBACK_INTEGRATION,
+    );
   assert.throws(
     () => checkCollected(missingExclusion),
     /Test did not execute as expected/,
@@ -1071,10 +1020,11 @@ test("private projection reaches unchanged execution API only with both inventor
   supplementalPending.context.manifest.obligations.find(
     (o) => o.configuration === "linux-runtime-fallback",
   ).evidence = { state: "pending", reason: "No fixture acceptance" };
-  assert.deepEqual(checkCollected(supplementalPending), {
-    state: "pending",
-    laneQualified: false,
-  });
+  const pending = checkCollected(supplementalPending);
+  assert.equal(pending.state, "pending");
+  assert.equal(pending.primary.execution, "valid");
+  assert.equal(pending.fallback.execution, "pending");
+  assert.equal(pending.laneQualified, false);
 });
 
 function sourceCollectionFixture() {
@@ -1323,3 +1273,369 @@ test("reviewed standalone source inventory uses the unchanged execution API afte
     result.every((v) => v.execution === "valid" && v.laneQualified === false),
   );
 });
+
+function yamlIntakeFixture() {
+  const context = loadOwnership();
+  const configuration = context.manifest.configurations.find(
+    (c) => c.id === "linux-tools-yaml-disabled",
+  );
+  const output = mkdtempSync(join(privateDirectory, "yaml-intake-"));
+  const compilerTarget = mkdtempSync(join(privateDirectory, "yaml-target-"));
+  const executable = join(
+    compilerTarget,
+    configuration.target,
+    "debug/deps/kiki_tools",
+  );
+  mkdirSync(dirname(executable), { recursive: true });
+  writeFileSync(executable, "synthetic compiler output, never executed");
+  const records = configuration.resolvedWorkspaceFeatures.map((f) => {
+    const pkg = context.metadata.packages.find((p) => p.name === f.package);
+    const target = pkg.targets.find(
+      (t) => coverageKey({ package: pkg.name, ...t }) === coverageKey(f),
+    );
+    return {
+      reason: "compiler-artifact",
+      package_id: pkg.id,
+      manifest_path: pkg.manifest_path,
+      target: structuredClone(target),
+      features: [...f.features],
+      profile: { test: f.context === "test", opt_level: "0" },
+      executable: f.context === "test" ? executable : null,
+    };
+  });
+  records.push({ reason: "build-finished", success: true });
+  const compiler = records.find((r) => r.profile?.test);
+  const listing = `${TOOLS_YAML_DISABLED_TEST}: test\n1 test, 0 benchmarks\n`;
+  const stdout = `test ${TOOLS_YAML_DISABLED_TEST} ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n`;
+  const raw = (name, value) =>
+    writeFileSync(
+      join(output, `tools-yaml-disabled-${name}.stdout.log`),
+      value,
+    );
+  raw("build", encode(records));
+  raw("list", listing);
+  raw("test", stdout);
+  const report = {
+    checkout: "b".repeat(40),
+    target: configuration.target,
+    profile: "test",
+    runner: { platform: "linux", architecture: "x64" },
+    compilerWrapper: null,
+    toolsYamlDisabled: {
+      configuration: configuration.id,
+      target: configuration.target,
+      defaultFeatures: false,
+      enabledFeatures: [],
+      compilerTarget,
+      compilerTargetInitiallyEmpty: true,
+      compiler: structuredClone(compiler),
+      executableSha256: fixtureHash(readFileSync(executable)),
+      inventory: [TOOLS_YAML_DISABLED_TEST],
+      outcomes: { [TOOLS_YAML_DISABLED_TEST]: "ok" },
+    },
+    steps: [
+      {
+        name: "tools-yaml-disabled-build",
+        success: true,
+        command: [
+          "cargo",
+          "test",
+          "--locked",
+          "--target",
+          configuration.target,
+          "--target-dir",
+          compilerTarget,
+          "-p",
+          "kiki-tools",
+          "--lib",
+          "--no-default-features",
+          "--no-run",
+          "--message-format=json",
+        ],
+      },
+      {
+        name: "tools-yaml-disabled-list",
+        success: true,
+        command: [
+          executable,
+          TOOLS_YAML_DISABLED_TEST,
+          "--exact",
+          ...LIBTEST_LIST_ARGS,
+        ],
+      },
+      {
+        name: "tools-yaml-disabled-test",
+        success: true,
+        command: [
+          executable,
+          TOOLS_YAML_DISABLED_TEST,
+          "--exact",
+          "--format",
+          "pretty",
+        ],
+      },
+    ],
+  };
+  return {
+    context,
+    report,
+    output,
+    checkout: report.checkout,
+    records,
+    executable,
+    listing,
+    stdout,
+    raw,
+  };
+}
+const checkYamlIntake = (f) =>
+  validateToolsYamlDisabledCollectedExecution(
+    f.context,
+    f.report,
+    f.output,
+    f.checkout,
+  );
+
+test("own YAML-disabled compiler evidence validates independently while primary tools remains pending", () => {
+  const f = yamlIntakeFixture();
+  assert.equal(
+    f.context.manifest.obligations.find(
+      (o) => o.id === "linux-tools-lib-kiki-tools",
+    ).evidence.state,
+    "pending",
+  );
+  assert.deepEqual(checkYamlIntake(f), {
+    configuration: "linux-tools-yaml-disabled",
+    execution: "valid",
+    laneQualified: false,
+  });
+  f.context.manifest.obligations.find(
+    (o) => o.id === "linux-tools-yaml-disabled",
+  ).evidence = {
+    state: "pending",
+    reason: "Synthetic admission not yet accepted",
+  };
+  assert.deepEqual(checkYamlIntake(f), {
+    configuration: "linux-tools-yaml-disabled",
+    execution: "pending",
+    laneQualified: false,
+  });
+  f.raw("test", f.stdout.replace("... ok", "... FAILED"));
+  assert.throws(() => checkYamlIntake(f));
+});
+
+for (const [name, change] of [
+  [
+    "stale checkout",
+    (f) => {
+      f.report.checkout = "c".repeat(40);
+    },
+  ],
+  [
+    "wrong platform",
+    (f) => {
+      f.report.runner.platform = "darwin";
+    },
+  ],
+  [
+    "compiler wrapper",
+    (f) => {
+      f.report.compilerWrapper = "wrapper";
+    },
+  ],
+  [
+    "nonfresh target",
+    (f) => {
+      f.report.toolsYamlDisabled.compilerTargetInitiallyEmpty = false;
+    },
+  ],
+  [
+    "missing context",
+    (f) => {
+      f.records.splice(0, 1);
+      f.raw("build", encode(f.records));
+    },
+  ],
+  [
+    "extra context",
+    (f) => {
+      f.records.splice(0, 0, f.records[0]);
+      f.raw("build", encode(f.records));
+    },
+  ],
+  [
+    "duplicate raw context",
+    (f) => {
+      f.records[0] = structuredClone(f.records[1]);
+      f.raw("build", encode(f.records));
+    },
+  ],
+  [
+    "primary build substituted",
+    (f) => {
+      f.raw("build", encode(coverageFixture().records));
+    },
+  ],
+  [
+    "incomplete build",
+    (f) => {
+      f.records.pop();
+      f.raw("build", encode(f.records));
+    },
+  ],
+  [
+    "changed DCS contexts",
+    (f) => {
+      f.records.find((r) => r.features?.includes("scenario-yaml")).features =
+        [];
+      f.raw("build", encode(f.records));
+    },
+  ],
+  [
+    "nonempty tools features",
+    (f) => {
+      f.records.find((r) => r.profile?.test).features = ["scenario-yaml"];
+      f.raw("build", encode(f.records));
+    },
+  ],
+  [
+    "changed hardware feature",
+    (f) => {
+      f.records[0].features = ["audio-hardware"];
+      f.raw("build", encode(f.records));
+    },
+  ],
+  [
+    "changed declared source",
+    (f) => {
+      f.records.find((r) => r.profile?.test).target.src_path += "-other";
+      f.raw("build", encode(f.records));
+    },
+  ],
+  [
+    "changed compiler receipt",
+    (f) => {
+      f.report.toolsYamlDisabled.compiler.executable += "-other";
+    },
+  ],
+  [
+    "binary changed after tests",
+    (f) => {
+      writeFileSync(f.executable, "changed");
+    },
+  ],
+  [
+    "nonregular executable",
+    (f) => {
+      rmSync(f.executable);
+      mkdirSync(f.executable);
+    },
+  ],
+  [
+    "symlink executable",
+    (f) => {
+      const other = f.executable + "-real";
+      writeFileSync(other, readFileSync(f.executable));
+      rmSync(f.executable);
+      symlinkSync(other, f.executable);
+    },
+  ],
+  [
+    "wrong owned target",
+    (f) => {
+      f.report.toolsYamlDisabled.compilerTarget = f.output;
+    },
+  ],
+  [
+    "wrong command selection",
+    (f) => {
+      f.report.steps[0].command.push("--features", "scenario-yaml");
+    },
+  ],
+  [
+    "wrong command order",
+    (f) => {
+      f.report.steps.reverse();
+    },
+  ],
+  [
+    "failed command",
+    (f) => {
+      f.report.steps[1].success = false;
+    },
+  ],
+  [
+    "missing command",
+    (f) => {
+      f.report.steps.pop();
+    },
+  ],
+  [
+    "duplicate command",
+    (f) => {
+      f.report.steps.push(f.report.steps[0]);
+    },
+  ],
+  [
+    "missing raw log",
+    (f) => {
+      rmSync(join(f.output, "tools-yaml-disabled-list.stdout.log"));
+    },
+  ],
+  [
+    "empty singleton",
+    (f) => {
+      f.raw("list", "0 tests, 0 benchmarks\n");
+    },
+  ],
+  [
+    "ignored singleton",
+    (f) => {
+      f.raw(
+        "test",
+        f.stdout
+          .replace("... ok", "... ignored")
+          .replace(
+            "1 passed; 0 failed; 0 ignored",
+            "0 passed; 0 failed; 1 ignored",
+          ),
+      );
+    },
+  ],
+  [
+    "failed singleton",
+    (f) => {
+      f.raw("test", f.stdout.replace("... ok", "... FAILED"));
+    },
+  ],
+  [
+    "forged inventory",
+    (f) => {
+      f.report.toolsYamlDisabled.inventory = ["other"];
+    },
+  ],
+  [
+    "forged outcome",
+    (f) => {
+      f.report.toolsYamlDisabled.outcomes[TOOLS_YAML_DISABLED_TEST] = "ignored";
+    },
+  ],
+]) {
+  test(`YAML-disabled intake rejects ${name}`, (t) => {
+    const f = yamlIntakeFixture();
+    try {
+      change(f);
+    } catch (error) {
+      if (
+        name === "symlink executable" &&
+        process.platform === "win32" &&
+        error.code === "EPERM"
+      ) {
+        t.skip("Windows host does not permit creating a file symlink");
+        return;
+      }
+      throw error;
+    }
+    assert.throws(() => checkYamlIntake(f));
+  });
+}

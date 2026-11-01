@@ -454,11 +454,26 @@ identities are retained as inventory provenance, not current execution receipts.
 The primary gate still requires all 16 suites, 20 targets, 36 contexts and 1,989
 members, including the pending 148-member tools library; a 15-suite substitute
 cannot qualify it. Captured-VAICOM acceptance remains pending with no exclusion.
-The adapter calls the existing execution validator only when both primary and
-supplemental obligations have inventory evidence. The exact runtime test remains
+The adapter admits each configuration to the existing execution validator
+independently. `report.portableValidation` records the primary and fallback
+results separately: accepted fallback evidence can validate while the complete
+primary remains pending on tools. Every existing fixed-selection and same-binary
+check still runs before admission; malformed fallback evidence fails collection
+even when primary inventory is pending. The exact runtime test remains
 ignored in the primary suite and mandatory in the separately authenticated
 supplement, bound to the same executable bytes and compilation identity. Neither
 that split nor the separate approved GUI exclusion grants execution credit.
+
+`report.toolsYamlDisabled.validation` records the independently admitted disabled
+configuration. Its private producer intake reads that invocation's own raw build,
+list and test logs while the actual binary exists, checks all nine unique compiler
+contexts against locked metadata and the shared configuration, and binds the
+checkout, successful ordered commands, fresh owned target and executable hash.
+It derives actual feature contexts from compiler output rather than copying
+expectations. Missing, duplicate or changed contexts and incomplete or ignored
+singleton execution fail. These collector-local diagnostics do not change the
+shared validation API, the two-unit `sourceValidation` result, collection
+completion or the always-false lane qualification status.
 
 Reports under `target/ci/linux-portable-*/` always have `laneQualified:false`.
 Collection does not independently accept new inventory, discharge unresolved
