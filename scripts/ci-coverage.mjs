@@ -50,6 +50,15 @@ const featureKey = (v) => `${targetKey(v)}/${v.context}`;
 const digest = (v) =>
   createHash("sha256").update(JSON.stringify(v)).digest("hex");
 
+// One reviewed test-only addition from 26fbb25d. The imported 223-test receipt
+// remains immutable historical evidence; this exact source supplement defines
+// current membership without relabeling that receipt as a newer native run.
+const APPLE_MEDIA_TEST_ADDITION = Object.freeze({
+  name: "native_media::tests::raw_packet_queue_reports_loss_when_worker_is_held",
+  source: "crates/kiki-desktop/src/native_media.rs",
+  sha256: "814df11a4024a47c138481068cb8d6a408519f3058dc4d0a219d33f5122d764e",
+});
+
 // Consume Cargo's actual compiler records, preserving test vs dependency/build
 // contexts. `--no-default-features` is not transitive-feature evidence.
 export function collectWorkspaceFeatures(messages, metadata) {
@@ -438,10 +447,34 @@ export function validateOwnership(manifest, metadata, nativeSources) {
         );
       }
       strings(o.requiredFamilies, true);
+      let historicalTests = o.expectedTests;
+      if (o.id === "apple-macos-desktop-tests") {
+        assert(
+          o.expectedTests.includes(APPLE_MEDIA_TEST_ADDITION.name),
+          "Missing reviewed Apple desktop test addition",
+        );
+        assert.equal(
+          createHash("sha256")
+            .update(
+              readFileSync(
+                resolve(
+                  metadata.workspace_root,
+                  APPLE_MEDIA_TEST_ADDITION.source,
+                ),
+              ),
+            )
+            .digest("hex"),
+          APPLE_MEDIA_TEST_ADDITION.sha256,
+          "Changed reviewed Apple desktop source",
+        );
+        historicalTests = o.expectedTests.filter(
+          (name) => name !== APPLE_MEDIA_TEST_ADDITION.name,
+        );
+      }
       assert.equal(
         o.evidence.selectionSha256,
         digest({
-          expectedTests: o.expectedTests,
+          expectedTests: historicalTests,
           requiredFamilies: o.requiredFamilies,
         }),
         "Changed expected test selection without reviewed inventory identity",

@@ -30,6 +30,11 @@ for (const a of fixture.compilerArtifacts) {
 }
 
 const checkout = "a".repeat(40); // Synthetic forwarding variant.
+// Explicit synthetic current membership; historical fixture remains unchanged.
+const mediaAddition =
+  "native_media::tests::raw_packet_queue_reports_loss_when_worker_is_held";
+fixture.inventory.push(mediaAddition);
+fixture.outcomes[mediaAddition] = "ok";
 function evidence() {
   return {
     args: [...desktopTestBuildArgs],
@@ -54,7 +59,7 @@ function check(actual = evidence(), expected = checkout, ownership = context) {
   return validateDesktopCoverage(ownership, actual, expected);
 }
 
-test("real guard accepts explicit synthetic forwarding variant only as partial desktop-test evidence", () => {
+test("real guard accepts synthetic current membership and forwarding only as partial desktop-test evidence", () => {
   const result = check();
   assert.deepEqual(result.guard, {
     configuration: "apple-macos-desktop-tests",
