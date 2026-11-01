@@ -670,9 +670,18 @@ impl RuntimeWiring {
 
         let session_timeout_secs =
             crate::settings::resolve_speech_session_timeout_secs(&saved_settings);
+        #[cfg(feature = "audio-hardware")]
         let audio_rx_16k = audio_capture
             .take_chunk_receiver_16k()
             .expect("AudioCapture must provide a 16 kHz chunk receiver");
+        // NullAudioCapture intentionally has no stream. A closed receiver lets
+        // the actor disable its local-audio select branch while preserving its
+        // control/remote-audio channels and explicit shutdown.
+        #[cfg(not(feature = "audio-hardware"))]
+        let audio_rx_16k = audio_capture.take_chunk_receiver_16k().unwrap_or_else(|| {
+            let (_tx, rx) = mpsc::channel(1);
+            rx
+        });
         let speech_handle = Arc::new(SpeechHandle::new(
             orchestrator,
             Arc::clone(&grammar_manager),
@@ -1645,6 +1654,42 @@ mod tests {
         let msg = ui_msg.unwrap();
         assert!(msg.starts_with("[Speech Offline]"));
         assert!(msg.contains("Speech backend unavailable"));
+    }
+
+    #[test]
+    #[cfg(not(feature = "audio-hardware"))]
+    fn speech_pipeline_without_capture_keeps_control_and_shutdown_available() {
+        let rt = test_runtime();
+        let workspace = test_workspace_path();
+        let private = tempfile::tempdir().expect("private speech environment");
+        let env_file = private.path().join(".env");
+        std::fs::write(&env_file, "").expect("empty private environment");
+        let capture = Arc::new(AudioCapture::new());
+        assert!(capture.take_chunk_receiver_16k().is_none());
+        let pipeline = RuntimeWiring::build_stage_speech_pipeline(
+            rt.handle(),
+            &workspace.join("contracts/intents"),
+            &workspace,
+            &capture,
+            None,
+            &env_file,
+        )
+        .expect("disabled local capture must not prevent runtime startup");
+        assert!(!pipeline.speech_handle.is_session_active());
+        let health = rt
+            .block_on(async {
+                tokio::time::timeout(
+                    Duration::from_secs(5),
+                    pipeline.speech_handle.health_check(),
+                )
+                .await
+            })
+            .expect("speech actor should respond without a local capture stream");
+        assert!(!matches!(health, Err(SpeechError::ActorOffline)));
+        rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), pipeline.speech_handle.shutdown()).await
+        })
+        .expect("speech actor should shut down without a local capture stream");
     }
 
     // ── Subsystem smoke tests ───────────────────────────────────────────────
