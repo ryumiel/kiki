@@ -914,7 +914,71 @@
           "requiredFeatures": []
         }
       ],
-      "resolvedWorkspaceFeatures": null
+      "resolvedWorkspaceFeatures": [
+        {
+          "package": "kiki-api",
+          "kind": ["lib"],
+          "name": "kiki_api",
+          "context": "build",
+          "features": []
+        },
+        {
+          "package": "kiki-core",
+          "kind": ["lib"],
+          "name": "kiki_core",
+          "context": "build",
+          "features": []
+        },
+        {
+          "package": "kiki-dcs",
+          "kind": ["custom-build"],
+          "name": "build-script-build",
+          "context": "build",
+          "features": ["default", "scenario-yaml"]
+        },
+        {
+          "package": "kiki-dcs",
+          "kind": ["lib"],
+          "name": "kiki_dcs",
+          "context": "build",
+          "features": ["default", "scenario-yaml"]
+        },
+        {
+          "package": "kiki-runtime",
+          "kind": ["lib"],
+          "name": "kiki_runtime",
+          "context": "build",
+          "features": []
+        },
+        {
+          "package": "kiki-speech",
+          "kind": ["custom-build"],
+          "name": "build-script-build",
+          "context": "build",
+          "features": []
+        },
+        {
+          "package": "kiki-speech",
+          "kind": ["lib"],
+          "name": "kiki_speech",
+          "context": "build",
+          "features": []
+        },
+        {
+          "package": "kiki-test-util",
+          "kind": ["lib"],
+          "name": "kiki_test_util",
+          "context": "build",
+          "features": []
+        },
+        {
+          "package": "kiki-tools",
+          "kind": ["lib"],
+          "name": "kiki_tools",
+          "context": "test",
+          "features": []
+        }
+      ]
     },
     {
       "id": "apple-macos-products",
@@ -1357,10 +1421,22 @@
         "tests::test_tray_functional_without_dbus",
         "tests::test_is_wsl_smoke"
       ],
-      "requiredFamilies": [],
+      "requiredFamilies": [
+        "tests::test_wsl_detection_microsoft",
+        "tests::test_wsl_detection_wsl",
+        "tests::test_wsl_detection_native",
+        "tests::test_wsl_detection_empty",
+        "tests::test_tray_functional_with_dbus",
+        "tests::test_tray_functional_without_dbus",
+        "tests::test_is_wsl_smoke"
+      ],
       "evidence": {
-        "state": "pending",
-        "reason": "Standalone existing source unit suite; actual Linux rustc test execution remains #385 work, not GUI qualification."
+        "state": "inventory",
+        "url": "https://github.com/ryumiel/kiki/actions/runs/41286716242",
+        "sourceHead": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "checkout": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "reportSha256": "ee7ea831e000321051b2d6839f720957bf7adabac2bf623d8cab7cd4e15b5c29",
+        "selectionSha256": "ac7e46bd780bfc45eafe139d3d2ba94a0006c1d928f4f94900d05eae3b9a34c3"
       }
     },
     {
@@ -1382,10 +1458,20 @@
         "tests::invalid_utf8_is_error",
         "tests::dangling_symlink_is_error"
       ],
-      "requiredFamilies": [],
+      "requiredFamilies": [
+        "tests::missing_path_is_absent",
+        "tests::existing_text_is_preserved",
+        "tests::unreadable_path_is_error",
+        "tests::invalid_utf8_is_error",
+        "tests::dangling_symlink_is_error"
+      ],
       "evidence": {
-        "state": "pending",
-        "reason": "Approved narrower Linux boundary: actual production bootstrap_file filesystem-read decision via std-only scripts/bootstrap-file-tests.rs. Existing complete BootstrapState tests remain unchanged on desktop platforms; no Linux parsing, projection or persistence execution credit. Actual Linux source execution remains required."
+        "state": "inventory",
+        "url": "https://github.com/ryumiel/kiki/actions/runs/41286716242",
+        "sourceHead": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "checkout": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "reportSha256": "ee7ea831e000321051b2d6839f720957bf7adabac2bf623d8cab7cd4e15b5c29",
+        "selectionSha256": "d47d307127ed94d0064d5211aa1bf84c696cf0dd6cee34fb844b07814d97b098"
       }
     },
     {
@@ -1883,8 +1969,12 @@
         "server::tests::bound_listener_stays_reserved_through_server_handoff"
       ],
       "evidence": {
-        "state": "pending",
-        "reason": "Independently assessed fixed collection inventory prepared for source review; future current-source qualification and adapter review remain pending. Collection41286716242 is not accepted against its own derived expectations."
+        "state": "inventory",
+        "url": "https://github.com/ryumiel/kiki/actions/runs/41286716242",
+        "sourceHead": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "checkout": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "reportSha256": "ee7ea831e000321051b2d6839f720957bf7adabac2bf623d8cab7cd4e15b5c29",
+        "selectionSha256": "b1de0b8fb3b7bd27287a79fed649bdd4958781ff4a66fbde4dfd86a191e123e4"
       }
     },
     {
@@ -1909,8 +1999,12 @@
       ],
       "requiredFamilies": ["test_stream_broadcaster_monotonic_seq"],
       "evidence": {
-        "state": "pending",
-        "reason": "Independently assessed fixed collection inventory prepared for source review; future current-source qualification and adapter review remain pending. Collection41286716242 is not accepted against its own derived expectations."
+        "state": "inventory",
+        "url": "https://github.com/ryumiel/kiki/actions/runs/41286716242",
+        "sourceHead": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "checkout": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "reportSha256": "ee7ea831e000321051b2d6839f720957bf7adabac2bf623d8cab7cd4e15b5c29",
+        "selectionSha256": "6eb9cbcc488f74c39e3a51fac102852cb0e356302b0e2334707c2bb80562eb85"
       }
     },
     {
@@ -2246,8 +2340,12 @@
         "paths::tests::resolves_platform_installed_fallback"
       ],
       "evidence": {
-        "state": "pending",
-        "reason": "Independently assessed fixed collection inventory prepared for source review; future current-source qualification and adapter review remain pending. Collection41286716242 is not accepted against its own derived expectations."
+        "state": "inventory",
+        "url": "https://github.com/ryumiel/kiki/actions/runs/41286716242",
+        "sourceHead": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "checkout": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "reportSha256": "ee7ea831e000321051b2d6839f720957bf7adabac2bf623d8cab7cd4e15b5c29",
+        "selectionSha256": "29838c37deff2e5dbad9079075491ba0b8e3141d31241db6d9d970dd4cfc4470"
       }
     },
     {
@@ -2748,8 +2846,12 @@
         "dcs_bios::checkpoint::tests::test_all_checkpoints_pass"
       ],
       "evidence": {
-        "state": "pending",
-        "reason": "Independently assessed fixed collection inventory prepared for source review; future current-source qualification and adapter review remain pending. Collection41286716242 is not accepted against its own derived expectations."
+        "state": "inventory",
+        "url": "https://github.com/ryumiel/kiki/actions/runs/41286716242",
+        "sourceHead": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "checkout": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "reportSha256": "ee7ea831e000321051b2d6839f720957bf7adabac2bf623d8cab7cd4e15b5c29",
+        "selectionSha256": "9d780ba6ab3a3cdc4d87d065b4d129d0447039b61f0b97b42bc6b0b83dc9e37f"
       }
     },
     {
@@ -2775,8 +2877,12 @@
       ],
       "requiredFamilies": ["test_all_commands_are_verified"],
       "evidence": {
-        "state": "pending",
-        "reason": "Independently assessed fixed collection inventory prepared for source review; future current-source qualification and adapter review remain pending. Collection41286716242 is not accepted against its own derived expectations."
+        "state": "inventory",
+        "url": "https://github.com/ryumiel/kiki/actions/runs/41286716242",
+        "sourceHead": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "checkout": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "reportSha256": "ee7ea831e000321051b2d6839f720957bf7adabac2bf623d8cab7cd4e15b5c29",
+        "selectionSha256": "48f50c9d6bd5d74e658c08ded5600f9bc2bea75b1ed248c374ac73257d7d13c2"
       }
     },
     {
@@ -2813,8 +2919,12 @@
         "concurrent_fixtures_capture_only_their_own_packets"
       ],
       "evidence": {
-        "state": "pending",
-        "reason": "Independently assessed fixed collection inventory prepared for source review; future current-source qualification and adapter review remain pending. Collection41286716242 is not accepted against its own derived expectations."
+        "state": "inventory",
+        "url": "https://github.com/ryumiel/kiki/actions/runs/41286716242",
+        "sourceHead": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "checkout": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "reportSha256": "ee7ea831e000321051b2d6839f720957bf7adabac2bf623d8cab7cd4e15b5c29",
+        "selectionSha256": "1aeae15ac5d668d80d0850a04bc85444094e5e3b3faa4c17d6fab27acd363e17"
       }
     },
     {
@@ -2850,8 +2960,12 @@
         "tests::normal_lifecycle_supports_sync_blocking_and_async_wait"
       ],
       "evidence": {
-        "state": "pending",
-        "reason": "Independently assessed fixed collection inventory prepared for source review; future current-source qualification and adapter review remain pending. Collection41286716242 is not accepted against its own derived expectations."
+        "state": "inventory",
+        "url": "https://github.com/ryumiel/kiki/actions/runs/41286716242",
+        "sourceHead": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "checkout": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "reportSha256": "ee7ea831e000321051b2d6839f720957bf7adabac2bf623d8cab7cd4e15b5c29",
+        "selectionSha256": "512defd167c462bf1d8496c384324b600418d0680bb7a2878e0864d46552dfcc"
       }
     },
     {
@@ -3306,8 +3420,12 @@
         "supervisor::process::tests::test_process_cleanup_kills_group"
       ],
       "evidence": {
-        "state": "pending",
-        "reason": "Independently assessed fixed collection inventory prepared for source review; future current-source qualification and adapter review remain pending. Collection41286716242 is not accepted against its own derived expectations."
+        "state": "inventory",
+        "url": "https://github.com/ryumiel/kiki/actions/runs/41286716242",
+        "sourceHead": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "checkout": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "reportSha256": "ee7ea831e000321051b2d6839f720957bf7adabac2bf623d8cab7cd4e15b5c29",
+        "selectionSha256": "44a7d01c19d27525bfe2fdded2f89b94ccd3b126f0e28a386dc30325a5e5161f"
       }
     },
     {
@@ -3737,8 +3855,12 @@
         "actor::tests::health_check_after_shutdown_returns_error"
       ],
       "evidence": {
-        "state": "pending",
-        "reason": "Independently assessed fixed collection inventory prepared for source review; future current-source qualification and adapter review remain pending. Collection41286716242 is not accepted against its own derived expectations."
+        "state": "inventory",
+        "url": "https://github.com/ryumiel/kiki/actions/runs/41286716242",
+        "sourceHead": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "checkout": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "reportSha256": "ee7ea831e000321051b2d6839f720957bf7adabac2bf623d8cab7cd4e15b5c29",
+        "selectionSha256": "ba2b826feebc73b1ca65bdc70b4fbd19618fe79e3c65ab25dc59af65b18a29c8"
       }
     },
     {
@@ -3764,8 +3886,12 @@
       ],
       "requiredFamilies": ["accepts_non_pointer_prefixes"],
       "evidence": {
-        "state": "pending",
-        "reason": "Independently assessed fixed collection inventory prepared for source review; future current-source qualification and adapter review remain pending. Collection41286716242 is not accepted against its own derived expectations."
+        "state": "inventory",
+        "url": "https://github.com/ryumiel/kiki/actions/runs/41286716242",
+        "sourceHead": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "checkout": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "reportSha256": "ee7ea831e000321051b2d6839f720957bf7adabac2bf623d8cab7cd4e15b5c29",
+        "selectionSha256": "753a8e8df68974aa15096948ceb8e52f498fd639a3604121bac4d729b353110f"
       }
     },
     {
@@ -3790,8 +3916,12 @@
         "env::tests::restores_absence_when_originally_unset"
       ],
       "evidence": {
-        "state": "pending",
-        "reason": "Independently assessed fixed collection inventory prepared for source review; future current-source qualification and adapter review remain pending. Collection41286716242 is not accepted against its own derived expectations."
+        "state": "inventory",
+        "url": "https://github.com/ryumiel/kiki/actions/runs/41286716242",
+        "sourceHead": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "checkout": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "reportSha256": "ee7ea831e000321051b2d6839f720957bf7adabac2bf623d8cab7cd4e15b5c29",
+        "selectionSha256": "7de7b33a03d4ea07d632e6b550482477fd260d1f58e0afb4bcc913a49cf7cc63"
       }
     },
     {
@@ -3825,8 +3955,12 @@
       ],
       "requiredFamilies": ["tests::command_blocked_result_formats_file_states"],
       "evidence": {
-        "state": "pending",
-        "reason": "Independently assessed fixed collection inventory prepared for source review; future current-source qualification and adapter review remain pending. Collection41286716242 is not accepted against its own derived expectations."
+        "state": "inventory",
+        "url": "https://github.com/ryumiel/kiki/actions/runs/41286716242",
+        "sourceHead": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "checkout": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "reportSha256": "ee7ea831e000321051b2d6839f720957bf7adabac2bf623d8cab7cd4e15b5c29",
+        "selectionSha256": "31b9330942b57188d4a3cfa33be4a0a5089c1659cab8972dfa9366ca2585c32d"
       }
     },
     {
@@ -3902,8 +4036,12 @@
         "gauge::tests::format_reading_human_contains_fields"
       ],
       "evidence": {
-        "state": "pending",
-        "reason": "Independently assessed fixed collection inventory prepared for source review; future current-source qualification and adapter review remain pending. Collection41286716242 is not accepted against its own derived expectations."
+        "state": "inventory",
+        "url": "https://github.com/ryumiel/kiki/actions/runs/41286716242",
+        "sourceHead": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "checkout": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "reportSha256": "ee7ea831e000321051b2d6839f720957bf7adabac2bf623d8cab7cd4e15b5c29",
+        "selectionSha256": "f51e449c1436b4e4081d8a5359963c5d39f68b86d70f60f5479f4da50a260f1a"
       }
     },
     {
@@ -4116,8 +4254,12 @@
       ],
       "requiredFamilies": ["test_error_handling_invalid_backup_dir"],
       "evidence": {
-        "state": "pending",
-        "reason": "Independently assessed fixed collection inventory prepared for source review; future current-source qualification and adapter review remain pending. Collection41286716242 is not accepted against its own derived expectations."
+        "state": "inventory",
+        "url": "https://github.com/ryumiel/kiki/actions/runs/41286716242",
+        "sourceHead": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "checkout": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "reportSha256": "ee7ea831e000321051b2d6839f720957bf7adabac2bf623d8cab7cd4e15b5c29",
+        "selectionSha256": "a9e6a2ccf849ef72f6b3a8d00f30d9392808ce5086eeaf6ccf23ad012f96e2ba"
       }
     },
     {
@@ -4147,8 +4289,12 @@
         "unsupported_direct_intents_report_failure_in_both_clis"
       ],
       "evidence": {
-        "state": "pending",
-        "reason": "Independently assessed fixed collection inventory prepared for source review; future current-source qualification and adapter review remain pending. Collection41286716242 is not accepted against its own derived expectations."
+        "state": "inventory",
+        "url": "https://github.com/ryumiel/kiki/actions/runs/41286716242",
+        "sourceHead": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "checkout": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "reportSha256": "ee7ea831e000321051b2d6839f720957bf7adabac2bf623d8cab7cd4e15b5c29",
+        "selectionSha256": "21067b9853fc103c5bbdbd0711a3af51a079784ac4e15e5a0c1c4cc0d2ec9b49"
       }
     },
     {
@@ -4211,7 +4357,7 @@
         "requiredFeatures": []
       },
       "sourceAnchors": [],
-      "featureOwners": [],
+      "featureOwners": ["kiki-dcs/default", "kiki-dcs/scenario-yaml"],
       "expectedTests": [
         "live_test::expectations::tests::test_load_expectations_disabled"
       ],
@@ -4219,8 +4365,12 @@
         "live_test::expectations::tests::test_load_expectations_disabled"
       ],
       "evidence": {
-        "state": "pending",
-        "reason": "Separate no-default tools library invocation must execute the exact disabled YAML test with tools features empty. Primary portable tests enable tools YAML; actual Linux collection and independent acceptance remain pending."
+        "state": "inventory",
+        "url": "https://github.com/ryumiel/kiki/actions/runs/41286716242",
+        "sourceHead": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "checkout": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "reportSha256": "ee7ea831e000321051b2d6839f720957bf7adabac2bf623d8cab7cd4e15b5c29",
+        "selectionSha256": "10294b1ff77fe10c3e6b74633554e08e0022394ceab5d71213cde37561c88539"
       }
     },
     {
@@ -4248,8 +4398,12 @@
         "rio_audio_sender::tests::fallback_authenticated_sender_reaches_real_rio_transport"
       ],
       "evidence": {
-        "state": "pending",
-        "reason": "Mandatory separate exact --ignored --exact fallback execution from the same primary runtime executable/checkout/features. Fixed singleton only; pending acceptance and current-source validation, no new build or primary-suite credit."
+        "state": "inventory",
+        "url": "https://github.com/ryumiel/kiki/actions/runs/41286716242",
+        "sourceHead": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "checkout": "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+        "reportSha256": "ee7ea831e000321051b2d6839f720957bf7adabac2bf623d8cab7cd4e15b5c29",
+        "selectionSha256": "6a5809acf0e512a95e7c097db9c84a8e04b5ad4754d32ea104c78c6df5bff1ef"
       }
     }
   ],
@@ -4281,6 +4435,14 @@
       "reason": "Actual Linux Tauri tray registration, window visibility/focus and D-Bus GUI effects are explicitly outside portable qualification. Additional production startup-helper extraction is deferred.",
       "alternativeEvidence": "None for these Linux GUI effects. Existing platform predicates and filesystem-only bootstrap assertions, and Windows/macOS native proof, retain only their own coverage.",
       "revisit": "Renew explicit owner review for Linux GUI support/qualification, a changed source/region or any new Linux behavior in this file; no implicit scope expansion or native success."
+    },
+    {
+      "obligation": "linux-runtime-lib-kiki-runtime",
+      "test": "rio_audio_sender::tests::fallback_authenticated_sender_reaches_real_rio_transport",
+      "owner": "github:ryumiel/kiki#385 inventory and runtime fallback owner",
+      "reason": "Existing primary ignored integration is required separately from the exact same primary runtime executable; primary ignored status is retained.",
+      "alternativeEvidence": "Mandatory separately authenticated exact --ignored --exact pass bound to same checkout, executable SHA256, target and features; omission/failure is not accepted.",
+      "revisit": "Fallback protocol/prerequisites, source/toolchain/features, binary identity or orchestration changes."
     }
   ],
   "appleLane": {

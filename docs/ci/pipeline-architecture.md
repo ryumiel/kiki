@@ -434,9 +434,10 @@ filtered run fails. This preserves the disabled branch while primary tools YAML
 unit tests and all four VAICOM live-test integration cases execute with YAML.
 The feature-dependent positive cases replace the disabled case in the primary
 library harness; the separate exact run retains that negative branch. Both
-configurations remain pending actual Linux collection and independent inventory
-acceptance. Normal build defaults, production loaders and hardware exclusions
-remain unchanged.
+configurations require separately authenticated current Linux execution. Fixed
+inventory and the disabled selection's compiler contexts have been independently
+accepted; the primary tools library and captured compatibility remain pending.
+Normal build defaults, production loaders and hardware exclusions remain unchanged.
 
 The collector checks the frozen 20-target, 36-compiler-context selection before
 adapting the 16 nonempty Rust suites. The other four harnesses must remain empty
@@ -444,20 +445,26 @@ and retain compile-only diagnostics without test execution credit. Missing,
 extra, duplicate or changed membership fails collection. The primary runtime
 fallback remains ignored; a separate exact ignored-test invocation must pass
 using the same executable bytes, checkout, target and compiler features. Its
-pending supplemental configuration retains the primary compilation contexts
+supplemental configuration retains the primary compilation contexts
 without claiming another build or adding a primary suite.
 
-These fixed checks do not turn pending expectations into accepted inventory.
+The manifest accepts 19 fixed inventory/family records and nine compiler contexts
+for the YAML-disabled selection. Their historical source, checkout and report
+identities are retained as inventory provenance, not current execution receipts.
+The primary gate still requires all 16 suites, 20 targets, 36 contexts and 1,989
+members, including the pending 148-member tools library; a 15-suite substitute
+cannot qualify it. Captured-VAICOM acceptance remains pending with no exclusion.
 The adapter calls the existing execution validator only when both primary and
-supplemental obligations have inventory evidence. Captured-VAICOM acceptance
-remains pending. The explicit Linux GUI source exclusion below is a separate
-approved scope boundary; recording fixed expectations grants no execution credit.
+supplemental obligations have inventory evidence. The exact runtime test remains
+ignored in the primary suite and mandatory in the separately authenticated
+supplement, bound to the same executable bytes and compilation identity. Neither
+that split nor the separate approved GUI exclusion grants execution credit.
 
 Reports under `target/ci/linux-portable-*/` always have `laneQualified:false`.
-Collection does not establish fixed accepted inventory, discharge unresolved
+Collection does not independently accept new inventory, discharge unresolved
 native-source ownership or promote a required job. Existing `platform.rs` tests
 prove their own assertions; they do not exercise desktop bootstrap configuration,
-tray/window effects or native client transport. The separate pending
+tray/window effects or native client transport. The separate
 `linux-bootstrap-file` obligation compiles `scripts/bootstrap-file-tests.rs`,
 which imports the actual private production `bootstrap_file.rs` module. Its five
 Linux tests cover confirmed absence, preserved text, unreadable paths, invalid
@@ -466,8 +473,8 @@ only the filesystem-read decision used by `bootstrap::read_mode`; it supplies no
 Linux `BootstrapState` parsing, projection or persistence execution credit. The
 existing full bootstrap tests remain unchanged for desktop test runs. Collection
 records source and harness hashes and exact list/outcomes for both source suites;
-neither pending source obligation is qualified by collection. Current-source Linux execution
-and independent inventory/native-boundary review remain necessary before a
+inventory acceptance alone does not qualify either source obligation. Current-source
+Linux execution and the remaining inventory/native-boundary review are necessary before a
 separate qualification can replace Windows coverage. Development profile
 lifecycles do not establish Linux release qualification. The separate Linux
 Release controller calls the same product producer and lifecycle APIs with
@@ -482,7 +489,7 @@ checkout, verifies the declared Rust release and Linux host/target, exact rustc
 arguments and successful command order, and checks executable hashes before and
 after raw listing/execution. Missing, changed or forged source, compiler, binary,
 membership or outcomes fail. The seven platform assertions and five filesystem
-assertions remain pending independently accepted inventory; none proves Tauri
+assertions have independently accepted fixed inventory; none proves Tauri
 GUI behavior or full BootstrapState parsing, projection or persistence.
 
 Actual Linux Tauri tray registration, window visibility/focus and D-Bus GUI
