@@ -2562,6 +2562,41 @@ mod tests {
     }
 
     #[test]
+    fn raw_packet_queue_reports_loss_when_worker_is_held() {
+        let _media_guard = TEST_MEDIA_LOCK.lock();
+        let (observed_tx, observed_rx) = std::sync::mpsc::sync_channel(1);
+        let (resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
+        *TEST_CAPTURE_EMPTY_HOOK.lock() = Some(CaptureEmptyHook {
+            observed: observed_tx,
+            resume: resume_rx,
+        });
+        let mut capture = CaptureSession::test_admitted(OP, "1", 24_000, 1).unwrap();
+        observed_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+        let callback = capture.callback();
+        for packet in 0..RAW_QUEUE_CHUNKS {
+            callback.on_samples(&[0.125; 211]);
+            assert!(
+                !capture.failed.load(Ordering::Acquire),
+                "early packet {packet}"
+            );
+        }
+        assert!(capture.frames.lock().is_empty());
+        callback.on_samples(&[0.125; 211]);
+        let failed = capture.failed.load(Ordering::Acquire);
+        let result = capture.drain(OP, "1");
+        resume_tx.send(()).unwrap();
+        let release = capture.release(OP, "1");
+        assert!(
+            failed,
+            "seventeenth valid callback must exceed held raw queue"
+        );
+        assert_eq!(result.err(), Some(MediaError::Loss));
+        assert_eq!(release.err(), Some(MediaError::Loss));
+    }
+
+    #[test]
     fn streaming_capture_matches_whole_conversion_across_device_rates() {
         let _media_guard = TEST_MEDIA_LOCK.lock();
         for (rate, channels) in [
@@ -2578,26 +2613,37 @@ mod tests {
             let mut reference = CaptureConversion::new(rate, channels).unwrap();
             reference.push_interleaved(&samples).unwrap();
             let reference = reference.finish().unwrap();
+            let (observed_tx, observed_rx) = std::sync::mpsc::sync_channel(1);
+            let (mut resume_tx, resume_rx) = std::sync::mpsc::sync_channel(1);
+            *TEST_CAPTURE_EMPTY_HOOK.lock() = Some(CaptureEmptyHook {
+                observed: observed_tx,
+                resume: resume_rx,
+            });
             let mut capture = CaptureSession::test_admitted(OP, "1", rate, channels).unwrap();
+            observed_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap();
             let mut streamed = Vec::new();
             for chunk in samples.chunks(211 * channels) {
+                // Install next empty-pop acknowledgement while worker is held at
+                // the prior empty pop. Publishing and resuming cannot race it.
+                let (next_observed_tx, next_observed_rx) = std::sync::mpsc::sync_channel(1);
+                let (next_resume_tx, next_resume_rx) = std::sync::mpsc::sync_channel(1);
+                *TEST_CAPTURE_EMPTY_HOOK.lock() = Some(CaptureEmptyHook {
+                    observed: next_observed_tx,
+                    resume: next_resume_rx,
+                });
                 capture.callback().on_samples(chunk);
-                // Synchronize publication without assuming worker scheduling.
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-                while capture.frames.lock().is_empty()
-                    && !capture.failed.load(Ordering::Acquire)
-                    && std::time::Instant::now() < deadline
-                {
-                    // Short chunks can legitimately produce no complete frame.
-                    if chunk.len() / channels < 480 * rate as usize / 24_000 {
-                        break;
-                    }
-                    thread::sleep(std::time::Duration::from_millis(1));
-                }
+                resume_tx.send(()).unwrap();
+                next_observed_rx
+                    .recv_timeout(std::time::Duration::from_secs(2))
+                    .unwrap();
+                assert!(!capture.failed.load(Ordering::Acquire), "rate={rate}");
                 streamed.extend(capture.drain(OP, "1").unwrap());
-                thread::sleep(std::time::Duration::from_millis(1));
+                resume_tx = next_resume_tx;
             }
             assert!(!streamed.is_empty(), "no held frames at rate={rate}");
+            resume_tx.send(()).unwrap();
             let final_audio = capture.release(OP, "1").unwrap();
             streamed.extend(final_audio.frames);
             assert_eq!(final_audio.final_samples, reference.final_samples);
