@@ -603,7 +603,7 @@ test("manual platforms cannot be selected or invoked by ordinary CI", () => {
     .split(",")
     .map((value) => value.trim());
   assert.deepEqual(gateNeeds, ["select", ...CODE_JOBS]);
-  assert.equal(CODE_JOBS.length, 8);
+  assert.equal(CODE_JOBS.length, 7);
   assert.match(ci, /cargo test --locked --workspace --verbose/);
   assert.match(ci, /runs-on: windows-2022/);
   for (const platform of ["apple", "windows"]) {
@@ -660,7 +660,7 @@ test("fixture custody and peer prebuild are independent of Windows and precede c
   const section = (name) =>
     ci.split(`\n  ${name}:`)[1].split(/\n {2}[a-z][a-z-]*:/)[0];
   const producer = section("unified-state-fixture");
-  assert.match(producer, /needs: \[select, hydrate-lfs\]/);
+  assert.match(producer, /needs: \[select\]/);
   const hydration = producer.indexOf(
     "uses: ./.github/actions/restore-lfs-cache",
   );
@@ -731,7 +731,7 @@ test("fixture custody and peer prebuild are independent of Windows and precede c
   const section = (name) =>
     ci.split(`\n  ${name}:`)[1].split(/\n {2}[a-z][a-z-]*:/)[0];
   const producer = section("unified-state-fixture");
-  assert.match(producer, /needs: \[select, hydrate-lfs\]/);
+  assert.match(producer, /needs: \[select\]/);
   const hydration = producer.indexOf(
     "uses: ./.github/actions/restore-lfs-cache",
   );

@@ -127,6 +127,9 @@ jobs:
           lfs: true
           submodules: recursive
           persist-credentials: false
+      - name: Verify prepared LFS assets
+        shell: bash
+        run: bash scripts/prepare-lfs-assets.sh
       - uses: ./.github/actions/setup-node
       - uses: ./.github/actions/setup-rust
       - name: Install locked controller dependencies

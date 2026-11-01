@@ -3,7 +3,6 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 export const CODE_JOBS = [
-  "hydrate-lfs",
   "style",
   "rust",
   "unified-state-fixture",
