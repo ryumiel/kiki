@@ -383,6 +383,21 @@ configurations remain pending actual Linux collection and independent inventory
 acceptance. Normal build defaults, production loaders and hardware exclusions
 remain unchanged.
 
+The collector checks the frozen 20-target, 36-compiler-context selection before
+adapting the 16 nonempty Rust suites. The other four harnesses must remain empty
+and retain compile-only diagnostics without test execution credit. Missing,
+extra, duplicate or changed membership fails collection. The primary runtime
+fallback remains ignored; a separate exact ignored-test invocation must pass
+using the same executable bytes, checkout, target and compiler features. Its
+pending supplemental configuration retains the primary compilation contexts
+without claiming another build or adding a primary suite.
+
+These fixed checks do not turn pending expectations into accepted inventory.
+The adapter calls the existing execution validator only when both primary and
+supplemental obligations have inventory evidence. Desktop Linux initialization
+and captured-VAICOM acceptance remain separate pending obligations; no exclusion
+is added by recording the frozen expectations.
+
 Reports under `target/ci/linux-portable-*/` always have `laneQualified:false`.
 Collection does not establish fixed accepted inventory, discharge unresolved
 native-source ownership or promote a required job. Existing `platform.rs` tests

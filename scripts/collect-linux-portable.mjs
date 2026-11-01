@@ -16,6 +16,7 @@ import { runOwnedCommand } from "./apple-command.mjs";
 import {
   collectWorkspaceFeatures,
   loadOwnership,
+  validateExecution,
   validateOwnership,
 } from "./ci-coverage.mjs";
 import {
@@ -370,6 +371,223 @@ export async function collectToolsYamlDisabled(run, metadata, target) {
   };
 }
 
+// Keep the existing exact fallback command bound to its primary executable.
+async function collectFallbackIntegration(run, runtime, checkout) {
+  const fallbackSha256 = sha256(readFileSync(runtime.executable));
+  assert.equal(
+    fallbackSha256,
+    runtime.executableSha256,
+    "Runtime changed before fallback",
+  );
+  const integration = parseOutcomes(
+    await run(
+      "fallback-integration",
+      runtime.executable,
+      [FALLBACK_INTEGRATION, "--ignored", "--exact", "--format", "pretty"],
+      90_000,
+    ),
+    [FALLBACK_INTEGRATION],
+  );
+  assert.equal(integration[FALLBACK_INTEGRATION], "ok");
+  assert.equal(
+    sha256(readFileSync(runtime.executable)),
+    fallbackSha256,
+    "Runtime changed during fallback",
+  );
+  return {
+    checkout,
+    cargoTarget: runtime.cargoTarget,
+    executable: runtime.executable,
+    executableSha256: fallbackSha256,
+    compilerFeatures: runtime.compiler.features,
+    test: FALLBACK_INTEGRATION,
+    outcomes: integration,
+  };
+}
+
+// Fixed Linux evidence adaptation only. The shared execution contract stays
+// closed; empty compiler harnesses never become execution obligations.
+function validatePortableCollectedExecution(
+  context,
+  report,
+  compiled,
+  checkout,
+) {
+  const configuration = context.manifest.configurations.find(
+    (c) => c.id === "linux-portable-coverage",
+  );
+  assert(configuration, "Missing frozen portable configuration");
+  assert.equal(configuration.cargoTargets.length, 20);
+  assert.equal(configuration.resolvedWorkspaceFeatures?.length, 36);
+  const obligations = context.manifest.obligations.filter(
+    (o) => o.configuration === configuration.id,
+  );
+  assert.equal(obligations.length, 16, "Expected fixed nonempty suites");
+  assert(obligations.every((o) => o.kind === "rust-tests" && o.cargoTarget));
+  const key = (t) => targetKey(t.package, t);
+  const expectedKeys = configuration.cargoTargets.map(key).sort();
+  const suiteKeys = obligations.map((o) => key(o.cargoTarget));
+  assert.equal(new Set(suiteKeys).size, 16, "Duplicate suite target");
+  assert(suiteKeys.every((k) => expectedKeys.includes(k)));
+  const selected = selectHarnesses(compiled, context.metadata);
+  assert.deepEqual(
+    selected.map((h) => key(h.cargoTarget)).sort(),
+    expectedKeys,
+  );
+  assert.deepEqual(
+    report.harnesses.map((h) => key(h.cargoTarget)).sort(),
+    expectedKeys,
+  );
+  // collectWorkspaceFeatures deliberately coalesces identical contexts for its
+  // other callers. This fixed evidence adapter must reject duplicate raw ones.
+  const members = new Set(context.metadata.workspace_members);
+  const contexts = compilerRecords(compiled).filter(
+    (a) => a.reason === "compiler-artifact" && members.has(a.package_id),
+  );
+  const contextKeys = contexts.map(
+    (a) =>
+      `${a.package_id}/${a.target.kind.join("+")}/${a.target.name}/${a.profile.test ? "test" : "build"}`,
+  );
+  assert.equal(contextKeys.length, 36, "Missing/extra raw compiler context");
+  assert.equal(new Set(contextKeys).size, 36, "Duplicate raw compiler context");
+  const features = collectWorkspaceFeatures(compiled, context.metadata);
+  assert.deepEqual(report.resolvedWorkspaceFeatures, features);
+  const suites = [];
+  for (const h of report.harnesses) {
+    const compiler = selected.find(
+      (s) => key(s.cargoTarget) === key(h.cargoTarget),
+    );
+    assert.equal(h.package, compiler.package);
+    assert.deepEqual(h.cargoTarget, compiler.cargoTarget);
+    assert.deepEqual(h.compiler, compiler.compiler);
+    assert.equal(h.executable, compiler.executable);
+    const obligation = obligations.find(
+      (o) => key(o.cargoTarget) === key(h.cargoTarget),
+    );
+    if (!obligation) {
+      assert.equal(h.classification, "compile-only-no-test-credit");
+      assert.deepEqual(h.inventory, []);
+      assert.deepEqual(Object.keys(h.outcomes), []);
+      continue;
+    }
+    assert.equal(h.classification, "test-execution");
+    assert.deepEqual(
+      Object.keys(h.outcomes).sort(),
+      [...h.inventory].sort(),
+      "Incomplete raw outcomes",
+    );
+    assert(
+      Object.values(h.outcomes).every((v) => v === "ok" || v === "ignored"),
+      "Failed raw outcome",
+    );
+    for (const family of obligation.requiredFamilies)
+      assert(
+        h.inventory.some((n) => n.startsWith(family) && h.outcomes[n] === "ok"),
+        "Missing successful fixed witness",
+      );
+    assert(h.inventory.length > 0, "Empty required suite");
+    assert.deepEqual(
+      [...h.inventory].sort(),
+      [...obligation.expectedTests].sort(),
+      "Changed fixed member inventory",
+    );
+    suites.push({
+      obligation: obligation.id,
+      kind: "rust-tests",
+      inventory: h.inventory,
+      outcomes: h.outcomes,
+    });
+  }
+  const actual = {
+    checkout: report.checkout,
+    target: report.target,
+    packages: report.packages,
+    defaultFeatures: report.defaultFeatures,
+    enabledFeatures: report.enabledFeatures,
+    profile: report.profile,
+    cargoTargets: report.harnesses.map((h) => h.cargoTarget),
+    resolvedWorkspaceFeatures: features,
+    suites,
+  };
+  assert.equal(report.checkout, checkout);
+  for (const field of [
+    "target",
+    "packages",
+    "defaultFeatures",
+    "enabledFeatures",
+    "profile",
+    "cargoTargets",
+    "resolvedWorkspaceFeatures",
+  ])
+    assert.deepEqual(
+      actual[field],
+      configuration[field],
+      `Changed fixed selection: ${field}`,
+    );
+  const runtime = report.harnesses.find(
+    (h) => h.package === "kiki-runtime" && h.cargoTarget.kind.includes("lib"),
+  );
+  assert.equal(runtime.outcomes[FALLBACK_INTEGRATION], "ignored");
+  const fallback = report.explicitFallbackIntegration;
+  assert(fallback, "Separate runtime fallback pass required");
+  assert.equal(fallback.checkout, checkout);
+  assert.equal(fallback.test, FALLBACK_INTEGRATION);
+  assert.deepEqual(fallback.outcomes, { [FALLBACK_INTEGRATION]: "ok" });
+  assert.equal(fallback.executable, runtime.executable);
+  assert.equal(fallback.executableSha256, runtime.executableSha256);
+  assert.deepEqual(fallback.cargoTarget, runtime.cargoTarget);
+  assert.deepEqual(fallback.compilerFeatures, runtime.compiler.features);
+  const supplemental = context.manifest.configurations.find(
+    (c) => c.id === "linux-runtime-fallback",
+  );
+  assert(supplemental, "Missing separately frozen fallback obligation");
+  for (const field of ["target", "defaultFeatures", "profile"])
+    assert.deepEqual(
+      supplemental[field],
+      actual[field],
+      `Changed fallback selection: ${field}`,
+    );
+  assert.deepEqual(supplemental.packages, actual.packages);
+  assert.deepEqual(supplemental.enabledFeatures, actual.enabledFeatures);
+  assert.deepEqual(supplemental.resolvedWorkspaceFeatures, features);
+  assert.deepEqual(supplemental.cargoTargets, [runtime.cargoTarget]);
+  const fallbackObligations = context.manifest.obligations.filter(
+    (o) => o.configuration === supplemental.id,
+  );
+  assert.equal(fallbackObligations.length, 1);
+  assert.deepEqual(fallbackObligations[0].expectedTests, [
+    FALLBACK_INTEGRATION,
+  ]);
+  // Pending ownership never becomes inventory by projection. Collection can
+  // check fixed membership and mandatory fallback evidence without granting
+  // execution credit or overriding the shared validator's pending refusal.
+  if (
+    ![...obligations, ...fallbackObligations].every(
+      (o) => o.evidence.state === "inventory",
+    )
+  )
+    return { state: "pending", laneQualified: false };
+  validateExecution(context, configuration.id, actual, checkout);
+  validateExecution(
+    context,
+    supplemental.id,
+    {
+      ...actual,
+      cargoTargets: [runtime.cargoTarget],
+      suites: [
+        {
+          obligation: fallbackObligations[0].id,
+          kind: "rust-tests",
+          inventory: [FALLBACK_INTEGRATION],
+          outcomes: fallback.outcomes,
+        },
+      ],
+    },
+    checkout,
+  );
+  return { state: "validated", laneQualified: false };
+}
+
 // Collection intentionally supplies no lane qualification. Fixed expectations
 // and unresolved native ownership must be independently reviewed before a
 // separate current-source run can establish the required Linux result.
@@ -589,20 +807,11 @@ export async function collectLinuxPortable(workspace = root) {
       runtime?.inventory.includes(FALLBACK_INTEGRATION),
       "Required Rust/Rio fallback integration disappeared",
     );
-    const integration = parseOutcomes(
-      await run(
-        "fallback-integration",
-        runtime.executable,
-        [FALLBACK_INTEGRATION, "--ignored", "--exact", "--format", "pretty"],
-        90_000,
-      ),
-      [FALLBACK_INTEGRATION],
+    report.explicitFallbackIntegration = await collectFallbackIntegration(
+      run,
+      runtime,
+      checkout,
     );
-    assert.equal(integration[FALLBACK_INTEGRATION], "ok");
-    report.explicitFallbackIntegration = {
-      test: FALLBACK_INTEGRATION,
-      outcomes: integration,
-    };
     const docPackages = PORTABLE_PACKAGES.filter((name) =>
       context.metadata.packages
         .find((p) => p.name === name)
@@ -715,6 +924,7 @@ export async function collectLinuxPortable(workspace = root) {
       checkout,
       "Linux source revision changed",
     );
+    validatePortableCollectedExecution(context, report, compiled, checkout);
     report.collection = "complete";
     report.qualification =
       "Pending independent fixed-inventory and native ownership review; collection is not qualification";

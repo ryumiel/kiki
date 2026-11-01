@@ -14,9 +14,12 @@
 //!
 //! # Example
 //!
-//! ```ignore
+//! This example is compiled without running because execution sends VAICOM UDP commands.
+//!
+//! ```no_run
 //! use kiki_core::intents::catalog::IntentCatalog;
-//! use kiki_dcs::vaicom::{JesterController, VaicomClient};
+//! use kiki_dcs::vaicom::jester::JesterController;
+//! use kiki_dcs::vaicom::VaicomClient;
 //! use std::sync::Arc;
 //!
 //! # tokio::runtime::Runtime::new().unwrap().block_on(async {
