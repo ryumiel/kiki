@@ -47,7 +47,60 @@ const baseline = { ...checkoutContext, sources: integrationSources };
 const clone = () => structuredClone(baseline);
 const apple = "apple-macos-desktop-tests";
 const checkout = "a".repeat(40);
-test("approved Linux filesystem bootstrap mapping remains separate and pending", () => {
+test("accepted Linux inventory preserves historical provenance and the complete pending primary gate", () => {
+  const manifest = baseline.manifest;
+  const primary = manifest.configurations.find(
+    (c) => c.id === "linux-portable-coverage",
+  );
+  const suites = manifest.obligations.filter(
+    (o) => o.configuration === primary.id,
+  );
+  assert.equal(primary.cargoTargets.length, 20);
+  assert.equal(primary.resolvedWorkspaceFeatures.length, 36);
+  assert.equal(suites.length, 16);
+  assert.equal(
+    suites.reduce((n, o) => n + o.expectedTests.length, 0),
+    1989,
+  );
+  const accepted = manifest.obligations.filter(
+    (o) => o.id.startsWith("linux-") && o.evidence.state === "inventory",
+  );
+  assert.equal(accepted.length, 19);
+  for (const o of accepted) {
+    assert.equal(
+      o.evidence.sourceHead,
+      "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+    );
+    assert.equal(
+      o.evidence.checkout,
+      "ea93390a6283d22bc03a99a6c1639beb65bb801c",
+    );
+    assert.equal(
+      o.evidence.reportSha256,
+      "ee7ea831e000321051b2d6839f720957bf7adabac2bf623d8cab7cd4e15b5c29",
+    );
+  }
+  const tools = suites.find((o) => o.id === "linux-tools-lib-kiki-tools");
+  assert.equal(tools.expectedTests.length, 148);
+  assert.equal(tools.evidence.state, "pending");
+  assert(!manifest.exclusions.some((e) => e.obligation === tools.id));
+  assert.throws(
+    () => validateExecution(baseline, primary.id, {}, checkout),
+    /Unqualified configuration/,
+  );
+  for (const id of [
+    "linux-source-platform",
+    "linux-bootstrap-file",
+    "linux-tools-yaml-disabled",
+    "linux-runtime-fallback",
+  ])
+    assert.throws(
+      () => validateExecution(baseline, id, {}, checkout),
+      /Unknown or missing keys/,
+    );
+});
+
+test("accepted Linux filesystem bootstrap inventory remains separate from execution", () => {
   const bootstrap = baseline.manifest.obligations.find(
     (o) => o.id === "linux-bootstrap-file",
   );
@@ -56,7 +109,7 @@ test("approved Linux filesystem bootstrap mapping remains separate and pending",
     { path: "crates/kiki-desktop/src/bootstrap.rs", platform: "linux" },
   ]);
   assert(bootstrap.expectedTests.includes("tests::dangling_symlink_is_error"));
-  assert.equal(bootstrap.evidence.state, "pending");
+  assert.equal(bootstrap.evidence.state, "inventory");
   assert(
     !baseline.manifest.obligations
       .filter((o) => o.configuration === "linux-portable-coverage")
@@ -68,7 +121,7 @@ test("approved Linux filesystem bootstrap mapping remains separate and pending",
   );
   assert.throws(
     () => validateExecution(baseline, bootstrap.configuration, {}, checkout),
-    /Unqualified configuration/,
+    /Unknown or missing keys/,
   );
   const missing = clone();
   missing.manifest.obligations.find(
@@ -193,9 +246,10 @@ test("integration source fixture ownership is explicit; pending configurations n
   );
   assert.equal(result.ownership, "valid");
   assert(result.pending.includes("windows-workspace"));
-  assert(result.pending.includes("linux-headless-bin-kiki-headless"));
+  assert(!result.pending.includes("linux-headless-bin-kiki-headless"));
   assert(!result.pending.includes("linux-desktop-init-pending"));
-  assert(result.pending.includes("linux-runtime-fallback"));
+  assert(!result.pending.includes("linux-runtime-fallback"));
+  assert(result.pending.includes("linux-tools-lib-kiki-tools"));
   assert(result.pending.includes("apple-ios-library-tests"));
   assert.throws(
     () => validateExecution(baseline, "windows-workspace", {}, checkout),
@@ -387,7 +441,7 @@ test("the explicit GUI exclusion is source-bound, owned and never an execution o
   }
 });
 
-test("headless Unix startup regression requires both pending platform owners without execution credit", () => {
+test("headless Unix startup regression retains both platform owners without automatic execution credit", () => {
   const result = validateOwnership(
     baseline.manifest,
     baseline.metadata,
@@ -397,7 +451,7 @@ test("headless Unix startup regression requires both pending platform owners wit
     ["linux", "linux-headless-bin-kiki-headless"],
     ["macos", "apple-macos-products"],
   ]) {
-    assert(result.pending.includes(configuration));
+    assert.equal(result.pending.includes(configuration), platform === "macos");
     const c = clone();
     const o = c.manifest.obligations.find((v) => v.id === configuration);
     assert(

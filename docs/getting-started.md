@@ -446,6 +446,12 @@ features through Cargo's additive dependency resolution; inspect the resolved
 selection and use the [coverage guard](ci/pipeline-architecture.md#coverage-evidence-validation)
 for the declared lane obligations.
 
+The manifest's accepted historical Linux inventories are fixed expectations,
+not current execution evidence. The complete primary selection still includes
+the pending 148-member tools library and captured compatibility; it cannot be
+replaced by a 15-suite subset. Keep Windows coverage until separately accepted
+current execution satisfies the full declared obligations.
+
 ### Terminal 2: Rio
 
 ```bash

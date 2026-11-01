@@ -550,8 +550,21 @@ test("portable YAML configuration and retained disabled obligation match their e
   assert.deepEqual(config.cargoTargets, [obligation.cargoTarget]);
   assert.deepEqual(obligation.expectedTests, [TOOLS_YAML_DISABLED_TEST]);
   assert.deepEqual(obligation.requiredFamilies, [TOOLS_YAML_DISABLED_TEST]);
-  assert.equal(config.resolvedWorkspaceFeatures, null);
-  assert.equal(obligation.evidence.state, "pending");
+  assert.equal(config.resolvedWorkspaceFeatures.length, 9);
+  assert.deepEqual(
+    config.resolvedWorkspaceFeatures
+      .filter((f) => f.features.length)
+      .map((f) => ({ package: f.package, features: f.features })),
+    [
+      { package: "kiki-dcs", features: ["default", "scenario-yaml"] },
+      { package: "kiki-dcs", features: ["default", "scenario-yaml"] },
+    ],
+  );
+  assert.deepEqual(obligation.featureOwners, [
+    "kiki-dcs/default",
+    "kiki-dcs/scenario-yaml",
+  ]);
+  assert.equal(obligation.evidence.state, "inventory");
 });
 
 // Load the actual producer with test-only access to its private helpers. Relative
@@ -705,6 +718,16 @@ test("fixed production adapter checks16/20/36/4 and keeps pending evidence unqua
     state: "pending",
     laneQualified: false,
   });
+  // Accepted non-tools inventories cannot turn a 15-suite subset into primary
+  // coverage, or remove the separately required ignored runtime invocation.
+  const missingTools = coverageFixture();
+  missingTools.report.harnesses = missingTools.report.harnesses.filter(
+    (h) => !(h.package === "kiki-tools" && h.cargoTarget.kind.includes("lib")),
+  );
+  assert.throws(() => checkCollected(missingTools));
+  const missingFallback = coverageFixture();
+  delete missingFallback.report.explicitFallbackIntegration;
+  assert.throws(() => checkCollected(missingFallback));
 });
 
 for (const [name, change] of [
@@ -945,7 +968,7 @@ test("exact fallback retains primary identity and rejects binary changes or igno
 });
 
 // Synthetic in-memory acceptance exercises the real shared validator; production
-// inventories and exclusions remain pending and unchanged on disk.
+// acceptance of tools is fixture-only; production tools/captured remain pending.
 function inventoryCoverageFixture() {
   const f = coverageFixture();
   const configurations = f.context.manifest.configurations.filter((c) =>
@@ -1155,6 +1178,10 @@ function sourceCollectionFixture() {
 
 test("standalone producer authentication preserves pending seven/five source assertion limits", () => {
   const f = sourceCollectionFixture();
+  for (const o of f.context.manifest.obligations.filter((o) =>
+    ["linux-source-platform", "linux-bootstrap-file"].includes(o.id),
+  ))
+    o.evidence = { state: "pending", reason: "Synthetic pending admission" };
   assert.deepEqual(
     validateSourceCollectedExecution(f.context, f.report, f.checkout),
     [
@@ -1286,23 +1313,6 @@ for (const [label, change] of [
 
 test("reviewed standalone source inventory uses the unchanged execution API after producer authentication", () => {
   const f = sourceCollectionFixture();
-  for (const id of ["linux-source-platform", "linux-bootstrap-file"]) {
-    const o = f.context.manifest.obligations.find((v) => v.id === id);
-    o.requiredFamilies = ["tests::"];
-    o.evidence = {
-      state: "inventory",
-      url: "https://github.com/ryumiel/kiki/actions/runs/123",
-      sourceHead: f.checkout,
-      checkout: f.checkout,
-      reportSha256: "b".repeat(64),
-      selectionSha256: fixtureHash(
-        JSON.stringify({
-          expectedTests: o.expectedTests,
-          requiredFamilies: o.requiredFamilies,
-        }),
-      ),
-    };
-  }
   const result = validateSourceCollectedExecution(
     f.context,
     f.report,
