@@ -390,6 +390,8 @@ execution remain acceptance evidence, separate from local fixture simulations.
 select (Ubuntu, 5 min) → all selected correctness jobs
 hydrate-lfs (Ubuntu, 5 min)
   ├── rust (GitHub-hosted Windows, 50 min)
+  │    ├── typescript-tests (Ubuntu, 10 min)
+  │    └── contract-validation (Ubuntu, 10 min)
   └── desktop-tests (Ubuntu, 10 min)
 
 style (Ubuntu, 10 min)
@@ -745,7 +747,7 @@ runner indefinitely:
 | `typescript-tests` | Ubuntu | 10 min |
 | `desktop-tests` | Ubuntu | 10 min |
 | `contract-validation` | Ubuntu | 10 min |
-| Explicit Windows desktop/RC | GitHub-hosted Windows | 120 min |
+| Explicit Windows desktop E2E | GitHub-hosted Windows | 120 min |
 | Explicit platform authorization | Ubuntu | 5 min each |
 | Linux collection registration rejection | Ubuntu | 1 min |
 | `desktop-ipc-boundary` | Ubuntu | 5 min |
