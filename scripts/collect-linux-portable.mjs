@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { runOwnedCommand } from "./apple-command.mjs";
 import {
@@ -729,34 +729,222 @@ function validatePortableCollectedExecution(
   assert.deepEqual(fallbackObligations[0].expectedTests, [
     FALLBACK_INTEGRATION,
   ]);
-  // Pending ownership never becomes inventory by projection. Collection can
-  // check fixed membership and mandatory fallback evidence without granting
-  // execution credit or overriding the shared validator's pending refusal.
-  if (
-    ![...obligations, ...fallbackObligations].every(
-      (o) => o.evidence.state === "inventory",
-    )
+  // Admission is independent per configuration. The pending primary tools
+  // obligation must not suppress validation of the separately admitted fallback.
+  const pending = (id) => ({
+    configuration: id,
+    execution: "pending",
+    laneQualified: false,
+  });
+  const fallbackValidation = fallbackObligations.every(
+    (o) => o.evidence.state === "inventory",
   )
-    return { state: "pending", laneQualified: false };
-  validateExecution(context, configuration.id, actual, checkout);
-  validateExecution(
-    context,
-    supplemental.id,
-    {
-      ...actual,
-      cargoTargets: [runtime.cargoTarget],
-      suites: [
+    ? validateExecution(
+        context,
+        supplemental.id,
         {
-          obligation: fallbackObligations[0].id,
-          kind: "rust-tests",
-          inventory: [FALLBACK_INTEGRATION],
-          outcomes: fallback.outcomes,
+          ...actual,
+          cargoTargets: [runtime.cargoTarget],
+          suites: [
+            {
+              obligation: fallbackObligations[0].id,
+              kind: "rust-tests",
+              inventory: [FALLBACK_INTEGRATION],
+              outcomes: fallback.outcomes,
+            },
+          ],
+        },
+        checkout,
+      )
+    : pending(supplemental.id);
+  const primaryValidation = obligations.every(
+    (o) => o.evidence.state === "inventory",
+  )
+    ? validateExecution(context, configuration.id, actual, checkout)
+    : pending(configuration.id);
+  return {
+    state:
+      primaryValidation.execution === "valid" &&
+      fallbackValidation.execution === "valid"
+        ? "validated"
+        : "pending",
+    laneQualified: false,
+    primary: primaryValidation,
+    fallback: fallbackValidation,
+  };
+}
+
+// Producer-local intake of the separate build, while its actual binary and
+// command logs still exist. This is not a report import or a new public API.
+function validateToolsYamlDisabledCollectedExecution(
+  context,
+  report,
+  output,
+  checkout,
+) {
+  assert.equal(report.checkout, checkout, "Changed disabled YAML checkout");
+  assert.equal(report.target, "x86_64-unknown-linux-gnu");
+  assert.equal(report.profile, "test");
+  assert.equal(report.runner.platform, "linux");
+  assert.equal(report.runner.architecture, "x64");
+  assert.equal(report.compilerWrapper, null);
+  const record = report.toolsYamlDisabled;
+  assert.equal(record.configuration, "linux-tools-yaml-disabled");
+  assert.equal(record.target, report.target);
+  assert.equal(record.defaultFeatures, false);
+  assert.deepEqual(record.enabledFeatures, []);
+  assert.equal(record.compilerTargetInitiallyEmpty, true);
+  assert(isAbsolute(record.compilerTarget));
+  const raw = (name) =>
+    readFileSync(join(output, `${name}.stdout.log`), "utf8");
+  const compiled = raw("tools-yaml-disabled-build");
+  const members = new Set(context.metadata.workspace_members);
+  const contexts = compilerRecords(compiled).filter(
+    (r) => r.reason === "compiler-artifact" && members.has(r.package_id),
+  );
+  const identities = contexts.map(
+    (r) =>
+      `${r.package_id}/${r.target.kind.join("+")}/${r.target.name}/${r.profile.test ? "test" : "build"}`,
+  );
+  assert.equal(
+    identities.length,
+    9,
+    "Missing/extra disabled YAML compiler context",
+  );
+  assert.equal(
+    new Set(identities).size,
+    9,
+    "Duplicate disabled YAML compiler context",
+  );
+  const compiler = selectToolsYamlDisabledHarness(compiled, context.metadata);
+  assert.deepEqual(
+    record.compiler,
+    compiler,
+    "Changed disabled YAML compiler receipt",
+  );
+  const executable = compiler.executable;
+  assert(
+    lstatSync(executable).isFile(),
+    "Disabled YAML executable is not a regular file",
+  );
+  const path = relative(
+    realpathSync(record.compilerTarget),
+    realpathSync(executable),
+  );
+  assert(
+    !isAbsolute(path) &&
+      !path.startsWith("..") &&
+      path.startsWith(`${join(report.target, "debug")}${sep}`),
+    "Disabled YAML executable outside owned target",
+  );
+  assert.equal(
+    sha256(readFileSync(executable)),
+    record.executableSha256,
+    "Changed disabled YAML binary",
+  );
+  const step = (name, command) => {
+    const matches = report.steps.filter((s) => s.name === name);
+    assert.equal(matches.length, 1, "Missing/duplicate disabled YAML command");
+    assert.equal(matches[0].success, true, "Disabled YAML command failed");
+    assert.deepEqual(
+      matches[0].command,
+      command,
+      "Changed disabled YAML command",
+    );
+    return report.steps.indexOf(matches[0]);
+  };
+  const built = step("tools-yaml-disabled-build", [
+    "cargo",
+    "test",
+    "--locked",
+    "--target",
+    report.target,
+    "--target-dir",
+    record.compilerTarget,
+    "-p",
+    "kiki-tools",
+    "--lib",
+    "--no-default-features",
+    "--no-run",
+    "--message-format=json",
+  ]);
+  const listed = step("tools-yaml-disabled-list", [
+    executable,
+    TOOLS_YAML_DISABLED_TEST,
+    "--exact",
+    ...LIBTEST_LIST_ARGS,
+  ]);
+  const tested = step("tools-yaml-disabled-test", [
+    executable,
+    TOOLS_YAML_DISABLED_TEST,
+    "--exact",
+    "--format",
+    "pretty",
+  ]);
+  assert(
+    built < listed && listed < tested,
+    "Changed disabled YAML command order",
+  );
+  const results = validateToolsYamlDisabledResults(
+    raw("tools-yaml-disabled-list"),
+    raw("tools-yaml-disabled-test"),
+  );
+  assert.deepEqual(
+    record.inventory,
+    results.inventory,
+    "Forged disabled YAML inventory",
+  );
+  assert.deepEqual(
+    Object.entries(record.outcomes).sort(),
+    Object.entries(results.outcomes).sort(),
+    "Forged disabled YAML outcomes",
+  );
+  const declared = context.metadata.packages
+    .find((p) => p.name === "kiki-tools")
+    .targets.find(
+      (t) =>
+        targetKey("kiki-tools", t) === targetKey("kiki-tools", compiler.target),
+    );
+  const obligations = context.manifest.obligations.filter(
+    (o) => o.configuration === record.configuration,
+  );
+  assert.equal(obligations.length, 1);
+  const obligation = obligations[0];
+  validateOwnership(context.manifest, context.metadata, context.sources);
+  if (obligation.evidence.state !== "inventory")
+    return {
+      configuration: record.configuration,
+      execution: "pending",
+      laneQualified: false,
+    };
+  return validateExecution(
+    context,
+    record.configuration,
+    {
+      checkout: report.checkout,
+      target: record.target,
+      packages: ["kiki-tools"],
+      defaultFeatures: record.defaultFeatures,
+      enabledFeatures: record.enabledFeatures,
+      profile: "test",
+      cargoTargets: [
+        {
+          package: "kiki-tools",
+          name: declared.name,
+          kind: declared.kind,
+          test: declared.test,
+          doctest: declared.doctest,
+          requiredFeatures: declared["required-features"] || [],
         },
       ],
+      resolvedWorkspaceFeatures: collectWorkspaceFeatures(
+        compiled,
+        context.metadata,
+      ),
+      suites: [{ obligation: obligation.id, kind: "rust-tests", ...results }],
     },
     checkout,
   );
-  return { state: "validated", laneQualified: false };
 }
 
 // Collection intentionally supplies no lane qualification. Fixed expectations
@@ -1088,7 +1276,19 @@ export async function collectLinuxPortable(workspace = root) {
       checkout,
       "Linux source revision changed",
     );
-    validatePortableCollectedExecution(context, report, compiled, checkout);
+    report.portableValidation = validatePortableCollectedExecution(
+      context,
+      report,
+      compiled,
+      checkout,
+    );
+    report.toolsYamlDisabled.validation =
+      validateToolsYamlDisabledCollectedExecution(
+        context,
+        report,
+        output,
+        checkout,
+      );
     report.sourceValidation = validateSourceCollectedExecution(
       context,
       report,
