@@ -111,6 +111,9 @@ jobs:
           lfs: true
           submodules: recursive
           persist-credentials: false
+      - name: Verify prepared LFS assets
+        shell: bash
+        run: bash scripts/prepare-lfs-assets.sh
       - name: Bind clean collection checkout and retain host facts
         shell: bash
         run: |

@@ -38,9 +38,11 @@ does not create a platform job merely to populate the table.
 | [Code Gate](../../scripts/ci-policy.mjs) | One stable aggregate for shared and required platform responsibilities | Linux | Every PR and default-branch push | None | Intended correctness merge result; failed or missing required evidence fails, while validated permitted omission stays distinct |
 | [Manual / Release Qualification](../../.github/workflows/release-qualification.yml) | Independently invocable heavy platform workloads and explicit RC orchestration | Workload-specific | Explicit manual or RC request only | Workload-specific verified inputs in each worker checkout | Requested proof fails closed; unrequested omission is neither qualification success nor an ordinary Code Gate failure |
 
-The initial naming/grouping step preserves job IDs, triggers, selection,
-dependencies, commands, runner resources, cache policy and qualification
-boundaries. Selection, parallelism and cache changes are a separate step.
+The naming/grouping step preserved executable behavior. Asset preparation now
+runs independently in each consuming checkout, without a mandatory warming job.
+The existing platform commands, runner resources and qualification boundaries
+remain intact; coverage-based lane narrowing still requires accepted replacement
+evidence.
 Shared checks do not move into platform suites merely to make those suites
 look complete. The manual workloads retain independent entrypoints.
 
@@ -48,10 +50,13 @@ Consumer asset preparation uses the existing
 [shared LFS action](../../.github/actions/restore-lfs-cache/action.yml).
 Each checkout must restore or fetch, materialize and verify its own required
 inputs; another VM's filesystem and an exact cache hit are not proof. The
-verified leaf action and caller ordering are integrated separately from naming.
-Asset-free checks must not wait for unrelated assets. A shared warming dependency
-must justify its serialization with total elapsed-time evidence; retaining its
-current graph in the naming step makes no performance claim.
+shared action verifies committed pointer OIDs and sizes after restore or source
+hydration. Formatting and IPC-boundary checks do not wait for assets. Desktop
+builds still bundle voice assets, and contract validation still reads binary
+fixtures, so those consumers retain preparation. The removed warming barrier
+had no controlled end-to-end benefit measurement; its removal is not a measured
+speedup or bandwidth-saving claim. See the [LFS operating guide](lfs-bandwidth-optimization.md)
+for source access, credential cleanup and optional cache publication.
 
 Use [current enforcement observations](#current-enforcement-and-resource-observations)
 and the [merge procedure](../../WORKFLOW.md#verifying-a-merge) to assess actual
@@ -640,11 +645,10 @@ execution remain acceptance evidence, separate from local fixture simulations.
 
 ```text
 select (Ubuntu, 5 min) → all selected correctness jobs
-hydrate-lfs (Ubuntu, 5 min)
-  ├── rust (GitHub-hosted Windows, 50 min)
-  └── desktop-tests (Ubuntu, 10 min)
+rust (GitHub-hosted Windows, 50 min; needs select)
+desktop-tests (Ubuntu, 10 min; needs select)
 
-unified-state-fixture (Ubuntu, 15 min; needs select + hydrate-lfs)
+unified-state-fixture (Ubuntu, 15 min; needs select)
   ├── typescript-tests (Ubuntu, 15 min)
   └── contract-validation (Ubuntu, 15 min)
 
@@ -659,7 +663,9 @@ Manual RC → both heavy platforms + Linux portable Release → Release Qualific
 Manual Linux collection: Ubuntu source authorization (5 min) and collection-only worker (45 min)
 ```
 
-- `hydrate-lfs` populates the shared LFS cache before every LFS-consuming job.
+- Each LFS consumer prepares and verifies its own checkout without a warming
+  prerequisite. Only trusted main-push fixture preparation may publish an
+  optional verified object cache; cache errors do not replace consumer checks.
 - `rust` runs Clippy, Rust tests, the OpenXR smoke test, the CLI build,
   and the Core ↔ Rio IPC smoke test in one job.
 - `unified-state-fixture` runs the portable serialization producer independently
@@ -702,8 +708,9 @@ coverage migration is accepted.
 Owners adding required native jobs must extend the selector inventory, direct
 Code Gate needs and negative tests together.
 
-`Code Gate` runs with `always()` and directly needs selection and all eight
-required jobs shown above. It reconstructs the source/base/tested-checkout
+`Code Gate` runs with `always()` and directly needs the selector and the
+[source-owned ordinary job inventory](../../scripts/ci-policy.mjs).
+It reconstructs the source/base/tested-checkout
 context and validates the exact selector schema and checkout
 SHA, then requires success for selected jobs and an explicit skip for unselected
 jobs. Missing/unknown/cancelled/failed results and selected skips fail. Fixture
@@ -882,12 +889,14 @@ experiments remain separate and require their own execution release.
 
 ### LFS cache
 
-The LFS object cache remains remote and is independent of Rust build output.
-`hydrate-lfs` restores it or downloads missing objects, then saves on a cache
-miss. Downstream LFS consumers restore the content-addressed cache and check out
-the files locally on an exact hit; they also fall back to `git lfs pull` on a
-miss. The behavior and key design are documented in
-[lfs-bandwidth-optimization.md](lfs-bandwidth-optimization.md).
+The object cache is independent of Rust build output. Every consuming checkout
+uses the [shared action](../../.github/actions/restore-lfs-cache/action.yml) to
+restore objects, recover missing or corrupt bytes from the authorized source
+once, and verify all materialized assets. Exact cache metadata does not establish
+validity. The fixture producer may save verified objects only on an exact main
+push; restore or save failures are nonfatal optimization failures, while invalid
+assets fail before checks. See [LFS bandwidth optimization](lfs-bandwidth-optimization.md)
+for trust, credential lifetime, cache keys and failure handling.
 
 ### Historical hosted-runner strategy
 
@@ -997,7 +1006,6 @@ runner indefinitely:
 | Job | Runner | Timeout |
 |-----|--------|---------|
 | `select` / `code-gate` | Ubuntu | 5 min each |
-| `hydrate-lfs` | Ubuntu | 5 min |
 | `style` | Ubuntu | 10 min |
 | `rust` | GitHub-hosted Windows | 50 min |
 | `unified-state-fixture` | Ubuntu | 15 min |
@@ -1181,11 +1189,11 @@ be treated as guaranteed timings for later code, hardware, or cold builds.
 
 ### `.github/actions/restore-lfs-cache`
 
-The reusable composite action generates a deterministic LFS object ID list,
-attempts to restore `.git/lfs`, and falls back to `git lfs pull` on a miss or
-`git lfs checkout` on a hit. `hydrate-lfs` is the only job that saves the cache;
-LFS-consuming jobs restore it. See
-[lfs-bandwidth-optimization.md](lfs-bandwidth-optimization.md).
+The reusable action prepares all committed LFS inputs in each fresh private
+Actions checkout and preserves exact-hit restore metadata. It does not publish
+caches or authorize source access. Caller preparation and credential cleanup,
+verified object saving, and recovery are described by the
+[LFS operating guide](lfs-bandwidth-optimization.md).
 
 ---
 
