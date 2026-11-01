@@ -1,0 +1,38 @@
+name: Set up hosted Windows native prerequisites
+description: Install declared Rust/MSVC and pinned GHA sccache; verify native assets and runtime.
+inputs:
+  components:
+    description: Additional declared Rust toolchain components.
+    default: ''
+  require-webview2:
+    description: Require the installed WebView2 runtime for desktop execution.
+    default: 'true'
+  cache-write:
+    description: Allow compiler cache writes only for an exact trusted main revision.
+    default: 'false'
+  cache-namespace:
+    description: GHA compiler cache namespace; use a new value for cold-cache qualification.
+    default: kiki-windows-v1
+runs:
+  using: composite
+  steps:
+    - name: Verify hosted runner and cache trust boundary
+      shell: pwsh
+      env:
+        KIKI_CACHE_WRITE: ${{ inputs.cache-write }}
+        KIKI_CACHE_NAMESPACE: ${{ inputs.cache-namespace }}
+      run: node scripts/windows-native-setup.mjs --configure
+    - uses: ./.github/actions/setup-rust
+      with:
+        components: ${{ inputs.components }}
+    - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+      with:
+        arch: x64
+    - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      with:
+        version: v0.19.0
+    - name: Verify hosted native prerequisites
+      shell: pwsh
+      env:
+        KIKI_REQUIRE_WEBVIEW2: ${{ inputs.require-webview2 }}
+      run: node scripts/windows-native-setup.mjs --verify
