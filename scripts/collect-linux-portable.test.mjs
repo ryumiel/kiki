@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { after, test } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
+  FALLBACK_INTEGRATION,
   LIBTEST_LIST_ARGS,
   PORTABLE_FEATURE_ARGS,
   PORTABLE_PACKAGES,
@@ -533,7 +535,8 @@ test("portable YAML configuration and retained disabled obligation match their e
     ...primary.enabledFeatures,
   ]);
   assert.equal(primary.defaultFeatures, false);
-  assert.equal(primary.resolvedWorkspaceFeatures, null);
+  assert.equal(primary.resolvedWorkspaceFeatures.length, 36);
+  assert.equal(primary.cargoTargets.length, 20);
   const config = manifest.configurations.find(
     (c) => c.id === "linux-tools-yaml-disabled",
   );
@@ -548,4 +551,501 @@ test("portable YAML configuration and retained disabled obligation match their e
   assert.deepEqual(obligation.requiredFamilies, [TOOLS_YAML_DISABLED_TEST]);
   assert.equal(config.resolvedWorkspaceFeatures, null);
   assert.equal(obligation.evidence.state, "pending");
+});
+
+// Load the actual producer with test-only access to its private helpers. Relative
+// imports still resolve to production modules; no durable export/API is added.
+const privateDirectory = mkdtempSync(join(tmpdir(), "kiki-linux-private-"));
+after(() => rmSync(privateDirectory, { recursive: true, force: true }));
+const producerUrl = new URL("./collect-linux-portable.mjs", import.meta.url);
+const privateModule = join(privateDirectory, "collector.mjs");
+writeFileSync(
+  privateModule,
+  readFileSync(producerUrl, "utf8").replace(
+    /from "(\.\/[^"]+)"/g,
+    (_, specifier) =>
+      `from ${JSON.stringify(new URL(specifier, producerUrl).href)}`,
+  ) +
+    "\nexport { validatePortableCollectedExecution, collectFallbackIntegration };\n",
+);
+const { validatePortableCollectedExecution, collectFallbackIntegration } =
+  await import(pathToFileURL(privateModule).href);
+const frozenManifest = JSON.parse(
+  readFileSync(new URL("./ci-lanes.json", import.meta.url), "utf8"),
+);
+const coverageKey = (t) => `${t.package}/${t.kind.join("+")}/${t.name}`;
+const fixtureHash = (value) => createHash("sha256").update(value).digest("hex");
+
+function coverageFixture() {
+  const manifest = structuredClone(frozenManifest);
+  const configuration = manifest.configurations.find(
+    (c) => c.id === "linux-portable-coverage",
+  );
+  const metadata = {
+    packages: configuration.packages.map((name) => ({
+      id: `fixture:${name}`,
+      name,
+      features: Object.fromEntries(
+        configuration.resolvedWorkspaceFeatures
+          .filter((r) => r.package === name)
+          .flatMap((r) => r.features)
+          .map((f) => [f, []]),
+      ),
+      targets: [],
+    })),
+  };
+  metadata.workspace_members = metadata.packages.map((p) => p.id);
+  const records = configuration.resolvedWorkspaceFeatures.map((f) => {
+    const pkg = metadata.packages.find((p) => p.name === f.package);
+    let declared = pkg.targets.find(
+      (t) => coverageKey({ package: pkg.name, ...t }) === coverageKey(f),
+    );
+    if (!declared) {
+      const fixedTarget = configuration.cargoTargets.find(
+        (t) => coverageKey(t) === coverageKey(f),
+      );
+      declared = {
+        name: f.name,
+        kind: f.kind,
+        test: fixedTarget?.test ?? false,
+        doctest: fixedTarget?.doctest ?? false,
+        "required-features": fixedTarget?.requiredFeatures ?? [],
+      };
+      pkg.targets.push(declared);
+    }
+    return {
+      reason: "compiler-artifact",
+      package_id: pkg.id,
+      target: declared,
+      profile: { test: f.context === "test", opt_level: "0" },
+      features: f.features,
+      executable:
+        f.context === "test"
+          ? join(privateDirectory, `${pkg.name}-${f.name}`)
+          : null,
+    };
+  });
+  records.push({ reason: "build-finished", success: true });
+  const obligations = manifest.obligations.filter(
+    (o) => o.configuration === configuration.id,
+  );
+  const harnesses = selectHarnesses(encode(records), metadata).map((h) => {
+    const expected = obligations.find(
+      (o) => coverageKey(o.cargoTarget) === coverageKey(h.cargoTarget),
+    );
+    const inventory = [...(expected?.expectedTests ?? [])];
+    return {
+      ...h,
+      executableSha256: "a".repeat(64),
+      inventory,
+      outcomes: Object.fromEntries(
+        inventory.map((n) => [
+          n,
+          n === FALLBACK_INTEGRATION ? "ignored" : "ok",
+        ]),
+      ),
+      classification: inventory.length
+        ? "test-execution"
+        : "compile-only-no-test-credit",
+    };
+  });
+  const runtime = harnesses.find(
+    (h) => h.package === "kiki-runtime" && h.cargoTarget.kind.includes("lib"),
+  );
+  const checkout = "b".repeat(40);
+  return {
+    context: { manifest, metadata, sources: [] },
+    records,
+    checkout,
+    report: {
+      ...Object.fromEntries(
+        [
+          "target",
+          "packages",
+          "defaultFeatures",
+          "enabledFeatures",
+          "profile",
+          "resolvedWorkspaceFeatures",
+        ].map((k) => [k, structuredClone(configuration[k])]),
+      ),
+      checkout,
+      harnesses,
+      explicitFallbackIntegration: {
+        checkout,
+        test: FALLBACK_INTEGRATION,
+        cargoTarget: structuredClone(runtime.cargoTarget),
+        executable: runtime.executable,
+        executableSha256: runtime.executableSha256,
+        compilerFeatures: [...runtime.compiler.features],
+        outcomes: { [FALLBACK_INTEGRATION]: "ok" },
+      },
+    },
+  };
+}
+function checkCollected(f) {
+  return validatePortableCollectedExecution(
+    f.context,
+    f.report,
+    encode(f.records),
+    f.checkout,
+  );
+}
+
+test("fixed production adapter checks16/20/36/4 and keeps pending evidence unqualified", () => {
+  const f = coverageFixture();
+  assert.equal(f.report.harnesses.length, 20);
+  assert.equal(f.records.length - 1, 36);
+  assert.equal(f.report.harnesses.filter((h) => h.inventory.length).length, 16);
+  assert.equal(f.report.harnesses.filter((h) => !h.inventory.length).length, 4);
+  assert.deepEqual(checkCollected(f), {
+    state: "pending",
+    laneQualified: false,
+  });
+});
+
+for (const [name, change] of [
+  ["missing target", (f) => f.report.harnesses.pop()],
+  ["extra target", (f) => f.report.harnesses.push(f.report.harnesses[0])],
+  [
+    "duplicate target",
+    (f) => {
+      f.report.harnesses[0] = f.report.harnesses[1];
+    },
+  ],
+  ["missing compiler context", (f) => f.records.splice(0, 1)],
+  ["extra compiler context", (f) => f.records.splice(0, 0, f.records[0])],
+  [
+    "duplicate compiler context",
+    (f) => {
+      f.records[0] = f.records[1];
+    },
+  ],
+  [
+    "changed resolved feature",
+    (f) => {
+      f.records[0].features = ["audio-hardware"];
+    },
+  ],
+  [
+    "empty required suite",
+    (f) => {
+      const h = f.report.harnesses.find((h) => h.inventory.length);
+      h.inventory = [];
+      h.outcomes = {};
+    },
+  ],
+  [
+    "lost fixed member",
+    (f) => {
+      const h = f.report.harnesses.find((h) => h.inventory.length);
+      delete h.outcomes[h.inventory.pop()];
+    },
+  ],
+  [
+    "missing outcome",
+    (f) => {
+      const h = f.report.harnesses.find((h) => h.inventory.length);
+      delete h.outcomes[h.inventory[0]];
+    },
+  ],
+  [
+    "failed outcome",
+    (f) => {
+      const h = f.report.harnesses.find((h) => h.inventory.length);
+      h.outcomes[h.inventory[0]] = "FAILED";
+    },
+  ],
+  [
+    "ignored required witness",
+    (f) => {
+      const h = f.report.harnesses.find((h) => h.inventory.length);
+      for (const n of h.inventory) h.outcomes[n] = "ignored";
+    },
+  ],
+  [
+    "compile-only becomes nonempty",
+    (f) => {
+      const h = f.report.harnesses.find((h) => !h.inventory.length);
+      h.inventory = ["new-test"];
+      h.outcomes = { "new-test": "ok" };
+    },
+  ],
+  [
+    "compile-only gets execution credit",
+    (f) => {
+      f.report.harnesses.find((h) => !h.inventory.length).classification =
+        "test-execution";
+    },
+  ],
+  [
+    "missing separate fallback",
+    (f) => {
+      delete f.report.explicitFallbackIntegration;
+    },
+  ],
+  [
+    "wrong fallback binary",
+    (f) => {
+      f.report.explicitFallbackIntegration.executable += "-other";
+    },
+  ],
+  [
+    "wrong fallback digest",
+    (f) => {
+      f.report.explicitFallbackIntegration.executableSha256 = "c".repeat(64);
+    },
+  ],
+  [
+    "wrong fallback checkout",
+    (f) => {
+      f.report.explicitFallbackIntegration.checkout = "c".repeat(40);
+    },
+  ],
+  [
+    "wrong fallback features",
+    (f) => {
+      f.report.explicitFallbackIntegration.compilerFeatures = [
+        "audio-hardware",
+      ];
+    },
+  ],
+  [
+    "primary fallback relabeled passed",
+    (f) => {
+      const h = f.report.harnesses.find(
+        (h) =>
+          h.package === "kiki-runtime" && h.cargoTarget.kind.includes("lib"),
+      );
+      h.outcomes[FALLBACK_INTEGRATION] = "ok";
+    },
+  ],
+  [
+    "ignored supplemental fallback",
+    (f) => {
+      f.report.explicitFallbackIntegration.outcomes[FALLBACK_INTEGRATION] =
+        "ignored";
+    },
+  ],
+  [
+    "extra supplemental outcome",
+    (f) => {
+      f.report.explicitFallbackIntegration.outcomes.extra = "ok";
+    },
+  ],
+  [
+    "narrowed supplemental contexts",
+    (f) => {
+      f.context.manifest.configurations
+        .find((c) => c.id === "linux-runtime-fallback")
+        .resolvedWorkspaceFeatures.pop();
+    },
+  ],
+  [
+    "changed supplemental defaults",
+    (f) => {
+      f.context.manifest.configurations.find(
+        (c) => c.id === "linux-runtime-fallback",
+      ).defaultFeatures = true;
+    },
+  ],
+  [
+    "missing supplemental obligation",
+    (f) => {
+      f.context.manifest.obligations = f.context.manifest.obligations.filter(
+        (o) => o.configuration !== "linux-runtime-fallback",
+      );
+    },
+  ],
+]) {
+  test(`fixed production adapter rejects ${name} even with pending ownership`, () => {
+    const f = coverageFixture();
+    change(f);
+    assert.throws(() => checkCollected(f));
+  });
+}
+
+test("exact fallback retains primary identity and rejects binary changes or ignored output", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "kiki-fallback-bytes-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const executable = join(directory, "runtime");
+  const bytes = "owned fixture bytes; never executed";
+  const runtime = {
+    executable,
+    executableSha256: fixtureHash(bytes),
+    cargoTarget: {
+      package: "kiki-runtime",
+      kind: ["lib"],
+      name: "kiki_runtime",
+    },
+    compiler: { features: [] },
+  };
+  const output = `test ${FALLBACK_INTEGRATION} ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 420 filtered out; finished in 0.01s\n`;
+  writeFileSync(executable, bytes);
+  const seen = [];
+  const result = await collectFallbackIntegration(
+    async (...args) => {
+      seen.push(args);
+      return output;
+    },
+    runtime,
+    "b".repeat(40),
+  );
+  assert.equal(result.executableSha256, runtime.executableSha256);
+  assert.equal(result.checkout, "b".repeat(40));
+  assert.deepEqual(result.compilerFeatures, []);
+  assert.deepEqual(seen, [
+    [
+      "fallback-integration",
+      executable,
+      [FALLBACK_INTEGRATION, "--ignored", "--exact", "--format", "pretty"],
+      90_000,
+    ],
+  ]);
+  writeFileSync(executable, "changed before run");
+  await assert.rejects(
+    collectFallbackIntegration(
+      async () => {
+        assert.fail("must not run changed binary");
+      },
+      runtime,
+      "b".repeat(40),
+    ),
+    /before fallback/,
+  );
+  writeFileSync(executable, bytes);
+  await assert.rejects(
+    collectFallbackIntegration(
+      async () => {
+        writeFileSync(executable, "changed while running");
+        return output;
+      },
+      runtime,
+      "b".repeat(40),
+    ),
+    /during fallback/,
+  );
+  writeFileSync(executable, bytes);
+  await assert.rejects(
+    collectFallbackIntegration(
+      async () =>
+        output
+          .replace("... ok", "... ignored")
+          .replace(
+            "1 passed; 0 failed; 0 ignored",
+            "0 passed; 0 failed; 1 ignored",
+          ),
+      runtime,
+      "b".repeat(40),
+    ),
+  );
+});
+
+// Synthetic in-memory acceptance exercises the real shared validator; production
+// inventories and exclusions remain pending and unchanged on disk.
+function inventoryCoverageFixture() {
+  const f = coverageFixture();
+  const configurations = f.context.manifest.configurations.filter((c) =>
+    ["linux-portable-coverage", "linux-runtime-fallback"].includes(c.id),
+  );
+  const primary = configurations[0];
+  const extraTargets = f.context.metadata.packages
+    .flatMap((p) =>
+      p.targets.map((t) => ({
+        package: p.name,
+        kind: t.kind,
+        name: t.name,
+        test: t.test,
+        doctest: t.doctest,
+        requiredFeatures: t["required-features"] ?? [],
+      })),
+    )
+    .filter(
+      (t) =>
+        !primary.cargoTargets.some((v) => coverageKey(v) === coverageKey(t)),
+    );
+  const obligations = f.context.manifest.obligations.filter((o) =>
+    configurations.some((c) => c.id === o.configuration),
+  );
+  for (const o of obligations) {
+    o.sourceAnchors = [];
+    o.evidence = {
+      state: "inventory",
+      url: "https://github.com/ryumiel/kiki/actions/runs/1",
+      sourceHead: "c".repeat(40),
+      checkout: f.checkout,
+      reportSha256: "d".repeat(64),
+      selectionSha256: fixtureHash(
+        JSON.stringify({
+          expectedTests: o.expectedTests,
+          requiredFamilies: o.requiredFamilies,
+        }),
+      ),
+    };
+  }
+  if (extraTargets.length) {
+    configurations.push({
+      ...structuredClone(primary),
+      id: "fixture-compile-declarations",
+      cargoTargets: extraTargets,
+      resolvedWorkspaceFeatures: null,
+    });
+    obligations.push({
+      id: "fixture-compile-declarations",
+      configuration: "fixture-compile-declarations",
+      kind: "rust-build",
+      cargoTarget: null,
+      sourceAnchors: [],
+      featureOwners: [],
+      expectedTests: null,
+      requiredFamilies: [],
+      evidence: {
+        state: "pending",
+        reason: "Synthetic compiler metadata ownership only",
+      },
+    });
+  }
+  const runtimeObligation = obligations.find(
+    (o) =>
+      o.configuration === primary.id &&
+      o.cargoTarget.package === "kiki-runtime" &&
+      o.cargoTarget.kind.includes("lib"),
+  );
+  f.context.manifest = {
+    version: 1,
+    configurations,
+    obligations,
+    exclusions: [
+      {
+        obligation: runtimeObligation.id,
+        test: FALLBACK_INTEGRATION,
+        owner: "synthetic fixture",
+        reason: "Primary remains ignored",
+        alternativeEvidence: "Mandatory separately bound singleton",
+        revisit: "Fixture only, no production acceptance",
+      },
+    ],
+  };
+  return f;
+}
+
+test("private projection reaches unchanged execution API only with both inventory configurations", () => {
+  const f = inventoryCoverageFixture();
+  assert.deepEqual(checkCollected(f), {
+    state: "validated",
+    laneQualified: false,
+  });
+  const missingExclusion = inventoryCoverageFixture();
+  missingExclusion.context.manifest.exclusions = [];
+  assert.throws(
+    () => checkCollected(missingExclusion),
+    /Test did not execute as expected/,
+  );
+  const supplementalPending = inventoryCoverageFixture();
+  supplementalPending.context.manifest.obligations.find(
+    (o) => o.configuration === "linux-runtime-fallback",
+  ).evidence = { state: "pending", reason: "No fixture acceptance" };
+  assert.deepEqual(checkCollected(supplementalPending), {
+    state: "pending",
+    laneQualified: false,
+  });
 });
