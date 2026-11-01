@@ -90,7 +90,10 @@ included usage is shared and not reserved, standard overage may apply, and
 billing settings remain unchanged. Reruns are refused. Authorizers run on Linux
 before native allocation; Apple is bounded to one 90-minute macOS job and
 Windows to one 120-minute native job and Linux Release to one 40-minute job.
-Include all selected jobs in each cost review.
+Include all selected jobs in each cost review. The separate ordinary hosted
+Windows Rust job retains its 50-minute bound and full baseline until accepted
+replacement coverage; these entrypoints provide no native execution or runner
+retirement approval.
 
 Before independent dispatch, bind `APPLE_QUALIFICATION_HEAD` or
 `WINDOWS_QUALIFICATION_HEAD` to the exact source SHA and the corresponding
@@ -320,27 +323,6 @@ are not prerequisites for those coverage deliveries.
 ### Coverage evidence validation
 
 The manifest and validator APIs are integrated with the Apple producer.
-The accepted historical Apple run covers its original inputs. Implemented APIs
-and portable validation do not establish execution for a changed candidate.
-
-[`ci-lanes.json`](../../scripts/ci-lanes.json) owns the executable coverage
-inventory; [`ci-coverage.mjs`](../../scripts/ci-coverage.mjs) validates its
-ownership and supplied evidence. Run `node scripts/ci-coverage.mjs ownership`
-against the integrated source checkout and
-`node --test scripts/ci-coverage.test.mjs` for focused rejection tests. Ownership
-validation checks locked workspace declarations and tracked native source
-anchors. It does not establish that a lane ran successfully. Unknown anchors,
-targets or features must be reconciled with their source owner.
-
-Source discovery remains conservative rather than proving branch execution.
-The desktop client transport has one explicit enclosing-module correction:
-its only entrypoints are the macOS desktop declaration and iOS library
-declaration. Their nested Unix branches do not create a Linux implementation.
-The guard recognizes only those exact enclosing gates for that source; missing,
-changed or extra declarations, explicit path aliases or an `include!` restore
-conservative Linux ownership requirements. Apple owners remain present. This
-correction excludes no test and provides no execution credit; reachable Linux
-bootstrap units and existing platform initialization tests remain required.
 
 The imported 223-test Apple receipt and its URL, source, checkout, report and
 selection digests remain historical and immutable. Current desktop expectations
@@ -354,6 +336,18 @@ cannot qualify the changed source. Synthetic adapter tests extend membership
 only in memory and keep the original on-disk fixture unchanged. A later source
 change needs explicit source/inventory review; no paid baseline is needed merely
 to update an expected list.
+
+The accepted historical Apple run covers its original inputs. Implemented APIs
+and portable validation do not establish execution for a changed candidate.
+
+[`ci-lanes.json`](../../scripts/ci-lanes.json) owns the executable coverage
+inventory; [`ci-coverage.mjs`](../../scripts/ci-coverage.mjs) validates its
+ownership and supplied evidence. Run `node scripts/ci-coverage.mjs ownership`
+against the integrated source checkout and
+`node --test scripts/ci-coverage.test.mjs` for focused rejection tests. Ownership
+validation checks locked workspace declarations and tracked native source
+anchors. It does not establish that a lane ran successfully. Unknown anchors,
+targets or features must be reconciled with their source owner.
 
 The Apple producer supplies current-checkout evidence to `validateAppleLane`
 before declaring the job complete. Partial desktop validation and individual
@@ -381,6 +375,16 @@ compiler-output capture failure leaves qualification failed. Neither this API
 nor local validator tests establish native qualification, runner availability
 or authority to promote required gates.
 
+Source discovery remains conservative rather than proving branch execution.
+The desktop client transport has one explicit enclosing-module correction:
+its only entrypoints are the macOS desktop declaration and iOS library
+declaration. Their nested Unix branches do not create a Linux implementation.
+The guard recognizes only those exact enclosing gates for that source; missing,
+changed or extra declarations, explicit path aliases or an `include!` restore
+conservative Linux ownership requirements. Apple owners remain present. This
+correction excludes no test and provides no execution credit; reachable Linux
+bootstrap units and existing platform initialization tests remain required.
+
 Tools now [forward runtime hardware features explicitly](../../crates/kiki-tools/README.md#runtime-features).
 Their normal builds preserve the existing capabilities, while explicit portable
 selections can omit audio hardware, gamepad and Vosk transitively. The guard's
@@ -405,12 +409,44 @@ Install Rio dependencies before collection. Compiler output uses a fresh target
 directory with wrappers unset; dependency-cache presence is recorded separately.
 Each command has a bounded deadline and owned process-group cleanup.
 
-The no-default selection does not disable defaults on dependency edges, so
-DCS retains its portable YAML scenario loader. The collector's
-[`selectHarnesses` check](../../scripts/collect-linux-portable.mjs) owns the
-exact accepted feature sets across compiler contexts and rejects unexpected
-features. This preserves YAML scenario coverage without changing normal defaults
-or disabling dependency features to satisfy a blanket empty-list check.
+The no-default selection does not disable defaults on dependency edges.
+Runtime/tools dependencies and API dev-dependencies retain DCS's portable
+`scenario-yaml` loader. The collector therefore requires exactly `default` and
+`scenario-yaml` for DCS, explicitly enables only `kiki-tools/scenario-yaml`,
+and requires empty feature sets for the other six selected packages, across
+test and dependency/example/build-script compiler contexts.
+Unexpected features, including audio hardware, gamepad and Vosk, still fail.
+This preserves YAML scenario coverage without changing normal defaults or
+disabling dependency features merely to satisfy a blanket empty-list check.
+
+The separate `linux-tools-yaml-disabled` obligation preserves
+`live_test::expectations::tests::test_load_expectations_disabled`. Its owned
+Cargo invocation selects only the tools library without defaults in a separate
+fresh compiler target. The collector verifies empty tools features, the actual
+compiler-emitted executable and declared source/target/profile, then requires
+an exact singleton listing and one successful outcome; an ignored or empty
+filtered run fails. This preserves the disabled branch while primary tools YAML
+unit tests and all four VAICOM live-test integration cases execute with YAML.
+The feature-dependent positive cases replace the disabled case in the primary
+library harness; the separate exact run retains that negative branch. Both
+configurations remain pending actual Linux collection and independent inventory
+acceptance. Normal build defaults, production loaders and hardware exclusions
+remain unchanged.
+
+The collector checks the frozen 20-target, 36-compiler-context selection before
+adapting the 16 nonempty Rust suites. The other four harnesses must remain empty
+and retain compile-only diagnostics without test execution credit. Missing,
+extra, duplicate or changed membership fails collection. The primary runtime
+fallback remains ignored; a separate exact ignored-test invocation must pass
+using the same executable bytes, checkout, target and compiler features. Its
+pending supplemental configuration retains the primary compilation contexts
+without claiming another build or adding a primary suite.
+
+These fixed checks do not turn pending expectations into accepted inventory.
+The adapter calls the existing execution validator only when both primary and
+supplemental obligations have inventory evidence. Desktop Linux initialization
+and captured-VAICOM acceptance remain separate pending obligations; no exclusion
+is added by recording the frozen expectations.
 
 Reports under `target/ci/linux-portable-*/` always have `laneQualified:false`.
 Collection does not establish fixed accepted inventory, discharge unresolved
@@ -590,6 +626,7 @@ Independent explicit manual qualification:
   Apple → Ubuntu authorization → macOS ARM64 native workload
   Windows → Ubuntu authorization → hosted Windows desktop E2E
 Manual RC → both heavy platforms + Linux portable Release → Release Qualification
+Manual Linux collection: Ubuntu source authorization (5 min) and collection-only worker (45 min)
 ```
 
 - `hydrate-lfs` populates the shared LFS cache before every LFS-consuming job.
@@ -764,6 +801,17 @@ sentinel preservation and allocation/refusal/forwarding. Actual hosted endpoint,
 process, private-profile and unrelated-process preservation remain required
 execution proof. No broad process-name or profile cleanup is introduced.
 
+The reusable [Windows normal-smoke helper](../../scripts/windows-release-smoke.ps1)
+accepts an explicit `-Executable` and a fresh `-Diagnostics` directory. It
+starts that executable with owned private data, WebView profile and loopback
+endpoints, checks normal-runtime health and token-authenticated state readiness,
+then requires its Windows Job Object to reach zero active processes. The helper
+is profile-agnostic: it neither builds Release products nor authorizes a run.
+The explicit RC controller selects Release products for this helper. Job Object termination is not graceful
+exit, frontend-rendering or physical-device proof; diagnostic data/profile files
+are retained rather than claimed deleted. Source tests are not native execution
+evidence.
+
 ### Why source mtime restoration is no longer used
 
 The current compiler cache does not restore an old Cargo target tree, so no
@@ -929,68 +977,13 @@ runner indefinitely:
 | Explicit Windows desktop/RC | GitHub-hosted Windows | 120 min |
 | Explicit Apple native/RC | GitHub-hosted macOS ARM64 | 90 min |
 | Explicit RC Linux Release | Ubuntu | 40 min |
+| Explicit platform authorization | Ubuntu | 5 min each |
 | Manual Linux collection source / worker | Ubuntu | 5 / 45 min |
 | `desktop-ipc-boundary` | Ubuntu | 5 min |
 | Docs validators / `docs-gate` | Ubuntu | 10 / 5 min |
 | Audit selector / each audit | Ubuntu | 5 / 15 min |
 
 ---
-
-## Windows coverage comparison collection
-
-The bounded [Windows evidence wrapper](../../scripts/run-windows-native-evidence.ps1)
-supports explicit `compare` and `products` operations for the `rust` lane's
-coverage migration. Neither operation is automatically wired into ordinary CI.
-The ordinary full Windows baseline remains until the platform decision's Linux
-replacement and matched comparison requirements are accepted. Workflow
-activation, resource release and Linux mapping remain separate owner gates.
-
-The [collector](../../scripts/windows-native-comparison.mjs) owns its exact
-commands and consumes the [fixed native selection](../../scripts/windows-native-selection.json).
-`compare` compiles full and focused default-feature test selections, records
-actual Cargo targets/features/executable digests, then lists and executes each
-libtest in its package working directory. It uses the shared `pretty` listing
-contract, rejects filtered or incomplete outcomes and checks fixed native
-witnesses. Per-package doctests are separately listed/executed, including
-compile-fail and Rust 2024 merged groups; their context is the recorded individual
-package command, not the full workspace test context. Removed libtest and doctest
-identities remain pending independently accepted Linux mappings. A zero-test
-harness supplies compile evidence only, and ignored tests never supply required
-native execution credit.
-
-`products` explicitly installs locked desktop dependencies and builds frontend
-assets before building normal dev CLI, headless and desktop executables. The
-desktop build enables Tauri's `custom-protocol` dependency feature to embed the
-built assets instead of assuming an ambient dev server. Each build has its own
-compiler feature expectation; in particular, CLI/headless capability forwarding
-does not imply the `runtime/default` label. Each exact executable is hash-bound
-before and after the existing Windows normal-readiness smoke. The smoke proves
-authenticated normal runtime readiness and zero owned processes after Job Object
-termination; it does not prove graceful exit, frontend rendering, physical
-devices or Release qualification. Finish this evidence before the later stripped
-IPC build can overwrite a same-path executable. OpenXR and simulation IPC remain
-independent obligations.
-
-Both operations require an exact expected checkout and a fresh absolute output
-directory whose parent already exists. Invoke the PowerShell wrapper, which
-creates the controller inside the existing Windows Job Object and always stops
-its descendants. The output contains `report.json`, complete numbered command
-logs/argv/exit records, and the wrapper's separate `containment.json`; product
-output also retains each normal-smoke report. The consumer must verify both the
-collection report and successful zero-process containment receipt. Collection
-completion alone cannot establish Linux replacement, native qualification or
-retirement; those fields remain false. Missing/failing accepted mapping or the
-external coverage guard cannot be interpreted as comparison acceptance.
-
-The collector has a 45-minute operation deadline and the wrapper a 46-minute
-containment ceiling. These do not extend the ordinary job's 50-minute total
-bound or demonstrate that setup, both test selections, products and uploads fit.
-Failure, timeout or interruption retains partial diagnostics and fails the
-operation. There is no automatic retry, extra cache run or implicit activation.
-The [focused regression tests](../../scripts/windows-native-comparison.test.mjs)
-exercise actual declared-toolchain libtest/rustdoc output, source receipt
-validation, missing native witnesses and command failure capture; local formatter
-tests are not Windows execution evidence.
 
 ## Isolated IPC Smoke Qualification
 

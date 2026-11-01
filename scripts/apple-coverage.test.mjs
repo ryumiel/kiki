@@ -8,7 +8,7 @@ import {
 import { loadOwnership } from "./ci-coverage.mjs";
 
 const context = loadOwnership();
-// Frozen producer input is retained unchanged on disk, independent of manifest.
+// Independent frozen producer evidence, never generated from ci-lanes.json.
 const fixture = JSON.parse(
   readFileSync(
     new URL("./fixtures/apple-desktop-coverage.json", import.meta.url),
@@ -29,8 +29,8 @@ for (const a of fixture.compilerArtifacts) {
     ];
 }
 
-const checkout = "a".repeat(40); // Synthetic variant, not the historical checkout.
-// Explicit synthetic current-source membership; historical fixture stays at223.
+const checkout = "a".repeat(40); // Synthetic forwarding variant.
+// Explicit synthetic current membership; historical fixture remains unchanged.
 const mediaAddition =
   "native_media::tests::raw_packet_queue_reports_loss_when_worker_is_held";
 fixture.inventory.push(mediaAddition);
@@ -59,7 +59,7 @@ function check(actual = evidence(), expected = checkout, ownership = context) {
   return validateDesktopCoverage(ownership, actual, expected);
 }
 
-test("real guard accepts explicit synthetic forwarding variant only as partial desktop-test evidence", () => {
+test("real guard accepts synthetic current membership and forwarding only as partial desktop-test evidence", () => {
   const result = check();
   assert.deepEqual(result.guard, {
     configuration: "apple-macos-desktop-tests",

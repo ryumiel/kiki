@@ -104,7 +104,7 @@ test("selector failures, stale revision, empty and malformed output cannot autho
   assert.throws(() => codeGate(needsFor(["README.md"]), base), /head differs/);
   for (const mutate of [
     (s) => {
-      s.version = 4;
+      s.version = 2;
     },
     (s) => {
       s.lanes.rust.selected = "false";
@@ -281,18 +281,46 @@ test("workflow wiring directly covers all obligations and isolates audits/adviso
   }
 });
 
-test("unrequested heavy qualification is outside ordinary Code Gate", () => {
+test("ordinary native coverage stays required while heavy qualification is separate", () => {
   assert(!CODE_JOBS.includes("apple"));
-  assert(!CODE_JOBS.includes("e2e"));
-  const needs = needsFor(["Cargo.lock"]);
-  assert(
-    !Object.hasOwn(JSON.parse(needs.select.outputs.selection).lanes, "apple"),
-  );
-  for (const result of ["skipped", "failure", "cancelled", undefined]) {
-    needs.apple = { result };
-    needs.e2e = { result };
-    assert.equal(codeGate(needs, head), true);
+  assert(CODE_JOBS.includes("rust"));
+  for (const path of [
+    "crates/kiki-desktop/ios/DeviceMedia.swift",
+    "crates/kiki-runtime/src/lib.rs",
+    "rio/tests/sim/native-client.ts",
+    "Cargo.toml",
+    "Cargo.lock",
+    "package-lock.json",
+    "desktop/package-lock.json",
+    "rio/package-lock.json",
+    "rust-toolchain.toml",
+    "crates/kiki-desktop/build.rs",
+    "contracts/unified-state.schema.json",
+    "scripts/codegen/generate-enums.js",
+    ".github/actions/setup-node/action.yml",
+    ".github/workflows/apple-qualification.yml",
+    "scripts/ci-lanes.json",
+    ".lfs-assets-id",
+    "unknown-input",
+  ]) {
+    assert.equal(
+      select(["README.md", path], base, head).lanes.rust.selected,
+      true,
+    );
   }
+  const docs = needsFor(["docs/ci/README.md"]);
+  assert.equal(docs.style.result, "skipped");
+  assert.equal(codeGate(docs, head), true);
+  docs.style.result = "success";
+  assert.throws(() => codeGate(docs, head), /style/);
+  for (const version of [1, 2, 4]) {
+    const selection = select(["Cargo.lock"], base, head);
+    selection.version = version;
+    assert.throws(() => validateSelection(selection), /version/);
+  }
+  const missing = select(["Cargo.lock"], base, head);
+  delete missing.lanes.rust;
+  assert.throws(() => validateSelection(missing));
 });
 
 const source = "c".repeat(40),
@@ -561,15 +589,23 @@ test("actual selector and Code Gate CLIs preserve one tested PR checkout", () =>
   }
 });
 
-test("heavy manual/call entrypoints cannot be activated by ordinary CI", () => {
+test("manual platforms cannot be selected or invoked by ordinary CI", () => {
   const ci = readFileSync(
     new URL("../.github/workflows/ci.yml", import.meta.url),
     "utf8",
   );
   assert.doesNotMatch(
     ci,
-    /workflow_dispatch:|apple-qualification|windows-qualification|  e2e:/,
+    /apple-qualification|windows-qualification|^ {2}(apple|e2e):/m,
   );
+  const gateNeeds = /code-gate:[\s\S]*?needs: \[([^\]]+)\]/
+    .exec(ci)[1]
+    .split(",")
+    .map((value) => value.trim());
+  assert.deepEqual(gateNeeds, ["select", ...CODE_JOBS]);
+  assert.equal(CODE_JOBS.length, 8);
+  assert.match(ci, /cargo test --locked --workspace --verbose/);
+  assert.match(ci, /runs-on: windows-2022/);
   for (const platform of ["apple", "windows"]) {
     const workflow = readFileSync(
       new URL(
@@ -578,37 +614,21 @@ test("heavy manual/call entrypoints cannot be activated by ordinary CI", () => {
       ),
       "utf8",
     );
-    assert.match(workflow, /^  workflow_dispatch:/m);
-    assert.match(workflow, /^  workflow_call:/m);
+    assert.match(workflow, /^ {2}workflow_dispatch:/m);
     assert.doesNotMatch(
       workflow,
-      /^  (pull_request|push|schedule|workflow_run|pull_request_target):/m,
+      /^ {2}(push|pull_request|schedule|workflow_run|pull_request_target):/m,
     );
     assert.match(workflow, /needs: authorize/);
-    assert.match(
-      workflow,
-      new RegExp(`platform-qualification.mjs authorize ${platform}`),
-    );
-    assert.match(workflow, /if-no-files-found: error/);
     assert.doesNotMatch(workflow, /continue-on-error/);
   }
   const windows = readFileSync(
     new URL("../.github/workflows/windows-qualification.yml", import.meta.url),
     "utf8",
   );
-  assert.doesNotMatch(
-    windows,
-    /cargo install tauri-cli|self-hosted|clean: false/,
-  );
-  assert.match(windows, /runs-on: windows-2022/);
-  assert.match(windows, /uses: \.\/.github\/actions\/setup-windows-native/);
-  const rc = readFileSync(
-    new URL("../.github/workflows/release-qualification.yml", import.meta.url),
-    "utf8",
-  );
-  assert.match(rc, /needs: \[authorize, apple, windows, linux\]/);
-  assert.match(rc, /platform-qualification.mjs gate qualification/);
-  assert.doesNotMatch(rc, /^  (push|pull_request|schedule):/m);
+  assert.match(windows, /node scripts\/windows-hosted-controls.mjs/);
+  assert.match(windows, /submodules: recursive/);
+  assert.doesNotMatch(windows, /needs:.*rust/);
 });
 
 test("fixture consumers imply the independent serialization producer and its result fails closed", () => {
@@ -680,4 +700,139 @@ test("fixture custody and peer prebuild are independent of Windows and precede c
     /^ {2}linux-portable:/m,
     "Unqualified collector must not become a passing ordinary lane",
   );
+});
+
+test("fixture consumers imply the independent serialization producer and its result fails closed", () => {
+  const selection = select(["Cargo.lock"], base, head);
+  assert.equal(selection.version, 3);
+  assert.equal(selection.lanes["unified-state-fixture"].selected, true);
+  selection.lanes["unified-state-fixture"].selected = false;
+  assert.throws(
+    () => validateSelection(selection),
+    /require the serialization producer/,
+  );
+  const docs = select(["README.md"], base, head);
+  assert.equal(docs.lanes["unified-state-fixture"].selected, false);
+  for (const result of ["failure", "cancelled", "skipped", undefined]) {
+    const needs = needsFor(["Cargo.lock"]);
+    needs["unified-state-fixture"] = { result };
+    assert.throws(() => codeGate(needs, head), /unified-state-fixture/);
+  }
+  assert.throws(() =>
+    validateSelection({ ...select(["Cargo.lock"], base, head), version: 2 }),
+  );
+});
+
+test("fixture custody and peer prebuild are independent of Windows and precede consumers", () => {
+  const ci = readFileSync(
+    new URL("../.github/workflows/ci.yml", import.meta.url),
+    "utf8",
+  );
+  const section = (name) =>
+    ci.split(`\n  ${name}:`)[1].split(/\n {2}[a-z][a-z-]*:/)[0];
+  const producer = section("unified-state-fixture");
+  assert.match(producer, /needs: \[select, hydrate-lfs\]/);
+  const hydration = producer.indexOf(
+    "uses: ./.github/actions/restore-lfs-cache",
+  );
+  assert(hydration > producer.indexOf("uses: actions/checkout@"));
+  assert(hydration < producer.indexOf("unified-state-artifact.cjs produce"));
+  const regression = producer.indexOf(
+    "node --test scripts/unified-state-fixture-workflow.test.mjs",
+  );
+  assert(regression > hydration);
+  assert(regression < producer.indexOf("unified-state-artifact.cjs produce"));
+  assert.match(producer, /unified-state-artifact.cjs produce/);
+  assert.match(producer, /unified-state-artifact.cjs verify/);
+  assert.match(producer, /if-no-files-found: error/);
+  assert.doesNotMatch(section("rust"), /name: Upload unified-state fixture/);
+  for (const name of ["typescript-tests", "contract-validation"]) {
+    const consumer = section(name);
+    assert.match(consumer, /needs: \[select, unified-state-fixture\]/);
+    assert.match(
+      consumer,
+      /artifact-ids: \$\{\{ needs.unified-state-fixture.outputs.artifact_id \}\}/,
+    );
+    assert.match(
+      consumer,
+      /test "\$FIXTURE_ARTIFACT_NAME" = "\$EXPECTED_FIXTURE_ARTIFACT_NAME"/,
+    );
+    assert.match(consumer, /KIKI_FIXTURE_EXPECTED_CHECKOUT:/);
+    assert.match(consumer, /unified-state-artifact.cjs verify/);
+  }
+  const typescript = section("typescript-tests");
+  assert(
+    typescript.indexOf("prepare-core-peer.cjs") <
+      typescript.indexOf("run: npm test"),
+  );
+  assert.match(section("code-gate"), /needs: \[[^\]]*unified-state-fixture/);
+  assert.doesNotMatch(
+    ci,
+    /^ {2}linux-portable:/m,
+    "Unqualified collector must not become a passing ordinary lane",
+  );
+});
+
+test("unrequested heavy qualification is outside ordinary Code Gate", () => {
+  assert(!CODE_JOBS.includes("apple"));
+  assert(!CODE_JOBS.includes("e2e"));
+  const needs = needsFor(["Cargo.lock"]);
+  assert(
+    !Object.hasOwn(JSON.parse(needs.select.outputs.selection).lanes, "apple"),
+  );
+  for (const result of ["skipped", "failure", "cancelled", undefined]) {
+    needs.apple = { result };
+    needs.e2e = { result };
+    assert.equal(codeGate(needs, head), true);
+  }
+});
+
+test("heavy manual/call entrypoints cannot be activated by ordinary CI", () => {
+  const ci = readFileSync(
+    new URL("../.github/workflows/ci.yml", import.meta.url),
+    "utf8",
+  );
+  assert.doesNotMatch(
+    ci,
+    /workflow_dispatch:|apple-qualification|windows-qualification| {2}e2e:/,
+  );
+  for (const platform of ["apple", "windows"]) {
+    const workflow = readFileSync(
+      new URL(
+        `../.github/workflows/${platform}-qualification.yml`,
+        import.meta.url,
+      ),
+      "utf8",
+    );
+    assert.match(workflow, /^ {2}workflow_dispatch:/m);
+    assert.match(workflow, /^ {2}workflow_call:/m);
+    assert.doesNotMatch(
+      workflow,
+      /^ {2}(pull_request|push|schedule|workflow_run|pull_request_target):/m,
+    );
+    assert.match(workflow, /needs: authorize/);
+    assert.match(
+      workflow,
+      new RegExp(`platform-qualification.mjs authorize ${platform}`),
+    );
+    assert.match(workflow, /if-no-files-found: error/);
+    assert.doesNotMatch(workflow, /continue-on-error/);
+  }
+  const windows = readFileSync(
+    new URL("../.github/workflows/windows-qualification.yml", import.meta.url),
+    "utf8",
+  );
+  assert.doesNotMatch(
+    windows,
+    /cargo install tauri-cli|self-hosted|clean: false/,
+  );
+  assert.match(windows, /runs-on: windows-2022/);
+  assert.match(windows, /uses: \.\/.github\/actions\/setup-windows-native/);
+  const rc = readFileSync(
+    new URL("../.github/workflows/release-qualification.yml", import.meta.url),
+    "utf8",
+  );
+  assert.match(rc, /needs: \[authorize, apple, windows, linux\]/);
+  assert.match(rc, /platform-qualification.mjs gate qualification/);
+  assert.doesNotMatch(rc, /^ {2}(push|pull_request|schedule):/m);
 });

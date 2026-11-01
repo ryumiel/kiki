@@ -332,11 +332,17 @@ test("collection stays manual and source-bound outside ordinary and RC qualifica
     /platform-qualification.mjs|cost_reviewed:|resource_evidence:/,
   );
   assert(!CODE_JOBS.includes("linux-portable-collection"));
-  const release = readFileSync(
-    join(root, ".github/workflows/release-qualification.yml"),
-    "utf8",
-  );
-  assert(!release.includes("linux-portable-collection"));
+  for (const name of [
+    "ci.yml",
+    "apple-qualification.yml",
+    "windows-qualification.yml",
+    "release-qualification.yml",
+  ]) {
+    const path = join(root, ".github/workflows", name);
+    // RC orchestration is introduced by a later independent delivery unit.
+    if (name === "release-qualification.yml" && !existsSync(path)) continue;
+    assert(!readFileSync(path, "utf8").includes("linux-portable-collection"));
+  }
   const policy = readFileSync(join(root, "scripts/ci-policy.mjs"), "utf8")
     .split("workflowsMatch:")[1]
     .split("pullRequest:")[0];

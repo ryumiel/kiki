@@ -22,6 +22,66 @@ import {
   saveObservation,
 } from "./windows-hosted-observations.mjs";
 
+test("unwired Windows smoke source authenticates normal runtime and preserves owned cleanup", () => {
+  const source = readFileSync(
+    new URL("./windows-release-smoke.ps1", import.meta.url),
+    "utf8",
+  );
+  // These are source-contract checks, not evidence of PowerShell/native
+  // execution. In particular, readiness must precede success and cleanup
+  // failure must override it before the required report is written.
+  const obligations = [
+    "$job.Start($Executable,",
+    "if ($job.Wait(0))",
+    "/health",
+    "$body.status -ne 'ok'",
+    "$body.uptime_seconds",
+    "$unauthorized = $client.GetAsync($stateUrl)",
+    "$unauthorized.StatusCode -ne 401",
+    "$client.DefaultRequestHeaders.Authorization",
+    "$authorized = $client.GetAsync($stateUrl)",
+    "$authorized.StatusCode -ne 200",
+    "$record.success = $true",
+    "$job.Stop(); $record.cleanup",
+    "$record.success = $false; $record.cleanup = 'failed'; throw",
+    "$job.Dispose(); $client.Dispose()",
+    "[IO.File]::WriteAllText((Join-Path $Diagnostics 'report.json')",
+  ];
+  let offset = 0;
+  for (const obligation of obligations) {
+    const found = source.indexOf(obligation, offset);
+    assert.notEqual(found, -1, `Missing/incorrectly ordered: ${obligation}`);
+    offset = found + obligation.length;
+  }
+  assert.match(source, /if \(Test-Path -LiteralPath \$Diagnostics\) \{ throw/);
+  assert.match(source, /\[SmokeJob\]::new\(\)/);
+  assert.match(source, /no graceful-exit claim/);
+  assert.doesNotMatch(source, /Remove-Item|Stop-Process|taskkill/i);
+});
+
+test("Windows smoke leaf has no Release build dependency or ambient child credentials", () => {
+  const source = readFileSync(
+    new URL("./windows-release-smoke.ps1", import.meta.url),
+    "utf8",
+  );
+  const allowlist = source.match(/foreach \(\$name in @\(([^)]*)\)\)/)?.[1];
+  assert.ok(allowlist, "Native child environment allowlist is required");
+  assert.deepEqual(
+    [...allowlist.matchAll(/'([^']+)'/g)].map((match) => match[1]),
+    ["SystemRoot", "WINDIR", "PATH", "PATHEXT", "TEMP", "TMP"],
+  );
+  assert.match(source, /Resolve-Path -LiteralPath \$Executable/);
+  assert.match(source, /\$environment\['KIKI_IPC_TOKEN'\] = \$token/);
+  assert.doesNotMatch(source, /cargo\s+(?:build|test)|target[\\/]release/i);
+  for (const path of ["ci.yml", "windows-qualification.yml"]) {
+    const workflow = readFileSync(
+      new URL(`../.github/workflows/${path}`, import.meta.url),
+      "utf8",
+    );
+    assert.doesNotMatch(workflow, /windows-release-smoke\.ps1/);
+  }
+});
+
 test("dev prebuild records actual compiler features/profile without claiming the Tauri launch artifact", () => {
   const target = join(tmpdir(), "kiki-prebuild-target");
   const artifact = {

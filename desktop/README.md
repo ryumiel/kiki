@@ -334,7 +334,7 @@ configuration and feature labels may rebuild that output; the final owned launch
 and full positive suite remain required. These checks neither execute nor
 qualify packaged Release products; their separate lifecycle proof is required.
 
-Native scenarios run through the independent explicit manual/RC Windows
+Native scenarios run through the existing independent manual Windows
 qualification workflow; requested failures fail qualification. Ordinary PR CI
 does not run that heavy workload. Browser scenario promotion follows the
 [qualification/promotion contract](../docs/adr/ci-platform-ownership-and-merge-gates.md#qualification-and-promotion).
