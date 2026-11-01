@@ -216,14 +216,6 @@ jobs:
         if: always() && steps.openxr-smoke.outcome == 'failure'
         run: exit 1
 
-      - name: Upload unified-state fixture
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: unified-state-fixture
-          path: contracts/fixtures/unified-state-full.json
-          retention-days: 1
-          if-no-files-found: error
-
       - name: Build CLI binary
         env:
           CARGO_TARGET_DIR: target/dev
@@ -261,13 +253,58 @@ jobs:
         run: |
           Get-ChildItem -Path target -Recurse -Filter *.pdb -ErrorAction SilentlyContinue |
             Remove-Item -Force -ErrorAction SilentlyContinue
+  unified-state-fixture:
+    needs: [select, hydrate-lfs]
+    if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['unified-state-fixture'].selected }}
+    name: Unified State Fixture
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      artifact_name: unified-state-fixture-${{ github.run_id }}-${{ github.run_attempt }}
+      configuration: linux-unified-state-fixture-v1
+    env:
+      KIKI_FIXTURE_EXPECTED_CHECKOUT: ${{ needs.select.outputs.checkout_sha }}
+      KIKI_UNIFIED_STATE_FIXTURE_MODE: artifact
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.select.outputs.checkout_sha }}
+      - uses: ./.github/actions/restore-lfs-cache
+      - uses: ./.github/actions/setup-rust
+      - uses: ./.github/actions/setup-node
+        with:
+          cache-dependency-path: rio/package-lock.json
+      - name: Install serialization consumer dependencies
+        run: npm ci --prefix rio
+      - name: Test canonical binary fixture hydration
+        run: node --test scripts/unified-state-fixture-workflow.test.mjs
+      - name: Produce current-run fixture and provenance
+        run: node rio/scripts/unified-state-artifact.cjs produce
+      - name: Verify custody and schema semantics before publication
+        run: |
+          node rio/scripts/unified-state-artifact.cjs verify
+          npm --prefix rio run validate:contracts
+      - name: Upload exact current-run fixture
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: unified-state-fixture-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            contracts/fixtures/unified-state-full.json
+            contracts/fixtures/unified-state-provenance.json
+          retention-days: 1
+          if-no-files-found: error
 
   typescript-tests:
     if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['typescript-tests'].selected }}
     name: TypeScript Tests
-    needs: [select, rust]
+    needs: [select, unified-state-fixture]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
+    env:
+      KIKI_FIXTURE_EXPECTED_CHECKOUT: ${{ needs.select.outputs.checkout_sha }}
+      KIKI_RIO_E2E_PEER_MANIFEST: ${{ github.workspace }}/target/ci/rio-peer.json
     defaults:
       run:
         working-directory: rio
@@ -279,11 +316,25 @@ jobs:
       - name: Restore LFS cache
         uses: ./.github/actions/restore-lfs-cache
 
+      - name: Require exact producer output
+        env:
+          FIXTURE_ARTIFACT_ID: ${{ needs.unified-state-fixture.outputs.artifact_id }}
+          FIXTURE_CONFIGURATION: ${{ needs.unified-state-fixture.outputs.configuration }}
+          FIXTURE_ARTIFACT_NAME: ${{ needs.unified-state-fixture.outputs.artifact_name }}
+          EXPECTED_FIXTURE_ARTIFACT_NAME: unified-state-fixture-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          test -n "$FIXTURE_ARTIFACT_ID"
+          test "$FIXTURE_CONFIGURATION" = linux-unified-state-fixture-v1
+          test "$FIXTURE_ARTIFACT_NAME" = "$EXPECTED_FIXTURE_ARTIFACT_NAME"
+
       - name: Download unified-state fixture
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: unified-state-fixture
+          artifact-ids: ${{ needs.unified-state-fixture.outputs.artifact_id }}
           path: contracts/fixtures/
+          merge-multiple: true
+
+      - uses: ./.github/actions/setup-rust
 
       - uses: ./.github/actions/setup-node
         with:
@@ -292,6 +343,14 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Verify downloaded fixture provenance
+        working-directory: .
+        run: node rio/scripts/unified-state-artifact.cjs verify
+
+      - name: Prebuild actual runtime IPC peer
+        working-directory: .
+        run: node rio/scripts/prepare-core-peer.cjs
+
       - name: Type check
         run: npm run build
 
@@ -299,6 +358,17 @@ jobs:
         env:
           KIKI_UNIFIED_STATE_FIXTURE_MODE: artifact
         run: npm test
+
+      - name: Retain peer compiler diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rio-peer-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            target/ci/rio-peer.json
+            target/ci/rio-peer-build-*/
+          retention-days: 7
+          if-no-files-found: warn
 
   desktop-tests:
     if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['desktop-tests'].selected }}
@@ -338,9 +408,11 @@ jobs:
   contract-validation:
     if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['contract-validation'].selected }}
     name: Contract Validation
-    needs: [select, rust]
+    needs: [select, unified-state-fixture]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
+    env:
+      KIKI_FIXTURE_EXPECTED_CHECKOUT: ${{ needs.select.outputs.checkout_sha }}
     defaults:
       run:
         working-directory: rio
@@ -352,11 +424,23 @@ jobs:
       - name: Restore LFS cache
         uses: ./.github/actions/restore-lfs-cache
 
+      - name: Require exact producer output
+        env:
+          FIXTURE_ARTIFACT_ID: ${{ needs.unified-state-fixture.outputs.artifact_id }}
+          FIXTURE_CONFIGURATION: ${{ needs.unified-state-fixture.outputs.configuration }}
+          FIXTURE_ARTIFACT_NAME: ${{ needs.unified-state-fixture.outputs.artifact_name }}
+          EXPECTED_FIXTURE_ARTIFACT_NAME: unified-state-fixture-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          test -n "$FIXTURE_ARTIFACT_ID"
+          test "$FIXTURE_CONFIGURATION" = linux-unified-state-fixture-v1
+          test "$FIXTURE_ARTIFACT_NAME" = "$EXPECTED_FIXTURE_ARTIFACT_NAME"
+
       - name: Download unified-state fixture
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: unified-state-fixture
+          artifact-ids: ${{ needs.unified-state-fixture.outputs.artifact_id }}
           path: contracts/fixtures/
+          merge-multiple: true
 
       - uses: ./.github/actions/setup-rust
         with:
@@ -378,6 +462,10 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Verify downloaded fixture provenance
+        working-directory: .
+        run: node rio/scripts/unified-state-artifact.cjs verify
 
       - name: Check codegen drift
         run: npm run generate:contracts -- --check
@@ -420,7 +508,7 @@ jobs:
       pull-requests: read
     name: Code Gate
     if: ${{ always() }}
-    needs: [select, hydrate-lfs, style, rust, typescript-tests, desktop-tests, contract-validation, desktop-ipc-boundary]
+    needs: [select, hydrate-lfs, style, rust, unified-state-fixture, typescript-tests, desktop-tests, contract-validation, desktop-ipc-boundary]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

@@ -600,7 +600,7 @@ test("manual platforms cannot be selected or invoked by ordinary CI", () => {
     .split(",")
     .map((value) => value.trim());
   assert.deepEqual(gateNeeds, ["select", ...CODE_JOBS]);
-  assert.equal(CODE_JOBS.length, 7);
+  assert.equal(CODE_JOBS.length, 8);
   assert.match(ci, /cargo test --locked --workspace --verbose/);
   assert.match(ci, /runs-on: \[self-hosted, Windows, X64\]/);
   for (const platform of ["apple", "windows"]) {
@@ -701,4 +701,75 @@ test("Linux registration's actual shell rejects every input without evidence", {
       code: "ENOENT",
     });
   }
+});
+
+test("fixture consumers imply the independent serialization producer and its result fails closed", () => {
+  const selection = select(["Cargo.lock"], base, head);
+  assert.equal(selection.version, 3);
+  assert.equal(selection.lanes["unified-state-fixture"].selected, true);
+  selection.lanes["unified-state-fixture"].selected = false;
+  assert.throws(
+    () => validateSelection(selection),
+    /require the serialization producer/,
+  );
+  const docs = select(["README.md"], base, head);
+  assert.equal(docs.lanes["unified-state-fixture"].selected, false);
+  for (const result of ["failure", "cancelled", "skipped", undefined]) {
+    const needs = needsFor(["Cargo.lock"]);
+    needs["unified-state-fixture"] = { result };
+    assert.throws(() => codeGate(needs, head), /unified-state-fixture/);
+  }
+  assert.throws(() =>
+    validateSelection({ ...select(["Cargo.lock"], base, head), version: 2 }),
+  );
+});
+
+test("fixture custody and peer prebuild are independent of Windows and precede consumers", () => {
+  const ci = readFileSync(
+    new URL("../.github/workflows/ci.yml", import.meta.url),
+    "utf8",
+  );
+  const section = (name) =>
+    ci.split(`\n  ${name}:`)[1].split(/\n {2}[a-z][a-z-]*:/)[0];
+  const producer = section("unified-state-fixture");
+  assert.match(producer, /needs: \[select, hydrate-lfs\]/);
+  const hydration = producer.indexOf(
+    "uses: ./.github/actions/restore-lfs-cache",
+  );
+  assert(hydration > producer.indexOf("uses: actions/checkout@"));
+  assert(hydration < producer.indexOf("unified-state-artifact.cjs produce"));
+  const regression = producer.indexOf(
+    "node --test scripts/unified-state-fixture-workflow.test.mjs",
+  );
+  assert(regression > hydration);
+  assert(regression < producer.indexOf("unified-state-artifact.cjs produce"));
+  assert.match(producer, /unified-state-artifact.cjs produce/);
+  assert.match(producer, /unified-state-artifact.cjs verify/);
+  assert.match(producer, /if-no-files-found: error/);
+  assert.doesNotMatch(section("rust"), /name: Upload unified-state fixture/);
+  for (const name of ["typescript-tests", "contract-validation"]) {
+    const consumer = section(name);
+    assert.match(consumer, /needs: \[select, unified-state-fixture\]/);
+    assert.match(
+      consumer,
+      /artifact-ids: \$\{\{ needs.unified-state-fixture.outputs.artifact_id \}\}/,
+    );
+    assert.match(
+      consumer,
+      /test "\$FIXTURE_ARTIFACT_NAME" = "\$EXPECTED_FIXTURE_ARTIFACT_NAME"/,
+    );
+    assert.match(consumer, /KIKI_FIXTURE_EXPECTED_CHECKOUT:/);
+    assert.match(consumer, /unified-state-artifact.cjs verify/);
+  }
+  const typescript = section("typescript-tests");
+  assert(
+    typescript.indexOf("prepare-core-peer.cjs") <
+      typescript.indexOf("run: npm test"),
+  );
+  assert.match(section("code-gate"), /needs: \[[^\]]*unified-state-fixture/);
+  assert.doesNotMatch(
+    ci,
+    /^ {2}linux-portable:/m,
+    "Unqualified collector must not become a passing ordinary lane",
+  );
 });
