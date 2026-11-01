@@ -50,6 +50,30 @@ const featureKey = (v) => `${targetKey(v)}/${v.context}`;
 const digest = (v) =>
   createHash("sha256").update(JSON.stringify(v)).digest("hex");
 
+function standaloneSourceConfiguration(manifest, configuration) {
+  const obligations = manifest.obligations.filter(
+    (o) => o.configuration === configuration.id,
+  );
+  return (
+    configuration.cargoTargets.length === 0 &&
+    obligations.length > 0 &&
+    obligations.every(
+      (o) => o.kind === "source-tests" && o.cargoTarget === null,
+    )
+  );
+}
+
+// The approved portable boundary covers only this frozen Linux GUI region.
+// Binding the complete source also rejects a new Linux branch elsewhere in it.
+const LINUX_GUI_SOURCE = Object.freeze({
+  source: "crates/kiki-desktop/src/main.rs",
+  platform: "linux",
+  sourceSha256:
+    "549ebbff976680bea92e259df5ad454495a71dc4779595868e21510d48b7de98",
+  startLine: 707,
+  endLine: 732,
+});
+
 // One reviewed test-only addition from 26fbb25d. The imported 223-test receipt
 // remains immutable historical evidence; this exact source supplement defines
 // current membership without relabeling that receipt as a newer native run.
@@ -287,7 +311,8 @@ export function validateOwnership(manifest, metadata, nativeSources) {
     if (c.resolvedWorkspaceFeatures !== null) {
       assert(
         Array.isArray(c.resolvedWorkspaceFeatures) &&
-          c.resolvedWorkspaceFeatures.length > 0,
+          (c.resolvedWorkspaceFeatures.length > 0 ||
+            standaloneSourceConfiguration(manifest, c)),
         "Empty resolved feature evidence",
       );
       unique(c.resolvedWorkspaceFeatures.map(featureKey), "feature contexts");
@@ -492,6 +517,48 @@ export function validateOwnership(manifest, metadata, nativeSources) {
     sorted(configs.keys()),
     "Configuration without obligation",
   );
+  for (const exclusion of manifest.exclusions.filter((e) => "source" in e)) {
+    keys(exclusion, [
+      ...Object.keys(LINUX_GUI_SOURCE),
+      "regionSha256",
+      "owner",
+      "reason",
+      "alternativeEvidence",
+      "revisit",
+    ]);
+    for (const [key, value] of Object.entries(LINUX_GUI_SOURCE))
+      assert.equal(exclusion[key], value, "Changed approved Linux GUI scope");
+    for (const key of ["owner", "reason", "alternativeEvidence", "revisit"])
+      text(exclusion[key]);
+    assert(hash(exclusion.regionSha256), "Missing excluded source identity");
+    const bytes = readFileSync(
+      resolve(metadata.workspace_root, exclusion.source),
+    );
+    assert.equal(
+      createHash("sha256").update(bytes).digest("hex"),
+      exclusion.sourceSha256,
+      "Changed excluded Linux GUI source; owner review required",
+    );
+    const region = bytes
+      .toString()
+      .split("\n")
+      .slice(exclusion.startLine - 1, exclusion.endLine)
+      .join("\n");
+    assert.equal(
+      createHash("sha256").update(region).digest("hex"),
+      exclusion.regionSha256,
+      "Changed excluded Linux GUI region",
+    );
+    const key = `${exclusion.source}/${exclusion.platform}`;
+    assert(
+      nativeSources.some(
+        (s) => s.path === exclusion.source && s.platform === exclusion.platform,
+      ),
+      "Unknown excluded native source",
+    );
+    assert(!coveredSources.has(key), "Conflicting native source exclusion");
+    coveredSources.add(key);
+  }
   assert.deepEqual(
     sorted(coveredSources),
     sorted(nativeSources.map((s) => `${s.path}/${s.platform}`)),
@@ -511,6 +578,7 @@ export function validateOwnership(manifest, metadata, nativeSources) {
         );
   const excluded = new Set();
   for (const e of manifest.exclusions) {
+    if ("source" in e) continue;
     keys(e, [
       "obligation",
       "test",

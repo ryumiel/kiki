@@ -435,6 +435,11 @@ cargo build --locked -p kiki-tools --bin kiki-cli -p kiki-headless --bin kiki-he
 
 These commands select the portable Rust crates and CLI/headless products; they
 do not build a Linux Tauri app or establish complete CI coverage by themselves.
+Actual Linux tray registration, window visibility/focus and D-Bus GUI effects
+are outside this portable qualification. Existing platform predicates and the
+five filesystem-read bootstrap assertions retain only their narrow proof;
+supported desktop native obligations remain separate. Captured compatibility
+still requires the existing private baseline and is pending when it is absent.
 The [tools feature contract](../crates/kiki-tools/README.md#runtime-features)
 owns available forwarding flags. Other selected packages can still enable
 features through Cargo's additive dependency resolution; inspect the resolved

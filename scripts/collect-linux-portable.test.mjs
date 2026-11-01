@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { loadOwnership } from "./ci-coverage.mjs";
 import {
   FALLBACK_INTEGRATION,
   LIBTEST_LIST_ARGS,
@@ -566,10 +567,13 @@ writeFileSync(
     (_, specifier) =>
       `from ${JSON.stringify(new URL(specifier, producerUrl).href)}`,
   ) +
-    "\nexport { validatePortableCollectedExecution, collectFallbackIntegration };\n",
+    "\nexport { validatePortableCollectedExecution, collectFallbackIntegration, validateSourceCollectedExecution };\n",
 );
-const { validatePortableCollectedExecution, collectFallbackIntegration } =
-  await import(pathToFileURL(privateModule).href);
+const {
+  validatePortableCollectedExecution,
+  collectFallbackIntegration,
+  validateSourceCollectedExecution,
+} = await import(pathToFileURL(privateModule).href);
 const frozenManifest = JSON.parse(
   readFileSync(new URL("./ci-lanes.json", import.meta.url), "utf8"),
 );
@@ -1048,4 +1052,264 @@ test("private projection reaches unchanged execution API only with both inventor
     state: "pending",
     laneQualified: false,
   });
+});
+
+function sourceCollectionFixture() {
+  const context = loadOwnership();
+  const workspace = context.metadata.workspace_root;
+  const compilerTarget = mkdtempSync(join(privateDirectory, "source-proof-"));
+  const checkout = execFileSync("git", ["rev-parse", "HEAD"], {
+    cwd: workspace,
+    encoding: "utf8",
+  }).trim();
+  const release = readFileSync(
+    join(workspace, "rust-toolchain.toml"),
+    "utf8",
+  ).match(/^channel\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"/m)[1];
+  // Explicitly synthetic producer records test validation on any host. These
+  // are never imported as Linux execution or accepted inventory evidence.
+  const report = {
+    checkout,
+    target: "x86_64-unknown-linux-gnu",
+    profile: "test",
+    runner: { platform: "linux", architecture: "x64" },
+    compilerTarget,
+    compilerTargetInitiallyEmpty: true,
+    compilerWrapper: null,
+    rustc: `rustc ${release} (fixture)\nhost: x86_64-unknown-linux-gnu\nrelease: ${release}\n`,
+    steps: [
+      {
+        name: "rustc",
+        command: ["rustc", "--version", "--verbose"],
+        success: true,
+      },
+    ],
+  };
+  for (const [name, source, harness, id, key] of [
+    [
+      "platform",
+      "crates/kiki-desktop/src/platform.rs",
+      "crates/kiki-desktop/src/platform.rs",
+      "linux-source-platform",
+      "sourcePlatform",
+    ],
+    [
+      "bootstrap-file",
+      "crates/kiki-desktop/src/bootstrap_file.rs",
+      "scripts/bootstrap-file-tests.rs",
+      "linux-bootstrap-file",
+      "bootstrapFile",
+    ],
+  ]) {
+    const executable = join(compilerTarget, `kiki-linux-${name}`);
+    writeFileSync(executable, `synthetic ${name} executable bytes`);
+    const inventory = [
+      ...context.manifest.obligations.find((o) => o.id === id).expectedTests,
+    ].sort();
+    report[key] = {
+      source,
+      harness,
+      sourceSha256: fixtureHash(readFileSync(join(workspace, source))),
+      harnessSha256: fixtureHash(readFileSync(join(workspace, harness))),
+      executable,
+      executableSha256: fixtureHash(readFileSync(executable)),
+      executableSha256After: fixtureHash(readFileSync(executable)),
+      inventory,
+      outcomes: Object.fromEntries(inventory.map((n) => [n, "ok"])),
+      listOutput:
+        inventory.map((n) => `${n}: test\n`).join("") +
+        `\n${inventory.length} tests, 0 benchmarks\n`,
+      testOutput:
+        inventory.map((n) => `test ${n} ... ok\n`).join("") +
+        `test result: ok. ${inventory.length} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;\n`,
+    };
+    report.steps.push(
+      {
+        name: `${name}-build`,
+        command: [
+          "rustc",
+          "--test",
+          "--edition=2021",
+          "--target",
+          report.target,
+          join(workspace, harness),
+          "-o",
+          executable,
+        ],
+        success: true,
+      },
+      {
+        name: `${name}-list`,
+        command: [executable, ...LIBTEST_LIST_ARGS],
+        success: true,
+      },
+      {
+        name: `${name}-tests`,
+        command: [executable, "--format", "pretty"],
+        success: true,
+      },
+    );
+  }
+  return { context, report, checkout };
+}
+
+test("standalone producer authentication preserves pending seven/five source assertion limits", () => {
+  const f = sourceCollectionFixture();
+  assert.deepEqual(
+    validateSourceCollectedExecution(f.context, f.report, f.checkout),
+    [
+      {
+        configuration: "linux-source-platform",
+        execution: "pending",
+        laneQualified: false,
+      },
+      {
+        configuration: "linux-bootstrap-file",
+        execution: "pending",
+        laneQualified: false,
+      },
+    ],
+  );
+});
+
+for (const [label, change] of [
+  [
+    "checkout",
+    (f) => {
+      f.report.checkout = "0".repeat(40);
+    },
+  ],
+  [
+    "compiler host",
+    (f) => {
+      f.report.rustc = f.report.rustc.replace(
+        "host: x86_64-unknown-linux-gnu",
+        "host: aarch64-apple-darwin",
+      );
+    },
+  ],
+  [
+    "compiler release",
+    (f) => {
+      f.report.rustc = f.report.rustc.replace(/release: .+/, "release: 0.0.0");
+    },
+  ],
+  [
+    "missing compiler proof",
+    (f) => {
+      f.report.steps.shift();
+    },
+  ],
+  [
+    "failed compiler invocation",
+    (f) => {
+      f.report.steps[1].success = false;
+    },
+  ],
+  [
+    "changed rustc arguments",
+    (f) => {
+      f.report.steps[1].command.push("--cfg", "forged");
+    },
+  ],
+  [
+    "missing source suite",
+    (f) => {
+      delete f.report.bootstrapFile;
+    },
+  ],
+  [
+    "source digest",
+    (f) => {
+      f.report.sourcePlatform.sourceSha256 = "0".repeat(64);
+    },
+  ],
+  [
+    "harness identity",
+    (f) => {
+      f.report.bootstrapFile.harness = "other.rs";
+    },
+  ],
+  [
+    "binary before/after",
+    (f) => {
+      f.report.sourcePlatform.executableSha256After = "0".repeat(64);
+    },
+  ],
+  [
+    "changed executable bytes",
+    (f) => {
+      writeFileSync(f.report.sourcePlatform.executable, "changed");
+    },
+  ],
+  [
+    "missing raw listing",
+    (f) => {
+      f.report.sourcePlatform.listOutput = "";
+    },
+  ],
+  [
+    "forged inventory",
+    (f) => {
+      f.report.sourcePlatform.inventory.pop();
+    },
+  ],
+  [
+    "forged outcomes",
+    (f) => {
+      f.report.bootstrapFile.outcomes[f.report.bootstrapFile.inventory[0]] =
+        "ignored";
+    },
+  ],
+  [
+    "failed raw outcomes",
+    (f) => {
+      f.report.bootstrapFile.testOutput =
+        f.report.bootstrapFile.testOutput.replace(" ... ok", " ... FAILED");
+    },
+  ],
+  [
+    "missing real workspace metadata",
+    (f) => {
+      f.context.metadata.workspace_members = [];
+    },
+  ],
+]) {
+  test(`standalone source evidence rejects ${label}`, () => {
+    const f = sourceCollectionFixture();
+    change(f);
+    assert.throws(() =>
+      validateSourceCollectedExecution(f.context, f.report, f.checkout),
+    );
+  });
+}
+
+test("reviewed standalone source inventory uses the unchanged execution API after producer authentication", () => {
+  const f = sourceCollectionFixture();
+  for (const id of ["linux-source-platform", "linux-bootstrap-file"]) {
+    const o = f.context.manifest.obligations.find((v) => v.id === id);
+    o.requiredFamilies = ["tests::"];
+    o.evidence = {
+      state: "inventory",
+      url: "https://github.com/ryumiel/kiki/actions/runs/123",
+      sourceHead: f.checkout,
+      checkout: f.checkout,
+      reportSha256: "b".repeat(64),
+      selectionSha256: fixtureHash(
+        JSON.stringify({
+          expectedTests: o.expectedTests,
+          requiredFamilies: o.requiredFamilies,
+        }),
+      ),
+    };
+  }
+  const result = validateSourceCollectedExecution(
+    f.context,
+    f.report,
+    f.checkout,
+  );
+  assert.equal(result.length, 2);
+  assert(
+    result.every((v) => v.execution === "valid" && v.laneQualified === false),
+  );
 });

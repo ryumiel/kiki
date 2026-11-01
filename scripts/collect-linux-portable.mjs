@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -51,6 +52,176 @@ export const FALLBACK_INTEGRATION =
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 const targetKey = (p, t) => `${p}/${[...t.kind].sort().join("+")}/${t.name}`;
+const SOURCE_UNITS = [
+  {
+    name: "platform",
+    source: "crates/kiki-desktop/src/platform.rs",
+    harness: "crates/kiki-desktop/src/platform.rs",
+    obligation: "linux-source-platform",
+    reportKey: "sourcePlatform",
+    limit:
+      "Only actual platform.rs assertions; no Tauri shell or desktop Unix adapter execution credit",
+  },
+  {
+    name: "bootstrap-file",
+    source: "crates/kiki-desktop/src/bootstrap_file.rs",
+    harness: "scripts/bootstrap-file-tests.rs",
+    obligation: "linux-bootstrap-file",
+    reportKey: "bootstrapFile",
+    limit:
+      "Production filesystem-read decision only; no Linux BootstrapState parsing, projection or persistence execution credit. Full desktop bootstrap tests remain unchanged.",
+  },
+];
+
+function validateSourceCollectedExecution(context, report, expectedCheckout) {
+  validateOwnership(context.manifest, context.metadata, context.sources);
+  assert.equal(report.checkout, expectedCheckout, "Changed source checkout");
+  assert.equal(report.target, "x86_64-unknown-linux-gnu");
+  assert.equal(report.profile, "test");
+  assert.equal(report.runner.platform, "linux");
+  assert.equal(report.runner.architecture, "x64");
+  assert.equal(report.compilerWrapper, null, "Unexpected compiler wrapper");
+  assert.equal(
+    report.compilerTargetInitiallyEmpty,
+    true,
+    "Source target was not fresh",
+  );
+  assert(isAbsolute(report.compilerTarget), "Missing source compiler target");
+  const workspace = context.metadata.workspace_root;
+  const rust = readFileSync(
+    join(workspace, "rust-toolchain.toml"),
+    "utf8",
+  ).match(/^channel\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"/m)?.[1];
+  assert(rust && report.rustc.startsWith(`rustc ${rust} (`));
+  for (const line of [`host: ${report.target}`, `release: ${rust}`])
+    assert.equal(
+      report.rustc.split(/\r?\n/).filter((v) => v === line).length,
+      1,
+      "Changed standalone compiler identity",
+    );
+  const step = (name, command) => {
+    const matches = report.steps.filter((s) => s.name === name);
+    assert.equal(matches.length, 1, "Missing/duplicate source command");
+    assert.equal(matches[0].success, true, "Source command failed");
+    assert.deepEqual(matches[0].command, command, "Changed source command");
+    return report.steps.indexOf(matches[0]);
+  };
+  const compilerStep = step("rustc", ["rustc", "--version", "--verbose"]);
+  return SOURCE_UNITS.map((unit) => {
+    const record = report[unit.reportKey];
+    assert(record && typeof record === "object", "Missing source evidence");
+    assert.equal(record.source, unit.source, "Changed source selection");
+    assert.equal(record.harness, unit.harness, "Changed source harness");
+    for (const key of ["source", "harness"]) {
+      const bytes = readFileSync(join(workspace, unit[key]));
+      const committed = execFileSync(
+        "git",
+        ["show", `${expectedCheckout}:${unit[key]}`],
+        { cwd: workspace },
+      );
+      assert.equal(sha256(bytes), sha256(committed), "Changed source input");
+      assert.equal(
+        record[`${key}Sha256`],
+        sha256(committed),
+        "Forged source digest",
+      );
+    }
+    const executable = join(report.compilerTarget, `kiki-linux-${unit.name}`);
+    assert.equal(record.executable, executable, "Changed source executable");
+    assert(
+      lstatSync(executable).isFile(),
+      "Source executable is not a regular file",
+    );
+    const executableHash = sha256(readFileSync(executable));
+    assert.equal(
+      record.executableSha256,
+      executableHash,
+      "Changed source binary",
+    );
+    assert.equal(
+      record.executableSha256After,
+      executableHash,
+      "Source binary changed during execution",
+    );
+    const built = step(`${unit.name}-build`, [
+      "rustc",
+      "--test",
+      "--edition=2021",
+      "--target",
+      report.target,
+      join(workspace, unit.harness),
+      "-o",
+      executable,
+    ]);
+    const listed = step(`${unit.name}-list`, [
+      executable,
+      ...LIBTEST_LIST_ARGS,
+    ]);
+    const tested = step(`${unit.name}-tests`, [
+      executable,
+      "--format",
+      "pretty",
+    ]);
+    assert(
+      compilerStep < built && built < listed && listed < tested,
+      "Invalid source command order",
+    );
+    const inventory = parseInventory(record.listOutput);
+    assert.deepEqual(inventory, record.inventory, "Forged source inventory");
+    const outcomes = parseOutcomes(record.testOutput, inventory);
+    assert.deepEqual(
+      Object.entries(outcomes).sort(),
+      Object.entries(record.outcomes).sort(),
+      "Forged source outcomes",
+    );
+    const obligation = context.manifest.obligations.find(
+      (o) => o.id === unit.obligation,
+    );
+    assert.equal(obligation?.kind, "source-tests");
+    assert.deepEqual(
+      inventory,
+      [...obligation.expectedTests].sort(),
+      "Changed source membership",
+    );
+    const c = context.manifest.configurations.find(
+      (v) => v.id === obligation.configuration,
+    );
+    assert.deepEqual(
+      c.cargoTargets,
+      [],
+      "Cargo target in standalone source configuration",
+    );
+    assert.deepEqual(
+      c.resolvedWorkspaceFeatures,
+      [],
+      "Missing standalone context evidence",
+    );
+    if (obligation.evidence.state !== "inventory")
+      return {
+        configuration: c.id,
+        execution: "pending",
+        laneQualified: false,
+      };
+    const { id: _id, lane: _lane, ...actual } = structuredClone(c);
+    return validateExecution(
+      context,
+      c.id,
+      {
+        ...actual,
+        checkout: expectedCheckout,
+        suites: [
+          {
+            obligation: obligation.id,
+            kind: obligation.kind,
+            inventory,
+            outcomes,
+          },
+        ],
+      },
+      expectedCheckout,
+    );
+  });
+}
 
 export function parseInventory(stdout) {
   const names = stdout.split(/\r?\n/).flatMap((line) => {
@@ -826,26 +997,7 @@ export async function collectLinuxPortable(workspace = root) {
       "--no-default-features",
       "--doc",
     ]);
-    for (const unit of [
-      {
-        name: "platform",
-        source: "crates/kiki-desktop/src/platform.rs",
-        harness: "crates/kiki-desktop/src/platform.rs",
-        obligation: "linux-source-platform",
-        reportKey: "sourcePlatform",
-        limit:
-          "Only actual platform.rs assertions; no Tauri shell or desktop Unix adapter execution credit",
-      },
-      {
-        name: "bootstrap-file",
-        source: "crates/kiki-desktop/src/bootstrap_file.rs",
-        harness: "scripts/bootstrap-file-tests.rs",
-        obligation: "linux-bootstrap-file",
-        reportKey: "bootstrapFile",
-        limit:
-          "Production filesystem-read decision only; no Linux BootstrapState parsing, projection or persistence execution credit. Full desktop bootstrap tests remain unchanged.",
-      },
-    ]) {
+    for (const unit of SOURCE_UNITS) {
       const sourceBytes = readFileSync(join(workspace, unit.source));
       const harnessBytes = readFileSync(join(workspace, unit.harness));
       for (const [path, bytes] of [
@@ -871,9 +1023,13 @@ export async function collectLinuxPortable(workspace = root) {
         "-o",
         sourceExecutable,
       ]);
-      const sourceInventory = parseInventory(
-        await run(`${unit.name}-list`, sourceExecutable, LIBTEST_LIST_ARGS),
+      const executableSha256 = sha256(readFileSync(sourceExecutable));
+      const listOutput = await run(
+        `${unit.name}-list`,
+        sourceExecutable,
+        LIBTEST_LIST_ARGS,
       );
+      const sourceInventory = parseInventory(listOutput);
       const expectedSource = context.manifest.obligations.find(
         (o) => o.id === unit.obligation,
       ).expectedTests;
@@ -882,19 +1038,27 @@ export async function collectLinuxPortable(workspace = root) {
         [...expectedSource].sort(),
         "Missing/extra Linux source-unit test",
       );
-      const sourceOutcomes = parseOutcomes(
-        await run(`${unit.name}-tests`, sourceExecutable, [
-          "--format",
-          "pretty",
-        ]),
-        sourceInventory,
+      const testOutput = await run(`${unit.name}-tests`, sourceExecutable, [
+        "--format",
+        "pretty",
+      ]);
+      const sourceOutcomes = parseOutcomes(testOutput, sourceInventory);
+      const executableSha256After = sha256(readFileSync(sourceExecutable));
+      assert.equal(
+        executableSha256After,
+        executableSha256,
+        "Source binary changed during execution",
       );
       report[unit.reportKey] = {
         source: unit.source,
         sourceSha256: sha256(sourceBytes),
         harness: unit.harness,
         harnessSha256: sha256(harnessBytes),
-        executableSha256: sha256(readFileSync(sourceExecutable)),
+        executable: sourceExecutable,
+        executableSha256,
+        executableSha256After,
+        listOutput,
+        testOutput,
         inventory: sourceInventory,
         outcomes: sourceOutcomes,
         limit: unit.limit,
@@ -925,6 +1089,11 @@ export async function collectLinuxPortable(workspace = root) {
       "Linux source revision changed",
     );
     validatePortableCollectedExecution(context, report, compiled, checkout);
+    report.sourceValidation = validateSourceCollectedExecution(
+      context,
+      report,
+      checkout,
+    );
     report.collection = "complete";
     report.qualification =
       "Pending independent fixed-inventory and native ownership review; collection is not qualification";

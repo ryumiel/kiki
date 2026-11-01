@@ -194,7 +194,7 @@ test("integration source fixture ownership is explicit; pending configurations n
   assert.equal(result.ownership, "valid");
   assert(result.pending.includes("windows-workspace"));
   assert(result.pending.includes("linux-headless-bin-kiki-headless"));
-  assert(result.pending.includes("linux-desktop-init-pending"));
+  assert(!result.pending.includes("linux-desktop-init-pending"));
   assert(result.pending.includes("linux-runtime-fallback"));
   assert(result.pending.includes("apple-ios-library-tests"));
   assert.throws(
@@ -208,6 +208,183 @@ test("integration source fixture ownership is explicit; pending configurations n
   const result2 = validateExecution(baseline, apple, injected(), checkout);
   assert.equal(result2.execution, "valid");
   assert.equal(result2.laneQualified, false);
+});
+
+function reviewedSourceFixture() {
+  const context = clone();
+  const o = context.manifest.obligations.find(
+    (v) => v.id === "linux-source-platform",
+  );
+  o.requiredFamilies = ["tests::"];
+  o.evidence = {
+    state: "inventory",
+    url: "https://github.com/ryumiel/kiki/actions/runs/123",
+    sourceHead: checkout,
+    checkout,
+    reportSha256: "b".repeat(64),
+    selectionSha256: createHash("sha256")
+      .update(
+        JSON.stringify({
+          expectedTests: o.expectedTests,
+          requiredFamilies: o.requiredFamilies,
+        }),
+      )
+      .digest("hex"),
+  };
+  const c = context.manifest.configurations.find(
+    (v) => v.id === o.configuration,
+  );
+  const { id: _id, lane: _lane, ...actual } = structuredClone(c);
+  return {
+    context,
+    configuration: c,
+    obligation: o,
+    actual: {
+      ...actual,
+      checkout,
+      suites: [
+        {
+          obligation: o.id,
+          kind: o.kind,
+          inventory: [...o.expectedTests],
+          outcomes: Object.fromEntries(o.expectedTests.map((n) => [n, "ok"])),
+        },
+      ],
+    },
+  };
+}
+
+test("reviewed standalone source tests accept explicit empty contexts without qualifying the lane", () => {
+  // Synthetic inventory admission exercises the API, not Linux execution.
+  const f = reviewedSourceFixture();
+  assert.deepEqual(f.configuration.cargoTargets, []);
+  assert.deepEqual(f.configuration.resolvedWorkspaceFeatures, []);
+  assert.deepEqual(
+    validateExecution(f.context, f.configuration.id, f.actual, checkout),
+    {
+      configuration: f.configuration.id,
+      execution: "valid",
+      laneQualified: false,
+    },
+  );
+});
+
+test("empty contexts remain invalid for Cargo, mixed obligations and missing workspace ownership", () => {
+  for (const change of [
+    (f) => {
+      f.configuration.cargoTargets.push(
+        structuredClone(f.context.manifest.configurations[0].cargoTargets[0]),
+      );
+    },
+    (f) => {
+      f.obligation.kind = "rust-build";
+    },
+    (f) => {
+      f.context.manifest.obligations.push({
+        ...structuredClone(f.obligation),
+        id: "mixed-build",
+        kind: "rust-build",
+      });
+    },
+    (f) => {
+      f.configuration.resolvedWorkspaceFeatures = null;
+    },
+    (f) => {
+      f.context.metadata.workspace_members = [];
+    },
+  ]) {
+    const f = reviewedSourceFixture();
+    change(f);
+    assert.throws(() =>
+      validateExecution(f.context, f.configuration.id, f.actual, checkout),
+    );
+  }
+  const cargo = clone();
+  cargo.manifest.configurations.find(
+    (c) => c.id === apple,
+  ).resolvedWorkspaceFeatures = [];
+  assert.throws(
+    () => validateOwnership(cargo.manifest, cargo.metadata, cargo.sources),
+    /Empty resolved feature evidence/,
+  );
+});
+
+test("standalone actual metadata cannot omit or forge contexts, targets, members or results", () => {
+  for (const change of [
+    (a) => {
+      delete a.resolvedWorkspaceFeatures;
+    },
+    (a) => {
+      a.resolvedWorkspaceFeatures = null;
+    },
+    (a) => {
+      a.resolvedWorkspaceFeatures = [{ forged: true }];
+    },
+    (a) => {
+      a.cargoTargets = [baseline.manifest.configurations[0].cargoTargets[0]];
+    },
+    (a) => {
+      a.suites[0].inventory.pop();
+    },
+    (a) => {
+      a.suites[0].outcomes[a.suites[0].inventory[0]] = "ignored";
+    },
+  ]) {
+    const f = reviewedSourceFixture();
+    change(f.actual);
+    assert.throws(() =>
+      validateExecution(f.context, f.configuration.id, f.actual, checkout),
+    );
+  }
+});
+
+test("the explicit GUI exclusion is source-bound, owned and never an execution obligation", () => {
+  const exclusion = baseline.manifest.exclusions.find((e) => "source" in e);
+  assert.equal(exclusion.source, "crates/kiki-desktop/src/main.rs");
+  assert.equal(exclusion.platform, "linux");
+  assert(
+    !baseline.manifest.obligations.some(
+      (o) => o.id === "linux-desktop-init-pending",
+    ),
+  );
+  for (const platform of ["windows", "macos"])
+    assert(
+      baseline.manifest.obligations.some((o) =>
+        o.sourceAnchors.some(
+          (s) => s.path === exclusion.source && s.platform === platform,
+        ),
+      ),
+    );
+  for (const mutate of [
+    (c) => {
+      c.manifest.exclusions = c.manifest.exclusions.filter(
+        (e) => !("source" in e),
+      );
+    },
+    (c) => {
+      c.manifest.exclusions.push(structuredClone(exclusion));
+    },
+    ...[
+      "owner",
+      "reason",
+      "revisit",
+      "sourceSha256",
+      "regionSha256",
+      "platform",
+      "source",
+    ].map((key) => (c) => {
+      c.manifest.exclusions.find((e) => "source" in e)[key] = "";
+    }),
+    (c) => {
+      c.manifest.exclusions.find((e) => "source" in e).endLine++;
+    },
+  ]) {
+    const c = clone();
+    assert.throws(() => {
+      mutate(c);
+      validateOwnership(c.manifest, c.metadata, c.sources);
+    });
+  }
 });
 
 test("headless Unix startup regression requires both pending platform owners without execution credit", () => {
@@ -1174,4 +1351,35 @@ test("tools defaults retain runtime hardware capabilities while no-default selec
       ]),
       [feature],
     );
+});
+
+test("a changed main source cannot silently extend the approved GUI exclusion", () => {
+  const directory = mkdtempSync(resolve(tmpdir(), "kiki-gui-scope-"));
+  try {
+    const context = clone();
+    for (const file of [
+      "crates/kiki-desktop/src/main.rs",
+      "crates/kiki-desktop/src/native_media.rs",
+    ]) {
+      const target = resolve(directory, file);
+      mkdirSync(resolve(target, ".."), { recursive: true });
+      const bytes = readFileSync(
+        resolve(context.metadata.workspace_root, file),
+      );
+      writeFileSync(
+        target,
+        file.endsWith("main.rs")
+          ? `${bytes}\n#[cfg(target_os = "linux")] fn unreviewed_behavior() {}\n`
+          : bytes,
+      );
+    }
+    context.metadata.workspace_root = directory;
+    assert.throws(
+      () =>
+        validateOwnership(context.manifest, context.metadata, context.sources),
+      /Changed excluded Linux GUI source/,
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });

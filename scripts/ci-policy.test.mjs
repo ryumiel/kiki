@@ -833,3 +833,21 @@ test("heavy manual/call entrypoints cannot be activated by ordinary CI", () => {
   assert.match(rc, /platform-qualification.mjs gate qualification/);
   assert.doesNotMatch(rc, /^ {2}(push|pull_request|schedule):/m);
 });
+
+test("required contract lane runs coverage ownership and negative guard regressions", () => {
+  const ci = readFileSync(
+    new URL("../.github/workflows/ci.yml", import.meta.url),
+    "utf8",
+  );
+  const contract = ci
+    .split("\n  contract-validation:")[1]
+    .split(/\n  [a-z][a-z-]*:/)[0];
+  assert.match(
+    contract,
+    /name: Validate platform coverage ownership\n        working-directory: \.\n        run: \|\n          node scripts\/ci-coverage\.mjs ownership\n          node --test scripts\/ci-coverage\.test\.mjs/,
+  );
+  assert(CODE_JOBS.includes("contract-validation"));
+  const needs = needsFor(["scripts/ci-coverage.mjs"]);
+  needs["contract-validation"].result = "failure";
+  assert.throws(() => codeGate(needs, head), /contract-validation/);
+});

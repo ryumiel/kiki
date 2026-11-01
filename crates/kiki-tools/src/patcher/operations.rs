@@ -3515,6 +3515,54 @@ mod tests {
         assert!(!f.plan.state_file.as_ref().unwrap().exists());
     }
 
+    fn captured_snapshot_file(
+        snapshot: &Path,
+        file: &crate::patcher::plan::PlannedPatchFile,
+    ) -> PathBuf {
+        let folder = if file.scope == super::PatchScope::Root {
+            "dcs-scripts"
+        } else {
+            "saved-games-scripts"
+        };
+        // Catalog folders use Windows separators even on Unix fixture hosts.
+        // Snapshot layout is relative to Scripts, independent of target paths.
+        let mut components = file.definition.install_folder.split(['\\', '/']);
+        assert_eq!(components.next(), Some("Scripts"));
+        components
+            .fold(snapshot.join(folder), |path, component| {
+                path.join(component)
+            })
+            .join(file.definition.filename)
+    }
+
+    #[test]
+    fn captured_snapshot_paths_follow_catalog_on_unix_and_windows() {
+        let root = TempDir::new().unwrap();
+        let saved = TempDir::new().unwrap();
+        let snapshot = TempDir::new().unwrap();
+        let config = sample_config(root.path(), saved.path(), root.path());
+        let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
+        let paths = [
+            "dcs-scripts/UI/RadioCommandDialogPanel/RadioCommandDialogsPanel.lua",
+            "dcs-scripts/UI/RadioCommandDialogPanel/TabSheetBar.lua",
+            "dcs-scripts/Speech/speech.lua",
+            "dcs-scripts/Speech/common.lua",
+            "dcs-scripts/UI/gameMessages.lua",
+            "saved-games-scripts/Export.lua",
+            "saved-games-scripts/VAICOMPRO/VAICOMPRO.export.lua",
+            "saved-games-scripts/KikiExport.lua",
+        ];
+        assert_eq!(plan.files.len(), paths.len());
+        for (file, relative) in plan.files.iter().zip(paths) {
+            let expected = snapshot.path().join(relative);
+            fs::create_dir_all(expected.parent().unwrap()).unwrap();
+            fs::write(&expected, file.file_id.as_bytes()).unwrap();
+            let actual = captured_snapshot_file(snapshot.path(), file);
+            assert_eq!(actual, expected);
+            assert_eq!(fs::read(actual).unwrap(), file.file_id.as_bytes());
+        }
+    }
+
     /// Exercises the exact compatibility fingerprints without distributing DCS source.
     #[test]
     #[ignore = "requires KIKI_TEST_DCS_BASELINE pointing at a captured snapshot directory"]
@@ -3531,13 +3579,7 @@ mod tests {
         let plan = PatchPlan::from_config(&config, super::resolve_patcher_paths());
         let mut originals = Vec::new();
         for file in &plan.files {
-            let (base, folder) = if file.scope == super::PatchScope::Root {
-                (root.path(), "dcs-scripts")
-            } else {
-                (saved.path(), "saved-games-scripts")
-            };
-            let relative = file.target_path.strip_prefix(base.join("Scripts")).unwrap();
-            let bytes = fs::read(snapshot.join(folder).join(relative)).unwrap();
+            let bytes = fs::read(captured_snapshot_file(&snapshot, file)).unwrap();
             fs::create_dir_all(file.target_path.parent().unwrap()).unwrap();
             fs::write(&file.target_path, &bytes).unwrap();
             if [
