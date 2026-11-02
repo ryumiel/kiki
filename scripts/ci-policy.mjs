@@ -21,6 +21,17 @@ export const CODE_JOBS = [
 export const DOCS_JOBS = ["link-check", "markdown-lint", "validate-docs"];
 const AUDITS = ["cargo", "root", "rio", "desktop"];
 const MAX_PATHS = 10000;
+// Deliberately fixed: other frontend inputs still require conservative selection.
+const DESKTOP_CSS = new Set([
+  "desktop/src/App.css",
+  "desktop/src/components/ClientView.css",
+  "desktop/src/components/ErrorBoundary.css",
+  "desktop/src/components/StateViewerModal.css",
+  "desktop/src/components/intents/IntentTestingTab.css",
+  "desktop/src/components/toast/Toast.css",
+  "desktop/src/styles/overlay.css",
+]);
+const CSS_JOBS = new Set(["style", "desktop-tests", "desktop-ipc-boundary"]);
 // kiki-dcs embeds this evidence with include_str!: its location is not doc-only.
 const isDocs = (path) =>
   path !== "docs/knowledge/f14-gauge-evidence.json" &&
@@ -303,7 +314,28 @@ export function changedPaths(base, head, run = spawnSync) {
   return paths;
 }
 
-export function select(paths, base, head) {
+function existingCssInputs(paths, base, head, run) {
+  // Both endpoints must be regular tracked CSS files: additions, deletions and
+  // unsupported renames/types retain full checks rather than trusting names.
+  return [base, head].every((ref) => {
+    const result = run("git", ["ls-tree", "-r", "-z", ref, "--", ...paths], {
+      encoding: "utf8",
+      maxBuffer: 64 * 1024,
+    });
+    check(!result.error && result.status === 0, "CSS input tree lookup failed");
+    const records = result.stdout.split("\0");
+    if (records.pop() !== "" || records.length !== paths.length) return false;
+    const found = records.map(
+      (record) => /^100644 blob [a-f0-9]{40}\t(.+)$/.exec(record)?.[1],
+    );
+    return (
+      new Set(found).size === paths.length &&
+      paths.every((p) => found.includes(p))
+    );
+  });
+}
+
+export function select(paths, base, head, run = spawnSync) {
   check(sha(base) && sha(head), "Invalid selection revisions");
   check(
     Array.isArray(paths) && paths.length > 0 && paths.length <= MAX_PATHS,
@@ -313,12 +345,18 @@ export function select(paths, base, head) {
     paths.every((p) => typeof p === "string" && p.length > 0),
     "Invalid path",
   );
-  // Until the coverage migration splits native lanes, every non-doc input selects
-  // all current required consumers. Unknown inputs therefore cannot under-select.
   const code = paths.some((p) => !isDocs(p));
-  const reason = code
-    ? "code, shared or unknown input: all current correctness lanes"
-    : "documentation-only changes";
+  const cssPaths = [...new Set(paths.filter((p) => DESKTOP_CSS.has(p)))];
+  const cssOnly =
+    cssPaths.length > 0 &&
+    paths.every((p) => isDocs(p) || DESKTOP_CSS.has(p)) &&
+    existingCssInputs(cssPaths, base, head, run);
+  // Every other non-doc input retains all current consumers, including Windows.
+  const reason = cssOnly
+    ? "existing desktop CSS-only input: frontend, style and IPC checks"
+    : code
+      ? "code, shared or unknown input: all current correctness lanes"
+      : "documentation-only changes";
   const audits = Object.fromEntries(
     AUDITS.map((surface) => [
       surface,
@@ -335,7 +373,10 @@ export function select(paths, base, head) {
     head,
     pathCount: paths.length,
     lanes: Object.fromEntries(
-      CODE_JOBS.map((job) => [job, { selected: code, reason }]),
+      CODE_JOBS.map((job) => [
+        job,
+        { selected: code && (!cssOnly || CSS_JOBS.has(job)), reason },
+      ]),
     ),
     audits,
   };

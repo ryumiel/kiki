@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   mkdirSync,
   mkdtempSync,
@@ -221,6 +221,145 @@ test("complete Git enumeration includes deleted and both renamed shared paths; m
     assert.ok(select(paths, before, after).lanes.rust.selected);
     assert.throws(() => changedPaths(base, after, run), /Unavailable/);
     assert.throws(() => changedPaths(before, before, run), /Empty/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("desktop CSS selection uses real Git endpoints and preserves strict gate results", () => {
+  const dir = mkdtempSync(join(tmpdir(), "kiki-css-selector-"));
+  const git = (...args) =>
+    execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
+  const run = (cmd, args, options) =>
+    spawnSync(cmd, args, { ...options, cwd: dir });
+  const css = [
+    "desktop/src/App.css",
+    "desktop/src/components/ClientView.css",
+    "desktop/src/components/ErrorBoundary.css",
+    "desktop/src/components/StateViewerModal.css",
+    "desktop/src/components/intents/IntentTestingTab.css",
+    "desktop/src/components/toast/Toast.css",
+    "desktop/src/styles/overlay.css",
+  ];
+  const retained = ["style", "desktop-tests", "desktop-ipc-boundary"];
+  const commit = () => {
+    git("add", ".");
+    git("commit", "-qm", "change");
+    return git("rev-parse", "HEAD");
+  };
+  const selected = (before, after) =>
+    select(changedPaths(before, after, run), before, after, run);
+  const assertAll = (before, after) =>
+    assert.ok(
+      Object.values(selected(before, after).lanes).every((v) => v.selected),
+    );
+  try {
+    git("init", "-q");
+    git("config", "user.email", "test@example.invalid");
+    git("config", "user.name", "Test");
+    for (const path of css) {
+      mkdirSync(join(dir, path, ".."), { recursive: true });
+      writeFileSync(join(dir, path), "body { color: black; }\n");
+    }
+    let before = commit();
+    for (const path of css) {
+      writeFileSync(join(dir, path), "body { color: blue; }\n");
+      const after = commit();
+      const selection = selected(before, after);
+      assert.deepEqual(
+        Object.entries(selection.lanes)
+          .filter(([, v]) => v.selected)
+          .map(([job]) => job),
+        retained,
+      );
+      assert.equal(validateSelection(selection), selection);
+      const needs = {
+        select: {
+          result: "success",
+          outputs: { selection: JSON.stringify(selection) },
+        },
+        ...Object.fromEntries(
+          CODE_JOBS.map((job) => [
+            job,
+            { result: selection.lanes[job].selected ? "success" : "skipped" },
+          ]),
+        ),
+      };
+      assert.equal(codeGate(needs, after), true);
+      for (const job of CODE_JOBS) {
+        for (const result of [
+          "failure",
+          "cancelled",
+          undefined,
+          selection.lanes[job].selected ? "skipped" : "success",
+        ]) {
+          assert.throws(
+            () => codeGate({ ...needs, [job]: { result } }, after),
+            new RegExp(job),
+          );
+        }
+        const missing = { ...needs };
+        delete missing[job];
+        assert.throws(() => codeGate(missing, after), new RegExp(job));
+      }
+      before = after;
+    }
+    writeFileSync(join(dir, css[0]), "body { color: red; }\n");
+    writeFileSync(join(dir, "README.md"), "docs\n");
+    const docsCss = commit();
+    assert.equal(selected(before, docsCss).lanes.rust.selected, false);
+    before = docsCss;
+    for (const path of [
+      "Cargo.lock",
+      "crates/core/src/lib.rs",
+      "desktop/src/new.css",
+      "desktop/src/App.tsx",
+      "desktop/package-lock.json",
+      "rust-toolchain.toml",
+      "scripts/a.mjs",
+      ".github/workflows/ci.yml",
+      "unknown",
+      "docs/knowledge/f14-gauge-evidence.json",
+    ]) {
+      mkdirSync(join(dir, path, ".."), { recursive: true });
+      writeFileSync(join(dir, path), "shared input\n");
+      writeFileSync(join(dir, css[0]), `${path}\n`);
+      const after = commit();
+      assertAll(before, after);
+      before = after;
+    }
+    git("mv", css[0], "desktop/src/new-name.css");
+    let after = commit();
+    assertAll(before, after);
+    before = after;
+    // A rename into the allowlist and a fresh addition are not eligible either.
+    git("mv", "desktop/src/new-name.css", css[0]);
+    after = commit();
+    assertAll(before, after);
+    before = after;
+    git("rm", "-q", css[1]);
+    after = commit();
+    assertAll(before, after);
+    before = after;
+    writeFileSync(join(dir, css[1]), "added CSS\n");
+    after = commit();
+    assertAll(before, after);
+    before = after;
+    // Build a symlink tree entry without requiring host symlink privileges.
+    writeFileSync(join(dir, css[2]), "../App.css");
+    const linkBlob = git("hash-object", "-w", css[2]);
+    git("update-index", "--cacheinfo", `120000,${linkBlob},${css[2]}`);
+    git("commit", "-qm", "symlink input");
+    after = git("rev-parse", "HEAD");
+    assertAll(before, after);
+    assert.throws(
+      () => select([css[0]], base, after, run),
+      /tree lookup failed/,
+    );
+    assert.throws(
+      () => select([css[0]], before, after, () => ({ status: 1 })),
+      /tree lookup failed/,
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
