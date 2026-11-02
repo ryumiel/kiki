@@ -200,7 +200,8 @@ test("only existing routine compiler jobs install caching before their compiler 
     cargoAudit.indexOf("uses: ./.github/actions/setup-rust-cache") <
       cargoAudit.indexOf("cargo install cargo-audit"),
   );
-  assert.match(cargoAudit, /run: sccache --show-stats/);
+  assert.match(cargoAudit, /if ! sccache --show-stats; then/);
+  assert.match(cargoAudit, /::warning::Compiler cache statistics unavailable/);
   const windows = jobs.find(([, id]) => id === "rust")[2];
   assert(
     windows.indexOf("uses: ./.github/actions/setup-windows-native") <
