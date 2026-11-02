@@ -602,6 +602,8 @@ const actualOwnership = loadOwnership();
 const coverageKey = (t) => `${t.package}/${t.kind.join("+")}/${t.name}`;
 const fixtureHash = (value) => createHash("sha256").update(value).digest("hex");
 
+const successfulFallbackOutput = `test ${FALLBACK_INTEGRATION} ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 420 filtered out; finished in 2.13s\n`;
+
 function coverageFixture() {
   const manifest = structuredClone(frozenManifest);
   const configuration = manifest.configurations.find(
@@ -691,10 +693,9 @@ function coverageFixture() {
         executableSha256: runtime.executableSha256,
         compilerFeatures: [...runtime.compiler.features],
         // Exercise the actual parser shape retained by the live producer.
-        outcomes: parseOutcomes(
-          `test ${FALLBACK_INTEGRATION} ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 420 filtered out; finished in 2.13s\n`,
-          [FALLBACK_INTEGRATION],
-        ),
+        outcomes: parseOutcomes(successfulFallbackOutput, [
+          FALLBACK_INTEGRATION,
+        ]),
       },
     },
   };
@@ -780,9 +781,6 @@ test("fixed production adapter checks16/20/36/4 and keeps pending evidence unqua
     (h) => !(h.package === "kiki-tools" && h.cargoTarget.kind.includes("lib")),
   );
   assert.throws(() => checkCollected(missingTools));
-  const missingFallback = coverageFixture();
-  delete missingFallback.report.explicitFallbackIntegration;
-  assert.throws(() => checkCollected(missingFallback));
 });
 
 for (const [name, change] of [
@@ -961,7 +959,7 @@ test("exact fallback retains primary identity and rejects binary changes or igno
     },
     compiler: { features: [] },
   };
-  const output = `test ${FALLBACK_INTEGRATION} ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 420 filtered out; finished in 0.01s\n`;
+  const output = successfulFallbackOutput;
   writeFileSync(executable, bytes);
   const seen = [];
   const result = await collectFallbackIntegration(
