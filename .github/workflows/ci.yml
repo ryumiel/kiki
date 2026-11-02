@@ -43,6 +43,33 @@ jobs:
           CI_GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/ci-policy.mjs select
 
+  hydrate-lfs:
+    needs: [select]
+    if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['hydrate-lfs'].selected }}
+    name: Hydrate LFS
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.select.outputs.checkout_sha }}
+      - name: Prepare LFS assets
+        id: lfs
+        uses: ./.github/actions/restore-lfs-cache
+      - name: End authenticated source preparation
+        if: ${{ always() }}
+        shell: bash
+        run: bash scripts/finish-ci-source.sh
+        working-directory: ${{ github.workspace }}
+      - name: Save prepared LFS objects
+        if: ${{ success() && steps.lfs.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: .git/lfs/objects
+          key: lfs-objects-v2-${{ hashFiles('.lfs-assets-id') }}
+          enableCrossOsArchive: true
+
   style:
     needs: [select]
     if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['style'].selected }}
@@ -78,7 +105,7 @@ jobs:
   rust:
     if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['rust'].selected }}
     name: Windows Checks
-    needs: [select]
+    needs: [select, hydrate-lfs]
     runs-on: windows-2022
     timeout-minutes: 50
     env:
@@ -217,7 +244,7 @@ jobs:
           retention-days: 7
 
   unified-state-fixture:
-    needs: [select]
+    needs: [select, hydrate-lfs]
     if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['unified-state-fixture'].selected }}
     name: Linux Fixture
     runs-on: ubuntu-latest
@@ -243,20 +270,6 @@ jobs:
         run: bash scripts/finish-ci-source.sh
         working-directory: ${{ github.workspace }}
 
-      - name: Check optional LFS cache publication
-        id: cache-save-check
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.lfs.outputs.cache-hit != 'true' }}
-        continue-on-error: true
-        shell: bash
-        run: bash scripts/check-lfs-cache-save.sh
-      - name: Save verified LFS objects
-        if: ${{ steps.cache-save-check.outputs.allowed == 'true' }}
-        continue-on-error: true
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
-        with:
-          path: .git/lfs/objects
-          key: lfs-objects-v2-${{ hashFiles('.lfs-assets-id') }}
-          enableCrossOsArchive: true
       - uses: ./.github/actions/setup-rust
       - uses: ./.github/actions/setup-node
         with:
@@ -285,7 +298,7 @@ jobs:
   typescript-tests:
     if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['typescript-tests'].selected }}
     name: Shared Rio Checks
-    needs: [select, unified-state-fixture]
+    needs: [select, hydrate-lfs, unified-state-fixture]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -377,9 +390,6 @@ jobs:
         with:
           ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
 
-      - name: Restore LFS cache
-        id: lfs
-        uses: ./.github/actions/restore-lfs-cache
       - name: End authenticated source preparation
         id: source-preparation
         if: ${{ always() }}
@@ -398,17 +408,17 @@ jobs:
         run: npx --no-install tsc --noEmit
 
       - name: Run tests
-        if: ${{ !cancelled() && steps.lfs.outcome == 'success' && steps.source-preparation.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.source-preparation.outcome == 'success' }}
         run: npm test
 
       - name: Build frontend
-        if: ${{ !cancelled() && steps.lfs.outcome == 'success' && steps.source-preparation.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.source-preparation.outcome == 'success' }}
         run: npm run build
 
   contract-validation:
     if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['contract-validation'].selected }}
     name: Shared Contract Checks
-    needs: [select, unified-state-fixture]
+    needs: [select, hydrate-lfs, unified-state-fixture]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -524,7 +534,7 @@ jobs:
       pull-requests: read
     name: Code Gate
     if: ${{ always() }}
-    needs: [select, style, rust, unified-state-fixture, typescript-tests, desktop-tests, contract-validation, desktop-ipc-boundary]
+    needs: [select, hydrate-lfs, style, rust, unified-state-fixture, typescript-tests, desktop-tests, contract-validation, desktop-ipc-boundary]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

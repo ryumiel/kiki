@@ -46,17 +46,17 @@ evidence.
 Shared checks do not move into platform suites merely to make those suites
 look complete. The manual workloads retain independent entrypoints.
 
-Consumer asset preparation uses the existing
-[shared LFS action](../../.github/actions/restore-lfs-cache/action.yml).
-Each checkout must restore or fetch, materialize and verify its own required
-inputs; another VM's filesystem and an exact cache hit are not proof. The
-shared action verifies committed pointer OIDs and sizes after restore or source
-hydration. Formatting and IPC-boundary checks do not wait for assets. Desktop
-builds still bundle voice assets, and contract validation still reads binary
-fixtures, so those consumers retain preparation. The removed warming barrier
-had no controlled end-to-end benefit measurement; its removal is not a measured
-speedup or bandwidth-saving claim. See the [LFS operating guide](lfs-bandwidth-optimization.md)
-for source access, credential cleanup and optional cache publication.
+Selected `hydrate-lfs` prepares and publishes the shared object cache before
+Windows Rust, Linux fixture, Rio and contract workers start. Each consumer then
+uses the [shared LFS action](../../.github/actions/restore-lfs-cache/action.yml)
+on the same selected commit: native checkout on exact hits, native pull on
+misses or incomplete caches. Asset-free style, Desktop frontend and IPC-boundary
+checks remain independent. Native Tauri resources belong to the Windows job;
+frontend TypeScript/Vitest/Vite checks pass with product assets still pointers.
+Current Windows coverage, fixture provenance and credential cleanup remain
+required. This restoration supplies no measured speedup or bandwidth-saving
+claim. See the [LFS operating guide](lfs-bandwidth-optimization.md) for source
+access, native availability limits, cache publication and worker fallback.
 
 Use [current enforcement observations](#current-enforcement-and-resource-observations)
 and the [merge procedure](../../WORKFLOW.md#verifying-a-merge) to assess actual
@@ -669,10 +669,11 @@ execution remain acceptance evidence, separate from local fixture simulations.
 
 ```text
 select (Ubuntu, 5 min) → all selected correctness jobs
-rust (GitHub-hosted Windows, 50 min; needs select)
+hydrate-lfs (Ubuntu, 10 min; needs select) → LFS consumers below
+rust (GitHub-hosted Windows, 50 min; needs select + hydrate-lfs)
 desktop-tests (Ubuntu, 10 min; needs select)
 
-unified-state-fixture (Ubuntu, 15 min; needs select)
+unified-state-fixture (Ubuntu, 15 min; needs select + hydrate-lfs)
   ├── typescript-tests (Ubuntu, 15 min)
   └── contract-validation (Ubuntu, 15 min)
 
@@ -687,9 +688,10 @@ Manual RC → both heavy platforms + Linux portable Release → Release Qualific
 Manual Linux collection: Ubuntu source authorization (5 min) and collection-only worker (45 min)
 ```
 
-- Each LFS consumer prepares and verifies its own checkout without a warming
-  prerequisite. Only trusted main-push fixture preparation may publish an
-  optional verified object cache; cache errors do not replace consumer checks.
+- Selected central hydration is the sole ordinary object-cache publisher. Its
+  required result and each consumer preparation fail closed; an unselected skip
+  is valid only without selected LFS consumers. Workers retain native pull
+  fallback if the cache is unavailable or incomplete.
 - `rust` runs Clippy, Rust tests, the OpenXR smoke test, the CLI build,
   and the Core ↔ Rio IPC smoke test in one job.
 - `unified-state-fixture` runs the portable serialization producer independently
@@ -709,7 +711,9 @@ Manual Linux collection: Ubuntu source authorization (5 min) and collection-only
 - `contract-validation` retains ownership of root codegen regression tests,
   generated-contract drift, schema validation, and intent-contract drift; these
   checks are not duplicated in the frontend job.
-- `style` and `desktop-ipc-boundary` are independent and do not restore LFS.
+- `style`, `desktop-tests` and `desktop-ipc-boundary` are independent and do not
+  restore LFS. Desktop diagnostic continuation requires successful credential
+  cleanup even after a later check fails.
 
 ---
 
@@ -836,8 +840,9 @@ Ordinary `rust` and explicit desktop qualification use `windows-2022`, clean
 checkout and [hosted setup](../../.github/actions/setup-windows-native/action.yml).
 No job depends on persistent machine state or retained target output.
 [#388](https://github.com/ryumiel/kiki/issues/388) tracks delivered ordinary
-hosted setup and per-consumer LFS preparation, including source credential
-termination. Actual hosted desktop E2E, negative controls, owned-process cleanup
+hosted setup and source credential
+termination; [#431](https://github.com/ryumiel/kiki/issues/431) restores central
+LFS hydration with native worker preparation. Actual hosted desktop E2E, negative controls, owned-process cleanup
 qualification and final self-hosted retirement remain deferred under
 [#428](https://github.com/ryumiel/kiki/issues/428). Local script tests do not
 establish that acceptance or authorize teardown of an existing runner service.
@@ -924,14 +929,15 @@ experiments remain separate and require their own execution release.
 
 ### LFS cache
 
-The object cache is independent of Rust build output. Every consuming checkout
-uses the [shared action](../../.github/actions/restore-lfs-cache/action.yml) to
-restore objects, recover missing or corrupt bytes from the authorized source
-once, and verify all materialized assets. Exact cache metadata does not establish
-validity. The fixture producer may save verified objects only on an exact main
-push; restore or save failures are nonfatal optimization failures, while invalid
-assets fail before checks. See [LFS bandwidth optimization](lfs-bandwidth-optimization.md)
-for trust, credential lifetime, cache keys and failure handling.
+The object cache is independent of Rust build output. Selected central
+`hydrate-lfs` and its four real consumers use the same selected commit and
+[shared action](../../.github/actions/restore-lfs-cache/action.yml). Only central
+hydration publishes the current `lfs-objects-v2-` object-only cache; each consumer
+materializes through native checkout and retains pull fallback. Cache restore
+and save are best effort; asset preparation is required. Native availability
+metadata does not independently verify every cached byte. See
+[LFS bandwidth optimization](lfs-bandwidth-optimization.md) for correctness
+owners, credential lifetime, cache keys and failure handling.
 
 ### Historical hosted-runner strategy
 
@@ -1227,7 +1233,7 @@ be treated as guaranteed timings for later code, hardware, or cold builds.
 The reusable action prepares all committed LFS inputs in each fresh private
 Actions checkout and preserves exact-hit restore metadata. It does not publish
 caches or authorize source access. Caller preparation and credential cleanup,
-verified object saving, and recovery are described by the
+central cache publication, and native fallback are described by the
 [LFS operating guide](lfs-bandwidth-optimization.md).
 
 ---

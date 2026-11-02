@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -12,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -115,69 +114,32 @@ test("source cleanup does not delete credential-shaped files outside runner temp
   }
 });
 
-function cacheObject(f) {
-  const bytes = Buffer.from("verified cache object\0");
-  const oid = createHash("sha256").update(bytes).digest("hex");
-  const path = join(
-    f.root,
-    ".git/lfs/objects",
-    oid.slice(0, 2),
-    oid.slice(2, 4),
-    oid,
-  );
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, bytes);
-  return path;
-}
-test("only exact main push with safe hash-verified objects authorizes an optional cache save", (t) => {
-  const f = fixture(t);
-  cacheObject(f);
-  const r = f.helper("check-lfs-cache-save.sh");
-  assert.equal(r.status, 0, r.stderr);
-  assert.equal(readFileSync(f.env.GITHUB_OUTPUT, "utf8"), "allowed=true\n");
-});
-
-test("PR, manual, off-main, stale checkout, corrupt objects and cache links never authorize a save", (t) => {
-  for (const scenario of [
-    "pr",
-    "manual",
-    "branch",
-    "stale",
-    "corrupt",
-    "link",
-  ]) {
-    const f = fixture(t);
-    const path = cacheObject(f);
-    if (scenario === "pr") f.env.GITHUB_EVENT_NAME = "pull_request";
-    if (scenario === "manual") f.env.GITHUB_EVENT_NAME = "workflow_dispatch";
-    if (scenario === "branch") f.env.GITHUB_REF = "refs/heads/topic";
-    if (scenario === "stale") f.env.GITHUB_SHA = "a".repeat(40);
-    if (scenario === "corrupt") writeFileSync(path, "corrupt");
-    if (scenario === "link")
-      symlinkSync(f.temp, join(f.root, ".git/lfs/objects/unsafe"));
-    assert.notEqual(f.helper("check-lfs-cache-save.sh").status, 0, scenario);
-    assert(!existsSync(f.env.GITHUB_OUTPUT), scenario);
-  }
-});
-
-test("ordinary graph has independent consumers, asset-free checks and a nonfatal trusted cache publisher", () => {
+test("ordinary graph gates LFS consumers behind one central publisher and keeps asset-free checks independent", () => {
   const ci = readFileSync(
     new URL("../.github/workflows/ci.yml", import.meta.url),
     "utf8",
   );
   const section = (name) =>
     ci.split(`\n  ${name}:`)[1].split(/\n  [a-z][a-z-]*:/)[0];
-  assert(!ci.includes("hydrate-lfs"));
-  for (const name of ["style", "desktop-ipc-boundary", "select", "code-gate"]) {
+  assert(ci.includes("hydrate-lfs"));
+  for (const name of [
+    "style",
+    "desktop-tests",
+    "desktop-ipc-boundary",
+    "select",
+    "code-gate",
+  ]) {
     const job = section(name);
     assert(!job.includes("restore-lfs-cache"), name);
-    assert(job.includes("persist-credentials: false"), name);
+    if (name !== "desktop-tests")
+      assert(job.includes("persist-credentials: false"), name);
+    if (name !== "code-gate")
+      assert(!job.includes("needs: [select, hydrate-lfs"), name);
   }
   for (const name of [
     "rust",
     "unified-state-fixture",
     "typescript-tests",
-    "desktop-tests",
     "contract-validation",
   ]) {
     const job = section(name);
@@ -187,6 +149,14 @@ test("ordinary graph has independent consumers, asset-free checks and a nonfatal
     assert(assets > 0 && cleanup > assets && setup > cleanup, name);
     assert.match(
       job,
+      /needs: \[select, hydrate-lfs(?:, unified-state-fixture)?\]/,
+    );
+    assert.match(
+      job,
+      /ref: \$\{\{ needs\.select\.outputs\.checkout_sha(?: \|\| github\.sha)? \}\}/,
+    );
+    assert.match(
+      job,
       /name: End authenticated source preparation\n(?:        id: source-preparation\n)?        if: \$\{\{ always\(\) \}\}/,
     );
   }
@@ -194,19 +164,31 @@ test("ordinary graph has independent consumers, asset-free checks and a nonfatal
   const producer = section("unified-state-fixture");
   assert(producer.includes("prepare-lfs-assets.test.mjs"));
   assert(producer.includes("ci-lfs-preparation.test.mjs"));
+  assert(!producer.includes("actions/cache/save"));
+  const central = section("hydrate-lfs");
+  assert.match(central, /needs: \[select\]/);
+  assert.match(central, /lanes\['hydrate-lfs'\]\.selected/);
   assert.match(
-    producer,
-    /github.event_name == 'push' && github.ref == 'refs\/heads\/main'/,
+    central,
+    /ref: \$\{\{ needs\.select\.outputs\.checkout_sha \}\}/,
+  );
+  assert(
+    central.indexOf("finish-ci-source.sh") >
+      central.indexOf("restore-lfs-cache"),
   );
   assert.match(
-    producer,
-    /name: Save verified LFS objects\n        if: [^\n]+\n        continue-on-error: true/,
+    central,
+    /name: Save prepared LFS objects\n        if: \$\{\{ success\(\) && steps\.lfs\.outputs\.cache-hit != 'true' \}\}\n        continue-on-error: true/,
   );
-  assert.match(producer, /path: \.git\/lfs\/objects/);
+  assert.match(central, /path: \.git\/lfs\/objects/);
+  assert.match(
+    central,
+    /key: lfs-objects-v2-\$\{\{ hashFiles\('\.lfs-assets-id'\) \}\}/,
+  );
   assert.equal((ci.match(/uses: actions\/cache\/save@/g) ?? []).length, 1);
 });
 
-test("manual workers retain authenticated pinned hydration without persistent credentials, then verify before candidate setup", () => {
+test("manual workers retain native authenticated pinned hydration without persistent credentials before candidate setup", () => {
   for (const [file, worker] of [
     ["windows-qualification.yml", "windows"],
     ["apple-qualification.yml", "apple"],
@@ -220,20 +202,17 @@ test("manual workers retain authenticated pinned hydration without persistent cr
     const job = text.split(`\n  ${worker}:`)[1].split(/\n  [a-z][a-z-]*:/)[0];
     const hydration = job.indexOf("lfs: true");
     const credentials = job.indexOf("persist-credentials: false");
-    const verifier = job.indexOf("bash scripts/prepare-lfs-assets.sh");
     const setup = job.indexOf("uses: ./.github/actions/setup-node");
     assert(
-      hydration > 0 &&
-        credentials > hydration &&
-        verifier > credentials &&
-        setup > verifier,
+      hydration > 0 && credentials > hydration && setup > credentials,
       file,
     );
     assert(!job.includes("restore-lfs-cache"), file);
+    assert(!job.includes("prepare-lfs-assets.sh"), file);
   }
 });
 
-test("Desktop commands require successful assets and credential cleanup even with diagnostic continuation", () => {
+test("Desktop diagnostics require credential cleanup without asset preparation", () => {
   const workflow = readFileSync(
     new URL("../.github/workflows/ci.yml", import.meta.url),
     "utf8",
@@ -244,13 +223,9 @@ test("Desktop commands require successful assets and credential cleanup even wit
   const steps = desktop.split("\n      - ").slice(1);
   const field = (step, name) =>
     new RegExp(`^        ${name}: (.*)$`, "m").exec(step)?.[1];
-  const assets = steps.find((s) =>
-    s.includes("uses: ./.github/actions/restore-lfs-cache"),
-  );
   const cleanup = steps.find((s) =>
     s.includes("run: bash scripts/finish-ci-source.sh"),
   );
-  const assetId = field(assets, "id") || "lfs";
   const cleanupId = field(cleanup, "id") || "source-preparation";
   function eligible(condition, outcomes, cancelled, laterFailure) {
     assert(condition, "Explicit diagnostic continuation condition required");
@@ -275,26 +250,14 @@ test("Desktop commands require successful assets and credential cleanup even wit
     const command = steps.find((s) => s.startsWith(`name: ${name}\n`));
     assert(command, `Missing Desktop ${name}`);
     const condition = field(command, "if");
-    for (const [assetResult, cleanupResult] of [
-      ["failure", "success"],
-      ["success", "failure"],
-      ["skipped", "success"],
-      ["success", "skipped"],
-      [undefined, "success"],
-      ["success", undefined],
-    ]) {
+    for (const cleanupResult of ["failure", "skipped", undefined]) {
       assert.equal(
-        eligible(
-          condition,
-          { [assetId]: assetResult, [cleanupId]: cleanupResult },
-          false,
-          true,
-        ),
+        eligible(condition, { [cleanupId]: cleanupResult }, false, true),
         false,
         `${name} must not execute after failed or absent preparation`,
       );
     }
-    const prepared = { [assetId]: "success", [cleanupId]: "success" };
+    const prepared = { [cleanupId]: "success" };
     assert.equal(eligible(condition, prepared, false, false), true);
     assert.equal(
       eligible(condition, prepared, false, true),
@@ -304,7 +267,7 @@ test("Desktop commands require successful assets and credential cleanup even wit
     assert.equal(eligible(condition, prepared, true, false), false);
   }
   assert(
-    field(assets, "id") && field(cleanup, "id"),
+    field(cleanup, "id"),
     "Prerequisite outcomes must refer to actual identified steps",
   );
 });

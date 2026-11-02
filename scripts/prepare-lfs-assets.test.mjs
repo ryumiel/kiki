@@ -3,25 +3,28 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
-  existsSync,
-  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   renameSync,
   rmSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { after, test } from "node:test";
-import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 
-const helper = fileURLToPath(
-  new URL("./prepare-lfs-assets.sh", import.meta.url),
+const action = readFileSync(
+  new URL("../.github/actions/restore-lfs-cache/action.yml", import.meta.url),
+  "utf8",
 );
+const command = action
+  .split("    - name: Materialize committed LFS assets")[1]
+  .split("      run: |\n")[1]
+  .split("\n")
+  .map((line) => line.slice(8))
+  .join("\n");
 const base = mkdtempSync(join(tmpdir(), "kiki-lfs-tests-"));
 after(() => rmSync(base, { recursive: true, force: true }));
 const env = {
@@ -123,9 +126,11 @@ function cache(path, bytes = payload) {
   renameSync(`${object}.replacement`, object);
 }
 function prepare(path, overrides = {}) {
-  return run("bash", [helper], path, {
+  return run("bash", ["-e", "-c", command], path, {
     env: {
       ...env,
+      GIT_LFS_SKIP_SMUDGE: "0",
+      LFS_CACHE_HIT: "true",
       GITHUB_ACTIONS: "true",
       GITHUB_WORKSPACE: path,
       ...overrides,
@@ -138,7 +143,10 @@ function succeeded(path, overrides) {
   for (const name of names) {
     assert.deepEqual(readFileSync(join(path, name)), payload);
   }
-  assert.match(result.stdout, /verified 2 committed assets/);
+  assert.equal(
+    git(path, "config", "--local", "filter.lfs.smudge").trim(),
+    "git-lfs smudge -- %f",
+  );
   return result;
 }
 function failed(path, message, overrides) {
@@ -158,59 +166,15 @@ async function downloadedObjects() {
   return objects;
 }
 
-async function observedPreparation(path, target) {
-  const observer = new Worker(
-    `const { parentPort, workerData } = require('node:worker_threads');
-const fs = require('node:fs');
-const events = [];
-let before;
-const metadata = () => { const s = fs.statSync(workerData); return [s.mtimeMs, s.ctimeMs, s.mode]; };
-const watcher = fs.watch(workerData, (event, filename) => events.push([event, filename]));
-parentPort.on('message', () => setTimeout(() => {
-  watcher.close(); parentPort.postMessage({ events, before, after: metadata() }); parentPort.close();
-}, 50));
-setTimeout(() => { events.length = 0; before = metadata(); parentPort.postMessage('ready'); }, 50);`,
-    { eval: true, workerData: target },
-  );
-  try {
-    await once(observer, "message");
-    const result = prepare(path);
-    const finished = once(observer, "message");
-    observer.postMessage("finish");
-    const [observation] = await finished;
-    assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
-    assert.deepEqual(
-      observation.after,
-      observation.before,
-      "outside directory metadata changed",
-    );
-    // macOS may report the watched directory's own basename after fixture
-    // setup. Ignore that event only when write metadata remains intact; child
-    // events, including create-then-delete, remain failures.
-    const events = observation.events.filter(
-      ([, filename]) => filename !== target.split(/[\\/]/).pop(),
-    );
-    assert.deepEqual(
-      events,
-      [],
-      "preparation wrote through auxiliary cache link",
-    );
-    for (const name of names)
-      assert.deepEqual(readFileSync(join(path, name)), payload);
-  } finally {
-    await observer.terminate();
-  }
-}
-
 test("warm object cache materializes every pointer without source access", () => {
   const path = checkout();
   cache(path);
   offline(path);
   succeeded(path);
 });
-test("cold checkout downloads and verifies all assets", () => {
+test("cold checkout downloads and materializes all assets", () => {
   const path = checkout();
-  succeeded(path);
+  succeeded(path, { LFS_CACHE_HIT: "false" });
   assert.deepEqual(readFileSync(objectPath(path)), payload);
 });
 test("partial cache downloads only the missing object", async () => {
@@ -236,158 +200,65 @@ test("partial cache downloads only the missing object", async () => {
   const before = await downloadedObjects();
   const result = prepare(path);
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /verified 3 committed assets/);
+
   assert.deepEqual(readFileSync(join(path, "other.bin")), other);
   const afterDownloads = await downloadedObjects();
   assert.deepEqual(afterDownloads.slice(before.length), [otherOid]);
   for (const name of names)
     assert.deepEqual(readFileSync(join(path, name)), payload);
 });
-test("same-size corrupt cache recovers using isolated source hydration", () => {
-  const path = checkout();
-  cache(path, Buffer.alloc(payload.length, 120));
-  succeeded(path);
-  assert.deepEqual(readFileSync(objectPath(path)), payload);
-});
-test("truncated object cache recovers from source", () => {
-  const path = checkout();
-  cache(path, Buffer.from("truncated"));
-  succeeded(path);
-});
-test("missing tracked asset can be materialized in the CI workspace", () => {
-  const path = checkout();
-  rmSync(join(path, names[0]));
-  succeeded(path);
-});
-test("already valid payloads pass with no source or cached objects", () => {
-  const path = checkout();
-  for (const name of names) writeFileSync(join(path, name), payload);
-  offline(path);
-  succeeded(path);
-});
-test("source failure with missing cache fails without publishing pointers", () => {
-  const path = checkout();
-  const before = readFileSync(join(path, names[0]));
-  offline(path);
-  failed(path, /could not supply verified asset bytes/);
-  assert.deepEqual(readFileSync(join(path, names[0])), before);
-});
-test("source failure with same-size corruption cannot qualify", () => {
-  const path = checkout();
-  cache(path, Buffer.alloc(payload.length, 120));
-  offline(path);
-  failed(path, /could not supply verified asset bytes/);
-});
-test("pointer bytes inside an object cache cannot qualify", () => {
-  const path = checkout();
-  cache(path, readFileSync(join(path, names[0])));
-  offline(path);
-  failed(path, /could not supply verified asset bytes/);
-});
-test("modified same-size worktree bytes are never overwritten", () => {
-  const path = checkout();
-  const modified = Buffer.alloc(payload.length, 120);
-  writeFileSync(join(path, names[0]), modified);
-  failed(path, /refusing to overwrite modified asset/);
-  assert.deepEqual(readFileSync(join(path, names[0])), modified);
-});
-test("truncated worktree bytes are never overwritten", () => {
-  const path = checkout();
-  writeFileSync(join(path, names[0]), "modified");
-  failed(path, /refusing to overwrite modified asset/);
-  assert.equal(readFileSync(join(path, names[0]), "utf8"), "modified");
-});
-test("symlink asset fails without following its target", () => {
-  const path = checkout();
-  const target = join(base, `outside-${next}`);
-  writeFileSync(target, payload);
-  rmSync(join(path, names[0]));
-  symlinkSync(target, join(path, names[0]));
-  failed(path, /nonregular asset path/);
-  assert.ok(lstatSync(join(path, names[0])).isSymbolicLink());
-  assert.deepEqual(readFileSync(target), payload);
-});
-test("symlink parent fails without writing outside checkout", () => {
-  const path = checkout();
-  const target = join(base, `outside-parent-${next}`);
-  mkdirSync(target);
-  rmSync(join(path, "nested"), { recursive: true });
-  symlinkSync(target, join(path, "nested"), "dir");
-  failed(path, /nonregular asset path/);
-  assert.equal(existsSync(join(target, "asset with spaces.bin")), false);
-});
-test("symlink object cache falls back to isolated source without following it", () => {
-  const path = checkout();
-  const target = join(base, `outside-cache-${next}`);
-  mkdirSync(target);
-  rmSync(join(path, ".git/lfs"), { recursive: true, force: true });
-  symlinkSync(target, join(path, ".git/lfs"), "dir");
-  succeeded(path);
-  assert.equal(existsSync(join(target, "objects")), false);
-});
-test("warm offline verification never follows cache tmp symlink", async () => {
+test("unavailable cache retains pull fallback even when source is already local", () => {
   const path = checkout();
   cache(path);
+  succeeded(path, { LFS_CACHE_HIT: "false" });
+});
+test("missing local cache on an exact hit falls back to native pull", () => {
+  const path = checkout();
+  succeeded(path);
+});
+test("source failure on miss and incomplete exact hit fails preparation", () => {
+  for (const hit of ["false", "true"]) {
+    const path = checkout();
+    offline(path);
+    failed(path, /./, { LFS_CACHE_HIT: hit });
+    assert.match(readFileSync(join(path, names[0]), "utf8"), /^version https:/);
+  }
+});
+test("native pull failure does not qualify a missing committed object", () => {
+  const path = checkout();
+  git(path, "config", "lfs.skipdownloaderrors", "true");
   offline(path);
-  const target = join(base, `outside-tmp-${next}`);
-  mkdirSync(target);
-  rmSync(join(path, ".git/lfs/tmp"), { recursive: true, force: true });
-  symlinkSync(target, join(path, ".git/lfs/tmp"), "dir");
-  await observedPreparation(path, target);
+  failed(path, /./);
 });
-test("source hydration never follows cache incomplete symlink", async () => {
-  const path = checkout();
-  const target = join(base, `outside-incomplete-${next}`);
-  mkdirSync(target);
-  symlinkSync(target, join(path, ".git/lfs/incomplete"), "dir");
-  await observedPreparation(path, target);
-});
-test("custom shared LFS storage is refused", () => {
-  const path = checkout();
-  git(path, "config", "lfs.storage", join(base, "shared-cache"));
-  failed(path, /custom LFS storage/);
-});
-test("staged asset changes cannot replace committed manifest", () => {
-  const path = checkout();
-  writeFileSync(join(path, names[0]), "staged change");
-  git(path, "add", names[0]);
-  failed(path, /index differs from committed HEAD/);
-});
-test("non-CI invocation is rejected before mutation", () => {
-  const path = checkout();
-  failed(path, /requires a fresh GitHub Actions workspace/, {
-    GITHUB_ACTIONS: "false",
-  });
-});
-test("different workspace is rejected", () => {
-  const path = checkout();
-  failed(path, /workspace does not match checkout/, { GITHUB_WORKSPACE: seed });
-});
-test("private Git storage is required", () => {
-  const path = join(base, `linked-${next++}`);
-  git(seed, "worktree", "add", "--detach", path, "HEAD");
-  failed(path, /private checkout/);
-});
-test("empty committed LFS inventory succeeds without source access", () => {
-  const path = join(base, `empty-${next++}`);
-  git(base, "init", path);
-  git(path, "config", "user.name", "Isolated LFS Tests");
-  git(path, "config", "user.email", "tests@example.invalid");
-  git(path, "commit", "--allow-empty", "-m", "Empty fixture");
-  const result = prepare(path);
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /verified 0 committed assets/);
-});
-test("leaf retains cache-hit metadata and best-effort restore", () => {
-  const action = readFileSync(
-    resolve(dirname(helper), "../.github/actions/restore-lfs-cache/action.yml"),
-    "utf8",
-  );
+test("leaf retains current object cache, metadata and best-effort restore", () => {
   assert.match(
     action,
     /value: \$\{\{ steps\.lfs-cache\.outputs\.cache-hit \}\}/,
   );
   assert.match(action, /id: lfs-cache\s+continue-on-error: true/);
-  assert.doesNotMatch(action, /setup-node|setup-python|actions\/cache\/save/);
-  assert.match(action, /Materialize and verify committed LFS assets/);
+  assert.match(action, /path: \.git\/lfs\/objects/);
+  assert.match(action, /key: lfs-objects-v2-/);
+  assert.doesNotMatch(
+    action,
+    /setup-node|setup-python|actions\/cache\/save|prepare-lfs-assets\.sh|verification-lfs/,
+  );
+});
+
+test("cache key inventory uses committed sorted OIDs including duplicate paths", () => {
+  const path = checkout();
+  const command = action
+    .split("    - name: Generate LFS file list for cache key")[1]
+    .split("    - name: Restore LFS cache")[0]
+    .split("      run: |\n")[1]
+    .split("\n")
+    .map((line) => line.slice(8))
+    .join("\n");
+  // Worktree edits cannot change the immutable committed inventory.
+  writeFileSync(join(path, names[0]), "uncommitted input");
+  const result = run("bash", ["-eo", "pipefail", "-c", command], path);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(
+    readFileSync(join(path, ".lfs-assets-id"), "utf8"),
+    `${oid}\n${oid}\n`,
+  );
 });
