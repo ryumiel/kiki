@@ -42,6 +42,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: ./.github/actions/setup-rust
+      - uses: ./.github/actions/setup-rust-cache
       - name: Install cargo-audit
         run: cargo install cargo-audit --version 0.22.1 --locked
       - name: Audit dependencies
@@ -74,6 +75,11 @@ jobs:
           path: audit-report/
           retention-days: 14
           if-no-files-found: error
+
+      - name: Observe compiler cache activity
+        if: always()
+        continue-on-error: true
+        run: sccache --show-stats
 
   audit-root:
     name: Audit npm (root)

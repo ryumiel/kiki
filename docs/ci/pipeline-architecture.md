@@ -916,16 +916,45 @@ performance claim for this new path. The separate LFS cache remains independent.
 
 ### Hosted compiler cache
 
-The [Windows setup helper](../../scripts/windows-native-setup.mjs) owns the
-compiler-cache configuration and strict main-write identity check. The pinned
-action provisions sccache; PR/off-main qualification remains read-only.
+Routine Linux `unified-state-fixture` (Linux Fixture) and `typescript-tests`
+(Shared Rio Checks), plus independent `audit-cargo` (Audit Cargo), use the [routine cache action](../../.github/actions/setup-rust-cache/action.yml)
+before the existing fixture-generator, runtime-peer and pinned cargo-audit
+installation commands. Compiler subprocesses inherit `RUSTC_WRAPPER=sccache`, `SCCACHE_GHA_ENABLED=true` and
+`CARGO_INCREMENTAL=0`. The action pins the same sccache action/version as Windows
+and uses the GHA backend in namespace `kiki-routine-v1`. PR and off-main
+runs are read-only; only a push to `main` whose actual checkout equals the event
+SHA enables writes. Cache misses compile normally. Builds, tests, fresh fixture
+production and provenance verification still execute; compiler/test failures
+remain failures, and cache/service errors remain visible.
+
+The [Windows setup helper](../../scripts/windows-native-setup.mjs) retains its
+existing pinned integration and strict main-write identity check. Style only
+runs rustfmt, Shared Contract only queries Cargo metadata/features/downloads,
+and other routine jobs do not compile Rust: they do not install this action.
+No routine macOS Rust job currently exists; the sole macOS workflow is explicit
+Apple qualification, so no Apple workflow is added or activated. The shared
+action is platform-neutral for applicable existing routine compilation.
+Apple/manual/RC qualification and standalone Linux collection retain their
+existing clean/no-wrapper policies. No new workload is selected, and Rust
+sccache does not establish Swift/Xcode compilation caching.
+
 Dependency downloads, LFS objects and compiler outputs are distinct caches.
-No target directory, fixture artifact or test result is accepted from cache as
-correctness evidence. Cache misses still execute the workload. Report actual
-fills/hits, failures and whole-job time before making performance claims.
-Apple and clean Release qualification retain the no-wrapper baseline. Rust
-sccache does not establish Swift/Xcode compilation caching. Comparative #392
-experiments remain separate and require their own execution release.
+No entire target directory, authoritative fixture/provenance, source credentials
+or generated acceptance evidence is archived in the compiler cache. Consumers
+continue to require the current run's exact fixture artifact.
+
+Each newly enabled job logs `sccache --show-stats` even after a failed workload;
+only this observation step is best effort. It exposes compile requests,
+hits/misses and cache errors without converting a failed build/test into success.
+The pinned action's annotation/post statistics are disabled, as on Windows.
+Use ordinary CI job/step timestamps to include setup, observation and post-job
+costs in complete job duration. Missing warm-cache evidence stays unknown;
+there is no minimum-hit quota or separate benchmark prerequisite. Existing run
+observations do not establish causal acceleration or billed savings.
+
+Rollback removes the routine cache action from these three jobs and their
+statistics steps, restoring their previous compiler environment. Preserve
+Windows integration, fixture custody, job selection and all required tests.
 
 ### LFS cache
 
