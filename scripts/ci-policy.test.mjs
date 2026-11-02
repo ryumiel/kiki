@@ -603,7 +603,7 @@ test("manual platforms cannot be selected or invoked by ordinary CI", () => {
     .split(",")
     .map((value) => value.trim());
   assert.deepEqual(gateNeeds, ["select", ...CODE_JOBS]);
-  assert.equal(CODE_JOBS.length, 7);
+  assert.equal(CODE_JOBS.length, 8);
   assert.match(ci, /cargo test --locked --workspace --verbose/);
   assert.match(ci, /runs-on: windows-2022/);
   for (const platform of ["apple", "windows"]) {
@@ -660,7 +660,7 @@ test("fixture custody and peer prebuild are independent of Windows and precede c
   const section = (name) =>
     ci.split(`\n  ${name}:`)[1].split(/\n {2}[a-z][a-z-]*:/)[0];
   const producer = section("unified-state-fixture");
-  assert.match(producer, /needs: \[select\]/);
+  assert.match(producer, /needs: \[select, hydrate-lfs\]/);
   const hydration = producer.indexOf(
     "uses: ./.github/actions/restore-lfs-cache",
   );
@@ -677,7 +677,10 @@ test("fixture custody and peer prebuild are independent of Windows and precede c
   assert.doesNotMatch(section("rust"), /name: Upload unified-state fixture/);
   for (const name of ["typescript-tests", "contract-validation"]) {
     const consumer = section(name);
-    assert.match(consumer, /needs: \[select, unified-state-fixture\]/);
+    assert.match(
+      consumer,
+      /needs: \[select, hydrate-lfs, unified-state-fixture\]/,
+    );
     assert.match(
       consumer,
       /artifact-ids: \$\{\{ needs.unified-state-fixture.outputs.artifact_id \}\}/,
@@ -731,7 +734,7 @@ test("fixture custody and peer prebuild are independent of Windows and precede c
   const section = (name) =>
     ci.split(`\n  ${name}:`)[1].split(/\n {2}[a-z][a-z-]*:/)[0];
   const producer = section("unified-state-fixture");
-  assert.match(producer, /needs: \[select\]/);
+  assert.match(producer, /needs: \[select, hydrate-lfs\]/);
   const hydration = producer.indexOf(
     "uses: ./.github/actions/restore-lfs-cache",
   );
@@ -748,7 +751,10 @@ test("fixture custody and peer prebuild are independent of Windows and precede c
   assert.doesNotMatch(section("rust"), /name: Upload unified-state fixture/);
   for (const name of ["typescript-tests", "contract-validation"]) {
     const consumer = section(name);
-    assert.match(consumer, /needs: \[select, unified-state-fixture\]/);
+    assert.match(
+      consumer,
+      /needs: \[select, hydrate-lfs, unified-state-fixture\]/,
+    );
     assert.match(
       consumer,
       /artifact-ids: \$\{\{ needs.unified-state-fixture.outputs.artifact_id \}\}/,
@@ -857,4 +863,29 @@ test("required contract lane runs coverage ownership and negative guard regressi
   const needs = needsFor(["scripts/ci-coverage.mjs"]);
   needs["contract-validation"].result = "failure";
   assert.throws(() => codeGate(needs, head), /contract-validation/);
+});
+
+test("hydration is selected exactly for real LFS consumers, not asset-free checks", () => {
+  const empty = select(["README.md"], base, head);
+  for (const consumer of [
+    "rust",
+    "unified-state-fixture",
+    "typescript-tests",
+    "contract-validation",
+  ]) {
+    const value = structuredClone(empty);
+    value.lanes[consumer].selected = true;
+    if (["typescript-tests", "contract-validation"].includes(consumer))
+      value.lanes["unified-state-fixture"].selected = true;
+    assert.throws(() => validateSelection(value), /Hydration selection/);
+    value.lanes["hydrate-lfs"].selected = true;
+    assert.doesNotThrow(() => validateSelection(value));
+  }
+  for (const job of ["style", "desktop-tests", "desktop-ipc-boundary"]) {
+    const value = structuredClone(empty);
+    value.lanes[job].selected = true;
+    assert.doesNotThrow(() => validateSelection(value));
+    value.lanes["hydrate-lfs"].selected = true;
+    assert.throws(() => validateSelection(value), /Hydration selection/);
+  }
 });

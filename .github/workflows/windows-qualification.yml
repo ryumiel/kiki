@@ -124,9 +124,6 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      - name: Verify prepared LFS assets
-        shell: bash
-        run: bash scripts/prepare-lfs-assets.sh
       - name: Add Git bash to PATH
         shell: pwsh
         run: echo "C:\Program Files\Git\bin" >> $env:GITHUB_PATH

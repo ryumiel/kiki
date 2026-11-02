@@ -2,7 +2,14 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
+export const LFS_CONSUMERS = [
+  "rust",
+  "unified-state-fixture",
+  "typescript-tests",
+  "contract-validation",
+];
 export const CODE_JOBS = [
+  "hydrate-lfs",
   "style",
   "rust",
   "unified-state-fixture",
@@ -398,6 +405,11 @@ export function validateSelection(value) {
       value.lanes["contract-validation"].selected
     ) || value.lanes["unified-state-fixture"].selected,
     "Selected fixture consumers require the serialization producer",
+  );
+  check(
+    value.lanes["hydrate-lfs"].selected ===
+      LFS_CONSUMERS.some((job) => value.lanes[job].selected),
+    "Hydration selection must match selected LFS consumers",
   );
   return value;
 }

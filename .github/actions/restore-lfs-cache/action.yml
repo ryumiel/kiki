@@ -1,9 +1,8 @@
 name: Restore LFS cache
 description: >
-  Prepare all committed LFS assets in a fresh CI checkout. Restore cached
-  objects when available, hydrate missing or corrupt objects from the source,
-  and verify materialized bytes against committed pointer OIDs and sizes.
-  Callers own source access and any cache save.
+  Restore committed LFS objects and materialize through native Git LFS.
+  Exact hits use checkout; unavailable or incomplete caches retain pull fallback.
+  Callers own authenticated source preparation, credential cleanup and cache save.
 
 outputs:
   cache-hit:
@@ -30,6 +29,26 @@ runs:
         restore-keys: lfs-objects-v2-
         enableCrossOsArchive: true
 
-    - name: Materialize and verify committed LFS assets
+    - name: Materialize committed LFS assets
       shell: bash
-      run: bash "$GITHUB_ACTION_PATH/../../../scripts/prepare-lfs-assets.sh"
+      env:
+        LFS_CACHE_HIT: ${{ steps.lfs-cache.outputs.cache-hit }}
+      run: |
+        set -euo pipefail
+        git lfs install --local
+        if [[ "$LFS_CACHE_HIT" == true ]]; then
+          git -c lfs.fetchinclude= -c lfs.fetchexclude= lfs checkout
+        else
+          git -c lfs.fetchinclude= -c lfs.fetchexclude= lfs pull origin
+        fi
+        # Native checkout may skip missing local objects without failing. Inspect
+        # batch availability once before deciding whether an exact hit needs pull.
+        inventory=$(git -c lfs.fetchinclude= -c lfs.fetchexclude= lfs ls-files --json HEAD)
+        if [[ "$LFS_CACHE_HIT" == true ]] && grep -Eq '^ *"(downloaded|checkout)" *: *false' <<< "$inventory"; then
+          git -c lfs.fetchinclude= -c lfs.fetchexclude= lfs pull origin
+          inventory=$(git -c lfs.fetchinclude= -c lfs.fetchexclude= lfs ls-files --json HEAD)
+        fi
+        if grep -Eq '^ *"(downloaded|checkout)" *: *false' <<< "$inventory"; then
+          echo 'Git LFS preparation left unavailable assets' >&2
+          exit 1
+        fi

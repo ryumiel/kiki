@@ -30,7 +30,7 @@ test("binary fixture LFS pointers fail the actual validator before cache checkou
       { cwd: directory, encoding: "utf8" },
     );
   git("init", "--quiet");
-  git("lfs", "install", "--local", "--skip-smudge");
+  git("lfs", "install", "--local");
   fs.copyFileSync(
     path.join(root, ".gitattributes"),
     path.join(directory, ".gitattributes"),
@@ -90,14 +90,19 @@ test("binary fixture LFS pointers fail the actual validator before cache checkou
     path.join(root, ".github/actions/restore-lfs-cache/action.yml"),
     "utf8",
   );
-  const command = /run: (bash [^\n]+)/.exec(
-    action.split("- name: Materialize and verify committed LFS assets")[1],
-  )?.[1];
+  const command = action
+    .split("    - name: Materialize committed LFS assets")[1]
+    .split("      run: |\n")[1]
+    .split("\n")
+    .map((line) => line.slice(8))
+    .join("\n");
   assert(command, "Exercise the actual shared materialization command");
   execFileSync("bash", ["-c", command], {
     cwd: directory,
     env: {
       ...process.env,
+      LFS_CACHE_HIT: "true",
+      GIT_LFS_SKIP_SMUDGE: "0",
       GITHUB_ACTIONS: "true",
       GITHUB_WORKSPACE: directory,
       GITHUB_ACTION_PATH: path.join(root, ".github/actions/restore-lfs-cache"),
