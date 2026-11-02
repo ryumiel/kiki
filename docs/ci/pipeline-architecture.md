@@ -731,8 +731,34 @@ Schema version 3 records revisions, path count and explicit booleans/reasons for
 every known correctness job and audit surface. The
 [selector source](../../scripts/ci-policy.mjs) defines accepted input classes.
 Conservative selection retains correctness/native coverage when inputs are
-shared or uncertain. This policy retains broad Windows execution until the
-coverage migration is accepted.
+shared or uncertain. Broad Windows execution remains selected for those inputs
+until the coverage migration is accepted.
+
+A narrow exception covers changes limited to these existing desktop stylesheets
+(optionally with documentation-only inputs): `desktop/src/App.css`,
+`desktop/src/components/ClientView.css`,
+`desktop/src/components/ErrorBoundary.css`,
+`desktop/src/components/StateViewerModal.css`,
+`desktop/src/components/intents/IntentTestingTab.css`,
+`desktop/src/components/toast/Toast.css`, and `desktop/src/styles/overlay.css`.
+Every affected stylesheet must be a regular tracked file in both compared Git
+trees. Additions, deletions, unsupported rename/file-type cases, other CSS paths,
+and mixed executable/shared or unknown inputs retain conservative selection;
+failed tree lookup fails selection. The allowlist does not expand automatically.
+
+For this CSS-only case, Shared Style, Shared Desktop and Shared IPC Boundary
+remain selected, along with the selector and Code Gate. Desktop TypeScript,
+tests and the frontend production build still run. Unrelated Windows Rust,
+Linux Fixture, Shared Rio and Shared Contract jobs are omitted, so Hydrate LFS
+is unnecessary. No native/Rust test inventory is retired. The independent
+Documentation Gate and advisory browser workflow are unchanged.
+These stylesheets are desktop frontend inputs, not Rust/Rio/contract-generation
+inputs. Tauri packages the built frontend through `frontendDist`; this selection
+retains frontend build/browser checks but does not establish native packaging or
+Windows execution for CSS-only changes. Browser results remain advisory and do
+not establish native qualification. Measured CSS-only savings are not implied
+by timings from runs that selected all jobs.
+
 Owners adding required native jobs must extend the selector inventory, direct
 Code Gate needs and negative tests together.
 
