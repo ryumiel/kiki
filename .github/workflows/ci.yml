@@ -271,6 +271,7 @@ jobs:
         working-directory: ${{ github.workspace }}
 
       - uses: ./.github/actions/setup-rust
+      - uses: ./.github/actions/setup-rust-cache
       - uses: ./.github/actions/setup-node
         with:
           cache-dependency-path: rio/package-lock.json
@@ -294,6 +295,11 @@ jobs:
             contracts/fixtures/unified-state-provenance.json
           retention-days: 1
           if-no-files-found: error
+
+      - name: Observe compiler cache activity
+        if: always()
+        continue-on-error: true
+        run: sccache --show-stats
 
   typescript-tests:
     if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['typescript-tests'].selected }}
@@ -341,6 +347,7 @@ jobs:
           merge-multiple: true
 
       - uses: ./.github/actions/setup-rust
+      - uses: ./.github/actions/setup-rust-cache
 
       - uses: ./.github/actions/setup-node
         with:
@@ -375,6 +382,11 @@ jobs:
             target/ci/rio-peer-build-*/
           retention-days: 7
           if-no-files-found: warn
+
+      - name: Observe compiler cache activity
+        if: always()
+        continue-on-error: true
+        run: sccache --show-stats
 
   desktop-tests:
     if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['desktop-tests'].selected }}
