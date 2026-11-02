@@ -78,8 +78,11 @@ jobs:
 
       - name: Observe compiler cache activity
         if: always()
-        continue-on-error: true
-        run: sccache --show-stats
+        shell: bash
+        run: |
+          if ! sccache --show-stats; then
+            echo '::warning::Compiler cache statistics unavailable; inspect workload errors separately.'
+          fi
 
   audit-root:
     name: Audit npm (root)
