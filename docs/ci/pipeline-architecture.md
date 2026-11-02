@@ -832,9 +832,20 @@ steps with `always()` can still run.
 
 Ordinary `rust` and explicit desktop qualification use `windows-2022`, clean
 checkout and [hosted setup](../../.github/actions/setup-windows-native/action.yml).
-No job depends on persistent machine state or retained target output. Actual
-hosted acceptance remains #388 evidence; local script tests do not retire or
-teardown an existing runner service.
+No job depends on persistent machine state or retained target output.
+[#388](https://github.com/ryumiel/kiki/issues/388) tracks delivered ordinary
+hosted setup and per-consumer LFS preparation, including source credential
+termination. Actual hosted desktop E2E, negative controls, owned-process cleanup
+qualification and final self-hosted retirement remain deferred under
+[#428](https://github.com/ryumiel/kiki/issues/428). Local script tests do not
+establish that acceptance or authorize teardown of an existing runner service.
+
+[#386](https://github.com/ryumiel/kiki/issues/386) retains ownership of coverage
+migration; all current Windows checks remain required until replacements are
+accepted. Captured compatibility remains deferred under
+[#427](https://github.com/ryumiel/kiki/issues/427), and clean Release artifact
+qualification remains separately deferred under
+[#429](https://github.com/ryumiel/kiki/issues/429).
 
 Both workflows run declared Node and the private workspace helper before
 installing dependencies. The helper preserves unknown `.kiki-dev` data and
