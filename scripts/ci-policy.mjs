@@ -3,6 +3,7 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 export const LFS_CONSUMERS = [
+  "linux-rust",
   "rust",
   "unified-state-fixture",
   "typescript-tests",
@@ -11,6 +12,7 @@ export const LFS_CONSUMERS = [
 export const CODE_JOBS = [
   "hydrate-lfs",
   "style",
+  "linux-rust",
   "rust",
   "unified-state-fixture",
   "typescript-tests",

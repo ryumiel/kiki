@@ -138,6 +138,7 @@ test("ordinary graph gates LFS consumers behind one central publisher and keeps 
   }
   for (const name of [
     "rust",
+    "linux-rust",
     "unified-state-fixture",
     "typescript-tests",
     "contract-validation",

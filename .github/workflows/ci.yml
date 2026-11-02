@@ -102,6 +102,47 @@ jobs:
       - name: Biome lint
         run: npm run lint:web
 
+  linux-rust:
+    name: Linux Rust Checks
+    needs: [select, hydrate-lfs]
+    if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['linux-rust'].selected }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.select.outputs.checkout_sha }}
+      - name: Fetch pinned DCS-BIOS submodule
+        run: git submodule update --init third_party/dcs-bios
+      - name: Prepare required LFS fixtures
+        uses: ./.github/actions/restore-lfs-cache
+      - name: End authenticated source preparation
+        if: ${{ always() }}
+        shell: bash
+        run: bash scripts/finish-ci-source.sh
+      - uses: ./.github/actions/setup-rust
+      - uses: ./.github/actions/setup-rust-cache
+      - uses: ./.github/actions/setup-node
+      - name: Run portable Rust tests with normal defaults
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target/ci
+          cargo test --locked -p kiki-api -p kiki-dcs -p kiki-test-util --verbose --message-format=json 2>&1 | tee target/ci/linux-rust.log
+          node scripts/ci-coverage.mjs ordinary-linux target/ci/linux-rust.log
+      - name: Retain ordinary Rust diagnostics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-rust-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/ci/linux-rust.log
+          if-no-files-found: error
+          retention-days: 7
+      - name: Observe compiler cache activity
+        if: ${{ always() }}
+        continue-on-error: true
+        run: sccache --show-stats
+
   rust:
     if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['rust'].selected }}
     name: Windows Checks
@@ -162,7 +203,7 @@ jobs:
       - name: Cargo test
         env:
           CARGO_TARGET_DIR: target/dev
-        run: cargo test --locked --workspace --verbose
+        run: cargo test --locked --workspace --exclude kiki-api --exclude kiki-dcs --exclude kiki-test-util --verbose
 
       - name: Install root dependencies
         run: npm ci
@@ -546,7 +587,7 @@ jobs:
       pull-requests: read
     name: Code Gate
     if: ${{ always() }}
-    needs: [select, hydrate-lfs, style, rust, unified-state-fixture, typescript-tests, desktop-tests, contract-validation, desktop-ipc-boundary]
+    needs: [select, hydrate-lfs, style, linux-rust, rust, unified-state-fixture, typescript-tests, desktop-tests, contract-validation, desktop-ipc-boundary]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

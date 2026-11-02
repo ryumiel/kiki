@@ -18,8 +18,98 @@ import {
   validateAppleBuild,
   validateAppleLane,
   validateExecution,
+  validateOrdinaryRust,
   validateOwnership,
 } from "./ci-coverage.mjs";
+
+test("ordinary Rust requires actual targets, default features and complete nonempty outcomes", async () => {
+  const context = loadOwnership();
+  const selected = ["kiki-api", "kiki-dcs", "kiki-test-util"];
+  const config = context.manifest.configurations.find(
+    (c) => c.id === "linux-portable-coverage",
+  );
+  const obligations = context.manifest.obligations.filter(
+    (o) =>
+      o.configuration === config.id &&
+      selected.includes(o.cargoTarget?.package),
+  );
+  const records = config.resolvedWorkspaceFeatures
+    .filter((r) => selected.includes(r.package))
+    .map((r) => {
+      const p = context.metadata.packages.find((p) => p.name === r.package);
+      const target = p.targets.find(
+        (t) => t.name === r.name && t.kind.join() === r.kind.join(),
+      );
+      assert(target);
+      return {
+        reason: "compiler-artifact",
+        package_id: p.id,
+        target,
+        profile: { test: r.context === "test" },
+        features: r.features,
+        executable: r.context === "test" ? `/tmp/${r.package}-${r.name}` : null,
+      };
+    });
+  const sections = obligations.map((o) => {
+    const tests = o.expectedTests;
+    return `Running \`/tmp/${o.cargoTarget.package}-${o.cargoTarget.name}\`\n\nrunning ${tests.length} tests\n${tests.map((t) => `test ${t} ... ok`).join("\n")}\ntest result: ok. ${tests.length} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n`;
+  });
+  const docs = ["kiki_api", "kiki_dcs", "kiki_test_util"].map(
+    (name) =>
+      `Doc-tests ${name}\n\nrunning 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n`,
+  );
+  const log = (rows = records, suites = sections, documentation = docs) =>
+    [...rows, { reason: "build-finished", success: true }]
+      .map((r) => JSON.stringify(r))
+      .join("\n") +
+    "\n" +
+    [...suites, ...documentation].join("\n");
+  const valid = log();
+  assert.deepEqual(await validateOrdinaryRust(context, valid), {
+    targets: obligations.length,
+    tests: obligations.reduce((n, o) => n + o.expectedTests.length, 0),
+  });
+  const badFeatures = structuredClone(records);
+  badFeatures.find((r) => r.features.includes("scenario-yaml")).features = [];
+  for (const bad of [
+    log(records.slice(1)),
+    log(badFeatures),
+    log(records, sections.slice(1)),
+    log(records, [
+      sections[0].replace(/^test .+ \.\.\. ok\n/m, ""),
+      ...sections.slice(1),
+    ]),
+    log(records, [
+      sections[0].replace(" ... ok", " ... FAILED"),
+      ...sections.slice(1),
+    ]),
+    log(records, [
+      sections[0].replace(" ... ok", " ... ignored"),
+      ...sections.slice(1),
+    ]),
+    log(records, [
+      sections[0].replace("0 filtered out", "1 filtered out"),
+      ...sections.slice(1),
+    ]),
+    log(records, [
+      sections[0].replace(
+        /running \d+ tests[\s\S]*/,
+        "running 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;",
+      ),
+      ...sections.slice(1),
+    ]),
+    log(records, sections, docs.slice(1)),
+    valid.replace(
+      '"reason":"build-finished","success":true',
+      '"reason":"build-finished","success":false',
+    ),
+    valid.replace(
+      "Running `/tmp/kiki-api-kiki_api`",
+      "Running `/tmp/wrong-binary`",
+    ),
+  ])
+    await assert.rejects(validateOrdinaryRust(context, bad));
+});
 
 const checkoutContext = loadOwnership();
 // The consumer's reviewed headless startup regression adds #[cfg(unix)].

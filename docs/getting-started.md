@@ -630,6 +630,20 @@ iOS/LAN qualification with their limits. Unix remains the default.
 
 ### Running Tests
 
+Windows developers keep full local workspace testing:
+
+```sh
+cargo test --locked --workspace --verbose
+npm run validate:local
+```
+
+The package exclusions in Windows CI apply only to that hosted job, where
+required Linux CI covers the portable cohort. They do not restrict local common
+or platform-dependent tests. Keep the comprehensive local commands above;
+[CI responsibility and selection](ci/pipeline-architecture.md#job-topology)
+describes the hosted split.
+
+
 Automated DCS/VAICOM fixtures use retained test-owned loopback endpoints;
 DCS and VoiceAttack may remain running during local validation. Rio IPC chain
 and regression assertions use separate test-owned Rust Core subprocesses;
