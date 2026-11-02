@@ -42,7 +42,7 @@ Issue #385 owns the machine-readable manifest and guard implementation; #386/#38
 
 Validate workspace packages, Cargo targets and features against locked Cargo metadata for each target/configuration; include transitive feature resolution. Inventory actual tests with the matching executable/test harness and compare their identities and outcomes, not only counts or textual filters. Initial platform inventory collection is preparation: review it into fixed expectations before a separate current-source qualification. Never seed expectations from the same run being judged. Rust cfg discovery alone cannot prove semantic coverage: reviewer maps source/native behaviors to these obligations. Non-Rust suites/builds require explicit executable evidence. Fail if a new workspace member is unassigned, an expected suite/test disappears, a native target/feature owner is absent, or selected native execution is unexpectedly empty. Negative fixtures must exercise those failures plus invalid exclusions and placeholder-only coverage.
 
-Before removing broad Windows execution, use one representative SHA and matched toolchain/features to collect full Windows baseline plus Linux/focused native replacement identities and results. Map every removed test to executed Linux coverage or an approved exclusion; retained Windows native tests must execute. Build/smoke outcomes are additional obligations. Mixed suites that must temporarily duplicate portable tests name their exact split/exit condition. #386 accepts the comparison after #385 passes; #392 cache results are irrelevant to retirement.
+Before omitting a portable Windows test invocation from ordinary CI, map its actual target, test names/assertions and default features to passing required Linux execution on the same candidate. Reuse existing inventory and still-applicable baseline results; a separate full baseline/carrier, whole-primary qualification or captured snapshot is not a blanket prerequisite for an independent cohort. Retained Windows native/default-feature tests and existing build/smoke obligations must still pass. Mixed or unproven cases remain on Windows. #385/#386 accept the specific replacement through normal CI; captured acceptance holds only its affected checks and #392 cache results are irrelevant. These exclusions are CI-only: full local Windows workspace tests and comprehensive local validation remain available unchanged.
 
 ### Gate selection and results
 
@@ -62,8 +62,8 @@ Issue #385 moves JSON production to an independent Linux serialization test, not
 
 ### Runner resources and trust
 
-Ordinary Windows validation retains the full Windows baseline until replacement
-coverage is accepted. Windows native validation and qualification workflows
+Ordinary Windows validation retains all test invocations without an accepted
+specific Linux replacement. Windows native validation and qualification workflows
 target GitHub-hosted Windows X64 runners. Source preparation alone does not
 establish migration: retire existing self-hosted execution only after hosted
 toolchains/assets, native execution, builds and cleanup have passed on the
@@ -96,9 +96,9 @@ omit native qualification.
 Full Apple qualification and Windows native desktop E2E run only on an explicit
 manual request or explicit release-candidate request, through independent
 entrypoints. They never run automatically on PRs, pushes or recurring schedules.
-Ordinary Code Gate retains the full Windows baseline until replacement coverage
-is accepted, alongside portable and focused native obligations under the
-coverage inventory. Omitted heavy work supplies neither Code Gate failure nor
+Ordinary Code Gate requires the Linux replacements and retained Windows
+checks together, alongside portable and focused native obligations under the
+coverage inventory. Ordinary migration does not require full qualification. Omitted heavy work supplies neither Code Gate failure nor
 native-success evidence. Manual entrypoint availability alone does not establish
 current-source native execution or RC clean Release qualification.
 

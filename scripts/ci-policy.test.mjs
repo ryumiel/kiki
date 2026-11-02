@@ -742,8 +742,11 @@ test("manual platforms cannot be selected or invoked by ordinary CI", () => {
     .split(",")
     .map((value) => value.trim());
   assert.deepEqual(gateNeeds, ["select", ...CODE_JOBS]);
-  assert.equal(CODE_JOBS.length, 8);
-  assert.match(ci, /cargo test --locked --workspace --verbose/);
+  assert.equal(CODE_JOBS.length, 9);
+  assert.match(
+    ci,
+    /cargo test --locked --workspace --exclude kiki-api --exclude kiki-dcs --exclude kiki-test-util --verbose/,
+  );
   assert.match(ci, /runs-on: windows-2022/);
   for (const platform of ["apple", "windows"]) {
     const workflow = readFileSync(
@@ -1027,4 +1030,35 @@ test("hydration is selected exactly for real LFS consumers, not asset-free check
     value.lanes["hydrate-lfs"].selected = true;
     assert.throws(() => validateSelection(value), /Hydration selection/);
   }
+});
+
+test("ordinary Rust migration preserves full local Windows validation", () => {
+  const ci = readFileSync(
+    new URL("../.github/workflows/ci.yml", import.meta.url),
+    "utf8",
+  );
+  const linux = ci.split("  linux-rust:\n")[1].split("  rust:\n")[0];
+  assert.match(linux, /runs-on: ubuntu-latest/);
+  assert.match(
+    linux,
+    /cargo test --locked -p kiki-api -p kiki-dcs -p kiki-test-util --verbose --message-format=json/,
+  );
+  assert.doesNotMatch(linux, /--no-default-features|--lib\b/);
+  assert.match(
+    linux,
+    /node scripts\/ci-coverage.mjs ordinary-linux target\/ci\/linux-rust.log/,
+  );
+  const scripts = JSON.parse(
+    readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+  ).scripts;
+  assert.match(
+    scripts["validate:local"],
+    /cargo test --locked --workspace(?: &&|$)/,
+  );
+  assert.match(scripts["validate:local"], /npm run lint:rust/);
+  assert.equal(
+    scripts["lint:rust"],
+    "cargo clippy --locked --workspace --all-targets -- -D warnings",
+  );
+  assert.doesNotMatch(scripts["validate:local"], /--exclude/);
 });

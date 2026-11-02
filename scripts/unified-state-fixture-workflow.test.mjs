@@ -169,20 +169,22 @@ test("only existing routine compiler jobs install caching before their compiler 
   );
   assert.deepEqual(
     cached.map(([, id]) => id),
-    ["unified-state-fixture", "typescript-tests"],
+    ["linux-rust", "unified-state-fixture", "typescript-tests"],
   );
   for (const [, id, body] of cached) {
     const compiler =
-      id === "unified-state-fixture"
-        ? "node rio/scripts/unified-state-artifact.cjs produce"
-        : "node rio/scripts/prepare-core-peer.cjs";
+      id === "linux-rust"
+        ? "cargo test --locked -p kiki-api -p kiki-dcs -p kiki-test-util"
+        : id === "unified-state-fixture"
+          ? "node rio/scripts/unified-state-artifact.cjs produce"
+          : "node rio/scripts/prepare-core-peer.cjs";
     assert(
       body.indexOf("uses: ./.github/actions/setup-rust-cache") <
         body.indexOf(compiler),
     );
     assert.match(
       body,
-      /name: Observe compiler cache activity\n        if: always\(\)\n        continue-on-error: true\n        run: sccache --show-stats/,
+      /name: Observe compiler cache activity\n        if: (?:\$\{\{ )?always\(\)(?: \}\})?\n        continue-on-error: true\n        run: sccache --show-stats/,
     );
   }
   const audits = fs.readFileSync(

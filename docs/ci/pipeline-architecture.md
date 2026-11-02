@@ -3,8 +3,8 @@
 ## Overview
 
 The CI workflow runs for pushes to `main` and `master` and for pull requests,
-including documentation-only changes. It validates Rust
-on the target Windows platform, runs TypeScript and contract checks on Linux,
+including documentation-only changes. It validates portable Rust on Linux and
+retained Rust/native responsibilities on Windows, runs TypeScript and contract checks on Linux,
 and exercises both the OpenXR shared-memory boundary and the Core ↔ Rio IPC
 handshake.
 
@@ -21,10 +21,10 @@ The table defines the approved responsibilities. The
 [ordinary workflow](../../.github/workflows/ci.yml) and
 [selector and gate evaluator](../../scripts/ci-policy.mjs) own the implemented
 jobs, exact selection and result checks. Names do not establish coverage or
-server enforcement. During migration, Windows Checks retains the full Windows
-baseline until the [coverage replacement conditions](../adr/ci-platform-ownership-and-merge-gates.md)
-are accepted. Linux's broad portable responsibility and focused platform
-replacements require their own inventory and qualification; this naming step
+server enforcement. Windows Checks retains all not-yet-replaced test invocations until the [coverage replacement conditions](../adr/ci-platform-ownership-and-merge-gates.md)
+are accepted. Ordinary portable replacements use actual target/feature/test
+coverage and passing required Linux/Windows checks on the same candidate; full
+qualification is separate. This naming step
 does not create a platform job merely to populate the table.
 
 | Check | Purpose | Platform | Trigger | LFS need | Merge-enforcement role |
@@ -47,7 +47,7 @@ Shared checks do not move into platform suites merely to make those suites
 look complete. The manual workloads retain independent entrypoints.
 
 Selected `hydrate-lfs` prepares and publishes the shared object cache before
-Windows Rust, Linux fixture, Rio and contract workers start. Each consumer then
+Windows Rust, Linux Rust, Linux fixture, Rio and contract workers start. Each consumer then
 uses the [shared LFS action](../../.github/actions/restore-lfs-cache/action.yml)
 on the same selected commit: native checkout on exact hits, native pull on
 misses or incomplete caches. Asset-free style, Desktop frontend and IPC-boundary
@@ -96,8 +96,8 @@ billing settings remain unchanged. Reruns are refused. Authorizers run on Linux
 before native allocation; Apple is bounded to one 90-minute macOS job and
 Windows to one 120-minute native job and Linux Release to one 40-minute job.
 Include all selected jobs in each cost review. The separate ordinary hosted
-Windows Rust job retains its 50-minute bound and full baseline until accepted
-replacement coverage; these entrypoints provide no native execution or runner
+Windows Rust job retains its 50-minute bound and all not-yet-replaced
+checks; these entrypoints provide no native execution or runner
 retirement approval.
 
 Before independent dispatch, bind `APPLE_QUALIFICATION_HEAD` or
@@ -320,9 +320,12 @@ provenance remain with the subsequent owners.
 Coverage and workload acceptance remain with #385/#386/#387; their unfinished
 execution does not block #391 infrastructure closeout. Actual qualification
 under #428/#429 still requires the applicable accepted workload commands and
-candidate-bound evidence. #386 retains full Windows coverage until replacements
-are accepted, including the corresponding captured compatibility boundary in
-[#427](https://github.com/ryumiel/kiki/issues/427).
+candidate-bound evidence. #386 retains each Windows CI responsibility until its
+specific replacement is accepted. The ordinary three-package slice uses the
+required Linux and retained Windows checks on the same candidate; captured
+compatibility collection under [#427](https://github.com/ryumiel/kiki/issues/427)
+is separate from that ordinary activation. Full local Windows validation remains
+unchanged.
 
 Recheck live issues and their native dependencies before execution. Cache
 measurements from #392 are not prerequisites for those coverage deliveries.
@@ -453,7 +456,9 @@ without claiming another build or adding a primary suite.
 The manifest accepts 19 fixed inventory/family records and nine compiler contexts
 for the YAML-disabled selection. Their historical source, checkout and report
 identities are retained as inventory provenance, not current execution receipts.
-The primary gate still requires all 16 suites, 20 targets, 36 contexts and 1,989
+This collection-only primary gate is separate from ordinary Linux Rust CI and
+is not an activation or replacement prerequisite for an independently verified
+ordinary cohort. It still requires all 16 suites, 20 targets, 36 contexts and 1,989
 members, including the pending 148-member tools library; a 15-suite substitute
 cannot qualify it. Captured-VAICOM acceptance remains pending with no exclusion.
 The adapter admits each configuration to the existing execution validator
@@ -670,6 +675,7 @@ execution remain acceptance evidence, separate from local fixture simulations.
 ```text
 select (Ubuntu, 5 min) → all selected correctness jobs
 hydrate-lfs (Ubuntu, 10 min; needs select) → LFS consumers below
+linux-rust (Ubuntu, 20 min; needs select + hydrate-lfs)
 rust (GitHub-hosted Windows, 50 min; needs select + hydrate-lfs)
 desktop-tests (Ubuntu, 10 min; needs select)
 
@@ -692,8 +698,23 @@ Manual Linux collection: Ubuntu source authorization (5 min) and collection-only
   required result and each consumer preparation fail closed; an unselected skip
   is valid only without selected LFS consumers. Workers retain native pull
   fallback if the cache is unavailable or incomplete.
-- `rust` runs Clippy, Rust tests, the OpenXR smoke test, the CLI build,
-  and the Core ↔ Rio IPC smoke test in one job.
+- `linux-rust` runs the [ordinary portable cohort](../../scripts/ci-coverage.mjs)
+  with normal default features and Cargo's integration, doctest and example
+  selection. Native Cargo JSON supplies compiler targets/features; existing
+  inventory and libtest parsers reject missing, empty, filtered, ignored or
+  failing replacement targets and missing doctests. No new qualification receipt,
+  collector or manual comparison carrier is required. The raw Cargo log is
+  retained for diagnostics.
+- `rust` retains full workspace/all-target Clippy, all test invocations outside
+  that cohort with their default/native features, OpenXR smoke and failure
+  propagation, CLI/headless builds, ts-rs drift, Rio build and Windows IPC smoke.
+  The test exclusions apply **only to Windows CI**. Full local Windows workspace
+  testing and comprehensive `validate:local` remain unchanged; see the
+  [local testing guide](../getting-started.md#running-tests).
+- Linux Rust tests materialize binary LFS fixtures and the pinned DCS-BIOS
+  submodule before ending source credentials. An API unit test can generate a
+  fixture in its isolated checkout; it neither publishes that output nor
+  replaces the independent producer/artifact custody below.
 - `unified-state-fixture` runs the portable serialization producer independently
   of Windows. Its artifact binds the current run, attempt, checkout, schemas and
   fixed no-default-features configuration.
@@ -942,9 +963,10 @@ performance claim for this new path. The separate LFS cache remains independent.
 
 ### Hosted compiler cache
 
-Routine Linux `unified-state-fixture` (Linux Fixture) and `typescript-tests`
-(Shared Rio Checks), plus independent `audit-cargo` (Audit Cargo), use the [routine cache action](../../.github/actions/setup-rust-cache/action.yml)
-before the existing fixture-generator, runtime-peer and pinned cargo-audit
+Routine Linux `linux-rust` (Linux Rust Checks), `unified-state-fixture` (Linux Fixture)
+and `typescript-tests` (Shared Rio Checks), plus independent `audit-cargo` (Audit Cargo),
+use the [routine cache action](../../.github/actions/setup-rust-cache/action.yml)
+before the portable tests, fixture-generator, runtime-peer and pinned cargo-audit
 installation commands. Compiler subprocesses inherit `RUSTC_WRAPPER=sccache`, `SCCACHE_GHA_ENABLED=true` and
 `CARGO_INCREMENTAL=0`. The action pins the same sccache action/version as Windows
 and uses the GHA backend in namespace `kiki-routine-v1`. PR and off-main
@@ -961,7 +983,7 @@ No routine macOS Rust job currently exists; the sole macOS workflow is explicit
 Apple qualification, so no Apple workflow is added or activated. The shared
 action is platform-neutral for applicable existing routine compilation.
 Apple/manual/RC qualification and standalone Linux collection retain their
-existing clean/no-wrapper policies. No new workload is selected, and Rust
+existing clean/no-wrapper policies. Cache setup does not select additional workloads, and Rust
 sccache does not establish Swift/Xcode compilation caching.
 
 Dependency downloads, LFS objects and compiler outputs are distinct caches.
@@ -978,7 +1000,7 @@ costs in complete job duration. Missing warm-cache evidence stays unknown;
 there is no minimum-hit quota or separate benchmark prerequisite. Existing run
 observations do not establish causal acceleration or billed savings.
 
-Rollback removes the routine cache action from these three jobs and their
+Rollback removes the routine cache action from these four jobs and their
 statistics steps, restoring their previous compiler environment. Preserve
 Windows integration, fixture custody, job selection and all required tests.
 
@@ -1103,6 +1125,7 @@ runner indefinitely:
 |-----|--------|---------|
 | `select` / `code-gate` | Ubuntu | 5 min each |
 | `style` | Ubuntu | 10 min |
+| `linux-rust` | Ubuntu | 20 min |
 | `rust` | GitHub-hosted Windows | 50 min |
 | `unified-state-fixture` | Ubuntu | 15 min |
 | `typescript-tests` | Ubuntu | 15 min |
@@ -1124,9 +1147,11 @@ runner indefinitely:
 The bounded [Windows evidence wrapper](../../scripts/run-windows-native-evidence.ps1)
 supports explicit `compare` and `products` operations for the `rust` lane's
 coverage migration. Neither operation is automatically wired into ordinary CI.
-The ordinary full Windows baseline remains until the platform decision's Linux
-replacement and matched comparison requirements are accepted. Workflow
-activation, resource release and Linux mapping remain separate owner gates.
+Ordinary package-test migration instead uses the required Linux Rust job and
+retained Windows checks on the same candidate, under the platform decision's
+specific replacement conditions. These optional collection operations are not a
+blanket prerequisite for that cohort. Full qualification and retirement remain
+separate; no collector success is inferred from ordinary CI.
 
 The [collector](../../scripts/windows-native-comparison.mjs) owns its exact
 commands and consumes the [fixed native selection](../../scripts/windows-native-selection.json).

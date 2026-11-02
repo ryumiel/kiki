@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 
 const LANE_TARGETS = {
   "windows-native": ["x86_64-pc-windows-msvc"],
@@ -1264,20 +1265,165 @@ export function loadOwnership(root = process.cwd()) {
   return { manifest, metadata, sources };
 }
 
+// Ordinary CI reuses the existing inventory and Cargo/libtest output, without
+// requesting collection-only or native qualification evidence.
+export const ORDINARY_RUST_PACKAGES = [
+  "kiki-api",
+  "kiki-dcs",
+  "kiki-test-util",
+];
+
+export async function validateOrdinaryRust({ manifest, metadata }, output) {
+  const { parseOutcomes } = await import("./collect-linux-portable.mjs");
+  const lines = stripVTControlCharacters(output).split(/\r?\n/);
+  const records = lines
+    .filter((l) => l.startsWith('{"reason":'))
+    .map((l) => JSON.parse(l));
+  const finished = records.filter((r) => r.reason === "build-finished");
+  assert(
+    finished.length === 1 && finished[0].success,
+    "Incomplete ordinary Rust build",
+  );
+  const packages = metadata.packages.filter((p) =>
+    ORDINARY_RUST_PACKAGES.includes(p.name),
+  );
+  assert.equal(
+    packages.length,
+    ORDINARY_RUST_PACKAGES.length,
+    "Missing ordinary Rust package",
+  );
+  const names = new Map(packages.map((p) => [p.id, p.name]));
+  const config = manifest.configurations.find(
+    (c) => c.id === "linux-portable-coverage",
+  );
+  const obligations = manifest.obligations.filter(
+    (o) =>
+      o.configuration === config.id &&
+      ORDINARY_RUST_PACKAGES.includes(o.cargoTarget?.package),
+  );
+  const expected = packages.flatMap((p) =>
+    p.targets
+      .filter(
+        (t) => t.test && t.kind.some((k) => ["lib", "test", "bin"].includes(k)),
+      )
+      .map((t) => targetKey({ package: p.name, ...t })),
+  );
+  assert.deepEqual(
+    sorted(obligations.map((o) => targetKey(o.cargoTarget))),
+    sorted(expected),
+    "Ordinary target inventory drift",
+  );
+  const features = collectWorkspaceFeatures(
+    records.map((r) => JSON.stringify(r)).join("\n"),
+    metadata,
+  ).filter((r) => ORDINARY_RUST_PACKAGES.includes(r.package));
+  assert.deepEqual(
+    features,
+    config.resolvedWorkspaceFeatures.filter((r) =>
+      ORDINARY_RUST_PACKAGES.includes(r.package),
+    ),
+    "Ordinary default features/targets differ",
+  );
+  const harnesses = records.filter(
+    (r) => r.reason === "compiler-artifact" && r.profile.test,
+  );
+  assert(
+    harnesses.every((r) => names.has(r.package_id)),
+    "Unexpected ordinary test package",
+  );
+  assert.deepEqual(
+    sorted(
+      harnesses.map((r) =>
+        targetKey({ package: names.get(r.package_id), ...r.target }),
+      ),
+    ),
+    sorted(expected),
+    "Missing/duplicate ordinary compiler harness",
+  );
+  const markers = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (line.startsWith("Running ")) {
+      const found = harnesses.filter(
+        (h) => h.executable && line.includes(h.executable),
+      );
+      assert(found.length <= 1, "Ambiguous ordinary harness");
+      if (found.length) markers.push({ index: i, harness: found[0] });
+    } else if (line.startsWith("Doc-tests "))
+      markers.push({ index: i, doc: line.slice(10).trim() });
+  }
+  assert.deepEqual(
+    sorted(markers.filter((m) => m.harness).map((m) => m.harness.executable)),
+    sorted(harnesses.map((h) => h.executable)),
+    "Missing/duplicate ordinary harness execution",
+  );
+  const docs = packages.flatMap((p) =>
+    p.targets.filter((t) => t.doctest).map((t) => t.name),
+  );
+  assert.deepEqual(
+    sorted(markers.filter((m) => m.doc).map((m) => m.doc)),
+    sorted(docs),
+    "Missing ordinary doctest execution",
+  );
+  let total = 0;
+  for (let i = 0; i < markers.length; i++) {
+    const m = markers[i];
+    const text = lines
+      .slice(m.index + 1, markers[i + 1]?.index ?? lines.length)
+      .join("\n");
+    assert.match(
+      text,
+      /test result: ok\. \d+ passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;/,
+      "Incomplete/filtered/ignored ordinary execution",
+    );
+    if (m.harness) {
+      const key = targetKey({
+        package: names.get(m.harness.package_id),
+        ...m.harness.target,
+      });
+      const inventory = obligations.find(
+        (o) => targetKey(o.cargoTarget) === key,
+      ).expectedTests;
+      assert(inventory.length > 0, "Empty ordinary test target");
+      const outcomes = parseOutcomes(text, inventory);
+      assert(
+        Object.values(outcomes).every((v) => v === "ok"),
+        "Ordinary replacement did not pass",
+      );
+      total += inventory.length;
+    }
+  }
+  return { targets: harnesses.length, tests: total };
+}
+
 if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
-  assert.equal(
-    process.argv.length,
-    3,
-    "Usage: node scripts/ci-coverage.mjs ownership",
-  );
-  assert.equal(
-    process.argv[2],
-    "ownership",
-    "This slice exposes static ownership only; use validated execution API in producers",
-  );
-  const { manifest, metadata, sources } = loadOwnership();
-  console.log(JSON.stringify(validateOwnership(manifest, metadata, sources)));
+  const context = loadOwnership();
+  if (process.argv[2] === "ordinary-linux") {
+    assert.equal(
+      process.argv.length,
+      4,
+      "Usage: ci-coverage.mjs ordinary-linux <Cargo log>",
+    );
+    validateOrdinaryRust(context, readFileSync(process.argv[3], "utf8"))
+      .then((r) =>
+        console.log(
+          `Ordinary Rust: ${r.targets} nonempty targets, ${r.tests} passing tests; not native qualification`,
+        ),
+      )
+      .catch((error) => {
+        console.error(error);
+        process.exitCode = 1;
+      });
+  } else {
+    assert.equal(process.argv.length, 3, "Usage: ci-coverage.mjs ownership");
+    assert.equal(process.argv[2], "ownership", "Unknown coverage command");
+    console.log(
+      JSON.stringify(
+        validateOwnership(context.manifest, context.metadata, context.sources),
+      ),
+    );
+  }
 }
