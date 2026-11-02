@@ -313,17 +313,19 @@ provenance remain with the subsequent owners.
 | [#386](https://github.com/ryumiel/kiki/issues/386) | Windows native tests/builds/smokes and accepted same-revision coverage comparison before removing broad Windows execution |
 | [#387](https://github.com/ryumiel/kiki/issues/387) | Hosted ARM64 Apple cost-aware bounded execution, actual explicitly requested native qualification |
 | [#390](https://github.com/ryumiel/kiki/issues/390) | Browser/native scenario ownership and equivalence; required promotion remains conditional on #384 |
-| [#391](https://github.com/ryumiel/kiki/issues/391) | Qualified local commands, independent manual workloads and explicit RC clean release proof |
+| [#391](https://github.com/ryumiel/kiki/issues/391) | Ordinary gate organization and independent manual/RC orchestration with candidate-bound failure handling |
+| [#428](https://github.com/ryumiel/kiki/issues/428) | Deferred hosted Windows desktop E2E, negative controls, cleanup qualification and final self-hosted retirement |
+| [#429](https://github.com/ryumiel/kiki/issues/429) | Deferred clean Release artifact builds and actual offline startup/cleanup proof for an explicitly selected candidate |
 
-The planning bodies were rechecked on 2026-10-29. #384 has the structural gate/audit
-contract to plan against after #381 acceptance. #385 still needs #383/#384;
-Issue #386 needs #382 and #385 coverage evidence; #387 needs #383/#384 plus runner,
-allowance and tool compatibility evidence. #390 classification/advisory work can
-proceed after #381; #384 is conditional for promotion, not an unconditional start
-dependency. #391 needs the qualified #385/#386/#387 commands. These statements do
-not establish predecessor completion or native execution. Recheck live issues
-and their native dependencies before implementation. Cache results from #392
-are not prerequisites for those coverage deliveries.
+Coverage and workload acceptance remain with #385/#386/#387; their unfinished
+execution does not block #391 infrastructure closeout. Actual qualification
+under #428/#429 still requires the applicable accepted workload commands and
+candidate-bound evidence. #386 retains full Windows coverage until replacements
+are accepted, including the corresponding captured compatibility boundary in
+[#427](https://github.com/ryumiel/kiki/issues/427).
+
+Recheck live issues and their native dependencies before execution. Cache
+measurements from #392 are not prerequisites for those coverage deliveries.
 
 ### Coverage evidence validation
 
