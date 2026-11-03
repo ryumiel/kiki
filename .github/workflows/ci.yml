@@ -108,6 +108,11 @@ jobs:
     if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['linux-rust'].selected }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '1'
+      CARGO_PROFILE_TEST_DEBUG: '1'
+      # Apply before sccache starts so large IPC messages fit.
+      SCCACHE_MAX_FRAME_LENGTH: '134217728'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -152,6 +157,10 @@ jobs:
     env:
       # Use the declared native MSVC linker on the hosted image.
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: link.exe
+      CARGO_PROFILE_DEV_DEBUG: '1'
+      CARGO_PROFILE_TEST_DEBUG: '1'
+      # Apply before sccache starts so large IPC messages fit.
+      SCCACHE_MAX_FRAME_LENGTH: '134217728'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -197,18 +206,18 @@ jobs:
 
       - name: Cargo clippy
         env:
-          CARGO_TARGET_DIR: target/clippy
+          CARGO_TARGET_DIR: target/shared
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Cargo test
         env:
-          CARGO_TARGET_DIR: target/dev
+          CARGO_TARGET_DIR: target/shared
         run: cargo test --locked --workspace --exclude kiki-api --exclude kiki-dcs --exclude kiki-test-util --exclude kiki-core --verbose
 
       - name: Retain core platform namespaces
         shell: pwsh
         env:
-          CARGO_TARGET_DIR: target/dev
+          CARGO_TARGET_DIR: target/shared
         run: |
           New-Item -ItemType Directory -Force target/ci | Out-Null
           cargo test --locked -p kiki-core --lib paths:: --verbose --message-format=json 2>&1 | Tee-Object -FilePath target/ci/windows-core-paths.log
@@ -251,7 +260,7 @@ jobs:
 
       - name: Build CLI binary
         env:
-          CARGO_TARGET_DIR: target/dev
+          CARGO_TARGET_DIR: target/shared
         shell: pwsh
         run: |
           cargo build --locked -p kiki-tools --bin kiki-cli --verbose
@@ -270,7 +279,7 @@ jobs:
       - name: Isolated IPC smoke
         id: smoke
         shell: pwsh
-        run: ./scripts/run-ipc-smoke.ps1 -BinaryPath "target/dev/debug/kiki-headless.exe"
+        run: ./scripts/run-ipc-smoke.ps1 -BinaryPath "target/shared/debug/kiki-headless.exe"
 
       - name: Upload IPC smoke logs
         if: always()

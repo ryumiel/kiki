@@ -145,7 +145,11 @@ execution.
 Local controller verification is `npm run test:qualification`; both local
 aggregate commands run it. It exercises fail-closed selection, caller/candidate
 binding, missing/failed release artifacts, lifecycle errors and preserved Apple
-workload validation. Portable fixture tests do not prove native Windows or Apple
+workload validation. The five Apple controller tests that launch real POSIX process
+groups explicitly skip Windows; portable policy and mocked lifecycle checks still
+run there. The existing Apple qualification harness retains those real lifecycle
+tests on macOS; a POSIX controller test is not itself native Apple qualification.
+Portable fixture tests do not prove native Windows or Apple
 execution.
 
 RC release builds use a new target allocation and the unchanged release profile,
@@ -885,9 +889,13 @@ need the Windows build environment or outputs from earlier Rust steps. Keeping
 them in one job avoids transferring build artifacts between jobs and lets later
 steps reuse the same local Cargo output.
 
-`cargo clippy` uses `target/clippy`. `cargo test` and the later CLI build share
-`target/dev`, allowing the build to reuse compatible dependencies produced by
-the test step. These `CARGO_TARGET_DIR` values are step-scoped. If an earlier
+Windows Clippy, workspace and core namespace tests, and the later CLI and
+no-default headless builds use `target/shared` through step-scoped
+`CARGO_TARGET_DIR` values. This reuses compatible dependency and native
+build-script preparation; Cargo still distinguishes Clippy-specific units and
+incompatible feature configurations. The isolated IPC smoke consumes
+`target/shared/debug/kiki-headless.exe`. Linux Rust Checks retains the default
+target directory and its existing portable test invocation. If an earlier
 required step fails, later build and test steps are skipped; failure-reporting
 steps with `always()` can still run.
 
@@ -972,6 +980,27 @@ performance claim for this new path. The separate LFS cache remains independent.
 ## Cache Strategy
 
 ### Hosted compiler cache
+
+Ordinary Linux Rust Checks (`linux-rust`) and Windows Checks (`rust`) set
+`CARGO_PROFILE_DEV_DEBUG=1` and `CARGO_PROFILE_TEST_DEBUG=1`. Limited debug
+information reduces debug-data work while retaining existing commands, features,
+assertions and test selection. CI diagnostics have less variable/type information
+than the default full debug profile; local profiles are unchanged. These two
+jobs also set `SCCACHE_MAX_FRAME_LENGTH=134217728` (128 MiB) before cache setup
+starts the daemon, accommodating large IPC messages. The frame override addresses
+reproduced local transport failures; it is a hosted robustness measure, not a
+demonstrated hosted speedup. Other jobs and explicit qualification profiles are
+unchanged.
+
+Profile changes and Windows' shared output path can change compiler-cache keys.
+The initial read-only PR run may miss older entries; normal trusted-main
+publication populates eligible new entries without changing cache trust.
+Confirm Linux and Windows correctness through their ordinary hosted jobs and
+observe timing/cache behavior as subsequent normal runs become available.
+Local Windows timing does not predict hosted or Linux benefit. Reverting these
+profile/frame overrides and restoring Windows' separate `target/clippy` and
+`target/dev` step assignments, together with the IPC binary path, rolls back
+this optimization while retaining the existing compiler-cache integration.
 
 Routine Linux `linux-rust` (Linux Rust Checks), `unified-state-fixture` (Linux Fixture)
 and `typescript-tests` (Shared Rio Checks), plus independent `audit-cargo` (Audit Cargo),

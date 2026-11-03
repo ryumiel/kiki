@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   CODE_JOBS,
   changedPaths,
@@ -402,8 +403,8 @@ test("workflow wiring directly covers all obligations and isolates audits/adviso
   assert.match(ci, /name: Code Gate/);
   const documentationGateJob = docs
     .split("\n  docs-gate:")[1]
-    ?.split(/\n  [A-Za-z_][A-Za-z0-9_-]*:/)[0];
-  assert.match(documentationGateJob ?? "", /^    name: Documentation Gate$/m);
+    ?.split(/\n {2}[A-Za-z_][A-Za-z0-9_-]*:/)[0];
+  assert.match(documentationGateJob ?? "", /^ {4}name: Documentation Gate$/m);
   assert.equal((docs.match(/continue-on-error: true/g) || []).length, 2);
   for (const surface of ["cargo", "root", "rio", "desktop"])
     assert.match(audits, new RegExp(`  audit-${surface}:`));
@@ -649,7 +650,7 @@ test("actual selector and Code Gate CLIs preserve one tested PR checkout", () =>
   const dir = mkdtempSync(join(tmpdir(), "kiki-ci-context-"));
   const git = (...args) =>
     execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
-  const script = new URL("./ci-policy.mjs", import.meta.url).pathname;
+  const script = fileURLToPath(new URL("./ci-policy.mjs", import.meta.url));
   try {
     git("init", "-q", "-b", "main");
     git("config", "user.email", "test@example.invalid");
@@ -992,14 +993,14 @@ test("required contract lane runs coverage ownership and negative guard regressi
   );
   const contract = ci
     .split("\n  contract-validation:")[1]
-    .split(/\n  [a-z][a-z-]*:/)[0];
+    .split(/\n {2}[a-z][a-z-]*:/)[0];
   assert.match(
     contract,
-    /name: Prepare locked dependencies for the offline Linux feature check\n        working-directory: \.\n        run: cargo fetch --locked\n\n      - name: Validate platform coverage ownership/,
+    /name: Prepare locked dependencies for the offline Linux feature check\n {8}working-directory: \.\n {8}run: cargo fetch --locked\n\n {6}- name: Validate platform coverage ownership/,
   );
   assert.match(
     contract,
-    /name: Validate platform coverage ownership\n        working-directory: \.\n        run: \|\n          node scripts\/ci-coverage\.mjs ownership\n          node --test scripts\/ci-coverage\.test\.mjs/,
+    /name: Validate platform coverage ownership\n {8}working-directory: \.\n {8}run: \|\n {10}node scripts\/ci-coverage\.mjs ownership\n {10}node --test scripts\/ci-coverage\.test\.mjs/,
   );
   assert(CODE_JOBS.includes("contract-validation"));
   const needs = needsFor(["scripts/ci-coverage.mjs"]);
@@ -1082,4 +1083,54 @@ test("ordinary Rust migration preserves full local Windows validation", () => {
     "cargo clippy --locked --workspace --all-targets -- -D warnings",
   );
   assert.doesNotMatch(scripts["validate:local"], /--exclude/);
+});
+
+test("limited CI debug and cache frames are scoped before ordinary Rust setup", () => {
+  const ci = readFileSync(
+    new URL("../.github/workflows/ci.yml", import.meta.url),
+    "utf8",
+  );
+  for (const id of ["linux-rust", "rust"]) {
+    const job = ci.split(`\n  ${id}:\n`)[1].split(/\n {2}[a-z][a-z-]*:\n/)[0];
+    const beforeSetup = job.split("    steps:\n")[0];
+    for (const setting of [
+      "CARGO_PROFILE_DEV_DEBUG: '1'",
+      "CARGO_PROFILE_TEST_DEBUG: '1'",
+      "SCCACHE_MAX_FRAME_LENGTH: '134217728'",
+    ])
+      assert(beforeSetup.includes(`      ${setting}`), `${id}: ${setting}`);
+  }
+  // A workflow-global or unrelated job override would change other workloads.
+  for (const key of [
+    "CARGO_PROFILE_DEV_DEBUG",
+    "CARGO_PROFILE_TEST_DEBUG",
+    "SCCACHE_MAX_FRAME_LENGTH",
+  ]) {
+    assert.equal(ci.split(`${key}:`).length - 1, 2, key);
+  }
+  const linux = ci.split("\n  linux-rust:\n")[1].split("\n  rust:\n")[0];
+  assert.doesNotMatch(linux, /CARGO_TARGET_DIR|--target-dir/);
+});
+
+test("Windows Rust preparation and IPC smoke agree on the shared output", () => {
+  const ci = readFileSync(
+    new URL("../.github/workflows/ci.yml", import.meta.url),
+    "utf8",
+  );
+  const windows = ci
+    .split("\n  rust:\n")[1]
+    .split("\n  unified-state-fixture:\n")[0];
+  const cargoSteps = windows
+    .split(/\n {6}- /)
+    .filter((step) =>
+      /(?:run: |\n {10})cargo (?:clippy|test|build)\b/.test(step),
+    );
+  assert.equal(cargoSteps.length, 4);
+  for (const step of cargoSteps)
+    assert.match(step, /CARGO_TARGET_DIR: target\/shared\n/);
+  assert.match(
+    windows,
+    /run: \.\/scripts\/run-ipc-smoke\.ps1 -BinaryPath "target\/shared\/debug\/kiki-headless\.exe"/,
+  );
+  assert.doesNotMatch(windows, /target\/(?:dev|clippy)\b/);
 });

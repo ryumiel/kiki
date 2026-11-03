@@ -436,7 +436,9 @@ test("Cargo discovery requires the executable binary test target", () => {
   );
 });
 
-test("command controller preserves failures and bounds a hung process", async () => {
+test("command controller preserves failures and bounds a hung process", async (t) => {
+  if (process.platform === "win32")
+    return t.skip("Requires POSIX process groups and signals");
   const directory = mkdtempSync(join(fixtureRoot, "kiki-apple-command-test-"));
   const originalSpawn = childProcess.spawn;
   const groups = [];
@@ -746,7 +748,9 @@ test("command cleanup observes child exit before proving group absence", async (
   }
 });
 
-test("native smoke requires real health plus normal shutdown, and retains early-exit diagnostics", async () => {
+test("native smoke requires real health plus normal shutdown, and retains early-exit diagnostics", async (t) => {
+  if (process.platform === "win32")
+    return t.skip("Requires POSIX process groups and signals");
   const diagnostics = mkdtempSync(join(fixtureRoot, "kiki-apple-smoke-test-"));
   const source = `const http=require('node:http'); const server=http.createServer((req,res)=>{res.statusCode=req.url==='/v1/state'&&req.headers.authorization!=='Bearer '+process.env.KIKI_IPC_TOKEN?401:200;res.setHeader('content-type','application/json');res.end(JSON.stringify({status:'ok',uptime_seconds:1}));}); server.listen(Number(process.env.CORE_HTTP_PORT),'127.0.0.1');process.on('SIGINT',()=>server.close(()=>process.exit(0)));`;
   const result = await nativeSmoke({
@@ -828,7 +832,9 @@ test("native smoke requires real health plus normal shutdown, and retains early-
   }
 });
 
-test("native smoke discovers checkout resources while each attempt owns private mutable state", async () => {
+test("native smoke discovers checkout resources while each attempt owns private mutable state", async (t) => {
+  if (process.platform === "win32")
+    return t.skip("Requires POSIX process groups and signals");
   const diagnostics = mkdtempSync(
     join(fixtureRoot, "kiki-apple-discovery-test-"),
   );
@@ -935,6 +941,8 @@ test("invalid checkout context rejects before launching a child", async () => {
 });
 
 test("runtime input fixtures preserve valid contents and reject one corrupted resource before spawn", async (t) => {
+  if (process.platform === "win32")
+    return t.skip("Requires POSIX process groups and signals");
   const diagnostics = mkdtempSync(
     join(fixtureRoot, "kiki-apple-validation-test-"),
   );
@@ -1131,6 +1139,8 @@ async function proveOuterCleanup(child, originalKill, killed) {
 
 // Exercise the actual child and OS group; only the denied probe/write is injected.
 test("smoke finalizes original and cleanup failures and detaches only owned observers", async (t) => {
+  if (process.platform === "win32")
+    return t.skip("Requires POSIX process groups and signals");
   for (const mode of [
     "timeout",
     "cancelled",
