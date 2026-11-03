@@ -117,7 +117,6 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ needs.select.outputs.checkout_sha }}
-          fetch-depth: 3 # Temporary merge/head/approved-parent proof for PR 442.
       - name: Fetch pinned DCS-BIOS submodule
         run: git submodule update --init third_party/dcs-bios
       - name: Prepare required LFS fixtures
@@ -129,49 +128,6 @@ jobs:
       - uses: ./.github/actions/setup-rust
       - uses: ./.github/actions/setup-rust-cache
       - uses: ./.github/actions/setup-node
-      # Temporary PR-scoped seed/warm confirmation; remove before merge.
-      - name: Temporary PR 442 compiler cache confirmation
-        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.number == 442 }}
-        shell: bash
-        run: |
-          node --input-type=module <<'NODE'
-          import assert from 'node:assert/strict';
-          import { appendFileSync, readFileSync } from 'node:fs';
-          import { execFileSync } from 'node:child_process';
-          const env = process.env;
-          const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8'));
-          const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
-          const approved = '9f0e425e5d8a75f69b8f0c55ed1f0023a009fac6';
-          const base = '98742df2250a2f51d6d68999f723dbdb623448eb';
-          assert.equal(env.GITHUB_EVENT_NAME, 'pull_request');
-          assert.equal(env.GITHUB_REPOSITORY, 'ryumiel/kiki');
-          assert.equal(event.number, 442);
-          assert.equal(env.GITHUB_REF, 'refs/pull/442/merge');
-          assert.equal(env.GITHUB_BASE_REF, 'main');
-          assert.equal(event.pull_request.base.sha, base);
-          assert.equal(event.pull_request.head.repo.full_name, 'ryumiel/kiki');
-          assert.equal(event.pull_request.head.ref, 'perf/ci-rust-build-efficiency-pr');
-          assert.equal(env.GITHUB_ACTOR, 'ryumiel');
-          assert.equal(env.GITHUB_TRIGGERING_ACTOR, 'ryumiel');
-          assert.equal(env.RUNNER_ENVIRONMENT, 'github-hosted');
-          assert(['Linux', 'Windows'].includes(env.RUNNER_OS));
-          assert(['1', '2'].includes(env.GITHUB_RUN_ATTEMPT), 'Only seed and one warm attempt are authorized');
-          const head = event.pull_request.head.sha;
-          assert.match(head, /^[a-f0-9]{40}$/);
-          assert.equal(git('rev-parse', 'HEAD'), env.GITHUB_SHA);
-          assert.equal(git('rev-parse', 'HEAD^1'), base);
-          assert.equal(git('rev-parse', 'HEAD^2'), head);
-          assert.equal(git('rev-parse', head + '^'), approved);
-          assert.deepEqual(git('diff', '--name-only', approved, head).split(/\r?\n/).filter(Boolean), ['.github/workflows/ci.yml']);
-          const values = {
-            SCCACHE_GHA_RW_MODE: env.GITHUB_RUN_ATTEMPT === '1' ? 'READ_WRITE' : 'READ_ONLY',
-            SCCACHE_GHA_VERSION: 'kiki-pr442-' + env.RUNNER_OS.toLowerCase() + '-v1',
-          };
-          appendFileSync(env.GITHUB_ENV, Object.entries(values).map(([key, value]) => key + '=' + value).join('\n') + '\n');
-          Object.assign(process.env, values);
-          console.log('PR 442 cache confirmation: ' + JSON.stringify(values) + '; head=' + head);
-          execFileSync('sccache', ['--start-server'], { stdio: 'inherit', env: process.env });
-          NODE
       - name: Run portable Rust tests with normal defaults
         shell: bash
         run: |
@@ -247,50 +203,6 @@ jobs:
         with:
           components: clippy
           cache-write: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-
-      # Temporary PR-scoped seed/warm confirmation; remove before merge.
-      - name: Temporary PR 442 compiler cache confirmation
-        if: ${{ github.event_name == 'pull_request' && github.event.pull_request.number == 442 }}
-        shell: bash
-        run: |
-          node --input-type=module <<'NODE'
-          import assert from 'node:assert/strict';
-          import { appendFileSync, readFileSync } from 'node:fs';
-          import { execFileSync } from 'node:child_process';
-          const env = process.env;
-          const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8'));
-          const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
-          const approved = '9f0e425e5d8a75f69b8f0c55ed1f0023a009fac6';
-          const base = '98742df2250a2f51d6d68999f723dbdb623448eb';
-          assert.equal(env.GITHUB_EVENT_NAME, 'pull_request');
-          assert.equal(env.GITHUB_REPOSITORY, 'ryumiel/kiki');
-          assert.equal(event.number, 442);
-          assert.equal(env.GITHUB_REF, 'refs/pull/442/merge');
-          assert.equal(env.GITHUB_BASE_REF, 'main');
-          assert.equal(event.pull_request.base.sha, base);
-          assert.equal(event.pull_request.head.repo.full_name, 'ryumiel/kiki');
-          assert.equal(event.pull_request.head.ref, 'perf/ci-rust-build-efficiency-pr');
-          assert.equal(env.GITHUB_ACTOR, 'ryumiel');
-          assert.equal(env.GITHUB_TRIGGERING_ACTOR, 'ryumiel');
-          assert.equal(env.RUNNER_ENVIRONMENT, 'github-hosted');
-          assert(['Linux', 'Windows'].includes(env.RUNNER_OS));
-          assert(['1', '2'].includes(env.GITHUB_RUN_ATTEMPT), 'Only seed and one warm attempt are authorized');
-          const head = event.pull_request.head.sha;
-          assert.match(head, /^[a-f0-9]{40}$/);
-          assert.equal(git('rev-parse', 'HEAD'), env.GITHUB_SHA);
-          assert.equal(git('rev-parse', 'HEAD^1'), base);
-          assert.equal(git('rev-parse', 'HEAD^2'), head);
-          assert.equal(git('rev-parse', head + '^'), approved);
-          assert.deepEqual(git('diff', '--name-only', approved, head).split(/\r?\n/).filter(Boolean), ['.github/workflows/ci.yml']);
-          const values = {
-            SCCACHE_GHA_RW_MODE: env.GITHUB_RUN_ATTEMPT === '1' ? 'READ_WRITE' : 'READ_ONLY',
-            SCCACHE_GHA_VERSION: 'kiki-pr442-' + env.RUNNER_OS.toLowerCase() + '-v1',
-          };
-          appendFileSync(env.GITHUB_ENV, Object.entries(values).map(([key, value]) => key + '=' + value).join('\n') + '\n');
-          Object.assign(process.env, values);
-          console.log('PR 442 cache confirmation: ' + JSON.stringify(values) + '; head=' + head);
-          execFileSync('sccache', ['--start-server'], { stdio: 'inherit', env: process.env });
-          NODE
 
       - name: Cargo clippy
         env:
