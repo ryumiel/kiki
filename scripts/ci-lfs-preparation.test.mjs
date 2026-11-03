@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -59,12 +59,12 @@ test("source credentials remain available until preparation ends, then v6 host/c
     file,
     '[http "https://github.com/"]\n extraheader = AUTHORIZATION: fixture-only\n',
   );
-  const key = `includeIf.gitdir:${f.root}/.git.path`;
+  const key = `includeIf.gitdir:${f.root.replaceAll("\\", "/")}/.git.path`;
   f.git("config", key, file);
   f.git(
     "config",
     "includeIf.gitdir:/github/workspace/.git.path",
-    `/github/runner_temp/${file.split("/").pop()}`,
+    `/github/runner_temp/${basename(file)}`,
   );
   assert.equal(
     f.git(
@@ -108,7 +108,11 @@ test("source cleanup does not delete credential-shaped files outside runner temp
     writeFileSync(outside, "sentinel");
     const file = linked ? join(f.temp, "git-credentials-abcd.config") : outside;
     if (linked) symlinkSync(outside, file);
-    f.git("config", `includeIf.gitdir:${f.root}/.git.path`, file);
+    f.git(
+      "config",
+      `includeIf.gitdir:${f.root.replaceAll("\\", "/")}/.git.path`,
+      file,
+    );
     assert.notEqual(f.helper("finish-ci-source.sh").status, 0);
     assert.equal(readFileSync(outside, "utf8"), "sentinel");
   }

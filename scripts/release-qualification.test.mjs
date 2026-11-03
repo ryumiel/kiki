@@ -9,6 +9,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { qualifyRelease, releaseArtifacts } from "./release-qualification.mjs";
 
 test("Windows Release staging preserves the canonical protocol for both OpenXR consumers", async (t) => {
@@ -242,7 +243,12 @@ for (const fault of [
       if (name === "checkout") return "a".repeat(40);
       if (name === "portable-release") {
         assert.equal(command, process.execPath);
-        assert(args[0].endsWith("/scripts/linux-release-portable.mjs"));
+        assert.equal(
+          args[0],
+          fileURLToPath(
+            new URL("./linux-release-portable.mjs", import.meta.url),
+          ),
+        );
         assert.equal(args[1], join(output, "portable"));
         assert.equal(
           env.KIKI_PORTABLE_PRODUCTS_MANIFEST,
