@@ -53,6 +53,13 @@ test("pinned compiler setup disables the duplicate fatal upstream statistics pos
 
 test("compiler writes require a main event and the actual candidate identity", () => {
   assert.equal(
+    cacheConfiguration(
+      { ...trusted, CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: "link.exe" },
+      head,
+    ).CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER,
+    "link.exe",
+  );
+  assert.equal(
     cacheConfiguration(trusted, head).SCCACHE_GHA_RW_MODE,
     "READ_WRITE",
   );
@@ -84,6 +91,7 @@ test("PR and off-main candidate compilation remains read-only", () => {
   assert.equal(config.RUSTC_WRAPPER, "sccache");
   assert.equal(config.SCCACHE_GHA_ENABLED, "true");
   assert.equal(config.CARGO_INCREMENTAL, "0");
+  assert.equal(config.CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER, "lld-link");
   assert.throws(
     () => cacheConfiguration({ ...trusted, KIKI_CACHE_WRITE: "yes" }, head),
     /true or false/,

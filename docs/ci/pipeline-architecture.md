@@ -981,6 +981,10 @@ performance claim for this new path. The separate LFS cache remains independent.
 
 ### Hosted compiler cache
 
+Ordinary Windows checks use the hosted image's MSVC-compatible `lld-link` for
+Rust linking. Shared native setup preserves the workflow's linker selection;
+explicit Windows qualification retains `link.exe`.
+
 Ordinary Linux Rust Checks (`linux-rust`) and Windows Checks (`rust`) set
 `CARGO_PROFILE_DEV_DEBUG=1` and `CARGO_PROFILE_TEST_DEBUG=1`. Limited debug
 information reduces debug-data work while retaining existing commands, features,
