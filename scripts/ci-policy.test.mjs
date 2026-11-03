@@ -745,7 +745,7 @@ test("manual platforms cannot be selected or invoked by ordinary CI", () => {
   assert.equal(CODE_JOBS.length, 9);
   assert.match(
     ci,
-    /cargo test --locked --workspace --exclude kiki-api --exclude kiki-dcs --exclude kiki-test-util --verbose/,
+    /cargo test --locked --workspace --exclude kiki-api --exclude kiki-dcs --exclude kiki-test-util --exclude kiki-core --verbose/,
   );
   assert.match(ci, /runs-on: windows-2022/);
   for (const platform of ["apple", "windows"]) {
@@ -1041,12 +1041,33 @@ test("ordinary Rust migration preserves full local Windows validation", () => {
   assert.match(linux, /runs-on: ubuntu-latest/);
   assert.match(
     linux,
-    /cargo test --locked -p kiki-api -p kiki-dcs -p kiki-test-util --verbose --message-format=json/,
+    /cargo test --locked -p kiki-api -p kiki-dcs -p kiki-test-util -p kiki-core --verbose --message-format=json/,
   );
   assert.doesNotMatch(linux, /--no-default-features|--lib\b/);
   assert.match(
     linux,
     /node scripts\/ci-coverage.mjs ordinary-linux target\/ci\/linux-rust.log/,
+  );
+  const windows = ci
+    .split("  rust:\n")[1]
+    .split("  unified-state-fixture:\n")[0];
+  for (const namespace of ["paths", "ipc_token"])
+    assert(
+      windows.includes(
+        `cargo test --locked -p kiki-core --lib ${namespace}:: --verbose --message-format=json`,
+      ),
+    );
+  assert.doesNotMatch(windows, /--exact/);
+  assert.match(
+    windows,
+    /node scripts\/ci-coverage.mjs ordinary-windows-core target\/ci\/windows-core-paths.log target\/ci\/windows-core-token.log/,
+  );
+  assert.equal(
+    (
+      windows.match(/if \(\$LASTEXITCODE -ne 0\) \{ exit \$LASTEXITCODE \}/g) ??
+      []
+    ).length,
+    3,
   );
   const scripts = JSON.parse(
     readFileSync(new URL("../package.json", import.meta.url), "utf8"),

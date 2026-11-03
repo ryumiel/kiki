@@ -637,8 +637,10 @@ cargo test --locked --workspace --verbose
 npm run validate:local
 ```
 
-The package exclusions in Windows CI apply only to that hosted job, where
-required Linux CI covers the portable cohort. They do not restrict local common
+The package exclusions and core namespace filters in Windows CI apply only to
+that hosted job. Required Linux CI runs the portable cohort, including full
+core tests and doctests; Windows additionally retains the complete core
+`paths::` and `ipc_token::` modules with its other native responsibilities. They do not restrict local common
 or platform-dependent tests. Keep the comprehensive local commands above;
 [CI responsibility and selection](ci/pipeline-architecture.md#job-topology)
 describes the hosted split.
