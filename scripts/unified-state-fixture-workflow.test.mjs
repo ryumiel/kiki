@@ -13,7 +13,9 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const require = createRequire(import.meta.url);
 
 test("routine compiler cache permits writes only for an exact main push", (t) => {
-  const directory = fs.mkdtempSync(path.join(tmpdir(), "kiki-routine-cache-"));
+  const directory = fs.mkdtempSync(
+    path.join(tmpdir(), "kiki-routine-cache space 한글-"),
+  );
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const action = fs.readFileSync(
     path.join(root, ".github/actions/setup-rust-cache/action.yml"),
@@ -25,12 +27,20 @@ test("routine compiler cache permits writes only for an exact main push", (t) =>
     .split("\n")
     .map((line) => line.slice(8))
     .join("\n");
-  const head = "a".repeat(40);
-  fs.writeFileSync(
-    path.join(directory, "git"),
-    '#!/bin/sh\nprintf "%s\\n" "$TEST_HEAD"\n',
-    { mode: 0o755 },
+  const git = (...args) =>
+    execFileSync("git", args, { cwd: directory, encoding: "utf8" }).trim();
+  git("init", "--quiet");
+  const head = git(
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=fixture@example.invalid",
+    "commit-tree",
+    git("write-tree"),
+    "-m",
+    "fixture",
   );
+  git("update-ref", "HEAD", head);
   for (const [event, ref, actual, mode] of [
     ["push", "refs/heads/main", head, "READ_WRITE"],
     ["pull_request", "refs/pull/392/merge", head, "READ_ONLY"],
@@ -45,14 +55,14 @@ test("routine compiler cache permits writes only for an exact main push", (t) =>
       "bash",
       ["-e", "-o", "pipefail", "-c", configure],
       {
+        cwd: directory,
         encoding: "utf8",
         env: {
-          PATH: directory + path.delimiter + process.env.PATH,
-          TEST_HEAD: actual,
+          ...process.env,
           GITHUB_EVENT_NAME: event,
           GITHUB_REF: ref,
-          GITHUB_SHA: head,
-          GITHUB_ENV: output,
+          GITHUB_SHA: actual,
+          GITHUB_ENV: output.replaceAll("\\", "/"),
         },
       },
     );

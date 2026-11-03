@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   authorizeRequest,
   qualificationGate,
@@ -690,7 +690,9 @@ for (const caller of ["apple", "windows", "release"]) {
     if (caller === "release" && reusable) continue;
     test(`trusted ${caller} authorization: ${fault}`, (t) => {
       const rejected = fault.replace("-forged", "");
-      const directory = mkdtempSync(join(tmpdir(), "kiki-trusted-authorize-"));
+      const directory = mkdtempSync(
+        join(tmpdir(), "kiki-trusted-authorize space #한글-"),
+      );
       t.after(() => rmSync(directory, { recursive: true, force: true }));
       const repository = join(directory, "candidate");
       mkdirSync(repository);
@@ -819,7 +821,7 @@ for (const caller of ["apple", "windows", "release"]) {
       );
       const env = {
         ...process.env,
-        NODE_OPTIONS: `--import=${preload}`,
+        NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
         ATTACK_MARKER: marker,
         GITHUB_OUTPUT: output,
         CI_GITHUB_TOKEN: "fixture-only",
