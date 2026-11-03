@@ -321,7 +321,7 @@ Coverage and workload acceptance remain with #385/#386/#387; their unfinished
 execution does not block #391 infrastructure closeout. Actual qualification
 under #428/#429 still requires the applicable accepted workload commands and
 candidate-bound evidence. #386 retains each Windows CI responsibility until its
-specific replacement is accepted. The ordinary three-package slice uses the
+specific replacement is accepted. The ordinary portable cohorts use the
 required Linux and retained Windows checks on the same candidate; captured
 compatibility collection under [#427](https://github.com/ryumiel/kiki/issues/427)
 is separate from that ordinary activation. Full local Windows validation remains
@@ -699,14 +699,24 @@ Manual Linux collection: Ubuntu source authorization (5 min) and collection-only
   is valid only without selected LFS consumers. Workers retain native pull
   fallback if the cache is unavailable or incomplete.
 - `linux-rust` runs the [ordinary portable cohort](../../scripts/ci-coverage.mjs)
-  with normal default features and Cargo's integration, doctest and example
-  selection. Native Cargo JSON supplies compiler targets/features; existing
+  (`kiki-api`, `kiki-dcs`, `kiki-test-util` and `kiki-core`) with normal default
+  features and Cargo's integration, doctest and example selection. Native Cargo
+  JSON supplies compiler targets/features; existing
   inventory and libtest parsers reject missing, empty, filtered, ignored or
   failing replacement targets and missing doctests. No new qualification receipt,
   collector or manual comparison carrier is required. The raw Cargo log is
   retained for diagnostics.
-- `rust` retains full workspace/all-target Clippy, all test invocations outside
-  that cohort with their default/native features, OpenXR smoke and failure
+- `rust` retains full workspace/all-target Clippy and the other seven packages'
+  default/native tests. Core runs separately with complete `paths::` and
+  `ipc_token::` library namespaces on Windows: path fallback uses APPDATA
+  there, while token-file permissions differ from Unix. These are normal
+  substring filters, without `--exact`; retaining whole modules keeps their
+  common helpers alongside platform-dependent behavior. Existing compiler and
+  libtest validation requires each actual namespace identity and nonempty
+  successful execution, with only the inventory-derived remainder filtered.
+  Cargo failures propagate through PowerShell log capture. Logs join the hosted
+  diagnostics; they are not qualification receipts. The job also retains OpenXR
+  smoke and failure
   propagation, CLI/headless builds, ts-rs drift, Rio build and Windows IPC smoke.
   The test exclusions apply **only to Windows CI**. Full local Windows workspace
   testing and comprehensive `validate:local` remain unchanged; see the
