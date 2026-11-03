@@ -2,6 +2,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use anyhow::{bail, Context};
 use kiki_dcs::dcs_bios::{reconstruction::GaugeReconstructor, UdpListener};
 use kiki_dcs::ingest::IngestCoordinator;
 
@@ -11,15 +12,26 @@ struct Capture {
 }
 
 impl Capture {
-    fn load(bios_root: &Path, dcs_root: &Path) -> Result<Self, Box<dyn std::error::Error>> {
+    fn load(bios_root: &Path, dcs_root: &Path) -> anyhow::Result<Self> {
         // Keep load errors fatal before opening the listener or emitting a session.
         // configure_reconstruction alone intentionally falls back to diagnostics.
-        let source_checks = GaugeReconstructor::load(bios_root, dcs_root)?.source_checks();
+        let source_checks = GaugeReconstructor::load(bios_root, dcs_root)
+            .with_context(|| {
+                format!(
+                    "load gauge sources from {} and {}",
+                    bios_root.display(),
+                    dcs_root.display()
+                )
+            })?
+            .source_checks();
         let mut ingest =
-            IngestCoordinator::for_aircraft("F-14B", &bios_root.join("doc/json"), None, None)?;
+            IngestCoordinator::for_aircraft("F-14B", &bios_root.join("doc/json"), None, None)
+                .with_context(|| {
+                    format!("initialize F-14B ingestion from {}", bios_root.display())
+                })?;
         ingest.configure_reconstruction(bios_root, dcs_root);
         if let Some(reason) = ingest.reconstructed_gauges().unavailable_reason {
-            return Err(reason.into());
+            bail!("{reason}");
         }
         Ok(Self {
             source_checks,
@@ -36,19 +48,19 @@ impl Capture {
     }
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> anyhow::Result<()> {
     let args: Vec<_> = std::env::args().collect();
     if args.len() != 4 {
-        return Err(
-            "usage: gauge_capture <active Scripts/DCS-BIOS> <DCS install root> <seconds>".into(),
-        );
+        bail!("usage: gauge_capture <active Scripts/DCS-BIOS> <DCS install root> <seconds>");
     }
-    let seconds: u64 = args[3].parse()?;
+    let seconds: u64 = args[3]
+        .parse()
+        .context("parse capture seconds as an unsigned integer")?;
     if !(1..=3600).contains(&seconds) {
-        return Err("seconds must be 1..3600".into());
+        bail!("seconds must be 1..3600");
     }
     let mut capture = Capture::load(Path::new(&args[1]), Path::new(&args[2]))?;
-    let listener = UdpListener::start()?;
+    let listener = UdpListener::start().context("start DCS-BIOS UDP listener")?;
     let start = Instant::now();
     let mut last_snapshot = start;
     let mut packet_count = 0;
@@ -230,7 +242,8 @@ mod tests {
     fn capture_load_errors_remain_fatal() {
         let missing = tempfile::tempdir().unwrap();
         let error = Capture::load(missing.path(), missing.path()).err().unwrap();
-        assert!(error.to_string().contains("F-14.lua"));
+        assert!(format!("{error:#}").contains("F-14.lua"));
+        assert!(error.chain().nth(1).is_some());
 
         let (dcs, _capture) = fixture();
         std::fs::write(dcs.path().join("autoupdate.cfg"), "invalid JSON").unwrap();

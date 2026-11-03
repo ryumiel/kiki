@@ -23,6 +23,7 @@ if-addrs = { workspace = true }
 serde_yaml = { workspace = true, optional = true }
 
 [dev-dependencies]
+anyhow = { workspace = true }
 serial_test = { workspace = true }
 serde_yaml = { workspace = true }
 jsonschema = { workspace = true }

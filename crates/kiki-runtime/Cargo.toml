@@ -51,6 +51,7 @@ windows = { version = "0.58", features = [
 winapi = { version = "0.3", features = ["winuser"] }
 
 [dev-dependencies]
+anyhow = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = "3"
 serial_test = { workspace = true }

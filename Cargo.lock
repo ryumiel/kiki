@@ -3332,6 +3332,7 @@ dependencies = [
 name = "kiki-dcs"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "arc-swap",
  "chrono",
  "hex",
@@ -3404,6 +3405,7 @@ dependencies = [
 name = "kiki-runtime"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "async-trait",
  "chrono",
  "cpal",
