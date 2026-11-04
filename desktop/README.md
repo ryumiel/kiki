@@ -211,7 +211,7 @@ from the repository root after installing desktop dependencies.
 ```sh
 # From desktop/: the same navigation/dashboard assertions in isolated Chromium
 npm run test:e2e:browser
-# Repeatability qualification; native Windows selection remains intact
+# Optional local repeatability investigation; ordinary CI runs one pass
 npm run test:e2e:browser -- --repeat-each=2
 # From the repository root: deliberate browser fixture/lifecycle failures
 node scripts/qualify-desktop-browser.mjs
@@ -223,7 +223,7 @@ an occupied endpoint. Each test gets a fresh context. Its explicit
 unmodeled commands fail qualification. This proves frontend assertions, not
 native IPC, persistence, audio, PTT, VR or Tauri CSP enforcement. The Linux
 [advisory workflow](../.github/workflows/desktop-browser.yml) executes the shared
-assertions twice and checks deliberate failure propagation. Windows selection
+assertions once and checks deliberate failure propagation. Windows selection
 is retained until matched Linux/Windows evidence justifies moving ownership.
 
 ```powershell

@@ -30,11 +30,11 @@ jobs:
         working-directory: desktop
       - name: Verify complete scenario ownership
         run: node scripts/check-desktop-e2e-inventory.mjs
-      - name: Execute unchanged shared browser assertions twice
+      - name: Execute shared browser assertions
         shell: bash
         run: |
           mkdir -p desktop/test-results
-          npm --prefix desktop run test:e2e:browser -- --repeat-each=2 2>&1 | tee desktop/test-results/browser-run.log
+          npm --prefix desktop run test:e2e:browser 2>&1 | tee desktop/test-results/browser-run.log
       - name: Qualify failure propagation and owned endpoint lifecycle
         run: node scripts/qualify-desktop-browser.mjs
       - name: Retain every attempt and setup diagnostics

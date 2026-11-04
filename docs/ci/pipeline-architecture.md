@@ -614,8 +614,8 @@ fixture, owns Vite and fresh browser contexts, and rejects ambient endpoint
 reuse. The [inventory guard](../../scripts/check-desktop-e2e-inventory.mjs)
 compares every native-discovered scenario with its accountable fixture/platform
 owner and advisory follow-up in the
-[scenario inventory](../../desktop/e2e/scenarios.json). The Linux job repeats
-its selected assertions and exercises explicit unknown-command, teardown and
+[scenario inventory](../../desktop/e2e/scenarios.json). The Linux job runs
+each selected scenario once and exercises explicit unknown-command, teardown and
 occupied-endpoint failures through the
 [qualification controls](../../scripts/qualify-desktop-browser.mjs).
 
