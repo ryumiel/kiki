@@ -155,8 +155,8 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 50
     env:
-      # Use the declared native MSVC linker on the hosted image.
-      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: link.exe
+      # Use the MSVC-compatible LLVM linker on the hosted image.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: lld-link
       CARGO_PROFILE_DEV_DEBUG: '1'
       CARGO_PROFILE_TEST_DEBUG: '1'
       # Apply before sccache starts so large IPC messages fit.

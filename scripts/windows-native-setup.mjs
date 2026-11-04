@@ -47,7 +47,8 @@ export function cacheConfiguration(env, head) {
       "Compiler cache writes require the exact trusted main head",
     );
   return {
-    CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: "link.exe",
+    CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER:
+      env.CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER ?? "lld-link",
     CARGO_INCREMENTAL: "0",
     RUSTC_WRAPPER: "sccache",
     SCCACHE_GHA_ENABLED: "true",
@@ -127,6 +128,10 @@ function verify() {
       ["sccache", ["--version"]],
       ["where.exe", ["cl.exe"]],
       ["where.exe", ["link.exe"]],
+      [
+        "where.exe",
+        [process.env.CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER ?? "lld-link"],
+      ],
     ])
       evidence.tools[[file, ...args].join(" ")] = command(file, args);
     evidence.vosk = inspectVosk(join(root, "third_party", "vosk-win64-0.3.45"));
