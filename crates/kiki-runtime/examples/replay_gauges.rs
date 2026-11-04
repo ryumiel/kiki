@@ -1,4 +1,5 @@
 //! Offline integration replay: BIOS root, DCS installation, capture.jsonl.
+use anyhow::{anyhow, bail, Context};
 use kiki_api::{
     server::build_unified_state,
     world_model::{WorldModel, SOURCE_DCS_BIOS},
@@ -416,10 +417,10 @@ mod tests {
     }
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> anyhow::Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     if args.len() != 3 {
-        return Err("expected BIOS root, DCS root, capture.jsonl".into());
+        bail!("expected BIOS root, DCS root, capture.jsonl");
     }
     let (tx, _) = mpsc::channel(8);
     let (overlay, _) = broadcast::channel(8);
@@ -437,26 +438,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut readings = BTreeMap::new();
     let mut last_packet = Vec::new();
     let mut elapsed_ms = 0;
-    for (line_index, line) in BufReader::new(std::fs::File::open(&args[2])?)
-        .lines()
-        .enumerate()
-    {
-        let record = capture_record(&line?, line_index == 0)
-            .map_err(|error| format!("capture line {}: {error}", line_index + 1))?;
+    let capture = std::fs::File::open(&args[2])
+        .with_context(|| format!("open capture {}", args[2].display()))?;
+    for (line_index, line) in BufReader::new(capture).lines().enumerate() {
+        let line_number = line_index + 1;
+        let line = line.with_context(|| format!("read capture line {line_number}"))?;
+        let record = capture_record(&line, line_index == 0)
+            .with_context(|| format!("parse capture line {line_number}"))?;
         let Some(bytes) = replay_record(
             &record,
             line_index + 1,
             &mut elapsed_ms,
             &mut runtime,
             &mut world,
-        )?
+        )
+        .map_err(|message| anyhow!(message))?
         else {
             continue;
         };
         let wire = build_unified_state(&world, false, None);
         let outputs = wire["gauges"]["outputs"]
             .as_array()
-            .ok_or("missing outputs")?;
+            .context("missing outputs")?;
         for output in outputs {
             if let Some(value) = output["reading"].as_f64() {
                 assert!(value.is_finite());
@@ -555,7 +558,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "{}",
         serde_json::to_string_pretty(
             &serde_json::json!({"packets":packets,"trusted_sources":trusted,"raw_outputs":raw_outputs,"readings":readings,"source":source,"silent_stream_expiry":"passed","legacy_update_withdrawal":"passed"})
-        )?
+        ).context("serialize gauge replay summary")?
     );
     Ok(())
 }
