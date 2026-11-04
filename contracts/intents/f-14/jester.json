@@ -320,6 +320,22 @@
         "command": 10012,
         "value": 0
       }
+    },
+    {
+      "id": "JESTER.TUNE_ARC182_PRESET",
+      "description": "Tune ARC-182 preset",
+      "command_type": "set",
+      "voice_feedback": "Tune ARC-182 preset",
+      "phrases": ["tune radio preset", "tune arc 182 preset"],
+      "keywords": ["tune", "radio", "preset"]
+    },
+    {
+      "id": "JESTER.TUNE_TACAN",
+      "description": "Tune TACAN channel, band and mode",
+      "command_type": "set",
+      "voice_feedback": "Tune TACAN channel, band and mode",
+      "phrases": ["tune tacan", "set tacan channel"],
+      "keywords": ["tune", "tacan"]
     }
   ]
 }

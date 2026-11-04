@@ -149,16 +149,43 @@
         "value_parameter": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["name", "encoding"],
+          "description": "Core-owned value encoding. Mission index 1..100 /100; ARC-182 preset channel 1..30 /100; TACAN channel 1..126 plus X/Y band and TR/AA mode, encoded as signed (channel*10 + Y-bit)/10000.",
+          "oneOf": [
+            {
+              "properties": {
+                "name": {
+                  "const": "index"
+                },
+                "encoding": {
+                  "const": "lantirn_mission_index"
+                }
+              },
+              "required": ["name", "encoding"]
+            },
+            {
+              "properties": {
+                "name": {
+                  "const": "channel"
+                },
+                "encoding": {
+                  "enum": ["arc182_preset", "tacan_channel"]
+                }
+              },
+              "required": ["name", "encoding"]
+            }
+          ],
           "properties": {
             "name": {
-              "const": "index"
+              "enum": ["index", "channel"]
             },
             "encoding": {
-              "const": "lantirn_mission_index"
+              "enum": [
+                "lantirn_mission_index",
+                "arc182_preset",
+                "tacan_channel"
+              ]
             }
-          },
-          "description": "Required integer mission index 1..100, encoded by Core as index / 100. Units use LantirnTarget01..100 and zones LantirnZone01..100."
+          }
         }
       }
     }

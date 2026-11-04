@@ -1,9 +1,10 @@
 import type { Intent } from "../contracts/index";
 import type { RioCoordinator } from "./coordinator";
 import {
-  isValidJesterIndex,
   type JesterIntent as JesterIntentDefinition,
+  type JesterParameters,
   loadJesterIntents,
+  validJesterParameters,
 } from "./jester";
 
 export interface JesterResult {
@@ -21,7 +22,10 @@ export class JesterHandler {
     this.intents = new Map(data.commands.map((i) => [i.id, i]));
   }
 
-  async execute(intentId: string, index?: number): Promise<JesterResult> {
+  async execute(
+    intentId: string,
+    parameters?: number | JesterParameters,
+  ): Promise<JesterResult> {
     const intent = this.intents.get(intentId);
     if (!intent) {
       return {
@@ -31,21 +35,23 @@ export class JesterHandler {
       };
     }
 
-    if (
-      intent.value_parameter ? !isValidJesterIndex(index) : index !== undefined
-    ) {
+    const args: JesterParameters =
+      typeof parameters === "number"
+        ? { index: parameters }
+        : (parameters ?? {});
+    if (!validJesterParameters(intent, args)) {
       return {
         success: false,
-        message: "Invalid Jester index; tracking requires an integer 1..100",
+        message: "Invalid Jester command parameters",
         intentId,
       };
     }
-    const args: Record<string, unknown> = {};
-    if (intent.command_type === "menu") args.sequence = intent.sequence ?? [];
-    else if (index !== undefined) args.index = index;
+    const payload: Record<string, unknown> = { ...args };
+    if (intent.command_type === "menu")
+      payload.sequence = intent.sequence ?? [];
     const response = await this.coordinator.sendToolRequest(
       intentId as Intent,
-      args,
+      payload,
     );
 
     if (!response.executed)

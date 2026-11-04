@@ -31,12 +31,19 @@ below also includes external controls beyond Kiki's runtime catalog. Silence
 continues to use device 62.
 
 The runtime catalog additionally maps auto-designation, pause/resume and
-LANTIRN tracking to device 1. Fixed actions carry catalog values; the two
-`set` entries carry `value_parameter` metadata. Core requires an integer
-`index` in 1..100 and encodes it as `index / 100`. Zero is reserved for the
-separate stop action. No mission-object existence claim follows from dispatch.
-The legacy `JesterCommand` enum/controller remains the fixed command and tuning
-API; normal Rio tool requests use Core's catalog-driven queue path.
+LANTIRN tracking and channel tuning to device 1. Fixed actions carry catalog
+values; parameterized `set` entries carry `value_parameter` metadata. The
+[parameter encoder](tuning.rs) validates the catalog-selected encoding: mission
+indexes 1..100, radio presets 1..30, or TACAN channels 1..126 with band and mode.
+Core retains mapping and raw-value authority; Rio preserves semantic inputs.
+Zero is reserved for the separate tracking stop action. No mission-object
+existence claim follows from dispatch.
+
+The legacy `JesterCommand` enum/controller remains a separate fixed-command
+API. Normal Rio requests use Core's serial queue. Standalone tuning CLI commands
+reuse the catalog and numeric encoder but send directly to VAICOM, without
+Core's runtime eligibility gates. Both paths distinguish transport/admission
+from an observed simulator effect.
 
 See the [Jester behavior spec](../../../../../docs/specs/comms-intents/flight-ground-jester-jtac.md#jester-proxy-behavior)
 for mission naming, mutual exclusion and acceptance criteria.
@@ -44,7 +51,7 @@ for mission naming, mutual exclusion and acceptance criteria.
 When Kiki sends a command to DCS via VAICOM, it is processed through the
 following routing chain:
 
-1. **Rio or CLI**: Determines the intent and command parameters.
+1. **Rio**: Proposes the intent and semantic command parameters.
 2. **Core Runtime**: Wraps the command in a `DeviceAction`.
 3. **VAICOM Lua**: Receives the action and calls `GetDevice(id):performClickableAction(command, value)`.
 4. **DCS World**: Routes the call to the specific device script based on `id`.
@@ -53,7 +60,7 @@ following routing chain:
 
 ```
 ┌──────────────┐      ┌──────────────┐      ┌────────────────────────┐
-│ Agent/CLI    │─────►│ Core Runtime │─────►│ VAICOM Lua (DCS side)  │
+│ Rio/Agent    │─────►│ Core Runtime │─────►│ VAICOM Lua (DCS side)  │
 └──────────────┘      └──────────────┘      └───────────┬────────────┘
                                                         │
                                           ┌─────────────┴─────────────┐
@@ -82,7 +89,7 @@ The PROXY device listens for commands in the `10000-10099` range. These are defi
 | `CMD_SET_TRACK_UNIT` | 10012 | Track named mission unit LantirnTarget01–100 (index / 100); 0 releases tracking. |
 | `CMD_SET_TRACK_ZONE` | 10013 | Track named mission zone LantirnZone01–100 (index / 100); 0 releases tracking. |
 | `CMD_SET_TUNE_ARC182` | 10015 | Tune ARC-182 to a channel preset (0.01-0.30 maps to 01-30). |
-| `CMD_SET_TUNE_TACAN` | 10016 | Tune TACAN channel and band (Encoded numeric value). |
+| `CMD_SET_TUNE_TACAN` | 10016 | Tune channel 1–126: positive T/R, negative A/A; value magnitude `(channel*10 + Y-bit)/10000`. |
 
 ## Jester Menu Commands
 

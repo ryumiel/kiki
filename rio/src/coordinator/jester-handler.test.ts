@@ -189,4 +189,47 @@ describe("JesterHandler", () => {
     expect((await proxyHandler.execute("JESTER.PAUSE", 1)).success).toBe(false);
     expect(mockCoordinator.sendToolRequest).not.toHaveBeenCalled();
   });
+  it("dispatches validated tuning objects and rejects incomplete requests", async () => {
+    const actual = await vi.importActual<typeof import("./jester")>("./jester");
+    loadJesterIntentsMock.mockReturnValue(actual.loadJesterIntents());
+    const tuningHandler = new JesterHandler(mockCoordinator);
+    vi.mocked(mockCoordinator.sendToolRequest).mockResolvedValue({
+      version: "1",
+      executed: true,
+      outcome: "queued",
+    });
+    expect(
+      (
+        await tuningHandler.execute("JESTER.TUNE_ARC182_PRESET", {
+          channel: 30,
+        })
+      ).message,
+    ).toBe("Jester command queued");
+    expect(mockCoordinator.sendToolRequest).toHaveBeenLastCalledWith(
+      "JESTER.TUNE_ARC182_PRESET",
+      { channel: 30 },
+    );
+    await tuningHandler.execute("JESTER.TUNE_TACAN", {
+      channel: 8,
+      band: "Y",
+      mode: "AA",
+    });
+    expect(mockCoordinator.sendToolRequest).toHaveBeenLastCalledWith(
+      "JESTER.TUNE_TACAN",
+      { channel: 8, band: "Y", mode: "AA" },
+    );
+    vi.mocked(mockCoordinator.sendToolRequest).mockClear();
+    expect(
+      (await tuningHandler.execute("JESTER.TUNE_TACAN", { channel: 1 }))
+        .success,
+    ).toBe(false);
+    expect(
+      (
+        await tuningHandler.execute("JESTER.TUNE_ARC182_PRESET", {
+          channel: 31,
+        })
+      ).success,
+    ).toBe(false);
+    expect(mockCoordinator.sendToolRequest).not.toHaveBeenCalled();
+  });
 });

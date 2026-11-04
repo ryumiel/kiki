@@ -68,3 +68,15 @@ manifest even when the enabled capabilities are unchanged. See the
 - [docs/tools/dcs-patcher-cli.md](../../docs/tools/dcs-patcher-cli.md)
 - [docs/tools/vaicom-live-test.md](../../docs/tools/vaicom-live-test.md)
 - [crates/kiki-dcs/src/vaicom/README.md](../kiki-dcs/src/vaicom/README.md)
+
+
+## Jester channel tuning
+
+Operator preconditions, examples, verification and recovery live in the
+[Jester tuning CLI runbook](../../docs/tools/kiki-cli-jester-tuning.md).
+[Clap definitions](src/cli/vaicom.rs) and command help own flags and defaults.
+
+The CLI and Core runtime reuse the
+[shared numeric encoder](../kiki-dcs/src/vaicom/jester/tuning.rs) and aircraft
+catalog. Standalone CLI commands send directly to VAICOM; normal voice requests
+retain Core eligibility and serial queue admission.

@@ -77,6 +77,9 @@ pub enum JesterAction {
         /// TACAN mode (T for T/R, A for A/A)
         #[arg(long, default_value = "T")]
         mode: String,
+        /// TACAN band (X or Y)
+        #[arg(long, default_value = "X")]
+        band: String,
         /// Air-to-air mode flag
         #[arg(long, default_value_t = false)]
         aa: bool,
@@ -424,79 +427,64 @@ async fn run_vaicom_recipients(
     Ok(())
 }
 
-async fn run_vaicom_jester(action: JesterAction) -> Result<(), CliError> {
+fn jester_tuning_command(
+    action: &JesterAction,
+) -> Result<kiki_dcs::vaicom::protocol::VaicomCommand, CliError> {
+    use kiki_core::aircraft::AircraftCommands;
+    use kiki_dcs::vaicom::jester::tuning::{arc182_preset_value, tacan_value};
     use kiki_dcs::vaicom::protocol::{DeviceAction, VaicomCommand};
 
-    let client = VaicomClient::new().await?;
-
-    match action {
-        JesterAction::TuneRadio { channel } => {
-            if !(1..=30).contains(&channel) {
-                return Err(CliError::invalid_argument(format!(
-                    "channel must be 1-30, got {channel}"
-                )));
-            }
-            let value = format!("0.{:02}", channel).parse::<f64>().map_err(|e| {
-                CliError::invalid_argument(format!("failed to encode channel value: {e}"))
-            })?;
-
-            let cmd = VaicomCommand::DeviceControl {
-                device: None,
-                command: None,
-                value: None,
-                extsequence: vec![DeviceAction {
-                    device: 1,      // PROXY device
-                    command: 10015, // CMD_SET_TUNE_ARC182
-                    value,
-                }],
-                devsequence: Vec::new(),
-                client: "KIKI".to_string(),
-            };
-
-            client.send_command(cmd).await?;
-
-            println!("Tuned ARC-182 to channel {}", channel);
-            Ok(())
-        }
-        JesterAction::TuneTacan { channel, mode, aa } => {
-            if !(1..=126).contains(&channel) {
-                return Err(CliError::invalid_argument(format!(
-                    "TACAN channel must be 1-126, got {channel}"
-                )));
-            }
+    let (intent, value) = match action {
+        JesterAction::TuneRadio { channel } => (
+            "JESTER.TUNE_ARC182_PRESET",
+            arc182_preset_value(f64::from(*channel)),
+        ),
+        JesterAction::TuneTacan {
+            channel,
+            mode,
+            band,
+            aa,
+        } => {
             if mode != "T" && mode != "A" {
                 return Err(CliError::invalid_argument(format!(
                     "TACAN mode must be T or A, got {mode}"
                 )));
             }
-
-            let sign = if aa { "a" } else { &mode.to_lowercase() };
-            let value = format!("{}0.{:03}0", sign, channel)
-                .parse::<f64>()
-                .map_err(|e| {
-                    CliError::invalid_argument(format!("failed to encode TACAN value: {e}"))
-                })?;
-
-            let cmd = VaicomCommand::DeviceControl {
-                device: None,
-                command: None,
-                value: None,
-                extsequence: vec![DeviceAction {
-                    device: 1,      // PROXY device
-                    command: 10016, // CMD_SET_TUNE_TACAN
-                    value,
-                }],
-                devsequence: Vec::new(),
-                client: "KIKI".to_string(),
-            };
-
-            client.send_command(cmd).await?;
-
-            let mode_str = if aa { "A/A" } else { &mode };
-            println!("Tuned TACAN to channel {} ({})", channel, mode_str);
-            Ok(())
+            let mode = if *aa || mode == "A" { "AA" } else { "TR" };
+            (
+                "JESTER.TUNE_TACAN",
+                tacan_value(f64::from(*channel), band, mode),
+            )
         }
-    }
+    };
+    let value = value.map_err(|error| CliError::invalid_argument(error.to_string()))?;
+    let mapping = AircraftCommands::load_f14()
+        .lookup_by_intent_id(intent)
+        .filter(|entry| entry.verified)
+        .ok_or_else(|| CliError::invalid_argument("Missing verified tuning mapping"))?;
+    let (Some(device), Some(command)) = (mapping.device_id, mapping.command_id) else {
+        return Err(CliError::invalid_argument("Incomplete tuning mapping"));
+    };
+    Ok(VaicomCommand::DeviceControl {
+        device: None,
+        command: None,
+        value: None,
+        extsequence: vec![DeviceAction {
+            device,
+            command,
+            value,
+        }],
+        devsequence: Vec::new(),
+        client: "KIKI".into(),
+    })
+}
+
+async fn run_vaicom_jester(action: JesterAction) -> Result<(), CliError> {
+    // Validate and encode before creating transport or sending a datagram.
+    let command = jester_tuning_command(&action)?;
+    VaicomClient::new().await?.send_command(command).await?;
+    println!("Sent Jester tuning request");
+    Ok(())
 }
 
 async fn run_vaicom_presets(timeout_ms: u64) -> Result<(), CliError> {
@@ -701,5 +689,68 @@ impl ChunkRecipients for kiki_dcs::vaicom::chunks::Chunk8Payload {
         &self,
     ) -> Option<&std::collections::HashMap<String, Vec<kiki_dcs::vaicom::chunks::Recipient>>> {
         self.availablerecipients.as_ref()
+    }
+}
+
+#[cfg(test)]
+mod tuning_tests {
+    use super::*;
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct TuningCli {
+        #[command(subcommand)]
+        action: JesterAction,
+    }
+
+    fn encoded(args: &[&str]) -> serde_json::Value {
+        let parsed = TuningCli::try_parse_from(args).unwrap();
+        serde_json::to_value(jester_tuning_command(&parsed.action).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn tacan_cli_defaults_alias_and_both_bands() {
+        for (args, value) in [
+            (vec!["test", "tune-tacan", "63"], 0.0630),
+            (
+                vec!["test", "tune-tacan", "8", "--mode", "A", "--band", "Y"],
+                -0.0081,
+            ),
+            (
+                vec!["test", "tune-tacan", "8", "--aa", "--band", "Y"],
+                -0.0081,
+            ),
+            (
+                vec!["test", "tune-tacan", "126", "--mode", "T", "--band", "Y"],
+                0.1261,
+            ),
+        ] {
+            let json = encoded(&args);
+            assert_eq!(
+                json["extsequence"],
+                serde_json::json!([{"device":1,"command":10016,"value":value}])
+            );
+            assert_eq!(json["devsequence"], serde_json::json!([]));
+        }
+        assert_eq!(
+            encoded(&["test", "tune-radio", "30"])["extsequence"][0]["value"],
+            0.3
+        );
+    }
+
+    #[test]
+    fn cli_rejects_invalid_tuning_before_transport() {
+        for args in [
+            vec!["test", "tune-radio", "0"],
+            vec!["test", "tune-radio", "31"],
+            vec!["test", "tune-tacan", "0"],
+            vec!["test", "tune-tacan", "127"],
+            vec!["test", "tune-tacan", "1", "--mode", "REC"],
+            vec!["test", "tune-tacan", "1", "--band", "Z"],
+        ] {
+            let parsed = TuningCli::try_parse_from(args).unwrap();
+            assert!(jester_tuning_command(&parsed.action).is_err());
+        }
+        assert!(TuningCli::try_parse_from(["test", "tune-tacan", "1.5"]).is_err());
     }
 }

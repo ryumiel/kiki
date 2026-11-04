@@ -88,6 +88,19 @@ The stop action sends command 10012 with value 0, releasing both tracking modes.
 The receiver queues `extsequence` before `devsequence` and executes entries
 from both through the same cockpit-device action mechanism.
 
+### PROXY channel tuning
+
+The [aircraft catalog](../../contracts/aircraft/f-14/commands.json) maps ARC-182
+preset tuning to device 1 / command 10015 and TACAN tuning to device 1 / command
+10016. Runtime and CLI share [numeric encoding](../../crates/kiki-dcs/src/vaicom/jester/tuning.rs).
+A TACAN request for 8Y in A/A mode emits
+`{"device": 1, "command": 10016, "value": -0.0081}` as the single
+`extsequence` entry with `devsequence: []`. Preset 30 emits value `0.3`.
+These are serialized numeric values; trailing decimal zeros are not significant.
+The [Core–Rio interface](core-rio.md#jester-tuning-parameters) carries semantic
+parameters, not these raw values. Transport success supplies no cockpit-state
+acknowledgment.
+
 ### Numeric command parameters
 
 The shared [parameter builder](../../crates/kiki-dcs/src/vaicom/intent_map.rs)

@@ -37,7 +37,7 @@ stop tracking releases either mode and returns Jester to normal operation.
 The conversation tool asks for clarification when the pilot omits a tracking
 index. A queued response confirms admission only; it does not confirm target
 acquisition or a change in DCS. Voice feedback must preserve this distinction.
-Radio/TACAN tuning and other installed PROXY controls are outside this behavior.
+Other installed PROXY controls are outside this behavior; channel tuning is specified below.
 
 ### Contract authority and acceptance
 
@@ -61,3 +61,51 @@ The [runtime journey tests](../../../crates/kiki-runtime/src/runtime/journey_tes
 and [Rio tool tests](../../../rio/src/conversation/tools.test.ts) provide
 repeatable encoding, validation and admission checks. The runtime and Rio
 modules own maintenance of those checks.
+
+
+## Jester channel tuning
+
+The pilot can select an ARC-182 preset channel from 1 through 30. This action
+selects an existing preset; it does not accept an arbitrary MHz frequency or
+change the frequency stored in that preset.
+
+TACAN tuning requires an explicit channel from 1 through 126, X or Y band,
+and T/R or A/A mode. Voice requests must ask for missing parameters rather
+than infer them. Missing, fractional, string-coerced, nonfinite or out-of-range
+channels and unsupported bands/modes must be rejected before queue admission.
+Tuning requests must not override device identifiers, commands, encoded values
+or menu sequences. Existing ICS/phase eligibility, freshness checks, serialized
+execution and queued-only admission feedback remain applicable.
+
+The legacy TACAN wheel-menu intent remains available. A transcript that supplies
+TACAN tuning parameters selects direct tuning and must not fall back to the
+wheel when those parameters are incomplete or invalid. The bare legacy menu
+request retains its behavior.
+
+The CLI preserves its preset command, TACAN T/A mode flag and A/A alias. It
+supports both bands with X as the CLI default; the CLI's existing default mode
+is T/R. CLI and runtime actions must agree on numeric encoding while retaining
+their separate transport and eligibility paths. Neither a queued response nor
+a successful UDP send establishes simulator acceptance or a tuned cockpit.
+
+The [aircraft catalog](../../../contracts/aircraft/f-14/commands.json) and
+[schema](../../../contracts/schemas/aircraft-commands.schema.json) own execution
+metadata. The [intent catalog](../../../contracts/intents/f-14/jester.json) owns
+IDs and phrases; [Core–Rio IPC](../../ipc/core-rio.md) explains the request.
+[CLI guidance](../../tools/kiki-cli-jester-tuning.md) owns
+operator flags and defaults.
+
+Acceptance checks cover radio presets 1, 15 and 30; TACAN channels 1, 8, 63 and
+126 in both bands and modes; malformed/missing inputs; recognition specificity;
+CLI defaults/aliases; and real serialized UDP actions through normal runtime
+admission. Existing direct, LANTIRN and wheel-menu commands must keep working.
+
+Evidence: the installed Heatblur F-14 manual's **JESTER set commands** section
+(`UI/Manual/dcs/jester_set_commands_ab.html`) defines both numeric encodings;
+the ARC-182 and TACAN system chapters define channel availability. These sources
+were checked for DCS 2.9.30.28738. Repeatable verification belongs to the
+[shared encoder tests](../../../crates/kiki-dcs/src/vaicom/jester/tuning.rs),
+[CLI tests](../../../crates/kiki-tools/src/cli/vaicom.rs),
+[runtime journey tests](../../../crates/kiki-runtime/src/runtime/journey_tests.rs)
+and [Rio tool tests](../../../rio/src/conversation/tools.test.ts). The runtime,
+tools and Rio modules own ongoing conformance; live DCS acceptance is separate.

@@ -74,7 +74,7 @@ Unknown intent IDs retain the bridge's `INTENT_UNKNOWN` rejection; unverified
 or incomplete Jester execution mappings return `NOT_IMPLEMENTED`.
 
 `execute_jester` advertises catalogued Jester intents to conversation providers.
-Only `JESTER.LANTIRN_TRACK_UNIT` and `JESTER.LANTIRN_TRACK_ZONE` accept the
+`JESTER.LANTIRN_TRACK_UNIT` and `JESTER.LANTIRN_TRACK_ZONE` accept the
 required integer `index` (1..100). The coordinator preserves that integer in
 `tool_request.payload`; Core encodes it using the aircraft catalog. Fixed
 commands reject `index`. PROXY requests reject raw device, command, value and
@@ -147,6 +147,29 @@ Catalog-backed intents can also be blocked by Core-owned flight phase validation
   }
 }
 ```
+
+### Jester tuning parameters
+
+`JESTER.TUNE_ARC182_PRESET` requires integer `channel` 1..30.
+`JESTER.TUNE_TACAN` requires integer `channel` 1..126, `band` (`X` or `Y`)
+and `mode` (`TR` or `AA`). The provider's `execute_jester` schema and handler
+validate these semantic arguments; Core validates them again before admission
+and uses catalog-selected encoding. Callers do not supply an encoded float.
+
+```json
+{
+  "version": "1",
+  "intent": "JESTER.TUNE_TACAN",
+  "payload": { "input": "ics", "channel": 8, "band": "Y", "mode": "AA" },
+  "context_id": "pilot-voice"
+}
+```
+
+Invalid or missing tuning parameters, unrelated parameter fields and raw PROXY
+overrides return `INVALID_ARGUMENTS` without queue admission. Existing eligibility
+rejections remain earlier gates. Fixed commands accept no tuning fields;
+tracking commands accept only their index. Voice requests have no implicit
+band/mode defaults. See [channel tuning behavior](../specs/comms-intents/flight-ground-jester-jtac.md#jester-channel-tuning).
 
 ### Overlay Envelope
 The Rust runtime can broadcast `overlay` envelopes on this socket, but the current `rio`
