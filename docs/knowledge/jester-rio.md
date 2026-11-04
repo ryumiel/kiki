@@ -108,15 +108,21 @@ Files: `crates/kiki-dcs/src/vaicom/jester/mod.rs`
 
 Jester intents flow from Rio's voice pipeline through the Core's `ToolBridge`:
 
-1. xAI Grok recognizes a `execute_jester` function call
-2. `JesterHandler` (Rio) validates the intent against `contracts/aircraft/f-14/commands.json`
-3. A `tool_request` IPC message is sent to the Core on WebSocket port 7200
+1. A conversation provider proposes an `execute_jester` function call.
+2. Rio's conversation-tool validation checks the intent and arguments against
+   the advertised schema through `validateProposal()`.
+3. `RioCoordinator.sendToolRequest()` sends a `tool_request` IPC message to
+   Core on WebSocket port 7200.
 4. `ToolBridge::execute()` (Rust) routes `JESTER.*` intents to `evaluate_jester()`
 5. Core resolves verified execution data from `contracts/aircraft/f-14/commands.json`.
    Direct commands become existing `DeviceAction` queue messages; menu commands
    become `JesterCommand` messages using their sequence.
 6. The serial VAICOM manager checks state freshness and sends direct actions as
    a single `DeviceControl.extsequence` item, or executes the legacy menu helper.
+
+`JesterHandler` is a separate convenience API for aircraft-catalog lookup,
+argument validation and coordinator dispatch; provider sessions use the
+conversation-tool path above.
 
 `evaluate_jester()` in `crates/kiki-runtime/src/tool_bridge.rs` applies ICS and
 phase gating (with the existing CLI bypass). Unknown intent IDs return
