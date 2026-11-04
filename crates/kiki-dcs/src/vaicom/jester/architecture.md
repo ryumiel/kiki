@@ -60,7 +60,7 @@ following routing chain:
 
 ```
 ┌──────────────┐      ┌──────────────┐      ┌────────────────────────┐
-│ Agent/CLI    │─────►│ Core Runtime │─────►│ VAICOM Lua (DCS side)  │
+│ Rio/Agent    │─────►│ Core Runtime │─────►│ VAICOM Lua (DCS side)  │
 └──────────────┘      └──────────────┘      └───────────┬────────────┘
                                                         │
                                           ┌─────────────┴─────────────┐
