@@ -120,9 +120,9 @@ Follow [CONTRIBUTING.md](CONTRIBUTING.md#merge-verification). Immediately before
 merge, re-read the PR head, tested base, check results, independent review,
 discussion disposition and applicable branch protection/rules. Inspect selected
 lane and fixture evidence as well as any aggregate result; reject missing,
-cancelled, failed, stale or unexpectedly skipped required evidence. During the
-migration, verify current applicable checks explicitly rather than assuming
-unimplemented replacement gates exist. The
+cancelled, failed, stale or unexpectedly skipped required evidence. Verify the
+implemented gates and current applicable checks explicitly; gate names alone do
+not prove remaining native obligations or enforcement. The
 [CI architecture](docs/ci/pipeline-architecture.md#current-enforcement-and-resource-observations)
 provides the protection-inspection procedure and current limitations.
 

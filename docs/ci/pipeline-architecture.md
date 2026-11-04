@@ -70,6 +70,62 @@ qualification separately. Unmeasured savings and unavailable billing stay
 unknown. Linux/Apple compiler-cache studies follow stable workloads; hosted
 Windows uses the existing pinned sccache/GHA setup without a benchmark campaign.
 
+## Routine controller verification
+
+Local controller verification is `npm run test:qualification`; both local
+aggregate commands run it. The [root script](../../package.json) owns that file
+list; ordinary PR/push CI uses its own explicit invocations in
+[the workflow](../../.github/workflows/ci.yml). A local suite change does not by
+itself change hosted work. It exercises fail-closed selection, caller/candidate
+binding, missing/failed release artifacts, lifecycle errors and preserved Apple
+workload validation.
+
+The surviving routine checks protect current behavior: conservative gate
+selection and failure propagation; fresh native data allocation; LFS preparation
+and fixture custody; compiler/toolchain setup; and complete, candidate-bound
+execution evidence. Collector regressions still reject incomplete compiler
+streams, changed current executable/source bytes and false completion. They are
+useful even though actual collection remains manual. Keep these cheap checks in
+the local aggregate rather than adding a second scheduling mechanism; remove
+identical duplicate assertions without dropping their failure cases. Release
+controller tests and their invocation coverage remain part of the existing
+suite. The separate Apple harness retains its own
+[controller selection](../../scripts/apple-qualification.mjs).
+
+Maintainers changing a controller, shared helper or declared toolchain run the
+routine suite and the affected explicit regressions described below. Operators
+preparing manual collection or qualification run those regressions before
+releasing the actual workload. Portable regressions do not authorize that
+workload or replace its candidate-specific proof. The five Apple controller tests that launch real POSIX process
+groups explicitly skip Windows; portable policy and mocked lifecycle checks still
+run there. The existing Apple qualification harness retains those real lifecycle
+tests on macOS; a POSIX controller test is not itself native Apple qualification.
+Portable fixture tests do not prove native Windows or Apple
+execution.
+
+The maintainers of each linked controller own its regressions. The invocation
+owners below retain these checks because they reject active failures, even when
+the actual workload is manual. This is a responsibility map; the linked sources
+own complete assertions and file lists.
+
+| Controller responsibility | Reason retained | Invocation owner |
+| --- | --- | --- |
+| [Gate and selection policy](../../scripts/ci-policy.mjs), [native workspace](../../scripts/ci-native-workspace.mjs), [platform authorization](../../scripts/platform-qualification.mjs), [release evaluation](../../scripts/release-qualification.mjs) and [Windows setup/controls](../../scripts/windows-native-setup.mjs) | Reject unsafe omission, missing/failed results, wrong caller/candidate, reused data and invalid release proof | Both local aggregates and the ordinary workflow selector's explicit regression invocation |
+| [LFS preparation](../../.github/actions/restore-lfs-cache/action.yml) and [fixture production/custody](../../rio/scripts/unified-state-artifact.cjs) | Reject missing assets, unsafe source-credential cleanup and pointer-only or mismatched fixtures | Both local aggregates and the ordinary fixture producer's explicit regression invocation |
+| [Current coverage validation](../../scripts/ci-coverage.mjs) | Reject incomplete target/feature/output evidence without historical membership pins | Both local aggregates, ordinary contract validation and the Apple harness |
+| [Apple workload controller](../../scripts/apple-qualification.mjs) | Reject inconsistent toolchain/resource inputs, timeouts and lifecycle/cleanup failures | Both local aggregates and the Apple harness |
+| [Shared libtest parsing](../../scripts/libtest-results.mjs), [Linux collector](../../scripts/collect-linux-portable.mjs), [collection authorization](../../.github/workflows/linux-portable-collection.yml) and [Windows comparison](../../scripts/windows-native-comparison.mjs) | Reject formatter incompatibility, incomplete compiler streams, changed current source/executable bytes and false collection completion | Both local aggregates; actual collection retains its explicit manual entrypoint |
+| [Apple desktop/build/lane adapters](../../scripts/apple-lane-evidence.mjs) | Reject partial desktop proof and malformed or mismatched compiler/build/journey/lifecycle association | Existing explicit Apple regression command and Apple harness |
+
+Keep the local aggregate and hosted invocations distinct: the
+[root package scripts](../../package.json),
+[ordinary workflow](../../.github/workflows/ci.yml) and
+[Apple harness](../../scripts/apple-qualification.mjs) each own their execution
+list. The associated local/manual commands remain in
+[getting started](../getting-started.md#running-tests) and the
+[Apple workload procedure](#apple-qualification-workload). No second controller
+schedule or dependency-trigger framework is needed for this inexpensive suite.
+
 ---
 
 ## Apple qualification workload
@@ -142,36 +198,6 @@ checkout to fetch LFS inputs and recursive submodules during authenticated
 preparation, with credential persistence disabled before candidate setup and
 execution.
 
-Local controller verification is `npm run test:qualification`; both local
-aggregate commands run it. The [root script](../../package.json) owns that file
-list; ordinary PR/push CI uses its own explicit invocations in
-[the workflow](../../.github/workflows/ci.yml). A local suite change does not by
-itself change hosted work. It exercises fail-closed selection, caller/candidate
-binding, missing/failed release artifacts, lifecycle errors and preserved Apple
-workload validation.
-
-The surviving routine checks protect current behavior: conservative gate
-selection and failure propagation; fresh native data allocation; LFS preparation
-and fixture custody; compiler/toolchain setup; and complete, candidate-bound
-execution evidence. Collector regressions still reject incomplete compiler
-streams, changed current executable/source bytes and false completion. They are
-useful even though actual collection remains manual. Keep these cheap checks in
-the local aggregate rather than adding a second scheduling mechanism; remove
-identical duplicate assertions without dropping their failure cases. Release
-controller tests and their invocation coverage remain part of the existing
-suite. The separate Apple harness retains its own
-[controller selection](../../scripts/apple-qualification.mjs).
-
-Maintainers changing a controller, shared helper or declared toolchain run the
-routine suite and the affected explicit regressions described below. Operators
-preparing manual collection or qualification run those regressions before
-releasing the actual workload. Portable regressions do not authorize that
-workload or replace its candidate-specific proof. The five Apple controller tests that launch real POSIX process
-groups explicitly skip Windows; portable policy and mocked lifecycle checks still
-run there. The existing Apple qualification harness retains those real lifecycle
-tests on macOS; a POSIX controller test is not itself native Apple qualification.
-Portable fixture tests do not prove native Windows or Apple
-execution.
 
 RC release builds use a new target allocation and the unchanged release profile,
 with compiler wrappers disabled for the clean baseline. Compiler messages must
@@ -540,6 +566,16 @@ suite succeeds. Use manual qualification when changing the browser fixture,
 failure injection, endpoint lifecycle or qualification runner. Both routes
 remain advisory and retain diagnostics; ordinary runs do not repeat deliberate
 harness qualification.
+
+Keep browser execution unconditional on ordinary PRs and pushes. A changed-path
+selector would need to account for shared contracts, fixture/setup code and
+frontend dependencies as well as scenario files; no measured runtime benefit
+justifies that extra selection and failure-handling machinery. The existing
+single scenario pass is the bounded choice. Browser gate promotion and job
+consolidation remain optional separate changes, with no completion dependency
+on either. Native desktop evidence (#428), actual release execution (#429) and
+release redesign (#463) remain separate obligations; this choice supplies none
+of their missing proof.
 
 The independent Windows qualification entrypoint retains the native scenario
 selection. Requested qualification requires its successful result. Its [native configuration](../../desktop/e2e/playwright.config.ts)
