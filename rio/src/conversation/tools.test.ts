@@ -124,3 +124,73 @@ it.each([
     }),
   ).toEqual({ reason: "UNSUPPORTED_TOOL" });
 });
+
+describe("Jester tuning provider arguments", () => {
+  it("preserves semantic fields and queued outcomes", async () => {
+    const sendToolRequest = vi
+      .fn()
+      .mockResolvedValue({ executed: true, outcome: "queued" });
+    for (const channel of [1, 15, 30]) {
+      const result = JSON.parse(
+        await dispatchProposal(
+          { sendToolRequest },
+          proposal({ intent: "JESTER.TUNE_ARC182_PRESET", channel }),
+        ),
+      );
+      expect(result.outcome).toBe("queued");
+      expect(sendToolRequest).toHaveBeenLastCalledWith(
+        "JESTER.TUNE_ARC182_PRESET",
+        { channel },
+      );
+    }
+    for (const channel of [1, 8, 63, 126])
+      for (const band of ["X", "Y"])
+        for (const mode of ["TR", "AA"]) {
+          await dispatchProposal(
+            { sendToolRequest },
+            proposal({ intent: "JESTER.TUNE_TACAN", channel, band, mode }),
+          );
+          expect(sendToolRequest).toHaveBeenLastCalledWith(
+            "JESTER.TUNE_TACAN",
+            { channel, band, mode },
+          );
+        }
+  });
+  it("rejects missing, unrelated and malformed tuning parameters", async () => {
+    const sendToolRequest = vi.fn();
+    for (const intent of ["JESTER.TUNE_ARC182_PRESET", "JESTER.TUNE_TACAN"]) {
+      const tacan = intent.endsWith("TACAN");
+      const valid: Record<string, unknown> = tacan
+        ? { intent, channel: 1, band: "X", mode: "TR" }
+        : { intent, channel: 1 };
+      const bad: Record<string, unknown>[] = [{ intent }];
+      for (const channel of [
+        null,
+        "1",
+        0,
+        -1,
+        1.5,
+        tacan ? 127 : 31,
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+      ])
+        bad.push({ ...valid, channel });
+      for (const key of ["index", "device", "command", "value", "sequence"])
+        bad.push({ ...valid, [key]: 1 });
+      if (tacan) {
+        for (const key of ["band", "mode"]) {
+          const missing = { ...valid };
+          delete missing[key];
+          bad.push(missing, { ...valid, [key]: "invalid" });
+        }
+      } else bad.push({ ...valid, band: "X" }, { ...valid, mode: "TR" });
+      for (const args of bad)
+        expect(
+          JSON.parse(
+            await dispatchProposal({ sendToolRequest }, proposal(args)),
+          ).reason,
+        ).toBe("INVALID_ARGUMENTS");
+    }
+    expect(sendToolRequest).not.toHaveBeenCalled();
+  });
+});

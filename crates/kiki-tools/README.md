@@ -68,3 +68,26 @@ manifest even when the enabled capabilities are unchanged. See the
 - [docs/tools/dcs-patcher-cli.md](../../docs/tools/dcs-patcher-cli.md)
 - [docs/tools/vaicom-live-test.md](../../docs/tools/vaicom-live-test.md)
 - [crates/kiki-dcs/src/vaicom/README.md](../kiki-dcs/src/vaicom/README.md)
+
+
+## Jester channel tuning
+
+Standalone tuning commands send catalogued PROXY actions directly to VAICOM:
+
+```powershell
+cargo run --bin kiki-cli -- vaicom jester tune-radio 5
+cargo run --bin kiki-cli -- vaicom jester tune-tacan 63
+cargo run --bin kiki-cli -- vaicom jester tune-tacan 8 --mode A --band Y
+cargo run --bin kiki-cli -- vaicom jester tune-tacan 8 --aa --band Y
+```
+
+`tune-radio` accepts preset channels 1–30, not MHz frequencies. `tune-tacan`
+accepts channels 1–126. `--mode T` selects T/R (default); `--mode A` or `--aa`
+selects A/A. `--band X` is the default; `--band Y` selects Y. Existing `--aa`
+behavior takes precedence over a valid T/A mode selection. Invalid channels,
+modes or bands are rejected before transport creation or sending.
+
+The [shared encoder](../kiki-dcs/src/vaicom/jester/tuning.rs) supplies numeric
+values for CLI and runtime paths. The CLI reports a sent request, which does
+not confirm DCS acceptance. Normal voice requests retain Core eligibility gates
+and require explicit band/mode fields; see the [Jester behavior spec](../../docs/specs/comms-intents/flight-ground-jester-jtac.md#jester-channel-tuning).

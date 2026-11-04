@@ -18,7 +18,10 @@ export interface JesterIntent {
   command_type: "direct" | "menu" | "set" | "unverified";
   command_id?: number;
   value?: number;
-  value_parameter?: { name: "index"; encoding: "lantirn_mission_index" };
+  value_parameter?: {
+    name: "index" | "channel";
+    encoding: "lantirn_mission_index" | "arc182_preset" | "tacan_channel";
+  };
   verified: boolean;
   description: string;
   voice_feedback: string;
@@ -79,10 +82,52 @@ export function loadJesterIntents(): JesterIntentsData {
   }
 }
 
-export interface JesterMatch {
+export interface JesterParameters {
+  index?: number;
+  channel?: number;
+  band?: "X" | "Y";
+  mode?: "TR" | "AA";
+}
+
+export function validJesterParameters(
+  intent: JesterIntent,
+  parameters: JesterParameters,
+): boolean {
+  const integer = (value: unknown, maximum: number) =>
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= 1 &&
+    value <= maximum;
+  let allowed: string[] = [];
+  switch (intent.value_parameter?.encoding) {
+    case "lantirn_mission_index":
+      allowed = ["index"];
+      if (!isValidJesterIndex(parameters.index)) return false;
+      break;
+    case "arc182_preset":
+      allowed = ["channel"];
+      if (!integer(parameters.channel, 30)) return false;
+      break;
+    case "tacan_channel":
+      allowed = ["channel", "band", "mode"];
+      if (
+        !integer(parameters.channel, 126) ||
+        !["X", "Y"].includes(parameters.band ?? "") ||
+        !["TR", "AA"].includes(parameters.mode ?? "")
+      )
+        return false;
+      break;
+    case undefined:
+      break;
+    default:
+      return false;
+  }
+  return Object.keys(parameters).every((key) => allowed.includes(key));
+}
+
+export interface JesterMatch extends JesterParameters {
   intent: JesterIntent;
   confidence: number;
-  index?: number;
 }
 
 export function recognizeJesterIntent(transcript: string): JesterMatch | null {
@@ -93,40 +138,68 @@ export function recognizeJesterIntent(transcript: string): JesterMatch | null {
   }
 
   const { commands } = loadJesterIntents();
-  const match = commands.find((intent) =>
+  const matches = commands.filter((intent) =>
     intent.triggers.some((trigger) =>
       normalized.includes(trigger.toLowerCase()),
     ),
   );
-
-  if (!match) {
-    return null;
+  // Prefer parameterized tuning over the shared legacy TACAN trigger, while
+  // preserving catalog order for every other existing command.
+  const match =
+    matches.find((intent) => {
+      if (intent.value_parameter?.encoding === "arc182_preset") return true;
+      return (
+        intent.value_parameter?.encoding === "tacan_channel" &&
+        !/tune tacan\s*[.!?]?$/.test(normalized)
+      );
+    }) ?? matches[0];
+  if (!match) return null;
+  const parameters: JesterParameters = {};
+  switch (match.value_parameter?.encoding) {
+    case "lantirn_mission_index": {
+      const digits = normalized.match(
+        /(?:unit|target|zone)\s+(\d+)\s*[.!?]?$/,
+      )?.[1];
+      if (digits !== undefined) parameters.index = Number(digits);
+      break;
+    }
+    case "arc182_preset": {
+      const digits = normalized.match(/preset\s+(\d+)\s*[.!?]?$/)?.[1];
+      if (digits !== undefined) parameters.channel = Number(digits);
+      break;
+    }
+    case "tacan_channel": {
+      const tuning = normalized.match(
+        /(?:tune tacan|set tacan channel)\s+(\d+)\s*([xy])\s+(t\/r|a\/a|tr|aa)\s*[.!?]?$/,
+      );
+      if (tuning) {
+        parameters.channel = Number(tuning[1]);
+        parameters.band = tuning[2].toUpperCase() as "X" | "Y";
+        parameters.mode = tuning[3].replace("/", "").toUpperCase() as
+          | "TR"
+          | "AA";
+      }
+      break;
+    }
   }
-
-  const indexText = normalized.match(/(?:unit|target|zone)\s+(\d+)\s*$/)?.[1];
-  const index = indexText === undefined ? undefined : Number(indexText);
-  if (match.value_parameter && !isValidJesterIndex(index)) return null;
-  return {
-    ...(index === undefined ? {} : { index }),
-    intent: match,
-    confidence: 0.85,
-  };
+  if (!validJesterParameters(match, parameters)) return null;
+  return { intent: match, confidence: 0.85, ...parameters };
 }
 
 export function buildJesterToolRequest(match: JesterMatch): {
   tool_id: string;
-  args: {
-    intent_id: string;
-    sequence?: number[];
-    index?: number;
-  };
+  args: { intent_id: string; sequence?: number[] } & JesterParameters;
 } {
-  const args: { intent_id: string; sequence?: number[]; index?: number } = {
+  const args: { intent_id: string; sequence?: number[] } & JesterParameters = {
     intent_id: match.intent.id,
   };
   if (match.intent.command_type === "menu")
     args.sequence = match.intent.sequence ?? [];
-  else if (match.index !== undefined) args.index = match.index;
+  else {
+    for (const key of ["index", "channel", "band", "mode"] as const) {
+      if (match[key] !== undefined) Object.assign(args, { [key]: match[key] });
+    }
+  }
   return { tool_id: "jester.execute", args };
 }
 

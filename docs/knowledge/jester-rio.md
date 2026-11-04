@@ -68,12 +68,21 @@ navigation — fragile and out of scope. Kiki supports channel-based tuning only
 SET command constants (sent to `PROXY_DEVICE_ID = 1`):
 - `CMD_SET_TUNE_ARC182 = 10015` — ARC-182 channel (1–30), encoded as `0.{channel:02}`
   (e.g., channel 15 → `0.15`)
-- `CMD_SET_TUNE_TACAN = 10016` — TACAN channel, encoded as `{sign}0.{channel:03}{band}`
-  where sign is `t` (T/R) or `a` (A/A), band is `0` for X-band
+- `CMD_SET_TUNE_TACAN = 10016` — channel 1–126, encoded numerically as
+  `sign * (channel * 10 + band_digit) / 10000`. Use positive for T/R and
+  negative for A/A; `band_digit` is 0 for X and 1 for Y.
 
-CLI: `cargo run --bin kiki-cli -- vaicom jester tune-radio 5`
+The installed **JESTER set commands** manual
+(`UI/Manual/dcs/jester_set_commands_ab.html`, DCS 2.9.30.28738) gives
+63X T/R as `0.0630` and 8Y A/A as `-0.0081`. A sign is numeric; letter
+prefixes such as `t` or `a` are not floating-point values. The TACAN system
+chapter states 126 channels in each band; the ARC-182 chapter states 30 presets.
 
-Files: `crates/kiki-dcs/src/vaicom/jester/commands.rs`, `crates/kiki-tools/src/cli/vaicom.rs`
+CLI flags and examples live in [kiki-tools](../../crates/kiki-tools/README.md#jester-channel-tuning).
+The [shared encoder](../../crates/kiki-dcs/src/vaicom/jester/tuning.rs) validates
+and encodes both CLI and normal runtime actions. Core still resolves runtime
+mappings from the aircraft catalog; Rio passes semantic channel/band/mode fields.
+The CLI sends directly to VAICOM and does not establish in-mission acceptance.
 
 ### 5. State Awareness: Reading Radar Mode from Chunk 10
 

@@ -857,6 +857,31 @@ async fn jester_proxy_controls_reach_udp_with_catalog_values() {
             ));
         }
     }
+    for (channel, value) in [(1, 0.01), (15, 0.15), (30, 0.30)] {
+        cases.push((
+            "JESTER.TUNE_ARC182_PRESET",
+            serde_json::json!({"channel":channel}),
+            10015,
+            value,
+        ));
+    }
+    for (channel, x, y) in [
+        (1, 0.0010, 0.0011),
+        (8, 0.0080, 0.0081),
+        (63, 0.0630, 0.0631),
+        (126, 0.1260, 0.1261),
+    ] {
+        for (band, value) in [("X", x), ("Y", y)] {
+            for (mode, value) in [("TR", value), ("AA", -value)] {
+                cases.push((
+                    "JESTER.TUNE_TACAN",
+                    serde_json::json!({"channel":channel,"band":band,"mode":mode}),
+                    10016,
+                    value,
+                ));
+            }
+        }
+    }
     for (intent, payload, command, value) in cases {
         let mut harness = CommandHarness::start(fixture()).await;
         let result = AssertUnwindSafe(async {
@@ -946,6 +971,91 @@ fn jester_proxy_invalid_arguments_never_enter_queue() {
                 response.blocked_reason.as_deref(),
                 Some("INVALID_ARGUMENTS")
             );
+            assert!(rx.try_recv().is_err());
+        }
+    }
+}
+
+#[test]
+fn jester_tuning_invalid_arguments_and_wrong_input_never_queue() {
+    for intent in ["JESTER.TUNE_ARC182_PRESET", "JESTER.TUNE_TACAN"] {
+        let tacan = intent.ends_with("TACAN");
+        let valid = if tacan {
+            serde_json::json!({"channel":63,"band":"X","mode":"TR"})
+        } else {
+            serde_json::json!({"channel":15})
+        };
+        let mut invalid = vec![serde_json::json!({})];
+        for channel in [
+            serde_json::json!(null),
+            serde_json::json!("1"),
+            serde_json::json!(0),
+            serde_json::json!(-1),
+            serde_json::json!(1.5),
+            serde_json::json!(if tacan { 127 } else { 31 }),
+            serde_json::json!(1e100),
+        ] {
+            let mut payload = valid.clone();
+            payload["channel"] = channel;
+            invalid.push(payload);
+        }
+        for key in [
+            "device",
+            "device_id",
+            "command",
+            "command_id",
+            "value",
+            "sequence",
+            "index",
+        ] {
+            let mut payload = valid.clone();
+            payload[key] = serde_json::json!(1);
+            invalid.push(payload);
+        }
+        if tacan {
+            for key in ["band", "mode"] {
+                let mut payload = valid.clone();
+                payload.as_object_mut().unwrap().remove(key);
+                invalid.push(payload);
+                let mut payload = valid.clone();
+                payload[key] = serde_json::json!("invalid");
+                invalid.push(payload);
+            }
+        } else {
+            for (key, value) in [("band", "X"), ("mode", "TR")] {
+                let mut payload = valid.clone();
+                payload[key] = serde_json::json!(value);
+                invalid.push(payload);
+            }
+        }
+        let mut cases: Vec<_> = invalid
+            .into_iter()
+            .map(|mut payload| {
+                payload["input"] = serde_json::json!("ics");
+                (payload, "INVALID_ARGUMENTS")
+            })
+            .collect();
+        let mut radio = valid;
+        radio["input"] = serde_json::json!("radio");
+        cases.push((radio, "WRONG_INPUT"));
+        for (payload, reason) in cases {
+            let (tx, mut rx) = mpsc::channel(1);
+            let (overlay_tx, _) = broadcast::channel(4);
+            let mut runtime = CoreRuntime::new(tx, true, overlay_tx, None, None, None);
+            let context = WorldModel::default().validation_context();
+            let response = runtime.process_tool_request(
+                &context,
+                ToolRequest {
+                    version: "1".into(),
+                    intent: intent.into(),
+                    payload: Some(payload.clone()),
+                    context_id: "tuning-arguments".into(),
+                    trace_id: None,
+                    timestamp: None,
+                },
+            );
+            assert!(!response.executed, "{intent}: {payload}: {response:?}");
+            assert_eq!(response.blocked_reason.as_deref(), Some(reason));
             assert!(rx.try_recv().is_err());
         }
     }

@@ -27,6 +27,11 @@ const indexedJesterIntents = [
   "JESTER.LANTIRN_TRACK_UNIT",
   "JESTER.LANTIRN_TRACK_ZONE",
 ];
+const tuningJesterIntents = ["JESTER.TUNE_ARC182_PRESET", "JESTER.TUNE_TACAN"];
+const parameterKeys = ["index", "channel", "band", "mode"];
+function forbidParameters(keys: string[]) {
+  return { not: { anyOf: keys.map((key) => ({ required: [key] })) } };
+}
 export const CONVERSATION_TOOLS: Array<{
   type: "function";
   name: string;
@@ -76,29 +81,49 @@ export const CONVERSATION_TOOLS: Array<{
     type: "function",
     name: "execute_jester",
     description:
-      "Request a catalogued Jester command over ICS. Tracking requires index 1..100 for mission units LantirnTarget01..100 or zones LantirnZone01..100; never infer a missing index. Unit/zone modes are mutually exclusive; LANTIRN_STOP_TRACKING releases both. Queued means admitted, not executed.",
+      "Request a catalogued Jester command over ICS. Tracking requires index 1..100 for mission units LantirnTarget01..100 or zones LantirnZone01..100; never infer a missing index. Unit/zone modes are mutually exclusive; LANTIRN_STOP_TRACKING releases both. ARC-182 preset tuning requires channel 1..30. TACAN requires channel 1..126, band X/Y and mode TR/AA. Ask for missing parameters rather than infer them. Queued means admitted, not executed.",
     parameters: {
       type: "object",
       additionalProperties: false,
       properties: {
         intent: { type: "string", enum: JESTER_INTENTS },
         index: { type: "integer", minimum: 1, maximum: 100 },
+        channel: { type: "integer", minimum: 1, maximum: 126 },
+        band: { type: "string", enum: ["X", "Y"] },
+        mode: { type: "string", enum: ["TR", "AA"] },
       },
       required: ["intent"],
       anyOf: [
         {
           properties: { intent: { enum: indexedJesterIntents } },
           required: ["index"],
+          ...forbidParameters(["channel", "band", "mode"]),
+        },
+        {
+          properties: {
+            intent: { const: "JESTER.TUNE_ARC182_PRESET" },
+            channel: { maximum: 30 },
+          },
+          required: ["channel"],
+          ...forbidParameters(["index", "band", "mode"]),
+        },
+        {
+          properties: { intent: { const: "JESTER.TUNE_TACAN" } },
+          required: ["channel", "band", "mode"],
+          ...forbidParameters(["index"]),
         },
         {
           properties: {
             intent: {
               enum: JESTER_INTENTS.filter(
-                (id) => !indexedJesterIntents.includes(id),
+                (id) =>
+                  ![...indexedJesterIntents, ...tuningJesterIntents].includes(
+                    id,
+                  ),
               ),
             },
           },
-          not: { required: ["index"] },
+          ...forbidParameters(parameterKeys),
         },
       ],
     },

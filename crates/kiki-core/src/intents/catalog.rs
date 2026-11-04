@@ -1130,8 +1130,8 @@ mod tests {
 
         assert_eq!(
             jester_intents.len(),
-            29,
-            "jester.json should have 29 intents"
+            31,
+            "jester.json should have 31 intents"
         );
 
         for intent in &jester_intents {

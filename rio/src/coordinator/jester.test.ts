@@ -80,3 +80,54 @@ describe("Jester PROXY recognition", () => {
     }
   });
 });
+
+describe("Jester tuning recognition", () => {
+  it.each([1, 15, 30])("recognizes preset %s", (channel) => {
+    const match = recognizeJesterIntent(`Jester, tune radio preset ${channel}`);
+    expect(match?.intent.id).toBe("JESTER.TUNE_ARC182_PRESET");
+    expect(buildJesterToolRequest(match!).args).toEqual({
+      intent_id: "JESTER.TUNE_ARC182_PRESET",
+      channel,
+    });
+  });
+  it.each([
+    "X",
+    "Y",
+  ] as const)("prefers direct tuning over the legacy menu for band %s", (band) => {
+    for (const mode of ["TR", "AA"]) {
+      const match = recognizeJesterIntent(
+        `Jester tune tacan 126${band} ${mode}`,
+      );
+      expect(match?.intent.id).toBe("JESTER.TUNE_TACAN");
+      expect(buildJesterToolRequest(match!).args).toEqual({
+        intent_id: "JESTER.TUNE_TACAN",
+        channel: 126,
+        band,
+        mode,
+      });
+    }
+    expect(recognizeJesterIntent("Jester tacan")?.intent.id).toBe(
+      "JESTER.NAV_TACAN",
+    );
+  });
+  it.each([
+    "Jester tune radio preset 0",
+    "Jester tune radio preset 31",
+    "Jester tune radio preset 1.5",
+    "Jester tune tacan 63",
+    "Jester tune tacan 127X TR",
+    "Jester tune tacan 63Z TR",
+    "Jester tune tacan 63X REC",
+  ])("rejects incomplete or invalid tuning: %s", (text) => {
+    expect(recognizeJesterIntent(text)).toBeNull();
+  });
+});
+
+it("preserves existing speech-control recognition and bare TACAN menu requests", () => {
+  expect(recognizeJesterIntent("Jester resume talking")?.intent.id).toBe(
+    "JESTER.UNSILENCE",
+  );
+  expect(recognizeJesterIntent("Jester tune tacan")?.intent.id).toBe(
+    "JESTER.NAV_TACAN",
+  );
+});

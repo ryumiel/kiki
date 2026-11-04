@@ -587,10 +587,18 @@ impl CoreRuntime {
                 let mapping = kiki_core::aircraft::AircraftCommands::load_f14()
                     .lookup_by_intent_id(&intent)
                     .filter(|entry| entry.verified);
-                // PROXY callers provide only a mission index; Core owns all raw
-                // device fields and the index-to-value conversion.
+                // Callers supply semantic parameters; Core owns catalog mappings
+                // and the conversion to raw device values.
+                let parameter_value = mapping.and_then(|entry| {
+                    entry.value_parameter.as_ref().map(|parameter| {
+                        kiki_dcs::vaicom::jester::tuning::parameter_value(
+                            &parameter.name,
+                            &parameter.encoding,
+                            payload.as_ref(),
+                        )
+                    })
+                });
                 let invalid_arguments = mapping.is_some_and(|entry| {
-                    let index = payload.as_ref().and_then(|p| p.get("index"));
                     let raw_override = entry.device_id == Some(1)
                         && payload.as_ref().is_some_and(|p| {
                             [
@@ -604,28 +612,23 @@ impl CoreRuntime {
                             .iter()
                             .any(|key| p.get(key).is_some())
                         });
+                    let unexpected_parameter = entry.value_parameter.is_none()
+                        && payload.as_ref().is_some_and(|p| {
+                            ["index", "channel", "band", "mode"]
+                                .iter()
+                                .any(|key| p.get(key).is_some())
+                        });
                     raw_override
-                        || match &entry.value_parameter {
-                            Some(parameter) => {
-                                parameter.name != "index"
-                                    || parameter.encoding != "lantirn_mission_index"
-                                    || !index.and_then(|v| v.as_f64()).is_some_and(|n| {
-                                        n.is_finite()
-                                            && n.fract() == 0.0
-                                            && (1.0..=100.0).contains(&n)
-                                    })
-                            }
-                            None => index.is_some(),
-                        }
+                        || unexpected_parameter
+                        || parameter_value.as_ref().is_some_and(Result::is_err)
                 });
                 let direct_action = mapping
                     .filter(|entry| matches!(entry.command_type.as_str(), "direct" | "set"))
                     .filter(|_| !invalid_arguments)
                     .and_then(|entry| {
-                        let value = if entry.value_parameter.is_some() {
-                            payload.as_ref()?.get("index")?.as_f64()? / 100.0
-                        } else {
-                            entry.value.filter(|value| value.is_finite())?
+                        let value = match &parameter_value {
+                            Some(result) => *result.as_ref().ok()?,
+                            None => entry.value.filter(|value| value.is_finite())?,
                         };
                         Some(DcsCommandBuilder::device_action(
                             entry.device_id?,

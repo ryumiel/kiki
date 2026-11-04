@@ -44,6 +44,7 @@ pub mod commands;
 pub mod intents;
 pub mod sequences;
 pub mod state;
+pub mod tuning;
 
 pub use commands::{CommandType, JesterCommand};
 pub use intents::{IntentMatch, IntentMatcher, OwnedIntentPattern};

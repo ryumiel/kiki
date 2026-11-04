@@ -24,6 +24,14 @@ interface IntentTestCase {
 }
 
 const INTENT_TEST_CASES: IntentTestCase[] = [
+  {
+    intent: "JESTER.TUNE_ARC182_PRESET",
+    payload: { input: "ics", channel: 30 },
+  },
+  {
+    intent: "JESTER.TUNE_TACAN",
+    payload: { input: "ics", channel: 8, band: "Y", mode: "AA" },
+  },
   { intent: "COMMS.TANKER_REQUEST_REFUEL", payload: {} },
   { intent: "COMMS.GROUND_POWER_ON", payload: {} },
   { intent: "SYS.RESET_SEAT_POSITION", payload: {} },

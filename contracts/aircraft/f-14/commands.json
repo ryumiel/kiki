@@ -457,6 +457,46 @@
       "voice_feedback": "Stop LANTIRN unit or zone tracking",
       "triggers": ["lantirn stop tracking", "stop lantirn tracking"],
       "verified": true
+    },
+    {
+      "id": "JESTER.TUNE_ARC182_PRESET",
+      "name": "tune_arc182_preset",
+      "category": "navigation",
+      "command_type": "set",
+      "device_id": 1,
+      "command_id": 10015,
+      "value": null,
+      "sequence": null,
+      "label": "Tune ARC-182 preset",
+      "description": "Tune ARC-182 preset",
+      "voice_feedback": "Tune ARC-182 preset",
+      "triggers": ["tune radio preset", "tune arc 182 preset"],
+      "verified": true,
+      "slots": ["channel"],
+      "value_parameter": {
+        "name": "channel",
+        "encoding": "arc182_preset"
+      }
+    },
+    {
+      "id": "JESTER.TUNE_TACAN",
+      "name": "tune_tacan",
+      "category": "navigation",
+      "command_type": "set",
+      "device_id": 1,
+      "command_id": 10016,
+      "value": null,
+      "sequence": null,
+      "label": "Tune TACAN channel, band and mode",
+      "description": "Tune TACAN channel, band and mode",
+      "voice_feedback": "Tune TACAN channel, band and mode",
+      "triggers": ["tune tacan", "set tacan channel"],
+      "verified": true,
+      "slots": ["channel", "band", "mode"],
+      "value_parameter": {
+        "name": "channel",
+        "encoding": "tacan_channel"
+      }
     }
   ]
 }
