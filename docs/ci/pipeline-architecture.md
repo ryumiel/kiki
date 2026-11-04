@@ -711,16 +711,12 @@ Manual Linux collection: Ubuntu source authorization (5 min) and collection-only
   collector or manual comparison carrier is required. The raw Cargo log is
   retained for diagnostics.
 - `rust` retains full workspace/all-target Clippy and the other seven packages'
-  default/native tests. Core runs separately with complete `paths::` and
-  `ipc_token::` library namespaces on Windows: path fallback uses APPDATA
-  there, while token-file permissions differ from Unix. These are normal
-  substring filters, without `--exact`; retaining whole modules keeps their
-  common helpers alongside platform-dependent behavior. Existing compiler and
-  libtest validation requires each actual namespace identity and nonempty
-  successful execution, with only the inventory-derived remainder filtered.
-  Cargo failures propagate through PowerShell log capture. Logs join the hosted
-  diagnostics; they are not qualification receipts. The job also retains OpenXR
-  smoke and failure
+  default/native tests. Core runs separately with the full normal-default
+  `cargo test --locked -p kiki-core --verbose` selection, including doctests.
+  Running the complete suite covers Windows path, token-file and future core
+  behavior without maintaining namespace filters or a separate namespace
+  inventory validator. Linux retains its full core coverage. Cargo's exit
+  status fails the Windows step directly. The job also retains OpenXR smoke and failure
   propagation, CLI/headless builds, ts-rs drift, Rio build and Windows IPC smoke.
   The test exclusions apply **only to Windows CI**. Full local Windows workspace
   testing and comprehensive `validate:local` remain unchanged; see the
@@ -889,7 +885,7 @@ need the Windows build environment or outputs from earlier Rust steps. Keeping
 them in one job avoids transferring build artifacts between jobs and lets later
 steps reuse the same local Cargo output.
 
-Windows Clippy, workspace and core namespace tests, and the later CLI and
+Windows Clippy, workspace and full core tests, and the later CLI and
 no-default headless builds use `target/shared` through step-scoped
 `CARGO_TARGET_DIR` values. This reuses compatible dependency and native
 build-script preparation; Cargo still distinguishes Clippy-specific units and

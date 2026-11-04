@@ -44,6 +44,13 @@ Validate workspace packages, Cargo targets and features against locked Cargo met
 
 Before omitting a portable Windows test invocation from ordinary CI, map its actual target, test names/assertions and default features to passing required Linux execution on the same candidate. Reuse existing inventory and still-applicable baseline results; a separate full baseline/carrier, whole-primary qualification or captured snapshot is not a blanket prerequisite for an independent cohort. Retained Windows native/default-feature tests and existing build/smoke obligations must still pass. Mixed or unproven cases remain on Windows. #385/#386 accept the specific replacement through normal CI; captured acceptance holds only its affected checks and #392 cache results are irrelevant. These exclusions are CI-only: full local Windows workspace tests and comprehensive local validation remain available unchanged.
 
+Ordinary Windows CI runs the complete normal-default `kiki-core` suite,
+including doctests, while Linux retains its complete core selection. This
+bounded duplication avoids namespace filters and their dedicated inventory
+validator, and automatically includes newly added Windows core tests. The
+other accepted portable package exclusions remain unchanged. This decision
+does not retire shared coverage inventory or native qualification checks.
+
 ### Gate selection and results
 
 Standalone source-test configurations with no Cargo targets may record an explicit empty resolved-context array. Full locked workspace metadata and ownership remain mandatory. Authenticate the actual source/harness against the selected checkout, declared compiler/target, executable bytes and complete raw listings/outcomes. Null, missing or forged evidence fails; Cargo test/build and mixed configurations retain nonempty compiler-context requirements. Collection and controller tests cannot promote pending inventory or establish native qualification.

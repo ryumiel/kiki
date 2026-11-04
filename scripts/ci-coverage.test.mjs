@@ -20,7 +20,6 @@ import {
   validateExecution,
   validateOrdinaryRust,
   validateOwnership,
-  validateRetainedCore,
 } from "./ci-coverage.mjs";
 
 test("ordinary Rust requires actual targets, default features and complete nonempty outcomes", async () => {
@@ -110,80 +109,6 @@ test("ordinary Rust requires actual targets, default features and complete nonem
     ),
   ])
     await assert.rejects(validateOrdinaryRust(context, bad));
-});
-
-test("retained core namespaces require complete actual execution and justified filtering", async () => {
-  const context = loadOwnership();
-  const core = context.metadata.packages.find((p) => p.name === "kiki-core");
-  const target = core.targets.find((t) => t.kind.includes("lib"));
-  const all = context.manifest.obligations.find(
-    (o) => o.id === "linux-core-lib-kiki-core",
-  ).expectedTests;
-  const executable = "C:\\build\\kiki_core.exe";
-  const record = {
-    reason: "compiler-artifact",
-    package_id: core.id,
-    target,
-    profile: { test: true },
-    features: [],
-    executable,
-  };
-  for (const namespace of ["paths", "ipc_token"]) {
-    const expected = all.filter((n) => n.startsWith(`${namespace}::`));
-    const summary = `test result: ok. ${expected.length} passed; 0 failed; 0 ignored; 0 measured; ${all.length - expected.length} filtered out; finished in 0.01s`;
-    const log = [
-      "     Running `C:\\rust\\rustc.exe --crate-name kiki_core --test`",
-      JSON.stringify(record),
-      JSON.stringify({ reason: "build-finished", success: true }),
-      `Running \`${executable} ${namespace}::\``,
-      `running ${expected.length} tests`,
-      ...expected.map((n) => `test ${n} ... ok`),
-      summary,
-    ].join("\n");
-    assert.deepEqual(await validateRetainedCore(context, log, namespace), {
-      namespace,
-      tests: expected.length,
-    });
-    const other = all.find((n) => !expected.includes(n));
-    for (const bad of [
-      log.replace(JSON.stringify(record), ""),
-      log.replace(
-        JSON.stringify(record),
-        `${JSON.stringify(record)}\n${JSON.stringify(record)}`,
-      ),
-      log.replace('"success":true', '"success":false'),
-      log.replace('"features":[]', '"features":["unexpected"]'),
-      log.replace(JSON.stringify(core.id), JSON.stringify("wrong-package")),
-      log.replace(`Running \`${executable}`, "Running `wrong-executable"),
-      log.replace(`test ${expected[0]} ... ok\n`, ""),
-      log.replace(
-        `test ${expected[0]} ... ok`,
-        `test ${expected[0]} ... ignored`,
-      ),
-      log.replace(
-        `test ${expected[0]} ... ok`,
-        `test ${expected[0]} ... FAILED`,
-      ),
-      log.replace(
-        `test ${expected[0]} ... ok`,
-        `test ${expected[0]} ... ok\ntest ${other} ... ok`,
-      ),
-      log.replace(
-        `${all.length - expected.length} filtered out`,
-        "0 filtered out",
-      ),
-      log.replace(`${expected.length} passed`, "0 passed"),
-      `${log}\n${summary}`,
-      log.replace('"profile":{"test":true}', '"profile":{"test":false}'),
-    ])
-      await assert.rejects(validateRetainedCore(context, bad, namespace));
-    await assert.rejects(validateRetainedCore(context, log, "unknown"));
-    const empty = structuredClone(context);
-    empty.manifest.obligations.find(
-      (o) => o.id === "linux-core-lib-kiki-core",
-    ).expectedTests = [];
-    await assert.rejects(validateRetainedCore(empty, log, namespace));
-  }
 });
 
 const checkoutContext = loadOwnership();

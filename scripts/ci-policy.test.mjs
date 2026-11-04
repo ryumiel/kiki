@@ -1052,23 +1052,13 @@ test("ordinary Rust migration preserves full local Windows validation", () => {
   const windows = ci
     .split("  rust:\n")[1]
     .split("  unified-state-fixture:\n")[0];
-  for (const namespace of ["paths", "ipc_token"])
-    assert(
-      windows.includes(
-        `cargo test --locked -p kiki-core --lib ${namespace}:: --verbose --message-format=json`,
-      ),
-    );
-  assert.doesNotMatch(windows, /--exact/);
   assert.match(
     windows,
-    /node scripts\/ci-coverage.mjs ordinary-windows-core target\/ci\/windows-core-paths.log target\/ci\/windows-core-token.log/,
+    /^        run: cargo test --locked -p kiki-core --verbose$/m,
   );
-  assert.equal(
-    (
-      windows.match(/if \(\$LASTEXITCODE -ne 0\) \{ exit \$LASTEXITCODE \}/g) ??
-      []
-    ).length,
-    3,
+  assert.doesNotMatch(
+    windows,
+    /ordinary-windows-core|windows-core-(?:paths|token)\.log|--lib paths::|--lib ipc_token::/,
   );
   const scripts = JSON.parse(
     readFileSync(new URL("../package.json", import.meta.url), "utf8"),
