@@ -53,7 +53,7 @@
     },
     {
       "id": "COMMS.CARRIER_BOLTER",
-      "description": "Report bolter (not implemented)",
+      "description": "Report bolter (unsupported: verified bolter message is an LSO announcement)",
       "phrases": ["bolter", "report bolter"]
     },
     {
@@ -115,7 +115,7 @@
     },
     {
       "id": "COMMS.CARRIER_DECLARE_EMERGENCY",
-      "description": "Declare emergency to carrier (not implemented)",
+      "description": "Declare emergency to carrier (unsupported: no verified native pilot declaration message)",
       "phrases": ["declare emergency", "emergency"]
     },
     {
@@ -229,7 +229,7 @@
     },
     {
       "id": "COMMS.CARRIER_REQUEST_TAXI_TO_CAT",
-      "description": "Request taxi to catapult (not implemented)",
+      "description": "Request taxi to catapult (unsupported: runway taxi and crew launch are different actions)",
       "phrases": ["request taxi to catapult", "taxi to cat"]
     },
     {
@@ -257,7 +257,7 @@
     },
     {
       "id": "COMMS.CARRIER_WAVEOFF",
-      "description": "Acknowledge waveoff (not implemented)",
+      "description": "Acknowledge waveoff (unsupported: verified waveoff messages are LSO instructions)",
       "phrases": ["wave off", "waving off"]
     },
     {

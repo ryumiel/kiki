@@ -194,3 +194,35 @@ describe("Jester tuning provider arguments", () => {
     expect(sendToolRequest).not.toHaveBeenCalled();
   });
 });
+
+describe("unsupported carrier conversation requests", () => {
+  it.each([
+    "COMMS.CARRIER_BOLTER",
+    "COMMS.CARRIER_WAVEOFF",
+    "COMMS.CARRIER_DECLARE_EMERGENCY",
+    "COMMS.CARRIER_REQUEST_TAXI_TO_CAT",
+  ])("does not advertise or dispatch %s", async (intent) => {
+    const tool = CONVERSATION_TOOLS.find(
+      (tool) => tool.name === "execute_comm",
+    );
+    const schema = tool?.parameters.properties.intent as { enum: string[] };
+    expect(schema.enum).not.toContain(intent);
+    const sendToolRequest = vi.fn();
+    const result = JSON.parse(
+      await dispatchProposal(
+        { sendToolRequest },
+        {
+          callId: "unsupported-carrier",
+          name: "execute_comm",
+          arguments: { intent, recipient: "Stennis" },
+        },
+      ),
+    );
+    expect(result).toEqual({
+      success: false,
+      outcome: "rejected",
+      reason: "INVALID_ARGUMENTS",
+    });
+    expect(sendToolRequest).not.toHaveBeenCalled();
+  });
+});

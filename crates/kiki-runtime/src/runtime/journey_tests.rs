@@ -177,13 +177,25 @@ fn validation_rejection_does_not_enter_command_queue() {
 }
 
 #[test]
-fn unimplemented_carrier_commands_never_enter_command_queue() {
-    for intent in [
-        "COMMS.CARRIER_BOLTER",
-        "COMMS.CARRIER_WAVEOFF",
-        "COMMS.CARRIER_DECLARE_EMERGENCY",
-        "COMMS.CARRIER_REQUEST_TAXI_TO_CAT",
+fn unsupported_carrier_commands_preserve_recognition_and_never_enter_command_queue() {
+    use kiki_core::intents::catalog::{IntentCatalog, RecipientClass};
+    let catalog = IntentCatalog::load_default().unwrap();
+    for (phrase, intent) in [
+        ("bolter", "COMMS.CARRIER_BOLTER"),
+        ("wave off", "COMMS.CARRIER_WAVEOFF"),
+        ("declare emergency", "COMMS.CARRIER_DECLARE_EMERGENCY"),
+        ("taxi to cat", "COMMS.CARRIER_REQUEST_TAXI_TO_CAT"),
     ] {
+        assert_eq!(
+            catalog.resolve_phrase(RecipientClass::Carrier, phrase),
+            Some(intent)
+        );
+        let entry = catalog.find_by_id(intent).unwrap();
+        assert!(entry.description.contains("unsupported:"), "{intent}");
+        assert!(entry.vaicom_message_key.is_none());
+        assert!(entry.vaicom_message_id.is_none());
+        assert!(entry.vaicom_slug.is_none());
+        assert!(entry.key_sequence.is_none());
         for context_id in ["voice", "cli"] {
             let (tx, mut rx) = mpsc::channel(1);
             let (overlay_tx, _) = broadcast::channel(4);
