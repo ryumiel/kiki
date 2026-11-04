@@ -11,10 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import {
-  LIBTEST_LIST_ARGS,
-  parseInventory,
-} from "./collect-linux-portable.mjs";
+import { LIBTEST_LIST_ARGS, parseInventory } from "./libtest-results.mjs";
 import {
   compareSelections,
   compilerRecords,

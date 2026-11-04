@@ -16,138 +16,18 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadOwnership } from "./ci-coverage.mjs";
 import {
   FALLBACK_INTEGRATION,
-  LIBTEST_LIST_ARGS,
   PORTABLE_FEATURE_ARGS,
   PORTABLE_PACKAGES,
-  parseInventory,
-  parseOutcomes,
   selectHarnesses,
   selectToolsYamlDisabledHarness,
   TOOLS_YAML_DISABLED_TEST,
   validateToolsYamlDisabledResults,
 } from "./collect-linux-portable.mjs";
-
-test("production listings share one canonical libtest argument declaration", () => {
-  const source = readFileSync(
-    new URL("./collect-linux-portable.mjs", import.meta.url),
-    "utf8",
-  );
-  assert.equal(
-    [...source.matchAll(/["']--list["']/g)].length,
-    1,
-    "Every production listing must use LIBTEST_LIST_ARGS; a separate literal can silently retain an incompatible format",
-  );
-});
-
-test("listing adapter consumes actual pinned source-built libtest output", () => {
-  const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-  const directory = mkdtempSync(join(tmpdir(), "kiki-libtest-list-"));
-  const executable = join(
-    directory,
-    process.platform === "win32" ? "platform-tests.exe" : "platform-tests",
-  );
-  try {
-    const declared = readFileSync(
-      join(root, "rust-toolchain.toml"),
-      "utf8",
-    ).match(/^channel\s*=\s*"([0-9.]+)"/m)?.[1];
-    assert(declared);
-    assert(
-      execFileSync("rustc", ["--version"], {
-        cwd: root,
-        encoding: "utf8",
-      }).startsWith(`rustc ${declared} (`),
-    );
-    // Actual existing std-only source, compiled for this host. This checks the
-    // external libtest invocation contract, not Linux behavior/qualification.
-    execFileSync(
-      "rustc",
-      [
-        "--test",
-        "--edition=2021",
-        join(root, "crates/kiki-desktop/src/platform.rs"),
-        "-o",
-        executable,
-      ],
-      { cwd: root, timeout: 30_000, stdio: "pipe" },
-    );
-    const pretty = execFileSync(executable, LIBTEST_LIST_ARGS, {
-      encoding: "utf8",
-      timeout: 10_000,
-    });
-    const names = parseInventory(pretty);
-    assert(names.includes("tests::test_is_wsl_smoke"));
-    assert.throws(
-      () =>
-        parseInventory(
-          pretty.replace(/^\d+ tests?, \d+ benchmarks?\r?\n?/m, ""),
-        ),
-      /completion/,
-    );
-    assert.throws(
-      () => parseInventory(pretty.replace(/^.+: test\r?\n/m, "")),
-      /Truncated/,
-    );
-    const terse = execFileSync(executable, ["--list", "--format", "terse"], {
-      encoding: "utf8",
-      timeout: 10_000,
-    });
-    assert.throws(() => parseInventory(terse), /completion/);
-    // A std-only formatter probe supplements the actual production source
-    // listing above; it proves no application/native behavior.
-    const panicSource = join(directory, "panic.rs");
-    const panicExecutable = join(
-      directory,
-      process.platform === "win32" ? "panic-tests.exe" : "panic-tests",
-    );
-    writeFileSync(
-      panicSource,
-      '#[test]\n#[should_panic(expected="formatter fixture")]\nfn formatter_panic() { panic!("formatter fixture"); }\n',
-      { flag: "wx" },
-    );
-    execFileSync(
-      "rustc",
-      ["--test", "--edition=2021", panicSource, "-o", panicExecutable],
-      { cwd: root, timeout: 30_000, stdio: "pipe" },
-    );
-    const panicNames = parseInventory(
-      execFileSync(panicExecutable, LIBTEST_LIST_ARGS, {
-        encoding: "utf8",
-        timeout: 10_000,
-      }),
-    );
-    const panicOutput = execFileSync(panicExecutable, ["--format", "pretty"], {
-      encoding: "utf8",
-      timeout: 10_000,
-    });
-    assert.match(
-      panicOutput,
-      /^test formatter_panic - should panic \.\.\. ok$/m,
-    );
-    assert.deepEqual(
-      { ...parseOutcomes(panicOutput, panicNames) },
-      { formatter_panic: "ok" },
-    );
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-});
-
-test("inventory rejects truncation, duplicates, benchmarks and mixed completion", () => {
-  assert.deepEqual(
-    parseInventory("b: test\na: test\n\n2 tests, 0 benchmarks\n"),
-    ["a", "b"],
-  );
-  assert.deepEqual(parseInventory("0 tests, 0 benchmarks\n"), []);
-  for (const output of [
-    "a: test",
-    "a: test\n2 tests, 0 benchmarks",
-    "a: test\na: test\n2 tests, 0 benchmarks",
-    "0 tests, 1 benchmark",
-    "0 tests, 0 benchmarks\n0 tests, 0 benchmarks",
-  ])
-    assert.throws(() => parseInventory(output));
-});
+import {
+  LIBTEST_LIST_ARGS,
+  parseInventory,
+  parseOutcomes,
+} from "./libtest-results.mjs";
 
 test("bootstrap source suite executes the actual private filesystem helper", () => {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -201,48 +81,6 @@ test("bootstrap source suite executes the actual private filesystem helper", () 
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
-});
-
-test("pretty panic annotation maps the existing headless identity without weakening rejection", () => {
-  const name = "tests::same_startup_inside_async_context_is_invalid";
-  const summary =
-    "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s\n";
-  const output = `test ${name} - should panic ... ok\n${summary}`;
-  assert.deepEqual({ ...parseOutcomes(output, [name]) }, { [name]: "ok" });
-  // An exact listed identity wins over display normalization.
-  assert.deepEqual(
-    { ...parseOutcomes(output, [`${name} - should panic`]) },
-    { [`${name} - should panic`]: "ok" },
-  );
-  for (const bad of [
-    output.replace(name, "unexpected"),
-    output.replace(" - should panic", " - should panic - should panic"),
-    output.replace("... ok", "... FAILED"),
-    output.replace("1 passed", "2 passed"),
-    output.replace(`test ${name}`, `test missing`),
-    output.replace(summary, `test ${name} ... ok\n${summary}`),
-  ])
-    assert.throws(() => parseOutcomes(bad, [name]));
-});
-
-test("outcomes preserve ignored identities and fail missing, unknown or false completion", () => {
-  const output =
-    "test a ... ok\ntest b ... ignored, hardware\ntest result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\n";
-  assert.deepEqual(
-    { ...parseOutcomes(output, ["b", "a"]) },
-    { a: "ok", b: "ignored" },
-  );
-  for (const bad of [
-    output.replace("test a ... ok\n", ""),
-    output.replace("test a", "test unknown"),
-    output.replace("1 passed", "2 passed"),
-    output.replace("test a ... ok", "test a ... FAILED"),
-    output + output,
-  ])
-    assert.throws(() => parseOutcomes(bad, ["a", "b"]));
-  const special =
-    "test __proto__ ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n";
-  assert.equal(parseOutcomes(special, ["__proto__"]).__proto__, "ok");
 });
 
 function fixture() {

@@ -19,7 +19,7 @@ import {
   LIBTEST_LIST_ARGS,
   parseInventory,
   parseOutcomes,
-} from "./collect-linux-portable.mjs";
+} from "./libtest-results.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
