@@ -213,7 +213,7 @@ from the repository root after installing desktop dependencies.
 npm run test:e2e:browser
 # Optional local repeatability investigation; ordinary CI runs one pass
 npm run test:e2e:browser -- --repeat-each=2
-# From the repository root: deliberate browser fixture/lifecycle failures
+# From the repository root: manual browser harness qualification
 node scripts/qualify-desktop-browser.mjs
 ```
 
@@ -223,8 +223,12 @@ an occupied endpoint. Each test gets a fresh context. Its explicit
 unmodeled commands fail qualification. This proves frontend assertions, not
 native IPC, persistence, audio, PTT, VR or Tauri CSP enforcement. The Linux
 [advisory workflow](../.github/workflows/desktop-browser.yml) executes the shared
-assertions once and checks deliberate failure propagation. Windows selection
-is retained until matched Linux/Windows evidence justifies moving ownership.
+assertions once on PRs and main pushes. Manual workflow dispatch additionally
+qualifies deliberate failure propagation and owned endpoint lifecycle after the
+suite passes. Run this qualification when changing the fixture, failure injection,
+endpoint lifecycle or qualification runner; the local command above runs the same
+controls. Windows selection is retained until matched Linux/Windows evidence
+justifies moving ownership.
 
 ```powershell
 # From desktop/: Windows only, owned native application via CDP

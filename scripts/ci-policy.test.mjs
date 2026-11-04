@@ -1033,6 +1033,30 @@ test("hydration is selected exactly for real LFS consumers, not asset-free check
   }
 });
 
+test("browser harness qualification is manual while real scenarios stay routine", () => {
+  const workflow = readFileSync(
+    new URL("../.github/workflows/desktop-browser.yml", import.meta.url),
+    "utf8",
+  );
+  const [routine, qualification] = workflow.split(
+    "      - name: Qualify failure propagation and owned endpoint lifecycle\n",
+  );
+  assert.match(routine, /  workflow_dispatch:/);
+  assert.match(routine, /    continue-on-error: true/);
+  assert.match(routine, /run: node scripts\/check-desktop-e2e-inventory.mjs/);
+  assert.match(routine, /        shell: bash/);
+  assert.match(
+    routine,
+    /npm --prefix desktop run test:e2e:browser 2>&1 \| tee desktop\/test-results\/browser-run.log/,
+  );
+  assert.doesNotMatch(routine, /\bif:|--repeat-each/);
+  assert.match(
+    qualification,
+    /^        if: \$\{\{ success\(\) && github.event_name == 'workflow_dispatch' \}\}\n        run: node scripts\/qualify-desktop-browser.mjs/m,
+  );
+  assert.match(qualification, /        if: always\(\)/);
+});
+
 test("desktop build owns type checking and failures block Code Gate", () => {
   const ci = readFileSync(
     new URL("../.github/workflows/ci.yml", import.meta.url),
