@@ -240,7 +240,6 @@ Errors exposed to a TypeScript frontend pass through a single serializable struc
 
 ```rust
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, TS)]
-#[ts(export)]
 #[serde(rename_all = "snake_case")]
 pub enum DesktopErrorKind {
     Runtime,
@@ -251,7 +250,6 @@ pub enum DesktopErrorKind {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, TS)]
-#[ts(export)]
 #[serde(rename_all = "snake_case")]
 pub enum DesktopErrorCode {
     // one variant per distinct failure the UI may want to branch on
@@ -263,7 +261,6 @@ pub enum DesktopErrorCode {
 }
 
 #[derive(Debug, thiserror::Error, Serialize, TS)]
-#[ts(export)]
 #[error("{message}")]
 pub struct DesktopCommandError {
     pub kind: DesktopErrorKind,
