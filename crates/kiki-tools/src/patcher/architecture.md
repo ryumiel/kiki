@@ -421,6 +421,16 @@ The design therefore treats the following as first-class recovery concerns:
 
 The design is intentionally testability-driven.
 
+Exact captured-baseline compatibility remains unverified for the installation
+identified in [compatibility.rs](compatibility.rs). Its private snapshot is
+unavailable; synthetic tests and ordinary Windows CI do not establish that
+the captured adoption and byte-for-byte revert path passes. The optional ignored
+regression in [operations.rs](operations.rs) remains while the production
+fingerprints are supported. [Issue #427](https://github.com/ryumiel/kiki/issues/427)
+records this limitation; closing its execution task as not planned does not
+establish compatibility or retire the production behavior. Revisit only for a
+concrete support need with matching input available.
+
 Expected test layers:
 
 - pure unit tests for detection fallback order
