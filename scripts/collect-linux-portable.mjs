@@ -14,12 +14,7 @@ import os from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { runOwnedCommand } from "./apple-command.mjs";
-import {
-  collectWorkspaceFeatures,
-  loadOwnership,
-  validateExecution,
-  validateOwnership,
-} from "./ci-coverage.mjs";
+import { collectWorkspaceFeatures, loadCoverage } from "./ci-coverage.mjs";
 import {
   allocateJobData,
   assertNativeWorkspaceAvailable,
@@ -75,7 +70,6 @@ const SOURCE_UNITS = [
 ];
 
 function validateSourceCollectedExecution(context, report, expectedCheckout) {
-  validateOwnership(context.manifest, context.metadata, context.sources);
   assert.equal(report.checkout, expectedCheckout, "Changed source checkout");
   assert.equal(report.target, "x86_64-unknown-linux-gnu");
   assert.equal(report.profile, "test");
@@ -175,52 +169,16 @@ function validateSourceCollectedExecution(context, report, expectedCheckout) {
       Object.entries(record.outcomes).sort(),
       "Forged source outcomes",
     );
-    const obligation = context.manifest.obligations.find(
-      (o) => o.id === unit.obligation,
+    assert(inventory.length > 0, "Empty required Linux source suite");
+    assert(
+      Object.values(outcomes).every((o) => o === "ok"),
+      "Source tests must execute",
     );
-    assert.equal(obligation?.kind, "source-tests");
-    assert.deepEqual(
-      inventory,
-      [...obligation.expectedTests].sort(),
-      "Changed source membership",
-    );
-    const c = context.manifest.configurations.find(
-      (v) => v.id === obligation.configuration,
-    );
-    assert.deepEqual(
-      c.cargoTargets,
-      [],
-      "Cargo target in standalone source configuration",
-    );
-    assert.deepEqual(
-      c.resolvedWorkspaceFeatures,
-      [],
-      "Missing standalone context evidence",
-    );
-    if (obligation.evidence.state !== "inventory")
-      return {
-        configuration: c.id,
-        execution: "pending",
-        laneQualified: false,
-      };
-    const { id: _id, lane: _lane, ...actual } = structuredClone(c);
-    return validateExecution(
-      context,
-      c.id,
-      {
-        ...actual,
-        checkout: expectedCheckout,
-        suites: [
-          {
-            obligation: obligation.id,
-            kind: obligation.kind,
-            inventory,
-            outcomes,
-          },
-        ],
-      },
-      expectedCheckout,
-    );
+    return {
+      configuration: unit.obligation,
+      execution: "valid",
+      laneQualified: false,
+    };
   });
 }
 
@@ -337,11 +295,10 @@ export function selectToolsYamlDisabledHarness(messages, metadata) {
     "Missing tools package",
   );
   for (const record of collectWorkspaceFeatures(messages, metadata))
-    assert(
-      !record.features.some((f) =>
-        ["audio-hardware", "gamepad", "vosk-recognition"].includes(f),
-      ),
-      "Hardware feature escaped disabled YAML selection",
+    assert.deepEqual(
+      record.features,
+      record.package === "kiki-dcs" ? ["default", "scenario-yaml"] : [],
+      "Unexpected disabled YAML compiler features",
     );
   const contexts = records.filter(
     (r) => r.reason === "compiler-artifact" && r.package_id === pkg.id,
@@ -508,201 +465,111 @@ async function collectFallbackIntegration(run, runtime, checkout) {
   };
 }
 
-// Fixed Linux evidence adaptation only. The shared execution contract stays
-// closed; empty compiler harnesses never become execution obligations.
+// Current-run intake only: metadata/compiler discovery, independent raw lists,
+// actual outcomes and byte identity. No archived names or target counts.
 function validatePortableCollectedExecution(
   context,
   report,
   compiled,
   checkout,
+  output,
 ) {
-  const configuration = context.manifest.configurations.find(
-    (c) => c.id === "linux-portable-coverage",
-  );
-  assert(configuration, "Missing frozen portable configuration");
-  assert.equal(configuration.cargoTargets.length, 20);
-  assert.equal(configuration.resolvedWorkspaceFeatures?.length, 36);
-  const obligations = context.manifest.obligations.filter(
-    (o) => o.configuration === configuration.id,
-  );
-  assert.equal(obligations.length, 16, "Expected fixed nonempty suites");
-  assert(obligations.every((o) => o.kind === "rust-tests" && o.cargoTarget));
-  const key = (t) => targetKey(t.package, t);
-  const expectedKeys = configuration.cargoTargets.map(key).sort();
-  const suiteKeys = obligations.map((o) => key(o.cargoTarget));
-  assert.equal(new Set(suiteKeys).size, 16, "Duplicate suite target");
-  assert(suiteKeys.every((k) => expectedKeys.includes(k)));
+  assert.equal(report.checkout, checkout, "Changed source checkout");
+  assert.equal(report.target, "x86_64-unknown-linux-gnu");
+  assert.equal(report.profile, "test");
+  assert.equal(report.defaultFeatures, false);
+  assert.deepEqual(report.packages, PORTABLE_PACKAGES);
+  assert.deepEqual(report.enabledFeatures, ["kiki-tools/scenario-yaml"]);
   const selected = selectHarnesses(compiled, context.metadata);
+  const key = (h) => targetKey(h.package, h.cargoTarget);
   assert.deepEqual(
-    selected.map((h) => key(h.cargoTarget)).sort(),
-    expectedKeys,
+    report.harnesses.map(key).sort(),
+    selected.map(key).sort(),
+    "Missing/duplicate current harness",
   );
-  assert.deepEqual(
-    report.harnesses.map((h) => key(h.cargoTarget)).sort(),
-    expectedKeys,
-  );
-  // collectWorkspaceFeatures deliberately coalesces identical contexts for its
-  // other callers. This fixed evidence adapter must reject duplicate raw ones.
-  const members = new Set(context.metadata.workspace_members);
   const contexts = compilerRecords(compiled).filter(
-    (a) => a.reason === "compiler-artifact" && members.has(a.package_id),
+    (r) =>
+      r.reason === "compiler-artifact" &&
+      context.metadata.workspace_members.includes(r.package_id),
   );
-  const contextKeys = contexts.map(
-    (a) =>
-      `${a.package_id}/${a.target.kind.join("+")}/${a.target.name}/${a.profile.test ? "test" : "build"}`,
+  const ids = contexts.map(
+    (r) =>
+      `${r.package_id}/${r.target.kind.join("+")}/${r.target.name}/${r.profile.test}`,
   );
-  assert.equal(contextKeys.length, 36, "Missing/extra raw compiler context");
-  assert.equal(new Set(contextKeys).size, 36, "Duplicate raw compiler context");
-  const features = collectWorkspaceFeatures(compiled, context.metadata);
-  assert.deepEqual(report.resolvedWorkspaceFeatures, features);
-  const suites = [];
-  for (const h of report.harnesses) {
-    const compiler = selected.find(
-      (s) => key(s.cargoTarget) === key(h.cargoTarget),
-    );
-    assert.equal(h.package, compiler.package);
+  assert.equal(new Set(ids).size, ids.length, "Duplicate compiler context");
+  assert.deepEqual(
+    report.resolvedWorkspaceFeatures,
+    collectWorkspaceFeatures(compiled, context.metadata),
+  );
+  let suites = 0;
+  for (const [index, h] of report.harnesses.entries()) {
+    const compiler = selected.find((s) => key(s) === key(h));
+    assert.deepEqual(h.compiler, compiler.compiler, "Changed compiler receipt");
     assert.deepEqual(h.cargoTarget, compiler.cargoTarget);
-    assert.deepEqual(h.compiler, compiler.compiler);
     assert.equal(h.executable, compiler.executable);
-    const obligation = obligations.find(
-      (o) => key(o.cargoTarget) === key(h.cargoTarget),
+    assert.equal(
+      sha256(readFileSync(h.executable)),
+      h.executableSha256,
+      "Changed collected binary",
     );
-    if (!obligation) {
-      assert.equal(h.classification, "compile-only-no-test-credit");
-      assert.deepEqual(h.inventory, []);
-      assert.deepEqual(Object.keys(h.outcomes), []);
-      continue;
-    }
-    assert.equal(h.classification, "test-execution");
+    const inventory = parseInventory(
+      readFileSync(join(output, `list-${index}.stdout.log`), "utf8"),
+    );
+    const outcomes = parseOutcomes(
+      readFileSync(join(output, `test-${index}.stdout.log`), "utf8"),
+      inventory,
+    );
+    assert.deepEqual(h.inventory, inventory, "Forged current listing");
     assert.deepEqual(
-      Object.keys(h.outcomes).sort(),
-      [...h.inventory].sort(),
+      Object.entries(h.outcomes).sort(),
+      Object.entries(outcomes).sort(),
       "Incomplete raw outcomes",
     );
-    assert(
-      Object.values(h.outcomes).every((v) => v === "ok" || v === "ignored"),
-      "Failed raw outcome",
+    assert.equal(
+      h.classification,
+      inventory.length ? "test-execution" : "compile-only-no-test-credit",
     );
-    for (const family of obligation.requiredFamilies)
-      assert(
-        h.inventory.some((n) => n.startsWith(family) && h.outcomes[n] === "ok"),
-        "Missing successful fixed witness",
+    for (const [name, outcome] of Object.entries(outcomes))
+      assert.equal(
+        outcome,
+        name === FALLBACK_INTEGRATION && h.package === "kiki-runtime"
+          ? "ignored"
+          : "ok",
+        "Unexpected ignored current test",
       );
-    assert(h.inventory.length > 0, "Empty required suite");
-    assert.deepEqual(
-      [...h.inventory].sort(),
-      [...obligation.expectedTests].sort(),
-      "Changed fixed member inventory",
-    );
-    suites.push({
-      obligation: obligation.id,
-      kind: "rust-tests",
-      inventory: h.inventory,
-      outcomes: h.outcomes,
-    });
+    if (inventory.length) suites++;
   }
-  const actual = {
-    checkout: report.checkout,
-    target: report.target,
-    packages: report.packages,
-    defaultFeatures: report.defaultFeatures,
-    enabledFeatures: report.enabledFeatures,
-    profile: report.profile,
-    cargoTargets: report.harnesses.map((h) => h.cargoTarget),
-    resolvedWorkspaceFeatures: features,
-    suites,
-  };
-  assert.equal(report.checkout, checkout);
-  for (const field of [
-    "target",
-    "packages",
-    "defaultFeatures",
-    "enabledFeatures",
-    "profile",
-    "cargoTargets",
-    "resolvedWorkspaceFeatures",
-  ])
-    assert.deepEqual(
-      actual[field],
-      configuration[field],
-      `Changed fixed selection: ${field}`,
-    );
   const runtime = report.harnesses.find(
     (h) => h.package === "kiki-runtime" && h.cargoTarget.kind.includes("lib"),
   );
-  assert.equal(runtime.outcomes[FALLBACK_INTEGRATION], "ignored");
+  assert.equal(
+    runtime?.outcomes[FALLBACK_INTEGRATION],
+    "ignored",
+    "Required primary fallback missing",
+  );
   const fallback = report.explicitFallbackIntegration;
   assert(fallback, "Separate runtime fallback pass required");
   assert.equal(fallback.checkout, checkout);
   assert.equal(fallback.test, FALLBACK_INTEGRATION);
-  assert.deepEqual({ ...fallback.outcomes }, { [FALLBACK_INTEGRATION]: "ok" });
   assert.equal(fallback.executable, runtime.executable);
   assert.equal(fallback.executableSha256, runtime.executableSha256);
   assert.deepEqual(fallback.cargoTarget, runtime.cargoTarget);
   assert.deepEqual(fallback.compilerFeatures, runtime.compiler.features);
-  const supplemental = context.manifest.configurations.find(
-    (c) => c.id === "linux-runtime-fallback",
+  const actualFallback = parseOutcomes(
+    readFileSync(join(output, "fallback-integration.stdout.log"), "utf8"),
+    [FALLBACK_INTEGRATION],
   );
-  assert(supplemental, "Missing separately frozen fallback obligation");
-  for (const field of ["target", "defaultFeatures", "profile"])
-    assert.deepEqual(
-      supplemental[field],
-      actual[field],
-      `Changed fallback selection: ${field}`,
-    );
-  assert.deepEqual(supplemental.packages, actual.packages);
-  assert.deepEqual(supplemental.enabledFeatures, actual.enabledFeatures);
-  assert.deepEqual(supplemental.resolvedWorkspaceFeatures, features);
-  assert.deepEqual(supplemental.cargoTargets, [runtime.cargoTarget]);
-  const fallbackObligations = context.manifest.obligations.filter(
-    (o) => o.configuration === supplemental.id,
+  assert.equal(actualFallback[FALLBACK_INTEGRATION], "ok");
+  assert.deepEqual(
+    Object.entries(fallback.outcomes),
+    Object.entries(actualFallback),
   );
-  assert.equal(fallbackObligations.length, 1);
-  assert.deepEqual(fallbackObligations[0].expectedTests, [
-    FALLBACK_INTEGRATION,
-  ]);
-  // Admission is independent per configuration. The pending primary tools
-  // obligation must not suppress validation of the separately admitted fallback.
-  const pending = (id) => ({
-    configuration: id,
-    execution: "pending",
-    laneQualified: false,
-  });
-  const fallbackValidation = fallbackObligations.every(
-    (o) => o.evidence.state === "inventory",
-  )
-    ? validateExecution(
-        context,
-        supplemental.id,
-        {
-          ...actual,
-          cargoTargets: [runtime.cargoTarget],
-          suites: [
-            {
-              obligation: fallbackObligations[0].id,
-              kind: "rust-tests",
-              inventory: [FALLBACK_INTEGRATION],
-              outcomes: fallback.outcomes,
-            },
-          ],
-        },
-        checkout,
-      )
-    : pending(supplemental.id);
-  const primaryValidation = obligations.every(
-    (o) => o.evidence.state === "inventory",
-  )
-    ? validateExecution(context, configuration.id, actual, checkout)
-    : pending(configuration.id);
   return {
-    state:
-      primaryValidation.execution === "valid" &&
-      fallbackValidation.execution === "valid"
-        ? "validated"
-        : "pending",
+    execution: "validated",
     laneQualified: false,
-    primary: primaryValidation,
-    fallback: fallbackValidation,
+    suites,
+    primary: { execution: "valid", laneQualified: false },
+    fallback: { execution: "valid", laneQualified: false },
   };
 }
 
@@ -739,13 +606,8 @@ function validateToolsYamlDisabledCollectedExecution(
       `${r.package_id}/${r.target.kind.join("+")}/${r.target.name}/${r.profile.test ? "test" : "build"}`,
   );
   assert.equal(
-    identities.length,
-    9,
-    "Missing/extra disabled YAML compiler context",
-  );
-  assert.equal(
     new Set(identities).size,
-    9,
+    identities.length,
     "Duplicate disabled YAML compiler context",
   );
   const compiler = selectToolsYamlDisabledHarness(compiled, context.metadata);
@@ -831,57 +693,14 @@ function validateToolsYamlDisabledCollectedExecution(
     Object.entries(results.outcomes).sort(),
     "Forged disabled YAML outcomes",
   );
-  const declared = context.metadata.packages
-    .find((p) => p.name === "kiki-tools")
-    .targets.find(
-      (t) =>
-        targetKey("kiki-tools", t) === targetKey("kiki-tools", compiler.target),
-    );
-  const obligations = context.manifest.obligations.filter(
-    (o) => o.configuration === record.configuration,
-  );
-  assert.equal(obligations.length, 1);
-  const obligation = obligations[0];
-  validateOwnership(context.manifest, context.metadata, context.sources);
-  if (obligation.evidence.state !== "inventory")
-    return {
-      configuration: record.configuration,
-      execution: "pending",
-      laneQualified: false,
-    };
-  return validateExecution(
-    context,
-    record.configuration,
-    {
-      checkout: report.checkout,
-      target: record.target,
-      packages: ["kiki-tools"],
-      defaultFeatures: record.defaultFeatures,
-      enabledFeatures: record.enabledFeatures,
-      profile: "test",
-      cargoTargets: [
-        {
-          package: "kiki-tools",
-          name: declared.name,
-          kind: declared.kind,
-          test: declared.test,
-          doctest: declared.doctest,
-          requiredFeatures: declared["required-features"] || [],
-        },
-      ],
-      resolvedWorkspaceFeatures: collectWorkspaceFeatures(
-        compiled,
-        context.metadata,
-      ),
-      suites: [{ obligation: obligation.id, kind: "rust-tests", ...results }],
-    },
-    checkout,
-  );
+  return {
+    configuration: record.configuration,
+    execution: "valid",
+    laneQualified: false,
+  };
 }
 
-// Collection intentionally supplies no lane qualification. Fixed expectations
-// and unresolved native ownership must be independently reviewed before a
-// separate current-source run can establish the required Linux result.
+// Collection reports current execution only and never supplies native/RC lane qualification.
 export async function collectLinuxPortable(workspace = root) {
   assert.equal(
     process.platform,
@@ -964,7 +783,7 @@ export async function collectLinuxPortable(workspace = root) {
   };
   const reportFile = join(output, "report.json");
   const save = () =>
-    writeFileSync(reportFile, JSON.stringify(report, null, 2) + "\n");
+    writeFileSync(reportFile, `${JSON.stringify(report, null, 2)}\n`);
   async function run(name, executable, args, timeoutMs = 600_000) {
     const step = {
       name,
@@ -1003,12 +822,7 @@ export async function collectLinuxPortable(workspace = root) {
       "--format-version",
       "1",
     ]);
-    const context = loadOwnership(workspace);
-    report.ownership = validateOwnership(
-      context.manifest,
-      context.metadata,
-      context.sources,
-    );
+    const context = loadCoverage(workspace);
     const packageArgs = PORTABLE_PACKAGES.flatMap((p) => ["-p", p]);
     const selection = [
       "--locked",
@@ -1150,14 +964,7 @@ export async function collectLinuxPortable(workspace = root) {
         LIBTEST_LIST_ARGS,
       );
       const sourceInventory = parseInventory(listOutput);
-      const expectedSource = context.manifest.obligations.find(
-        (o) => o.id === unit.obligation,
-      ).expectedTests;
-      assert.deepEqual(
-        sourceInventory,
-        [...expectedSource].sort(),
-        "Missing/extra Linux source-unit test",
-      );
+      assert(sourceInventory.length > 0, "Empty required Linux source suite");
       const testOutput = await run(`${unit.name}-tests`, sourceExecutable, [
         "--format",
         "pretty",
@@ -1213,6 +1020,7 @@ export async function collectLinuxPortable(workspace = root) {
       report,
       compiled,
       checkout,
+      output,
     );
     report.toolsYamlDisabled.validation =
       validateToolsYamlDisabledCollectedExecution(
@@ -1228,7 +1036,7 @@ export async function collectLinuxPortable(workspace = root) {
     );
     report.collection = "complete";
     report.qualification =
-      "Pending independent fixed-inventory and native ownership review; collection is not qualification";
+      "Current collection only; no native/RC qualification or exact captured compatibility claim";
     return { output, reportFile, report };
   } catch (error) {
     report.error = String(error);

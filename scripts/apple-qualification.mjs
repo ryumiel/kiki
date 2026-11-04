@@ -20,22 +20,18 @@ import {
   validateDesktopCoverage,
 } from "./apple-coverage.mjs";
 import { assembleAppleEvidence } from "./apple-lane-evidence.mjs";
-import { loadOwnership, validateAppleLane } from "./ci-coverage.mjs";
+import {
+  APPLE_IGNORED,
+  APPLE_NATIVE_FAMILIES,
+  loadCoverage,
+  validateAppleLane,
+  validateNativeOutcomes,
+} from "./ci-coverage.mjs";
 
 export const MAC_TARGET = "aarch64-apple-darwin";
 export const IOS_TARGET = "aarch64-apple-ios-sim";
-export const NATIVE_FAMILIES = [
-  "client_transport::tests::",
-  "native_media::tests::",
-  "media_policy::tests::",
-  "native_client::tests::",
-];
-export const IGNORED = {
-  "client_transport::client_transport_offline_peer_driver::offline_native_peer_driver":
-    "Executed as an owned child by both full offline journeys",
-  "client_transport::client_transport_live_training_driver::live_desktop_training_driver":
-    "Live cloud/physical CPAL qualification; outside offline CI, revisit with device qualification",
-};
+export const NATIVE_FAMILIES = APPLE_NATIVE_FAMILIES;
+export const IGNORED = APPLE_IGNORED;
 
 export function validateActivation(value) {
   assert(
@@ -244,37 +240,7 @@ export function parseTests(text) {
 }
 
 export function validateNativeResults(inventory, ignored, text) {
-  for (const family of NATIVE_FAMILIES)
-    assert(
-      inventory.some((name) => name.startsWith(family)),
-      `Missing native family ${family}`,
-    );
-  for (const name of ignored) {
-    assert(Object.hasOwn(IGNORED, name), `Unowned ignored test ${name}`);
-    assert(inventory.includes(name), `Unknown ignored identity ${name}`);
-  }
-  const outcomes = new Map();
-  for (const line of text.split(/\r?\n/)) {
-    const match =
-      /^test (\S+)(?: - should panic)? \.\.\. (ok|FAILED|ignored)(?:,.*)?$/.exec(
-        line,
-      );
-    if (!match) continue;
-    assert(!outcomes.has(match[1]), `Duplicate outcome ${match[1]}`);
-    outcomes.set(match[1], match[2]);
-  }
-  assert.equal(
-    outcomes.size,
-    inventory.length,
-    "Missing or unexpected test outcomes",
-  );
-  for (const name of inventory)
-    assert.equal(
-      outcomes.get(name),
-      ignored.includes(name) ? "ignored" : "ok",
-      `Test ${name} did not execute successfully`,
-    );
-  return Object.fromEntries(outcomes);
+  return validateNativeOutcomes(inventory, ignored, text);
 }
 
 export function desktopTestArtifact(text) {
@@ -599,7 +565,7 @@ async function main() {
       "-e",
       "features",
     ]);
-    const ownership = loadOwnership(root);
+    const ownership = loadCoverage(root);
     const compilerMessages = await build(
       "desktopTests",
       "macos-test-build",
@@ -607,9 +573,12 @@ async function main() {
       desktopTestBuildArgs,
     );
     const test = desktopTestArtifact(compilerMessages);
-    const inventory = parseTests(
-      await run("macos-test-inventory", test, ["--list", "--format=terse"]),
-    );
+    const listing = await run("macos-test-inventory", test, [
+      "--list",
+      "--format",
+      "pretty",
+    ]);
+    const inventory = parseTests(listing);
     const ignoredText = await run("macos-ignored-inventory", test, [
       "--list",
       "--ignored",
@@ -618,15 +587,12 @@ async function main() {
     const ignored = ignoredText.includes(": test")
       ? parseTests(ignoredText)
       : [];
-    const outcomes = validateNativeResults(
-      inventory,
-      ignored,
-      await run("macos-tests", test, [
-        "--format=pretty",
-        "--color=never",
-        "--test-threads=1",
-      ]),
-    );
+    const output = await run("macos-tests", test, [
+      "--format=pretty",
+      "--color=never",
+      "--test-threads=1",
+    ]);
+    const outcomes = validateNativeResults(inventory, ignored, output);
     report.desktopCoverage = validateDesktopCoverage(
       ownership,
       {
@@ -635,6 +601,8 @@ async function main() {
         checkout: report.checkout,
         inventory,
         outcomes,
+        listing,
+        output,
       },
       process.env.APPLE_EXPECTED_CHECKOUT,
     );

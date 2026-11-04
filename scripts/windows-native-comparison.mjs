@@ -530,12 +530,6 @@ export async function collectWindows(mode, output, expectedCheckout) {
     const selection = JSON.parse(selectionBytes);
     assert.equal(selection.version, 1);
     report.selectionSha256 = hash(selectionBytes);
-    for (const witness of selection.witnesses)
-      assert.equal(
-        digestFile(join(root, witness.sourcePath)),
-        witness.sourceSha256,
-        `Native source changed: ${witness.sourcePath}`,
-      );
     const metadata = JSON.parse(
       await run(
         "metadata",

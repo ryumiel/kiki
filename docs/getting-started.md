@@ -446,11 +446,11 @@ features through Cargo's additive dependency resolution; inspect the resolved
 selection and use the [coverage guard](ci/pipeline-architecture.md#coverage-evidence-validation)
 for the declared lane obligations.
 
-The manifest's accepted historical Linux inventories are fixed expectations,
-not current execution evidence. The complete primary selection still includes
-the pending 148-member tools library and captured compatibility; it cannot be
-replaced by a 15-suite subset. Keep Windows coverage until separately accepted
-current execution satisfies the full declared obligations.
+Current Cargo metadata, executable discovery and complete outcomes drive portable
+collection; no archived member/count list needs refresh. The collector keeps
+YAML-enabled/disabled and same-binary fallback assertions, reports collection only,
+and cannot establish unverified captured compatibility or native/RC qualification.
+Retain Windows responsibilities until a specific current replacement is accepted.
 
 ### Terminal 2: Rio
 

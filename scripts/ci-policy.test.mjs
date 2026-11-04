@@ -996,11 +996,11 @@ test("required contract lane runs coverage ownership and negative guard regressi
     .split(/\n {2}[a-z][a-z-]*:/)[0];
   assert.match(
     contract,
-    /name: Prepare locked dependencies for the offline Linux feature check\n {8}working-directory: \.\n {8}run: cargo fetch --locked\n\n {6}- name: Validate platform coverage ownership/,
+    /name: Prepare locked dependencies for the offline Linux feature check\n {8}working-directory: \.\n {8}run: cargo fetch --locked\n\n {6}- name: Validate active platform coverage policy/,
   );
   assert.match(
     contract,
-    /name: Validate platform coverage ownership\n {8}working-directory: \.\n {8}run: \|\n {10}node scripts\/ci-coverage\.mjs ownership\n {10}node --test scripts\/ci-coverage\.test\.mjs/,
+    /name: Validate active platform coverage policy\n {8}working-directory: \.\n {8}run: \|\n {10}node scripts\/ci-coverage\.mjs policy\n {10}node --test scripts\/ci-coverage\.test\.mjs/,
   );
   assert(CODE_JOBS.includes("contract-validation"));
   const needs = needsFor(["scripts/ci-coverage.mjs"]);
@@ -1041,10 +1041,10 @@ test("browser harness qualification is manual while real scenarios stay routine"
   const [routine, qualification] = workflow.split(
     "      - name: Qualify failure propagation and owned endpoint lifecycle\n",
   );
-  assert.match(routine, /  workflow_dispatch:/);
-  assert.match(routine, /    continue-on-error: true/);
+  assert.match(routine, / {2}workflow_dispatch:/);
+  assert.match(routine, / {4}continue-on-error: true/);
   assert.match(routine, /run: node scripts\/check-desktop-e2e-inventory.mjs/);
-  assert.match(routine, /        shell: bash/);
+  assert.match(routine, / {8}shell: bash/);
   assert.match(
     routine,
     /npm --prefix desktop run test:e2e:browser 2>&1 \| tee desktop\/test-results\/browser-run.log/,
@@ -1052,9 +1052,9 @@ test("browser harness qualification is manual while real scenarios stay routine"
   assert.doesNotMatch(routine, /\bif:|--repeat-each/);
   assert.match(
     qualification,
-    /^        if: \$\{\{ success\(\) && github.event_name == 'workflow_dispatch' \}\}\n        run: node scripts\/qualify-desktop-browser.mjs/m,
+    /^ {8}if: \$\{\{ success\(\) && github.event_name == 'workflow_dispatch' \}\}\n {8}run: node scripts\/qualify-desktop-browser.mjs/m,
   );
-  assert.match(qualification, /        if: always\(\)/);
+  assert.match(qualification, / {8}if: always\(\)/);
 });
 
 test("desktop build owns type checking and failures block Code Gate", () => {
@@ -1099,7 +1099,7 @@ test("ordinary Rust migration preserves full local Windows validation", () => {
     .split("  unified-state-fixture:\n")[0];
   assert.match(
     windows,
-    /^        run: cargo test --locked -p kiki-core --verbose$/m,
+    /^ {8}run: cargo test --locked -p kiki-core --verbose$/m,
   );
   assert.doesNotMatch(
     windows,
@@ -1161,7 +1161,7 @@ test("ordinary OpenXR smoke keeps the per-binary witness and diagnostics", () =>
     /powershell.exe -NoProfile -NonInteractive -File scripts\/openxr-smoke.windows.test.ps1 -BinaryOnly\n/,
   );
   assert.match(smoke, /if \(\$LASTEXITCODE -ne 0\) \{ throw/);
-  assert.doesNotMatch(smoke, /\n        if:/);
+  assert.doesNotMatch(smoke, /\n {8}if:/);
   const upload = ci
     .split("      - name: Upload OpenXR smoke logs\n")[1]
     .split(/\n {6}- /)[0];

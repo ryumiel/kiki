@@ -1,7 +1,6 @@
 {
   "version": 1,
-  "basis": "Source-reviewed selection; actual Windows inventory and accepted Linux mapping remain separate. Never implies retirement.",
-  "sourceBasis": "d6f693d2f68e7436695130f6db343649601904ca",
+  "basis": "Active named native behavior and feature requirements; current Windows discovery/comparison remains separate and does not imply Linux replacement or retirement.",
   "target": "x86_64-pc-windows-msvc",
   "focusedPackages": [
     "kiki-core",
@@ -48,11 +47,10 @@
       "kind": "test",
       "target": "directwrite_png",
       "sourcePath": "crates/kiki-vr-compositor/tests/directwrite_png.rs",
-      "sourceSha256": "66b58157963158281113478f15beb45a5047f7c20057b6ba1753358984950210",
       "expectedRequiredWitnesses": [
         "windows_spike::directwrite_renders_hello_vr_png"
       ],
-      "basis": "fixed source-derived witnesses; NOT Windows-discovered complete inventory or execution proof",
+      "basis": "Required native behavior assertions, independently discovered and executed on the current Windows binary; not a historical membership baseline",
       "requiredOutcome": "all witnesses discovered as nonignored tests and executed ok in both selections"
     },
     {
@@ -60,7 +58,6 @@
       "kind": "test",
       "target": "integration",
       "sourcePath": "crates/kiki-vr-compositor/tests/integration.rs",
-      "sourceSha256": "0ae90c3cefd9e5d24b93ebe8de28fdb57a11f36ba24c4114b7afcb416c4a9c87",
       "expectedRequiredWitnesses": [
         "producer_consumer_roundtrip::integration_full_roundtrip_subtitle_comms_checklist",
         "producer_consumer_roundtrip::integration_atlas_pixel_checksum_matches",
@@ -68,7 +65,7 @@
         "producer_consumer_roundtrip::integration_layout_latest_write_wins",
         "producer_consumer_roundtrip::integration_consumer_fails_after_producer_dropped"
       ],
-      "basis": "fixed source-derived witnesses; NOT Windows-discovered complete inventory or execution proof",
+      "basis": "Required native behavior assertions, independently discovered and executed on the current Windows binary; not a historical membership baseline",
       "requiredOutcome": "all witnesses discovered as nonignored tests and executed ok in both selections"
     },
     {
@@ -76,7 +73,6 @@
       "kind": "lib",
       "target": "kiki_vr_compositor",
       "sourcePath": "crates/kiki-vr-compositor/src/shmem.rs",
-      "sourceSha256": "b3c87f654e41c8678a87223c4193b9e0ebedd0772d7302e72ce9cb6580359038",
       "expectedRequiredWitnesses": [
         "shmem::tests::shmem_producer_creates_and_consumer_opens",
         "shmem::tests::shmem_consumer_fails_without_producer",
@@ -90,7 +86,7 @@
         "shmem::tests::shmem_dual_role_reservations_still_allow_progress",
         "shmem::tests::shmem_drop_cleans_up_handles"
       ],
-      "basis": "fixed source-derived witnesses; NOT Windows-discovered complete inventory or execution proof",
+      "basis": "Required native behavior assertions, independently discovered and executed on the current Windows binary; not a historical membership baseline",
       "requiredOutcome": "all witnesses discovered as nonignored tests and executed ok in both selections"
     },
     {
@@ -98,12 +94,11 @@
       "kind": "lib",
       "target": "kiki_vr_compositor",
       "sourcePath": "crates/kiki-vr-compositor/src/atlas.rs",
-      "sourceSha256": "50a3a09766e1736f187557e1d7c0ce5dfd2fdbc24feddb634ff085c126d77d53",
       "expectedRequiredWitnesses": [
         "atlas::tests::atlas_renders_all_widget_types_to_png",
         "atlas::tests::styled_default_produces_non_empty_rects"
       ],
-      "basis": "fixed source-derived witnesses; NOT Windows-discovered complete inventory or execution proof",
+      "basis": "Required native behavior assertions, independently discovered and executed on the current Windows binary; not a historical membership baseline",
       "requiredOutcome": "all witnesses discovered as nonignored tests and executed ok in both selections"
     },
     {
@@ -111,13 +106,12 @@
       "kind": "lib",
       "target": "kiki_runtime",
       "sourcePath": "crates/kiki-runtime/src/supervisor/process.rs",
-      "sourceSha256": "7ef409182da7cce660c717114fe91740d8b90b3d360ea4ea6b8d31b24933470c",
       "expectedRequiredWitnesses": [
         "supervisor::process::tests::test_cleanup_failed_managed_start_recovers_poisoned_locks",
         "supervisor::process::tests::test_start_rio_spawn_failure_resets_state_and_status",
         "supervisor::process::tests::test_stop_rio_recovers_poisoned_cleanup_locks"
       ],
-      "basis": "fixed source-derived witnesses; NOT Windows-discovered complete inventory or execution proof",
+      "basis": "Required native behavior assertions, independently discovered and executed on the current Windows binary; not a historical membership baseline",
       "requiredOutcome": "all witnesses discovered as nonignored tests and executed ok in both selections"
     },
     {
@@ -125,7 +119,6 @@
       "kind": "test",
       "target": "speech_integration",
       "sourcePath": "crates/kiki-runtime/tests/speech_integration.rs",
-      "sourceSha256": "9cb99a1dc3cfbe83a4a8d92c66955d00bd58c90932fee2aee4537b3c32a1d457",
       "expectedRequiredWitnesses": [
         "vosk_integration::f14_atc_role_wav_uses_live_radio_grammar_and_recipient",
         "vosk_integration::vosk_integration_atc_phrase",
@@ -161,7 +154,7 @@
         "vosk_integration::vosk_e2e_wav_to_dispatch_atc",
         "vosk_integration::vosk_e2e_wav_to_dispatch_carrier"
       ],
-      "basis": "fixed source-derived witnesses; NOT Windows-discovered complete inventory or execution proof",
+      "basis": "Required native behavior assertions, independently discovered and executed on the current Windows binary; not a historical membership baseline",
       "requiredOutcome": "all witnesses discovered as nonignored tests and executed ok in both selections"
     },
     {
@@ -169,11 +162,10 @@
       "kind": "lib",
       "target": "kiki_core",
       "sourcePath": "crates/kiki-core/src/paths.rs",
-      "sourceSha256": "d06ee7adda664dc51b46b8cbb20537995f76118e2ba5e37dd0eb876e9a96dd31",
       "expectedRequiredWitnesses": [
         "paths::tests::resolves_platform_installed_fallback"
       ],
-      "basis": "fixed source-derived witnesses; NOT Windows-discovered complete inventory or execution proof",
+      "basis": "Required native behavior assertions, independently discovered and executed on the current Windows binary; not a historical membership baseline",
       "requiredOutcome": "all witnesses discovered as nonignored tests and executed ok in both selections"
     },
     {
@@ -181,13 +173,12 @@
       "kind": "lib",
       "target": "kiki_tools",
       "sourcePath": "crates/kiki-tools/src/patcher/detection.rs",
-      "sourceSha256": "7b17c7adb0d4bd7d2c998f25856aacf60a4430ecca64e070329a3ed60506d7ed",
       "expectedRequiredWitnesses": [
         "patcher::detection::tests::saved_games_base_uses_userprofile",
         "patcher::detection::tests::first_existing_installation_prefers_candidate_order",
         "patcher::detection::tests::default_install_candidates_prefer_openbeta_first"
       ],
-      "basis": "fixed source-derived witnesses; NOT Windows-discovered complete inventory or execution proof",
+      "basis": "Required native behavior assertions, independently discovered and executed on the current Windows binary; not a historical membership baseline",
       "requiredOutcome": "all witnesses discovered as nonignored tests and executed ok in both selections"
     },
     {
@@ -195,13 +186,12 @@
       "kind": "lib",
       "target": "kiki_vr",
       "sourcePath": "crates/kiki-vr/src/vr_bridge.rs",
-      "sourceSha256": "42e011e1d51ce9d834ea88bce85d46ff56cbb8615aaeb26fd2c48a09620fbe69",
       "expectedRequiredWitnesses": [
         "vr_bridge::tests::update_settings_preserves_publisher",
         "vr_bridge::tests::update_layout_only_writes_visibility_without_atlas",
         "vr_bridge::tests::tick_transitions_expired_to_dismissing_not_immediate_remove"
       ],
-      "basis": "fixed source-derived witnesses; NOT Windows-discovered complete inventory or execution proof",
+      "basis": "Required native behavior assertions, independently discovered and executed on the current Windows binary; not a historical membership baseline",
       "requiredOutcome": "all witnesses discovered as nonignored tests and executed ok in both selections"
     },
     {
@@ -209,13 +199,12 @@
       "kind": "bin",
       "target": "kiki-headless",
       "sourcePath": "crates/kiki-headless/src/main.rs",
-      "sourceSha256": "69743327c3a7c422fc3e504f7bdd945e5f7f6087c83e983eb0a1db7b3f142a4e",
       "expectedRequiredWitnesses": [
         "tests::normal_lifecycle_supports_sync_blocking_and_async_wait",
         "tests::startup_failure_propagates_without_waiting",
         "tests::simulation_dispatch_awaits_each_scenario_without_normal_services"
       ],
-      "basis": "fixed source-derived witnesses; NOT Windows-discovered complete inventory or execution proof",
+      "basis": "Required native behavior assertions, independently discovered and executed on the current Windows binary; not a historical membership baseline",
       "requiredOutcome": "all witnesses discovered as nonignored tests and executed ok in both selections"
     },
     {
@@ -223,12 +212,11 @@
       "kind": "bin",
       "target": "kiki-desktop",
       "sourcePath": "crates/kiki-desktop/src/bootstrap.rs",
-      "sourceSha256": "35a7bd0a304172ea4bb661b5f571ff4843ee40581649e78202b079dd8cd98881",
       "expectedRequiredWitnesses": [
         "bootstrap::tests::missing_defaults_and_invalid_values_fail_closed",
         "bootstrap::tests::save_requires_restart_and_reloads_fresh_mode"
       ],
-      "basis": "fixed source-derived witnesses; NOT Windows-discovered complete inventory or execution proof",
+      "basis": "Required native behavior assertions, independently discovered and executed on the current Windows binary; not a historical membership baseline",
       "requiredOutcome": "all witnesses discovered as nonignored tests and executed ok in both selections"
     }
   ],

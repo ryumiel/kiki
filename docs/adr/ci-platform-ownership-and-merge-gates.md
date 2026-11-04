@@ -23,8 +23,9 @@ triage and reporting are defined only by the
 
 ### Platform and application ownership
 
-The implementation manifest enumerates exact package, target, feature and test
-identities; the table assigns responsibility rather than replacing that inventory.
+The active build policy records platform/product selections and required features.
+Cargo metadata and current executables supply test discovery; the table assigns
+behavior responsibilities without freezing test-name inventories.
 
 | Owner | Required behavior and applications | Limits |
 | --- | --- | --- |
@@ -34,26 +35,29 @@ identities; the table assigns responsibility rather than replacing that inventor
 | Frontend (#389/#390) | Rio build/tests and desktop Vite/TypeScript build/tests on Linux; scenario-by-scenario portable browser classification | Existing native E2E remains advisory until individually qualified and explicitly promoted |
 | Release (#391) | Clean Windows x86_64 native desktop/CLI/headless and applicable VR/OpenXR artifacts; macOS ARM64 app/CLI/headless; unsigned ARM64 iOS Simulator app/library-test builds, with offline smokes where executable | Explicit manual/RC qualification only, with candidate-bound diagnostics. Linux portable Core/CLI/headless release artifacts are orchestrated by #391 with explicit no-default-features and actual normal offline smokes. Full Linux GUI, physical iOS and distribution are outside this batch; Intel Mac remains unsupported under the getting-started guide |
 
-The manifest must cover every workspace member and every native conditional behavior, including Linux-specific desktop source: assign applicable portable/unit compile/test responsibility, or explicit reviewable exclusion with rationale and follow-up. Actual Linux Tauri tray registration, window visibility/focus and D-Bus GUI effects are explicitly outside #385 portable qualification. The exclusion binds the exact Linux main initialization region and complete source identity, owner, reason and revisit condition; changed or additional behavior requires renewed review. Existing platform assertions and filesystem-only bootstrap tests remain required and prove only their own boundaries. Additional production startup-helper extraction solely for CI accounting is deferred. Supported Windows/Apple native obligations remain unchanged. Hardware-dependent tests are explicit exclusions with owner, reason, alternative evidence and revisit trigger; ignored tests remain visible and cannot silently become passing obligations.
+Actual Linux Tauri tray registration, window visibility/focus and D-Bus GUI effects remain outside portable qualification. Existing platform assertions and filesystem-only bootstrap tests prove their own boundaries; supported Windows/Apple native obligations remain unchanged. Review source changes for lost assertions, newly unsupported behavior and feature responsibilities. Fixed source/region hashes and exhaustive cfg/source-owner ledgers are not required. Removing those alarms transfers historical test-removal and excluded-file scope review to code review; current execution does not prove those changes harmless.
 
 ### Lane inventory and retirement
 
-Issue #385 owns the machine-readable manifest and guard implementation; #386/#387 contribute native inventory and proof. Each obligation records stable identity, owning lane, package, target triple, default-feature policy, enabled features, Cargo target kind/name or external application suite, execution/build classification, expected exact test identities or validated suite membership, cfg/prerequisites and explicit exclusions. Record resolved feature configuration, command/profile and evidence source. Reject unknown keys/invalid or empty required values, duplicate conflicting ownership and unjustified exclusions. Multiple platform executions may cover one shared behavior, but each required native behavior has one accountable lane owner.
+Discover current applicable Cargo targets from locked metadata and actual compiler records. Independently list each emitted executable before its execution and compare complete outcomes with that listing. Newly added tests run without updating checked-in names or counts. Missing/duplicate current harnesses, incomplete outcomes, failures, unowned ignores and unexpectedly empty required behavior suites fail. Empty harnesses receive compile-only credit, not execution credit. Never derive the expected current listing from successful execution output.
 
-Validate workspace packages, Cargo targets and features against locked Cargo metadata for each target/configuration; include transitive feature resolution. Inventory actual tests with the matching executable/test harness and compare their identities and outcomes, not only counts or textual filters. Initial platform inventory collection is preparation: review it into fixed expectations before a separate current-source qualification. Never seed expectations from the same run being judged. Rust cfg discovery alone cannot prove semantic coverage: reviewer maps source/native behaviors to these obligations. Non-Rust suites/builds require explicit executable evidence. Fail if a new workspace member is unassigned, an expected suite/test disappears, a native target/feature owner is absent, or selected native execution is unexpectedly empty. Negative fixtures must exercise those failures plus invalid exclusions and placeholder-only coverage.
+Retire migration-time test names/counts, imported inventory provenance and selection digests, pending-inventory promotion and the Apple historical supplement. They are not prerequisites for current product execution. Retain explicit product/target/default-feature and optional-feature selections, native behavior families, justified ignored tests and required output roles. Validate current compiler/feature/configuration evidence rather than a frozen list of every compiler context. Known hardware/live-service exclusions retain their reason and revisit condition; ignored tests cannot silently become passing execution.
 
-Before omitting a portable Windows test invocation from ordinary CI, map its actual target, test names/assertions and default features to passing required Linux execution on the same candidate. Reuse existing inventory and still-applicable baseline results; a separate full baseline/carrier, whole-primary qualification or captured snapshot is not a blanket prerequisite for an independent cohort. Retained Windows native/default-feature tests and existing build/smoke obligations must still pass. Mixed or unproven cases remain on Windows. #385/#386 accept the specific replacement through normal CI; captured acceptance holds only its affected checks and #392 cache results are irrelevant. These exclusions are CI-only: full local Windows workspace tests and comprehensive local validation remain available unchanged.
+The same retirement applies when a shared release validator previously invoked the historical gates. Preserve actual release jobs, activation/authorization, receipt formats, current candidate/compiler/output integrity, real tests/builds/journeys/lifecycles and owned cleanup. Delete only regression cases whose sole purpose was enforcing the retired bookkeeping; preserve failures for the retained current-run guarantees. No replacement inventory framework or release redesign follows.
+
+Before omitting a portable Windows test invocation from ordinary CI, map its actual target, test names/assertions and default features to passing required Linux execution on the same candidate. Use current discovery and still-applicable baseline results; a separate full baseline/carrier, whole-primary qualification or captured snapshot is not a blanket prerequisite for an independent cohort. Retained Windows native/default-feature tests and existing build/smoke obligations must still pass. Mixed or unproven cases remain on Windows. #385/#386 accept the specific replacement through normal CI; captured acceptance holds only its affected checks and #392 cache results are irrelevant. These exclusions are CI-only: full local Windows workspace tests and comprehensive local validation remain available unchanged.
 
 Ordinary Windows CI runs the complete normal-default `kiki-core` suite,
 including doctests, while Linux retains its complete core selection. This
 bounded duplication avoids namespace filters and their dedicated inventory
 validator, and automatically includes newly added Windows core tests. The
 other accepted portable package exclusions remain unchanged. This decision
-does not retire shared coverage inventory or native qualification checks.
+preserves current discovery and native qualification checks without a historical
+coverage ledger.
 
 ### Gate selection and results
 
-Standalone source-test configurations with no Cargo targets may record an explicit empty resolved-context array. Full locked workspace metadata and ownership remain mandatory. Authenticate the actual source/harness against the selected checkout, declared compiler/target, executable bytes and complete raw listings/outcomes. Null, missing or forged evidence fails; Cargo test/build and mixed configurations retain nonempty compiler-context requirements. Collection and controller tests cannot promote pending inventory or establish native qualification.
+Standalone source tests may compile directly with rustc rather than Cargo. Authenticate source and harness against the selected checkout, declared compiler/target, executable bytes and complete raw listings/outcomes. Missing, changed or forged current evidence fails. The collector retains actual YAML-enabled/disabled tests, the exact ignored runtime fallback on the same executable, source suites, lifecycles and simulation. It remains collection-only and cannot establish native/RC qualification or otherwise unverified captured compatibility.
 
 The fixed check display names are `Code Gate` and `Documentation Gate`, unique across workflows. Both workflows remain eligible on every PR and default-branch push, including documentation-only changes; no workflow-level path filter hides either result. No merge queue is currently claimed. If introduced, merge_group support and its revision semantics are qualified before enablement.
 
@@ -104,8 +108,7 @@ Full Apple qualification and Windows native desktop E2E run only on an explicit
 manual request or explicit release-candidate request, through independent
 entrypoints. They never run automatically on PRs, pushes or recurring schedules.
 Ordinary Code Gate requires the Linux replacements and retained Windows
-checks together, alongside portable and focused native obligations under the
-coverage inventory. Ordinary migration does not require full qualification. Omitted heavy work supplies neither Code Gate failure nor
+checks together, alongside current portable and focused native behavior checks. Ordinary migration does not require full qualification. Omitted heavy work supplies neither Code Gate failure nor
 native-success evidence. Manual entrypoint availability alone does not establish
 current-source native execution or RC clean Release qualification.
 
@@ -168,9 +171,8 @@ is available or qualification has passed.
 
 The [CI architecture](../ci/pipeline-architecture.md#platform-migration-contract)
 tracks the implementation boundary. Each implementing change updates its owning
-operating documentation and executable inventory together. The inventory and
-coverage guard realize and verify this decision; they do not create a second
-policy owner. Public runtime IPC/schema changes are outside this decision.
+operating documentation and active validation together. The current-run validators
+realize this decision; they do not create a second policy owner. Public runtime IPC/schema changes are outside this decision.
 
 Release qualification provides persistent explicit manual/RC clean build and
 offline artifact smoke entrypoints. No recurring heavy schedule is authorized. Cache experiments remain
