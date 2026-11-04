@@ -78,7 +78,7 @@ The installed **JESTER set commands** manual
 prefixes such as `t` or `a` are not floating-point values. The TACAN system
 chapter states 126 channels in each band; the ARC-182 chapter states 30 presets.
 
-CLI flags and examples live in [kiki-tools](../../crates/kiki-tools/README.md#jester-channel-tuning).
+CLI flags and examples live in [the Jester tuning CLI runbook](../tools/kiki-cli-jester-tuning.md).
 The [shared encoder](../../crates/kiki-dcs/src/vaicom/jester/tuning.rs) validates
 and encodes both CLI and normal runtime actions. Core still resolves runtime
 mappings from the aircraft catalog; Rio passes semantic channel/band/mode fields.

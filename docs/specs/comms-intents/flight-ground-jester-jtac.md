@@ -92,7 +92,7 @@ The [aircraft catalog](../../../contracts/aircraft/f-14/commands.json) and
 [schema](../../../contracts/schemas/aircraft-commands.schema.json) own execution
 metadata. The [intent catalog](../../../contracts/intents/f-14/jester.json) owns
 IDs and phrases; [Core–Rio IPC](../../ipc/core-rio.md) explains the request.
-[CLI guidance](../../../crates/kiki-tools/README.md#jester-channel-tuning) owns
+[CLI guidance](../../tools/kiki-cli-jester-tuning.md) owns
 operator flags and defaults.
 
 Acceptance checks cover radio presets 1, 15 and 30; TACAN channels 1, 8, 63 and
