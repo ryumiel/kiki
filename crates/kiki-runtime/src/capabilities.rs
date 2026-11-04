@@ -109,6 +109,39 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_carrier_intents_remain_visible_but_not_callable() {
+        let bridge = make_bridge();
+        let mut ctx = validation_ctx(FlightPhase::Approach);
+        ctx.recipients_on_active_freq = vec![("Stennis".into(), "Carrier".into())];
+        ctx.all_recipients = vec![("Stennis".into(), "Carrier".into(), Some(251_000))];
+
+        for filter in [None, Some(RecipientClass::Carrier)] {
+            let entries = resolve_capabilities(bridge.catalog(), &ctx, &bridge, filter);
+            // The carrier radio context is usable for a mapped command.
+            assert_eq!(
+                entry_reason(&entries, "COMMS.CARRIER_COMMENCING"),
+                (true, None)
+            );
+            for id in [
+                "COMMS.CARRIER_BOLTER",
+                "COMMS.CARRIER_WAVEOFF",
+                "COMMS.CARRIER_DECLARE_EMERGENCY",
+                "COMMS.CARRIER_REQUEST_TAXI_TO_CAT",
+            ] {
+                let entry = entries.iter().find(|entry| entry.id == id).unwrap();
+                assert_eq!(entry.kind, "comms");
+                assert_eq!(entry.recipient_class, Some(RecipientClass::Carrier));
+                assert_eq!(
+                    entry.routing_category,
+                    Some(kiki_core::routing::RoutingCategory::Carrier)
+                );
+                assert!(!entry.callable, "{id}");
+                assert_eq!(entry.blocked_reason.as_deref(), Some("NOT_IMPLEMENTED"));
+            }
+        }
+    }
+
+    #[test]
     fn capability_snapshot_reflects_phase_gating_from_tool_bridge() {
         let bridge = make_bridge();
         let catalog = bridge.catalog();
