@@ -163,7 +163,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p target/ci/linux-collection-carrier
-          printf '%s\n' 'Collection only; laneQualified:false.' 'Bootstrap filesystem-read decision only; full BootstrapState remains desktop test coverage.' 'Separate reviewed fixed-inventory qualification remains required.' > target/ci/linux-collection-carrier/boundary.txt
+          printf '%s\n' 'Collection only; laneQualified:false.' 'Bootstrap filesystem-read decision only; full BootstrapState remains desktop test coverage.' 'No native/RC qualification or exact captured compatibility claim.' > target/ci/linux-collection-carrier/boundary.txt
           date -u +%Y-%m-%dT%H:%M:%SZ > target/ci/linux-collection-carrier/finished-at.txt
           df -h . /tmp > target/ci/linux-collection-carrier/disk-after.txt
       - name: Retain collection reports and raw diagnostics

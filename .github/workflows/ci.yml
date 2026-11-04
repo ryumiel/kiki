@@ -133,14 +133,19 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p target/ci
+          cargo test --locked -p kiki-api -p kiki-dcs -p kiki-test-util -p kiki-core --no-run --message-format=json 2>&1 | tee target/ci/linux-rust-build.log
+          node scripts/ci-coverage.mjs ordinary-linux-list target/ci/linux-rust-build.log target/ci/linux-rust-discovery.json
           cargo test --locked -p kiki-api -p kiki-dcs -p kiki-test-util -p kiki-core --verbose --message-format=json 2>&1 | tee target/ci/linux-rust.log
-          node scripts/ci-coverage.mjs ordinary-linux target/ci/linux-rust.log
+          node scripts/ci-coverage.mjs ordinary-linux target/ci/linux-rust.log target/ci/linux-rust-discovery.json
       - name: Retain ordinary Rust diagnostics
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: linux-rust-${{ github.run_id }}-${{ github.run_attempt }}
-          path: target/ci/linux-rust.log
+          path: |
+            target/ci/linux-rust.log
+            target/ci/linux-rust-build.log
+            target/ci/linux-rust-discovery.json
           if-no-files-found: error
           retention-days: 7
       - name: Observe compiler cache activity
@@ -539,10 +544,10 @@ jobs:
         working-directory: .
         run: cargo fetch --locked
 
-      - name: Validate platform coverage ownership
+      - name: Validate active platform coverage policy
         working-directory: .
         run: |
-          node scripts/ci-coverage.mjs ownership
+          node scripts/ci-coverage.mjs policy
           node --test scripts/ci-coverage.test.mjs
 
       - name: Test codegen suites

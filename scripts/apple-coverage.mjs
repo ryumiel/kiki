@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { collectWorkspaceFeatures, validateExecution } from "./ci-coverage.mjs";
+import {
+  collectWorkspaceFeatures,
+  validateDesktopExecution,
+} from "./ci-coverage.mjs";
 
 // These are the arguments actually passed to Cargo, independently of ownership
 // expectations. Keep the explicit target even on an ARM64 macOS host.
@@ -18,7 +21,15 @@ export const desktopTestBuildArgs = Object.freeze([
 ]);
 
 export function validateDesktopCoverage(context, evidence, expectedCheckout) {
-  const { args, compilerMessages, checkout, inventory, outcomes } = evidence;
+  const {
+    args,
+    compilerMessages,
+    checkout,
+    inventory,
+    outcomes,
+    listing,
+    output,
+  } = evidence;
   assert.deepEqual(
     args,
     desktopTestBuildArgs,
@@ -56,6 +67,21 @@ export function validateDesktopCoverage(context, evidence, expectedCheckout) {
       JSON.stringify(t.kind) === JSON.stringify(artifact.target.kind),
   );
   assert(target, "Compiler target missing from actual metadata");
+  assert.equal(
+    artifact.target.test,
+    target.test,
+    "Compiler test policy differs from metadata",
+  );
+  assert.equal(
+    artifact.target.doctest,
+    target.doctest,
+    "Compiler doctest policy differs from metadata",
+  );
+  assert.deepEqual(
+    artifact.target["required-features"] ?? [],
+    target["required-features"] ?? [],
+    "Compiler required features differ from metadata",
+  );
   const actual = {
     checkout,
     target: args[args.indexOf("--target") + 1],
@@ -83,16 +109,13 @@ export function validateDesktopCoverage(context, evidence, expectedCheckout) {
         kind: "rust-tests",
         inventory,
         outcomes,
+        listing,
+        output,
       },
     ],
   };
   return {
     actual,
-    guard: validateExecution(
-      context,
-      "apple-macos-desktop-tests",
-      actual,
-      expectedCheckout,
-    ),
+    guard: validateDesktopExecution(context, actual, expectedCheckout),
   };
 }

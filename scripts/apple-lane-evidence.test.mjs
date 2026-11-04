@@ -10,44 +10,25 @@ import {
   appleBuildReceipt,
   assembleAppleEvidence,
 } from "./apple-lane-evidence.mjs";
-import { loadOwnership, validateAppleLane } from "./ci-coverage.mjs";
+import { loadCoverage, validateAppleLane } from "./ci-coverage.mjs";
 
 const fixture = JSON.parse(
   readFileSync(
     new URL("./fixtures/apple-desktop-coverage.json", import.meta.url),
   ),
 );
-// Explicit synthetic variant for the approved tools feature forwarding. Keep
-// the historical source fixture bytes unchanged; this models new feature labels
-// and never relabels historical native evidence as a current compilation.
-for (const a of fixture.compilerArtifacts) {
-  if (a.package === "kiki-tools")
-    a.features = [
-      "audio-hardware",
-      "default",
-      "gamepad",
-      "scenario-yaml",
-      "vosk-recognition",
-    ];
-}
-
 const journey = JSON.parse(
   readFileSync(
     new URL("./fixtures/apple-journey-output.json", import.meta.url),
   ),
 );
-// Synthetic current-source membership; historical fixture stays unchanged.
-const mediaAddition =
-  "native_media::tests::raw_packet_queue_reports_loss_when_worker_is_held";
-fixture.inventory.push(mediaAddition);
-fixture.outcomes[mediaAddition] = "ok";
 const checkout = "a".repeat(40),
   host = "aarch64-apple-darwin";
 const result = () => ({ code: 0, signal: null, ownedGroupAbsent: true });
 // Synthetic compiler variants exercise the producer-to-real-guard boundary.
 // They never serve as expected production selections or native qualification.
 function inputs() {
-  const context = loadOwnership();
+  const context = loadCoverage();
   const desktop = context.metadata.packages.find(
     (p) => p.name === "kiki-desktop",
   );
@@ -146,6 +127,8 @@ function inputs() {
       checkout,
       inventory: fixture.inventory,
       outcomes: fixture.outcomes,
+      listing: fixture.listing,
+      output: fixture.output,
     },
     checkout,
   );

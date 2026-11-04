@@ -5,36 +5,17 @@ import {
   desktopTestBuildArgs,
   validateDesktopCoverage,
 } from "./apple-coverage.mjs";
-import { loadOwnership } from "./ci-coverage.mjs";
+import { loadCoverage } from "./ci-coverage.mjs";
 
-const context = loadOwnership();
-// Independent frozen producer evidence, never generated from ci-lanes.json.
+const context = loadCoverage();
+// Synthetic compiler and independent list/outcome data; no native claim.
 const fixture = JSON.parse(
   readFileSync(
     new URL("./fixtures/apple-desktop-coverage.json", import.meta.url),
     "utf8",
   ),
 );
-// Explicit synthetic variant for the approved tools feature forwarding. Keep
-// the historical source fixture bytes unchanged; this models new feature labels
-// and never relabels historical native evidence as a current compilation.
-for (const a of fixture.compilerArtifacts) {
-  if (a.package === "kiki-tools")
-    a.features = [
-      "audio-hardware",
-      "default",
-      "gamepad",
-      "scenario-yaml",
-      "vosk-recognition",
-    ];
-}
-
-const checkout = "a".repeat(40); // Synthetic forwarding variant.
-// Explicit synthetic current membership; historical fixture remains unchanged.
-const mediaAddition =
-  "native_media::tests::raw_packet_queue_reports_loss_when_worker_is_held";
-fixture.inventory.push(mediaAddition);
-fixture.outcomes[mediaAddition] = "ok";
+const checkout = "a".repeat(40);
 function evidence() {
   return {
     args: [...desktopTestBuildArgs],
@@ -53,6 +34,8 @@ function evidence() {
       .join("\n"),
     inventory: [...fixture.inventory],
     outcomes: { ...fixture.outcomes },
+    listing: fixture.listing,
+    output: fixture.output,
   };
 }
 function check(actual = evidence(), expected = checkout, ownership = context) {
@@ -74,14 +57,22 @@ test("real guard accepts synthetic current membership and forwarding only as par
   );
 });
 
-test("removing a test from both discovery and outcomes still fails fixed expectations", () => {
+test("current new discovery is accepted without editing the policy; missing outcome is rejected", () => {
   const actual = evidence();
-  const name = actual.inventory.find((n) =>
-    n.startsWith("native_media::tests::"),
-  );
-  actual.inventory = actual.inventory.filter((n) => n !== name);
-  delete actual.outcomes[name];
-  assert.throws(() => check(actual), /expected test member/);
+  actual.inventory.push("native_media::tests::new_current_case");
+  actual.inventory.sort();
+  actual.outcomes["native_media::tests::new_current_case"] = "ok";
+  actual.listing =
+    actual.inventory.map((n) => `${n}: test`).join("\n") +
+    `\n${actual.inventory.length} tests, 0 benchmarks\n`;
+  actual.output =
+    Object.entries(actual.outcomes)
+      .map(([n, o]) => `test ${n} ... ${o}`)
+      .join("\n") +
+    "\ntest result: ok. 5 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out;\n";
+  assert.equal(check(actual).guard.execution, "valid");
+  delete actual.outcomes[actual.inventory[0]];
+  assert.throws(() => check(actual));
 });
 
 test("actual compiler features, outcomes, source and invocation cannot borrow expected claims", () => {
@@ -96,7 +87,7 @@ test("actual compiler features, outcomes, source and invocation cannot borrow ex
       a.args = a.args.filter((arg) => arg !== "--no-default-features");
     },
     (a) => {
-      a.outcomes[a.inventory[0]] = "ignored";
+      a.outcomes["native_media::tests::synthetic_case"] = "ignored";
     },
     (a) => {
       a.inventory.push(a.inventory[0]);
@@ -128,10 +119,15 @@ test("actual compiler features, outcomes, source and invocation cannot borrow ex
   );
 });
 
-test("changed ownership exclusions and actual target policy fail through the shared API", () => {
-  const ownership = structuredClone(context);
-  ownership.manifest.exclusions.pop();
-  assert.throws(() => check(evidence(), checkout, ownership));
+test("unowned ignored tests and changed actual target policy fail through the shared API", () => {
+  const actual = evidence();
+  const name = "native_media::tests::synthetic_case";
+  actual.outcomes[name] = "ignored";
+  actual.output = actual.output.replace(
+    `test ${name} ... ok`,
+    `test ${name} ... ignored`,
+  );
+  assert.throws(() => check(actual), /Unowned ignored/);
   const targets = structuredClone(context);
   targets.metadata.packages
     .find((p) => p.name === "kiki-desktop")
@@ -153,5 +149,5 @@ test("pre-forwarding historical feature labels cannot qualify the changed tools 
       return JSON.stringify(record);
     })
     .join("\n");
-  assert.throws(() => check(actual), /resolved workspace features/);
+  assert.throws(() => check(actual), /compiler features/);
 });

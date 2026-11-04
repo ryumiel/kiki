@@ -32,7 +32,7 @@ does not create a platform job merely to populate the table.
 | [Dependency Audit](../../.github/workflows/audits.yml) | Dependency findings across the selected ecosystems | Linux | Independent audit policy: PR, default-branch push, schedule and manual entrypoint | No product assets for the current manifest/lockfile audits | Independent and actionable under the [audit policy](../guidelines/dependency-audit-guideline.md#8-independent-audit-reporting); no new Code Gate dependency or exception |
 | [Documentation Gate](../../.github/workflows/docs.yml) | Required documentation validators, with conformance advisories kept distinct | Linux | Every PR and default-branch push; independent manual entrypoint | No product LFS assets; public submodule checkout for links is separate | Logical documentation gate; actual server requirements are observed separately |
 | [Shared checks](../../.github/workflows/ci.yml) | Formatting, frontend tests, platform-independent contracts and IPC-boundary checks without platform duplication | Linux | Ordinary selection | Only assets actually consumed by the selected command; formatting, lint and boundary checks require none | Selected results feed Code Gate |
-| [Linux Checks](../../scripts/ci-lanes.json) | Broad portable Rust coverage and independent current-run fixture production | Linux | Relevant portable and shared-input changes, subject to qualified ownership | Required test inputs must be materialized and verified in each consuming checkout; generated JSON fixtures use separate artifact custody | Required when selected under the accepted coverage policy; Linux Fixture alone is not broad portable qualification |
+| [Linux Checks](../../scripts/ci-coverage.mjs) | Broad portable Rust coverage and independent current-run fixture production | Linux | Relevant portable and shared-input changes, subject to qualified ownership | Required test inputs must be materialized and verified in each consuming checkout; generated JSON fixtures use separate artifact custody | Required when selected under the accepted coverage policy; Linux Fixture alone is not broad portable qualification |
 | [Windows Checks](../../.github/workflows/ci.yml) | Focused native behavior, integration and smokes; retain the full compatibility baseline until replacement is accepted | Windows | Relevant platform and shared-input changes; current selection is unchanged by naming | Required native assets in the consuming checkout | Selected required Windows results feed Code Gate; no premature coverage retirement |
 | [macOS Checks](../../scripts/ci-lanes.json) | Only justified focused Apple compile or behavior checks | macOS ARM64 | Relevant owned platform and shared-input changes when a focused check is qualified | Only inputs consumed by that check | Required according to accepted selection; no full automatic Apple suite is added to fill a platform slot |
 | [Code Gate](../../scripts/ci-policy.mjs) | One stable aggregate for shared and required platform responsibilities | Linux | Every PR and default-branch push | None | Intended correctness merge result; failed or missing required evidence fails, while validated permitted omission stays distinct |
@@ -219,12 +219,12 @@ configuration. Matching compiler and feature-tree records own that distinction;
 offline peer driver remains ignored in ordinary harness execution and runs under
 both full Unix and TCP Rio journeys. The separate live cloud/physical CPAL driver
 is an explicit offline exclusion, revisited with physical qualification. This
-discovery and outcomes are checked against the current expected identities in
-the single [coverage manifest](../../scripts/ci-lanes.json) owned by #385. The
-adapter derives configuration
-from the actual Cargo invocation, current target metadata and compiler records;
-the verified CI caller supplies the independent tested-checkout SHA. Removed
-members, changed feature contexts and unowned ignores fail the shared guard.
+discovery and outcomes are checked against the independently listed current
+executable, not an archived test-name array. The adapter derives configuration
+from the actual Cargo invocation, locked target metadata and compiler records;
+the verified CI caller supplies the independent tested-checkout SHA. Missing
+current outcomes, changed required features and unowned ignores fail the shared
+guard. Historical source-byte changes alone do not reject a candidate.
 Its desktop-test result explicitly retains `laneQualified:false`. The full
 aggregate also requires the product lifecycles, both external journeys and
 separate iOS compile/link receipts; their existing workload assertions remain
@@ -295,8 +295,8 @@ representative call-graph qualification. The producer normalizes current build,
 journey and lifecycle results for the shared aggregate; desktop validation alone
 cannot grant full-lane qualification. Run
 `node --test scripts/apple-coverage.test.mjs scripts/apple-build-evidence.test.mjs scripts/apple-lane-evidence.test.mjs scripts/ci-coverage.test.mjs`
-for fixed membership, actual configuration, result association and ownership
-regressions. Historical or synthetic fixture acceptance supplies no current
+for current discovery/outcomes, actual configuration, result association and
+cleanup regressions. Historical or synthetic fixture acceptance supplies no current
 native execution credit.
 
 ---
@@ -336,226 +336,103 @@ measurements from #392 are not prerequisites for those coverage deliveries.
 
 ### Coverage evidence validation
 
-The manifest and validator APIs are integrated with the Apple producer.
+The [active coverage policy](../../scripts/ci-lanes.json) contains Apple product,
+build, package-feature, linked-output, journey and lifecycle requirements.
+[The validator](../../scripts/ci-coverage.mjs) checks these requirements and
+current execution evidence. Run `node scripts/ci-coverage.mjs policy` and
+`node --test scripts/ci-coverage.test.mjs` for policy and current-run rejection
+checks. The manifest no longer contains archived test names/counts, imported
+inventory provenance, selection hashes or exhaustive source/feature ownership.
 
-The imported 223-test Apple receipt and its URL, source, checkout, report and
-selection digests remain historical and immutable. Current desktop expectations
-add `native_media::tests::raw_packet_queue_reports_loss_when_worker_is_held`
-from the reviewed test-only source correction. The guard requires that name and
-the exact reviewed `native_media.rs` source digest, while the original selection
-digest still validates all 223 baseline names and unchanged witness families.
-No other addition or removal is exempted. Fresh execution must match all 224
-current names and its independently selected checkout; the historical receipt
-cannot qualify the changed source. Synthetic adapter tests extend membership
-only in memory and keep the original on-disk fixture unchanged. A later source
-change needs explicit source/inventory review; no paid baseline is needed merely
-to update an expected list.
+Apple desktop coverage uses the current compiler-emitted executable's independent
+listing and complete outcomes. The shared boundary checks native families and
+explicit ignored-test ownership as well as current target/features/checkout.
+The historical 223-test receipt, one-test supplement and whole-source pin are no
+longer production expectations. Synthetic adapter inputs are test data, never
+current native execution evidence. Changes to source tests require code review;
+no archived list automatically rejects a removed test.
 
-The accepted historical Apple run covers its original inputs. Implemented APIs
-and portable validation do not establish execution for a changed candidate.
+Full Apple qualification still requires all primary builds, both complete Unix/TCP
+journeys with their distinct desktop-worker and headless-simulation build
+receipts, and packaged app/CLI/headless lifecycles. Partial desktop validation and
+individual build results keep `laneQualified:false`. Missing roles, failed
+compiler/configuration proof, incomplete outcomes or failed cleanup reject full
+qualification. macOS app and journey builds remain separate from default
+CLI/headless compilation. Required package features and actual linked outputs
+remain explicit, without a frozen list of every compiler context.
 
-[`ci-lanes.json`](../../scripts/ci-lanes.json) owns the executable coverage
-inventory; [`ci-coverage.mjs`](../../scripts/ci-coverage.mjs) validates its
-ownership and supplied evidence. Run `node scripts/ci-coverage.mjs ownership`
-against the integrated source checkout and
-`node --test scripts/ci-coverage.test.mjs` for focused rejection tests. Ownership
-validation checks locked workspace declarations and tracked native source
-anchors. It does not establish that a lane ran successfully. Unknown anchors,
-targets or features must be reconciled with their source owner.
-
-The Apple producer supplies current-checkout evidence to `validateAppleLane`
-before declaring the job complete. Partial desktop validation and individual
-`validateAppleBuild` results keep `laneQualified:false`. Full qualification
-requires all five primary builds, both full Unix/TCP journeys with their own
-no-default desktop-worker and headless-simulation build receipts, and the
-packaged app, CLI and headless lifecycles. The manifest defines exact selection
-and witness membership; producer adapters derive actual values from their
-invocations, compiler records and existing process checks. A missing role,
-pending expectation, changed compiler context or failed final cleanup rejects
-qualification. Unrelated pending Windows/Linux execution does not satisfy or
-block the Apple-specific roles.
-
-Keep default CLI/headless joint compilation separate from Tauri app builds and
-journey peer builds. Tauri's injected dependency feature is validated separately
-from workspace feature flags using locked dependency metadata and actual
-compiler output. The full dependency query filters both Apple target triples
-with repeated `--filter-platform` arguments; its declaration/reachability graph
-is not substituted for per-invocation compiler contexts. iOS library-test and unsigned app records prove compile/link
-only. Retain current-run records from the existing builds; historical logs,
-feature trees and synthetic fixtures cannot replace actual compiler receipts.
-Per-product evidence requires authenticated health, normal exit and owned
-cleanup; `health.ready:false` is valid when external peers are absent. An iOS
-compiler-output capture failure leaves qualification failed. Neither this API
-nor local validator tests establish native qualification, runner availability
-or authority to promote required gates.
-
-Source discovery remains conservative rather than proving branch execution.
-The desktop client transport has one explicit enclosing-module correction:
-its only entrypoints are the macOS desktop declaration and iOS library
-declaration. Their nested Unix branches do not create a Linux implementation.
-The guard recognizes only those exact enclosing gates for that source; missing,
-changed or extra declarations, explicit path aliases or an `include!` restore
-conservative Linux ownership requirements. Apple owners remain present. This
-correction excludes no test and provides no execution credit; reachable Linux
-bootstrap units and existing platform initialization tests remain required.
-
-Tools now [forward runtime hardware features explicitly](../../crates/kiki-tools/README.md#runtime-features).
-Their normal builds preserve the existing capabilities, while explicit portable
-selections can omit audio hardware, gamepad and Vosk transitively. The guard's
-feature owners and Apple compiler expectations include the new tools feature
-labels; source-derived expectation updates do not refresh historical native
-qualification. Current compiler receipts must match the changed selection.
-Historical native fixtures stay unchanged, with explicitly synthetic variants
-used only for portable adapter tests. The remaining Linux workload, independent
-fixture producer and prebuilt peer delivery stay with #385; this feature
-boundary alone does not retire Windows tests or complete that migration.
+Tauri's injected dependency feature is checked through locked full dependency
+metadata and actual compiler output. The query filters both Apple targets with
+repeated `--filter-platform`; its reachability graph cannot substitute for actual
+compiler proof. iOS library-test and unsigned app evidence proves compile/link
+only. Keep current compiler receipts and authenticated health, normal exit and
+owned cleanup; `health.ready:false` remains valid without external peers. No local
+controller test grants native qualification, runner availability or gate promotion.
 
 ### Portable Linux preparation tools
 
-[`scripts/libtest-results.mjs`](../../scripts/libtest-results.mjs) owns the shared
-libtest listing arguments, inventory parsing and outcome parsing. Ordinary Linux
-coverage, Windows native comparison and the manual Linux collector import this
-helper directly; it has no collection orchestration dependency. The helper
-preserves sorted test identities, panic display normalization, ignored outcomes
-and rejection of duplicate, missing, unknown or failed outcomes and inconsistent
-completion counts. Each caller retains its additional validation: ordinary
-coverage rejects ignored or filtered execution, while Windows comparison checks
-unfiltered completion and adapts doctest groups and compile-fail annotations.
-Focused helper tests run through `npm run test:qualification` alongside the
-consumer tests.
+[`scripts/libtest-results.mjs`](../../scripts/libtest-results.mjs) owns shared
+listing arguments, completed inventory parsing and complete outcome parsing.
+Ordinary Linux coverage, Windows native comparison and the manual collector use
+it directly. It rejects duplicate, missing, unknown or failed outcomes and
+inconsistent completion counts. Callers enforce their own ignore policies.
+`npm run test:qualification` exercises the helper and consumers.
 
-The collector still owns manual Linux command orchestration, compiler selection,
-feature and inventory checks, fallback execution, lifecycle and simulation
-collection, and report production. Its remaining direct entrypoints are the
-manual [`linux-portable-collection.yml`](../../.github/workflows/linux-portable-collection.yml)
-workflow, the command below and its collector tests; Windows comparison and
-ordinary coverage no longer load it. This helper extraction does not establish
-that the collector or its collection/report consumers can be retired.
+Ordinary Linux first compiles its existing four-package normal-default selection
+without running it, then lists each emitted binary independently. The subsequent
+unchanged Cargo test invocation runs tests and doctests. Validation compares its
+current compiler target set with locked metadata, checks the same executable
+bytes against the pre-execution discovery and requires complete nonempty,
+unfiltered, nonignored outcomes. Build/list/execution failure propagates through
+pipefail and Code Gate. The build log, current-job discovery and execution log
+are diagnostics, not a checked-in inventory or cross-job qualification receipt.
 
-`node scripts/collect-linux-portable.mjs` collects an inventory on an actual
-Linux x86_64 host from a clean committed checkout. It selects core, API, DCS,
-speech, runtime, tools, test-util and headless explicitly without default
-features. It retains Cargo compiler records, every declared test harness's
-actual list and outcomes, resolved workspace features, doctests, the explicit
-Rust/Rio fallback integration, existing standalone Linux platform units,
-normal CLI/headless lifecycles and the deterministic two-process simulation.
-Install Rio dependencies before collection. Compiler output uses a fresh target
-directory with wrappers unset; dependency-cache presence is recorded separately.
-Each command has a bounded deadline and owned process-group cleanup.
+`node scripts/collect-linux-portable.mjs` remains a manual collection command on
+actual Linux x86_64 from a clean committed checkout. It retains explicit portable
+package/feature selection, compiler-emitted harness discovery, actual listing and
+execution, doctests, the real runtime/Rio fallback, standalone platform/bootstrap
+source tests, normal CLI/headless lifecycles and deterministic two-process
+simulation. Rio dependencies must be installed. Each command has a bounded
+deadline and owned process-group cleanup; wrappers remain unset and compilation
+uses a fresh target with dependency-cache observations reported separately.
 
-The no-default selection does not disable defaults on dependency edges.
-Runtime/tools dependencies and API dev-dependencies retain DCS's portable
-`scenario-yaml` loader. The collector therefore requires exactly `default` and
-`scenario-yaml` for DCS, explicitly enables only `kiki-tools/scenario-yaml`,
-and requires empty feature sets for the other six selected packages, across
-test and dependency/example/build-script compiler contexts.
-Unexpected features, including audio hardware, gamepad and Vosk, still fail.
-This preserves YAML scenario coverage without changing normal defaults or
-disabling dependency features merely to satisfy a blanket empty-list check.
+The primary portable selection disables selected-package defaults but retains
+DCS dependency defaults/scenario-yaml and explicitly enables tools scenario-yaml.
+All actual compiler contexts enforce those capabilities and reject hardware,
+gamepad and Vosk leakage. A separate no-default tools build executes the exact
+YAML-disabled loader assertion, with its own compiler, target and binary proof.
+The ignored primary runtime fallback must execute separately with the exact same
+primary executable bytes, checkout, target and features. Those named assertions
+are live requirements, not exhaustive historical test inventories.
 
-The separate `linux-tools-yaml-disabled` obligation preserves
-`live_test::expectations::tests::test_load_expectations_disabled`. Its owned
-Cargo invocation selects only the tools library without defaults in a separate
-fresh compiler target. The collector verifies empty tools features, the actual
-compiler-emitted executable and declared source/target/profile, then requires
-an exact singleton listing and one successful outcome; an ignored or empty
-filtered run fails. This preserves the disabled branch while primary tools YAML
-unit tests and all four VAICOM live-test integration cases execute with YAML.
-The feature-dependent positive cases replace the disabled case in the primary
-library harness; the separate exact run retains that negative branch. Both
-configurations require separately authenticated current Linux execution. Fixed
-inventory and the disabled selection's compiler contexts have been independently
-accepted; the primary tools library and captured compatibility remain pending.
-Normal build defaults, production loaders and hardware exclusions remain unchanged.
+Current metadata and actual listings replace the fixed target/context/suite/member
+counts and imported-state admission projections. New current tests run without
+manifest edits. Every current declared harness must be present; empty listings
+receive compile-only diagnostics, never execution credit. Required standalone
+source suites must be nonempty. Collector intake verifies raw listings/outcomes,
+compiler identity, source/harness bytes against the current checkout and binary
+hashes before/after execution. These current-run hashes remain; they do not freeze
+source to an earlier migration revision.
 
-The collector checks the frozen 20-target, 36-compiler-context selection before
-adapting the 16 nonempty Rust suites. The other four harnesses must remain empty
-and retain compile-only diagnostics without test execution credit. Missing,
-extra, duplicate or changed membership fails collection. The primary runtime
-fallback remains ignored; a separate exact ignored-test invocation must pass
-using the same executable bytes, checkout, target and compiler features. Its
-supplemental configuration retains the primary compilation contexts
-without claiming another build or adding a primary suite.
+The standalone platform tests and filesystem-read bootstrap helper retain their
+narrow assertions. They do not qualify a full Linux Tauri application or prove
+BootstrapState parsing/projection/persistence. Actual tray/window/focus/D-Bus
+effects remain outside portable qualification. Historical whole-file/line-region
+pins and cfg-owner accounting are retired; code review owns source-removal and
+excluded-file scope review, with no replacement automatic alarm claimed.
 
-The manifest accepts 19 fixed inventory/family records and nine compiler contexts
-for the YAML-disabled selection. Their historical source, checkout and report
-identities are retained as inventory provenance, not current execution receipts.
-This collection-only primary gate is separate from ordinary Linux Rust CI and
-is not an activation or replacement prerequisite for an independently verified
-ordinary cohort. It still requires all 16 suites, 20 targets, 36 contexts and 1,989
-members, including the pending 148-member tools library; a 15-suite substitute
-cannot qualify it. Captured-VAICOM acceptance remains pending with no exclusion.
-The adapter admits each configuration to the existing execution validator
-independently. `report.portableValidation` records the primary and fallback
-results separately: accepted fallback evidence can validate while the complete
-primary remains pending on tools. Every existing fixed-selection and same-binary
-check still runs before admission; malformed fallback evidence fails collection
-even when primary inventory is pending. The exact runtime test remains
-ignored in the primary suite and mandatory in the separately authenticated
-supplement, bound to the same executable bytes and compilation identity. Neither
-that split nor the separate approved GUI exclusion grants execution credit.
+Reports under `target/ci/linux-portable-*/` always retain `laneQualified:false`.
+Current collection does not establish native/RC success or exact captured-VAICOM
+compatibility without the existing private baseline. The optional captured
+regression and its honest unavailable-baseline limitation remain. Development
+lifecycles do not establish Release qualification; the separate Linux Release
+controller retains clean release builds, actual artifact smokes and its existing
+candidate/run-bound evidence.
 
-`report.toolsYamlDisabled.validation` records the independently admitted disabled
-configuration. Its private producer intake reads that invocation's own raw build,
-list and test logs while the actual binary exists, checks all nine unique compiler
-contexts against locked metadata and the shared configuration, and binds the
-checkout, successful ordered commands, fresh owned target and executable hash.
-It derives actual feature contexts from compiler output rather than copying
-expectations. Missing, duplicate or changed contexts and incomplete or ignored
-singleton execution fail. These collector-local diagnostics do not change the
-shared validation API, the two-unit `sourceValidation` result, collection
-completion or the always-false lane qualification status.
-
-Reports under `target/ci/linux-portable-*/` always have `laneQualified:false`.
-Collection does not independently accept new inventory, discharge unresolved
-native-source ownership or promote a required job. Existing `platform.rs` tests
-prove their own assertions; they do not exercise desktop bootstrap configuration,
-tray/window effects or native client transport. The separate
-`linux-bootstrap-file` obligation compiles `scripts/bootstrap-file-tests.rs`,
-which imports the actual private production `bootstrap_file.rs` module. Its five
-Linux tests cover confirmed absence, preserved text, unreadable paths, invalid
-UTF-8 and dangling symlinks. This explicitly accepted narrower boundary proves
-only the filesystem-read decision used by `bootstrap::read_mode`; it supplies no
-Linux `BootstrapState` parsing, projection or persistence execution credit. The
-existing full bootstrap tests remain unchanged for desktop test runs. Collection
-records source and harness hashes and exact list/outcomes for both source suites;
-inventory acceptance alone does not qualify either source obligation. Current-source
-Linux execution and the remaining inventory/native-boundary review are necessary before a
-separate qualification can replace Windows coverage. Development profile
-lifecycles do not establish Linux release qualification. The separate Linux
-Release controller calls the same product producer and lifecycle APIs with
-explicit `release` profile, a fresh target and exclusive receipt allocation,
-retaining compiler logs and selected products alongside the Core library build.
-
-The two standalone source-test configurations declare no Cargo targets and an
-explicit empty resolved-context array. The full locked workspace ownership map
-still applies; Cargo test/build and mixed configurations cannot use that empty
-array. The collector binds the production source and harness to the committed
-checkout, verifies the declared Rust release and Linux host/target, exact rustc
-arguments and successful command order, and checks executable hashes before and
-after raw listing/execution. Missing, changed or forged source, compiler, binary,
-membership or outcomes fail. The seven platform assertions and five filesystem
-assertions have independently accepted fixed inventory; none proves Tauri
-GUI behavior or full BootstrapState parsing, projection or persistence.
-
-Actual Linux Tauri tray registration, window visibility/focus and D-Bus GUI
-effects are explicitly excluded from #385 portable qualification. The manifest
-binds only the approved Linux main initialization region and complete source
-hash, with #385 ownership, rationale, absent substitute evidence and a revisit
-condition. Any source change or additional Linux behavior requires renewed owner
-review. Windows/macOS source owners and existing portable checks are preserved;
-the exclusion never becomes an executed suite or native success. Additional
-production startup-helper extraction solely for CI accounting is deferred.
-
-Captured compatibility has no exclusion. Its test-only path resolver handles
-Windows catalog separators on Unix fixture hosts, and its added member is a
-pending source supplement. The private captured baseline is still required;
-synthetic fixtures and historical Windows proof cannot supply current Linux
-compatibility evidence. Keep corresponding Windows coverage until acceptance.
-
-The required contract-validation job runs static ownership validation and its
-negative regressions before code generation. A failed ownership guard fails that
-selected job and Code Gate; a permitted docs-only omission is not native success.
+The required contract-validation job runs the active policy validator and its
+current-run negative regressions before code generation. A failed selected job
+fails Code Gate. The retired global ownership ledger no longer blocks ordinary
+or release validation solely because historical source/membership changed.
 
 The separate [Linux collection workflow](../../.github/workflows/linux-portable-collection.yml)
 accepts only an explicit owner dispatch on its first attempt. Supply the existing
@@ -575,8 +452,8 @@ actions and lifecycle owners with compiler wrappers unset. The run/attempt-bound
 Missing or incomplete output fails collection, and a complete report must still
 have `laneQualified:false`. Bootstrap results cover only the filesystem-read
 helper; full BootstrapState tests remain desktop-owned. The carrier has no
-ordinary Code Gate role or RC receipt. Actual collection must precede
-independent fixed-inventory review and a separate qualification run.
+ordinary Code Gate role or RC receipt. Collection does not establish native/RC qualification or unverified exact
+captured compatibility.
 
 `node rio/scripts/unified-state-artifact.cjs produce` is the independent Linux
 serialization producer helper. It requires repository/run/attempt context plus
@@ -729,11 +606,10 @@ Manual Linux collection: Ubuntu source authorization (5 min) and collection-only
 - `linux-rust` runs the [ordinary portable cohort](../../scripts/ci-coverage.mjs)
   (`kiki-api`, `kiki-dcs`, `kiki-test-util` and `kiki-core`) with normal default
   features and Cargo's integration, doctest and example selection. Native Cargo
-  JSON supplies compiler targets/features; existing
-  inventory and libtest parsers reject missing, empty, filtered, ignored or
+  JSON supplies compiler targets/features; independent current executable discovery
+  and libtest parsers reject missing, empty, filtered, ignored or
   failing replacement targets and missing doctests. No new qualification receipt,
-  collector or manual comparison carrier is required. The raw Cargo log is
-  retained for diagnostics.
+  collector or manual comparison carrier is required. Build/list/execution diagnostics are retained.
 - `rust` retains full workspace/all-target Clippy and the other seven packages'
   default/native tests. Core runs separately with the full normal-default
   `cargo test --locked -p kiki-core --verbose` selection, including doctests.
@@ -1219,12 +1095,13 @@ blanket prerequisite for that cohort. Full qualification and retirement remain
 separate; no collector success is inferred from ordinary CI.
 
 The [collector](../../scripts/windows-native-comparison.mjs) owns its exact
-commands and consumes the [fixed native selection](../../scripts/windows-native-selection.json).
+commands and consumes the [active native behavior selection](../../scripts/windows-native-selection.json).
 `compare` compiles full and focused default-feature test selections, records
 actual Cargo targets/features/executable digests, then lists and executes each
 libtest in its package working directory. It uses the shared `pretty` listing
-contract, rejects filtered or incomplete outcomes and checks fixed native
-witnesses. Per-package doctests are separately listed/executed, including
+contract, rejects filtered or incomplete outcomes and checks required named native
+witnesses. Historical source revision/whole-file pins are retired; current-run
+selection and executable digests remain. Per-package doctests are separately listed/executed, including
 compile-fail and Rust 2024 merged groups; their context is the recorded individual
 package command, not the full workspace test context. Removed libtest and doctest
 identities remain pending independently accepted Linux mappings. A zero-test
@@ -1253,7 +1130,7 @@ output also retains each normal-smoke report. The consumer must verify both the
 collection report and successful zero-process containment receipt. Collection
 completion alone cannot establish Linux replacement, native qualification or
 retirement; those fields remain false. Missing/failing accepted mapping or the
-external coverage guard cannot be interpreted as comparison acceptance.
+current required behavior checks cannot be interpreted as comparison acceptance.
 
 The collector has a 45-minute operation deadline and the wrapper a 46-minute
 containment ceiling. These do not extend the ordinary job's 50-minute total

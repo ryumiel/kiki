@@ -364,10 +364,12 @@ test("inventory and execution proof reject silently absent or ignored native tes
   const names = NATIVE_FAMILIES.map((family) => `${family}actual_case`);
   const ignored = Object.keys(IGNORED);
   const inventory = [...names, ...ignored];
-  const output = [
-    ...names.map((name) => `test ${name} ... ok`),
-    ...ignored.map((name) => `test ${name} ... ignored, explicit owner`),
-  ].join("\n");
+  const output =
+    [
+      ...names.map((name) => `test ${name} ... ok`),
+      ...ignored.map((name) => `test ${name} ... ignored, explicit owner`),
+    ].join("\n") +
+    `\ntest result: ok. ${names.length} passed; 0 failed; ${ignored.length} ignored; 0 measured; 0 filtered out;\n`;
   assert.equal(
     Object.keys(validateNativeResults(inventory, ignored, output)).length,
     inventory.length,
