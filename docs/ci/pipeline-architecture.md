@@ -614,10 +614,14 @@ fixture, owns Vite and fresh browser contexts, and rejects ambient endpoint
 reuse. The [inventory guard](../../scripts/check-desktop-e2e-inventory.mjs)
 compares every native-discovered scenario with its accountable fixture/platform
 owner and advisory follow-up in the
-[scenario inventory](../../desktop/e2e/scenarios.json). The Linux job runs
-each selected scenario once and exercises explicit unknown-command, teardown and
-occupied-endpoint failures through the
-[qualification controls](../../scripts/qualify-desktop-browser.mjs).
+[scenario inventory](../../desktop/e2e/scenarios.json). Ordinary PR/push runs
+execute each selected scenario once. Manual workflow dispatch additionally runs
+the positive, unknown-command, teardown and occupied-endpoint
+[qualification controls](../../scripts/qualify-desktop-browser.mjs) after the
+suite succeeds. Use manual qualification when changing the browser fixture,
+failure injection, endpoint lifecycle or qualification runner. Both routes
+remain advisory and retain diagnostics; ordinary runs do not repeat deliberate
+harness qualification.
 
 The independent Windows qualification entrypoint retains the native scenario
 selection. Requested qualification requires its successful result. Its [native configuration](../../desktop/e2e/playwright.config.ts)

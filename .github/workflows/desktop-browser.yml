@@ -36,6 +36,7 @@ jobs:
           mkdir -p desktop/test-results
           npm --prefix desktop run test:e2e:browser 2>&1 | tee desktop/test-results/browser-run.log
       - name: Qualify failure propagation and owned endpoint lifecycle
+        if: ${{ success() && github.event_name == 'workflow_dispatch' }}
         run: node scripts/qualify-desktop-browser.mjs
       - name: Retain every attempt and setup diagnostics
         if: always()
