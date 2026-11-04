@@ -412,6 +412,26 @@ boundary alone does not retire Windows tests or complete that migration.
 
 ### Portable Linux preparation tools
 
+[`scripts/libtest-results.mjs`](../../scripts/libtest-results.mjs) owns the shared
+libtest listing arguments, inventory parsing and outcome parsing. Ordinary Linux
+coverage, Windows native comparison and the manual Linux collector import this
+helper directly; it has no collection orchestration dependency. The helper
+preserves sorted test identities, panic display normalization, ignored outcomes
+and rejection of duplicate, missing, unknown or failed outcomes and inconsistent
+completion counts. Each caller retains its additional validation: ordinary
+coverage rejects ignored or filtered execution, while Windows comparison checks
+unfiltered completion and adapts doctest groups and compile-fail annotations.
+Focused helper tests run through `npm run test:qualification` alongside the
+consumer tests.
+
+The collector still owns manual Linux command orchestration, compiler selection,
+feature and inventory checks, fallback execution, lifecycle and simulation
+collection, and report production. Its remaining direct entrypoints are the
+manual [`linux-portable-collection.yml`](../../.github/workflows/linux-portable-collection.yml)
+workflow, the command below and its collector tests; Windows comparison and
+ordinary coverage no longer load it. This helper extraction does not establish
+that the collector or its collection/report consumers can be retired.
+
 `node scripts/collect-linux-portable.mjs` collects an inventory on an actual
 Linux x86_64 host from a clean committed checkout. It selects core, API, DCS,
 speech, runtime, tools, test-util and headless explicitly without default

@@ -1288,7 +1288,7 @@ function ordinaryCargo(output) {
 }
 
 export async function validateOrdinaryRust({ manifest, metadata }, output) {
-  const { parseOutcomes } = await import("./collect-linux-portable.mjs");
+  const { parseOutcomes } = await import("./libtest-results.mjs");
   const { lines, records } = ordinaryCargo(output);
   const packages = metadata.packages.filter((p) =>
     ORDINARY_RUST_PACKAGES.includes(p.name),
