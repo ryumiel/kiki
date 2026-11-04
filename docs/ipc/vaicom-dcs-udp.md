@@ -81,6 +81,10 @@ The Rust adapter emits both `extsequence` and `devsequence` on every
 The Lua receiver iterates both arrays; omitting either can abort command
 processing. Each entry carries `device`, `command` and `value`. Runtime direct
 Jester commands use one `extsequence` entry and an empty `devsequence`.
+PROXY controls use catalog device 1. For example a zone index of 3 produces
+`{"device": 1, "command": 10013, "value": 0.03}`. Core validates and encodes
+mission indexes; the UDP receiver receives only the final catalog action.
+The stop action sends command 10012 with value 0, releasing both tracking modes.
 The receiver queues `extsequence` before `devsequence` and executes entries
 from both through the same cockpit-device action mechanism.
 

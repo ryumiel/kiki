@@ -819,3 +819,134 @@ async fn concurrent_command_harnesses_keep_recipient_packets_separate() {
         );
     }
 }
+
+#[tokio::test]
+async fn jester_proxy_controls_reach_udp_with_catalog_values() {
+    let mut cases = vec![
+        (
+            "JESTER.LANTIRN_AUTO_DESIGNATE_ON",
+            serde_json::json!({}),
+            10009,
+            0.0,
+        ),
+        (
+            "JESTER.LANTIRN_AUTO_DESIGNATE_OFF",
+            serde_json::json!({}),
+            10009,
+            1.0,
+        ),
+        ("JESTER.PAUSE", serde_json::json!({}), 10011, 1.0),
+        ("JESTER.RESUME", serde_json::json!({}), 10011, 0.0),
+        (
+            "JESTER.LANTIRN_STOP_TRACKING",
+            serde_json::json!({}),
+            10012,
+            0.0,
+        ),
+    ];
+    for (intent, command) in [
+        ("JESTER.LANTIRN_TRACK_UNIT", 10012),
+        ("JESTER.LANTIRN_TRACK_ZONE", 10013),
+    ] {
+        for index in [1, 99, 100] {
+            cases.push((
+                intent,
+                serde_json::json!({"index": index}),
+                command,
+                f64::from(index) / 100.0,
+            ));
+        }
+    }
+    for (intent, payload, command, value) in cases {
+        let mut harness = CommandHarness::start(fixture()).await;
+        let result = AssertUnwindSafe(async {
+            let response = dispatch_jester(&mut harness, intent, payload).await;
+            assert!(response.executed, "{intent}: {response:?}");
+            assert!(matches!(
+                response.outcome,
+                Some(kiki_core::contracts::ToolOutcome::Queued)
+            ));
+            let actions = harness.actions(true).await;
+            assert_eq!(actions.len(), 1);
+            let json = serde_json::to_value(&actions[0]).unwrap();
+            assert_eq!(
+                json["extsequence"],
+                serde_json::json!([{"device":1,"command":command,"value":value}])
+            );
+            assert_eq!(json["devsequence"], serde_json::json!([]));
+        })
+        .catch_unwind()
+        .await;
+        harness.stop().await;
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
+    }
+}
+
+#[test]
+fn jester_proxy_invalid_arguments_never_enter_queue() {
+    for intent in [
+        "JESTER.LANTIRN_TRACK_UNIT",
+        "JESTER.LANTIRN_TRACK_ZONE",
+        "JESTER.PAUSE",
+        "JESTER.LANTIRN_STOP_TRACKING",
+    ] {
+        let indexed = intent.contains("TRACK_UNIT") || intent.contains("TRACK_ZONE");
+        let mut payloads = vec![
+            serde_json::json!({"index":0}),
+            serde_json::json!({"index":101}),
+            serde_json::json!({"index":1.5}),
+            serde_json::json!({"index":"1"}),
+            serde_json::json!({"index":null}),
+            serde_json::json!({"index":-1}),
+            serde_json::json!({"index":1e100}),
+        ];
+        if indexed {
+            payloads.push(serde_json::json!({}));
+        } else {
+            payloads.push(serde_json::json!({"index":1}));
+        }
+        for key in [
+            "device",
+            "device_id",
+            "command",
+            "command_id",
+            "value",
+            "sequence",
+        ] {
+            let mut payload = if indexed {
+                serde_json::json!({"index":1})
+            } else {
+                serde_json::json!({})
+            };
+            payload[key] = serde_json::json!(1);
+            payloads.push(payload);
+        }
+        for mut payload in payloads {
+            payload["input"] = serde_json::json!("ics");
+            let (tx, mut rx) = mpsc::channel(1);
+            let (overlay_tx, _) = broadcast::channel(4);
+            let mut runtime = CoreRuntime::new(tx, true, overlay_tx, None, None, None);
+            let mut context = WorldModel::default().validation_context();
+            context.active_radio_is_intercom = true;
+            let response = runtime.process_tool_request(
+                &context,
+                ToolRequest {
+                    version: "1".into(),
+                    intent: intent.into(),
+                    payload: Some(payload.clone()),
+                    context_id: "invalid-proxy".into(),
+                    trace_id: None,
+                    timestamp: None,
+                },
+            );
+            assert!(!response.executed, "{intent}: {payload}: {response:?}");
+            assert_eq!(
+                response.blocked_reason.as_deref(),
+                Some("INVALID_ARGUMENTS")
+            );
+            assert!(rx.try_recv().is_err());
+        }
+    }
+}

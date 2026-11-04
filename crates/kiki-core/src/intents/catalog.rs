@@ -1130,8 +1130,8 @@ mod tests {
 
         assert_eq!(
             jester_intents.len(),
-            22,
-            "jester.json should have 22 intents"
+            29,
+            "jester.json should have 29 intents"
         );
 
         for intent in &jester_intents {
@@ -1185,6 +1185,14 @@ mod tests {
                     intent.direct_command.as_ref().unwrap_or_else(|| {
                         panic!("{}: direct type but no direct_command", intent.id)
                     });
+                }
+                "set" => {
+                    let mapping = crate::aircraft::AircraftCommands::load_f14()
+                        .lookup_by_intent_id(&intent.id)
+                        .unwrap();
+                    assert!(mapping.value_parameter.is_some());
+                    assert!(mapping.value.is_none());
+                    assert!(mapping.device_id.is_some() && mapping.command_id.is_some());
                 }
                 other => panic!("{}: unexpected command_type '{}'", intent.id, other),
             }

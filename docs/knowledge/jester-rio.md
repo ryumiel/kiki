@@ -6,7 +6,7 @@ Jester is the AI RIO (Radar Intercept Officer) in DCS World's F-14 Tomcat
 module. Kiki controls Jester by sending DCS device commands through the VAICOM
 adapter, the same channel used for comm-menu automation. Two device IDs are
 involved: Device 62 (JESTERAI) handles direct commands (radar modes, silence)
-and wheel menu navigation; Device 1 (PROXY) handles SET commands for radio and
+and wheel menu navigation; Device 1 (PROXY) handles LANTIRN tracking, auto-designation, pause/resume, and SET commands for radio and
 TACAN channel tuning. Commands sent to the wrong device are silently ignored by
 DCS with no error feedback.
 
@@ -17,7 +17,7 @@ This note complements the canonical routing decision in [../adr/intent-routing-r
 ### 1. The Two Device IDs and What Each Handles
 
 Device 62 (`JESTERAI`) takes the direct radar and silence commands and the wheel-menu navigation
-sequences; device 1 (`PROXY`) takes the SET commands for radio and TACAN tuning. The device table and
+sequences; device 1 (`PROXY`) takes the LANTIRN, pause/resume and tuning controls. The device table and
 command ranges live in
 [../../crates/kiki-dcs/src/vaicom/jester/architecture.md](../../crates/kiki-dcs/src/vaicom/jester/architecture.md)
 (Device ID Assignments, PROXY Command Range). Direct commands carry their `device_id` in the
@@ -26,7 +26,7 @@ command ranges live in
 [sequence implementation](../../crates/kiki-dcs/src/vaicom/jester/sequences.rs) supplies device 62.
 [SET execution](../../crates/kiki-dcs/src/vaicom/jester/mod.rs) supplies device 1.
 
-Sending a SET command to device 62 or a Direct command to device 1 produces **no error** — DCS
+Sending a command to the wrong device produces **no error** — DCS
 silently drops the command. This was the root cause of broken radio tuning before the PROXY device
 path was introduced.
 
@@ -194,3 +194,23 @@ Adding a new intent requires:
 - [F-14 PROXY Device Architecture](../../crates/kiki-dcs/src/vaicom/jester/architecture.md)
 - [ADR-007: Intent Routing and Radio Gating](../adr/intent-routing-radio-gating.md)
 - [VAICOM & DCS Integration Knowledge](vaicom-and-dcs.md)
+
+
+## LANTIRN and pause/resume PROXY controls
+
+The installed F-14 **JESTER set commands** manual
+(`UI/Manual/dcs/jester_set_commands_ab.html`, DCS 2.9.30.28738) specifies:
+10009 inhibits auto-designation at 1 and enables it at 0; 10011 pauses Jester
+at 1 and resumes at 0. This differs from muting speech.
+
+Commands 10012 and 10013 select mission units named `LantirnTarget01` through
+`LantirnTarget100` or zones named `LantirnZone01` through `LantirnZone100`.
+The value is the integer suffix divided by 100. The modes are mutually
+exclusive, and zero on either releases tracking. These names must be authored
+in the mission; a numeric DCS object ID is not a substitute. `Cockpit/proxy_device.lua`
+forwards the values to Jester's handlers on device 1.
+
+Kiki's [behavior spec](../specs/comms-intents/flight-ground-jester-jtac.md#jester-proxy-behavior)
+and [aircraft catalog](../../contracts/aircraft/f-14/commands.json) own the
+supported request behavior and mappings. The larger installed PROXY API does
+not imply that every external command is exposed by Kiki.

@@ -156,4 +156,37 @@ describe("JesterHandler", () => {
     expect(result.success).toBe(true);
     expect(result.message).toBe("Jester command queued");
   });
+  it("passes a validated mission index and rejects invalid handler inputs", async () => {
+    const actual = await vi.importActual<typeof import("./jester")>("./jester");
+    loadJesterIntentsMock.mockReturnValue(actual.loadJesterIntents());
+    const proxyHandler = new JesterHandler(mockCoordinator);
+    vi.mocked(mockCoordinator.sendToolRequest).mockResolvedValue({
+      version: "1",
+      executed: true,
+      outcome: "queued",
+    });
+    expect(
+      (await proxyHandler.execute("JESTER.LANTIRN_TRACK_UNIT", 100)).message,
+    ).toBe("Jester command queued");
+    expect(mockCoordinator.sendToolRequest).toHaveBeenCalledWith(
+      "JESTER.LANTIRN_TRACK_UNIT",
+      { index: 100 },
+    );
+    vi.mocked(mockCoordinator.sendToolRequest).mockClear();
+    for (const index of [
+      undefined,
+      0,
+      101,
+      1.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+    ]) {
+      expect(
+        (await proxyHandler.execute("JESTER.LANTIRN_TRACK_ZONE", index))
+          .success,
+      ).toBe(false);
+    }
+    expect((await proxyHandler.execute("JESTER.PAUSE", 1)).success).toBe(false);
+    expect(mockCoordinator.sendToolRequest).not.toHaveBeenCalled();
+  });
 });

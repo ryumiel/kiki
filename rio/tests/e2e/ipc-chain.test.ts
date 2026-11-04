@@ -29,6 +29,16 @@ const INTENT_TEST_CASES: IntentTestCase[] = [
   { intent: "SYS.RESET_SEAT_POSITION", payload: {} },
   { intent: "JESTER.RADAR_TWS", payload: {} },
   { intent: "JESTER.WEAPON_PHOENIX", payload: {} },
+  { intent: "JESTER.LANTIRN_AUTO_DESIGNATE_ON", payload: { input: "ics" } },
+  { intent: "JESTER.LANTIRN_AUTO_DESIGNATE_OFF", payload: { input: "ics" } },
+  { intent: "JESTER.PAUSE", payload: { input: "ics" } },
+  { intent: "JESTER.RESUME", payload: { input: "ics" } },
+  { intent: "JESTER.LANTIRN_TRACK_UNIT", payload: { input: "ics", index: 1 } },
+  {
+    intent: "JESTER.LANTIRN_TRACK_ZONE",
+    payload: { input: "ics", index: 100 },
+  },
+  { intent: "JESTER.LANTIRN_STOP_TRACKING", payload: { input: "ics" } },
 ];
 
 const FIXTURE_TOKEN = "e2e-auth-fixture-token";

@@ -6,7 +6,11 @@
       "id": "JESTER.RADAR_TWS",
       "description": "Set radar to TWS (auto)",
       "command_type": "direct",
-      "direct_command": { "device": 62, "command": 3589, "value": 1.0 },
+      "direct_command": {
+        "device": 62,
+        "command": 3589,
+        "value": 1.0
+      },
       "voice_feedback": "Jester: Switching to TWS",
       "phrases": [
         "t w s",
@@ -20,7 +24,11 @@
       "id": "JESTER.RADAR_RWS",
       "description": "Set radar to RWS",
       "command_type": "direct",
-      "direct_command": { "device": 62, "command": 3590, "value": 1.0 },
+      "direct_command": {
+        "device": 62,
+        "command": 3590,
+        "value": 1.0
+      },
       "voice_feedback": "Jester: RWS selected",
       "phrases": ["r w s", "range while search", "range while scan"],
       "keywords": ["r w s", "range", "search"]
@@ -65,7 +73,11 @@
       "id": "JESTER.RADAR_BREAK_LOCK",
       "description": "Break radar lock",
       "command_type": "direct",
-      "direct_command": { "device": 62, "command": 3577, "value": 1.0 },
+      "direct_command": {
+        "device": 62,
+        "command": 3577,
+        "value": 1.0
+      },
       "voice_feedback": "Jester: Breaking lock",
       "phrases": ["break lock", "unlock"],
       "keywords": ["break", "lock", "unlock"]
@@ -191,7 +203,11 @@
       "id": "JESTER.SILENCE",
       "description": "Silence Jester",
       "command_type": "direct",
-      "direct_command": { "device": 62, "command": 3564, "value": -1.0 },
+      "direct_command": {
+        "device": 62,
+        "command": 3564,
+        "value": -1.0
+      },
       "voice_feedback": "Jester: I'll shut up",
       "phrases": ["be quiet", "shut up", "stay quiet"],
       "keywords": ["quiet", "shut", "silence"]
@@ -200,7 +216,11 @@
       "id": "JESTER.UNSILENCE",
       "description": "Unsilence Jester",
       "command_type": "direct",
-      "direct_command": { "device": 62, "command": 3564, "value": 0.0 },
+      "direct_command": {
+        "device": 62,
+        "command": 3564,
+        "value": 0.0
+      },
       "voice_feedback": "Jester: I'm back",
       "phrases": ["talk to me", "you can speak", "resume talking"],
       "keywords": ["talk", "speak", "resume"]
@@ -213,6 +233,93 @@
       "voice_feedback": "Jester: Eject eject eject!",
       "phrases": ["eject warning", "eject eject", "punch out"],
       "keywords": ["eject"]
+    },
+    {
+      "id": "JESTER.LANTIRN_AUTO_DESIGNATE_ON",
+      "description": "Enable LANTIRN auto-designation",
+      "command_type": "direct",
+      "voice_feedback": "Enable LANTIRN auto-designation",
+      "phrases": [
+        "enable lantirn auto designation",
+        "lantirn auto designation on"
+      ],
+      "keywords": ["enable", "lantirn", "auto", "designation"],
+      "direct_command": {
+        "device": 1,
+        "command": 10009,
+        "value": 0
+      }
+    },
+    {
+      "id": "JESTER.LANTIRN_AUTO_DESIGNATE_OFF",
+      "description": "Disable LANTIRN auto-designation",
+      "command_type": "direct",
+      "voice_feedback": "Disable LANTIRN auto-designation",
+      "phrases": [
+        "disable lantirn auto designation",
+        "lantirn auto designation off"
+      ],
+      "keywords": ["disable", "lantirn", "auto", "designation"],
+      "direct_command": {
+        "device": 1,
+        "command": 10009,
+        "value": 1
+      }
+    },
+    {
+      "id": "JESTER.PAUSE",
+      "description": "Pause Jester",
+      "command_type": "direct",
+      "voice_feedback": "Pause Jester",
+      "phrases": ["pause jester", "jester pause", "pause"],
+      "keywords": ["pause", "jester"],
+      "direct_command": {
+        "device": 1,
+        "command": 10011,
+        "value": 1
+      }
+    },
+    {
+      "id": "JESTER.RESUME",
+      "description": "Resume Jester",
+      "command_type": "direct",
+      "voice_feedback": "Resume Jester",
+      "phrases": ["resume jester", "jester resume", "resume"],
+      "keywords": ["resume", "jester"],
+      "direct_command": {
+        "device": 1,
+        "command": 10011,
+        "value": 0
+      }
+    },
+    {
+      "id": "JESTER.LANTIRN_TRACK_UNIT",
+      "description": "Track a named LANTIRN mission unit",
+      "command_type": "set",
+      "voice_feedback": "Track a named LANTIRN mission unit",
+      "phrases": ["lantirn track unit", "lantirn track target"],
+      "keywords": ["lantirn", "track", "unit"]
+    },
+    {
+      "id": "JESTER.LANTIRN_TRACK_ZONE",
+      "description": "Track a named LANTIRN mission zone",
+      "command_type": "set",
+      "voice_feedback": "Track a named LANTIRN mission zone",
+      "phrases": ["lantirn track zone"],
+      "keywords": ["lantirn", "track", "zone"]
+    },
+    {
+      "id": "JESTER.LANTIRN_STOP_TRACKING",
+      "description": "Stop LANTIRN unit or zone tracking",
+      "command_type": "direct",
+      "voice_feedback": "Stop LANTIRN unit or zone tracking",
+      "phrases": ["lantirn stop tracking", "stop lantirn tracking"],
+      "keywords": ["lantirn", "stop", "tracking"],
+      "direct_command": {
+        "device": 1,
+        "command": 10012,
+        "value": 0
+      }
     }
   ]
 }

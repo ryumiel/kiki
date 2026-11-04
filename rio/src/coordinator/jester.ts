@@ -15,9 +15,10 @@ export interface JesterIntent {
     | "crew";
   triggers: string[];
   sequence?: number[];
-  command_type: "direct" | "menu" | "unverified";
+  command_type: "direct" | "menu" | "set" | "unverified";
   command_id?: number;
   value?: number;
+  value_parameter?: { name: "index"; encoding: "lantirn_mission_index" };
   verified: boolean;
   description: string;
   voice_feedback: string;
@@ -81,6 +82,7 @@ export function loadJesterIntents(): JesterIntentsData {
 export interface JesterMatch {
   intent: JesterIntent;
   confidence: number;
+  index?: number;
 }
 
 export function recognizeJesterIntent(transcript: string): JesterMatch | null {
@@ -101,7 +103,11 @@ export function recognizeJesterIntent(transcript: string): JesterMatch | null {
     return null;
   }
 
+  const indexText = normalized.match(/(?:unit|target|zone)\s+(\d+)\s*$/)?.[1];
+  const index = indexText === undefined ? undefined : Number(indexText);
+  if (match.value_parameter && !isValidJesterIndex(index)) return null;
   return {
+    ...(index === undefined ? {} : { index }),
     intent: match,
     confidence: 0.85,
   };
@@ -111,16 +117,26 @@ export function buildJesterToolRequest(match: JesterMatch): {
   tool_id: string;
   args: {
     intent_id: string;
-    sequence: number[];
+    sequence?: number[];
+    index?: number;
   };
 } {
-  return {
-    tool_id: "jester.execute",
-    args: {
-      intent_id: match.intent.id,
-      sequence: match.intent.sequence ?? [],
-    },
+  const args: { intent_id: string; sequence?: number[]; index?: number } = {
+    intent_id: match.intent.id,
   };
+  if (match.intent.command_type === "menu")
+    args.sequence = match.intent.sequence ?? [];
+  else if (match.index !== undefined) args.index = match.index;
+  return { tool_id: "jester.execute", args };
+}
+
+export function isValidJesterIndex(index: unknown): index is number {
+  return (
+    typeof index === "number" &&
+    Number.isInteger(index) &&
+    index >= 1 &&
+    index <= 100
+  );
 }
 
 export { JesterHandler, JesterResult } from "./jester-handler";

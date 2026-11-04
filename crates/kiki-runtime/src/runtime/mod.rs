@@ -587,13 +587,50 @@ impl CoreRuntime {
                 let mapping = kiki_core::aircraft::AircraftCommands::load_f14()
                     .lookup_by_intent_id(&intent)
                     .filter(|entry| entry.verified);
+                // PROXY callers provide only a mission index; Core owns all raw
+                // device fields and the index-to-value conversion.
+                let invalid_arguments = mapping.is_some_and(|entry| {
+                    let index = payload.as_ref().and_then(|p| p.get("index"));
+                    let raw_override = entry.device_id == Some(1)
+                        && payload.as_ref().is_some_and(|p| {
+                            [
+                                "device",
+                                "device_id",
+                                "command",
+                                "command_id",
+                                "value",
+                                "sequence",
+                            ]
+                            .iter()
+                            .any(|key| p.get(key).is_some())
+                        });
+                    raw_override
+                        || match &entry.value_parameter {
+                            Some(parameter) => {
+                                parameter.name != "index"
+                                    || parameter.encoding != "lantirn_mission_index"
+                                    || !index.and_then(|v| v.as_f64()).is_some_and(|n| {
+                                        n.is_finite()
+                                            && n.fract() == 0.0
+                                            && (1.0..=100.0).contains(&n)
+                                    })
+                            }
+                            None => index.is_some(),
+                        }
+                });
                 let direct_action = mapping
-                    .filter(|entry| entry.command_type == "direct")
+                    .filter(|entry| matches!(entry.command_type.as_str(), "direct" | "set"))
+                    .filter(|_| !invalid_arguments)
                     .and_then(|entry| {
+                        let value = if entry.value_parameter.is_some() {
+                            payload.as_ref()?.get("index")?.as_f64()? / 100.0
+                        } else {
+                            entry.value.filter(|value| value.is_finite())?
+                        };
                         Some(DcsCommandBuilder::device_action(
                             entry.device_id?,
                             entry.command_id?,
-                            Some(entry.value.filter(|value| value.is_finite())?),
+                            Some(value),
                         ))
                     });
                 let mut sequence_override: Option<Vec<u8>> = None;
@@ -635,7 +672,10 @@ impl CoreRuntime {
                     })
                     .filter(|sequence| !sequence.is_empty());
 
-                if let Some(cmd) = direct_action {
+                if invalid_arguments {
+                    response.executed = false;
+                    response.blocked_reason = Some("INVALID_ARGUMENTS".into());
+                } else if let Some(cmd) = direct_action {
                     self.admit_command(cmd, &mut response);
                 } else if let Some(sequence) = resolved_sequence {
                     let cmd = kiki_dcs::dcs_lua::protocol::DcsCommand::JesterCommand {

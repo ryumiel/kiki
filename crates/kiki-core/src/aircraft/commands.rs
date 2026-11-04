@@ -17,6 +17,14 @@ pub struct MenuConstants {
     pub menu_close: u32,
 }
 
+/// Catalog-owned parameter encoding for a DCS device action.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ValueParameter {
+    pub name: String,
+    pub encoding: String,
+}
+
 /// A single aircraft command entry loaded from the contracts JSON.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CommandEntry {
@@ -29,6 +37,7 @@ pub struct CommandEntry {
     pub device_id: Option<u32>,
     pub command_id: Option<u32>,
     pub value: Option<f64>,
+    pub value_parameter: Option<ValueParameter>,
     pub sequence: Option<Vec<u8>>,
     pub label: String,
     pub description: String,
@@ -71,9 +80,9 @@ mod tests {
     }
 
     #[test]
-    fn test_all_22_commands_present() {
+    fn test_all_commands_present() {
         let cmds = AircraftCommands::load_f14();
-        assert_eq!(cmds.commands.len(), 22);
+        assert_eq!(cmds.commands.len(), 29);
     }
 
     #[test]

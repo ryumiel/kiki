@@ -47,3 +47,36 @@ describe("Jester Intent Recognition", () => {
     expect(flare?.intent.id).toBe("JESTER.CM_FLARE");
   });
 });
+
+describe("Jester PROXY recognition", () => {
+  it.each([
+    [
+      "Jester, enable lantirn auto designation",
+      "JESTER.LANTIRN_AUTO_DESIGNATE_ON",
+    ],
+    [
+      "Jester, disable lantirn auto designation",
+      "JESTER.LANTIRN_AUTO_DESIGNATE_OFF",
+    ],
+    ["pause Jester", "JESTER.PAUSE"],
+    ["resume Jester", "JESTER.RESUME"],
+    ["Jester, lantirn stop tracking", "JESTER.LANTIRN_STOP_TRACKING"],
+  ])("recognizes %s distinctly", (text, id) => {
+    const match = recognizeJesterIntent(text);
+    expect(match?.intent.id).toBe(id);
+    expect(buildJesterToolRequest(match!).args).toEqual({ intent_id: id });
+  });
+  it.each([
+    "unit",
+    "zone",
+  ])("preserves %s index without raw encoding", (kind) => {
+    const match = recognizeJesterIntent(`Jester, lantirn track ${kind} 99`);
+    expect(match?.intent.id).toBe(`JESTER.LANTIRN_TRACK_${kind.toUpperCase()}`);
+    expect(buildJesterToolRequest(match!).args.index).toBe(99);
+    for (const suffix of ["", "0", "101", "1.5", "unknown"]) {
+      expect(
+        recognizeJesterIntent(`Jester, lantirn track ${kind} ${suffix}`),
+      ).toBeNull();
+    }
+  });
+});

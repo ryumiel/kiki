@@ -1,6 +1,7 @@
 import type { Intent } from "../contracts/index";
 import type { RioCoordinator } from "./coordinator";
 import {
+  isValidJesterIndex,
   type JesterIntent as JesterIntentDefinition,
   loadJesterIntents,
 } from "./jester";
@@ -20,7 +21,7 @@ export class JesterHandler {
     this.intents = new Map(data.commands.map((i) => [i.id, i]));
   }
 
-  async execute(intentId: string): Promise<JesterResult> {
+  async execute(intentId: string, index?: number): Promise<JesterResult> {
     const intent = this.intents.get(intentId);
     if (!intent) {
       return {
@@ -30,9 +31,21 @@ export class JesterHandler {
       };
     }
 
+    if (
+      intent.value_parameter ? !isValidJesterIndex(index) : index !== undefined
+    ) {
+      return {
+        success: false,
+        message: "Invalid Jester index; tracking requires an integer 1..100",
+        intentId,
+      };
+    }
+    const args: Record<string, unknown> = {};
+    if (intent.command_type === "menu") args.sequence = intent.sequence ?? [];
+    else if (index !== undefined) args.index = index;
     const response = await this.coordinator.sendToolRequest(
       intentId as Intent,
-      intent.command_type === "menu" ? { sequence: intent.sequence ?? [] } : {},
+      args,
     );
 
     if (!response.executed)

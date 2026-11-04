@@ -336,6 +336,127 @@
       "voice_feedback": "Jester: I'm back",
       "triggers": ["speak", "talk", "unsilence"],
       "verified": true
+    },
+    {
+      "id": "JESTER.LANTIRN_AUTO_DESIGNATE_ON",
+      "name": "lantirn_auto_designate_on",
+      "category": "weapons",
+      "command_type": "direct",
+      "device_id": 1,
+      "command_id": 10009,
+      "value": 0,
+      "sequence": null,
+      "label": "Enable LANTIRN auto-designation",
+      "description": "Enable LANTIRN auto-designation",
+      "voice_feedback": "Enable LANTIRN auto-designation",
+      "triggers": [
+        "enable lantirn auto designation",
+        "lantirn auto designation on"
+      ],
+      "verified": true
+    },
+    {
+      "id": "JESTER.LANTIRN_AUTO_DESIGNATE_OFF",
+      "name": "lantirn_auto_designate_off",
+      "category": "weapons",
+      "command_type": "direct",
+      "device_id": 1,
+      "command_id": 10009,
+      "value": 1,
+      "sequence": null,
+      "label": "Disable LANTIRN auto-designation",
+      "description": "Disable LANTIRN auto-designation",
+      "voice_feedback": "Disable LANTIRN auto-designation",
+      "triggers": [
+        "disable lantirn auto designation",
+        "lantirn auto designation off"
+      ],
+      "verified": true
+    },
+    {
+      "id": "JESTER.PAUSE",
+      "name": "pause",
+      "category": "crew",
+      "command_type": "direct",
+      "device_id": 1,
+      "command_id": 10011,
+      "value": 1,
+      "sequence": null,
+      "label": "Pause Jester",
+      "description": "Pause Jester",
+      "voice_feedback": "Pause Jester",
+      "triggers": ["pause jester", "jester pause", "pause"],
+      "verified": true
+    },
+    {
+      "id": "JESTER.RESUME",
+      "name": "resume",
+      "category": "crew",
+      "command_type": "direct",
+      "device_id": 1,
+      "command_id": 10011,
+      "value": 0,
+      "sequence": null,
+      "label": "Resume Jester",
+      "description": "Resume Jester",
+      "voice_feedback": "Resume Jester",
+      "triggers": ["resume jester", "jester resume", "resume"],
+      "verified": true
+    },
+    {
+      "id": "JESTER.LANTIRN_TRACK_UNIT",
+      "name": "lantirn_track_unit",
+      "category": "weapons",
+      "command_type": "set",
+      "device_id": 1,
+      "command_id": 10012,
+      "value": null,
+      "sequence": null,
+      "label": "Track a named LANTIRN mission unit",
+      "description": "Track a named LANTIRN mission unit",
+      "voice_feedback": "Track a named LANTIRN mission unit",
+      "triggers": ["lantirn track unit", "lantirn track target"],
+      "verified": true,
+      "slots": ["index"],
+      "value_parameter": {
+        "name": "index",
+        "encoding": "lantirn_mission_index"
+      }
+    },
+    {
+      "id": "JESTER.LANTIRN_TRACK_ZONE",
+      "name": "lantirn_track_zone",
+      "category": "weapons",
+      "command_type": "set",
+      "device_id": 1,
+      "command_id": 10013,
+      "value": null,
+      "sequence": null,
+      "label": "Track a named LANTIRN mission zone",
+      "description": "Track a named LANTIRN mission zone",
+      "voice_feedback": "Track a named LANTIRN mission zone",
+      "triggers": ["lantirn track zone"],
+      "verified": true,
+      "slots": ["index"],
+      "value_parameter": {
+        "name": "index",
+        "encoding": "lantirn_mission_index"
+      }
+    },
+    {
+      "id": "JESTER.LANTIRN_STOP_TRACKING",
+      "name": "lantirn_stop_tracking",
+      "category": "weapons",
+      "command_type": "direct",
+      "device_id": 1,
+      "command_id": 10012,
+      "value": 0,
+      "sequence": null,
+      "label": "Stop LANTIRN unit or zone tracking",
+      "description": "Stop LANTIRN unit or zone tracking",
+      "voice_feedback": "Stop LANTIRN unit or zone tracking",
+      "triggers": ["lantirn stop tracking", "stop lantirn tracking"],
+      "verified": true
     }
   ]
 }
