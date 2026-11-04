@@ -10,6 +10,8 @@ mod client;
 #[cfg(target_os = "macos")]
 mod client_transport;
 mod commands;
+#[cfg(test)]
+mod contract_exports;
 mod env_config;
 mod error;
 mod events;

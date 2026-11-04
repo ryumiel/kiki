@@ -674,6 +674,12 @@ Manual Linux collection: Ubuntu source authorization (5 min) and collection-only
   inventory validator. Linux retains its full core coverage. Cargo's exit
   status fails the Windows step directly. The job also retains OpenXR smoke and failure
   propagation, CLI/headless builds, ts-rs drift, Rio build and Windows IPC smoke.
+  `validate:tsrs` freshly exports the desktop binary's registered Rust types into
+  private staging, injects imports, formats and compares without rewriting tracked
+  bindings. Ordinary Cargo tests also export privately. The Linux contract lane
+  independently stages and checks the four JSON-generated artifacts without
+  desktop compilation. See the [generation guide](../arch/contracts.md) for
+  explicit publication commands and ownership discovery.
   The test exclusions apply **only to Windows CI**. Full local Windows workspace
   testing and comprehensive `validate:local` remain unchanged; see the
   [local testing guide](../getting-started.md#running-tests).

@@ -6,9 +6,10 @@ import { compile } from "json-schema-to-typescript";
  * Generate TypeScript interfaces from contract JSON schemas using
  * json-schema-to-typescript with AJV-style pre-resolution of URN $ref.
  *
- * @param {string} rootDir - Absolute path to the repository root.
+ * @param {string} rootDir - Read-only authoritative input root.
+ * @param {string} outputRoot - Destination root (private staging for checks).
  */
-export async function generateTypes(rootDir) {
+export async function generateTypes(rootDir, outputRoot = rootDir) {
   const contractsDir = path.join(rootDir, "contracts");
 
   // ---------------------------------------------------------------------------
@@ -396,8 +397,8 @@ export async function generateTypes(rootDir) {
   // 6. Write output (rio + desktop)
   // ---------------------------------------------------------------------------
   const outputTargets = [
-    path.join(rootDir, "rio", "src", "contracts"),
-    path.join(rootDir, "desktop", "src", "contracts"),
+    path.join(outputRoot, "rio", "src", "contracts"),
+    path.join(outputRoot, "desktop", "src", "contracts"),
   ];
   for (const outDir of outputTargets) {
     fs.mkdirSync(outDir, { recursive: true });

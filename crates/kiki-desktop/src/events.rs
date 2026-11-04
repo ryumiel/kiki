@@ -16,8 +16,6 @@ use kiki_runtime::{CommsResponseData, SourceStatusResponse};
 // ── ConnectivityChangedPayload ────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, TS)]
-#[ts(export)]
-#[ts(export_to = "../../../desktop/src/contracts/")]
 pub struct ConnectivityChangedPayload {
     #[ts(type = "SourceStatus")]
     pub dcs_bios: SourceStatusResponse,
@@ -53,8 +51,6 @@ impl From<&ConnectivitySnapshot> for ConnectivityChangedPayload {
 /// `state_contract.rs`; ts-rs cannot derive a TypeScript type from
 /// `Value`, so each field carries an explicit override.
 #[derive(Debug, Clone, Serialize, TS)]
-#[ts(export)]
-#[ts(export_to = "../../../desktop/src/contracts/")]
 pub struct CommsChangedPayload {
     #[ts(type = "MissionContext")]
     pub mission: serde_json::Value,
@@ -80,8 +76,6 @@ impl From<&CommsResponseData> for CommsChangedPayload {
 // ── FlightContextChangedPayload ──────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, TS)]
-#[ts(export)]
-#[ts(export_to = "../../../desktop/src/contracts/")]
 pub struct FlightContextChangedPayload {
     #[ts(type = "FlightPhaseName")]
     pub phase: kiki_core::context::FlightPhase,

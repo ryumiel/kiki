@@ -15,7 +15,6 @@ use ts_rs::TS;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, TS)]
 #[serde(rename_all = "snake_case")]
-#[ts(export, export_to = "../../../desktop/src/contracts/")]
 pub enum DeploymentMode {
     #[default]
     LocalRuntime,
@@ -29,7 +28,6 @@ struct Config {
 }
 
 #[derive(Clone, Debug, Serialize, TS)]
-#[ts(export, export_to = "../../../desktop/src/contracts/")]
 pub struct BootstrapSnapshot {
     pub current_mode: Option<DeploymentMode>,
     pub pending_restart_mode: Option<DeploymentMode>,

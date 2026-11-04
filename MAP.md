@@ -116,9 +116,11 @@
 ## Codegen
 
 - Where is the contract codegen orchestrator? → [scripts/codegen/index.js](scripts/codegen/index.js) (run via `npm run generate:contracts` from `rio/`; requires root `npm ci` first for `json-schema-to-typescript`; supports `--check` for CI drift detection)
+- Where is fresh Rust binding validation and generation? → [scripts/codegen/tsrs.js](scripts/codegen/tsrs.js) (`npm run validate:tsrs` checks; `npm run generate:tsrs` publishes); roots live in [contract_exports.rs](crates/kiki-desktop/src/contract_exports.rs).
+- Where is private staging, output discovery and publication shared? → [scripts/codegen/staging.js](scripts/codegen/staging.js), with [regression tests](scripts/codegen/staging.test.mjs).
 - Where is the enum/const/Rust codegen module? → [scripts/codegen/generate-enums.js](scripts/codegen/generate-enums.js)
 - Where is the JSTS schema-to-TypeScript type generation module? → [scripts/codegen/generate-types.js](scripts/codegen/generate-types.js)
-- Where is the post-codegen ts-rs import injector? → [scripts/codegen/inject-tsrs-imports.js](scripts/codegen/inject-tsrs-imports.js) (run as final step of `node scripts/codegen/index.js`; manual entry via `npm run codegen:tsrs-imports`; standalone check via `npm run codegen:tsrs-imports -- --check`)
+- Where is the post-codegen ts-rs import injector? → [scripts/codegen/inject-tsrs-imports.js](scripts/codegen/inject-tsrs-imports.js) (runs in private staging via the ts-rs runner; manual entry via `npm run codegen:tsrs-imports`; standalone check via `npm run codegen:tsrs-imports -- --check`)
 - Where are the focused ts-rs import injector tests? → [scripts/codegen/inject-tsrs-imports.test.mjs](scripts/codegen/inject-tsrs-imports.test.mjs) (run via `npm run test:codegen:tsrs-imports`)
 - Where are the generated TypeScript state types for rio? → [rio/src/contracts/generated-types.ts](rio/src/contracts/generated-types.ts) (auto-generated from `contracts/` schemas; do not edit by hand)
 - Where are the generated TypeScript state types for desktop? → [desktop/src/contracts/generated-types.ts](desktop/src/contracts/generated-types.ts) (auto-generated from `contracts/` schemas; do not edit by hand)

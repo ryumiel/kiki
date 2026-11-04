@@ -6,9 +6,10 @@ import path from "node:path";
  * Generates TS const arrays + literal unions + string-templated types
  * and Rust const/struct code from contract JSON data files.
  *
- * @param {string} rootDir - Absolute path to the repository root.
+ * @param {string} rootDir - Read-only authoritative input root.
+ * @param {string} outputRoot - Destination root (private staging for checks).
  */
-export function generateEnums(rootDir) {
+export function generateEnums(rootDir, outputRoot = rootDir) {
   const contractsDir = path.join(rootDir, "contracts");
   const intentDefsDir = path.join(contractsDir, "intents");
 
@@ -191,7 +192,7 @@ export function generateEnums(rootDir) {
     "",
   ];
 
-  const tsDir = path.join(rootDir, "rio", "src", "contracts");
+  const tsDir = path.join(outputRoot, "rio", "src", "contracts");
   fs.mkdirSync(tsDir, { recursive: true });
   fs.writeFileSync(path.join(tsDir, "index.ts"), tsLines.join("\n"));
 
@@ -306,7 +307,13 @@ export function generateEnums(rootDir) {
     "",
   ];
 
-  const rustDir = path.join(rootDir, "crates", "kiki-core", "src", "contracts");
+  const rustDir = path.join(
+    outputRoot,
+    "crates",
+    "kiki-core",
+    "src",
+    "contracts",
+  );
   fs.mkdirSync(rustDir, { recursive: true });
   fs.writeFileSync(path.join(rustDir, "mod.rs"), rustLines.join("\n"));
 }

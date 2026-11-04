@@ -29,7 +29,6 @@ pub enum EngineObservation {
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[serde(deny_unknown_fields)]
-#[ts(export, export_to = "../../../desktop/src/contracts/")]
 pub struct AudioStatusSnapshot {
     pub sequence: u32,
     #[ts(inline)]

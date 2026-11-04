@@ -39,7 +39,6 @@ pub struct TranscriptEntry {
 }
 
 #[derive(Clone, Debug, Serialize, TS)]
-#[ts(export, export_to = "../../../desktop/src/contracts/")]
 pub struct ClientSnapshot {
     pub endpoint: String,
     pub service_ready: bool,

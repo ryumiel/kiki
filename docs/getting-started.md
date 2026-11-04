@@ -693,8 +693,16 @@ npm run typecheck:desktop
 npm --prefix desktop test
 npm --prefix desktop run build
 
-# Codegen regression tests for the ts-rs import injector and enum version owners
+# Codegen regression tests: import injection, version owners and private staging
 npm run test:codegen
+
+# Fresh binding checks (generate, normalize and compare in private staging)
+npm run validate:tsrs
+npm --prefix rio run generate:contracts -- --check
+
+# Explicitly publish normalized generated artifacts after source changes
+npm run generate:tsrs
+npm --prefix rio run generate:contracts
 ```
 
 Both `validate:local` and `validate:macos-preparation` include the desktop
