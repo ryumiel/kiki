@@ -214,18 +214,10 @@ jobs:
           CARGO_TARGET_DIR: target/shared
         run: cargo test --locked --workspace --exclude kiki-api --exclude kiki-dcs --exclude kiki-test-util --exclude kiki-core --verbose
 
-      - name: Retain core platform namespaces
-        shell: pwsh
+      - name: Cargo test full core
         env:
           CARGO_TARGET_DIR: target/shared
-        run: |
-          New-Item -ItemType Directory -Force target/ci | Out-Null
-          cargo test --locked -p kiki-core --lib paths:: --verbose --message-format=json 2>&1 | Tee-Object -FilePath target/ci/windows-core-paths.log
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p kiki-core --lib ipc_token:: --verbose --message-format=json 2>&1 | Tee-Object -FilePath target/ci/windows-core-token.log
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/ci-coverage.mjs ordinary-windows-core target/ci/windows-core-paths.log target/ci/windows-core-token.log
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        run: cargo test --locked -p kiki-core --verbose
 
       - name: Install root dependencies
         run: npm ci
@@ -303,8 +295,6 @@ jobs:
           path: |
             logs/windows-hosted-setup.json
             logs/windows-sccache.json
-            target/ci/windows-core-paths.log
-            target/ci/windows-core-token.log
           if-no-files-found: error
           retention-days: 7
 

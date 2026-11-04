@@ -1402,92 +1402,6 @@ export async function validateOrdinaryRust({ manifest, metadata }, output) {
   return { targets: harnesses.length, tests: total };
 }
 
-// Retain whole OS-sensitive core namespaces on Windows. Derive membership and
-// the intentionally filtered remainder from the same inventory as Linux.
-export async function validateRetainedCore(
-  { manifest, metadata },
-  output,
-  namespace,
-) {
-  assert(
-    ["paths", "ipc_token"].includes(namespace),
-    "Unknown retained core namespace",
-  );
-  const { parseOutcomes } = await import("./collect-linux-portable.mjs");
-  const { lines, records } = ordinaryCargo(output);
-  const core = metadata.packages.find((p) => p.name === "kiki-core");
-  assert(core, "Missing core package");
-  const obligation = manifest.obligations.find(
-    (o) => o.id === "linux-core-lib-kiki-core",
-  );
-  const config = manifest.configurations.find(
-    (c) => c.id === obligation.configuration,
-  );
-  const expected = obligation.expectedTests.filter((name) =>
-    name.startsWith(`${namespace}::`),
-  );
-  assert(expected.length > 0, "Empty retained core namespace");
-  const harnesses = records.filter(
-    (r) => r.reason === "compiler-artifact" && r.profile.test,
-  );
-  assert.equal(harnesses.length, 1, "Missing/duplicate retained core harness");
-  const harness = harnesses[0];
-  assert.equal(harness.package_id, core.id, "Wrong retained core package");
-  assert.deepEqual(
-    targetKey({ package: core.name, ...harness.target }),
-    targetKey(obligation.cargoTarget),
-    "Wrong retained core target",
-  );
-  const features = collectWorkspaceFeatures(
-    records.map((r) => JSON.stringify(r)).join("\n"),
-    metadata,
-  ).filter((r) => r.package === core.name && r.context === "test");
-  assert.deepEqual(
-    features,
-    config.resolvedWorkspaceFeatures.filter(
-      (r) => r.package === core.name && r.context === "test",
-    ),
-    "Retained core features differ",
-  );
-  assert.equal(typeof harness.executable, "string");
-  assert(harness.executable.length > 0, "Missing retained core executable");
-  const running = lines.filter(
-    (line) =>
-      line.trim().startsWith("Running ") && line.includes(harness.executable),
-  );
-  assert(
-    running.length === 1 && running[0].includes(harness.executable),
-    "Missing/wrong retained core execution",
-  );
-  assert(
-    !lines.some((line) => line.trim().startsWith("Doc-tests ")),
-    "Unexpected retained core doctests",
-  );
-  const summary = lines.filter((line) => line.startsWith("test result:"));
-  assert.equal(summary.length, 1, "Missing/duplicate retained core result");
-  const counts = summary[0].match(
-    /^test result: ok\. (\d+) passed; 0 failed; 0 ignored; 0 measured; (\d+) filtered out;/,
-  );
-  assert(counts, "Failed/ignored retained core execution");
-  assert.equal(
-    Number(counts[1]),
-    expected.length,
-    "Incomplete retained core namespace",
-  );
-  assert.equal(
-    Number(counts[2]),
-    obligation.expectedTests.length - expected.length,
-    "Unjustified retained core filtering",
-  );
-  assert(
-    Object.values(parseOutcomes(lines.join("\n"), expected)).every(
-      (v) => v === "ok",
-    ),
-    "Retained core tests did not pass",
-  );
-  return { namespace, tests: expected.length };
-}
-
 if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
@@ -1503,30 +1417,6 @@ if (
       .then((r) =>
         console.log(
           `Ordinary Rust: ${r.targets} nonempty targets, ${r.tests} passing tests; not native qualification`,
-        ),
-      )
-      .catch((error) => {
-        console.error(error);
-        process.exitCode = 1;
-      });
-  } else if (process.argv[2] === "ordinary-windows-core") {
-    assert.equal(
-      process.argv.length,
-      5,
-      "Usage: ci-coverage.mjs ordinary-windows-core <paths log> <token log>",
-    );
-    Promise.all(
-      ["paths", "ipc_token"].map((name, i) =>
-        validateRetainedCore(
-          context,
-          readFileSync(process.argv[i + 3], "utf8"),
-          name,
-        ),
-      ),
-    )
-      .then((results) =>
-        console.log(
-          `Retained core: ${results.map((r) => `${r.namespace}: ${r.tests} passing`).join(", ")}; not full native qualification`,
         ),
       )
       .catch((error) => {
