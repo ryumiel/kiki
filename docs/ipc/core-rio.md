@@ -66,6 +66,37 @@ Checklist requests use a named `CHK.*` intent (legacy `CHECKLIST.*` is normalize
 - `context_id: "cli"`: Bypass path used by the Core CLI; skips most gating checks for debugging.
 
 **Blocked Reasons:**
+Jester direct intents need only their intent ID; Core resolves device, command
+and value from the verified aircraft command catalog. Rio sends a sequence for
+menu intents. Existing caller sequence overrides apply only to catalog menu
+entries and cannot replace direct actions; caller device fields are not used.
+Unknown intent IDs retain the bridge's `INTENT_UNKNOWN` rejection; unverified
+or incomplete Jester execution mappings return `NOT_IMPLEMENTED`.
+
+`execute_jester` advertises catalogued Jester intents to conversation providers.
+Only `JESTER.LANTIRN_TRACK_UNIT` and `JESTER.LANTIRN_TRACK_ZONE` accept the
+required integer `index` (1..100). The coordinator preserves that integer in
+`tool_request.payload`; Core encodes it using the aircraft catalog. Fixed
+commands reject `index`. PROXY requests reject raw device, command, value and
+sequence fields with `INVALID_ARGUMENTS`, as well as invalid or absent tracking
+indexes. Menu overrides and the original device-62 direct mappings retain their
+existing behavior. Normal input metadata such as `input: "ics"` remains valid.
+
+```json
+{
+  "version": "1",
+  "intent": "JESTER.LANTIRN_TRACK_ZONE",
+  "payload": { "input": "ics", "index": 3 },
+  "context_id": "pilot-voice"
+}
+```
+
+This requests the mission zone `LantirnZone03`; it does not verify that it
+exists. `JESTER.LANTIRN_STOP_TRACKING` takes no index and releases unit or zone
+tracking. [Jester behavior](../specs/comms-intents/flight-ground-jester-jtac.md#jester-proxy-behavior)
+owns naming and pilot-visible semantics.
+
+
 COMMS and Jester responses describe synchronous queue admission. An explicit
 `outcome: "queued"` means the command entered the queue; it does not confirm
 transport delivery or execution in DCS. The legacy `executed` boolean remains

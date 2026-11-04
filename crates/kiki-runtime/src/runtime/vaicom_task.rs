@@ -101,6 +101,27 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
                 }
 
                 match cmd {
+                    DcsCommand::DeviceAction { payload, .. } => {
+                        let Some(value) = payload.value.filter(|value| value.is_finite()) else {
+                            warn!("Device action blocked: missing or non-finite value");
+                            continue;
+                        };
+                        let command = kiki_dcs::vaicom::protocol::VaicomCommand::DeviceControl {
+                            device: None,
+                            command: None,
+                            value: None,
+                            extsequence: vec![kiki_dcs::vaicom::protocol::DeviceAction {
+                                device: payload.device,
+                                command: payload.command,
+                                value,
+                            }],
+                            devsequence: Vec::new(),
+                            client: "KIKI".to_string(),
+                        };
+                        if let Err(e) = vaicom_client.send_command(command).await {
+                            error!("Failed to execute device action: {}", e);
+                        }
+                    }
                     DcsCommand::CommSend { id, payload, .. } => {
                         let intent_id = payload.intent_id.as_deref().unwrap_or(&id);
                         debug!("Routing comm intent {}", intent_id);

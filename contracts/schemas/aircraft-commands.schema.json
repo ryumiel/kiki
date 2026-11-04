@@ -24,7 +24,9 @@
         "menu_options": {
           "type": "array",
           "description": "Command IDs for menu option slots 1-8",
-          "items": { "type": "integer" },
+          "items": {
+            "type": "integer"
+          },
           "minItems": 8,
           "maxItems": 8
         },
@@ -37,7 +39,9 @@
     "commands": {
       "type": "array",
       "description": "List of aircraft commands",
-      "items": { "$ref": "#/definitions/CommandEntry" }
+      "items": {
+        "$ref": "#/definitions/CommandEntry"
+      }
     }
   },
   "definitions": {
@@ -97,11 +101,17 @@
           "oneOf": [
             {
               "type": "array",
-              "items": { "type": "integer", "minimum": 1, "maximum": 8 },
+              "items": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 8
+              },
               "minItems": 1,
               "description": "Menu option sequence for menu commands"
             },
-            { "type": "null" }
+            {
+              "type": "null"
+            }
           ],
           "description": "Menu navigation sequence; null for direct commands"
         },
@@ -119,18 +129,36 @@
         },
         "triggers": {
           "type": "array",
-          "items": { "type": "string" },
+          "items": {
+            "type": "string"
+          },
           "minItems": 1,
           "description": "Voice trigger phrases"
         },
         "slots": {
           "type": "array",
-          "items": { "type": "string" },
+          "items": {
+            "type": "string"
+          },
           "description": "Optional named slots for parameterized commands"
         },
         "verified": {
           "type": "boolean",
           "description": "Whether the command has been verified against DCS"
+        },
+        "value_parameter": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "encoding"],
+          "properties": {
+            "name": {
+              "const": "index"
+            },
+            "encoding": {
+              "const": "lantirn_mission_index"
+            }
+          },
+          "description": "Required integer mission index 1..100, encoded by Core as index / 100. Units use LantirnTarget01..100 and zones LantirnZone01..100."
         }
       }
     }

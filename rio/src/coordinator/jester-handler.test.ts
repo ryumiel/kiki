@@ -21,7 +21,7 @@ describe("JesterHandler", () => {
         sequence: [1, 2, 3],
         triggers: ["test intent"],
         category: "radar",
-        command_type: "direct",
+        command_type: "menu",
         verified: true,
         description: "Test intent",
       },
@@ -128,5 +128,65 @@ describe("JesterHandler", () => {
     const newHandler = new JesterHandler(mockCoordinator);
     expect(loadJesterIntentsMock).toHaveBeenCalled();
     expect(newHandler).toBeDefined();
+  });
+
+  it.each([
+    "JESTER.RADAR_TWS",
+    "JESTER.RADAR_RWS",
+    "JESTER.RADAR_BREAK_LOCK",
+    "JESTER.SILENCE",
+    "JESTER.UNSILENCE",
+  ])("sends a catalog direct intent without device or menu overrides: %s", async (id) => {
+    const actual = await vi.importActual<typeof import("./jester")>("./jester");
+    const catalog = actual.loadJesterIntents();
+    expect(
+      catalog.commands.find((entry) => entry.id === id)?.command_type,
+    ).toBe("direct");
+    loadJesterIntentsMock.mockReturnValue(catalog);
+    const directHandler = new JesterHandler(mockCoordinator);
+    vi.mocked(mockCoordinator.sendToolRequest).mockResolvedValue({
+      version: "1",
+      executed: true,
+      outcome: "queued",
+    });
+
+    const result = await directHandler.execute(id);
+
+    expect(mockCoordinator.sendToolRequest).toHaveBeenCalledWith(id, {});
+    expect(result.success).toBe(true);
+    expect(result.message).toBe("Jester command queued");
+  });
+  it("passes a validated mission index and rejects invalid handler inputs", async () => {
+    const actual = await vi.importActual<typeof import("./jester")>("./jester");
+    loadJesterIntentsMock.mockReturnValue(actual.loadJesterIntents());
+    const proxyHandler = new JesterHandler(mockCoordinator);
+    vi.mocked(mockCoordinator.sendToolRequest).mockResolvedValue({
+      version: "1",
+      executed: true,
+      outcome: "queued",
+    });
+    expect(
+      (await proxyHandler.execute("JESTER.LANTIRN_TRACK_UNIT", 100)).message,
+    ).toBe("Jester command queued");
+    expect(mockCoordinator.sendToolRequest).toHaveBeenCalledWith(
+      "JESTER.LANTIRN_TRACK_UNIT",
+      { index: 100 },
+    );
+    vi.mocked(mockCoordinator.sendToolRequest).mockClear();
+    for (const index of [
+      undefined,
+      0,
+      101,
+      1.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+    ]) {
+      expect(
+        (await proxyHandler.execute("JESTER.LANTIRN_TRACK_ZONE", index))
+          .success,
+      ).toBe(false);
+    }
+    expect((await proxyHandler.execute("JESTER.PAUSE", 1)).success).toBe(false);
+    expect(mockCoordinator.sendToolRequest).not.toHaveBeenCalled();
   });
 });

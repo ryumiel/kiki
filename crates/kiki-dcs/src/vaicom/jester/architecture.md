@@ -17,6 +17,30 @@ The Heatblur F-14 Tomcat module uses a multi-device architecture for its AI RIO 
 
 ## Command Routing
 
+For normal Rio requests, Core resolves verified direct mappings from
+`contracts/aircraft/f-14/commands.json` and admits existing `DeviceAction` queue
+messages. The serial VAICOM manager sends each as one `DeviceControl.extsequence`
+action after the same state-freshness check used for menu commands. Direct
+requests do not open the wheel; caller sequence/device/value overrides do not
+replace the catalog mapping. Menu commands retain their sequence path. Queue
+admission reports `queued` and does not establish a DCS in-mission effect.
+
+The original five direct catalog mappings are device 62: TWS (3589), RWS (3590), break
+lock (3577), and silence/unsilence (3564 with values -1.0/0.0). The PROXY table
+below also includes external controls beyond Kiki's runtime catalog. Silence
+continues to use device 62.
+
+The runtime catalog additionally maps auto-designation, pause/resume and
+LANTIRN tracking to device 1. Fixed actions carry catalog values; the two
+`set` entries carry `value_parameter` metadata. Core requires an integer
+`index` in 1..100 and encodes it as `index / 100`. Zero is reserved for the
+separate stop action. No mission-object existence claim follows from dispatch.
+The legacy `JesterCommand` enum/controller remains the fixed command and tuning
+API; normal Rio tool requests use Core's catalog-driven queue path.
+
+See the [Jester behavior spec](../../../../../docs/specs/comms-intents/flight-ground-jester-jtac.md#jester-proxy-behavior)
+for mission naming, mutual exclusion and acceptance criteria.
+
 When Kiki sends a command to DCS via VAICOM, it is processed through the
 following routing chain:
 
@@ -52,11 +76,11 @@ The PROXY device listens for commands in the `10000-10099` range. These are defi
 
 | Command Constant | Value | Description |
 |------------------|-------|-------------|
-| `CMD_SET_LANTIRN_AUTO` | 10009 | Enable/Disable LANTIRN auto-track (1=Disable, 0=Enable). |
+| `CMD_SET_LANTIRN_AUTO` | 10009 | Inhibit LANTIRN auto-designation (1=Inhibit, 0=Enable). |
 | `CMD_SET_SILENCE` | 10010 | Force Jester silence (1=Silence, 0=Unsilence). |
-| `CMD_SET_DISABLE` | 10011 | Completely disable Jester AI (1=Disable, 0=Enable). |
-| `CMD_SET_TRACK_UNIT` | 10012 | Track a specific unit ID (0.01-1.00 maps to 01-100). |
-| `CMD_SET_TRACK_ZONE` | 10013 | Track a specific zone ID (0.01-1.00 maps to 01-100). |
+| `CMD_SET_DISABLE` | 10011 | Pause/resume Jester AI (1=Pause, 0=Resume). |
+| `CMD_SET_TRACK_UNIT` | 10012 | Track named mission unit LantirnTarget01–100 (index / 100); 0 releases tracking. |
+| `CMD_SET_TRACK_ZONE` | 10013 | Track named mission zone LantirnZone01–100 (index / 100); 0 releases tracking. |
 | `CMD_SET_TUNE_ARC182` | 10015 | Tune ARC-182 to a channel preset (0.01-0.30 maps to 01-30). |
 | `CMD_SET_TUNE_TACAN` | 10016 | Tune TACAN channel and band (Encoded numeric value). |
 
@@ -98,7 +122,10 @@ the correct Device ID based on the command range:
 
 Technical details in this document are derived from analysis of the following DCS F-14 module files (found in the DCS installation directory):
 
-* `Scripts/Aircrafts/F-14/Cockpit/devices.lua`: Defines device ID constants.
-* `Scripts/Aircrafts/F-14/Cockpit/command_defs.lua`: Defines command ranges and names.
-* `Scripts/Aircrafts/F-14/Cockpit/proxy_device.lua`: Implementation of the command bridge.
+* `Mods/aircraft/F14/Cockpit/devices.lua`: Defines device ID constants.
+* `Mods/aircraft/F14/Cockpit/command_defs.lua`: Defines command ranges and names.
+* `Mods/aircraft/F14/Cockpit/proxy_device.lua`: Implementation of the command bridge.
 * `Scripts/Aircrafts/F-14/Cockpit/RIO/Atoms.cs`: (VAICOM Community Source) Reference for AIRIO command mappings.
+
+* `Mods/aircraft/F14/UI/Manual/dcs/jester_set_commands_ab.html`: mission naming,
+  value meanings and mutually exclusive LANTIRN tracking modes (DCS 2.9.30.28738).

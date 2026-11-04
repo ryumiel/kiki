@@ -3,6 +3,7 @@ import {
   CHECKLIST_INTENTS,
   COMMS_INTENTS,
   type Intent,
+  JESTER_INTENTS,
 } from "../contracts/index";
 import type {
   InternalToolResponse,
@@ -11,7 +12,7 @@ import type {
 import type { ProviderToolProposal } from "./provider";
 
 // Intent identifiers come from generated canonical sources. The audited COMMS
-// subset and explicit checklist actions are advertised; system actions are not.
+// subset, Jester commands and explicit checklist actions are advertised.
 const selected = new Set([
   "COMMS.TANKER_REQUEST_REFUEL",
   "COMMS.AWACS_DECLARE",
@@ -22,7 +23,22 @@ const selected = new Set([
   "COMMS.ATC_INBOUND",
 ]);
 export const SUPPORTED_COMMS = COMMS_INTENTS.filter((id) => selected.has(id));
-export const CONVERSATION_TOOLS = [
+const indexedJesterIntents = [
+  "JESTER.LANTIRN_TRACK_UNIT",
+  "JESTER.LANTIRN_TRACK_ZONE",
+];
+export const CONVERSATION_TOOLS: Array<{
+  type: "function";
+  name: string;
+  description: string;
+  parameters: {
+    type: "object";
+    properties: Record<string, unknown>;
+    required: string[];
+    additionalProperties: boolean;
+    anyOf?: unknown[];
+  };
+}> = [
   {
     type: "function" as const,
     name: "execute_comm",
@@ -56,24 +72,58 @@ export const CONVERSATION_TOOLS = [
       required: ["intent", "action"],
     },
   },
+  {
+    type: "function",
+    name: "execute_jester",
+    description:
+      "Request a catalogued Jester command over ICS. Tracking requires index 1..100 for mission units LantirnTarget01..100 or zones LantirnZone01..100; never infer a missing index. Unit/zone modes are mutually exclusive; LANTIRN_STOP_TRACKING releases both. Queued means admitted, not executed.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        intent: { type: "string", enum: JESTER_INTENTS },
+        index: { type: "integer", minimum: 1, maximum: 100 },
+      },
+      required: ["intent"],
+      anyOf: [
+        {
+          properties: { intent: { enum: indexedJesterIntents } },
+          required: ["index"],
+        },
+        {
+          properties: {
+            intent: {
+              enum: JESTER_INTENTS.filter(
+                (id) => !indexedJesterIntents.includes(id),
+              ),
+            },
+          },
+          not: { required: ["index"] },
+        },
+      ],
+    },
+  },
 ];
+const validateJester = new Ajv({ allErrors: true }).compile(
+  CONVERSATION_TOOLS[2].parameters,
+);
 const validateComm = new Ajv({ allErrors: true }).compile(
   CONVERSATION_TOOLS[0].parameters,
 );
 const validateChecklist = new Ajv({ allErrors: true }).compile(
   CONVERSATION_TOOLS[1].parameters,
 );
+const validators = new Map([
+  ["execute_comm", validateComm],
+  ["execute_checklist", validateChecklist],
+  ["execute_jester", validateJester],
+]);
 export type ToolDispatcher = Pick<RioCoordinator, "sendToolRequest">;
 
 export function validateProposal(
   proposal: ProviderToolProposal,
 ): { intent: Intent; args: Record<string, unknown> } | { reason: string } {
-  const validate =
-    proposal.name === "execute_comm"
-      ? validateComm
-      : proposal.name === "execute_checklist"
-        ? validateChecklist
-        : null;
+  const validate = validators.get(proposal.name);
   if (!validate) return { reason: "UNSUPPORTED_TOOL" };
   if (!validate(proposal.arguments)) return { reason: "INVALID_ARGUMENTS" };
   const { intent, ...args } = proposal.arguments as { intent: Intent } & Record<
