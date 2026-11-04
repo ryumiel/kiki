@@ -69,6 +69,14 @@ installed packages; both aggregate validation commands run it first.
 See [CI build inputs](ci/pipeline-architecture.md#build-inputs-and-toolchain-qualification)
 for runner requirements and the coordinated update procedure.
 
+`npm run test:qualification` runs the portable controller regressions included in
+both local aggregates. It needs the declared Rust toolchain and materialized LFS
+fixtures as well as the Node/npm baseline. These checks exercise gates, setup,
+current output validation and failure handling without running heavy native or
+RC qualification. Hosted PR/push CI uses separate explicit test lists; see the
+[controller scope](ci/pipeline-architecture.md#apple-qualification-workload) and
+[package scripts](../package.json) for the respective owners.
+
 ### Windows-Specific Requirements
 
 Before a default-feature Windows build, materialize the Vosk assets in the default
