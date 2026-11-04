@@ -471,9 +471,6 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Type check
-        run: npx --no-install tsc --noEmit
-
       - name: Run tests
         if: ${{ !cancelled() && steps.source-preparation.outcome == 'success' }}
         run: npm test

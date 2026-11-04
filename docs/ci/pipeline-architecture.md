@@ -735,9 +735,11 @@ Manual Linux collection: Ubuntu source authorization (5 min) and collection-only
   Code Gate directly requires the producer whenever either consumer is selected.
 - Native desktop E2E is outside this ordinary job graph. Its independent
   qualification has no `rust` prerequisite and fails when requested work fails.
-- `desktop-tests` runs separate TypeScript, unit-test, and frontend production
-  build checks. Unit tests and the build run even if an earlier check fails,
-  unless cancelled; each check can fail the job. The build uses
+- `desktop-tests` runs unit tests and the frontend production build. The build
+  runs TypeScript checking before Vite bundling (`tsc && vite build`), so a type
+  error fails the build and job without a separate typecheck step. Unit tests
+  and the build run even if an earlier check fails, unless cancelled; each can
+  fail the job. The build uses
   `npm --prefix desktop run build` locally and does not package the native app.
 - `contract-validation` retains ownership of root codegen regression tests,
   generated-contract drift, schema validation, and intent-contract drift; these

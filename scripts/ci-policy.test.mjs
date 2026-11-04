@@ -1033,6 +1033,27 @@ test("hydration is selected exactly for real LFS consumers, not asset-free check
   }
 });
 
+test("desktop build owns type checking and failures block Code Gate", () => {
+  const ci = readFileSync(
+    new URL("../.github/workflows/ci.yml", import.meta.url),
+    "utf8",
+  );
+  const desktop = ci
+    .split("  desktop-tests:\n")[1]
+    .split("  contract-validation:\n")[0];
+  assert.match(desktop, /run: npm test\n/);
+  assert.match(desktop, /run: npm run build\n/);
+  assert.doesNotMatch(desktop, /run:.*\btsc\b|continue-on-error/);
+  const { scripts } = JSON.parse(
+    readFileSync(new URL("../desktop/package.json", import.meta.url), "utf8"),
+  );
+  assert.equal(scripts.build, "tsc && vite build");
+  const needs = needsFor(["desktop/src/App.tsx"]);
+  assert.equal(codeGate(needs, head), true);
+  needs["desktop-tests"].result = "failure";
+  assert.throws(() => codeGate(needs, head), /desktop-tests: required success/);
+});
+
 test("ordinary Rust migration preserves full local Windows validation", () => {
   const ci = readFileSync(
     new URL("../.github/workflows/ci.yml", import.meta.url),
