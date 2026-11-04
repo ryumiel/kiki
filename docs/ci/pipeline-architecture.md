@@ -38,11 +38,10 @@ does not create a platform job merely to populate the table.
 | [Code Gate](../../scripts/ci-policy.mjs) | One stable aggregate for shared and required platform responsibilities | Linux | Every PR and default-branch push | None | Intended correctness merge result; failed or missing required evidence fails, while validated permitted omission stays distinct |
 | [Manual / Release Qualification](../../.github/workflows/release-qualification.yml) | Independently invocable heavy platform workloads and explicit RC orchestration | Workload-specific | Explicit manual or RC request only | Workload-specific verified inputs in each worker checkout | Requested proof fails closed; unrequested omission is neither qualification success nor an ordinary Code Gate failure |
 
-The naming/grouping step preserved executable behavior. Asset preparation now
-runs independently in each consuming checkout, without a mandatory warming job.
-The existing platform commands, runner resources and qualification boundaries
-remain intact; coverage-based lane narrowing still requires accepted replacement
-evidence.
+Asset preparation runs in every consuming checkout after selected central
+hydration. Cache success never substitutes for required assets. Existing native
+qualification boundaries remain intact; further coverage-based lane narrowing
+still requires accepted replacement evidence.
 Shared checks do not move into platform suites merely to make those suites
 look complete. The manual workloads retain independent entrypoints.
 
@@ -354,8 +353,8 @@ The accepted [platform ownership and merge-gate decision](../adr/ci-platform-own
 owns target lane coverage, manifest validation, fixture provenance, gate selection,
 Windows retirement and native promotion. These are migration obligations; the
 workflow descriptions below remain the current implementation. Independent
-audits and stable gates implement #384; platform redistribution and fixture
-provenance remain with the subsequent owners.
+audits and stable gates implement #384; the linked delivery issues own platform
+redistribution and fixture-provenance evidence.
 
 | Delivery owner | Contract realization and evidence |
 | --- | --- |
