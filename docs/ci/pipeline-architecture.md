@@ -143,9 +143,30 @@ preparation, with credential persistence disabled before candidate setup and
 execution.
 
 Local controller verification is `npm run test:qualification`; both local
-aggregate commands run it. It exercises fail-closed selection, caller/candidate
+aggregate commands run it. The [root script](../../package.json) owns that file
+list; ordinary PR/push CI uses its own explicit invocations in
+[the workflow](../../.github/workflows/ci.yml). A local suite change does not by
+itself change hosted work. It exercises fail-closed selection, caller/candidate
 binding, missing/failed release artifacts, lifecycle errors and preserved Apple
-workload validation. The five Apple controller tests that launch real POSIX process
+workload validation.
+
+The surviving routine checks protect current behavior: conservative gate
+selection and failure propagation; fresh native data allocation; LFS preparation
+and fixture custody; compiler/toolchain setup; and complete, candidate-bound
+execution evidence. Collector regressions still reject incomplete compiler
+streams, changed current executable/source bytes and false completion. They are
+useful even though actual collection remains manual. Keep these cheap checks in
+the local aggregate rather than adding a second scheduling mechanism; remove
+identical duplicate assertions without dropping their failure cases. Release
+controller tests and their invocation coverage remain part of the existing
+suite. The separate Apple harness retains its own
+[controller selection](../../scripts/apple-qualification.mjs).
+
+Maintainers changing a controller, shared helper or declared toolchain run the
+routine suite and the affected explicit regressions described below. Operators
+preparing manual collection or qualification run those regressions before
+releasing the actual workload. Portable regressions do not authorize that
+workload or replace its candidate-specific proof. The five Apple controller tests that launch real POSIX process
 groups explicitly skip Windows; portable policy and mocked lifecycle checks still
 run there. The existing Apple qualification harness retains those real lifecycle
 tests on macOS; a POSIX controller test is not itself native Apple qualification.
