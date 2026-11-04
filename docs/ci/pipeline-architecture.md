@@ -1300,8 +1300,14 @@ logic crosses the Rust/C++ boundary. CI covers that boundary as follows:
    are checked immediately; `^shmem_smoke$` and `--no-tests=error` reject empty
    selection. Release checks remain executable and fixture mapping names are
    unique to the process/run, with preexisting mappings rejected. Native
-   qualification injects configure/build failures, exercises real empty CTest
-   selection, and verifies the Release binary's deliberate check failure.
+   qualification runs with `-BinaryOnly` in ordinary CI to verify the actual
+   Release binary's deliberate check failure. A nonzero exit and the deliberate
+   assertion diagnostic are both required; launch failures are not evidence.
+   After changes to the wrapper, CI invocation, CMake/test discovery or native
+   failure handling, run the full local qualification command without
+   `-BinaryOnly` (see [local commands](../getting-started.md#running-tests)).
+   It also injects configure/build failures and exercises real empty CTest
+   selection. Those wrapper controls do not run on ordinary PRs or pushes.
    Diagnostic logs are uploaded on every outcome; a failure fails the job.
 3. `contract-validation` and desktop checks enforce schema drift and the
    desktop health contract.

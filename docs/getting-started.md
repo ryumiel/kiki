@@ -753,7 +753,10 @@ npm --prefix rio run validate:contracts
 
 # OpenXR consumer smoke test for the checked-in C ABI and snapshot reader
 ./scripts/run-openxr-smoke.ps1
-# Qualify native failure propagation, empty selection and active Release checks:
+# Verify active checks in the actual Release binary (also run by ordinary CI):
+powershell -NoProfile -File scripts/openxr-smoke.windows.test.ps1 -BinaryOnly
+# After wrapper, CI invocation, CMake/test-discovery or failure-handling changes,
+# also qualify configure/build failure propagation and empty CTest selection:
 powershell -NoProfile -File scripts/openxr-smoke.windows.test.ps1
 ```
 
