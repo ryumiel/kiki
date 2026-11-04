@@ -290,9 +290,9 @@ This is the pattern ecosystems like `hyper` use internally (opaque `Error` + cla
 
 ### 7.1) Current state
 
-Both `DesktopErrorKind` and `DesktopErrorCode` are `#[derive(TS)] #[ts(export)]` enums defined in `crates/kiki-desktop/src/error.rs`. The ts-rs-generated TypeScript bindings live in `desktop/src/contracts/` and are checked into the repository. The frontend imports them and narrows `CommandError.kind` / `CommandError.code` to the generated union types.
+Both `DesktopErrorKind` and `DesktopErrorCode` are `#[derive(TS)]` enums defined in `crates/kiki-desktop/src/error.rs`. The ts-rs-generated TypeScript bindings live in `desktop/src/contracts/` and are checked into the repository. The frontend imports them and narrows `CommandError.kind` / `CommandError.code` to the generated union types.
 
-The wire format is `{ "kind": "...", "code": "...", "message": "..." }` — identical before and after the promotion. `ts-rs` is a dependency of `kiki-desktop`; bindings are regenerated as a side effect of `cargo test`.
+The wire format is `{ "kind": "...", "code": "...", "message": "..." }` — identical before and after the promotion. `ts-rs` is a dependency of `kiki-desktop`; ordinary Cargo tests export only into private temporary directories. The [generation guide](../arch/contracts.md) documents explicit publication with `npm run generate:tsrs` and fresh validation with `npm run validate:tsrs`.
 
 ### Threat model: what goes in `message`?
 
