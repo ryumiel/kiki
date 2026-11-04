@@ -1147,6 +1147,28 @@ test("limited CI debug and cache frames are scoped before ordinary Rust setup", 
   assert.doesNotMatch(linux, /CARGO_TARGET_DIR|--target-dir/);
 });
 
+test("ordinary OpenXR smoke keeps the per-binary witness and diagnostics", () => {
+  const ci = readFileSync(
+    new URL("../.github/workflows/ci.yml", import.meta.url),
+    "utf8",
+  );
+  const smoke = ci
+    .split("      - name: OpenXR shared-memory smoke test\n")[1]
+    .split("      - name: Upload OpenXR smoke logs\n")[0];
+  assert.match(smoke, /& \.\/scripts\/run-openxr-smoke.ps1\n/);
+  assert.match(
+    smoke,
+    /powershell.exe -NoProfile -NonInteractive -File scripts\/openxr-smoke.windows.test.ps1 -BinaryOnly\n/,
+  );
+  assert.match(smoke, /if \(\$LASTEXITCODE -ne 0\) \{ throw/);
+  assert.doesNotMatch(smoke, /\n        if:/);
+  const upload = ci
+    .split("      - name: Upload OpenXR smoke logs\n")[1]
+    .split(/\n {6}- /)[0];
+  assert.match(upload, /if: always\(\)/);
+  assert.match(upload, /logs\/openxr-qualification-\*\//);
+});
+
 test("Windows Rust preparation and IPC smoke agree on the shared output", () => {
   const ci = readFileSync(
     new URL("../.github/workflows/ci.yml", import.meta.url),
