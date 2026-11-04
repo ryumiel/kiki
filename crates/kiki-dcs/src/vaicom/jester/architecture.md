@@ -17,6 +17,18 @@ The Heatblur F-14 Tomcat module uses a multi-device architecture for its AI RIO 
 
 ## Command Routing
 
+For normal Rio requests, Core resolves verified direct mappings from
+`contracts/aircraft/f-14/commands.json` and admits existing `DeviceAction` queue
+messages. The serial VAICOM manager sends each as one `DeviceControl.extsequence`
+action after the same state-freshness check used for menu commands. Direct
+requests do not open the wheel; caller sequence/device/value overrides do not
+replace the catalog mapping. Menu commands retain their sequence path. Queue
+admission reports `queued` and does not establish a DCS in-mission effect.
+
+The five direct catalog mappings are device 62: TWS (3589), RWS (3590), break
+lock (3577), and silence/unsilence (3564 with values -1.0/0.0). The PROXY table
+below is a separate command reference, not the mapping used for catalog silence.
+
 When Kiki sends a command to DCS via VAICOM, it is processed through the
 following routing chain:
 

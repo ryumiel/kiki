@@ -74,6 +74,16 @@ The current Rust adapter always includes the `debug` field on
 `mission.player.requestupdate` so the VAICOM Lua side does not trip its own
 settings path.
 
+### Device-control sequence arrays
+
+The Rust adapter emits both `extsequence` and `devsequence` on every
+`mission.player.devicecontrol` message, using `[]` when a sequence is empty.
+The Lua receiver iterates both arrays; omitting either can abort command
+processing. Each entry carries `device`, `command` and `value`. Runtime direct
+Jester commands use one `extsequence` entry and an empty `devsequence`.
+The receiver queues `extsequence` before `devsequence` and executes entries
+from both through the same cockpit-device action mechanism.
+
 ### Numeric command parameters
 
 The shared [parameter builder](../../crates/kiki-dcs/src/vaicom/intent_map.rs)

@@ -39,6 +39,7 @@ use kiki_core::overlay::{Overlay, OverlayCard};
 use kiki_core::routing::RecipientClass;
 use kiki_core::rules::RuleEngine;
 use kiki_dcs::dcs_bios::DcsControlCatalog;
+use kiki_dcs::dcs_lua::commands::DcsCommandBuilder;
 use kiki_dcs::dcs_lua::{DcsCommand, TelemetryPayload};
 use kiki_dcs::ingest::IngestCoordinator;
 use kiki_dcs::vaicom::{
@@ -580,11 +581,21 @@ impl CoreRuntime {
                     .and_then(|payload| payload.get("recipient"))
                     .and_then(|value| value.as_str())
                     .filter(|value| !value.is_empty());
-                let cmd = kiki_dcs::dcs_lua::commands::DcsCommandBuilder::comm_send_intent(
-                    &intent, recipient,
-                );
+                let cmd = DcsCommandBuilder::comm_send_intent(&intent, recipient);
                 self.admit_command(cmd, &mut response);
             } else if intent.starts_with("JESTER.") {
+                let mapping = kiki_core::aircraft::AircraftCommands::load_f14()
+                    .lookup_by_intent_id(&intent)
+                    .filter(|entry| entry.verified);
+                let direct_action = mapping
+                    .filter(|entry| entry.command_type == "direct")
+                    .and_then(|entry| {
+                        Some(DcsCommandBuilder::device_action(
+                            entry.device_id?,
+                            entry.command_id?,
+                            Some(entry.value.filter(|value| value.is_finite())?),
+                        ))
+                    });
                 let mut sequence_override: Option<Vec<u8>> = None;
 
                 if let Some(ref payload) = payload {
@@ -610,14 +621,23 @@ impl CoreRuntime {
                     }
                 }
 
-                let resolved_sequence = sequence_override.or_else(|| {
-                    self.tool_bridge
-                        .catalog()
-                        .find_by_id(&intent)
-                        .and_then(|entry| entry.sequence.clone())
-                });
+                // Overrides apply only to known menu commands. Direct mappings
+                // always come from Core's catalog, never caller device fields.
+                let resolved_sequence = mapping
+                    .filter(|entry| entry.command_type == "menu")
+                    .and_then(|_| {
+                        sequence_override.or_else(|| {
+                            self.tool_bridge
+                                .catalog()
+                                .find_by_id(&intent)
+                                .and_then(|entry| entry.sequence.clone())
+                        })
+                    })
+                    .filter(|sequence| !sequence.is_empty());
 
-                if let Some(sequence) = resolved_sequence {
+                if let Some(cmd) = direct_action {
+                    self.admit_command(cmd, &mut response);
+                } else if let Some(sequence) = resolved_sequence {
                     let cmd = kiki_dcs::dcs_lua::protocol::DcsCommand::JesterCommand {
                         id: format!("jester-{}", uuid::Uuid::new_v4()),
                         payload: kiki_dcs::dcs_lua::protocol::JesterCommandPayload {
@@ -630,7 +650,7 @@ impl CoreRuntime {
                     response.executed = false;
                     response.blocked_reason = Some("NOT_IMPLEMENTED".to_string());
                     log::warn!(
-                        "[Core] No Jester sequence found for intent {} (missing payload.sequence and unknown ID)",
+                        "[Core] No verified Jester execution mapping found for intent {}",
                         intent
                     );
                 }

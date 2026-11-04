@@ -29,9 +29,10 @@ pub enum VaicomCommand {
         command: Option<u32>,
         #[serde(skip_serializing_if = "Option::is_none")]
         value: Option<f64>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        // The Lua receiver iterates both arrays, including empty ones.
+        #[serde(default)]
         extsequence: Vec<DeviceAction>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[serde(default)]
         devsequence: Vec<DeviceAction>,
         client: String,
     },
@@ -182,6 +183,35 @@ mod tests {
         assert!(json.contains("extsequence"));
         assert!(json.contains("3550"));
         assert!(json.contains("3551"));
+    }
+
+    #[test]
+    fn device_control_always_serializes_both_sequence_arrays() {
+        let action = DeviceAction {
+            device: 62,
+            command: 3589,
+            value: 1.0,
+        };
+        for (extsequence, devsequence) in [
+            (vec![], vec![]),
+            (vec![action.clone()], vec![]),
+            (vec![], vec![action]),
+        ] {
+            let expected_ext = serde_json::to_value(&extsequence).unwrap();
+            let expected_dev = serde_json::to_value(&devsequence).unwrap();
+            let command = VaicomCommand::DeviceControl {
+                device: None,
+                command: None,
+                value: None,
+                extsequence,
+                devsequence,
+                client: "KIKI".to_string(),
+            };
+            let wire: serde_json::Value =
+                serde_json::from_slice(&serde_json::to_vec(&command).unwrap()).unwrap();
+            assert_eq!(wire["extsequence"], expected_ext);
+            assert_eq!(wire["devsequence"], expected_dev);
+        }
     }
 
     #[test]

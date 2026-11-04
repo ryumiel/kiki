@@ -61,9 +61,10 @@ fn queue_admission_reports_full_closed_and_explicit_recovery() {
                         assert_eq!(payload.recipient.as_deref(), Some("Bravo Tower"));
                         assert_eq!(payload.intent_id.as_deref(), Some(intent));
                     }
-                    DcsCommand::JesterCommand { payload, .. } => {
-                        assert_eq!(payload.intent_id.as_deref(), Some(intent));
-                        assert_eq!(payload.sequence, vec![1, 2]);
+                    DcsCommand::DeviceAction { payload, .. } => {
+                        assert_eq!(payload.device, 62);
+                        assert_eq!(payload.command, 3589);
+                        assert_eq!(payload.value, Some(1.0));
                     }
                     _ => panic!("unexpected command"),
                 }
@@ -382,6 +383,139 @@ impl Drop for CommandHarness {
         // Also covers setup/assertion failure; Tokio drops aborted tasks before
         // the per-test runtime exits. Normal and assertion paths join in run_case.
         self.manager.abort();
+    }
+}
+
+#[tokio::test]
+async fn jester_direct_commands_reach_vaicom_without_menu_actions() {
+    for (intent, command, value) in [
+        ("JESTER.RADAR_TWS", 3589, 1.0),
+        ("JESTER.RADAR_RWS", 3590, 1.0),
+        ("JESTER.RADAR_BREAK_LOCK", 3577, 1.0),
+        ("JESTER.SILENCE", 3564, -1.0),
+        ("JESTER.UNSILENCE", 3564, 0.0),
+    ] {
+        let mut harness = CommandHarness::start(fixture()).await;
+        let result = AssertUnwindSafe(async {
+            // Rio previously sent empty sequences for direct commands. Neither
+            // that payload nor a conflicting menu/raw-device override may win.
+            for payload in [
+                serde_json::json!({}),
+                serde_json::json!({"sequence": []}),
+                serde_json::json!({"sequence": [1, 2], "device": 1, "command": 10011, "value": 0}),
+            ] {
+                let response = dispatch_jester(&mut harness, intent, payload).await;
+                assert!(response.executed, "{intent}: {response:?}");
+                assert!(matches!(
+                    response.outcome,
+                    Some(kiki_core::contracts::ToolOutcome::Queued)
+                ));
+                let actions = harness.actions(true).await;
+                assert_eq!(actions.len(), 1, "{intent}: {actions:?}");
+                let json = serde_json::to_value(&actions[0]).unwrap();
+                assert_eq!(json["type"], "mission.player.devicecontrol");
+                assert_eq!(json["client"], "KIKI");
+                assert_eq!(
+                    json["extsequence"],
+                    serde_json::json!([
+                        {"device": 62, "command": command, "value": value}
+                    ])
+                );
+                assert_eq!(json["devsequence"], serde_json::json!([]));
+            }
+        })
+        .catch_unwind()
+        .await;
+        harness.stop().await;
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
+    }
+}
+
+async fn dispatch_jester(
+    harness: &mut CommandHarness,
+    intent: &str,
+    payload: serde_json::Value,
+) -> ToolResponse {
+    let mut context = harness.world.read().await.validation_context();
+    context.active_radio_is_intercom = true;
+    harness.runtime.process_tool_request(
+        &context,
+        ToolRequest {
+            version: "1".into(),
+            intent: intent.into(),
+            payload: Some(payload),
+            context_id: "jester-command-journey".into(),
+            trace_id: Some("jester-command-test".into()),
+            timestamp: None,
+        },
+    )
+}
+
+#[tokio::test]
+async fn jester_menu_commands_preserve_catalog_and_override_sequences() {
+    let mut harness = CommandHarness::start(fixture()).await;
+    let result = AssertUnwindSafe(async {
+        for (payload, expected) in [
+            (serde_json::json!({}), vec![3550, 3552, 3551]),
+            (
+                serde_json::json!({"sequence": [3, 1]}),
+                vec![3550, 3553, 3551],
+            ),
+        ] {
+            let response = dispatch_jester(&mut harness, "JESTER.WEAPON_PHOENIX", payload).await;
+            assert!(response.executed, "{response:?}");
+            let actions = harness.actions(true).await;
+            assert_eq!(actions.len(), 1);
+            let VaicomCommand::DeviceControl { extsequence, .. } = &actions[0] else {
+                panic!("expected menu DeviceControl");
+            };
+            assert_eq!(
+                extsequence
+                    .iter()
+                    .map(|action| action.command)
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            assert!(extsequence
+                .iter()
+                .all(|action| action.device == 62 && action.value == 1.0));
+        }
+    })
+    .catch_unwind()
+    .await;
+    harness.stop().await;
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+#[test]
+fn unknown_jester_intent_cannot_supply_its_own_mapping() {
+    for payload in [
+        serde_json::json!({}),
+        serde_json::json!({"sequence": [1, 2], "device": 62, "command": 3589, "value": 1.0}),
+    ] {
+        let (tx, mut rx) = mpsc::channel(1);
+        let (overlay_tx, _) = broadcast::channel(4);
+        let mut runtime = CoreRuntime::new(tx, true, overlay_tx, None, None, None);
+        let mut context = WorldModel::default().validation_context();
+        context.active_radio_is_intercom = true;
+        let response = runtime.process_tool_request(
+            &context,
+            ToolRequest {
+                version: "1".into(),
+                intent: "JESTER.UNKNOWN".into(),
+                payload: Some(payload),
+                context_id: "voice".into(),
+                trace_id: None,
+                timestamp: None,
+            },
+        );
+        assert!(!response.executed);
+        assert_eq!(response.blocked_reason.as_deref(), Some("INTENT_UNKNOWN"));
+        assert!(rx.try_recv().is_err());
     }
 }
 

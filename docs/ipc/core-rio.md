@@ -66,6 +66,13 @@ Checklist requests use a named `CHK.*` intent (legacy `CHECKLIST.*` is normalize
 - `context_id: "cli"`: Bypass path used by the Core CLI; skips most gating checks for debugging.
 
 **Blocked Reasons:**
+Jester direct intents need only their intent ID; Core resolves device, command
+and value from the verified aircraft command catalog. Rio sends a sequence for
+menu intents. Existing caller sequence overrides apply only to catalog menu
+entries and cannot replace direct actions; caller device fields are not used.
+Unknown intent IDs retain the bridge's `INTENT_UNKNOWN` rejection; unverified
+or incomplete Jester execution mappings return `NOT_IMPLEMENTED`.
+
 COMMS and Jester responses describe synchronous queue admission. An explicit
 `outcome: "queued"` means the command entered the queue; it does not confirm
 transport delivery or execution in DCS. The legacy `executed` boolean remains

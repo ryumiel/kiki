@@ -32,9 +32,7 @@ export class JesterHandler {
 
     const response = await this.coordinator.sendToolRequest(
       intentId as Intent,
-      {
-        sequence: intent.sequence ?? [],
-      },
+      intent.command_type === "menu" ? { sequence: intent.sequence ?? [] } : {},
     );
 
     if (!response.executed)

@@ -53,7 +53,7 @@ for each command variant.
 ### 3. Direct Commands Bypass the Wheel Menu
 
 Some Jester commands use a single device action rather than a menu sequence:
-- `SILENCE` / `UNSILENCE`: SET command 10010 to device 62 (value 1.0 / 0.0)
+- `SILENCE` / `UNSILENCE`: Direct command 3564 to device 62 (value -1.0 / 0.0)
 - `RADAR_BREAK_LOCK`: Direct command 3577 to device 62
 
 These are preferable when available because they are more reliable than multi-step menu
@@ -112,11 +112,20 @@ Jester intents flow from Rio's voice pipeline through the Core's `ToolBridge`:
 2. `JesterHandler` (Rio) validates the intent against `contracts/aircraft/f-14/commands.json`
 3. A `tool_request` IPC message is sent to the Core on WebSocket port 7200
 4. `ToolBridge::execute()` (Rust) routes `JESTER.*` intents to `evaluate_jester()`
-5. `JesterController::execute()` resolves the command and sends device actions via `VaicomClient`
+5. Core resolves verified execution data from `contracts/aircraft/f-14/commands.json`.
+   Direct commands become existing `DeviceAction` queue messages; menu commands
+   become `JesterCommand` messages using their sequence.
+6. The serial VAICOM manager checks state freshness and sends direct actions as
+   a single `DeviceControl.extsequence` item, or executes the legacy menu helper.
 
-All JESTER intents must be present in the ToolBridge validation path (`crates/kiki-runtime/src/tool_bridge.rs`).
-The `evaluate_jester()` method always returns `None` (allowed) — validation happens at the
-`JesterController` level.
+`evaluate_jester()` in `crates/kiki-runtime/src/tool_bridge.rs` applies ICS and
+phase gating (with the existing CLI bypass). Unknown intent IDs return
+`INTENT_UNKNOWN`; Core then rejects unverified or incomplete execution mappings
+with `NOT_IMPLEMENTED`. Caller menu
+overrides apply only to catalog menu commands; caller device fields and menu
+sequences cannot replace a direct command's catalog mapping. Queue admission is
+reported as `queued`, not confirmation of DCS execution. The separate
+`JesterController` API remains available to typed callers.
 
 Related decision: [../adr/intent-routing-radio-gating.md](../adr/intent-routing-radio-gating.md)
 
@@ -166,9 +175,10 @@ Adding a new intent requires:
   sequence), the Jester wheel may remain open. Subsequent commands may select wrong options.
   The `JesterState.menu_open` flag tracks this but relies on command history, not cockpit state.
 
-- **Silence/Unsilence are SET commands, not menu items**: They use device 62 but are
-  single-action commands (10010=1.0 to silence, 10010=0.0 to unsilence), not wheel navigation.
-  `JesterState` automatically updates `jester_silenced` when these commands are recorded.
+- **Silence/Unsilence use direct command 3564**: The current catalog uses device 62
+  with value -1.0 to silence and 0.0 to unsilence, without wheel navigation.
+  The separate `JesterController` records these commands in `JesterState`; the
+  runtime queue path does not use that controller's local state.
 
 - **Jester integration tests: array literal type mismatch**: `&[u8; 3]` and `&[u8; 2]` are
   different types and cannot be mixed in a single array literal. Coerce to `&[u8]` first.
