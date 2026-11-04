@@ -109,10 +109,12 @@ Unrequested heavy work does not block ordinary Code Gate and supplies no native
 success claim. RC acceptance requires matching candidate-specific release proof.
 
 The [platform/gate decision](docs/adr/ci-platform-ownership-and-merge-gates.md)
-defines replacement Code Gate/Documentation Gate semantics and migration proof. Until
-implemented and verified, those names supply no evidence and waive no existing
-check. A green overall workflow, review request, unexpected skip or cancelled run
-is insufficient. Where repository settings do not enforce the intended checks,
+defines Code Gate/Documentation Gate semantics and coverage-replacement
+conditions. The [CI architecture](docs/ci/pipeline-architecture.md#selection-stable-results-and-audits)
+describes their implemented selectors and result evaluation. Gate names alone
+supply no evidence and waive no selected check or remaining native obligation.
+A green overall workflow, review request, unexpected skip or cancelled run is
+insufficient. Where repository settings do not enforce the intended checks,
 the authorized merger verifies them explicitly using
 [WORKFLOW.md](WORKFLOW.md#verifying-a-merge). Do not bypass protection or merge
 without independent review. The merge-verification checklist item checks this
