@@ -13,8 +13,13 @@ use tokio_tungstenite::tungstenite::Message;
 use kiki_core::config_registry::NetworkConfig;
 use kiki_core::contracts::CONTRACT_VERSION;
 
-use super::ws_connection::handle_inbound_binary;
 use super::CoreRuntime;
+use super::{AudioAbortReason, AudioPlaybackSink, AudioTerminal};
+use kiki_dcs::transport::binary_audio::{decode_owned, OwnedAudioFrame, MAX_SAFE_INTEGER};
+use std::collections::BTreeMap;
+use std::time::Duration;
+use tokio::sync::mpsc;
+use tokio::time::Instant;
 
 pub async fn run_audio_ws_server(
     runtime: Arc<RwLock<CoreRuntime>>,
@@ -129,6 +134,298 @@ pub async fn run_audio_ws_server(
     audio_ws_bound.store(false, Ordering::SeqCst);
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AudioHandshake {
+    #[serde(rename = "type")]
+    kind: String,
+    version: String,
+    role: String,
+    audio_output_version: u8,
+    #[serde(default, deserialize_with = "deserialize_present_token")]
+    auth_token: Option<String>,
+}
+
+fn deserialize_present_token<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    <String as serde::Deserialize>::deserialize(deserializer).map(Some)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Heartbeat {
+    #[serde(rename = "type")]
+    kind: String,
+    version: u8,
+    connection_id: String,
+    nonce: u64,
+}
+
+struct Record {
+    owner: Option<u64>,
+    samples: u64,
+    open: bool,
+    begun: Instant,
+    final_pending: bool,
+    final_queued: bool,
+    terminal_queued: bool,
+    unavailable: bool,
+}
+
+struct Registry {
+    records: BTreeMap<u64, Record>,
+    last: u64,
+    retired: u64,
+    sink: Option<Arc<dyn AudioPlaybackSink>>,
+}
+
+impl Registry {
+    fn new(sink: Option<Arc<dyn AudioPlaybackSink>>) -> Self {
+        Self {
+            records: BTreeMap::new(),
+            last: 0,
+            retired: 0,
+            sink,
+        }
+    }
+    fn abort_record(
+        sink: &Option<Arc<dyn AudioPlaybackSink>>,
+        record: &mut Record,
+        reason: AudioAbortReason,
+    ) {
+        record.open = false;
+        if let (Some(sink), Some(owner)) = (sink, record.owner) {
+            sink.abort(owner, reason);
+        }
+    }
+    fn abort_all(&mut self, reason: AudioAbortReason) {
+        for record in self.records.values_mut() {
+            Self::abort_record(&self.sink, record, reason);
+        }
+    }
+    fn apply(&mut self, frame: OwnedAudioFrame) -> Result<(), &'static str> {
+        let seq = frame.output_seq;
+        // A device swap can terminalize a lease independently of the socket.
+        // Observe that before classifying later operations or admitting Begin.
+        if let Some(sink) = &self.sink {
+            for record in self.records.values_mut() {
+                if record
+                    .owner
+                    .is_some_and(|owner| sink.terminal(owner).is_some())
+                {
+                    record.open = false;
+                }
+            }
+        }
+        if frame.operation == 4 {
+            if seq > self.last {
+                return Err("retirement beyond last owner");
+            }
+            self.retired = self.retired.max(seq);
+            for (_, record) in self.records.range_mut(..=seq) {
+                Self::abort_record(&self.sink, record, AudioAbortReason::Interrupted);
+            }
+            return Ok(());
+        }
+        if seq <= self.last && !self.records.contains_key(&seq) {
+            return Ok(());
+        }
+        if frame.operation == 1 {
+            if seq <= self.last {
+                return Ok(());
+            }
+            if seq != self.last + 1 || self.records.values().any(|r| r.open) {
+                return Err("nonconsecutive or overlapping owner");
+            }
+            if self.records.len() >= 1024 {
+                return Err("owner capacity exhausted");
+            }
+            let owner = match &self.sink {
+                Some(sink) => Some(sink.begin()?),
+                None => None,
+            };
+            self.last = seq;
+            self.records.insert(
+                seq,
+                Record {
+                    owner,
+                    samples: 0,
+                    open: owner.is_some(),
+                    begun: Instant::now(),
+                    final_pending: false,
+                    final_queued: false,
+                    terminal_queued: false,
+                    unavailable: owner.is_none(),
+                },
+            );
+            return Ok(());
+        }
+        if seq > self.last {
+            return Err("future owner");
+        }
+        let record = self.records.get_mut(&seq).expect("known record");
+        if frame.operation == 5 {
+            let reason = if frame.payload[0] == 1 {
+                AudioAbortReason::Interrupted
+            } else {
+                AudioAbortReason::Incomplete
+            };
+            Self::abort_record(&self.sink, record, reason);
+            return Ok(());
+        }
+        if !record.open {
+            return Ok(());
+        }
+        if frame.source_offset != record.samples {
+            return Err("source offset mismatch");
+        }
+        let sink = self.sink.as_ref().expect("open owner has sink");
+        let owner = record.owner.expect("open owner has lease");
+        match frame.operation {
+            2 => {
+                let next = record
+                    .samples
+                    .checked_add((frame.payload.len() / 2) as u64)
+                    .filter(|n| *n <= MAX_SAFE_INTEGER)
+                    .ok_or("sample count overflow")?;
+                sink.write_samples(owner, &frame.payload)
+                    .map_err(|_| "playback write failed")?;
+                record.samples = next;
+            }
+            3 => {
+                // Count is stored before the writer can expose the End marker.
+                sink.finish(owner)?;
+                record.open = false;
+                record.final_pending = true;
+            }
+            _ => return Err("unexpected operation"),
+        }
+        Ok(())
+    }
+    fn terminal(&self, record: &Record) -> Option<AudioTerminal> {
+        if record.unavailable {
+            return Some(AudioTerminal::Aborted(AudioAbortReason::DeviceReset));
+        }
+        self.sink.as_ref()?.terminal(record.owner?)
+    }
+    fn release_all(&mut self) {
+        if let Some(sink) = &self.sink {
+            for record in self.records.values() {
+                if let Some(owner) = record.owner {
+                    sink.release(owner);
+                }
+            }
+        }
+        self.records.clear();
+    }
+    fn check_timeouts(&mut self, now: Instant, progress: &mut u64, last_progress: &mut Instant) {
+        for record in self.records.values_mut() {
+            if record.open && now.duration_since(record.begun) >= Duration::from_secs(360) {
+                Self::abort_record(&self.sink, record, AudioAbortReason::DeliveryTimeout);
+            }
+        }
+        let current = self.sink.as_ref().map_or(0, |sink| sink.progress());
+        if current != *progress {
+            *progress = current;
+            *last_progress = now;
+        }
+        let pending = self.sink.as_ref().map_or(0, |sink| sink.pending());
+        let live_output = self.records.values().any(|record| {
+            self.terminal(record).is_none()
+                && record.owner.is_some_and(|owner| {
+                    self.sink
+                        .as_ref()
+                        .is_some_and(|sink| sink.has_output(owner))
+                })
+        });
+        if pending == 0 || !live_output {
+            *last_progress = now;
+        }
+        if now.duration_since(*last_progress) >= Duration::from_secs(10) {
+            self.abort_all(AudioAbortReason::DeviceStalled);
+            *last_progress = now;
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Ack {
+    Final(u64),
+    Terminal(u64),
+    Pong(u64),
+}
+#[derive(Debug)]
+struct Outbound {
+    text: String,
+    ack: Option<Ack>,
+}
+
+fn acknowledge_pong(pending: &mut Option<u64>, nonce: u64) {
+    if *pending == Some(nonce) {
+        *pending = None;
+    }
+}
+
+async fn run_writer<S>(
+    mut write: S,
+    mut normal_rx: mpsc::Receiver<Outbound>,
+    mut pong_rx: mpsc::Receiver<Outbound>,
+    ack_tx: mpsc::Sender<Ack>,
+    failed_tx: mpsc::Sender<()>,
+) where
+    S: futures_util::Sink<Message> + Unpin,
+{
+    let mut last_was_pong = false;
+    loop {
+        let (next, is_pong) = if last_was_pong {
+            tokio::select! { biased;
+                item = normal_rx.recv() => (item, false),
+                item = pong_rx.recv() => (item, true),
+            }
+        } else {
+            tokio::select! { biased;
+                item = pong_rx.recv() => (item, true),
+                item = normal_rx.recv() => (item, false),
+            }
+        };
+        let Some(item) = next else { break };
+        if !matches!(
+            tokio::time::timeout(Duration::from_secs(5), write.send(Message::Text(item.text)))
+                .await,
+            Ok(Ok(()))
+        ) {
+            let _ = failed_tx.send(()).await;
+            break;
+        }
+        if let Some(ack) = item.ack {
+            if ack_tx.send(ack).await.is_err() {
+                break;
+            }
+        }
+        last_was_pong = is_pong;
+    }
+}
+
+fn terminal_wire(terminal: AudioTerminal) -> (&'static str, &'static str) {
+    match terminal {
+        AudioTerminal::Drained => ("drained", "completed"),
+        AudioTerminal::Aborted(reason) => (
+            "aborted",
+            match reason {
+                AudioAbortReason::Interrupted => "interrupted",
+                AudioAbortReason::Incomplete => "incomplete",
+                AudioAbortReason::TransportLost => "transport_lost",
+                AudioAbortReason::DeviceReset => "device_reset",
+                AudioAbortReason::DeviceStalled => "device_stalled",
+                AudioAbortReason::DeliveryTimeout => "delivery_timeout",
+                AudioAbortReason::ProtocolError => "protocol_error",
+                AudioAbortReason::Shutdown => "shutdown",
+            },
+        ),
+    }
+}
+
 async fn handle_audio_connection(
     stream: tokio::net::TcpStream,
     runtime: Arc<RwLock<CoreRuntime>>,
@@ -136,130 +433,127 @@ async fn handle_audio_connection(
     expected_token: Option<Arc<str>>,
     mut shutdown: broadcast::Receiver<()>,
 ) {
-    // Limit frame size to prevent memory exhaustion from oversized frames.
-    // Audio frames are 6-byte header + PCM16 payload; 256 KiB covers ~5s at 24 kHz.
     let ws_config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
         max_message_size: Some(256 * 1024),
         max_frame_size: Some(256 * 1024),
         ..Default::default()
     };
-    let ws_stream = match tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        tokio_tungstenite::accept_async_with_config(stream, Some(ws_config)),
-    )
-    .await
-    {
-        Ok(Ok(ws)) => ws,
-        Ok(Err(e)) => {
-            error!("Audio WS handshake failed: {}", e);
-            rio_audio_connected.store(false, Ordering::SeqCst);
-            return;
-        }
-        Err(_) => {
-            warn!("Audio WS upgrade timed out");
+    let setup = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut ws = tokio_tungstenite::accept_async_with_config(stream, Some(ws_config))
+            .await
+            .map_err(|_| ())?;
+        let text = match ws.next().await {
+            Some(Ok(Message::Text(text))) => text,
+            _ => return Err(()),
+        };
+        validate_audio_handshake(&text, &expected_token).map_err(|_| ())?;
+        let sink = runtime.read().await.audio_playback();
+        let connection_id = uuid::Uuid::new_v4().to_string();
+        let ready =
+            serde_json::json!({"type":"audio_ready","version":1,"connection_id":connection_id});
+        ws.send(Message::Text(ready.to_string()))
+            .await
+            .map_err(|_| ())?;
+        Ok::<_, ()>((ws, connection_id, sink))
+    })
+    .await;
+    let (ws, connection_id, sink) = match setup {
+        Ok(Ok(value)) => value,
+        _ => {
             rio_audio_connected.store(false, Ordering::SeqCst);
             return;
         }
     };
-
-    let (mut write, mut read) = ws_stream.split();
-
-    // Wait for the audio handshake message (5s timeout)
-    let handshake_timeout = tokio::time::timeout(std::time::Duration::from_secs(5), read.next());
-    let authenticated = tokio::select! {
-        result = handshake_timeout => {
-            let msg = match result {
-                Ok(m) => m,
-                Err(_) => {
-                    warn!("Audio handshake timed out");
-                    None
+    let mut registry = Registry::new(sink);
+    let (write, mut read) = ws.split();
+    let (normal_tx, normal_rx) = mpsc::channel::<Outbound>(8);
+    let (pong_tx, pong_rx) = mpsc::channel::<Outbound>(1);
+    let (ack_tx, mut ack_rx) = mpsc::channel::<Ack>(16);
+    let (failed_tx, mut failed_rx) = mpsc::channel::<()>(1);
+    let writer = tokio::spawn(run_writer(write, normal_rx, pong_rx, ack_tx, failed_tx));
+    let mut tick = tokio::time::interval(Duration::from_millis(25));
+    let mut last_ping = Instant::now();
+    let mut nonce = 0u64;
+    let mut outstanding: Option<(u64, Instant)> = None;
+    let mut peer_nonce = 0u64;
+    let mut pong_pending: Option<u64> = None;
+    let mut last_progress = Instant::now();
+    let mut progress = registry.sink.as_ref().map_or(0, |sink| sink.progress());
+    let mut close_reason = AudioAbortReason::TransportLost;
+    loop {
+        tokio::select! {
+            msg = read.next() => match msg {
+                Some(Ok(Message::Binary(bytes))) => {
+                    if decode_owned(&bytes).map_err(|_| ()).and_then(|frame| registry.apply(frame).map_err(|_| ())).is_err() {
+                        close_reason = AudioAbortReason::ProtocolError; break;
+                    }
                 }
-            };
-            match msg {
                 Some(Ok(Message::Text(text))) => {
-                    match validate_audio_handshake(&text, &expected_token) {
-                        Ok(()) => true,
-                        Err(reason) => {
-                            warn!("Audio handshake rejected: {}", reason);
-                            false
+                    let Ok(hb) = serde_json::from_str::<Heartbeat>(&text) else { close_reason = AudioAbortReason::ProtocolError; break; };
+                    if hb.version != 1 || hb.connection_id != connection_id || hb.nonce == 0 || hb.nonce > MAX_SAFE_INTEGER {
+                        close_reason = AudioAbortReason::ProtocolError; break;
+                    }
+                    match hb.kind.as_str() {
+                        "audio_ping" if hb.nonce > peer_nonce => {
+                            peer_nonce = hb.nonce;
+                            let text = serde_json::json!({"type":"audio_pong","version":1,"connection_id":connection_id,"nonce":hb.nonce}).to_string();
+                            if pong_tx.try_send(Outbound { text, ack: Some(Ack::Pong(hb.nonce)) }).is_err() { break; }
+                            pong_pending = Some(hb.nonce);
+                        }
+                        "audio_pong" if outstanding.is_some_and(|(sent, _)| sent == hb.nonce) => { outstanding = None; }
+                        _ => { close_reason = AudioAbortReason::ProtocolError; break; }
+                    }
+                }
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                _ => {}
+            },
+            Some(ack) = ack_rx.recv() => match ack {
+                Ack::Pong(nonce) => acknowledge_pong(&mut pong_pending, nonce),
+                Ack::Final(seq) => if let Some(record) = registry.records.get_mut(&seq) { record.final_pending = false; record.final_queued = false; },
+                Ack::Terminal(seq) => if let Some(record) = registry.records.remove(&seq) {
+                    if let (Some(sink), Some(owner)) = (&registry.sink, record.owner) { sink.release(owner); }
+                },
+            },
+            _ = failed_rx.recv() => break,
+            _ = shutdown.recv() => { close_reason = AudioAbortReason::Shutdown; break; },
+            _ = tick.tick() => {
+                let now = Instant::now();
+                if outstanding.is_some_and(|(_, at)| now.duration_since(at) >= Duration::from_secs(5)) { break; }
+                if outstanding.is_none() && now.duration_since(last_ping) >= Duration::from_secs(2) {
+                    if nonce == MAX_SAFE_INTEGER { break; }
+                    nonce += 1;
+                    let text = serde_json::json!({"type":"audio_ping","version":1,"connection_id":connection_id,"nonce":nonce}).to_string();
+                    if normal_tx.try_send(Outbound { text, ack: None }).is_ok() { outstanding = Some((nonce, now)); last_ping = now; }
+                }
+                registry.check_timeouts(now, &mut progress, &mut last_progress);
+                let mut messages = Vec::new();
+                for (&seq, record) in &registry.records {
+                    if record.final_pending && !record.final_queued {
+                        messages.push((seq, true, serde_json::json!({"type":"audio_final_received","version":1,"connection_id":connection_id,"output_seq":seq,"source_samples":record.samples}).to_string()));
+                    } else if !record.final_pending && !record.terminal_queued {
+                        if let Some(outcome) = registry.terminal(record) {
+                            let (outcome, reason) = terminal_wire(outcome);
+                            messages.push((seq, false, serde_json::json!({"type":"audio_terminal","version":1,"connection_id":connection_id,"output_seq":seq,"source_samples":record.samples,"outcome":outcome,"reason":reason}).to_string()));
                         }
                     }
                 }
-                Some(Ok(_)) => {
-                    warn!("Expected text handshake on audio WS, got non-text frame");
-                    false
+                for (seq, final_receipt, text) in messages {
+                    let ack = if final_receipt { Ack::Final(seq) } else { Ack::Terminal(seq) };
+                    if normal_tx.try_send(Outbound { text, ack: Some(ack) }).is_err() { break; }
+                    let record = registry.records.get_mut(&seq).expect("record retained until ack");
+                    if final_receipt { record.final_queued = true; } else { record.terminal_queued = true; }
                 }
-                Some(Err(e)) => {
-                    error!("Audio WS read error during handshake: {}", e);
-                    false
-                }
-                None => {
-                    info!("Audio client disconnected before handshake");
-                    false
-                }
-            }
-        }
-        _ = shutdown.recv() => {
-            info!("Audio WS shutdown during handshake");
-            rio_audio_connected.store(false, Ordering::SeqCst);
-            // Graceful close before dropping the sink so the peer sees an
-            // explicit Close frame rather than code 1006.
-            let _ = write.send(Message::Close(None)).await;
-            let _ = write.close().await;
-            return;
-        }
-    };
-
-    if !authenticated {
-        rio_audio_connected.store(false, Ordering::SeqCst);
-        // Audio WS does not carry an application-level shutdown envelope
-        // (binary-only after handshake). Send an explicit Close frame so the
-        // peer sees a graceful WebSocket closure instead of a raw TCP drop —
-        // parallels the control-socket behavior in ws_connection.rs.
-        let _ = write.send(Message::Close(None)).await;
-        let _ = write.close().await;
-        return;
-    }
-
-    info!("Audio client authenticated (role: rio_audio)");
-
-    // Audio-only read loop: only binary frames are accepted
-    loop {
-        tokio::select! {
-            msg = read.next() => {
-                match msg {
-                    Some(Ok(Message::Binary(data))) => {
-                        handle_inbound_binary(&runtime, &data).await;
-                    }
-                    Some(Ok(Message::Text(_))) => {
-                        warn!("Closing audio connection: text frame on binary-only port");
-                        rio_audio_connected.store(false, Ordering::SeqCst);
-                        break;
-                    }
-                    Some(Ok(Message::Close(_))) | None => {
-                        info!("Audio client disconnected.");
-                        rio_audio_connected.store(false, Ordering::SeqCst);
-                        break;
-                    }
-                    Some(Err(e)) => {
-                        error!("Audio WS read error: {}", e);
-                        rio_audio_connected.store(false, Ordering::SeqCst);
-                        break;
-                    }
-                    _ => {}
-                }
-            }
-            _ = shutdown.recv() => {
-                info!("Audio connection shutdown.");
-                rio_audio_connected.store(false, Ordering::SeqCst);
-                break;
             }
         }
     }
+    registry.abort_all(close_reason);
+    registry.release_all();
+    writer.abort();
+    let _ = writer.await;
+    rio_audio_connected.store(false, Ordering::SeqCst);
 }
 
 const MAX_AUDIO_HANDSHAKE_BYTES: usize = 4096;
-
 fn validate_audio_handshake(
     text: &str,
     expected_token: &Option<Arc<str>>,
@@ -267,45 +561,34 @@ fn validate_audio_handshake(
     if text.len() > MAX_AUDIO_HANDSHAKE_BYTES {
         return Err("handshake too large");
     }
-    let value: serde_json::Value = serde_json::from_str(text).map_err(|_| "invalid JSON")?;
-
-    let msg_type = value
-        .get("type")
-        .and_then(|v| v.as_str())
-        .ok_or("missing type field")?;
-
-    if msg_type != "handshake" {
+    let handshake: AudioHandshake = serde_json::from_str(text).map_err(|_| "invalid handshake")?;
+    if handshake.kind != "handshake" {
         return Err("expected handshake message");
     }
-
-    let version = value
-        .get("version")
-        .and_then(|v| v.as_str())
-        .ok_or("missing version field")?;
-
-    if version != CONTRACT_VERSION {
+    if handshake.version != CONTRACT_VERSION {
         return Err("version mismatch");
     }
-
-    let role = value
-        .get("role")
-        .and_then(|v| v.as_str())
-        .ok_or("missing role field")?;
-
-    if role != "rio_audio" {
+    if handshake.role != "rio_audio" {
         return Err("expected role rio_audio");
     }
-
-    if let Some(expected) = expected_token.as_ref() {
-        let provided = value
-            .get("auth_token")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        if !kiki_core::ipc_token::verify_token(expected, provided) {
+    if handshake.audio_output_version != 1 {
+        return Err("audio version mismatch");
+    }
+    if handshake
+        .auth_token
+        .as_ref()
+        .is_some_and(|token| token.is_empty())
+    {
+        return Err("invalid auth token");
+    }
+    if let Some(expected) = expected_token {
+        if !kiki_core::ipc_token::verify_token(
+            expected,
+            handshake.auth_token.as_deref().unwrap_or(""),
+        ) {
             return Err("invalid auth token");
         }
     }
-
     Ok(())
 }
 
@@ -317,6 +600,553 @@ mod tests {
     use super::*;
     use kiki_core::contracts::OverlayPayload;
     use tokio::sync::{mpsc, oneshot};
+
+    #[cfg(feature = "audio-hardware")]
+    fn registry_with_mixer() -> (Registry, crate::audio::AudioMixer) {
+        let (mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
+        let sink = Arc::new(crate::audio::MixerHandle::new(writer));
+        (Registry::new(Some(sink)), mixer)
+    }
+
+    fn frame(
+        operation: u8,
+        output_seq: u64,
+        source_offset: u64,
+        payload: Vec<u8>,
+    ) -> OwnedAudioFrame {
+        OwnedAudioFrame {
+            operation,
+            output_seq,
+            source_offset,
+            sample_rate: if operation <= 3 { 24_000 } else { 0 },
+            payload,
+        }
+    }
+
+    #[test]
+    fn delayed_pong_ack_does_not_clear_a_newer_pending_pong() {
+        let mut pending = Some(2);
+        acknowledge_pong(&mut pending, 1);
+        assert_eq!(pending, Some(2));
+        acknowledge_pong(&mut pending, 2);
+        assert_eq!(pending, None);
+    }
+
+    #[test]
+    fn absent_device_aborts_without_claiming_callback_drain() {
+        let mut registry = Registry::new(None);
+        registry.apply(frame(1, 1, 0, vec![])).unwrap();
+        registry.apply(frame(2, 1, 0, vec![0, 1])).unwrap();
+        registry.apply(frame(3, 1, 1, vec![])).unwrap();
+        assert_eq!(
+            registry.terminal(&registry.records[&1]),
+            Some(AudioTerminal::Aborted(AudioAbortReason::DeviceReset))
+        );
+        assert!(!registry.records[&1].final_pending);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn full_outbound_queue_is_bounded_and_blocked_send_times_out() {
+        let (normal_tx, normal_rx) = mpsc::channel(8);
+        let (pong_tx, pong_rx) = mpsc::channel(1);
+        let (ack_tx, _ack_rx) = mpsc::channel(16);
+        let (failed_tx, mut failed_rx) = mpsc::channel(1);
+        for _ in 0..8 {
+            assert!(normal_tx
+                .try_send(Outbound {
+                    text: "x".into(),
+                    ack: None
+                })
+                .is_ok());
+        }
+        assert!(normal_tx
+            .try_send(Outbound {
+                text: "overflow".into(),
+                ack: None
+            })
+            .is_err());
+        assert!(pong_tx
+            .try_send(Outbound {
+                text: "pong".into(),
+                ack: None
+            })
+            .is_ok());
+        let sink = futures_util::sink::unfold((), |(), _message: Message| async {
+            std::future::pending::<Result<(), ()>>().await
+        });
+        let writer = tokio::spawn(run_writer(
+            Box::pin(sink),
+            normal_rx,
+            pong_rx,
+            ack_tx,
+            failed_tx,
+        ));
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(5)).await;
+        assert_eq!(failed_rx.recv().await, Some(()));
+        writer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn writer_prioritizes_pong_over_queued_results() {
+        let (normal_tx, normal_rx) = mpsc::channel(8);
+        let (pong_tx, pong_rx) = mpsc::channel(1);
+        let (ack_tx, mut ack_rx) = mpsc::channel(16);
+        let (failed_tx, _failed_rx) = mpsc::channel(1);
+        normal_tx
+            .try_send(Outbound {
+                text: "result".into(),
+                ack: Some(Ack::Final(1)),
+            })
+            .unwrap();
+        pong_tx
+            .try_send(Outbound {
+                text: "pong".into(),
+                ack: Some(Ack::Pong(2)),
+            })
+            .unwrap();
+        let next_pong = pong_tx.clone();
+        let sink = futures_util::sink::unfold((), move |(), message: Message| {
+            let next_pong = next_pong.clone();
+            async move {
+                if message == Message::Text("pong".into()) {
+                    next_pong
+                        .try_send(Outbound {
+                            text: "pong2".into(),
+                            ack: Some(Ack::Pong(3)),
+                        })
+                        .unwrap();
+                }
+                Ok::<(), ()>(())
+            }
+        });
+        let writer = tokio::spawn(run_writer(
+            Box::pin(sink),
+            normal_rx,
+            pong_rx,
+            ack_tx,
+            failed_tx,
+        ));
+        assert!(matches!(ack_rx.recv().await, Some(Ack::Pong(2))));
+        assert!(matches!(ack_rx.recv().await, Some(Ack::Final(1))));
+        assert!(matches!(ack_rx.recv().await, Some(Ack::Pong(3))));
+        writer.abort();
+    }
+
+    #[cfg(feature = "audio-hardware")]
+    #[test]
+    fn reclaimed_cutoff_still_retires_predecessor_and_preserves_successor() {
+        let (mut registry, _mixer) = registry_with_mixer();
+        registry.apply(frame(1, 1, 0, vec![])).unwrap();
+        registry.apply(frame(2, 1, 0, vec![0, 1])).unwrap();
+        registry.apply(frame(3, 1, 1, vec![])).unwrap();
+        registry.apply(frame(1, 2, 0, vec![])).unwrap();
+        registry.apply(frame(5, 2, 0, vec![2])).unwrap();
+        let removed = registry.records.remove(&2).unwrap();
+        registry
+            .sink
+            .as_ref()
+            .unwrap()
+            .release(removed.owner.unwrap());
+        registry.apply(frame(1, 3, 0, vec![])).unwrap();
+        registry.apply(frame(4, 2, 0, vec![])).unwrap();
+        assert_eq!(
+            registry.terminal(&registry.records[&1]),
+            Some(AudioTerminal::Aborted(AudioAbortReason::Interrupted))
+        );
+        assert_eq!(registry.terminal(&registry.records[&3]), None);
+        // Late shaped operations for the reclaimed B are harmless.
+        registry.apply(frame(3, 2, 999, vec![])).unwrap();
+        assert!(registry.records[&3].open);
+    }
+
+    #[cfg(feature = "audio-hardware")]
+    #[test]
+    fn current_offset_is_checked_after_stale_owner_classification() {
+        let (mut registry, _mixer) = registry_with_mixer();
+        registry.apply(frame(1, 1, 0, vec![])).unwrap();
+        registry.apply(frame(3, 1, 0, vec![])).unwrap();
+        registry.apply(frame(1, 2, 0, vec![])).unwrap();
+        registry.apply(frame(3, 1, 999, vec![])).unwrap();
+        assert!(registry.records[&2].open);
+        assert_eq!(
+            registry.apply(frame(2, 2, 1, vec![0, 1])),
+            Err("source offset mismatch")
+        );
+    }
+
+    #[cfg(feature = "audio-hardware")]
+    #[test]
+    fn future_sequence_and_begin_gap_are_rejected() {
+        let (mut registry, _mixer) = registry_with_mixer();
+        assert_eq!(
+            registry.apply(frame(1, 2, 0, vec![])),
+            Err("nonconsecutive or overlapping owner")
+        );
+        registry.apply(frame(1, 1, 0, vec![])).unwrap();
+        assert_eq!(
+            registry.apply(frame(2, 2, 0, vec![0, 1])),
+            Err("future owner")
+        );
+    }
+
+    #[cfg(feature = "audio-hardware")]
+    #[test]
+    fn stopped_callback_aborts_sealed_output_after_receipt_but_not_idle_open() {
+        let (mut registry, _mixer) = registry_with_mixer();
+        registry.apply(frame(1, 1, 0, vec![])).unwrap();
+        let start = Instant::now();
+        let mut last_progress = start;
+        let mut progress = 0;
+        registry.check_timeouts(
+            start + Duration::from_secs(20),
+            &mut progress,
+            &mut last_progress,
+        );
+        assert_eq!(registry.terminal(&registry.records[&1]), None);
+        registry.apply(frame(2, 1, 0, vec![0, 1])).unwrap();
+        registry.apply(frame(3, 1, 1, vec![])).unwrap();
+        registry.records.get_mut(&1).unwrap().final_pending = false; // writer acknowledged receipt
+        registry.check_timeouts(
+            start + Duration::from_secs(31),
+            &mut progress,
+            &mut last_progress,
+        );
+        assert_eq!(
+            registry.terminal(&registry.records[&1]),
+            Some(AudioTerminal::Aborted(AudioAbortReason::DeviceStalled))
+        );
+    }
+
+    #[cfg(feature = "audio-hardware")]
+    #[test]
+    fn missing_final_times_out_only_open_successor() {
+        let (mut registry, _mixer) = registry_with_mixer();
+        registry.apply(frame(1, 1, 0, vec![])).unwrap();
+        registry.apply(frame(2, 1, 0, vec![0, 1])).unwrap();
+        registry.apply(frame(3, 1, 1, vec![])).unwrap();
+        registry.apply(frame(1, 2, 0, vec![])).unwrap();
+        let now = registry.records[&2].begun + Duration::from_secs(360);
+        let mut last_progress = now; // predecessor is still making progress
+        let mut progress = registry.sink.as_ref().unwrap().progress();
+        registry.check_timeouts(now, &mut progress, &mut last_progress);
+        assert_eq!(registry.terminal(&registry.records[&1]), None);
+        assert_eq!(
+            registry.terminal(&registry.records[&2]),
+            Some(AudioTerminal::Aborted(AudioAbortReason::DeliveryTimeout))
+        );
+    }
+
+    #[cfg(feature = "audio-hardware")]
+    #[test]
+    fn progressing_sealed_predecessor_keeps_queued_successor_live_without_duration_cap() {
+        let (mut registry, mixer) = registry_with_mixer();
+        registry.apply(frame(1, 1, 0, vec![])).unwrap();
+        registry.apply(frame(2, 1, 0, [0, 1].repeat(60))).unwrap();
+        registry.apply(frame(3, 1, 60, vec![])).unwrap();
+        registry.apply(frame(1, 2, 0, vec![])).unwrap();
+        registry.apply(frame(2, 2, 0, vec![0, 1])).unwrap();
+        registry.apply(frame(3, 2, 1, vec![])).unwrap();
+        let start = Instant::now();
+        let mut last_progress = start;
+        let mut progress = registry.sink.as_ref().unwrap().progress();
+        for step in 1..=50 {
+            mixer.mix_for_test(1); // actual callback selection, not a synthetic counter
+            registry.check_timeouts(
+                start + Duration::from_secs(step * 9),
+                &mut progress,
+                &mut last_progress,
+            );
+            assert_eq!(registry.terminal(&registry.records[&1]), None);
+            assert_eq!(registry.terminal(&registry.records[&2]), None);
+        }
+        mixer.mix_for_test(20);
+        assert_eq!(
+            registry.terminal(&registry.records[&1]),
+            Some(AudioTerminal::Drained)
+        );
+        assert_eq!(
+            registry.terminal(&registry.records[&2]),
+            Some(AudioTerminal::Drained)
+        );
+    }
+
+    #[cfg(feature = "audio-hardware")]
+    #[test]
+    fn retired_ring_entries_do_not_start_remainder_only_successor_stall() {
+        let (_mixer, writer) = crate::audio::AudioMixer::new_test(48_000);
+        let sink = Arc::new(crate::audio::MixerHandle::new(writer));
+        let mut registry = Registry::new(Some(sink));
+        registry.apply(frame(1, 1, 0, vec![])).unwrap();
+        registry.apply(frame(2, 1, 0, [0, 1].repeat(480))).unwrap();
+        registry.apply(frame(5, 1, 0, vec![1])).unwrap();
+        registry.apply(frame(1, 2, 0, vec![])).unwrap();
+        registry.apply(frame(2, 2, 0, vec![0, 1])).unwrap(); // resampler remainder only
+        assert!(registry.sink.as_ref().unwrap().pending() > 0);
+        let start = Instant::now();
+        let mut progress = registry.sink.as_ref().unwrap().progress();
+        let mut last_progress = start;
+        registry.check_timeouts(
+            start + Duration::from_secs(11),
+            &mut progress,
+            &mut last_progress,
+        );
+        assert_eq!(registry.terminal(&registry.records[&2]), None);
+        assert!(registry.records[&2].open);
+    }
+
+    #[cfg(feature = "audio-hardware")]
+    #[test]
+    fn device_swap_terminalizes_old_writer_before_successor_admission() {
+        let (_old_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
+        let sink = Arc::new(crate::audio::MixerHandle::new(writer));
+        let mut registry = Registry::new(Some(sink.clone()));
+        registry.apply(frame(1, 1, 0, vec![])).unwrap();
+        registry.apply(frame(2, 1, 0, vec![0, 1])).unwrap();
+        let (_new_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
+        sink.swap_state(writer);
+        registry.apply(frame(2, 1, 999, vec![0, 1])).unwrap();
+        registry.apply(frame(1, 2, 0, vec![])).unwrap();
+        assert_eq!(
+            registry.terminal(&registry.records[&1]),
+            Some(AudioTerminal::Aborted(AudioAbortReason::DeviceReset))
+        );
+        assert!(registry.records[&2].open);
+    }
+
+    #[cfg(feature = "audio-hardware")]
+    #[tokio::test]
+    async fn socket_receipt_and_terminal_are_distinct_and_identified() {
+        use kiki_dcs::transport::binary_audio::encode_owned;
+        let listener = Arc::new(TcpListener::bind("127.0.0.1:0").await.unwrap());
+        let address = listener.local_addr().unwrap();
+        let (command_tx, _command_rx) = mpsc::channel(1);
+        let (overlay_tx, _overlay_rx) = broadcast::channel::<OverlayPayload>(1);
+        let mut runtime = CoreRuntime::new(command_tx, false, overlay_tx, None, None, None);
+        let (mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
+        runtime.set_audio_playback(Some(Arc::new(crate::audio::MixerHandle::new(writer))));
+        let runtime = Arc::new(RwLock::new(runtime));
+        let connected = Arc::new(AtomicBool::new(true));
+        let (_shutdown_tx, shutdown_rx) = broadcast::channel(1);
+        let flag = connected.clone();
+        let acceptor = listener.clone();
+        let server_runtime = runtime.clone();
+        let server = tokio::spawn(async move {
+            let (stream, _) = acceptor.accept().await.unwrap();
+            handle_audio_connection(stream, server_runtime, flag, None, shutdown_rx).await;
+        });
+        let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
+            .await
+            .unwrap();
+        let handshake = format!(
+            r#"{{"type":"handshake","version":"{}","role":"rio_audio","audio_output_version":1}}"#,
+            CONTRACT_VERSION
+        );
+        client.send(Message::Text(handshake.clone())).await.unwrap();
+        let ready = tokio::time::timeout(Duration::from_secs(2), client.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let Message::Text(ready) = ready else {
+            panic!("expected ready")
+        };
+        let ready: serde_json::Value = serde_json::from_str(&ready).unwrap();
+        assert_eq!(ready["type"], "audio_ready");
+        for operation in [
+            frame(1, 1, 0, vec![]),
+            frame(2, 1, 0, vec![0, 1]),
+            frame(3, 1, 1, vec![]),
+        ] {
+            client
+                .send(Message::Binary(encode_owned(&operation).unwrap()))
+                .await
+                .unwrap();
+        }
+        let receipt = tokio::time::timeout(Duration::from_secs(2), client.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let Message::Text(receipt) = receipt else {
+            panic!("expected receipt")
+        };
+        let receipt: serde_json::Value = serde_json::from_str(&receipt).unwrap();
+        assert_eq!(receipt["type"], "audio_final_received");
+        assert_eq!(receipt["connection_id"], ready["connection_id"]);
+        assert_eq!(receipt["source_samples"], 1);
+        client
+            .send(Message::Binary(
+                encode_owned(&frame(5, 1, 0, vec![1])).unwrap(),
+            ))
+            .await
+            .unwrap();
+        let terminal = tokio::time::timeout(Duration::from_secs(2), client.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let Message::Text(terminal) = terminal else {
+            panic!("expected terminal")
+        };
+        let terminal: serde_json::Value = serde_json::from_str(&terminal).unwrap();
+        assert_eq!(terminal["type"], "audio_terminal");
+        assert_eq!(terminal["outcome"], "aborted");
+        assert_eq!(terminal["reason"], "interrupted");
+        assert_eq!(terminal["output_seq"], 1);
+        client.close(None).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!connected.load(Ordering::SeqCst));
+
+        // The next incarnation starts only after the previous teardown fenced
+        // its leases; stale samples still in the ring cannot reach it.
+        connected.store(true, Ordering::SeqCst);
+        let flag = connected.clone();
+        let shutdown_rx = _shutdown_tx.subscribe();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            handle_audio_connection(stream, runtime, flag, None, shutdown_rx).await;
+        });
+        let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
+            .await
+            .unwrap();
+        client.send(Message::Text(handshake)).await.unwrap();
+        let Message::Text(next_ready) = client.next().await.unwrap().unwrap() else {
+            panic!("expected ready")
+        };
+        let next_ready: serde_json::Value = serde_json::from_str(&next_ready).unwrap();
+        assert_ne!(next_ready["connection_id"], ready["connection_id"]);
+        for operation in [
+            frame(1, 1, 0, vec![]),
+            frame(2, 1, 0, vec![0, 64]),
+            frame(3, 1, 1, vec![]),
+        ] {
+            client
+                .send(Message::Binary(encode_owned(&operation).unwrap()))
+                .await
+                .unwrap();
+        }
+        let Message::Text(receipt) = client.next().await.unwrap().unwrap() else {
+            panic!("expected receipt")
+        };
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&receipt).unwrap()["type"],
+            "audio_final_received"
+        );
+        let selected = mixer.mix_for_test(2);
+        assert!((selected[0] - 0.5).abs() < 0.001);
+        assert_eq!(selected[1], 0.0);
+        let Message::Text(terminal) = client.next().await.unwrap().unwrap() else {
+            panic!("expected terminal")
+        };
+        let terminal: serde_json::Value = serde_json::from_str(&terminal).unwrap();
+        assert_eq!(terminal["outcome"], "drained");
+        assert_eq!(terminal["connection_id"], next_ready["connection_id"]);
+        client.close(None).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!connected.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn heartbeat_keeps_open_output_alive_then_half_open_timeout_revokes_it() {
+        use kiki_dcs::transport::binary_audio::encode_owned;
+        struct TestSink(std::sync::Mutex<Option<AudioAbortReason>>);
+        impl AudioPlaybackSink for TestSink {
+            fn begin(&self) -> Result<u64, &'static str> {
+                Ok(1)
+            }
+            fn write_samples(&self, _: u64, _: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+                Ok(())
+            }
+            fn finish(&self, _: u64) -> Result<(), &'static str> {
+                Ok(())
+            }
+            fn abort(&self, _: u64, reason: AudioAbortReason) {
+                *self.0.lock().unwrap() = Some(reason);
+            }
+            fn terminal(&self, _: u64) -> Option<AudioTerminal> {
+                self.0.lock().unwrap().map(AudioTerminal::Aborted)
+            }
+            fn release(&self, _: u64) {}
+            fn progress(&self) -> u64 {
+                0
+            }
+            fn pending(&self) -> u64 {
+                0
+            }
+            fn has_output(&self, _: u64) -> bool {
+                false
+            }
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (command_tx, _command_rx) = mpsc::channel(1);
+        let (overlay_tx, _overlay_rx) = broadcast::channel::<OverlayPayload>(1);
+        let mut runtime = CoreRuntime::new(command_tx, false, overlay_tx, None, None, None);
+        let sink = Arc::new(TestSink(std::sync::Mutex::new(None)));
+        runtime.set_audio_playback(Some(sink.clone()));
+        let runtime = Arc::new(RwLock::new(runtime));
+        let connected = Arc::new(AtomicBool::new(true));
+        let (_shutdown_tx, shutdown_rx) = broadcast::channel(1);
+        let flag = connected.clone();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            handle_audio_connection(stream, runtime, flag, None, shutdown_rx).await;
+        });
+        let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
+            .await
+            .unwrap();
+        client.send(Message::Text(format!(r#"{{"type":"handshake","version":"{}","role":"rio_audio","audio_output_version":1}}"#, CONTRACT_VERSION))).await.unwrap();
+        let Message::Text(ready) = client.next().await.unwrap().unwrap() else {
+            panic!("expected ready")
+        };
+        let ready: serde_json::Value = serde_json::from_str(&ready).unwrap();
+        let connection_id = ready["connection_id"].as_str().unwrap();
+        client
+            .send(Message::Binary(
+                encode_owned(&frame(1, 1, 0, vec![])).unwrap(),
+            ))
+            .await
+            .unwrap();
+        // A peer ping is an ordering barrier proving Begin reached the receiver.
+        client.send(Message::Text(serde_json::json!({"type":"audio_ping","version":1,"connection_id":connection_id,"nonce":1}).to_string())).await.unwrap();
+        let Message::Text(pong) = client.next().await.unwrap().unwrap() else {
+            panic!("expected pong")
+        };
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&pong).unwrap()["type"],
+            "audio_pong"
+        );
+        tokio::time::pause();
+        for expected in 1..=3 {
+            tokio::time::advance(Duration::from_secs(2)).await;
+            let Message::Text(ping) = client.next().await.unwrap().unwrap() else {
+                panic!("expected ping")
+            };
+            let ping: serde_json::Value = serde_json::from_str(&ping).unwrap();
+            assert_eq!(ping["nonce"], expected);
+            client.send(Message::Text(serde_json::json!({"type":"audio_pong","version":1,"connection_id":connection_id,"nonce":expected}).to_string())).await.unwrap();
+            tokio::task::yield_now().await;
+            assert_eq!(*sink.0.lock().unwrap(), None);
+        }
+        tokio::time::advance(Duration::from_secs(2)).await;
+        let Message::Text(_unanswered) = client.next().await.unwrap().unwrap() else {
+            panic!("expected ping")
+        };
+        tokio::time::advance(Duration::from_secs(5)).await;
+        server.await.unwrap();
+        assert_eq!(
+            *sink.0.lock().unwrap(),
+            Some(AudioAbortReason::TransportLost)
+        );
+        assert!(!connected.load(Ordering::SeqCst));
+    }
 
     #[tokio::test]
     async fn bind_resolved_signals_on_address_parse_failure() {
@@ -368,16 +1198,32 @@ mod tests {
     #[test]
     fn valid_handshake_accepted() {
         let handshake = format!(
-            r#"{{"type":"handshake","version":"{}","role":"rio_audio"}}"#,
+            r#"{{"type":"handshake","version":"{}","role":"rio_audio","audio_output_version":1}}"#,
             CONTRACT_VERSION
         );
         assert!(validate_audio_handshake(&handshake, &None).is_ok());
     }
 
     #[test]
+    fn handshake_rejects_null_token_unknown_fields_and_wrong_media_version() {
+        for extra in [r#", "auth_token": null"#, r#", "extra": true"#] {
+            let handshake = format!(
+                r#"{{"type":"handshake","version":"{}","role":"rio_audio","audio_output_version":1{}}}"#,
+                CONTRACT_VERSION, extra
+            );
+            assert!(validate_audio_handshake(&handshake, &None).is_err());
+        }
+        let handshake = format!(
+            r#"{{"type":"handshake","version":"{}","role":"rio_audio","audio_output_version":2}}"#,
+            CONTRACT_VERSION
+        );
+        assert!(validate_audio_handshake(&handshake, &None).is_err());
+    }
+
+    #[test]
     fn wrong_role_rejected() {
         let handshake = format!(
-            r#"{{"type":"handshake","version":"{}","role":"rio"}}"#,
+            r#"{{"type":"handshake","version":"{}","role":"rio","audio_output_version":1}}"#,
             CONTRACT_VERSION
         );
         assert_eq!(
@@ -388,7 +1234,7 @@ mod tests {
 
     #[test]
     fn version_mismatch_rejected() {
-        let handshake = r#"{"type":"handshake","version":"99.99.99","role":"rio_audio"}"#;
+        let handshake = r#"{"type":"handshake","version":"99.99.99","role":"rio_audio","audio_output_version":1}"#;
         assert_eq!(
             validate_audio_handshake(handshake, &None).unwrap_err(),
             "version mismatch"
@@ -398,30 +1244,33 @@ mod tests {
     #[test]
     fn missing_fields_rejected() {
         // Missing version
-        let no_version = r#"{"type":"handshake","role":"rio_audio"}"#;
+        let no_version = r#"{"type":"handshake","role":"rio_audio","audio_output_version":1}"#;
         assert_eq!(
             validate_audio_handshake(no_version, &None).unwrap_err(),
-            "missing version field"
+            "invalid handshake"
         );
 
         // Missing role
         let no_role = format!(r#"{{"type":"handshake","version":"{}"}}"#, CONTRACT_VERSION);
         assert_eq!(
             validate_audio_handshake(&no_role, &None).unwrap_err(),
-            "missing role field"
+            "invalid handshake"
         );
 
         // Missing type
-        let no_type = format!(r#"{{"version":"{}","role":"rio_audio"}}"#, CONTRACT_VERSION);
+        let no_type = format!(
+            r#"{{"version":"{}","role":"rio_audio","audio_output_version":1}}"#,
+            CONTRACT_VERSION
+        );
         assert_eq!(
             validate_audio_handshake(&no_type, &None).unwrap_err(),
-            "missing type field"
+            "invalid handshake"
         );
 
         // Invalid JSON
         assert_eq!(
             validate_audio_handshake("not json", &None).unwrap_err(),
-            "invalid JSON"
+            "invalid handshake"
         );
     }
 
@@ -429,7 +1278,7 @@ mod tests {
     fn invalid_token_rejected() {
         let token: Arc<str> = Arc::from("correct-secret");
         let handshake = format!(
-            r#"{{"type":"handshake","version":"{}","role":"rio_audio","auth_token":"wrong-secret"}}"#,
+            r#"{{"type":"handshake","version":"{}","role":"rio_audio","audio_output_version":1,"auth_token":"wrong-secret"}}"#,
             CONTRACT_VERSION
         );
         assert_eq!(
@@ -442,7 +1291,7 @@ mod tests {
     fn correct_token_accepted() {
         let token: Arc<str> = Arc::from("correct-secret");
         let handshake = format!(
-            r#"{{"type":"handshake","version":"{}","role":"rio_audio","auth_token":"correct-secret"}}"#,
+            r#"{{"type":"handshake","version":"{}","role":"rio_audio","audio_output_version":1,"auth_token":"correct-secret"}}"#,
             CONTRACT_VERSION
         );
         assert!(validate_audio_handshake(&handshake, &Some(token)).is_ok());

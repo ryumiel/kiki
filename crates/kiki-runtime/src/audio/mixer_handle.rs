@@ -1,52 +1,203 @@
-use crate::runtime::AudioPlaybackSink;
+use crate::runtime::{AudioAbortReason, AudioPlaybackSink, AudioTerminal};
 use parking_lot::Mutex;
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+};
 
 use super::mixer::RioWriteState;
+use super::owner::{AbortReason, Owner, OwnerState, OwnerTable, MAX_EPOCH, OWNER_CAPACITY};
 
-/// Owns the Rio audio lane's writer-side state behind a single `Mutex`.
-///
-/// The sole normal contender is the WebSocket inbound handler (single writer =
-/// zero real contention).  Device hot-swap calls [`swap_state`] which is the
-/// only other contender (rare, brief hold).  The CPAL callback never touches
-/// this mutex.
+static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+struct Record {
+    owner: Owner,
+    table: Arc<OwnerTable>,
+    produced: bool,
+}
+struct State {
+    writer: RioWriteState,
+    records: HashMap<u64, Record>,
+}
+
+/// Serializes writer transactions and owner registry changes outside the callback.
 pub struct MixerHandle {
-    state: Mutex<RioWriteState>,
+    state: Mutex<State>,
+}
+
+impl Drop for MixerHandle {
+    fn drop(&mut self) {
+        let state = self.state.get_mut();
+        for record in state.records.values() {
+            record.table.abort(record.owner, AbortReason::Shutdown);
+        }
+    }
 }
 
 impl MixerHandle {
     pub fn new(state: RioWriteState) -> Self {
         Self {
-            state: Mutex::new(state),
+            state: Mutex::new(State {
+                writer: state,
+                records: HashMap::new(),
+            }),
         }
     }
 
-    /// Replace the Rio write state during a device hot-swap.
-    ///
-    /// Callers must follow this ordering:
-    /// 1. Create new `AudioMixer` (new CPAL stream starts, new consumers drain)
-    /// 2. Call `swap_state` (new producer installed, writes flow to new buffer)
-    /// 3. Drop old `AudioMixer` (old stream stops, old consumers dropped)
+    /// Revoke the old table before installing a new writer. Retained records
+    /// keep the old table alive until their outcomes have been submitted.
     pub fn swap_state(&self, new_state: RioWriteState) {
         let mut state = self.state.lock();
-        *state = new_state;
+        let old_table = state.writer.owner_table();
+        let owners: Vec<_> = state
+            .records
+            .values()
+            .filter(|record| Arc::ptr_eq(&record.table, &old_table))
+            .map(|record| record.owner)
+            .collect();
+        for owner in owners {
+            state.writer.abort_owner(owner, AbortReason::DeviceReset);
+        }
+        state.writer = new_state;
+    }
+}
+
+fn reason(reason: AudioAbortReason) -> AbortReason {
+    match reason {
+        AudioAbortReason::Interrupted => AbortReason::Interrupted,
+        AudioAbortReason::Incomplete => AbortReason::Incomplete,
+        AudioAbortReason::TransportLost => AbortReason::TransportLost,
+        AudioAbortReason::DeviceReset => AbortReason::DeviceReset,
+        AudioAbortReason::DeviceStalled => AbortReason::DeviceStalled,
+        AudioAbortReason::DeliveryTimeout => AbortReason::DeliveryTimeout,
+        AudioAbortReason::ProtocolError => AbortReason::ProtocolError,
+        AudioAbortReason::Shutdown => AbortReason::Shutdown,
+    }
+}
+fn terminal_reason(reason: AbortReason) -> AudioAbortReason {
+    match reason {
+        AbortReason::Interrupted => AudioAbortReason::Interrupted,
+        AbortReason::Incomplete => AudioAbortReason::Incomplete,
+        AbortReason::TransportLost => AudioAbortReason::TransportLost,
+        AbortReason::DeviceReset => AudioAbortReason::DeviceReset,
+        AbortReason::DeviceStalled => AudioAbortReason::DeviceStalled,
+        AbortReason::DeliveryTimeout => AudioAbortReason::DeliveryTimeout,
+        AbortReason::ProtocolError => AudioAbortReason::ProtocolError,
+        AbortReason::Shutdown => AudioAbortReason::Shutdown,
     }
 }
 
 impl AudioPlaybackSink for MixerHandle {
-    fn write_samples(&self, pcm16_bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+    fn begin(&self) -> Result<u64, &'static str> {
+        let mut state = self.state.lock();
+        let table = state.writer.owner_table();
+        let slot = (0..OWNER_CAPACITY)
+            .find(|slot| {
+                !state
+                    .records
+                    .values()
+                    .any(|record| Arc::ptr_eq(&record.table, &table) && record.owner.slot == *slot)
+            })
+            .ok_or("owner capacity exhausted")?;
+        let epoch = NEXT_EPOCH
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |next| {
+                (next <= MAX_EPOCH).then_some(next + 1)
+            })
+            .map_err(|_| "owner epoch exhausted")?;
+        let owner = Owner { slot, epoch };
+        state.writer.begin(owner)?;
+        state.records.insert(
+            epoch,
+            Record {
+                owner,
+                table,
+                produced: false,
+            },
+        );
+        Ok(epoch)
+    }
+    fn write_samples(&self, id: u64, pcm: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
         let waiting = std::time::Instant::now();
         let mut state = self.state.lock();
-        state.record_lock_wait(waiting.elapsed().as_micros() as u64);
-        state.write_samples(pcm16_bytes)
+        state
+            .writer
+            .record_lock_wait(waiting.elapsed().as_micros() as u64);
+        let owner = state.records.get(&id).ok_or("unknown audio owner")?.owner;
+        if !state.writer.is_current(owner) {
+            return Err("audio owner is not open".into());
+        }
+        let result = state.writer.write_samples(pcm);
+        let produced = state.writer.has_produced();
+        state
+            .records
+            .get_mut(&id)
+            .expect("record retained while locked")
+            .produced = produced;
+        result
     }
-
-    fn finish(&self) {
+    fn finish(&self, id: u64) -> Result<(), &'static str> {
         let mut state = self.state.lock();
-        state.finish();
+        let owner = state.records.get(&id).ok_or("unknown audio owner")?.owner;
+        if !state.writer.is_current(owner) {
+            return Err("audio owner is not open");
+        }
+        state
+            .writer
+            .finish()
+            .map_err(|_| "resampler finalization failed")?;
+        state
+            .records
+            .get_mut(&id)
+            .expect("record retained while locked")
+            .produced = true;
+        Ok(())
     }
-
-    fn flush(&self) {
+    fn abort(&self, id: u64, why: AudioAbortReason) {
         let mut state = self.state.lock();
-        state.flush();
+        if let Some(record) = state.records.get(&id) {
+            let owner = record.owner;
+            let table = record.table.clone();
+            if Arc::ptr_eq(&table, &state.writer.owner_table()) {
+                state.writer.abort_owner(owner, reason(why));
+            } else {
+                table.abort(owner, reason(why));
+            }
+        }
+    }
+    fn terminal(&self, id: u64) -> Option<AudioTerminal> {
+        let state = self.state.lock();
+        let record = state.records.get(&id)?;
+        match record.table.state(record.owner)? {
+            OwnerState::Drained => Some(AudioTerminal::Drained),
+            OwnerState::Aborted(why) => Some(AudioTerminal::Aborted(terminal_reason(why))),
+            _ => None,
+        }
+    }
+    fn release(&self, id: u64) {
+        let mut state = self.state.lock();
+        if state.records.get(&id).is_some_and(|record| {
+            matches!(
+                record.table.state(record.owner),
+                Some(OwnerState::Drained | OwnerState::Aborted(_))
+            )
+        }) {
+            state.records.remove(&id);
+        }
+    }
+    fn progress(&self) -> u64 {
+        self.state.lock().writer.owner_table().progress()
+    }
+    fn pending(&self) -> u64 {
+        self.state.lock().writer.owner_table().pending()
+    }
+    fn has_output(&self, id: u64) -> bool {
+        self.state
+            .lock()
+            .records
+            .get(&id)
+            .is_some_and(|record| record.produced)
     }
 }

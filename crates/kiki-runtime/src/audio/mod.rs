@@ -24,6 +24,8 @@ pub use devices::{get_input_devices, get_output_devices, AudioDevice};
 #[cfg(feature = "audio-hardware")]
 pub mod mixer_handle;
 #[cfg(feature = "audio-hardware")]
+mod owner;
+#[cfg(feature = "audio-hardware")]
 pub use mixer::{AudioLane, AudioMixer, RioWriteState};
 #[cfg(feature = "audio-hardware")]
 pub use mixer_handle::MixerHandle;

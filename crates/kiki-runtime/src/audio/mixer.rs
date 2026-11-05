@@ -1,3 +1,4 @@
+use super::owner::{Owner, OwnerTable};
 use super::playback_diagnostics::PlaybackDiagnostics;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use parking_lot::Mutex;
@@ -8,7 +9,6 @@ use rubato::{
     Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
 };
 use std::collections::VecDeque;
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -36,16 +36,61 @@ pub enum AudioLane {
     System,
 }
 
+#[derive(Clone, Copy, Debug)]
+enum RioEntry {
+    Sample(Owner, f32),
+    End(Owner),
+}
+
+impl RioEntry {
+    fn owner(self) -> Owner {
+        match self {
+            Self::Sample(owner, _) | Self::End(owner) => owner,
+        }
+    }
+}
+
+// Selection is bounded by a callback-wide budget, including discarded entries.
+fn select_rio_sample(
+    consumer: &mut HeapCons<RioEntry>,
+    owners: &OwnerTable,
+    budget: &mut usize,
+) -> Option<f32> {
+    while *budget > 0 {
+        let entry = consumer.try_pop()?;
+        owners.removed(true);
+        *budget -= 1;
+        match entry {
+            RioEntry::Sample(owner, sample) if owners.selects_sample(owner) => return Some(sample),
+            RioEntry::End(owner) => {
+                owners.drain(owner);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn extract_pending(pending: &Mutex<VecDeque<RioEntry>>) -> VecDeque<RioEntry> {
+    std::mem::take(&mut *pending.lock())
+}
+
+// A validated entry can race retirement before this push. Its tag makes that
+// race harmless because selection checks the owner word again in the callback.
+fn push_extracted(producer: &mut HeapProd<RioEntry>, entry: RioEntry) -> Result<(), RioEntry> {
+    producer.try_push(entry)
+}
+
 // ── Rio write target ────────────────────────────────────────────────
 
 /// How resampled f32 samples reach the SPSC ring buffer.
 enum RioWriteTarget {
     /// Direct push to SPSC producer (test mode — synchronous, no drain thread).
-    Direct(HeapProd<f32>),
+    Direct(HeapProd<RioEntry>),
     /// Push to shared `VecDeque`; a dedicated drain thread feeds the SPSC
     /// ring buffer with backpressure (parks when full, zero sample drops).
     Pending {
-        pending: Arc<Mutex<VecDeque<f32>>>,
+        pending: Arc<Mutex<VecDeque<RioEntry>>>,
         drain_thread: Arc<thread::Thread>,
     },
 }
@@ -59,13 +104,13 @@ enum RioWriteTarget {
 pub struct RioWriteState {
     diagnostics: Arc<PlaybackDiagnostics>,
     target: RioWriteTarget,
+    owners: Arc<OwnerTable>,
+    current: Option<Owner>,
+    produced: bool,
     pub(crate) resampler: Option<SincFixedIn<f64>>,
     pub(crate) leftover: Vec<f64>,
     pub(crate) playback_chunk: usize,
     pub(crate) drops: Arc<AtomicU64>,
-    /// Shared with the CPAL callback.  When set, the callback clears the
-    /// SPSC ring buffer and the drain thread discards stale local data.
-    pub(crate) flush_flag: Arc<AtomicBool>,
     /// Device sample rate — used to compute pending-warn threshold and log duration.
     device_sample_rate: u32,
     /// Rate-limits the pending-buffer-large warning to fire only once per
@@ -74,6 +119,41 @@ pub struct RioWriteState {
 }
 
 impl RioWriteState {
+    pub(super) fn owner_table(&self) -> Arc<OwnerTable> {
+        self.owners.clone()
+    }
+
+    pub(super) fn begin(&mut self, owner: Owner) -> Result<(), &'static str> {
+        if self.current.is_some() {
+            return Err("an audio owner is already open");
+        }
+        self.owners.assign(owner);
+        self.current = Some(owner);
+        self.produced = false;
+        Ok(())
+    }
+
+    pub(super) fn is_current(&self, owner: Owner) -> bool {
+        self.current == Some(owner)
+    }
+
+    pub(super) fn has_produced(&self) -> bool {
+        self.produced
+    }
+
+    pub(super) fn abort_owner(&mut self, owner: Owner, reason: super::owner::AbortReason) {
+        self.owners.abort(owner, reason);
+        if self.current == Some(owner) {
+            self.diagnostics.flushed();
+            self.diagnostics.report("abort");
+            self.current = None;
+            self.leftover.clear();
+            if let Some(resampler) = self.resampler.as_mut() {
+                resampler.reset();
+            }
+        }
+    }
+
     pub(super) fn record_lock_wait(&self, duration_us: u64) {
         self.diagnostics.lock_wait(duration_us);
     }
@@ -82,6 +162,9 @@ impl RioWriteState {
     /// ring buffer.  In production the samples land in an unbounded VecDeque
     /// and the drain thread feeds them to the ring buffer with backpressure.
     pub fn write_samples(&mut self, pcm16: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+        if self.current.is_none() {
+            return Err("no owned audio writer".into());
+        }
         if pcm16.len() < 2 {
             return Ok(());
         }
@@ -125,17 +208,16 @@ impl RioWriteState {
 
     /// Flush the resampler leftover (padding to chunk size), push any final
     /// resampled audio, and reset the resampler.
-    pub fn finish(&mut self) {
+    pub(super) fn finish(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         let final_samples = if let Some(resampler) = self.resampler.as_mut() {
             let mut result = Vec::new();
             if !self.leftover.is_empty() {
                 let chunk_size = self.playback_chunk;
                 self.leftover.resize(chunk_size, 0.0);
                 let chunk = std::mem::take(&mut self.leftover);
-                if let Ok(resampled) = resampler.process(&[chunk], None) {
-                    if let Some(channel) = resampled.first() {
-                        result.extend(channel.iter().map(|&s| s as f32));
-                    }
+                let resampled = resampler.process(&[chunk], None)?;
+                if let Some(channel) = resampled.first() {
+                    result.extend(channel.iter().map(|&s| s as f32));
                 }
             }
             resampler.reset();
@@ -147,12 +229,19 @@ impl RioWriteState {
         if !final_samples.is_empty() {
             self.push_f32(&final_samples);
         }
+        if let Some(owner) = self.current.take() {
+            if !self.owners.seal(owner) || !self.push_entry(RioEntry::End(owner)) {
+                return Err("failed to queue owned audio end".into());
+            }
+        }
         self.diagnostics.final_received();
         self.diagnostics.report("sender_final");
+        Ok(())
     }
 
     /// Discard writer-side state and signal the CPAL callback + drain thread
     /// to discard buffered audio.
+    #[cfg(test)]
     pub fn flush(&mut self) {
         self.diagnostics.flushed();
         self.diagnostics.report("flush");
@@ -160,24 +249,24 @@ impl RioWriteState {
         if let Some(resampler) = self.resampler.as_mut() {
             resampler.reset();
         }
-        // Set flush flag FIRST so the drain thread sees it before processing
-        // any data it may have already swapped into its local buffer.
-        self.flush_flag.store(true, Ordering::Release);
-        // Reset warn flag so a new stall episode can log again.
-        self.pending_warned.store(false, Ordering::Relaxed);
-        // Then clear pending samples waiting for the drain thread
-        if let RioWriteTarget::Pending { pending, .. } = &self.target {
-            pending.lock().clear();
+        if let Some(owner) = self.current.take() {
+            self.owners
+                .abort(owner, super::owner::AbortReason::Interrupted);
         }
+        self.pending_warned.store(false, Ordering::Relaxed);
     }
 
     /// Push resampled f32 samples toward the SPSC ring buffer.
     fn push_f32(&mut self, samples: &[f32]) {
+        self.produced |= !samples.is_empty();
         self.diagnostics.produced(samples.len());
+        let owner = self.current.expect("owned audio writer");
         match &mut self.target {
             RioWriteTarget::Direct(producer) => {
                 for &s in samples {
-                    if producer.try_push(s).is_err() {
+                    self.owners.queued(1);
+                    if producer.try_push(RioEntry::Sample(owner, s)).is_err() {
+                        self.owners.removed(false);
                         self.drops.fetch_add(1, Ordering::Relaxed);
                     }
                 }
@@ -187,7 +276,13 @@ impl RioWriteState {
                 drain_thread,
             } => {
                 let mut p = pending.lock();
-                p.extend(samples.iter().copied());
+                self.owners.queued(samples.len() as u64);
+                p.extend(
+                    samples
+                        .iter()
+                        .copied()
+                        .map(|sample| RioEntry::Sample(owner, sample)),
+                );
                 self.diagnostics
                     .pending_samples
                     .store(p.len() as u64, Ordering::Relaxed);
@@ -205,6 +300,32 @@ impl RioWriteState {
                 }
                 drop(p);
                 drain_thread.unpark();
+            }
+        }
+    }
+
+    fn push_entry(&mut self, entry: RioEntry) -> bool {
+        self.produced = true;
+        match &mut self.target {
+            RioWriteTarget::Direct(producer) => {
+                self.owners.queued(1);
+                if producer.try_push(entry).is_err() {
+                    self.owners.removed(false);
+                    false
+                } else {
+                    true
+                }
+            }
+            RioWriteTarget::Pending {
+                pending,
+                drain_thread,
+            } => {
+                let mut pending = pending.lock();
+                self.owners.queued(1);
+                pending.push_back(entry);
+                drop(pending);
+                drain_thread.unpark();
+                true
             }
         }
     }
@@ -238,6 +359,10 @@ pub struct AudioMixer {
     /// Test-only: consumers that would normally live inside the CPAL callback.
     #[cfg(test)]
     test_consumers: Option<Vec<Mutex<HeapCons<f32>>>>,
+    #[cfg(test)]
+    test_rio_consumer: Option<Mutex<HeapCons<RioEntry>>>,
+    #[cfg(test)]
+    test_owners: Arc<OwnerTable>,
 }
 
 impl Drop for AudioMixer {
@@ -263,8 +388,10 @@ struct Lane {
 struct MixerComponents {
     diagnostics: Arc<PlaybackDiagnostics>,
     lanes: [Lane; 3],
-    consumers: [HeapCons<f32>; 3],
-    rio_producer: HeapProd<f32>,
+    consumers: [HeapCons<f32>; 2],
+    rio_consumer: HeapCons<RioEntry>,
+    rio_producer: HeapProd<RioEntry>,
+    owners: Arc<OwnerTable>,
     resampler: Option<SincFixedIn<f64>>,
     playback_chunk: usize,
     flush_flags: [Arc<AtomicBool>; 3],
@@ -316,14 +443,14 @@ impl AudioMixer {
 
         // ── Spawn Rio drain thread ──
         let rio_drain_stop = Arc::new(AtomicBool::new(false));
-        let pending: Arc<Mutex<VecDeque<f32>>> =
+        let pending: Arc<Mutex<VecDeque<RioEntry>>> =
             Arc::new(Mutex::new(VecDeque::with_capacity(RING_BUFFER_SAMPLES)));
 
         let (drain_thread_tx, drain_thread_rx) = std::sync::mpsc::sync_channel::<thread::Thread>(0);
 
         let drain_pending = Arc::clone(&pending);
         let drain_stop = Arc::clone(&rio_drain_stop);
-        let drain_flush = Arc::clone(&parts.flush_flags[0]);
+        let drain_owners = Arc::clone(&parts.owners);
         let drain_producer = parts.rio_producer;
         let drain_diagnostics = parts.diagnostics.clone();
 
@@ -335,7 +462,7 @@ impl AudioMixer {
                     drain_pending,
                     drain_producer,
                     drain_stop,
-                    drain_flush,
+                    drain_owners,
                     drain_diagnostics,
                 );
             })
@@ -349,6 +476,9 @@ impl AudioMixer {
 
         let rio_write_state = RioWriteState {
             diagnostics: parts.diagnostics.clone(),
+            owners: parts.owners.clone(),
+            current: None,
+            produced: false,
             target: RioWriteTarget::Pending {
                 pending,
                 drain_thread: Arc::new(drain_thread_handle),
@@ -357,13 +487,14 @@ impl AudioMixer {
             leftover: Vec::new(),
             playback_chunk: parts.playback_chunk,
             drops: Arc::clone(&parts.rio_drops),
-            flush_flag: Arc::clone(&parts.flush_flags[0]),
             device_sample_rate,
             pending_warned: AtomicBool::new(false),
         };
 
         // ── CPAL output callback — ZERO mutex acquisitions ──
         let mut consumers = parts.consumers;
+        let mut rio_consumer = parts.rio_consumer;
+        let cb_owners = parts.owners.clone();
         let lane_volumes: [Arc<AtomicU32>; 3] =
             std::array::from_fn(|idx| parts.lanes[idx].volume.clone());
         let cb_flush_flags: [Arc<AtomicBool>; 3] =
@@ -371,8 +502,6 @@ impl AudioMixer {
 
         let mixer_error_flag = Arc::new(AtomicBool::new(false));
         let mixer_last_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-        let cb_mixer_error_flag = Arc::clone(&mixer_error_flag);
-        let cb_mixer_last_error = Arc::clone(&mixer_last_error);
         let err_mixer_error_flag = Arc::clone(&mixer_error_flag);
         let err_mixer_last_error = Arc::clone(&mixer_last_error);
 
@@ -382,74 +511,53 @@ impl AudioMixer {
             .build_output_stream(
                 &config,
                 move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
-                    // Defense-in-depth: catch_unwind protects against future modifications.
-                    // AssertUnwindSafe is safe: captured state is sole-owner SPSC consumers
-                    // and atomics — no shared mutable state observed inconsistently.
                     let now = Instant::now();
                     let gap_us = previous_callback
                         .map_or(0, |last| now.duration_since(last).as_micros() as u64);
                     previous_callback = Some(now);
                     let mut rio_consumed = 0u64;
                     let mut rio_empty = 0u64;
-                    let result = catch_unwind(AssertUnwindSafe(|| {
-                        for frame in data.chunks_mut(channels) {
-                            let mut mixed = 0.0f32;
-                            for lane_idx in 0..3 {
-                                if cb_flush_flags[lane_idx].load(Ordering::Acquire) {
-                                    // O(1) clear: advances the read pointer without
-                                    // per-element pop — safe in real-time callback.
-                                    consumers[lane_idx].clear();
-                                    cb_flush_flags[lane_idx].store(false, Ordering::Release);
-                                    continue;
+                    let mut rio_budget = 2 * (data.len() / channels) + 64;
+                    for frame in data.chunks_mut(channels) {
+                        let mut mixed = 0.0f32;
+                        let rio_sample =
+                            match select_rio_sample(&mut rio_consumer, &cb_owners, &mut rio_budget)
+                            {
+                                Some(sample) => {
+                                    rio_consumed += 1;
+                                    sample
                                 }
-                                let popped = consumers[lane_idx].try_pop();
-                                if lane_idx == 0 {
-                                    if popped.is_some() {
-                                        rio_consumed += 1;
-                                    } else {
-                                        rio_empty += 1;
-                                    }
+                                None => {
+                                    rio_empty += 1;
+                                    0.0
                                 }
-                                let sample = popped.unwrap_or(0.0);
-                                let volume =
-                                    f32::from_bits(lane_volumes[lane_idx].load(Ordering::Relaxed));
-                                mixed += sample * volume;
+                            };
+                        mixed +=
+                            rio_sample * f32::from_bits(lane_volumes[0].load(Ordering::Relaxed));
+                        for lane_idx in 1..3 {
+                            let consumer = &mut consumers[lane_idx - 1];
+                            if cb_flush_flags[lane_idx].load(Ordering::Acquire) {
+                                consumer.clear();
+                                cb_flush_flags[lane_idx].store(false, Ordering::Release);
+                                continue;
                             }
-
-                            let mixed = mixed.clamp(-1.0, 1.0);
-                            for ch in frame.iter_mut() {
-                                *ch = mixed;
-                            }
+                            let sample = consumer.try_pop().unwrap_or(0.0);
+                            let volume =
+                                f32::from_bits(lane_volumes[lane_idx].load(Ordering::Relaxed));
+                            mixed += sample * volume;
                         }
-                    }));
+
+                        let mixed = mixed.clamp(-1.0, 1.0);
+                        for ch in frame.iter_mut() {
+                            *ch = mixed;
+                        }
+                    }
                     callback_diagnostics.callback(
                         rio_consumed,
                         rio_empty,
-                        consumers[0].occupied_len(),
+                        rio_consumer.occupied_len(),
                         gap_us,
                     );
-                    if let Err(panic_info) = result {
-                        // Only record/log the first panic to avoid repeated
-                        // allocations and logging on the real-time audio thread.
-                        // Write message before flag so observers never see
-                        // mixer_error_flag=true with a stale/missing last_error.
-                        if !cb_mixer_error_flag.load(Ordering::Acquire) {
-                            let msg = if let Some(s) = panic_info.downcast_ref::<&str>() {
-                                format!("mixer callback panic: {s}")
-                            } else if let Some(s) = panic_info.downcast_ref::<String>() {
-                                format!("mixer callback panic: {s}")
-                            } else {
-                                "mixer callback panic (non-string payload)".to_string()
-                            };
-                            log::error!("[audio] {msg}");
-                            *cb_mixer_last_error.lock() = Some(msg);
-                            cb_mixer_error_flag.store(true, Ordering::Release);
-                        }
-                        // Fill output with silence to avoid undefined audio
-                        for sample in data.iter_mut() {
-                            *sample = 0.0;
-                        }
-                    }
                 },
                 move |err| {
                     log::error!("[audio] output stream error: {err}");
@@ -476,6 +584,10 @@ impl AudioMixer {
                 mixer_last_error,
                 #[cfg(test)]
                 test_consumers: None,
+                #[cfg(test)]
+                test_rio_consumer: None,
+                #[cfg(test)]
+                test_owners: parts.owners.clone(),
             },
             rio_write_state,
         ))
@@ -489,12 +601,14 @@ impl AudioMixer {
 
         let rio_write_state = RioWriteState {
             diagnostics: parts.diagnostics.clone(),
+            owners: parts.owners.clone(),
+            current: None,
+            produced: false,
             target: RioWriteTarget::Direct(parts.rio_producer),
             resampler: parts.resampler,
             leftover: Vec::new(),
             playback_chunk: parts.playback_chunk,
             drops: Arc::clone(&parts.rio_drops),
-            flush_flag: Arc::clone(&parts.flush_flags[0]),
             device_sample_rate: device_rate,
             pending_warned: AtomicBool::new(false),
         };
@@ -511,6 +625,10 @@ impl AudioMixer {
                 mixer_last_error: Arc::new(Mutex::new(None)),
                 #[cfg(test)]
                 test_consumers: Some(parts.consumers.into_iter().map(Mutex::new).collect()),
+                #[cfg(test)]
+                test_rio_consumer: Some(Mutex::new(parts.rio_consumer)),
+                #[cfg(test)]
+                test_owners: parts.owners.clone(),
             },
             rio_write_state,
         )
@@ -519,6 +637,10 @@ impl AudioMixer {
     /// Push pre-decoded f32 samples into a lane's ring buffer.
     /// Used for SFX and System lanes (passthrough, no resampling).
     pub fn write_f32_samples(&self, lane: AudioLane, samples: &[f32]) {
+        if matches!(lane, AudioLane::Rio) {
+            log::warn!("[audio] rejected unowned Rio samples");
+            return;
+        }
         if samples.is_empty() {
             return;
         }
@@ -539,12 +661,18 @@ impl AudioMixer {
 
     /// No-op for SFX/System (no resampler state).
     /// Rio finish is handled by [`RioWriteState::finish`].
-    pub fn finish(&self, _lane: AudioLane) {
-        // SFX and System lanes have no resampler — nothing to drain.
+    pub fn finish(&self, lane: AudioLane) {
+        if matches!(lane, AudioLane::Rio) {
+            log::warn!("[audio] rejected unowned Rio final");
+        }
     }
 
     /// Signal the CPAL callback to drain the lane's ring buffer.
     pub fn flush(&self, lane: AudioLane) {
+        if matches!(lane, AudioLane::Rio) {
+            log::warn!("[audio] rejected unowned Rio flush");
+            return;
+        }
         let idx = Self::lane_index(lane);
         self.flush_flags[idx].store(true, Ordering::Release);
     }
@@ -598,7 +726,7 @@ impl AudioMixer {
         let sys_drops = Arc::new(AtomicU64::new(0));
 
         // SPSC ring buffers — one per lane
-        let rio_rb = HeapRb::<f32>::new(RING_BUFFER_SAMPLES);
+        let rio_rb = HeapRb::<RioEntry>::new(RING_BUFFER_SAMPLES);
         let (rio_producer, rio_consumer) = rio_rb.split();
         let sfx_rb = HeapRb::<f32>::new(PASSTHROUGH_RING_BUFFER_SAMPLES);
         let (sfx_producer, sfx_consumer) = sfx_rb.split();
@@ -626,12 +754,14 @@ impl AudioMixer {
             },
         ];
 
-        let consumers = [rio_consumer, sfx_consumer, sys_consumer];
+        let consumers = [sfx_consumer, sys_consumer];
 
         Ok(MixerComponents {
             diagnostics: Arc::new(PlaybackDiagnostics::new(device_rate)),
             lanes,
             consumers,
+            rio_consumer,
+            owners: Arc::new(OwnerTable::new()),
             rio_producer,
             resampler,
             playback_chunk,
@@ -671,20 +801,24 @@ impl AudioMixer {
 
     #[cfg(test)]
     #[allow(clippy::needless_range_loop)]
-    fn mix_for_test(&self, frames: usize) -> Vec<f32> {
+    pub(crate) fn mix_for_test(&self, frames: usize) -> Vec<f32> {
         let consumers = self
             .test_consumers
             .as_ref()
             .expect("mix_for_test requires new_test()");
         let mut out = Vec::with_capacity(frames);
 
+        let mut budget = 2 * frames + 64;
+        let mut rio = self.test_rio_consumer.as_ref().unwrap().lock();
         for _ in 0..frames {
             let mut mixed = 0.0f32;
-            for lane_idx in 0..3 {
-                let mut cons = consumers[lane_idx].lock();
-                if self.flush_flags[lane_idx].load(Ordering::Acquire) {
+            if let Some(sample) = select_rio_sample(&mut rio, &self.test_owners, &mut budget) {
+                mixed += sample * f32::from_bits(self.lanes[0].volume.load(Ordering::Relaxed));
+            }
+            for lane_idx in 1..3 {
+                let mut cons = consumers[lane_idx - 1].lock();
+                if self.flush_flags[lane_idx].swap(false, Ordering::Acquire) {
                     cons.clear();
-                    self.flush_flags[lane_idx].store(false, Ordering::Release);
                     continue;
                 }
                 let sample = cons.try_pop().unwrap_or(0.0);
@@ -703,7 +837,16 @@ impl AudioMixer {
             .test_consumers
             .as_ref()
             .expect("lane_buffer_len requires new_test()");
-        consumers[Self::lane_index(lane)].lock().occupied_len()
+        let idx = Self::lane_index(lane);
+        if idx == 0 {
+            self.test_rio_consumer
+                .as_ref()
+                .unwrap()
+                .lock()
+                .occupied_len()
+        } else {
+            consumers[idx - 1].lock().occupied_len()
+        }
     }
 
     /// Simulate the CPAL callback's flush-drain behaviour for testing.
@@ -714,10 +857,14 @@ impl AudioMixer {
             .test_consumers
             .as_ref()
             .expect("drain_flush_for_test requires new_test()");
-        for lane_idx in 0..3 {
-            if self.flush_flags[lane_idx].load(Ordering::Acquire) {
-                consumers[lane_idx].lock().clear();
-                self.flush_flags[lane_idx].store(false, Ordering::Release);
+        let mut rio = self.test_rio_consumer.as_ref().unwrap().lock();
+        while let Some(entry) = rio.try_pop() {
+            self.test_owners.removed(true);
+            assert!(!self.test_owners.selects_sample(entry.owner()));
+        }
+        for lane_idx in 1..3 {
+            if self.flush_flags[lane_idx].swap(false, Ordering::Acquire) {
+                consumers[lane_idx - 1].lock().clear();
             }
         }
     }
@@ -733,14 +880,14 @@ impl AudioMixer {
 /// Zero sample drops in normal operation — backpressure absorbs bursty
 /// TTS delivery of any length.
 fn rio_drain_loop(
-    pending: Arc<Mutex<VecDeque<f32>>>,
-    mut producer: HeapProd<f32>,
+    pending: Arc<Mutex<VecDeque<RioEntry>>>,
+    mut producer: HeapProd<RioEntry>,
     stop: Arc<AtomicBool>,
-    flush: Arc<AtomicBool>,
+    owners: Arc<OwnerTable>,
     diagnostics: Arc<PlaybackDiagnostics>,
 ) {
     let mut last_report = Instant::now();
-    let mut local: VecDeque<f32> = VecDeque::new();
+    let mut local: VecDeque<RioEntry> = VecDeque::new();
 
     loop {
         if last_report.elapsed() >= Duration::from_secs(5) {
@@ -752,32 +899,11 @@ fn rio_drain_loop(
             break;
         }
 
-        // Check flush BEFORE draining pending — avoid pulling post-flush
-        // samples into local where they would be discarded when the inner
-        // loop observes the flag.  New samples stay in pending until the
-        // CPAL callback resets the flag (~10ms).
-        if flush.load(Ordering::Acquire) {
-            local.clear();
-            diagnostics.local_samples.store(0, Ordering::Relaxed);
-            thread::park_timeout(Duration::from_millis(5));
-            continue;
-        }
-
         // Swap pending out under the lock in O(1), then extend local
         // outside the lock to avoid holding the mutex during O(n) drain.
-        let drained = {
-            let mut p = pending.lock();
-            if p.is_empty() {
-                None
-            } else {
-                let drained = std::mem::take(&mut *p);
-                diagnostics.pending_samples.store(0, Ordering::Relaxed);
-                Some(drained)
-            }
-        };
-        if let Some(d) = drained {
-            local.extend(d);
-        }
+        let drained = extract_pending(&pending);
+        diagnostics.pending_samples.store(0, Ordering::Relaxed);
+        local.extend(drained);
         diagnostics
             .local_samples
             .store(local.len() as u64, Ordering::Relaxed);
@@ -793,14 +919,12 @@ fn rio_drain_loop(
                 diagnostics.report("drain_stopped");
                 return;
             }
-            // On flush: discard stale local samples (Acquire pairs with
-            // the Release store in RioWriteState::flush)
-            if flush.load(Ordering::Acquire) {
-                local.clear();
-                diagnostics.local_samples.store(0, Ordering::Relaxed);
-                break;
+            if !owners.selects_sample(sample.owner()) {
+                local.pop_front();
+                owners.removed(false);
+                continue;
             }
-            match producer.try_push(sample) {
+            match push_extracted(&mut producer, sample) {
                 Ok(()) => {
                     local.pop_front();
                 }
@@ -829,6 +953,186 @@ fn rio_drain_loop(
 mod tests {
     use super::{AudioLane, AudioMixer};
 
+    #[test]
+    fn retirement_survives_extracted_batch_race_and_preserves_successor() {
+        use super::*;
+        let parts = AudioMixer::build_components(48_000).unwrap();
+        let pending = Arc::new(Mutex::new(VecDeque::new()));
+        let mut producer = parts.rio_producer;
+        let mut consumer = parts.rio_consumer;
+        let owners = parts.owners.clone();
+        let mut state = RioWriteState {
+            diagnostics: parts.diagnostics,
+            target: RioWriteTarget::Pending {
+                pending: pending.clone(),
+                drain_thread: Arc::new(thread::current()),
+            },
+            owners: owners.clone(),
+            current: None,
+            produced: false,
+            resampler: parts.resampler,
+            leftover: Vec::new(),
+            playback_chunk: parts.playback_chunk,
+            drops: parts.rio_drops,
+            device_sample_rate: 48_000,
+            pending_warned: AtomicBool::new(false),
+        };
+        let a = Owner { slot: 0, epoch: 1 };
+        let b = Owner { slot: 1, epoch: 2 };
+        state.begin(a).unwrap();
+        state
+            .write_samples(&pcm16_bytes(&vec![-26_000; 960]))
+            .unwrap();
+        let mut local = extract_pending(&pending);
+        push_extracted(&mut producer, local.pop_front().unwrap()).unwrap();
+        state
+            .write_samples(&pcm16_bytes(&vec![-26_000; 580]))
+            .unwrap();
+        assert!(!pending.lock().is_empty());
+        assert!(!local.is_empty());
+        assert!(consumer.occupied_len() > 0);
+        assert!(state.leftover_len() > 0);
+        let checked_before_abort = local.pop_front().unwrap();
+        assert!(owners.selects_sample(checked_before_abort.owner()));
+        state.abort_owner(a, super::super::owner::AbortReason::Interrupted);
+        state.begin(b).unwrap();
+        state
+            .write_samples(&pcm16_bytes(&vec![26_000; 960]))
+            .unwrap();
+        state.finish().unwrap();
+        // This is the production push after a successful pre-abort check.
+        push_extracted(&mut producer, checked_before_abort).unwrap();
+        local.extend(extract_pending(&pending));
+        for entry in local {
+            if owners.selects_sample(entry.owner()) {
+                push_extracted(&mut producer, entry).unwrap();
+            } else {
+                owners.removed(false);
+            }
+        }
+        let mut budget = 20_000;
+        let mut selected = Vec::new();
+        while let Some(sample) = select_rio_sample(&mut consumer, &owners, &mut budget) {
+            selected.push(sample);
+        }
+        assert!(selected.iter().any(|sample| *sample > 0.3));
+        assert!(selected.iter().all(|sample| *sample > -0.3));
+        assert_eq!(
+            owners.state(a),
+            Some(super::super::owner::OwnerState::Aborted(
+                super::super::owner::AbortReason::Interrupted
+            ))
+        );
+        assert_eq!(
+            owners.state(b),
+            Some(super::super::owner::OwnerState::Drained)
+        );
+    }
+
+    #[test]
+    fn exact_abort_preserves_sealed_predecessor_and_callback_budget() {
+        use super::*;
+        let (mixer, mut state) = AudioMixer::new_test(24_000);
+        let a = Owner { slot: 0, epoch: 1 };
+        let b = Owner { slot: 1, epoch: 2 };
+        let c = Owner { slot: 2, epoch: 3 };
+        state.begin(a).unwrap();
+        state.write_samples(&pcm16_bytes(&[16_000])).unwrap();
+        state.finish().unwrap();
+        state.begin(b).unwrap();
+        state.write_samples(&pcm16_bytes(&[-16_000; 100])).unwrap();
+        state.abort_owner(b, super::super::owner::AbortReason::Incomplete);
+        state.begin(c).unwrap();
+        state.write_samples(&pcm16_bytes(&[24_000])).unwrap();
+        state.finish().unwrap();
+        assert!((mixer.mix_for_test(1)[0] - 16_000.0 / 32768.0).abs() < 0.001);
+        assert_eq!(mixer.mix_for_test(1), vec![0.0]); // 66 inspections cannot reach C
+        assert!((mixer.mix_for_test(1)[0] - 24_000.0 / 32768.0).abs() < 0.001);
+        mixer.mix_for_test(1); // consume C's End
+        assert_eq!(
+            state.owners.state(a),
+            Some(super::super::owner::OwnerState::Drained)
+        );
+        assert_eq!(
+            state.owners.state(b),
+            Some(super::super::owner::OwnerState::Aborted(
+                super::super::owner::AbortReason::Incomplete
+            ))
+        );
+        assert_eq!(
+            state.owners.state(c),
+            Some(super::super::owner::OwnerState::Drained)
+        );
+    }
+
+    #[test]
+    fn device_swap_revokes_old_callbacks_and_retains_terminal() {
+        use crate::runtime::{AudioAbortReason, AudioPlaybackSink, AudioTerminal};
+        let (old_mixer, old_writer) = AudioMixer::new_test(24_000);
+        let handle = crate::audio::MixerHandle::new(old_writer);
+        let old = handle.begin().unwrap();
+        handle.write_samples(old, &pcm16_bytes(&[-20_000])).unwrap();
+        handle.finish(old).unwrap();
+        let (new_mixer, new_writer) = AudioMixer::new_test(24_000);
+        handle.swap_state(new_writer);
+        assert_eq!(
+            handle.terminal(old),
+            Some(AudioTerminal::Aborted(AudioAbortReason::DeviceReset))
+        );
+        let new = handle.begin().unwrap();
+        handle.write_samples(new, &pcm16_bytes(&[20_000])).unwrap();
+        handle.finish(new).unwrap();
+        assert_eq!(old_mixer.mix_for_test(2), vec![0.0, 0.0]);
+        assert!((new_mixer.mix_for_test(1)[0] - 20_000.0 / 32768.0).abs() < 0.001);
+        new_mixer.mix_for_test(1);
+        assert_eq!(handle.terminal(new), Some(AudioTerminal::Drained));
+        assert_eq!(
+            handle.terminal(old),
+            Some(AudioTerminal::Aborted(AudioAbortReason::DeviceReset))
+        );
+    }
+
+    #[test]
+    fn released_slot_reuse_rejects_stale_ring_samples_and_end() {
+        use crate::runtime::{AudioAbortReason, AudioPlaybackSink, AudioTerminal};
+        let (mixer, writer) = AudioMixer::new_test(24_000);
+        let handle = crate::audio::MixerHandle::new(writer);
+        let old = handle.begin().unwrap();
+        handle.write_samples(old, &pcm16_bytes(&[-20_000])).unwrap();
+        handle.finish(old).unwrap();
+        handle.abort(old, AudioAbortReason::Interrupted);
+        assert_eq!(
+            handle.terminal(old),
+            Some(AudioTerminal::Aborted(AudioAbortReason::Interrupted))
+        );
+        handle.release(old);
+        let new = handle.begin().unwrap();
+        handle.write_samples(new, &pcm16_bytes(&[20_000])).unwrap();
+        handle.finish(new).unwrap();
+        assert!((mixer.mix_for_test(1)[0] - 20_000.0 / 32768.0).abs() < 0.001);
+        mixer.mix_for_test(1);
+        assert_eq!(handle.terminal(new), Some(AudioTerminal::Drained));
+    }
+
+    #[test]
+    fn owner_capacity_retains_terminals_until_released() {
+        use crate::runtime::AudioPlaybackSink;
+        let (mixer, writer) = AudioMixer::new_test(24_000);
+        let handle = crate::audio::MixerHandle::new(writer);
+        let mut owners = Vec::new();
+        for _ in 0..super::super::owner::OWNER_CAPACITY {
+            let owner = handle.begin().unwrap();
+            handle.finish(owner).unwrap();
+            owners.push(owner);
+        }
+        assert!(handle.begin().is_err());
+        mixer.mix_for_test(1024);
+        // A drained slot remains unavailable until its terminal was submitted.
+        assert!(handle.begin().is_err());
+        handle.release(owners[0]);
+        assert!(handle.begin().is_ok());
+    }
+
     fn pcm16_bytes(samples: &[i16]) -> Vec<u8> {
         let mut out = Vec::with_capacity(samples.len() * 2);
         for sample in samples {
@@ -847,6 +1151,7 @@ mod tests {
     #[test]
     fn mixer_write_pcm16_to_rio_resamples_into_buffer() {
         let (mixer, mut rio_state) = AudioMixer::new_test(48_000);
+        rio_state.begin(super::Owner { slot: 0, epoch: 1 }).unwrap();
         let pcm = pcm16_bytes(&vec![16_000; 480]);
         rio_state
             .write_samples(&pcm)
@@ -864,6 +1169,7 @@ mod tests {
     #[test]
     fn mixer_write_to_rio_and_sfx_populates_both_lanes() {
         let (mixer, mut rio_state) = AudioMixer::new_test(48_000);
+        rio_state.begin(super::Owner { slot: 0, epoch: 1 }).unwrap();
         let pcm = pcm16_bytes(&vec![8_000; 480]);
         rio_state
             .write_samples(&pcm)
@@ -876,6 +1182,7 @@ mod tests {
     #[test]
     fn mixer_flush_rio_clears_only_rio_lane() {
         let (mixer, mut rio_state) = AudioMixer::new_test(48_000);
+        rio_state.begin(super::Owner { slot: 0, epoch: 1 }).unwrap();
         // In test mode (Direct target), push_f32 goes straight to SPSC
         rio_state.push_f32(&[0.2, 0.3]);
         mixer.write_f32_samples(AudioLane::Sfx, &[0.8, 0.9]);
@@ -890,12 +1197,13 @@ mod tests {
     #[test]
     fn mixer_finish_rio_drains_resampler_leftover() {
         let (mixer, mut rio_state) = AudioMixer::new_test(48_000);
+        rio_state.begin(super::Owner { slot: 0, epoch: 1 }).unwrap();
         let pcm = pcm16_bytes(&vec![10_000; 120]);
         rio_state
             .write_samples(&pcm)
             .expect("rio write should succeed");
         assert!(rio_state.leftover_len() > 0);
-        rio_state.finish();
+        rio_state.finish().unwrap();
         assert_eq!(rio_state.leftover_len(), 0);
         assert!(mixer.lane_buffer_len(AudioLane::Rio) > 0);
     }
@@ -936,6 +1244,7 @@ mod tests {
     #[test]
     fn ring_buffer_overflow_drops_newest_in_direct_mode() {
         let (_mixer, mut rio_state) = AudioMixer::new_test(48_000);
+        rio_state.begin(super::Owner { slot: 0, epoch: 1 }).unwrap();
         use ringbuf::traits::Observer as _;
         // In Direct mode, push_f32 goes straight to SPSC
         if let super::RioWriteTarget::Direct(ref producer) = rio_state.target {
