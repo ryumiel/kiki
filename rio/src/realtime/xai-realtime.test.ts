@@ -76,6 +76,23 @@ function installMockSocketFactory(): MockEventHandlers {
   return handlers;
 }
 
+function acknowledgeSession(
+  client: XaiRealtimeClient,
+  handlers: MockEventHandlers,
+): void {
+  const socket = asInternals(client).ws;
+  if (!socket) throw new Error("Missing fixture socket");
+  const sent = JSON.parse(socket.send.mock.calls[0][0]);
+  handlers.message?.(
+    Buffer.from(
+      JSON.stringify({
+        type: "session.updated",
+        session: { model: "grok-voice-3.0", ...sent.session },
+      }),
+    ),
+  );
+}
+
 function createConnectedClient(): {
   client: XaiRealtimeClient;
   mockSend: ReturnType<typeof vi.fn>;
@@ -110,7 +127,8 @@ describe("XaiRealtimeClient", () => {
       const sent = JSON.parse(mockSend.mock.calls[0][0]);
 
       expect(sent.type).toBe("session.update");
-      expect(sent.session.model).toBe("grok-2-realtime");
+      expect(sent.session.model).toBeUndefined();
+      expect(sent.session.reasoning).toEqual({ effort: "high" });
       expect(sent.session.voice).toBe("Sal");
       expect(sent.session.audio).toEqual({
         input: {
@@ -163,7 +181,8 @@ describe("XaiRealtimeClient", () => {
 
       const sent = JSON.parse(mockSend.mock.calls[0][0]);
       expect(sent.type).toBe("session.update");
-      expect(sent.session.model).toBe("grok-2-realtime");
+      expect(sent.session.model).toBeUndefined();
+      expect(sent.session.reasoning).toEqual({ effort: "high" });
       expect(sent.session.voice).toBe("Ara");
     });
   });
@@ -423,6 +442,7 @@ describe("XaiRealtimeClient", () => {
         });
         const connectPromise = client.connect();
         handlers.open?.();
+        acknowledgeSession(client, handlers);
         await connectPromise;
 
         const internals = asInternals(client);
@@ -486,6 +506,7 @@ describe("XaiRealtimeClient", () => {
 
       const connectPromise = client.connect();
       eventHandlers.open();
+      acknowledgeSession(client, eventHandlers);
       await connectPromise;
 
       const internals = asInternals(client);
@@ -524,6 +545,7 @@ describe("XaiRealtimeClient", () => {
 
       const connectPromise = client.connect();
       eventHandlers.open();
+      acknowledgeSession(client, eventHandlers);
       await connectPromise;
 
       expect(connectionCb).not.toHaveBeenCalled();
@@ -566,6 +588,7 @@ describe("XaiRealtimeClient", () => {
         // Initial connect — callback should NOT fire
         const connectPromise = client.connect();
         eventHandlers.open();
+        acknowledgeSession(client, eventHandlers);
         await connectPromise;
         expect(connectionCb).not.toHaveBeenCalled();
 
@@ -578,6 +601,7 @@ describe("XaiRealtimeClient", () => {
         vi.advanceTimersByTime(4500);
         // Reconnect's connect() creates a new WS — fire its open
         eventHandlers.open();
+        acknowledgeSession(client, eventHandlers);
         // Let the microtask (promise .then) run
         await vi.advanceTimersByTimeAsync(0);
 
@@ -623,6 +647,7 @@ describe("XaiRealtimeClient", () => {
 
         const connectPromise = client.connect();
         eventHandlers.open();
+        acknowledgeSession(client, eventHandlers);
         await connectPromise;
 
         connectionCb.mockClear();
@@ -667,6 +692,7 @@ describe("XaiRealtimeClient", () => {
 
       const connectPromise = client.connect();
       eventHandlers.open();
+      acknowledgeSession(client, eventHandlers);
       await connectPromise;
 
       expect(internals.isResponding).toBe(false);
@@ -853,6 +879,7 @@ describe("XaiRealtimeClient", () => {
 
         const connectPromise = client.connect();
         handlers.open?.();
+        acknowledgeSession(client, handlers);
         await connectPromise;
 
         connectionCb.mockClear();
@@ -875,6 +902,7 @@ describe("XaiRealtimeClient", () => {
         const client = makeClient();
         const connectPromise = client.connect();
         handlers.open?.();
+        acknowledgeSession(client, handlers);
         await connectPromise;
 
         handlers.close?.(1008, Buffer.from("policy"));
@@ -898,6 +926,7 @@ describe("XaiRealtimeClient", () => {
         const client = makeClient();
         const connectPromise = client.connect();
         handlers.open?.();
+        acknowledgeSession(client, handlers);
         await connectPromise;
 
         handlers.close?.(1006, Buffer.from("abnormal"));
@@ -921,6 +950,7 @@ describe("XaiRealtimeClient", () => {
         const client = makeClient();
         const connectPromise = client.connect();
         handlers.open?.();
+        acknowledgeSession(client, handlers);
         await connectPromise;
 
         handlers.close?.(4001, Buffer.from("app code"));
@@ -974,6 +1004,7 @@ describe("XaiRealtimeClient", () => {
         // Manual recovery — call connect() again. Open the new socket so the promise resolves.
         const reconnectPromise = client.connect();
         handlers.open?.();
+        acknowledgeSession(client, handlers);
         await reconnectPromise;
 
         internals = asInternals(client);
@@ -996,6 +1027,7 @@ describe("XaiRealtimeClient", () => {
         const client = makeClient();
         const connectPromise = client.connect();
         handlers.open?.();
+        acknowledgeSession(client, handlers);
         await connectPromise;
 
         const internals = asInternals(client);
@@ -1023,6 +1055,7 @@ describe("XaiRealtimeClient", () => {
 
         const connectPromise = client.connect();
         handlers.open?.();
+        acknowledgeSession(client, handlers);
         await connectPromise;
 
         connectionCb.mockClear();
@@ -1060,6 +1093,7 @@ describe("XaiRealtimeClient", () => {
         const client = makeClient();
         const connectPromise = client.connect();
         handlers.open?.();
+        acknowledgeSession(client, handlers);
         await connectPromise;
 
         handlers.close?.(1002, Buffer.from("protocol"));
@@ -1112,6 +1146,7 @@ describe("XaiRealtimeClient", () => {
 
         const connectPromise = client.connect();
         handlers.open?.();
+        acknowledgeSession(client, handlers);
         await connectPromise;
 
         // Regression invariant: a caller-driven connect() must NOT reset the
@@ -1138,6 +1173,7 @@ describe("XaiRealtimeClient", () => {
 
         const connectPromise = client.connect();
         handlers.open?.();
+        acknowledgeSession(client, handlers);
         await connectPromise;
 
         connectionCb.mockClear();
@@ -1164,6 +1200,7 @@ describe("XaiRealtimeClient", () => {
         const client = makeClient();
         const connectPromise = client.connect();
         handlers.open?.();
+        acknowledgeSession(client, handlers);
         await connectPromise;
 
         // First fatal: 1002 protocol error.
@@ -1218,6 +1255,7 @@ describe("XaiRealtimeClient", () => {
       // reconnect stability gate, not the initial one.
       const connectPromise = client.connect();
       handlers.open?.();
+      acknowledgeSession(client, handlers);
       await connectPromise;
 
       // Close → close handler arms `scheduleReconnectRetry` via the backoff.
@@ -1234,6 +1272,7 @@ describe("XaiRealtimeClient", () => {
       // `backoff.markStable()` via the .then() chain.
       vi.advanceTimersByTime(reconnectDelayMs);
       handlers.open?.();
+      acknowledgeSession(client, handlers);
       // Let the promise .then chain (markStable + connectionCallback) run.
       await vi.advanceTimersByTimeAsync(0);
     }

@@ -9,8 +9,8 @@ import type { PttChannelContext } from "../transport/audio-ws";
 import { buildChannelSystemPrompt } from "../transport/audio-ws";
 import { ReconnectBackoff } from "../transport/reconnect-backoff";
 import { classifyConnectionFailure } from "./connection-error";
-
 import { ResponseWatchdog } from "./response-watchdog";
+import { resolveXaiModel, sessionMatches } from "./xai-session";
 
 const log = createLogger("rio:xai-realtime");
 
@@ -18,12 +18,13 @@ export interface XaiRealtimeConfig {
   apiKey: string;
   model?: string;
   voice?: string;
+  reasoningEffort?: "high" | "none";
 }
 
 export type XaiClientState = "idle" | "connecting" | "connected" | "error";
 
 export interface XaiSessionConfig {
-  model: string;
+  reasoning: { effort: "high" | "none" };
   instructions: string;
   voice: string;
   audio: {
@@ -73,7 +74,7 @@ type ResponseDoneEvent = {
 };
 
 const DEFAULT_SESSION_CONFIG: Omit<XaiSessionConfig, "tools"> = {
-  model: "grok-2-realtime",
+  reasoning: { effort: "high" },
   instructions: `You are a naval aviation voice assistant for F-14 Tomcat pilots in DCS World.
 You help with radio communications, checklists, and cockpit procedures.
 Keep responses brief and use proper aviation phraseology.
@@ -130,6 +131,7 @@ export class XaiRealtimeClient {
     },
     () => this.recycleConnection(),
   );
+  private acceptSession: ((session: unknown) => void) | null = null;
   private cancelConnect: ((error: Error) => void) | null = null;
 
   private transcriptCallback: TranscriptCallback | null = null;
@@ -191,7 +193,10 @@ export class XaiRealtimeClient {
     this.pendingText = null;
     this.pendingContinuation = false;
     this.toolsPending = 0;
-    const url = "wss://api.x.ai/v1/realtime";
+    const model = resolveXaiModel(this.config.model);
+    const expected = this.buildSessionConfig();
+    const url = new URL("wss://api.x.ai/v1/realtime");
+    url.searchParams.set("model", model);
 
     // Use backoff.resume() (not stop) so a caller-driven connect() mid-cycle
     // does NOT collapse the escalation ladder: stop() would reset delay to
@@ -218,16 +223,63 @@ export class XaiRealtimeClient {
     this.state = "connecting";
 
     return new Promise((resolveConnection, rejectConnection) => {
+      let setupTimer: ReturnType<typeof setTimeout> | null = null;
+      const clearSetup = () => {
+        if (setupTimer !== null) clearTimeout(setupTimer);
+        setupTimer = null;
+        if (this.acceptSession === accept) this.acceptSession = null;
+      };
       const reject = (error: Error) => {
+        clearSetup();
         if (this.cancelConnect === reject) this.cancelConnect = null;
         rejectConnection(error);
       };
       const resolve = () => {
+        clearSetup();
         if (this.cancelConnect === reject) this.cancelConnect = null;
         resolveConnection();
       };
+      const failSetup = (reason: string, fatal: boolean) => {
+        if (generation !== this.generation) return;
+        reject(new Error(reason));
+        const socket = this.ws;
+        this.ws = null;
+        if (socket) {
+          socket.removeAllListeners();
+          socket.on("error", () => {});
+          socket.terminate();
+        }
+        if (fatal) this.markFatal(reason);
+        else {
+          this.state = "idle";
+          this.lastError = reason;
+          this.connectionCallback?.(false);
+          this.scheduleReconnectRetry();
+        }
+      };
+      const accept = (session: unknown) => {
+        if (generation !== this.generation || setupTimer === null) return;
+        if (!sessionMatches(session, model, expected)) {
+          failSetup(
+            "xAI session acknowledgment does not match requested configuration",
+            true,
+          );
+          return;
+        }
+        this.state = "connected";
+        log.info(
+          {
+            requestedModel: model,
+            model: (session as { model: string }).model,
+            reasoningEffort: expected.reasoning.effort,
+          },
+          "Session verified",
+        );
+        resolve();
+      };
+      this.acceptSession = accept;
       this.cancelConnect = reject;
-      this.ws = new WebSocket(url, {
+      this.ws = new WebSocket(url.toString(), {
         handshakeTimeout: 5000,
         maxPayload: 1024 * 1024,
         headers: {
@@ -276,16 +328,18 @@ export class XaiRealtimeClient {
 
       this.ws.on("open", () => {
         if (generation !== this.generation) return;
-        this.state = "connected";
         this.lastError = null;
         this.lastErrorFatal = false;
         this.isResponding = false;
         this.pendingCommit = false;
         this.clearResponseTimer();
         this.connectedAtMs = Date.now();
-        log.info("Connected");
-        this.sendSessionConfig();
-        resolve();
+        log.info("WebSocket open; waiting for session configuration");
+        setupTimer = setTimeout(
+          () => failSetup("xAI session configuration timed out", false),
+          10_000,
+        );
+        this.sendSessionConfig(expected);
       });
 
       this.ws.on("error", (error) => {
@@ -469,23 +523,25 @@ export class XaiRealtimeClient {
     });
   }
 
-  private sendSessionConfig(): void {
-    const model = (this.config.model || DEFAULT_SESSION_CONFIG.model).trim();
+  private buildSessionConfig(): XaiSessionConfig {
     const voice = (this.config.voice || DEFAULT_SESSION_CONFIG.voice).trim();
 
-    const sessionConfig: XaiSessionConfig = {
+    return {
       ...DEFAULT_SESSION_CONFIG,
-      model,
+      reasoning: {
+        effort:
+          this.config.reasoningEffort ??
+          DEFAULT_SESSION_CONFIG.reasoning.effort,
+      },
       voice,
       instructions:
         this.sessionConfig?.instructions ?? DEFAULT_SESSION_CONFIG.instructions,
       tools: [...(this.sessionConfig?.tools ?? CONVERSATION_TOOLS)],
     };
+  }
 
-    this.send({
-      type: "session.update",
-      session: sessionConfig,
-    });
+  private sendSessionConfig(session = this.buildSessionConfig()): void {
+    this.send({ type: "session.update", session });
   }
 
   private send(event: unknown): void {
@@ -550,12 +606,15 @@ export class XaiRealtimeClient {
           return;
       }
 
+      if (eventType.startsWith("response.") && this.state !== "connected")
+        return;
       switch (eventType) {
         case "session.created":
           log.info("Session created");
           break;
 
         case "session.updated":
+          this.acceptSession?.(event.session);
           log.debug("Session configured");
           break;
 
@@ -669,6 +728,7 @@ export class XaiRealtimeClient {
           log.error({ err: event.error }, "Error event");
           // A protocol error need not identify the failed response. Recover on
           // a new generation rather than admitting stale response/input state.
+          this.cancelConnect?.(new Error("xAI rejected session or response"));
           this.recycleConnection();
           break;
 
@@ -793,6 +853,7 @@ export class XaiRealtimeClient {
   }
 
   sendAudio(audioBase64: string): void {
+    if (this.state !== "connected") return;
     this.send({
       type: "input_audio_buffer.append",
       audio: audioBase64,
@@ -800,6 +861,7 @@ export class XaiRealtimeClient {
   }
 
   commitAudio(): void {
+    if (this.state !== "connected") return;
     this.send({ type: "input_audio_buffer.commit" });
   }
 
@@ -812,6 +874,7 @@ export class XaiRealtimeClient {
   }
 
   private recycleConnection(): void {
+    this.cancelConnect?.(new Error("Provider connection reset"));
     ++this.generation;
     this.forceResetResponseState();
     const socket = this.ws;
@@ -845,6 +908,7 @@ export class XaiRealtimeClient {
   }
 
   commitAndRespond(): void {
+    if (this.state !== "connected") return;
     log.info(
       { isResponding: this.isResponding, pendingCommit: this.pendingCommit },
       "commitAndRespond",
@@ -865,6 +929,7 @@ export class XaiRealtimeClient {
     channelContext: PttChannelContext | null,
     dcsContext?: string,
   ): void {
+    if (this.state !== "connected") return;
     const channelPrompt = channelContext
       ? buildChannelSystemPrompt(channelContext)
       : "";
@@ -883,6 +948,7 @@ export class XaiRealtimeClient {
   }
 
   sendText(text: string): void {
+    if (this.state !== "connected") return;
     if (this.isResponding) {
       if (this.pendingText !== null)
         throw new Error("A text turn is already pending");

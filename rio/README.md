@@ -9,6 +9,16 @@ See [architecture.md](architecture.md) for lifecycle ownership and the provider 
 and Grok reconnect/fatal-error handling remain supported. The adapter retains WebSocket PCM
 media; failures never switch provider, credentials or billing route.
 
+xAI sessions select the model in the connection URL. Omitted/blank model and the
+previous `grok-2-realtime` default resolve to the pinned `grok-voice-3.0`;
+other configured model IDs are sent explicitly. `grok-voice-latest` is an opt-in
+alias whose acknowledged version may change upstream.
+
+Set `xai.reasoning-effort` to `high` or `none` through Kiki settings. The persisted
+JSON field is `xai.reasoning_effort`; old files default to `high`. Restart Rio to
+apply model, voice or reasoning changes. `none` disables provider reasoning but
+does not guarantee uninterrupted audio delivery.
+
 ```bash
 cd rio
 npm ci

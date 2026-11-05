@@ -296,3 +296,36 @@ writer/drain scheduling, backlog and callback/device stalls. They do not establi
 physical audibility downstream of a virtual output device. This instrumentation
 does not introduce prebuffering or change cancellation, resampling, queue limits
 or the existing flush algorithm.
+
+
+## xAI Configured Session Readiness
+
+The Grok adapter selects its model using the WebSocket URL query parameter,
+with `grok-voice-3.0` pinned by default. Blank values and the previous
+`grok-2-realtime` default migrate to that pin; explicit other model identifiers
+are preserved. Model identifiers cannot contain URL query syntax. An explicit
+`grok-voice-latest` selection accepts a resolved versioned voice-model ID.
+
+Opening the socket leaves the provider connecting. Only a current-generation
+`session.updated` matching the requested model, reasoning effort, instructions,
+24 kHz PCM input/output, JSON transport when echoed, manual turn mode and
+function-tool names resolves connection readiness. xAI can normalize tool names
+into nested function objects and manual turn mode into an empty object. The
+validator accepts those equivalent forms. Voice is requested but cannot be
+verified from the current update acknowledgment, which does not echo it; tool
+parameter schemas are not compared by this check.
+
+A missing configuration acknowledgment times out ten seconds after socket open,
+closes that connection and uses the existing reconnect backoff. A mismatched
+acknowledgment is a fatal configuration error requiring explicit replacement.
+Disconnect, close, provider error and replacement settle pending setup; retired
+socket events cannot make a newer generation ready. Input and response submissions
+are ignored while setup is incomplete. Later context-only updates do not restart
+initial readiness or its deadline.
+
+The persisted `xai.reasoning_effort` setting (registry key
+`xai.reasoning-effort`) accepts `high` and `none`. Existing settings default to
+`high`, preserving prior provider behavior; both choices are sent explicitly.
+Changes take effect when Rio restarts. Synthetic tests found delivery gaps in
+both modes, so this configuration change is not a playback continuity guarantee.
+The current contract is described in the [xAI speech-to-speech reference](https://docs.x.ai/developers/model-capabilities/audio/speech-to-speech).

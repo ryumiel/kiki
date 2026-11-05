@@ -16,12 +16,26 @@ vi.mock("ws", () => ({
     static OPEN = 1;
     readyState = 1;
     sent: string[] = [];
-    constructor() {
+    private readonly model: string;
+    constructor(url: string) {
       super();
+      this.model = new URL(url).searchParams.get("model") ?? "grok-voice-3.0";
       sockets.push(this);
     }
     send(value: string) {
       this.sent.push(value);
+      const event = JSON.parse(value);
+      if (event.type === "session.update" && event.session.audio) {
+        void Promise.resolve().then(() =>
+          this.emit(
+            "message",
+            JSON.stringify({
+              type: "session.updated",
+              session: { model: this.model, ...event.session },
+            }),
+          ),
+        );
+      }
     }
     close() {
       this.readyState = 3;
@@ -210,7 +224,6 @@ describe("Grok adapter through shared conversation dispatch", () => {
       .map((v) => JSON.parse(v))
       .find((v) => v.type === "session.update").session;
     expect(config).toMatchObject({
-      model: "test-model",
       voice: "Ara",
       turn_detection: { type: null },
     });

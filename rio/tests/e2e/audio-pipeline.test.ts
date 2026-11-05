@@ -22,8 +22,25 @@ class ControlledProviderSocket extends EventEmitter {
   }
 
   send(data: unknown): void {
-    if (typeof data === "string")
-      this.events.push(JSON.parse(data) as OutboundEvent);
+    if (typeof data === "string") {
+      const event = JSON.parse(data) as OutboundEvent;
+      this.events.push(event);
+      if (event.type === "session.update") {
+        const session = event.session as Record<string, unknown>;
+        if (session.audio)
+          void Promise.resolve().then(() =>
+            this.emit(
+              "message",
+              Buffer.from(
+                JSON.stringify({
+                  type: "session.updated",
+                  session: { model: "grok-voice-3.0", ...session },
+                }),
+              ),
+            ),
+          );
+      }
+    }
   }
 
   close(): void {
@@ -49,7 +66,7 @@ vi.mock("ws", async (importOriginal) => {
 
   const FixtureWebSocket = Object.assign(
     function FixtureWebSocket(address: string | URL) {
-      if (String(address) === "wss://api.x.ai/v1/realtime") {
+      if (String(address).startsWith("wss://api.x.ai/v1/realtime")) {
         const socket = new ControlledProviderSocket();
         fixture.providerSocket = socket;
         return socket;

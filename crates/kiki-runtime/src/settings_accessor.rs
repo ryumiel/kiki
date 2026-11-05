@@ -229,6 +229,16 @@ mod tests {
     }
 
     #[test]
+    fn xai_reasoning_setting_validates_and_round_trips() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.xai.reasoning_effort, "high");
+        set_field(&mut settings, "xai.reasoning-effort", "none").unwrap();
+        assert_eq!(settings.xai.reasoning_effort, "none");
+        assert!(set_field(&mut settings, "xai.reasoning-effort", "low").is_err());
+        assert_eq!(settings.xai.reasoning_effort, "none");
+    }
+
+    #[test]
     fn set_field_unknown_key_errors() {
         let mut s = Settings::default();
         let err = set_field(&mut s, "nonexistent.key", "value").unwrap_err();
