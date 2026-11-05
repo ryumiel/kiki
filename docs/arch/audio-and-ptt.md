@@ -86,6 +86,37 @@ may continue draining while a successor is generated. Samples already selected f
 a device buffer before retirement may still sound; physical driver output cannot
 be retracted.
 
+Rio applies initial prebuffering inside the request-owned PCM batcher before
+submitting audio Data. Begin admission remains immediate. The legacy route reads
+`RIO_AUDIO_PREBUFFER_MS`: an integer from 0 to 2000, default 500 ms. Invalid explicit
+values fail startup; 0 selects the immediate-batching baseline. This is an
+experimental starting threshold, not a claim that intermittent cutouts are fixed.
+
+The batcher starts one deadline when the first valid PCM arrives. It releases when
+the buffered audio reaches the threshold, the same duration elapses on the local
+clock, or a trustworthy audio-final arrives. Timer execution can be delayed by the
+Node event loop. Short completed replies therefore release before the threshold;
+zero-PCM completion still sends Final(0). After startup, normal 20 ms batching resumes
+without rebuffering. Initial holding adds latency and cannot compensate for every
+later gap or a provider that remains slower than playback.
+
+Held PCM uses at most 96,000 bytes per request plus the existing sub-frame remainder.
+Interruption, incomplete generation and replacement discard only that request's held
+PCM and timer. A delayed timer checks its captured request before releasing. The
+existing connection and request fences still reject tails after reconnect. No
+buffering work is added to the real-time device callback.
+
+`PCM startup diagnostics` logs request-token timing/count metadata at release and
+generation terminal: first PCM arrival, first local sink submission, held duration,
+buffered audio duration, maximum input-arrival gap and source/submitted sample counts.
+Submission is neither Core receipt nor playback. Valid zero-valued PCM represents
+silence that can be played; it is not missing audio. Core starvation counters remain
+approximate lifetime observations and do not include PCM intentionally held in Rio.
+Compare identical arrival traces with buffering disabled/enabled, measuring added
+startup delay separately from modeled reservoir starvation. Offline modeled
+improvement does not establish audible smoothness; live results must be reported
+separately. Provider final, Core receipt and drain keep their existing meanings.
+
 The playback data callback performs bounded owner checks without Kiki locks,
 allocation, logging, networking or waits. Native output faults use a separate
 bounded publication path; the narrow overflow exception is described in the
