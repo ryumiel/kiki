@@ -7,7 +7,7 @@ use std::time::SystemTime;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct BackupMetadata {
     pub version: String,   // DCS version (e.g., "2.9.10.63439")
-    pub branch: String,    // "openbeta" or "stable"
+    pub branch: String,    // Explicit DCS branch, or empty when absent
     pub state: String,     // "original" or "patched"
     pub timestamp: String, // ISO 8601 format
     pub file_count: usize,
