@@ -14,6 +14,7 @@ pub struct DcsVersionInfo {
 #[derive(Deserialize)]
 struct AutoUpdateCfg {
     version: String,
+    #[serde(default)]
     branch: String,
 }
 
@@ -25,7 +26,11 @@ pub fn parse_autoupdate_cfg(path: &Path) -> Result<DcsVersionInfo, BackupError> 
     let cfg: AutoUpdateCfg = serde_json::from_str(&content)
         .map_err(|e| BackupError::json("failed to parse autoupdate.cfg", path, e))?;
 
-    let full_version = format!("{}_{}", cfg.version, cfg.branch);
+    let full_version = if cfg.branch.is_empty() {
+        cfg.version.clone()
+    } else {
+        format!("{}_{}", cfg.version, cfg.branch)
+    };
 
     Ok(DcsVersionInfo {
         version: cfg.version,
@@ -80,11 +85,54 @@ mod tests {
     #[test]
     fn test_missing_fields() {
         let path = Path::new("test_autoupdate_missing.cfg");
-        fs::write(path, r#"{"version": "2.9.10.63439"}"#).unwrap();
+        fs::write(path, r#"{"branch": "openbeta"}"#).unwrap();
 
         let result = parse_autoupdate_cfg(path);
         let _ = fs::remove_file(path);
 
         assert!(matches!(result, Err(BackupError::Json { .. })));
+    }
+
+    #[test]
+    fn test_parse_autoupdate_without_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("autoupdate.cfg");
+        fs::write(&path, r#"{"version": "2.9.30.28738", "arch": "x86_64"}"#).unwrap();
+
+        let info = parse_autoupdate_cfg(&path).unwrap();
+
+        assert_eq!(info.version, "2.9.30.28738");
+        assert_eq!(info.branch, "");
+        assert_eq!(info.full_version, "2.9.30.28738");
+    }
+
+    #[test]
+    fn test_parse_autoupdate_empty_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("autoupdate.cfg");
+        fs::write(&path, r#"{"version": "2.9.30.28738", "branch": ""}"#).unwrap();
+
+        let info = parse_autoupdate_cfg(&path).unwrap();
+
+        assert_eq!(info.branch, "");
+        assert_eq!(info.full_version, "2.9.30.28738");
+    }
+
+    #[test]
+    fn test_parse_autoupdate_invalid_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("autoupdate.cfg");
+        for branch in ["null", "42"] {
+            fs::write(
+                &path,
+                format!(r#"{{"version": "2.9.30.28738", "branch": {branch}}}"#),
+            )
+            .unwrap();
+
+            assert!(matches!(
+                parse_autoupdate_cfg(&path),
+                Err(BackupError::Json { .. })
+            ));
+        }
     }
 }

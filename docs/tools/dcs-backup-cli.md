@@ -41,6 +41,15 @@ dcs-backup restore --version 2.9.10.63439_openbeta --state original
 
 ## Commands
 
+### Version naming
+
+Backup directories use the version from DCS's `autoupdate.cfg`. When that file
+contains a non-empty `branch`, the directory is `<version>_<branch>` (for example,
+`2.9.10.63439_openbeta`). When `branch` is absent or empty, the directory is the
+version alone (for example, `2.9.30.28738`), and backup metadata records an empty
+branch string. Restore commands use that same directory name with `--version`.
+The `version` field remains required.
+
 ### `backup-saved-games`
 
 Back up the Saved Games Scripts directory (`%USERPROFILE%\Saved Games\DCS.openbeta\Scripts\`). These are user-space scripts such as Export.lua hooks and VAICOM patches.

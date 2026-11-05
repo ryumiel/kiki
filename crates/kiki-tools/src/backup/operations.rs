@@ -688,4 +688,54 @@ mod tests {
         assert!(backup_scripts.join("test.lua").exists());
         assert!(!backup_scripts.join("test.lua.bak").exists());
     }
+
+    #[test]
+    fn test_all_backup_sources_without_branch() {
+        let source = TempDir::new().unwrap();
+        let target = TempDir::new().unwrap();
+        let saved_games = source.path().join("SavedGames");
+        for dir in [
+            source.path().join("Scripts"),
+            saved_games.join("Scripts"),
+            source.path().join("Mods/aircraft/F14"),
+        ] {
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("test.lua"), "snapshot content").unwrap();
+        }
+        fs::write(
+            source.path().join("autoupdate.cfg"),
+            r#"{"version": "2.9.30.28738"}"#,
+        )
+        .unwrap();
+        let config = BackupConfig {
+            dcs_root: source.path().to_path_buf(),
+            saved_games,
+            backup_dir: target.path().to_path_buf(),
+            state: BackupState::Patched,
+        };
+        let version_dir = target.path().join("2.9.30.28738");
+
+        for (result, relative_dir, relative_file) in [
+            (backup_scripts(&config), "patched", "Scripts/test.lua"),
+            (
+                backup_saved_games(&config),
+                "saved-games",
+                "Scripts/test.lua",
+            ),
+            (backup_f14_module(&config), "f14-module", "test.lua"),
+        ] {
+            let backup = result.unwrap();
+            assert_eq!(backup.backup_path, version_dir.join(relative_dir));
+            assert_eq!(backup.file_count, 1);
+            assert_eq!(
+                fs::read_to_string(backup.backup_path.join(relative_file)).unwrap(),
+                "snapshot content"
+            );
+            let metadata = super::super::metadata::load_metadata(&backup.backup_path).unwrap();
+            assert_eq!(metadata.version, "2.9.30.28738");
+            assert_eq!(metadata.branch, "");
+        }
+        let backups = super::super::metadata::list_backups(target.path());
+        assert_eq!(backups.len(), 3);
+    }
 }
