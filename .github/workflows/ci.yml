@@ -228,6 +228,8 @@ jobs:
         run: npm ci
 
       - name: Check ts-rs binding drift
+        env:
+          CARGO_TARGET_DIR: target/shared
         run: npm run validate:tsrs
 
       - name: OpenXR shared-memory smoke test

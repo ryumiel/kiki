@@ -5,6 +5,8 @@ mod audio_status;
 mod client;
 #[cfg(target_os = "ios")]
 mod client_transport;
+#[cfg(all(test, target_os = "ios"))]
+mod contract_exports;
 #[cfg(target_os = "ios")]
 mod error;
 #[cfg(target_os = "ios")]

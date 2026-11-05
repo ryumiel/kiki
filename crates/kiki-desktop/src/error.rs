@@ -31,8 +31,6 @@ pub(crate) enum NativeMediaError {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, TS)]
-#[ts(export)]
-#[ts(export_to = "../../../desktop/src/contracts/")]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(target_os = "ios", allow(dead_code))]
 pub enum DesktopErrorKind {
@@ -45,8 +43,6 @@ pub enum DesktopErrorKind {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, TS)]
-#[ts(export)]
-#[ts(export_to = "../../../desktop/src/contracts/")]
 #[serde(rename_all = "snake_case")]
 #[allow(dead_code)]
 pub enum DesktopErrorCode {

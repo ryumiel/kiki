@@ -2,170 +2,146 @@
 
 ## Two codegen pipelines
 
-Kiki has two TypeScript codegen pipelines, with disjoint inputs and
-outputs. [ADR-020](../adr/contract-source-of-truth.md) fixes which type belongs to which pipeline; this doc
-is the operational reference.
+Kiki has two pipelines with disjoint authoritative inputs and generated outputs.
+[ADR-020](../adr/contract-source-of-truth.md) fixes ownership; this guide owns
+export registration, validation and regeneration procedures.
 
-### Pipeline 1 — JSON-Schema → TypeScript
+### Pipeline 1 — JSON-Schema → TypeScript and Rust
 
-- **Inputs:** a subset of the consumer-facing data-contract tier registered
-  in [contracts/README.md](../../contracts/README.md).
-  `scripts/codegen/generate-types.js` compiles only the schemas its own two
-  lists name: the URN schemas it loads for `$ref` resolution and the
-  generation entries, plus the native schema client/server definitions for
-  `NativeClientMessage` and `NativeServerMessage`. Native enum conditionals
-  become discriminated type variants; numeric and null-dependent invariants
-  remain runtime codec assertions. `scripts/codegen/generate-enums.js` reads the intent
-  catalog under `contracts/intents/` plus the data files it names. It requires
-  the envelope, stream-frame, delta, and unified-state version owners declared
-  in [contracts/README.md](../../contracts/README.md), then emits their
-  independent constants without fallback values. A schema
-  outside those lists (for example `tool-request.schema.json`) has no
-  generated mirror from this pipeline, and the drift check below does not
-  cover it.
-- **Generators and their outputs:**
-  - `scripts/codegen/generate-types.js` (uses
-    [json-schema-to-typescript](https://github.com/bcherny/json-schema-to-typescript))
-    → `rio/src/contracts/generated-types.ts`,
-    `desktop/src/contracts/generated-types.ts`,
-    `rio/src/contracts/index.ts`.
-  - `scripts/codegen/generate-enums.js` (enum mirrors) →
-    `crates/kiki-core/src/contracts/mod.rs` plus enum const tables
-    appended into the same `generated-types.ts` files above.
-- **Run command:**
-  ```bash
-  node scripts/codegen/index.js
-  # or, equivalently, from rio/:
-  npm --prefix rio run generate:contracts
-  ```
-- **Drift check (CI):** `node scripts/codegen/index.js --check`.
-- **Version-owner proof:** the enum-generator regression suite independently
-  changes each required version owner and rejects invalid values before it writes
-  generated output. The normal codegen regression-test entrypoint runs this
-  suite; see [Running Tests](../getting-started.md#running-tests) for its use.
+- **Inputs:** consumer-facing data contracts registered in
+  [contracts/README.md](../../contracts/README.md). `generate-types.js` loads its
+  listed URN schemas and generation entries, including native client/server
+  projections. Numeric and null-dependent invariants remain runtime codec checks.
+  A schema outside those lists has no generated mirror from this pipeline.
+  `generate-enums.js` reads its named data files and the intent catalog, validates
+  all four independent version owners, then emits their constants without fallback.
+- **Outputs:** `scripts/codegen/generate-types.js` owns
+  `{rio,desktop}/src/contracts/generated-types.ts`.
+  `scripts/codegen/generate-enums.js` owns `rio/src/contracts/index.ts` and
+  `crates/kiki-core/src/contracts/mod.rs`. The sibling `schema.rs` is handwritten.
+- **Check:** `npm --prefix rio run generate:contracts -- --check` freshly generates
+  and formats all four artifacts in private staging, then compares them with the
+  repository. This command needs root `npm ci` and `rustfmt`; it does not compile
+  the desktop app or process ts-rs artifacts.
+- **Publish:** `npm --prefix rio run generate:contracts` explicitly publishes the
+  normalized artifacts at their existing paths after successful staging.
 
 ### Pipeline 2 — Rust `#[derive(TS)]` → TypeScript
 
-- **Source of truth:** Rust structs in `kiki-desktop` annotated with
-  `#[derive(TS)]` and `#[ts(export)]`.
-- **Generator:** `ts-rs`, invoked transparently when
-  `cargo test -p kiki-desktop` runs. Emits one `.ts` file per
-  annotated struct.
-- **Output directory:** `desktop/src/contracts/` (e.g.,
-  `DesktopErrorKind.ts`, `ConnectivityChangedPayload.ts`).
-- **Trigger:** any `cargo test -p kiki-desktop` run, or
-  `cargo test -p kiki-desktop --no-run`.
-- **Post-step:** `scripts/codegen/inject-tsrs-imports.js` applies
-  the required `import type { … } from "./generated-types";` lines
-  (see below).
-- **CI verification:** `npm run typecheck:desktop` fails if any
-  `#[ts(type)]` references a missing identifier.
+- **Inputs:** Rust types in `kiki-desktop`, with independent roots registered in
+  `crates/kiki-desktop/src/contract_exports.rs`. Dependencies are discovered by
+  ts-rs; the import map is not the root registry or output inventory. Keep inline
+  annotations on nested types to preserve the public shapes.
+- **Ordinary tests:** the `contract_exports::export_bindings` test exports into a
+  unique, automatically cleaned `TempDir`. No automatic `#[ts(export)]` or
+  repository-relative `export_to` attributes are used. Building with `--no-run`
+  does not generate bindings.
+- **Check:** `npm run validate:tsrs` invokes that exact test in the desktop binary,
+  supplies an invocation-owned staging parent only to its subprocess, injects
+  imports into the fresh private exports, formats there and compares against
+  `desktop/src/contracts/`. It does not depend on an earlier Cargo test run.
+- **Publish:** `npm run generate:tsrs` uses the same staging pipeline, then
+  explicitly publishes normalized artifacts to `desktop/src/contracts/`.
+- **Coverage:** the desktop binary registers all nine current roots from error,
+  event, bootstrap, audio status and client modules. The iOS library tests retain
+  the four roots compiled by that library (error, audio status and client).
+  The Node runner preserves the inherited Cargo environment and target-directory
+  setting; macOS selects `aarch64-apple-darwin` with `--no-default-features`, as
+  Apple qualification does. Other hosts retain desktop default features.
+- **Type verification:** `npm run typecheck:desktop` checks that cross-pipeline
+  identifier references resolve.
+
+### Staging, comparison and failure behavior
+
+`scripts/codegen/staging.js` allocates a unique OS temporary directory per
+invocation. Rust exports allocate their own empty child there; every root and
+reachable dependency path is checked for absolute or parent traversal before the
+first export. No invocation reuses a ts-rs output root, including within a process.
+The Node parent waits for generation and normalization before removing only its
+own directory.
+
+Import injection and Biome formatting operate on explicit staged paths using the
+repository configuration, with VCS ignore handling disabled for staging. Direct
+`rustfmt` formats staged Rust files without traversing declared child modules;
+Cargo workspace formatting is not part of codegen. Generator and formatter
+failures propagate before publication. Check mode never writes or restores
+repository artifacts, on success, drift or failure.
+
+Inventory is the union of actual staged emissions and repository files carrying
+the relevant generator banner within `desktop/src/contracts`, `rio/src/contracts`
+and `crates/kiki-core/src/contracts`. Symlinks and unexpected staged files fail
+closed. Comparison reports changed, missing, newly emitted and obsolete outputs;
+Git checkout CRLF conversion is normalized for comparison. Each pipeline owns
+only its artifacts, excluding handwritten siblings. Explicit publication removes
+obsolete outputs belonging to that pipeline and refuses to overwrite an unowned
+file. Publication is not a transaction across process or filesystem failure.
+
+`npm run test:codegen` runs injector, enum-owner and staging regressions. Staging
+tests intercept attempted repository writes/deletes, exercise drift, partial
+failures and overlapping invocations, and assert subprocess destinations. Rust
+regressions exercise unsafe root/dependency paths and independent export roots.
+JS interception does not observe child-process filesystem calls; the Rust path
+preflight and explicit formatter destinations cover those separate boundaries.
 
 ## Where each file lives
 
 | File pattern | Owner pipeline |
 |---|---|
-| `contracts/*.schema.json`, `contracts/schemas/*.schema.json` | Pipeline 1 input only when `scripts/codegen/generate-types.js` names the file in its lists; otherwise no codegen pipeline, and [contracts/README.md](../../contracts/README.md) names the tier and readers |
+| `contracts/*.schema.json`, `contracts/schemas/*.schema.json` | Pipeline 1 input only when named by `generate-types.js`; otherwise the registry names its readers |
 | `{desktop,rio}/src/contracts/generated-types.ts` | Pipeline 1 output |
-| `desktop/src/contracts/<Name>.ts` (single struct per file) | Pipeline 2 output |
+| `rio/src/contracts/index.ts`, `crates/kiki-core/src/contracts/mod.rs` | Pipeline 1 output |
+| `desktop/src/contracts/<Name>.ts` with ts-rs banner | Pipeline 2 output |
 
-Generated files are not edited by hand. The header comment in each
-generated file states this.
+Generated artifacts are committed conveniences, never edited by hand. Their
+headers identify ownership; authoritative sources remain the Rust types and
+JSON artifacts registered in [contracts/README.md](../../contracts/README.md).
 
 ## Cross-pipeline references — `#[ts(type = "…")]`
 
-ts-rs structs reference JSON-Schema-pipeline identifiers via
-`#[ts(type = "Name")]`. The string is emitted verbatim into the
-generated `.ts` file with no `import`. The post-codegen import
-injector script applies the matching `import type` line.
+ts-rs emits override strings verbatim without imports. Each override MUST exactly
+match the identifier produced by the JSON pipeline. A schema rename requires
+same-PR updates to Rust override strings and the import map.
 
-### Identifier governance rule
-
-The override string MUST exactly match the TypeScript identifier
-produced by the JSON-Schema pipeline. Renames in
-`contracts/*.schema.json` require same-PR updates to all
-`#[ts(type = …)]` strings that referenced the old name.
-
-This rule is enforced at PR review and at `tsc --noEmit` time. `tsc`
-catches missing identifiers but not semantic drift (e.g.,
-`#[ts(type = "string")]` typechecks even if the schema narrows to a
-union).
+`tsc --noEmit` catches missing identifiers but cannot detect semantic drift such
+as overriding a narrowed schema union with `string`; review must verify meaning.
 
 ## Post-codegen import injector
 
-- **Script:** `scripts/codegen/inject-tsrs-imports.js`.
-- **Static identifier map:** the script holds a table mapping each
-  ts-rs-emitted filename to the identifiers it references. [ADR-020](../adr/contract-source-of-truth.md)
-  documents the trade-off (deferred auto-discovery). This map is the
-  import authority; generated files do not discover or preserve
-  additional `./generated-types` identifiers on their own.
-- **Behavior:** for each mapped file, the injector plans the required
-  `./generated-types` import from the static map. A non-empty mapped
-  file must exist; if it is missing, the injector fails. Empty map
-  entries require no import, and a missing empty entry is logged as a
-  distinct no-op instead of a hard failure.
-- **Canonicalization:** in normal mode, a file with no
-  `./generated-types` import gets one canonical import. Existing
-  partial or duplicate imports whose identifiers are all authorized
-  by that file's map entry are replaced with exactly one map-authorized
-  import. The canonical identifier list comes from the static map.
-- **Fail-closed cases:** an existing `./generated-types` import that
-  names an identifier outside the file's map entry fails as stale
-  generated-file drift. Unsupported `./generated-types` import syntax
-  also fails instead of being rewritten best-effort.
-- **When it runs:**
-  - As the final step of `node scripts/codegen/index.js` (covers the
-    common rio codegen path).
-  - As a standalone `npm run codegen:tsrs-imports` (manual entry for
-    the `cargo test -p kiki-desktop` flow that triggers ts-rs
-    export).
-- **Standalone check:** `npm run codegen:tsrs-imports -- --check`
-  performs the same planning without writing files. It exits non-zero
-  when any file needs insertion or canonicalization, or when any
-  hard-error case above is present.
-- **Test override:** `KIKI_TSRS_IMPORTS_CONTRACTS_DIR` points the
-  standalone injector at an alternate contracts directory for tests.
-  Normal mode writes to that directory; `--check` only plans against it.
-- **Focused tests:** `npm run test:codegen:tsrs-imports` covers the
-  injector's planner, check-mode, canonicalization, and fail-closed
-  edge cases.
-- **Adding a new identifier:** edit the static map in the script.
-  The next injector run applies the canonical import, and the check
-  route verifies that committed ts-rs outputs already match it.
+`scripts/codegen/inject-tsrs-imports.js` retains the static filename-to-identifier
+map required by [ADR-020](../adr/contract-source-of-truth.md). It is import
+authority, not auto-discovery from generated files. The ts-rs runner calls it in
+private staging before formatting. JSON generation has no ts-rs post-step.
+
+For each mapped file, the injector plans its `./generated-types` import. Non-empty
+mapped files must exist; missing empty entries are distinct no-ops. Missing imports
+are inserted. Authorized partial or duplicate imports are replaced with one
+canonical map-authorized import. Unknown identifiers or unsupported import syntax
+fail closed rather than being preserved or rewritten best-effort.
+
+The standalone `npm run codegen:tsrs-imports` explicitly mutates existing exports;
+prefer `generate:tsrs` for complete fresh regeneration. Its `-- --check` mode only
+plans, failing for pending canonicalization or hard errors.
+`KIKI_TSRS_IMPORTS_CONTRACTS_DIR` supplies an alternate directory for standalone
+tests; `npm run test:codegen:tsrs-imports` covers the planner and fail-closed cases.
+Changing the static map requires regeneration and fresh validation.
 
 ## Adding a new ts-rs event payload (checklist)
 
-1. Add a new struct in `crates/kiki-desktop/src/events.rs` with
-   `#[derive(Serialize, Clone, TS)]`, `#[ts(export)]`, and
-   `#[ts(export_to = "../../../desktop/src/contracts/")]`.
-2. For each Rust field that maps to a JSON-Schema-generated type,
-   annotate with `#[ts(type = "<Identifier>")]` matching the name in
-   `desktop/src/contracts/generated-types.ts`.
-3. Add a `From<&Snapshot>` impl to convert from the kiki-runtime
-   snapshot to the payload struct.
-4. Add the new filename and its identifier list to the static map in
-   `scripts/codegen/inject-tsrs-imports.js`.
-5. Run `cargo test -p kiki-desktop` to trigger ts-rs export. The
-   ts-rs banner-only file is emitted **without** the `import type`
-   line.
-6. Run `npm run codegen:tsrs-imports` (required) to apply the
-   matching `import type` line after the ts-rs banner, or to
-   canonicalize an existing partial or duplicate `./generated-types`
-   import to the single import authorized by the static map. The next
-   `node scripts/codegen/index.js` run also performs the injection as
-   a post-step, but for a same-PR commit you must run the injector
-   before staging.
-7. Run `npm run codegen:tsrs-imports -- --check` to verify the
-   committed ts-rs outputs already match the static map. A missing
-   required mapped file, an unmapped `./generated-types` identifier,
-   unsupported `./generated-types` import syntax, or pending
-   insertion/canonicalization fails this check.
-8. Run `npm run typecheck:desktop` to verify all referenced
-   identifiers resolve.
-9. Commit the new payload `.ts` file together with the Rust source.
+1. Add the struct with `#[derive(Serialize, Clone, TS)]` in its owning desktop
+   module. Do not add automatic export or repository-relative export attributes.
+2. Annotate cross-pipeline fields with `#[ts(type = "<Identifier>")]`, matching
+   the JSON-generated identifier exactly.
+3. Add conversion from the runtime snapshot and register the independent root in
+   `contract_exports.rs`, preserving platform gates. Exported dependencies are
+   discovered recursively; new independent roots need deliberate registration.
+4. Add required imports to the static map in `inject-tsrs-imports.js`.
+5. Run `npm run generate:tsrs`, then `npm run validate:tsrs` and
+   `npm run typecheck:desktop`.
+6. Commit the generated artifact with its Rust source and map changes. Removal of
+   a root also requires explicit regeneration to remove obsolete owned files.
 
 ## References
 
 - [ADR-019](../adr/wire-format-naming-convention.md) — wire-format snake_case.
-- [ADR-020](../adr/contract-source-of-truth.md) — contract source-of-truth policy.
-- [MAP.md](../../MAP.md) — index of where types and pipelines live.
+- [ADR-020](../adr/contract-source-of-truth.md) — source-of-truth policy.
+- [MAP.md](../../MAP.md) — pipeline and type navigation.
