@@ -68,9 +68,140 @@ pub fn decode(data: &[u8]) -> Result<BinaryAudioFrame, BinaryAudioError> {
     })
 }
 
+pub const MSG_TYPE_OWNED_AUDIO: u8 = 3;
+pub const OWNED_AUDIO_VERSION: u8 = 1;
+pub const OWNED_AUDIO_MAX_SIZE: usize = 256 * 1024;
+pub const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+const OWNED_HEADER_SIZE: usize = 23;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnedAudioFrame {
+    pub operation: u8,
+    pub output_seq: u64,
+    pub source_offset: u64,
+    pub sample_rate: u32,
+    pub payload: Vec<u8>,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OwnedAudioError {
+    Size,
+    Header,
+    Version,
+    Operation,
+    Sequence,
+    Offset,
+    Shape,
+}
+impl fmt::Display for OwnedAudioError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "invalid owned audio frame: {self:?}")
+    }
+}
+impl std::error::Error for OwnedAudioError {}
+fn validate_owned(frame: &OwnedAudioFrame) -> Result<(), OwnedAudioError> {
+    if frame.payload.len() > OWNED_AUDIO_MAX_SIZE - OWNED_HEADER_SIZE {
+        return Err(OwnedAudioError::Size);
+    }
+    if frame.output_seq == 0 || frame.output_seq > MAX_SAFE_INTEGER {
+        return Err(OwnedAudioError::Sequence);
+    }
+    if frame.source_offset > MAX_SAFE_INTEGER {
+        return Err(OwnedAudioError::Offset);
+    }
+    let valid = match frame.operation {
+        1 => frame.source_offset == 0 && frame.sample_rate == 24000 && frame.payload.is_empty(),
+        2 => {
+            frame.sample_rate == 24000
+                && !frame.payload.is_empty()
+                && frame.payload.len().is_multiple_of(2)
+        }
+        3 => frame.sample_rate == 24000 && frame.payload.is_empty(),
+        4 => frame.source_offset == 0 && frame.sample_rate == 0 && frame.payload.is_empty(),
+        5 => {
+            frame.source_offset == 0
+                && frame.sample_rate == 0
+                && matches!(frame.payload.as_slice(), [1] | [2])
+        }
+        _ => return Err(OwnedAudioError::Operation),
+    };
+    if !valid {
+        return Err(OwnedAudioError::Shape);
+    }
+    Ok(())
+}
+pub fn encode_owned(frame: &OwnedAudioFrame) -> Result<Vec<u8>, OwnedAudioError> {
+    validate_owned(frame)?;
+    let mut bytes = Vec::with_capacity(OWNED_HEADER_SIZE + frame.payload.len());
+    bytes.extend_from_slice(&[MSG_TYPE_OWNED_AUDIO, OWNED_AUDIO_VERSION, frame.operation]);
+    bytes.extend_from_slice(&frame.output_seq.to_le_bytes());
+    bytes.extend_from_slice(&frame.source_offset.to_le_bytes());
+    bytes.extend_from_slice(&frame.sample_rate.to_le_bytes());
+    bytes.extend_from_slice(&frame.payload);
+    Ok(bytes)
+}
+pub fn decode_owned(bytes: &[u8]) -> Result<OwnedAudioFrame, OwnedAudioError> {
+    if bytes.len() > OWNED_AUDIO_MAX_SIZE {
+        return Err(OwnedAudioError::Size);
+    }
+    if bytes.len() < OWNED_HEADER_SIZE || bytes[0] != MSG_TYPE_OWNED_AUDIO {
+        return Err(OwnedAudioError::Header);
+    }
+    if bytes[1] != OWNED_AUDIO_VERSION {
+        return Err(OwnedAudioError::Version);
+    }
+    let frame = OwnedAudioFrame {
+        operation: bytes[2],
+        output_seq: u64::from_le_bytes(bytes[3..11].try_into().unwrap()),
+        source_offset: u64::from_le_bytes(bytes[11..19].try_into().unwrap()),
+        sample_rate: u32::from_le_bytes(bytes[19..23].try_into().unwrap()),
+        payload: bytes[23..].to_vec(),
+    };
+    validate_owned(&frame)?;
+    Ok(frame)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owned_fixtures_conform() {
+        let manifest: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(format!("{}/manifest.json", fixtures_dir())).unwrap(),
+        )
+        .unwrap();
+        for entry in manifest["owned_output"].as_array().unwrap() {
+            let name = entry["file"].as_str().unwrap();
+            let bytes = std::fs::read(format!("{}/{name}", fixtures_dir())).unwrap();
+            let decoded = decode_owned(&bytes);
+            if entry["valid"].as_bool().unwrap() {
+                let frame = decoded.unwrap();
+                let expected = match name {
+                    "owned-begin.bin" => (1, 1, 0, 24000, vec![]),
+                    "owned-data.bin" => (2, 1, 0, 24000, vec![0, 128, 255, 127]),
+                    "owned-final.bin" => (3, 1, 2, 24000, vec![]),
+                    "owned-retire.bin" => (4, 1, 0, 0, vec![]),
+                    "owned-abort.bin" => (5, 2, 0, 0, vec![2]),
+                    _ => panic!("unknown fixture {name}"),
+                };
+                assert_eq!(
+                    (
+                        frame.operation,
+                        frame.output_seq,
+                        frame.source_offset,
+                        frame.sample_rate,
+                        frame.payload.clone()
+                    ),
+                    expected
+                );
+                assert_eq!(encode_owned(&frame).unwrap(), bytes, "{name}");
+            } else {
+                assert!(decoded.is_err(), "{name}");
+            }
+        }
+        assert!(decode_owned(&[3]).is_err());
+        assert!(decode_owned(&vec![0; OWNED_AUDIO_MAX_SIZE + 1]).is_err());
+    }
 
     #[test]
     fn test_encode_audio_data_frame() {

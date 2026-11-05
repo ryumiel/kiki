@@ -84,7 +84,14 @@ Lane-based `AudioMixer` with 3 fixed lanes supporting simultaneous multi-source 
 4. **SFX as Ogg Opus (`.opus`)**: Reuse existing `opusic-c` decoder, no new dependencies (extension per RFC 7845)
 5. **No audio ducking**: Out of scope (volume 0 = mute)
 6. **Lock-free CPAL callback**: Per-lane `HeapRb` SPSC ring buffers. Writer side holds `Mutex<RioWriteState>` for resampling; callback side uses only `try_pop()` with no mutex acquisition per frame. Eliminates mutex contention risk on the audio hot path.
-7. **Drain thread for Rio lane (backpressure over drop-newest)**: Rather than dropping samples when the SPSC ring buffer is full, the dedicated `rio-audio-drain` thread parks (`park_timeout(5ms)`) until space is available. This mirrors the capture-side drain pattern in `capture.rs` and guarantees zero sample drops even when the output device stalls. SFX and System lanes use direct SPSC push because their ring buffers are fed at low and bursty rates where a full buffer is transient. The Rio lane needs the drain thread because TTS frames can arrive faster than the device pulls them during a stall. Ring buffer capacity is 48K samples (~1s at 48 kHz; actual duration depends on the output device rate); the drain thread paces the feed so a larger buffer is not needed. A `log::warn` fires when the pending `VecDeque` exceeds ~3 seconds of device-rate samples to surface a stalled output device.
+7. **Drain thread for Rio lane (backpressure over drop-newest)**: Rather than dropping samples when the SPSC ring buffer is full, the dedicated `rio-audio-drain` thread parks (`park_timeout(5ms)`) until space is available. This mirrors the capture-side drain pattern in `capture.rs` while retaining owner identity; stalled delivery can terminate instead of waiting indefinitely. SFX and System lanes use direct SPSC push because their ring buffers are fed at low and bursty rates where a full buffer is transient. The Rio lane needs the drain thread because TTS frames can arrive faster than the device pulls them during a stall. Ring buffer capacity is 48K samples (~1s at 48 kHz; actual duration depends on the output device rate); the drain thread paces the feed so a larger buffer is not needed. A `log::warn` fires when the pending `VecDeque` exceeds ~3 seconds of device-rate samples to surface a stalled output device.
+
+Rio entries carry an owner slot and epoch through each queue. The playback data callback
+performs bounded, nonblocking owner checks and terminal arbitration without Kiki locks,
+allocation, logging, network operations, or waits. The native output-error callback
+latches a fault and attempts bounded diagnostic publication; only on overflow may it
+destroy the incoming CPAL-owned error payload. Non-real-time polling handles accepted
+error payloads and health reporting.
 
 ## Implementation Notes
 

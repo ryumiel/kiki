@@ -80,6 +80,56 @@ describe("audio-ws", () => {
     expect(mockState.connectionHandler).toBeTypeOf("function");
   });
 
+  it("passes explicit identities and clears stale identity for each implicit input", async () => {
+    const { startAudioServer } = await import("./audio-ws");
+    const onStart = vi.fn((_channel: unknown, _identity: unknown) => true);
+    startAudioServer({ port: 8080, onStart });
+    const handlers: Record<string, (data: Buffer | string) => void> = {};
+    mockState.connectionHandler?.({
+      on: (event, handler) => {
+        handlers[event] = handler;
+      },
+    });
+    const start = JSON.stringify({
+      type: "ptt_start",
+      session_id: 7,
+      ptt_start_ms: 100,
+    });
+    handlers.message(start);
+    handlers.message(
+      encodeBinaryAudioFrame(
+        MSG_TYPE_AUDIO_CAPTURE,
+        24000,
+        true,
+        Buffer.alloc(2),
+      ),
+    );
+    handlers.message(start);
+    handlers.message(
+      encodeBinaryAudioFrame(
+        MSG_TYPE_AUDIO_CAPTURE,
+        24000,
+        true,
+        Buffer.alloc(2),
+      ),
+    );
+    const implicit = JSON.stringify({
+      audio_chunk: [1],
+      context: null,
+      ptt_channel: null,
+      timestamp_ms: 101,
+      is_last: true,
+    });
+    handlers.message(implicit);
+    handlers.message(implicit);
+    expect(onStart.mock.calls.map((call) => call[1])).toEqual([
+      { sessionId: 7, pttStartMs: 100 },
+      { sessionId: 7, pttStartMs: 100 },
+      null,
+      null,
+    ]);
+  });
+
   // --- Legacy JSON tests (backward compat) ---
 
   it("logs receipt for audio chunks (legacy JSON)", async () => {

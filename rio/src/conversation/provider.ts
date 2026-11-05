@@ -115,8 +115,15 @@ export interface ProviderToolResult {
 }
 export interface PcmTransport {
   append(audioBase64: string): void;
-  onAudio(callback: (audioBase64: string) => void): void;
-  onAudioDone(callback: () => void): void;
+  onRequest(callback: (token: string) => void): void;
+  onAudio(callback: (audioBase64: string, token: string) => void): void;
+  onAudioDone(callback: (token: string) => void): void;
+  onGenerationDone(
+    callback: (
+      token: string,
+      outcome: "completed" | "interrupted" | "incomplete",
+    ) => void,
+  ): void;
 }
 
 /** Internal Kiki boundary. Credentials, native media and wire events stay in adapters.

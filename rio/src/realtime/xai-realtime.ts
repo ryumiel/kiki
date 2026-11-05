@@ -13,6 +13,7 @@ import { ResponseWatchdog } from "./response-watchdog";
 import { resolveXaiModel, sessionMatches } from "./xai-session";
 
 const log = createLogger("rio:xai-realtime");
+let nextRequestToken = 0;
 
 export interface XaiRealtimeConfig {
   apiKey: string;
@@ -64,8 +65,8 @@ export type FunctionCallCallback = (
   args: Record<string, unknown>,
   callId: string,
 ) => Promise<string | ProviderToolResult | null>;
-export type AudioCallback = (audioBase64: string) => void;
-export type AudioDoneCallback = () => void;
+export type AudioCallback = (audioBase64: string, token: string) => void;
+export type AudioDoneCallback = (token: string) => void;
 export type ResponseTextCallback = (text: string, isFinal: boolean) => void;
 type ResponseDoneEvent = {
   response?: {
@@ -112,6 +113,15 @@ export class XaiRealtimeClient {
   private generation = 0;
   private interruption = 0;
   private activeResponseId: string | null = null;
+  private requestToken: string | null = null;
+  private requestSettled = false;
+  private requestCallback: ((token: string) => void) | null = null;
+  private generationDoneCallback:
+    | ((
+        token: string,
+        outcome: "completed" | "interrupted" | "incomplete",
+      ) => void)
+    | null = null;
   private cancelling = false;
   private pendingText: string | null = null;
   private pendingContinuation = false;
@@ -354,6 +364,8 @@ export class XaiRealtimeClient {
         this.lastError = error.message;
         this.isResponding = false;
         this.pendingCommit = false;
+        this.settleRequest("incomplete");
+        this.requestToken = null;
         this.clearResponseTimer();
         if (this.responseDoneCallback) {
           this.responseDoneCallback();
@@ -397,6 +409,8 @@ export class XaiRealtimeClient {
         this.state = "idle";
         this.isResponding = false;
         this.pendingCommit = false;
+        this.settleRequest("incomplete");
+        this.requestToken = null;
         this.clearResponseTimer();
         if (this.responseDoneCallback) {
           this.responseDoneCallback();
@@ -452,6 +466,8 @@ export class XaiRealtimeClient {
     // the error log, or re-mutate state. The first fatal wins.
     if (this.lastErrorFatal) return;
 
+    this.settleRequest("incomplete");
+    this.requestToken = null;
     this.backoff.stop();
     this.state = "error";
     this.lastError = reason;
@@ -477,6 +493,8 @@ export class XaiRealtimeClient {
     this.toolsPending = 0;
     this.cancelling = false;
     this.backoff.stop();
+    this.settleRequest("incomplete");
+    this.requestToken = null;
     this.clearResponseTimer();
     this.isResponding = false;
     this.pendingCommit = false;
@@ -576,7 +594,12 @@ export class XaiRealtimeClient {
           ? rawResponseId
           : undefined;
       if (eventType === "response.created") {
-        if (responseId && this.retiredResponses.has(responseId)) return;
+        if (
+          !this.requestToken ||
+          !responseId ||
+          this.retiredResponses.has(responseId)
+        )
+          return;
         if (this.responseWatchdog.bind(responseId))
           this.activeResponseId = responseId ?? null;
         return;
@@ -605,6 +628,12 @@ export class XaiRealtimeClient {
         )
           return;
       }
+
+      if (
+        eventType.startsWith("response.") &&
+        (!this.requestToken || !this.responseWatchdog.accepts(responseId))
+      )
+        return;
 
       if (eventType.startsWith("response.") && this.state !== "connected")
         return;
@@ -664,7 +693,15 @@ export class XaiRealtimeClient {
               this.responseWatchdog.progress(responseId, bytes);
           }
           if (this.audioCallback) {
-            this.audioCallback(event.delta as string);
+            if (
+              typeof audio === "string" &&
+              audio.length > 0 &&
+              audio.length % 4 === 0 &&
+              /^[A-Za-z0-9+/]*={0,2}$/.test(audio) &&
+              Buffer.from(audio, "base64").length % 2 === 0 &&
+              this.requestToken
+            )
+              this.audioCallback(audio, this.requestToken);
           }
           break;
         }
@@ -672,7 +709,7 @@ export class XaiRealtimeClient {
         case "response.output_audio.done":
           log.info("Audio response complete");
           if (this.audioDoneCallback) {
-            this.audioDoneCallback();
+            if (this.requestToken) this.audioDoneCallback(this.requestToken);
           }
           break;
 
@@ -696,6 +733,7 @@ export class XaiRealtimeClient {
 
         case "response.done": {
           this.responseWatchdog.finish("response_done");
+          const wasCancelling = this.cancelling;
           this.cancelling = false;
           const responseDone = event as ResponseDoneEvent;
           log.info(
@@ -705,6 +743,14 @@ export class XaiRealtimeClient {
           const retiredId = this.activeResponseId ?? responseId;
           if (retiredId) this.retiredResponses.add(retiredId);
           this.activeResponseId = null;
+          this.settleRequest(
+            wasCancelling
+              ? "interrupted"
+              : responseDone.response?.status === "completed"
+                ? "completed"
+                : "incomplete",
+          );
+          this.requestToken = null;
           if (this.retiredResponses.size > 128) {
             this.recycleConnection();
             return;
@@ -841,6 +887,7 @@ export class XaiRealtimeClient {
       return;
     }
     ++this.interruption;
+    this.settleRequest("interrupted");
     this.pendingCommit = false;
     this.pendingText = null;
     this.pendingContinuation = false;
@@ -866,7 +913,22 @@ export class XaiRealtimeClient {
   }
 
   private startResponseTimer(): void {
+    if (!Number.isSafeInteger(nextRequestToken + 1)) {
+      this.recycleConnection();
+      throw new Error("Audio request token exhausted");
+    }
+    this.requestToken = String(++nextRequestToken);
+    this.requestSettled = false;
+    this.requestCallback?.(this.requestToken);
     this.responseWatchdog.start(this.generation);
+  }
+
+  private settleRequest(
+    outcome: "completed" | "interrupted" | "incomplete",
+  ): void {
+    if (!this.requestToken || this.requestSettled) return;
+    this.requestSettled = true;
+    this.generationDoneCallback?.(this.requestToken, outcome);
   }
 
   abortInput(): void {
@@ -894,6 +956,8 @@ export class XaiRealtimeClient {
   }
 
   private forceResetResponseState(): void {
+    this.settleRequest("incomplete");
+    this.requestToken = null;
     this.activeResponseId = null;
     this.toolsPending = 0;
     this.isResponding = false;
@@ -974,6 +1038,19 @@ export class XaiRealtimeClient {
 
   onFunctionCall(callback: FunctionCallCallback): void {
     this.functionCallCallback = callback;
+  }
+
+  onAudioRequest(callback: (token: string) => void): void {
+    this.requestCallback = callback;
+  }
+
+  onAudioGenerationDone(
+    callback: (
+      token: string,
+      outcome: "completed" | "interrupted" | "incomplete",
+    ) => void,
+  ): void {
+    this.generationDoneCallback = callback;
   }
 
   onAudio(callback: AudioCallback): void {

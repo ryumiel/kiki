@@ -25,8 +25,16 @@ export class GrokProvider implements ConversationProvider {
   constructor(private readonly client: XaiRealtimeClient) {
     this.pcm = {
       append: (audio: string) => client.sendAudio(audio),
-      onAudio: (cb: (audio: string) => void) => client.onAudio(cb),
-      onAudioDone: (cb: () => void) => client.onAudioDone(cb),
+      onRequest: (cb: (token: string) => void) => client.onAudioRequest(cb),
+      onAudio: (cb: (audio: string, token: string) => void) =>
+        client.onAudio(cb),
+      onAudioDone: (cb: (token: string) => void) => client.onAudioDone(cb),
+      onGenerationDone: (
+        cb: (
+          token: string,
+          outcome: "completed" | "interrupted" | "incomplete",
+        ) => void,
+      ) => client.onAudioGenerationDone(cb),
     };
   }
   static create(config: XaiRealtimeConfig): GrokProvider {

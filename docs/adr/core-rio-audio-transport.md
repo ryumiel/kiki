@@ -34,7 +34,9 @@ retaining an unused base64 fallback.
 
 ## Consequences
 
-- Two connections to manage per Rio instance.
+- Two connections to manage per Rio instance. The media connection also carries
+  readiness, final receipt, terminal and heartbeat notifications in both directions;
+  its contract and ordering are documented in [Core-Rio IPC](../ipc/core-rio.md).
 - Additional port (7202) to configure and document.
 - `audio_ws_port` field added to the handshake protocol.
 - `rio_audio_connected` flag added to runtime state.

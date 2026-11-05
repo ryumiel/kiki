@@ -89,10 +89,19 @@ describe("Grok adapter through shared conversation dispatch", () => {
     old.emit("open");
     await connecting;
     health.mockClear();
+    session.submitText("capacity");
+    old.emit(
+      "message",
+      JSON.stringify({
+        type: "response.created",
+        response: { id: "capacity" },
+      }),
+    );
     const call = (id: number) =>
       JSON.stringify({
         type: "response.function_call_arguments.done",
         name: "execute_comm",
+        response_id: "capacity",
         call_id: `capacity-${id}`,
         arguments: JSON.stringify({ intent: "COMMS.TANKER_REQUEST_REFUEL" }),
       });
@@ -145,6 +154,7 @@ describe("Grok adapter through shared conversation dispatch", () => {
     await connecting;
     health.mockClear();
     for (let i = 0; i < 129; i++) {
+      session.submitText(`turn ${i}`);
       const response = { id: `response-${i}`, status: "completed" };
       old.emit(
         "message",
@@ -233,8 +243,17 @@ describe("Grok adapter through shared conversation dispatch", () => {
       type: "input_audio_buffer.append",
       audio: "AA==",
     });
+    session.submitText("tool request");
+    socket.emit(
+      "message",
+      JSON.stringify({
+        type: "response.created",
+        response: { id: "grok-response" },
+      }),
+    );
     const event = {
       type: "response.function_call_arguments.done",
+      response_id: "grok-response",
       name: "execute_comm",
       call_id: "grok-call",
       arguments: JSON.stringify({
@@ -280,10 +299,19 @@ describe("Grok adapter through shared conversation dispatch", () => {
     await Promise.resolve();
     sockets[0].emit("open");
     await connected;
+    session.submitText("tool request");
+    sockets[0].emit(
+      "message",
+      JSON.stringify({
+        type: "response.created",
+        response: { id: "old-tool" },
+      }),
+    );
     sockets[0].emit(
       "message",
       JSON.stringify({
         type: "response.function_call_arguments.done",
+        response_id: "old-tool",
         name: "execute_comm",
         call_id: "old-call",
         arguments: JSON.stringify({ intent: "COMMS.TANKER_REQUEST_REFUEL" }),
@@ -392,7 +420,7 @@ it("PTT interruption suppresses audio locally and queues one turn without wire c
     JSON.stringify({
       type: "response.output_audio.delta",
       response_id: "old",
-      delta: "AA==",
+      delta: "AAA=",
     }),
   );
   expect(audio).not.toHaveBeenCalled();
@@ -412,7 +440,7 @@ it("PTT interruption suppresses audio locally and queues one turn without wire c
     JSON.stringify({
       type: "response.output_audio.delta",
       response_id: "old",
-      delta: "AA==",
+      delta: "AAA=",
     }),
   );
   socket.emit(
@@ -420,10 +448,10 @@ it("PTT interruption suppresses audio locally and queues one turn without wire c
     JSON.stringify({
       type: "response.output_audio.delta",
       response_id: "new",
-      delta: "BB==",
+      delta: "BAA=",
     }),
   );
-  expect(audio).toHaveBeenCalledExactlyOnceWith("BB==");
+  expect(audio).toHaveBeenCalledExactlyOnceWith("BAA=", expect.any(String));
 });
 
 it.each([
@@ -643,7 +671,7 @@ it.each([
     JSON.stringify({
       type: "response.output_audio.delta",
       response_id: "fresh",
-      delta: "AA==",
+      delta: "AAA=",
     }),
   );
   fresh.emit(
@@ -665,7 +693,7 @@ it.each([
     }),
   );
   await vi.waitFor(() => expect(core.sendToolRequest).toHaveBeenCalledTimes(1));
-  expect(audio).toHaveBeenCalledExactlyOnceWith("AA==");
+  expect(audio).toHaveBeenCalledExactlyOnceWith("AAA=", expect.any(String));
   expect(text).toHaveBeenCalledExactlyOnceWith("fresh response", "kiki", true);
   fresh.emit(
     "message",
@@ -707,14 +735,28 @@ it.each([
   socket.emit(
     "message",
     JSON.stringify({
+      type: "response.created",
+      response: { id: "slow-response" },
+    }),
+  );
+  socket.emit(
+    "message",
+    JSON.stringify({
       type: "response.function_call_arguments.done",
+      response_id: "slow-response",
       call_id: "slow-tool",
       name: "execute_comm",
       arguments: JSON.stringify({ intent: "COMMS.TANKER_REQUEST_REFUEL" }),
     }),
   );
   await vi.waitFor(() => expect(core.sendToolRequest).toHaveBeenCalledTimes(1));
-  completeResponse(socket);
+  socket.emit(
+    "message",
+    JSON.stringify({
+      type: "response.done",
+      response: { id: "slow-response", status: "completed" },
+    }),
+  );
   expect(busy).toEqual([true]);
   if (interrupted) session.interrupt();
   resolve({ version: CONTRACT_VERSION, executed: true });
@@ -860,4 +902,82 @@ it("malformed nested IDs and rejected oversized tool IDs cannot renew a request"
     );
   await vi.advanceTimersByTimeAsync(10_000);
   expect(socket.readyState).toBe(3);
+});
+
+it("binds media to request tokens and settles A before a queued B starts", async () => {
+  session = new ConversationSession({ sendToolRequest: vi.fn() });
+  const grok = GrokProvider.create({ apiKey: "fixture-only" });
+  const events: unknown[][] = [];
+  grok.pcm.onRequest((token) => events.push(["request", token]));
+  grok.pcm.onAudio((audio, token) => events.push(["audio", token, audio]));
+  grok.pcm.onAudioDone((token) => events.push(["final", token]));
+  grok.pcm.onGenerationDone((token, outcome) =>
+    events.push(["done", token, outcome]),
+  );
+  const connected = session.replace(grok);
+  await Promise.resolve();
+  await Promise.resolve();
+  const socket = sockets[0];
+  socket.emit("open");
+  await connected;
+  grok.submitTurn("A");
+  const a = events[0][1];
+  grok.submitTurn("B");
+  socket.emit(
+    "message",
+    JSON.stringify({ type: "response.output_audio.delta", delta: "AAA=" }),
+  );
+  socket.emit(
+    "message",
+    JSON.stringify({ type: "response.created", response: { id: "a" } }),
+  );
+  socket.emit(
+    "message",
+    JSON.stringify({
+      type: "response.output_audio.delta",
+      response_id: "a",
+      delta: "AAA=",
+    }),
+  );
+  socket.emit(
+    "message",
+    JSON.stringify({ type: "response.output_audio.done", response_id: "a" }),
+  );
+  socket.emit(
+    "message",
+    JSON.stringify({
+      type: "response.done",
+      response: { id: "a", status: "completed" },
+    }),
+  );
+  const b = events.at(-1)?.[1];
+  expect(b).not.toBe(a);
+  expect(events).toEqual([
+    ["request", a],
+    ["audio", a, "AAA="],
+    ["final", a],
+    ["done", a, "completed"],
+    ["request", b],
+  ]);
+  socket.emit(
+    "message",
+    JSON.stringify({ type: "response.created", response: { id: "a" } }),
+  );
+  socket.emit(
+    "message",
+    JSON.stringify({ type: "response.created", response: { id: "b" } }),
+  );
+  socket.emit(
+    "message",
+    JSON.stringify({ type: "response.output_audio.done", response_id: "a" }),
+  );
+  socket.emit(
+    "message",
+    JSON.stringify({
+      type: "response.output_audio.delta",
+      response_id: "b",
+      delta: "AAA=",
+    }),
+  );
+  expect(events.at(-1)).toEqual(["audio", b, "AAA="]);
 });

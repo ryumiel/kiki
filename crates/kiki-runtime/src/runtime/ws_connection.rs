@@ -4,7 +4,7 @@ use std::sync::{
 };
 
 use futures_util::{SinkExt, StreamExt};
-use log::{debug, error, info, warn};
+use log::{error, info, warn};
 use tokio::net::TcpStream;
 use tokio::sync::{broadcast, mpsc, RwLock};
 use tokio_tungstenite::tungstenite::Message;
@@ -12,7 +12,6 @@ use tokio_tungstenite::tungstenite::Message;
 use kiki_api::world_model::WorldModel;
 use kiki_core::config_registry::NetworkConfig;
 use kiki_core::contracts::{OverlayPayload, CONTRACT_VERSION};
-use kiki_dcs::transport::binary_audio::{decode, MSG_TYPE_AUDIO_DATA};
 use kiki_dcs::transport::RioEnvelope;
 
 use super::ws_capability_stream::spawn_capability_stream_task;
@@ -152,34 +151,6 @@ fn enqueue_shutdown_envelope(response_tx: &mpsc::Sender<String>, reason: Disconn
 #[cfg(test)]
 fn invalid_branch_marker(classification: &InboundTextClassification) -> Option<&'static str> {
     invalid_inbound_branch_label(classification)
-}
-
-pub(super) async fn handle_inbound_binary(runtime: &Arc<RwLock<CoreRuntime>>, data: &[u8]) {
-    match decode(data) {
-        Ok(frame) if frame.msg_type == MSG_TYPE_AUDIO_DATA => {
-            let playback = {
-                let rt = runtime.read().await;
-                rt.audio_playback()
-            };
-
-            if let Some(playback) = playback {
-                if let Err(error) = playback.write_samples(&frame.payload) {
-                    error!("Audio playback failed: error={}", error);
-                }
-                if frame.is_final {
-                    playback.finish();
-                }
-            } else {
-                debug!("Binary audio frame received but no playback configured");
-            }
-        }
-        Ok(frame) => {
-            warn!("Unknown binary audio msg_type: 0x{:02X}", frame.msg_type);
-        }
-        Err(error) => {
-            error!("Failed to parse binary audio frame: {}", error);
-        }
-    }
 }
 
 pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionDeps) {

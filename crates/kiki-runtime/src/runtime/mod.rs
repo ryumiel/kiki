@@ -233,10 +233,38 @@ const DCS_BIOS_PORT: u16 = 5010;
 const RULE_EVAL_INTERVAL_MS: u64 = 100;
 const DCS_STALE_TIMEOUT_SECS: u64 = 2;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AudioAbortReason {
+    Interrupted,
+    Incomplete,
+    TransportLost,
+    DeviceReset,
+    DeviceStalled,
+    DeliveryTimeout,
+    ProtocolError,
+    Shutdown,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AudioTerminal {
+    Drained,
+    Aborted(AudioAbortReason),
+}
+
 pub trait AudioPlaybackSink: Send + Sync {
-    fn write_samples(&self, pcm16_bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>>;
-    fn finish(&self);
-    fn flush(&self);
+    fn begin(&self) -> Result<u64, crate::error::PlaybackError>;
+    fn write_samples(
+        &self,
+        owner: u64,
+        pcm16_bytes: &[u8],
+    ) -> Result<(), Box<dyn std::error::Error>>;
+    fn finish(&self, owner: u64) -> Result<(), crate::error::PlaybackError>;
+    fn abort(&self, owner: u64, reason: AudioAbortReason);
+    fn terminal(&self, owner: u64) -> Option<AudioTerminal>;
+    fn release(&self, owner: u64);
+    fn progress(&self) -> u64;
+    fn pending(&self) -> u64;
+    fn has_output(&self, owner: u64) -> bool;
 }
 
 pub struct RuntimeHandles {

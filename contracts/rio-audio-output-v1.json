@@ -1,0 +1,67 @@
+{
+  "version": 1,
+  "message_type": 3,
+  "byte_order": "little-endian",
+  "header_bytes": 23,
+  "max_message_bytes": 262144,
+  "max_integer": 9007199254740991,
+  "sample_rate": 24000,
+  "channels": 1,
+  "sample_format": "pcm16le",
+  "fields": [
+    {
+      "name": "message_type",
+      "offset": 0,
+      "bytes": 1
+    },
+    {
+      "name": "version",
+      "offset": 1,
+      "bytes": 1
+    },
+    {
+      "name": "operation",
+      "offset": 2,
+      "bytes": 1
+    },
+    {
+      "name": "output_seq",
+      "offset": 3,
+      "bytes": 8
+    },
+    {
+      "name": "source_offset",
+      "offset": 11,
+      "bytes": 8
+    },
+    {
+      "name": "sample_rate",
+      "offset": 19,
+      "bytes": 4
+    },
+    {
+      "name": "payload",
+      "offset": 23,
+      "bytes": "remaining"
+    }
+  ],
+  "operations": {
+    "begin": 1,
+    "data": 2,
+    "final": 3,
+    "retire_through": 4,
+    "abort": 5
+  },
+  "abort_reasons": {
+    "interrupted": 1,
+    "incomplete": 2
+  },
+  "shapes": {
+    "begin": "offset 0, rate 24000, empty payload",
+    "data": "safe offset, rate 24000, nonempty even payload; endpoint checks resulting total after owner classification",
+    "final": "safe total, rate 24000, empty payload",
+    "retire_through": "offset 0, rate 0, empty payload",
+    "abort": "offset 0, rate 0, one reason byte"
+  },
+  "sequence_minimum": 1
+}

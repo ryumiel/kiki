@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { CONTRACT_VERSION } from "../contracts/index";
 import { dispatchProposal } from "../conversation/tools";
-import { MSG_TYPE_AUDIO_DATA } from "../transport/binary-audio";
 import type { ReconnectBackoff } from "../transport/reconnect-backoff";
 import { type CallabilityEntry, RioCoordinator } from "./coordinator";
 
@@ -26,6 +25,8 @@ vi.mock("ws", () => {
   MockWebSocket.prototype.readyState = 1;
   MockWebSocket.prototype.send = vi.fn();
   MockWebSocket.prototype.close = vi.fn();
+  MockWebSocket.prototype.removeAllListeners = vi.fn();
+  MockWebSocket.prototype.terminate = vi.fn();
   MockWebSocket.prototype.on = vi.fn();
   return { default: MockWebSocket };
 });
@@ -200,87 +201,54 @@ describe("RioCoordinator", () => {
     });
   });
 
-  describe("sendAudioResponseBinary", () => {
-    it("sends raw PCM buffer as binary frame", () => {
+  describe("owned audio admission", () => {
+    it("never readmits a request after reclamation or a replacement connection", () => {
       const { coordinator } = createConnectedCoordinator();
-      const audioSend = vi.fn();
-      const audioWs = new WebSocket("ws://fake") as MockSocket;
-      audioWs.readyState = WebSocket.OPEN;
-      audioWs.send = audioSend;
-      asInternals(coordinator).audioSocket = audioWs;
-      asInternals(coordinator).audioWsPort = 7202;
-
-      const pcmBuffer = Buffer.from([0x00, 0x80, 0xff, 0x7f]);
-
-      coordinator.sendAudioResponseBinary(pcmBuffer, 24000, false);
-
-      expect(audioSend).toHaveBeenCalledTimes(1);
-      const sentData = audioSend.mock.calls[0][0];
-      expect(Buffer.isBuffer(sentData)).toBe(true);
-      expect(sentData[0]).toBe(MSG_TYPE_AUDIO_DATA);
-      expect(sentData.readUInt32LE(1)).toBe(24000);
-      expect(sentData[5]).toBe(0x00); // not final
-      expect(sentData.length).toBe(6 + 4);
-      expect(sentData[6]).toBe(0x00);
-      expect(sentData[7]).toBe(0x80);
-      // Core socket should NOT have been called
-      expect(asInternals(coordinator).coreSocket?.send).not.toHaveBeenCalled();
+      const state = coordinator as unknown as {
+        ownedAudio: { begin: ReturnType<typeof vi.fn> } | null;
+      };
+      const first = { begin: vi.fn(() => true) };
+      state.ownedAudio = first;
+      expect(coordinator.beginAudio("1")).toBe(true);
+      expect(coordinator.beginAudio("1")).toBe(false);
+      const replacement = { begin: vi.fn(() => true) };
+      state.ownedAudio = replacement;
+      expect(coordinator.beginAudio("1")).toBe(false);
+      expect(coordinator.beginAudio("2")).toBe(true);
+      expect(replacement.begin).toHaveBeenCalledExactlyOnceWith("2");
     });
+  });
 
-    it("sets isFinal flag in binary frame", () => {
-      const { coordinator } = createConnectedCoordinator();
-      const audioSend = vi.fn();
-      const audioWs = new WebSocket("ws://fake") as MockSocket;
-      audioWs.readyState = WebSocket.OPEN;
-      audioWs.send = audioSend;
-      asInternals(coordinator).audioSocket = audioWs;
-      asInternals(coordinator).audioWsPort = 7202;
-
-      coordinator.sendAudioResponseBinary(Buffer.alloc(0), 24000, true);
-
-      expect(audioSend).toHaveBeenCalledTimes(1);
-      const sentData = audioSend.mock.calls[0][0];
-      expect(sentData[5]).toBe(0x01);
-      expect(sentData.length).toBe(6); // header only
-      // Core socket should NOT have been called
-      expect(asInternals(coordinator).coreSocket?.send).not.toHaveBeenCalled();
-    });
-
-    it("does nothing when audio socket is not connected", () => {
-      const coordinator = new RioCoordinator("ws://127.0.0.1:7200");
-      expect(() =>
-        coordinator.sendAudioResponseBinary(Buffer.from([0x01]), 24000, false),
-      ).not.toThrow();
-    });
-
-    it("prefers audio socket when open", () => {
-      const { coordinator } = createConnectedCoordinator();
-      const audioSend = vi.fn();
-      const audioWs = new WebSocket("ws://fake") as MockSocket;
-      audioWs.readyState = WebSocket.OPEN;
-      audioWs.send = audioSend;
-      const internals = asInternals(coordinator);
-      internals.audioSocket = audioWs;
-      internals.audioWsPort = 7202;
-
-      coordinator.sendAudioResponseBinary(Buffer.from([0x01]), 24000, false);
-
-      expect(audioSend).toHaveBeenCalledTimes(1);
-      // Core socket should NOT have been called
-      expect(internals.coreSocket?.send).not.toHaveBeenCalled();
-    });
-
-    it("drops audio when audioWsPort is set but audio socket not open", () => {
-      const { coordinator, mockSend } = createConnectedCoordinator();
-      const internals = asInternals(coordinator);
-      internals.audioWsPort = 7202;
-      internals.audioSocket = null;
-
-      coordinator.sendAudioResponseBinary(Buffer.from([0x01]), 24000, false);
-
-      // Neither socket should be called
-      expect(mockSend).not.toHaveBeenCalled();
-    });
+  it("ignores old socket open and close callbacks after replacement", () => {
+    const { coordinator } = createConnectedCoordinator();
+    const internals = asInternals(coordinator);
+    internals.audioWsPort = 7202;
+    const onSpy = WebSocket.prototype.on as unknown as ReturnType<typeof vi.fn>;
+    onSpy.mockClear();
+    const connect = () =>
+      (
+        internals as unknown as { connectAudioSocket(): void }
+      ).connectAudioSocket();
+    connect();
+    const oldOpen = onSpy.mock.calls
+      .filter((call) => call[0] === "open")
+      .at(-1)?.[1] as () => void;
+    const oldClose = onSpy.mock.calls
+      .filter((call) => call[0] === "close")
+      .at(-1)?.[1] as () => void;
+    connect();
+    const replacement = internals.audioSocket;
+    const send = WebSocket.prototype.send as unknown as ReturnType<
+      typeof vi.fn
+    >;
+    send.mockClear();
+    const schedule = vi.spyOn(internals.audioBackoff, "schedule");
+    oldOpen();
+    oldClose();
+    expect(internals.audioSocket).toBe(replacement);
+    expect(send).not.toHaveBeenCalled();
+    expect(schedule).not.toHaveBeenCalled();
+    coordinator.disconnect();
   });
 
   describe("audio socket lifecycle", () => {
@@ -796,7 +764,9 @@ describe("RioCoordinator", () => {
       ).connectAudioSocket();
 
       // Extract the close handler registered during this call.
-      const closeCall = onSpy.mock.calls.find((call) => call[0] === "close");
+      const closeCall = onSpy.mock.calls
+        .filter((call) => call[0] === "close")
+        .at(-1);
       expect(closeCall).toBeDefined();
       const closeHandler = closeCall?.[1] as () => void;
 
@@ -832,7 +802,9 @@ describe("RioCoordinator", () => {
         internals as unknown as { connectAudioSocket(): void }
       ).connectAudioSocket();
 
-      const closeCall = onSpy.mock.calls.find((call) => call[0] === "close");
+      const closeCall = onSpy.mock.calls
+        .filter((call) => call[0] === "close")
+        .at(-1);
       const closeHandler = closeCall?.[1] as () => void;
 
       // Close control before firing the audio close.
@@ -1260,11 +1232,9 @@ describe("RioCoordinator", () => {
   });
 });
 
-it("reports unavailable audio and asynchronous send errors without PCM payloads", () => {
+it("reports unavailable owned audio without PCM payloads", () => {
   const { coordinator } = createConnectedCoordinator();
-  const internals = asInternals(coordinator);
-  internals.audioSocket = null;
-  coordinator.sendAudioResponseBinary(Buffer.alloc(960), 24000, true);
+  expect(coordinator.beginAudio("1")).toBe(false);
   expect(mockLogger.info).toHaveBeenCalledWith(
     expect.objectContaining({
       reason: "socket_unavailable",
@@ -1272,25 +1242,4 @@ it("reports unavailable audio and asynchronous send errors without PCM payloads"
     }),
     expect.any(String),
   );
-  const socket = new WebSocket("ws://fake") as MockSocket;
-  socket.readyState = WebSocket.OPEN;
-  socket.send = vi.fn((_data: Buffer, callback: (error?: Error) => void) =>
-    callback(new Error("fixture failure")),
-  );
-  internals.audioSocket = socket;
-  coordinator.sendAudioResponseBinary(Buffer.alloc(960), 24000, true);
-  expect(mockLogger.info).toHaveBeenLastCalledWith(
-    expect.objectContaining({
-      reason: "sender_final",
-      sendErrors: 1,
-      pcmBytesSent: 960,
-    }),
-    expect.any(String),
-  );
-  const records = mockLogger.info.mock.calls.filter(([, message]) =>
-    String(message).includes("Audio delivery diagnostics"),
-  );
-  expect(
-    records.every(([record]) => !Object.values(record).some(Buffer.isBuffer)),
-  ).toBe(true);
 });

@@ -125,7 +125,11 @@ vi.mock("../../src/coordinator/coordinator", () => ({
     onFatalLatch = vi.fn();
     connectToCore = vi.fn(async () => {});
     disconnect = vi.fn();
-    sendAudioResponseBinary = vi.fn();
+    beginAudio = vi.fn(() => true);
+    appendAudio = vi.fn();
+    finishAudio = vi.fn();
+    abortAudio = vi.fn();
+    retireAudio = vi.fn();
   },
 }));
 

@@ -9,13 +9,10 @@ import {
   type ToolResponse,
 } from "../contracts/index";
 import { createLogger } from "../logging";
-import {
-  encodeBinaryAudioFrame,
-  MSG_TYPE_AUDIO_DATA,
-} from "../transport/binary-audio";
 import { ReconnectBackoff } from "../transport/reconnect-backoff";
 import { reloadIpcToken } from "../transport/token";
 import { createToolSchemaValidator } from "../validation/tool-schema";
+import { OwnedAudioConnection } from "./owned-audio";
 
 const log = createLogger("rio:coordinator");
 
@@ -73,6 +70,8 @@ export class RioCoordinator {
   private requestTimeoutMs = 10_000;
   private coreSocket: WebSocket | null = null;
   private audioSocket: WebSocket | null = null;
+  private ownedAudio: OwnedAudioConnection | null = null;
+  private lastAudioRequest = 0;
   private audioWsPort: number | null = null;
   private readonly audioDiagnostics = {
     framesSent: 0,
@@ -241,6 +240,8 @@ export class RioCoordinator {
         // matters: the control socket can close before audio was ever
         // established (e.g., if the handshake never returned audio_ws_port).
         if (this.audioSocket) {
+          this.ownedAudio?.close();
+          this.ownedAudio = null;
           this.audioSocket.removeAllListeners();
           this.audioSocket.close();
           this.audioSocket = null;
@@ -476,6 +477,8 @@ export class RioCoordinator {
     this.audioConnectedAtMs = null;
 
     if (this.audioSocket) {
+      this.ownedAudio?.close();
+      this.ownedAudio = null;
       this.audioSocket.removeAllListeners();
       this.audioSocket.close();
       this.audioSocket = null;
@@ -504,26 +507,37 @@ export class RioCoordinator {
       return;
     }
 
-    this.audioSocket.on("open", () => {
+    const socket = this.audioSocket;
+    const owned = new OwnedAudioConnection(socket, () => {
+      ++this.audioDiagnostics.sendErrors;
+      this.reportAudioDelivery("send_error", true);
+    });
+    this.ownedAudio = owned;
+    socket.on("open", () => {
+      if (this.audioSocket !== socket) return;
       this.audioConnectedAtMs = Date.now();
       log.info("Audio socket connected");
       const msg: Record<string, unknown> = {
         type: "handshake",
         version: CONTRACT_VERSION,
         role: "rio_audio",
+        audio_output_version: 1,
       };
       if (this.token) {
         msg.auth_token = this.token;
       }
-      this.audioSocket?.send(JSON.stringify(msg));
+      socket.send(JSON.stringify(msg));
       this.audioBackoff.markStable();
     });
 
-    this.audioSocket.on("error", (error) => {
+    socket.on("error", (error) => {
+      if (this.audioSocket !== socket) return;
       log.error({ err: error }, "Audio socket error");
     });
 
-    this.audioSocket.on("close", () => {
+    socket.on("close", () => {
+      if (this.audioSocket !== socket) return;
+      if (this.ownedAudio === owned) this.ownedAudio = null;
       const connectedDurationMs =
         this.audioConnectedAtMs !== null
           ? Date.now() - this.audioConnectedAtMs
@@ -898,44 +912,41 @@ export class RioCoordinator {
     });
   }
 
-  sendAudioResponseBinary(
-    pcmBuffer: Buffer,
-    sampleRate: number,
-    isFinal: boolean,
-  ): void {
-    if (!this.audioSocket || this.audioSocket.readyState !== WebSocket.OPEN) {
+  beginAudio(token: string): boolean {
+    const request = Number(token);
+    if (
+      !Number.isSafeInteger(request) ||
+      request <= this.lastAudioRequest ||
+      String(request) !== token
+    )
+      return false;
+    this.lastAudioRequest = request;
+    const admitted = this.ownedAudio?.begin(token) ?? false;
+    if (!admitted) {
       ++this.audioDiagnostics.unavailableFrames;
-      this.reportAudioDelivery("socket_unavailable", isFinal);
-      return;
+      this.reportAudioDelivery("socket_unavailable", true);
     }
-    const frame = encodeBinaryAudioFrame(
-      MSG_TYPE_AUDIO_DATA,
-      sampleRate,
-      isFinal,
-      pcmBuffer,
-    );
+    return admitted;
+  }
+  appendAudio(token: string, bytes: Buffer): void {
+    if (!this.ownedAudio?.data(token, bytes)) return;
+    ++this.audioDiagnostics.framesSent;
+    this.audioDiagnostics.pcmBytesSent += bytes.length;
     this.audioDiagnostics.maxBufferedBytes = Math.max(
       this.audioDiagnostics.maxBufferedBytes,
-      this.audioSocket.bufferedAmount ?? 0,
+      this.audioSocket?.bufferedAmount ?? 0,
     );
-    try {
-      this.audioSocket.send(frame, (error) => {
-        if (error) {
-          ++this.audioDiagnostics.sendErrors;
-          this.reportAudioDelivery(
-            "send_error",
-            this.audioDiagnostics.sendErrors === 1,
-          );
-        }
-      });
-      ++this.audioDiagnostics.framesSent;
-      this.audioDiagnostics.pcmBytesSent += pcmBuffer.length;
-      this.reportAudioDelivery(isFinal ? "sender_final" : "progress", isFinal);
-    } catch (error) {
-      ++this.audioDiagnostics.sendErrors;
-      this.reportAudioDelivery("send_exception", true);
-      throw error;
-    }
+    this.reportAudioDelivery("progress");
+  }
+  finishAudio(token: string): void {
+    if (this.ownedAudio?.final(token))
+      this.reportAudioDelivery("sender_final", true);
+  }
+  abortAudio(token: string, reason: "interrupted" | "incomplete"): void {
+    this.ownedAudio?.abort(token, reason);
+  }
+  retireAudio(key: string): boolean {
+    return this.ownedAudio?.retire(key) ?? false;
   }
 
   sendTranscript(text: string, speaker: string, isFinal: boolean): void {
@@ -1001,6 +1012,8 @@ export class RioCoordinator {
     this.controlBackoff.stop();
     this.audioBackoff.stop();
     if (this.audioSocket) {
+      this.ownedAudio?.close();
+      this.ownedAudio = null;
       this.audioSocket.close();
       this.audioSocket = null;
     }

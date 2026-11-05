@@ -91,3 +91,5 @@ Commit the regenerated `.bin` and `.json` files.
 ## dispatch Safety
 
 The TS receiver's `isJsonBuffer()` function at `audio-ws.ts` routes frames whose first byte is `0x7B` (`{`) or `0x5B` (`[`) to the JSON parser. `MSG_TYPE_AUDIO_CAPTURE = 0x02` intentionally avoids both values. Both the Rust and TS test suites assert this invariant explicitly. The `dispatch_safe_first_bytes_must_not_be` field in `manifest.json` documents the forbidden values.
+
+The `owned_output` manifest section lists generated identified-output frames, including single-dimension invalid cases. The [binary profile](../rio-audio-output-v1.json) owns their layout. Run `gen_fixtures.ps1` to regenerate them; both codec suites decode every case and round-trip valid bytes. Ordering and endpoint state are outside these fixtures.
