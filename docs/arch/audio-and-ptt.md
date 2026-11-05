@@ -237,3 +237,62 @@ writer side (before the intermediate `VecDeque` push), not inside the CPAL callb
 - [Audio Mixer Design](../../crates/kiki-runtime/audio-mixer.md)
 - [Desktop-Rio Audio IPC](../ipc/desktop-rio-audio.md)
 - [Architecture Overview](overview.md)
+
+
+## Voice Response Deadlines and Playback Diagnostics
+
+The legacy Grok path gives each submitted response 30 seconds to produce its
+first meaningful progress, then a 30-second inactivity window. Valid audio,
+nonempty output transcript deltas, and new well-formed tool calls renew that
+window only when bound to the current provider response ID. Duplicate creation,
+retired/mismatched IDs, empty or malformed payloads, and session/input events do
+not renew it. Responses without usable IDs retain the first-progress deadline.
+A separate five-minute lifetime cap bounds continuous trickling. These are
+chosen recovery limits; they are not measured network jitter thresholds.
+
+Interruption retains output suppression and gets its own nonrenewable 30-second
+retirement deadline, bounded by the original lifetime. Suppressed late traffic
+and repeated interrupts cannot extend cancellation. Queued turns and tool
+continuations start fresh deadlines only when their response is submitted.
+
+`Voice response diagnostics` logs metadata every five seconds and once on each
+terminal path, including timeout, reset, and disconnect. Fields identify the
+local request sequence, connection generation and provider response ID, response
+age, separate last-audio and last-progress ages, PCM byte/duration/chunk totals,
+maximum audio callback gap, ignored progress attempts reaching the tracker, and
+termination reason. Events rejected by outer response/cancellation filters are
+excluded from that ignored-attempt count. Audio timing
+uses a monotonic clock; text timing is not a substitute for PCM delivery timing.
+No PCM payload, transcript text, tool arguments, or credentials are included in
+these diagnostic records.
+
+`Audio delivery diagnostics (coordinator lifetime)` records cumulative sent
+frames/bytes, unavailable-socket frames, asynchronous/synchronous send errors,
+and maximum observed WebSocket queued bytes. A successful send is transport
+submission, not proof of playback. Records are rate-limited to five seconds;
+final frames also produce a summary. They do not require a provider audio-final
+to expose intermediate transport loss.
+
+Core's `[playback-diagnostics]` records the selected output device, rate,
+channels and buffer configuration. Periodic five-second summaries run on the
+drain thread, with additional sender-final, flush and drain-stop summaries.
+Counters cover input/output sample totals, write/resample duration and writer
+mutex wait, device callback cadence, consumed samples, empty pops, and shared
+pending, drain-local and ring occupancy. Queue snapshots are approximate and
+can span concurrent transfers. Counts are lifetime totals per mixer instance;
+provider response identity is not carried by the existing binary audio format.
+
+`empty_samples` includes normal idle silence. `open_delivery_empty_samples`
+counts empty pops after PCM begins and before a sender final or flush closes the
+window; it is a diagnostic heuristic, not a confirmed active-response underrun
+count. A missing final leaves that window open, including subsequent idle time;
+use `final_received`, `open_delivery` and `last_write_age_us` with the provider's
+terminal reason when interpreting it. Zero-valued PCM counts as consumed audio.
+The callback only aggregates counters and publishes atomics once per callback;
+it performs no diagnostic logging, allocation or locking.
+
+These observations distinguish slow provider delivery, local transport loss,
+writer/drain scheduling, backlog and callback/device stalls. They do not establish
+physical audibility downstream of a virtual output device. This instrumentation
+does not introduce prebuffering or change cancellation, resampling, queue limits
+or the existing flush algorithm.

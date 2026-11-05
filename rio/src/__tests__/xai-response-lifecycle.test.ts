@@ -91,11 +91,14 @@ describe("XaiRealtimeClient response lifecycle", () => {
     client.commitAndRespond();
     expect(client.getIsResponding()).toBe(true);
 
-    asInternals(client).handleMessage(
-      JSON.stringify({
-        type: "response.done",
-      }),
-    );
+    simulateServerEvent(client, {
+      type: "response.created",
+      response: { id: "lifecycle-response" },
+    });
+    simulateServerEvent(client, {
+      type: "response.done",
+      response: { id: "lifecycle-response", status: "completed" },
+    });
 
     expect(client.getIsResponding()).toBe(false);
   });

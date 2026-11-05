@@ -299,12 +299,17 @@ function audioEventTypesSince(
 }
 
 function completeResponse(provider: ControlledProviderSocket): void {
+  const id = `audio-response-${eventsOf("response.create", provider).length}`;
+  provider.emit(
+    "message",
+    Buffer.from(JSON.stringify({ type: "response.created", response: { id } })),
+  );
   provider.emit(
     "message",
     Buffer.from(
       JSON.stringify({
         type: "response.done",
-        response: { status: "completed" },
+        response: { id, status: "completed" },
       }),
     ),
   );

@@ -74,6 +74,29 @@ export class RioCoordinator {
   private coreSocket: WebSocket | null = null;
   private audioSocket: WebSocket | null = null;
   private audioWsPort: number | null = null;
+  private readonly audioDiagnostics = {
+    framesSent: 0,
+    pcmBytesSent: 0,
+    unavailableFrames: 0,
+    sendErrors: 0,
+    maxBufferedBytes: 0,
+  };
+  private lastAudioDiagnosticMs: number | null = null;
+
+  private reportAudioDelivery(reason: string, terminal = false): void {
+    const now = performance.now();
+    if (
+      !terminal &&
+      this.lastAudioDiagnosticMs !== null &&
+      now - this.lastAudioDiagnosticMs < 5_000
+    )
+      return;
+    this.lastAudioDiagnosticMs = now;
+    log.info(
+      { reason, ...this.audioDiagnostics },
+      "Audio delivery diagnostics (coordinator lifetime)",
+    );
+  }
   private pendingRequests: Map<string, PendingRequest> = new Map();
   private coreUrl: string;
   private audioUrl: string | null;
@@ -881,6 +904,8 @@ export class RioCoordinator {
     isFinal: boolean,
   ): void {
     if (!this.audioSocket || this.audioSocket.readyState !== WebSocket.OPEN) {
+      ++this.audioDiagnostics.unavailableFrames;
+      this.reportAudioDelivery("socket_unavailable", isFinal);
       return;
     }
     const frame = encodeBinaryAudioFrame(
@@ -889,7 +914,28 @@ export class RioCoordinator {
       isFinal,
       pcmBuffer,
     );
-    this.audioSocket.send(frame);
+    this.audioDiagnostics.maxBufferedBytes = Math.max(
+      this.audioDiagnostics.maxBufferedBytes,
+      this.audioSocket.bufferedAmount ?? 0,
+    );
+    try {
+      this.audioSocket.send(frame, (error) => {
+        if (error) {
+          ++this.audioDiagnostics.sendErrors;
+          this.reportAudioDelivery(
+            "send_error",
+            this.audioDiagnostics.sendErrors === 1,
+          );
+        }
+      });
+      ++this.audioDiagnostics.framesSent;
+      this.audioDiagnostics.pcmBytesSent += pcmBuffer.length;
+      this.reportAudioDelivery(isFinal ? "sender_final" : "progress", isFinal);
+    } catch (error) {
+      ++this.audioDiagnostics.sendErrors;
+      this.reportAudioDelivery("send_exception", true);
+      throw error;
+    }
   }
 
   sendTranscript(text: string, speaker: string, isFinal: boolean): void {
