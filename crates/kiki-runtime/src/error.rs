@@ -86,6 +86,28 @@ pub enum AudioError {
     SfxLoad { path: PathBuf, message: String },
 }
 
+/// Errors at the owned playback sink boundary; these are not desktop wire codes.
+#[derive(Debug, thiserror::Error)]
+pub enum PlaybackError {
+    #[error("playback owner capacity exhausted")]
+    OwnerCapacity,
+    #[error("playback owner epoch exhausted")]
+    EpochExhausted,
+    #[error("a playback owner is already open")]
+    AlreadyOpen,
+    #[error("unknown playback owner {owner}")]
+    UnknownOwner { owner: u64 },
+    #[error("playback owner {owner} is not open")]
+    OwnerNotOpen { owner: u64 },
+    #[error("failed to queue playback end marker")]
+    EndQueue,
+    #[error("failed to finalize playback resampling")]
+    Finalization {
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
+}
+
 /// Settings persistence and accessor errors.
 #[derive(Debug, thiserror::Error)]
 pub enum SettingsError {

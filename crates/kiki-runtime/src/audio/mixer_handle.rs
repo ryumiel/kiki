@@ -1,3 +1,4 @@
+use crate::error::PlaybackError;
 use crate::runtime::{AudioAbortReason, AudioPlaybackSink, AudioTerminal};
 use parking_lot::Mutex;
 use std::{
@@ -91,7 +92,7 @@ fn terminal_reason(reason: AbortReason) -> AudioAbortReason {
 }
 
 impl AudioPlaybackSink for MixerHandle {
-    fn begin(&self) -> Result<u64, &'static str> {
+    fn begin(&self) -> Result<u64, PlaybackError> {
         let mut state = self.state.lock();
         let table = state.writer.owner_table();
         let slot = (0..OWNER_CAPACITY)
@@ -101,12 +102,12 @@ impl AudioPlaybackSink for MixerHandle {
                     .values()
                     .any(|record| Arc::ptr_eq(&record.table, &table) && record.owner.slot == *slot)
             })
-            .ok_or("owner capacity exhausted")?;
+            .ok_or(PlaybackError::OwnerCapacity)?;
         let epoch = NEXT_EPOCH
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |next| {
                 (next <= MAX_EPOCH).then_some(next + 1)
             })
-            .map_err(|_| "owner epoch exhausted")?;
+            .map_err(|_| PlaybackError::EpochExhausted)?;
         let owner = Owner { slot, epoch };
         state.writer.begin(owner)?;
         state.records.insert(
@@ -138,16 +139,17 @@ impl AudioPlaybackSink for MixerHandle {
             .produced = produced;
         result
     }
-    fn finish(&self, id: u64) -> Result<(), &'static str> {
+    fn finish(&self, id: u64) -> Result<(), PlaybackError> {
         let mut state = self.state.lock();
-        let owner = state.records.get(&id).ok_or("unknown audio owner")?.owner;
+        let owner = state
+            .records
+            .get(&id)
+            .ok_or(PlaybackError::UnknownOwner { owner: id })?
+            .owner;
         if !state.writer.is_current(owner) {
-            return Err("audio owner is not open");
+            return Err(PlaybackError::OwnerNotOpen { owner: id });
         }
-        state
-            .writer
-            .finish()
-            .map_err(|_| "resampler finalization failed")?;
+        state.writer.finish()?;
         state
             .records
             .get_mut(&id)

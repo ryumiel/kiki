@@ -252,13 +252,13 @@ pub enum AudioTerminal {
 }
 
 pub trait AudioPlaybackSink: Send + Sync {
-    fn begin(&self) -> Result<u64, &'static str>;
+    fn begin(&self) -> Result<u64, crate::error::PlaybackError>;
     fn write_samples(
         &self,
         owner: u64,
         pcm16_bytes: &[u8],
     ) -> Result<(), Box<dyn std::error::Error>>;
-    fn finish(&self, owner: u64) -> Result<(), &'static str>;
+    fn finish(&self, owner: u64) -> Result<(), crate::error::PlaybackError>;
     fn abort(&self, owner: u64, reason: AudioAbortReason);
     fn terminal(&self, owner: u64) -> Option<AudioTerminal>;
     fn release(&self, owner: u64);

@@ -242,7 +242,10 @@ impl Registry {
                 return Err("owner capacity exhausted");
             }
             let owner = match &self.sink {
-                Some(sink) => Some(sink.begin()?),
+                Some(sink) => Some(sink.begin().map_err(|error| {
+                    error!("owned playback admission failed: {error:?}");
+                    "playback admission failed"
+                })?),
                 None => None,
             };
             self.last = seq;
@@ -295,7 +298,10 @@ impl Registry {
             }
             3 => {
                 // Count is stored before the writer can expose the End marker.
-                sink.finish(owner)?;
+                sink.finish(owner).map_err(|error| {
+                    error!("owned playback finalization failed: {error:?}");
+                    "playback finalization failed"
+                })?;
                 record.open = false;
                 record.final_pending = true;
             }
@@ -1058,13 +1064,13 @@ mod tests {
         use kiki_dcs::transport::binary_audio::encode_owned;
         struct TestSink(std::sync::Mutex<Option<AudioAbortReason>>);
         impl AudioPlaybackSink for TestSink {
-            fn begin(&self) -> Result<u64, &'static str> {
+            fn begin(&self) -> Result<u64, crate::error::PlaybackError> {
                 Ok(1)
             }
             fn write_samples(&self, _: u64, _: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
                 Ok(())
             }
-            fn finish(&self, _: u64) -> Result<(), &'static str> {
+            fn finish(&self, _: u64) -> Result<(), crate::error::PlaybackError> {
                 Ok(())
             }
             fn abort(&self, _: u64, reason: AudioAbortReason) {

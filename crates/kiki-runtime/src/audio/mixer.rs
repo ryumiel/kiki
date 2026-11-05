@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::{AudioError, RuntimeError};
+use crate::{error::PlaybackError, AudioError, RuntimeError};
 
 /// SPSC ring buffer capacity per lane (1 second at 48 kHz).
 ///
@@ -27,6 +27,71 @@ const RING_BUFFER_SAMPLES: usize = 48_000;
 const PASSTHROUGH_RING_BUFFER_SAMPLES: usize = 144_000;
 const DEFAULT_SOURCE_RATE: u32 = 24_000;
 const DEFAULT_PLAYBACK_CHUNK: usize = 480;
+const FAULT_CAPACITY: usize = 8;
+
+// The native error callback owns the producer. Accepted errors are moved into
+// preallocated storage; only overflow destroys an error on that thread.
+struct FaultWriter<T> {
+    producer: HeapProd<T>,
+    latched: Arc<AtomicBool>,
+    overflow: Arc<AtomicU64>,
+}
+struct FaultReader<T> {
+    consumer: Mutex<HeapCons<T>>,
+    capacity: usize,
+    latched: Arc<AtomicBool>,
+    overflow: Arc<AtomicU64>,
+    last: Mutex<Option<String>>,
+}
+fn fault_mailbox<T>(capacity: usize) -> (FaultWriter<T>, FaultReader<T>) {
+    let (producer, consumer) = HeapRb::<T>::new(capacity).split();
+    let latched = Arc::new(AtomicBool::new(false));
+    let overflow = Arc::new(AtomicU64::new(0));
+    (
+        FaultWriter {
+            producer,
+            latched: latched.clone(),
+            overflow: overflow.clone(),
+        },
+        FaultReader {
+            consumer: Mutex::new(consumer),
+            capacity,
+            latched,
+            overflow,
+            last: Mutex::new(None),
+        },
+    )
+}
+impl<T> FaultWriter<T> {
+    fn publish(&mut self, error: T) {
+        self.latched.store(true, Ordering::Release);
+        if let Err(error) = self.producer.try_push(error) {
+            self.overflow.fetch_add(1, Ordering::Relaxed);
+            drop(error);
+        }
+    }
+}
+impl<T: std::fmt::Display> FaultReader<T> {
+    fn has_error(&self) -> bool {
+        self.latched.load(Ordering::Acquire)
+    }
+    fn last_error(&self) -> Option<String> {
+        let mut consumer = self.consumer.lock();
+        let mut last = self.last.lock();
+        for _ in 0..self.capacity {
+            let Some(error) = consumer.try_pop() else {
+                break;
+            };
+            log::error!("[audio] output stream error: {error}");
+            *last = Some(error.to_string());
+        }
+        let overflow = self.overflow.swap(0, Ordering::Relaxed);
+        if overflow != 0 {
+            log::warn!("[audio] coalesced {overflow} output stream errors");
+        }
+        last.clone()
+    }
+}
 
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug)]
@@ -116,6 +181,8 @@ pub struct RioWriteState {
     /// Rate-limits the pending-buffer-large warning to fire only once per
     /// stall episode.  Reset to `false` in [`flush`] so a new episode logs.
     pending_warned: AtomicBool,
+    #[cfg(test)]
+    finalization_error: Option<Box<dyn std::error::Error + Send + Sync>>,
 }
 
 impl RioWriteState {
@@ -123,9 +190,9 @@ impl RioWriteState {
         self.owners.clone()
     }
 
-    pub(super) fn begin(&mut self, owner: Owner) -> Result<(), &'static str> {
+    pub(super) fn begin(&mut self, owner: Owner) -> Result<(), PlaybackError> {
         if self.current.is_some() {
-            return Err("an audio owner is already open");
+            return Err(PlaybackError::AlreadyOpen);
         }
         self.owners.assign(owner);
         self.current = Some(owner);
@@ -139,6 +206,14 @@ impl RioWriteState {
 
     pub(super) fn has_produced(&self) -> bool {
         self.produced
+    }
+
+    #[cfg(test)]
+    pub(super) fn inject_finalization_error(
+        &mut self,
+        source: Box<dyn std::error::Error + Send + Sync>,
+    ) {
+        self.finalization_error = Some(source);
     }
 
     pub(super) fn abort_owner(&mut self, owner: Owner, reason: super::owner::AbortReason) {
@@ -208,14 +283,22 @@ impl RioWriteState {
 
     /// Flush the resampler leftover (padding to chunk size), push any final
     /// resampled audio, and reset the resampler.
-    pub(super) fn finish(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+    pub(super) fn finish(&mut self) -> Result<(), PlaybackError> {
+        #[cfg(test)]
+        if let Some(source) = self.finalization_error.take() {
+            return Err(PlaybackError::Finalization { source });
+        }
         let final_samples = if let Some(resampler) = self.resampler.as_mut() {
             let mut result = Vec::new();
             if !self.leftover.is_empty() {
                 let chunk_size = self.playback_chunk;
                 self.leftover.resize(chunk_size, 0.0);
                 let chunk = std::mem::take(&mut self.leftover);
-                let resampled = resampler.process(&[chunk], None)?;
+                let resampled = resampler.process(&[chunk], None).map_err(|source| {
+                    PlaybackError::Finalization {
+                        source: Box::new(source),
+                    }
+                })?;
                 if let Some(channel) = resampled.first() {
                     result.extend(channel.iter().map(|&s| s as f32));
                 }
@@ -231,7 +314,7 @@ impl RioWriteState {
         }
         if let Some(owner) = self.current.take() {
             if !self.owners.seal(owner) || !self.push_entry(RioEntry::End(owner)) {
-                return Err("failed to queue owned audio end".into());
+                return Err(PlaybackError::EndQueue);
             }
         }
         self.diagnostics.final_received();
@@ -352,10 +435,7 @@ pub struct AudioMixer {
     rio_drain_stop: Arc<AtomicBool>,
     /// Join handle for the Rio drain thread (None in test mode).
     rio_drain_thread: Option<thread::JoinHandle<()>>,
-    /// Set to `true` if the CPAL output callback panics or reports an error.
-    mixer_error_flag: Arc<AtomicBool>,
-    /// Last mixer error message (panic or CPAL error).
-    mixer_last_error: Arc<Mutex<Option<String>>>,
+    faults: FaultReader<cpal::StreamError>,
     /// Test-only: consumers that would normally live inside the CPAL callback.
     #[cfg(test)]
     test_consumers: Option<Vec<Mutex<HeapCons<f32>>>>,
@@ -489,6 +569,8 @@ impl AudioMixer {
             drops: Arc::clone(&parts.rio_drops),
             device_sample_rate,
             pending_warned: AtomicBool::new(false),
+            #[cfg(test)]
+            finalization_error: None,
         };
 
         // ── CPAL output callback — ZERO mutex acquisitions ──
@@ -500,10 +582,7 @@ impl AudioMixer {
         let cb_flush_flags: [Arc<AtomicBool>; 3] =
             std::array::from_fn(|idx| parts.flush_flags[idx].clone());
 
-        let mixer_error_flag = Arc::new(AtomicBool::new(false));
-        let mixer_last_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-        let err_mixer_error_flag = Arc::clone(&mixer_error_flag);
-        let err_mixer_last_error = Arc::clone(&mixer_last_error);
+        let (mut fault_writer, faults) = fault_mailbox(FAULT_CAPACITY);
 
         let callback_diagnostics = parts.diagnostics.clone();
         let mut previous_callback: Option<Instant> = None;
@@ -560,9 +639,7 @@ impl AudioMixer {
                     );
                 },
                 move |err| {
-                    log::error!("[audio] output stream error: {err}");
-                    *err_mixer_last_error.lock() = Some(err.to_string());
-                    err_mixer_error_flag.store(true, Ordering::Release);
+                    fault_writer.publish(err);
                 },
                 None,
             )
@@ -580,8 +657,7 @@ impl AudioMixer {
                 device_sample_rate,
                 rio_drain_stop,
                 rio_drain_thread: Some(drain_handle),
-                mixer_error_flag,
-                mixer_last_error,
+                faults,
                 #[cfg(test)]
                 test_consumers: None,
                 #[cfg(test)]
@@ -611,6 +687,8 @@ impl AudioMixer {
             drops: Arc::clone(&parts.rio_drops),
             device_sample_rate: device_rate,
             pending_warned: AtomicBool::new(false),
+            #[cfg(test)]
+            finalization_error: None,
         };
 
         (
@@ -621,8 +699,7 @@ impl AudioMixer {
                 device_sample_rate: device_rate,
                 rio_drain_stop: Arc::new(AtomicBool::new(false)),
                 rio_drain_thread: None,
-                mixer_error_flag: Arc::new(AtomicBool::new(false)),
-                mixer_last_error: Arc::new(Mutex::new(None)),
+                faults: fault_mailbox(FAULT_CAPACITY).1,
                 #[cfg(test)]
                 test_consumers: Some(parts.consumers.into_iter().map(Mutex::new).collect()),
                 #[cfg(test)]
@@ -693,14 +770,14 @@ impl AudioMixer {
         self.device_sample_rate
     }
 
-    /// Whether a mixer error (panic or CPAL error) has been recorded.
+    /// Whether a native output fault has been observed.
     pub fn has_mixer_error(&self) -> bool {
-        self.mixer_error_flag.load(Ordering::Acquire)
+        self.faults.has_error()
     }
 
     /// Last mixer error message, if any.
     pub fn mixer_last_error(&self) -> Option<String> {
-        self.mixer_last_error.lock().clone()
+        self.faults.last_error()
     }
 
     fn lane(&self, lane: AudioLane) -> &Lane {
@@ -954,6 +1031,101 @@ mod tests {
     use super::{AudioLane, AudioMixer};
 
     #[test]
+    fn native_fault_mailbox_defers_accepted_payloads_and_coalesces_overflow() {
+        use super::*;
+        struct Fault {
+            id: u8,
+            drops: Arc<Mutex<Vec<(u8, thread::ThreadId)>>>,
+        }
+        impl std::fmt::Display for Fault {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "fault {}", self.id)
+            }
+        }
+        impl Drop for Fault {
+            fn drop(&mut self) {
+                self.drops.lock().push((self.id, thread::current().id()));
+            }
+        }
+        let drops = Arc::new(Mutex::new(Vec::new()));
+        let (mut writer, reader) = fault_mailbox(2);
+        let callback_drops = drops.clone();
+        let callback = thread::spawn(move || {
+            let id = thread::current().id();
+            writer.publish(Fault {
+                id: 1,
+                drops: callback_drops.clone(),
+            });
+            writer.publish(Fault {
+                id: 2,
+                drops: callback_drops.clone(),
+            });
+            // Prove overflow independently latches even when the queue is full.
+            writer.latched.store(false, Ordering::Release);
+            writer.publish(Fault {
+                id: 3,
+                drops: callback_drops,
+            });
+            id
+        });
+        let callback_id = callback.join().unwrap();
+        assert!(reader.has_error());
+        assert_eq!(reader.overflow.load(Ordering::Relaxed), 1);
+        assert_eq!(&*drops.lock(), &[(3, callback_id)]);
+        assert_eq!(reader.last_error().as_deref(), Some("fault 2"));
+        let drops = drops.lock();
+        assert_eq!(drops.len(), 3);
+        assert_eq!(drops[1], (1, thread::current().id()));
+        assert_eq!(drops[2], (2, thread::current().id()));
+    }
+
+    #[test]
+    fn mixer_health_getter_drains_native_faults() {
+        let (mut mixer, _writer) = AudioMixer::new_test(24_000);
+        let (mut publisher, reader) = super::fault_mailbox(2);
+        mixer.faults = reader;
+        publisher.publish(cpal::StreamError::DeviceNotAvailable);
+        assert!(mixer.has_mixer_error());
+        assert_eq!(
+            mixer.mixer_last_error(),
+            Some(cpal::StreamError::DeviceNotAvailable.to_string())
+        );
+        assert!(mixer.has_mixer_error());
+    }
+
+    #[test]
+    fn sink_reports_typed_admission_and_preserves_finalization_source() {
+        use crate::{
+            error::PlaybackError,
+            runtime::{AudioAbortReason, AudioPlaybackSink},
+        };
+        use std::error::Error;
+        let (_mixer, mut writer) = AudioMixer::new_test(48_000);
+        writer.inject_finalization_error(Box::new(std::io::Error::other(
+            "injected resampler failure",
+        )));
+        let handle = crate::audio::MixerHandle::new(writer);
+        let owner = handle.begin().unwrap();
+        assert!(matches!(handle.begin(), Err(PlaybackError::AlreadyOpen)));
+        assert!(matches!(
+            handle.finish(owner + 1),
+            Err(PlaybackError::UnknownOwner { .. })
+        ));
+        let error = handle.finish(owner).unwrap_err();
+        assert!(matches!(error, PlaybackError::Finalization { .. }));
+        let source = error
+            .source()
+            .unwrap()
+            .downcast_ref::<std::io::Error>()
+            .unwrap();
+        assert_eq!(source.to_string(), "injected resampler failure");
+        handle.abort(owner, AudioAbortReason::Incomplete);
+        assert!(
+            matches!(handle.finish(owner), Err(PlaybackError::OwnerNotOpen { owner: id }) if id == owner)
+        );
+    }
+
+    #[test]
     fn retirement_survives_extracted_batch_race_and_preserves_successor() {
         use super::*;
         let parts = AudioMixer::build_components(48_000).unwrap();
@@ -976,6 +1148,7 @@ mod tests {
             drops: parts.rio_drops,
             device_sample_rate: 48_000,
             pending_warned: AtomicBool::new(false),
+            finalization_error: None,
         };
         let a = Owner { slot: 0, epoch: 1 };
         let b = Owner { slot: 1, epoch: 2 };
@@ -1125,10 +1298,16 @@ mod tests {
             handle.finish(owner).unwrap();
             owners.push(owner);
         }
-        assert!(handle.begin().is_err());
+        assert!(matches!(
+            handle.begin(),
+            Err(crate::error::PlaybackError::OwnerCapacity)
+        ));
         mixer.mix_for_test(1024);
         // A drained slot remains unavailable until its terminal was submitted.
-        assert!(handle.begin().is_err());
+        assert!(matches!(
+            handle.begin(),
+            Err(crate::error::PlaybackError::OwnerCapacity)
+        ));
         handle.release(owners[0]);
         assert!(handle.begin().is_ok());
     }
