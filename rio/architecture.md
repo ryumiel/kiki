@@ -198,6 +198,9 @@ settles pending deliveries even when no UI consumes events. PCM with no trustwor
 audio-final aborts its exact owner as incomplete; a completed response with no PCM seals
 an empty output. Submission, Core final receipt and drain remain distinct from provider
 generation completion; see [audio lifecycle](../docs/arch/audio-and-ptt.md).
+The legacy PCM batcher also owns bounded initial prebuffering and its startup timer;
+configuration and timing semantics live in that same audio lifecycle document.
+Native playback stays with the native adapter.
 
 Duplicate suppression is in-memory and bounded: 1,024 provider call IDs per logical provider
 attachment, and 32 pending tools. At the call-ID limit the session closes instead of evicting

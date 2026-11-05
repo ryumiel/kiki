@@ -1,6 +1,6 @@
 import { CONTRACT_VERSION } from "./contracts/index";
 import { configuredProvider } from "./conversation/config";
-import { PcmOutput } from "./conversation/pcm-output";
+import { PcmOutput, pcmPrebufferMs } from "./conversation/pcm-output";
 import { ConversationSession } from "./conversation/session";
 import { RioCoordinator } from "./coordinator/coordinator";
 import { buildStateContextPrompt, CoreStateClient } from "./core/state-client";
@@ -37,12 +37,15 @@ let provider =
 let gateway: NativeGateway | null = null;
 const pcmOutput =
   cloudSource === "legacy"
-    ? new PcmOutput({
-        begin: (token) => coordinator?.beginAudio(token) ?? false,
-        data: (token, bytes) => coordinator?.appendAudio(token, bytes),
-        final: (token) => coordinator?.finishAudio(token),
-        abort: (token, reason) => coordinator?.abortAudio(token, reason),
-      })
+    ? new PcmOutput(
+        {
+          begin: (token) => coordinator?.beginAudio(token) ?? false,
+          data: (token, bytes) => coordinator?.appendAudio(token, bytes),
+          final: (token) => coordinator?.finishAudio(token),
+          abort: (token, reason) => coordinator?.abortAudio(token, reason),
+        },
+        pcmPrebufferMs(process.env.RIO_AUDIO_PREBUFFER_MS),
+      )
     : null;
 let fallback = false;
 const conversation = new ConversationSession(

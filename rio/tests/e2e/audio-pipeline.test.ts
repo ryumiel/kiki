@@ -59,6 +59,8 @@ const fixture = vi.hoisted(() => ({
   conversation: null as ConversationSession | null,
   clients: new Set<import("ws").default>(),
   statuses: [] as string[],
+  outputFrames: [] as Buffer[],
+  outputFinals: 0,
 }));
 
 vi.mock("ws", async (importOriginal) => {
@@ -126,8 +128,12 @@ vi.mock("../../src/coordinator/coordinator", () => ({
     connectToCore = vi.fn(async () => {});
     disconnect = vi.fn();
     beginAudio = vi.fn(() => true);
-    appendAudio = vi.fn();
-    finishAudio = vi.fn();
+    appendAudio = vi.fn((_token: string, bytes: Buffer) =>
+      fixture.outputFrames.push(Buffer.from(bytes)),
+    );
+    finishAudio = vi.fn(() => {
+      ++fixture.outputFinals;
+    });
     abortAudio = vi.fn();
     retireAudio = vi.fn();
   },
@@ -167,6 +173,8 @@ beforeEach(async () => {
   fixture.conversation = null;
   fixture.clients.clear();
   fixture.statuses.length = 0;
+  fixture.outputFrames.length = 0;
+  fixture.outputFinals = 0;
 });
 
 afterEach(async () => {
@@ -450,4 +458,37 @@ test("actual audio ingress rejects unauthorized and malformed input without prov
   await send(client, Buffer.from([MSG_TYPE_AUDIO_CAPTURE, 0x01, 0x02]));
   await processingBarrier(client, "invalid audio inputs");
   expect(provider.events).toHaveLength(eventCount);
+});
+
+test.each([
+  "0",
+  "500",
+])("legacy startup applies RIO_AUDIO_PREBUFFER_MS=%s to actual provider output", async (value) => {
+  process.env.RIO_AUDIO_PREBUFFER_MS = value;
+  const { url, provider } = await loadActualEntrypoint();
+  provider.open();
+  await vi.waitFor(() =>
+    expect(eventsOf("session.update", provider)).toHaveLength(2),
+  );
+  const client = await openClient(url);
+  await send(client, pttStart());
+  await send(client, frame(Buffer.from([1, 2]), true));
+  await vi.waitFor(() =>
+    expect(eventsOf("response.create", provider)).toHaveLength(1),
+  );
+  const id = "prebuffer-response";
+  const receive = (event: object) =>
+    provider.emit("message", Buffer.from(JSON.stringify(event)));
+  receive({ type: "response.created", response: { id } });
+  const pcm = Buffer.alloc(1000, 7);
+  receive({
+    type: "response.output_audio.delta",
+    response_id: id,
+    delta: pcm.toString("base64"),
+  });
+  expect(fixture.outputFrames.length).toBe(value === "0" ? 1 : 0);
+  receive({ type: "response.output_audio.done", response_id: id });
+  receive({ type: "response.done", response: { id, status: "completed" } });
+  expect(Buffer.concat(fixture.outputFrames)).toEqual(pcm);
+  expect(fixture.outputFinals).toBe(1);
 });
