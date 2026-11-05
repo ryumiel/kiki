@@ -21,9 +21,9 @@ Tauri UI DTOs, separate from native-client protocol messages.
 
 ### Consumer-facing data contracts
 
-Authoritative artifact: the JSON Schema or data file in this directory. Members: every `*.schema.json` at this level, every schema under `schemas/`, the intent catalog and grammar data under `intents/` other than the `_example.json` template (see [intents/README.md](intents/README.md)), per-aircraft definitions under `aircraft/`, terrain data under `terrain/`, and the data files `checklists.json`, `blocked-reasons.json`, `intent-export-metadata.json`, `intent-ux.json`, and `tool-contract.json`. Where a schema and a data file are paired (`checklists`, `intent-ux`, `fallback-audio`), the schema is authoritative for the shape and the data file for the content; Rio's `validate:contracts` checks each pair. Generated Rust and TypeScript enums and types come from `scripts/codegen/` and are build outputs. Where a Rust type also implements one of these shapes, the schema is the contract and the Rust type conforms to it.
+Authoritative artifact: the JSON Schema or data file in this directory. Members: every `*.schema.json` at this level, every schema under `schemas/`, the intent catalog and grammar data under `intents/` other than the `_example.json` template (see [intents/README.md](intents/README.md)), per-aircraft definitions under `aircraft/`, terrain data under `terrain/`, and the data files `checklists.json`, `blocked-reasons.json`, `intent-export-metadata.json`, `intent-ux.json`, `tool-contract.json`, and `rio-audio-output-v1.json`. Where a schema and a data file are paired (`checklists`, `intent-ux`, `fallback-audio`), the schema is authoritative for the shape and the data file for the content; Rio's `validate:contracts` checks each pair. Generated Rust and TypeScript enums and types come from `scripts/codegen/` and are build outputs. Where a Rust type also implements one of these shapes, the schema is the contract and the Rust type conforms to it.
 
-Wire versions have four independent owners: [`tool-contract.json`](tool-contract.json)
+Generated control and state wire versions have four independent owners: [`tool-contract.json`](tool-contract.json)
 `version` for handshake and tool envelopes,
 [`stream-frame.schema.json`](stream-frame.schema.json) `$defs.schemaVersion.default`
 for outer SSE frames,
@@ -33,6 +33,14 @@ for outer SSE frames,
 `properties.version.default` for unified state. `scripts/codegen/generate-enums.js`
 translates those owner values into the generated Core and Rio constants. These
 wire values are independent of application and package versions.
+
+[`rio-audio-output-v1.json`](rio-audio-output-v1.json) owns the independent
+identified-output media version, binary profile and bounds;
+[`rio-audio-output.schema.json`](rio-audio-output.schema.json) owns its strict
+JSON envelopes. The existing handshake version remains owned by
+`tool-contract.json`. Shared generated binary fixtures are exercised by both
+codecs; Rio contract validation checks the schema. Endpoint ordering and
+lifecycle remain runtime responsibilities.
 
 `intent-ux.json` is the recognition data, not the intent catalog. It holds the curated utterances (triggers and gold lines) that the surviving transcript simulation (`rio/tests/sim/transcript.ts`) loads through `loadIntentDefinitions`, and that the intent tests (`rio/src/coordinator/intent.test.ts`) consume through `recognizeIntent`; retain it as consumer-facing data while those verification consumers use it, and review a change as a change to their recognition behavior. `intents/` is authoritative for intent ids: `scripts/validate-intent-contracts.mjs` cross-checks this file's ids and triggers against the catalog, the subset has no one-to-one relationship with Rio's supported comms set, and changing the catalog does not require changing this file unless an entry stops resolving.
 

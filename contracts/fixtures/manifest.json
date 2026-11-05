@@ -1,5 +1,8 @@
 {
-  "dispatch_safe_first_bytes_must_not_be": [123, 91],
+  "dispatch_safe_first_bytes_must_not_be": [
+    123,
+    91
+  ],
   "fixtures": [
     {
       "file": "data-frame-4samples.bin",
@@ -9,7 +12,12 @@
         "sampleRate": 24000,
         "isFinal": false,
         "payloadLength": 8,
-        "samples": [-32768, 0, 32767, 42]
+        "samples": [
+          -32768,
+          0,
+          32767,
+          42
+        ]
       }
     },
     {
@@ -42,8 +50,52 @@
         "sampleRate": 24000,
         "isFinal": false,
         "payloadLength": 2,
-        "samples": [12345]
+        "samples": [
+          12345
+        ]
       }
+    }
+  ],
+  "owned_output": [
+    {
+      "file": "owned-begin.bin",
+      "valid": true
+    },
+    {
+      "file": "owned-data.bin",
+      "valid": true
+    },
+    {
+      "file": "owned-final.bin",
+      "valid": true
+    },
+    {
+      "file": "owned-retire.bin",
+      "valid": true
+    },
+    {
+      "file": "owned-abort.bin",
+      "valid": true
+    },
+    {
+      "file": "owned-invalid-version.bin",
+      "valid": false
+    },
+    {
+      "file": "owned-invalid-op.bin",
+      "valid": false
+    },
+    {
+      "file": "owned-invalid-seq.bin",
+      "valid": false
+    },
+    {
+      "file": "owned-invalid-offset.bin",
+      "valid": false
+    },
+    {
+      "file": "owned-invalid-payload.bin",
+      "valid": false
     }
   ]
 }

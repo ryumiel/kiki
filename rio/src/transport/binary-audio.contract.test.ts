@@ -180,3 +180,145 @@ describe("Binary Audio Wire Contract Tests", () => {
     expect(metadata.recipient_class.length).toBeGreaterThan(0);
   });
 });
+
+describe("owned audio contract", () => {
+  it("round-trips valid shared fixtures and rejects invalid fixtures", async () => {
+    const { decodeOwnedAudioFrame, encodeOwnedAudioFrame } = await import(
+      "./binary-audio"
+    );
+    const entries = JSON.parse(
+      readFileSync(join(fixturesDir, "manifest.json"), "utf8"),
+    ).owned_output as { file: string; valid: boolean }[];
+    for (const entry of entries) {
+      const bytes = readFileSync(join(fixturesDir, entry.file));
+      if (entry.valid) {
+        const expected: Record<
+          string,
+          [number, number, number, number, number[]]
+        > = {
+          "owned-begin.bin": [1, 1, 0, 24000, []],
+          "owned-data.bin": [2, 1, 0, 24000, [0, 128, 255, 127]],
+          "owned-final.bin": [3, 1, 2, 24000, []],
+          "owned-retire.bin": [4, 1, 0, 0, []],
+          "owned-abort.bin": [5, 2, 0, 0, [2]],
+        };
+        const frame = decodeOwnedAudioFrame(bytes);
+        expect([
+          frame.operation,
+          frame.outputSeq,
+          frame.sourceOffset,
+          frame.sampleRate,
+          [...frame.payload],
+        ]).toEqual(expected[entry.file]);
+        expect(encodeOwnedAudioFrame(frame)).toEqual(bytes);
+      } else expect(() => decodeOwnedAudioFrame(bytes), entry.file).toThrow();
+    }
+    expect(() => decodeOwnedAudioFrame(Buffer.from([3]))).toThrow();
+    expect(() => decodeOwnedAudioFrame(Buffer.alloc(256 * 1024 + 1))).toThrow();
+  });
+  it("matches strict JSON schema for valid and invalid envelopes", async () => {
+    const { parseAudioEnvelope, encodeAudioEnvelope } = await import(
+      "./binary-audio"
+    );
+    const validate = new Ajv2020().compile(
+      JSON.parse(
+        readFileSync(
+          join(contractsDir, "rio-audio-output.schema.json"),
+          "utf8",
+        ),
+      ),
+    );
+    const id = "550e8400-e29b-41d4-a716-446655440000";
+    const ready = { type: "audio_ready", version: 1, connection_id: id };
+    const cases = [
+      [
+        {
+          type: "handshake",
+          version: "0.1.0",
+          role: "rio_audio",
+          auth_token: "token",
+          audio_output_version: 1,
+        },
+        true,
+      ],
+      [
+        {
+          type: "handshake",
+          version: "0.1.0",
+          role: "rio_audio",
+          audio_output_version: 1,
+        },
+        true,
+      ],
+      [
+        {
+          type: "handshake",
+          version: "0.1.0",
+          role: "rio_audio",
+          auth_token: "",
+          audio_output_version: 1,
+        },
+        false,
+      ],
+      [ready, true],
+      [{ ...ready, type: "audio_ping", nonce: 1 }, true],
+      [{ ...ready, type: "audio_pong", nonce: 1 }, true],
+      [
+        {
+          ...ready,
+          type: "audio_final_received",
+          output_seq: 1,
+          source_samples: 2,
+        },
+        true,
+      ],
+      [
+        {
+          ...ready,
+          type: "audio_terminal",
+          output_seq: 1,
+          source_samples: 2,
+          outcome: "drained",
+          reason: "completed",
+        },
+        true,
+      ],
+      [
+        {
+          ...ready,
+          type: "audio_terminal",
+          output_seq: 1,
+          source_samples: 2,
+          outcome: "aborted",
+          reason: "transport_lost",
+        },
+        true,
+      ],
+      [{ ...ready, extra: 1 }, false],
+      [{ ...ready, version: 2 }, false],
+      [{ ...ready, connection_id: id.toUpperCase() }, false],
+      [{ ...ready, type: "audio_ping", nonce: 9007199254740992 }, false],
+      [
+        {
+          ...ready,
+          type: "audio_terminal",
+          output_seq: 1,
+          source_samples: 2,
+          outcome: "drained",
+          reason: "incomplete",
+        },
+        false,
+      ],
+    ] as const;
+    for (const [value, valid] of cases) {
+      expect(validate(value), JSON.stringify(value)).toBe(valid);
+      if (valid)
+        expect(
+          JSON.parse(
+            encodeAudioEnvelope(parseAudioEnvelope(JSON.stringify(value))),
+          ),
+        ).toEqual(value);
+      else expect(() => parseAudioEnvelope(JSON.stringify(value))).toThrow();
+    }
+  });
+});
