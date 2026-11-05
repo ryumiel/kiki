@@ -118,12 +118,17 @@ describe("XaiRealtimeClient response lifecycle", () => {
     const { client, mockSend } = createConnectedClient();
 
     const internals = asInternals(client);
-    internals.isResponding = true;
+    client.commitAndRespond();
+    internals.handleMessage(
+      JSON.stringify({ type: "response.created", response: { id: "fixture" } }),
+    );
     internals.pendingCommit = true;
+    mockSend.mockClear();
 
     internals.handleMessage(
       JSON.stringify({
         type: "response.done",
+        response: { id: "fixture", status: "completed" },
       }),
     );
 

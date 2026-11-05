@@ -9,13 +9,21 @@ const log = createLogger("rio:transport-audio");
 type AudioServerOptions = {
   port: number;
   token?: string | null;
-  onStart?: (channel: PttChannelContext | null) => boolean | undefined;
+  onStart?: (
+    channel: PttChannelContext | null,
+    identity: AudioInputIdentity | null,
+  ) => boolean | undefined;
   onEnd?: () => void;
   onAudio?: (
     audioBuffer: Buffer,
     channel: PttChannelContext | null,
     isLast: boolean,
   ) => void;
+};
+
+export type AudioInputIdentity = {
+  sessionId: number | string;
+  pttStartMs: number | null;
 };
 
 /** Mirrors Rust PttTxSlot enum variants. */
@@ -160,10 +168,10 @@ export const startAudioServer = (
     };
     const sessionOptions: AudioServerOptions = {
       ...options,
-      onStart: (channel) => {
+      onStart: (channel, identity) => {
         releaseInput();
         sessionStarted = true;
-        ownsInput = options.onStart?.(channel) !== false;
+        ownsInput = options.onStart?.(channel, identity) !== false;
         if (ownsInput) inputOwner = owner;
         return ownsInput;
       },
@@ -172,7 +180,7 @@ export const startAudioServer = (
         // normally starts with metadata. A timed-out stream cannot restart
         // itself until its final frame or new session metadata.
         if (!sessionStarted && (!final || bytes.length > 0))
-          sessionOptions.onStart?.(channel);
+          sessionOptions.onStart?.(channel, null);
         if (ownsInput && inputOwner === owner)
           options.onAudio?.(bytes, channel, final);
         if (final) {
@@ -255,10 +263,17 @@ function handleTextMessage(
       ptt_start_ms?: number;
     };
     const channel = pttMsg.ptt_channel ?? null;
-    currentSessionId = pttMsg.session_id ?? null;
+    currentSessionId = Number.isSafeInteger(pttMsg.session_id)
+      ? (pttMsg.session_id as number)
+      : null;
     currentPttStartMs = pttMsg.ptt_start_ms ?? null;
     setChannel(channel);
-    options.onStart?.(channel);
+    options.onStart?.(
+      channel,
+      currentSessionId === null
+        ? null
+        : { sessionId: currentSessionId, pttStartMs: currentPttStartMs },
+    );
     const latencyMs = Date.now() - (currentPttStartMs ?? Date.now());
     log.info({ sid: currentSessionId, latencyMs }, "PTT start received");
     if (channel) {
@@ -284,7 +299,13 @@ function handleTextMessage(
     };
     setSessionContext(fallbackMsg.session_id, Date.now());
     setChannel(synthesizedChannel);
-    options.onStart?.(synthesizedChannel);
+    options.onStart?.(
+      synthesizedChannel,
+      typeof fallbackMsg.session_id === "string" &&
+        fallbackMsg.session_id.length > 0
+        ? { sessionId: fallbackMsg.session_id, pttStartMs: currentPttStartMs }
+        : null,
+    );
     log.info(
       { session: fallbackMsg.session_id, class: fallbackMsg.recipient_class },
       "Vosk miss, routing to cloud STT",

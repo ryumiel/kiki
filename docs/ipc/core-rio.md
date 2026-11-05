@@ -29,7 +29,7 @@ Message structures are governed by JSON schemas in `contracts/`. Do not restate 
 - `health` / `health_ack` — liveness and status signaling.
 - `capability_request` / `capability_snapshot` / `capability_delta` — optional WS capability mirror when both sides negotiate support.
 - `overlay` — Core-originated compatibility envelope; current `rio` coordinator does not actively consume it.
-- `audio_data` — Rio-to-Core binary audio frame type (`msg_type = 0x01`), sent on the dedicated audio WebSocket (port 7202).
+- Owned audio operations and notifications use the dedicated audio WebSocket; the [media profile](../../contracts/rio-audio-output-v1.json) and [envelope schema](../../contracts/rio-audio-output.schema.json) own their shapes.
 
 Examples in this document are illustrative and non-authoritative; schema files in `contracts/` define canonical fields.
 
@@ -48,7 +48,7 @@ Matching version strings do not make these fields interchangeable.
 2. Both sides validate supported version and role.
 3. `capability_stream_v1` is negotiated during the handshake. Capability snapshots only flow when both peers advertise support, `CORE_ENABLE_CAPABILITY_STREAM` enables runtime emission, and the `rio` side has `RIO_ENABLE_CAPABILITY_STREAM` enabled. Core's `.env`/env reader for this flag accepts the permissive truthy set `1`/`true`/`yes`/`on` for backward compatibility; the strict CLI validator (`kiki config set`) accepts only `true`/`false`.
 4. Core's handshake response may include `audio_ws_port` (default `7202`; configurable via `CORE_AUDIO_WS_PORT`) when the audio endpoint is available. If the audio WS fails to bind, the field is omitted and Rio disables audio IPC.
-5. When `audio_ws_port` is present, Rio opens a second WebSocket to the advertised audio port and authenticates with `role: "rio_audio"`.
+5. When `audio_ws_port` is present, Rio opens a second WebSocket to the advertised audio port and authenticates with `role: "rio_audio"` and the required media version.
 6. On mismatch, connection is rejected.
 
 **Bind address contract:** `CORE_BIND_ADDR` (default `127.0.0.1`) accepts an **IPv4 literal only**. Hostnames (including `localhost`) and IPv6 literals are rejected by Core's reader layer — they fall back to the registered default with a `warn!` rather than being bound — because the listener format string and downstream consumers have not been audited for IPv6 bracketing. A malformed bind address does not panic the process; the affected listener logs and disables itself, mirroring the behaviour on an OS-level bind failure.
@@ -219,41 +219,27 @@ For canonical shape and downstream query payloads, use [transcripts-response.sch
 ```
 
 ### Audio Streaming (Dedicated Connection)
-Rio sends synthesized voice audio to the Core on a **dedicated audio WebSocket** (port 7202)
-using binary frames. This eliminates head-of-line blocking between audio delivery and
-control message processing. The audio port is advertised in the Core's control handshake
-response via the `audio_ws_port` field for dynamic discovery (see [ADR-013](../adr/core-rio-audio-transport.md)).
 
-Rio connects to the audio port after receiving the control handshake, sends a minimal
-`{"type":"handshake","version":"...","role":"rio_audio","auth_token":"..."}`, and then
-transmits binary audio frames exclusively. Text frames on the audio port are rejected.
+The dedicated audio WebSocket avoids control-plane head-of-line blocking (see
+[ADR-013](../adr/core-rio-audio-transport.md)). The
+[media profile](../../contracts/rio-audio-output-v1.json) owns binary operations,
+limits and version; the [envelope schema](../../contracts/rio-audio-output.schema.json)
+owns authentication, readiness, receipts, terminals and heartbeat messages. The
+existing tool handshake version remains independent of the media version.
 
-#### Binary Frame Notes (non-authoritative)
+Rio waits for Core readiness and its connection identity before beginning an
+output. Begin sequences are consecutive within that connection. Data offsets
+advance by accepted source samples; Final seals the current owner. A captured
+RetireThrough cutoff retires earlier owners without targeting a successor, while
+Abort addresses one owner. Old shaped owner operations have no effect; malformed
+frames, future sequence gaps and invalid current-owner offsets close media.
+Core final receipt acknowledges queuing, while a terminal reports drained or an
+abort reason. Neither a successful send nor final receipt proves playback.
 
-Audio frames use a fixed header followed by PCM16 payload. Implementation details are maintained in code and may evolve independently from prose docs:
-- Core audio receiver path: `crates/kiki-runtime/src/runtime/ws_audio_task.rs`
-- Binary frame decoder: `crates/kiki-runtime/src/runtime/ws_connection.rs` (`handle_inbound_binary`)
-- Rio sender path: `rio/src/coordinator/coordinator.ts`
-
-Quick reference (non-authoritative):
-
-| Offset | Size | Meaning |
-|--------|------|---------|
-| 0 | 1 byte | Message type (`0x01` for `audio_data`) |
-| 1 | 4 bytes | Sample rate (`u32`, little-endian; currently `24000`) |
-| 5 | 1 byte | Flags (bit 0 = `is_final`, bits 1-7 reserved) |
-| 6.. | N bytes | PCM16 mono payload (little-endian) |
-
-Treat this table as a convenience only; code and contracts are authoritative.
-
-**Example Frame (Hex):**
-```
-01 C0 5D 00 00 01  [PCM16 BYTES...]
-│  │           │
-│  │           └─ Flags: 0x01 (is_final=true)
-│  └─ Sample rate: 0x00005DC0 = 24000 (u32 LE)
-└─ Message type: 0x01 (audio_data)
-```
+Both peers send an application ping every two seconds when no ping is outstanding.
+Only the matching nonce and connection identity satisfy it within five seconds.
+Setup expires after ten seconds. A setup or heartbeat timeout closes the incarnation; unconfirmed deliveries resolve as transport lost.
+The separate control connection cannot renew media liveness.
 
 ## SSE State Streaming
 
@@ -263,7 +249,7 @@ The Core provides a high-efficiency state and telemetry stream using Server-Sent
 |---------|----------|------|---------|
 | **Control IPC** | WebSocket | 7200 | JSON-only: command execution, transcripts, status, capability mirror |
 | **State Stream**| SSE | 7201 | Unidirectional high-frequency state updates |
-| **Audio IPC** | WebSocket | 7202 | Binary-only: dedicated Rio-to-Core audio frames (independent read loop) |
+| **Audio IPC** | WebSocket | 7202 | Owned binary audio and bidirectional media notifications (independent read loop) |
 
 ### SSE Endpoint: `GET /v1/stream`
 
@@ -421,24 +407,12 @@ the TCP connection.
 
 ### Audio WebSocket Authentication (Port 7202)
 
-The Core audio WS on port `7202` authenticates via the **first inbound text
-frame**, which must be a `rio_audio` handshake envelope carrying `auth_token`
-(mirroring the control-socket handshake on port 7200):
-
-```json
-{
-  "type": "handshake",
-  "version": "0.1.0",
-  "role": "rio_audio",
-  "auth_token": "<token>"
-}
-```
-
-After a successful handshake the channel is binary-only and does not carry a
-`shutdown` envelope. On auth-handshake failure (missing/invalid token,
-mismatched version, malformed frame) the Core sends a graceful WebSocket
-Close frame and drops the connection — Rio's audio socket close handler
-retries through the audio backoff, subordinate to the control socket.
+The first inbound text frame is the media handshake defined by the
+[envelope schema](../../contracts/rio-audio-output.schema.json). It includes the
+existing tool-contract version, the `rio_audio` role and media version; the token
+is required when Core is configured with one. After authentication Core sends
+`audio_ready`. Authentication or version failure closes the media connection;
+Rio retries through audio backoff while control remains connected.
 
 > Rio's cloud-speech audio endpoint (`ws://localhost:8080/audio`) is a
 > **separate** server inside Rio and is not part of the Core↔Rio IPC — it
@@ -529,7 +503,7 @@ in `rio/tests/e2e/README.md`.
 
 ## Invariants & Edge Cases
 
-- **Ports**: The Rust Core listens on a control WS port (default `7200`, JSON-only; override via `core.ws-port` / `CORE_WS_PORT`), an HTTP/SSE port (default `7201`; override via `core.http-port` / `CORE_HTTP_PORT`), and an audio WS port (default `7202`, binary-only; override via `core.audio-ws-port` / `CORE_AUDIO_WS_PORT`). All three ports are resolved once at bootstrap into a single `NetworkConfig` snapshot.
+- **Ports**: The Rust Core listens on a control WS port (default `7200`, JSON-only; override via `core.ws-port` / `CORE_WS_PORT`), an HTTP/SSE port (default `7201`; override via `core.http-port` / `CORE_HTTP_PORT`), and an audio WS port (default `7202`, owned binary operations and JSON notifications; override via `core.audio-ws-port` / `CORE_AUDIO_WS_PORT`). All three ports are resolved once at bootstrap into a single `NetworkConfig` snapshot.
 - **Trace Correlation**: All request-response pairs MUST share the same `trace_id`.
 - **Reconnect Behavior**: Rio uses exponential backoff (3s base → 30s ceiling, 1.5× growth) for transient disconnects, and latches permanently on fatal shutdown reasons.
 - **Port Conflicts**: If the configured control WS port is occupied, the Core will log an error and exit; it does not automatically hunt for open ports to ensure predictability.

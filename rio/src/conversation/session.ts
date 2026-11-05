@@ -151,6 +151,7 @@ export interface ConversationObserver {
   health?: (ready: boolean, terminalReason?: string) => void;
   done?: () => void;
   inputEnded?: (submitted: boolean) => void;
+  interruption?: (key: string) => void;
 }
 
 /** One conversation owner. No command replay, even after timeout or reconnection. */
@@ -161,6 +162,8 @@ export class ConversationSession {
   private legacyReplacements = 0;
   private generation = 0;
   private interruption = 0;
+  private readonly interruptionKeys = new Set<string>();
+  private pressInterruptionKey: string | null = null;
   private calls = new Set<string>();
   private pending = new Set<() => void>();
   private pressed = false;
@@ -1499,14 +1502,19 @@ export class ConversationSession {
       this.pressed &&
       (this.hasAudio || this.provider?.capabilities.media === "native");
     this.resetPress();
-    this.interrupt();
+    this.interrupt(this.pressInterruptionKey ?? undefined);
+    this.pressInterruptionKey = null;
     if (abandon) this.provider?.abortInput();
   }
-  press(context: ProviderContext): boolean {
+  press(
+    context: ProviderContext,
+    interruptionKey: string = randomUUID(),
+  ): boolean {
     if (this.pressed || this.provider?.getStatus().state !== "connected")
       return false;
-    this.interrupt();
+    if (!this.interrupt(interruptionKey)) return false;
     if (this.provider?.getStatus().state !== "connected") return false;
+    this.pressInterruptionKey = interruptionKey;
     this.pressed = true;
     this.hasAudio = false;
     this.updateContext(context);
@@ -1525,15 +1533,19 @@ export class ConversationSession {
     const submit =
       this.hasAudio || this.provider?.capabilities.media === "native";
     this.resetPress(submit);
+    this.pressInterruptionKey = null;
     if (submit) this.provider?.submitTurn();
     return submit;
   }
-  interrupt(): void {
+  interrupt(key: string = randomUUID()): boolean {
+    if (this.interruptionKeys.has(key)) return false;
+    this.interruptionKeys.add(key);
+    this.observer.interruption?.(key);
     if (this.nativeOperation) {
       this.abortNativeInput(this.nativeOperation, "INTERRUPTED");
       if (this.nativeOperation)
         void this.retireNativeResponse(this.nativeOperation, "INTERRUPTED");
-      return;
+      return true;
     }
     ++this.interruption;
     if (
@@ -1541,6 +1553,7 @@ export class ConversationSession {
       this.provider.capabilities.interruption !== "unsupported"
     )
       this.provider.interrupt();
+    return true;
   }
   private resetPress(submitted = false): void {
     const wasPressed = this.pressed;

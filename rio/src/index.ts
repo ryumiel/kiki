@@ -37,9 +37,12 @@ let provider =
 let gateway: NativeGateway | null = null;
 const pcmOutput =
   cloudSource === "legacy"
-    ? new PcmOutput((bytes, final) =>
-        coordinator?.sendAudioResponseBinary(bytes, 24000, final),
-      )
+    ? new PcmOutput({
+        begin: (token) => coordinator?.beginAudio(token) ?? false,
+        data: (token, bytes) => coordinator?.appendAudio(token, bytes),
+        final: (token) => coordinator?.finishAudio(token),
+        abort: (token, reason) => coordinator?.abortAudio(token, reason),
+      })
     : null;
 let fallback = false;
 const conversation = new ConversationSession(
@@ -79,7 +82,6 @@ const conversation = new ConversationSession(
           terminalReason ?? (ready ? "provider_ready" : "provider_unavailable"),
         );
       } else if (!ready) {
-        pcmOutput?.reset();
         fallback = false;
         coordinator?.sendRioStatus("idle");
         coordinator?.sendTranscript(
@@ -98,9 +100,11 @@ const conversation = new ConversationSession(
         gateway?.refreshStatus("response_done");
         return;
       }
-      pcmOutput?.reset();
       if (!conversation.isPressed() && !conversation.isResponding())
         coordinator?.sendRioStatus("idle");
+    },
+    interruption: (key) => {
+      coordinator?.retireAudio(key);
     },
     inputEnded: (submitted) => {
       if (cloudSource === "native_client") return;
@@ -122,13 +126,17 @@ if (nativePaths)
   );
 
 // PCM is optional media transport; a native endpoint keeps its media locally.
-if (cloudSource === "legacy")
-  provider?.pcm?.onAudio((base64) => {
+if (cloudSource === "legacy") {
+  provider?.pcm?.onRequest((token) => pcmOutput?.request(token));
+  provider?.pcm?.onAudio((base64, token) => {
     coordinator?.sendRioStatus("responding");
-    pcmOutput?.append(Buffer.from(base64, "base64"));
+    pcmOutput?.append(token, Buffer.from(base64, "base64"));
   });
-if (cloudSource === "legacy")
-  provider?.pcm?.onAudioDone(() => pcmOutput?.finish());
+  provider?.pcm?.onAudioDone((token) => pcmOutput?.finish(token));
+  provider?.pcm?.onGenerationDone((token, outcome) =>
+    pcmOutput?.generationDone(token, outcome),
+  );
+}
 coordinator?.onConnectionChanged((ready) => {
   // A replacement control connection requires a new authoritative baseline.
   stateClient?.disconnect();
@@ -155,7 +163,7 @@ function startLocalAudioServer() {
   return startAudioServer({
     port: Number(process.env.AUDIO_WS_PORT ?? "8080"),
     token: ipcToken,
-    onStart: (channel) => {
+    onStart: (channel, identity) => {
       if (
         !provider?.pcm ||
         (!channel?.is_fallback && channel?.recipient_type !== "SystemAgent")
@@ -170,12 +178,19 @@ function startLocalAudioServer() {
       )
         return false;
       if (
-        conversation.press({
-          channel,
-          state: stateClient
-            ? buildStateContextPrompt(stateClient.getState())
-            : "",
-        })
+        conversation.press(
+          {
+            channel,
+            state: stateClient
+              ? buildStateContextPrompt(stateClient.getState())
+              : "",
+          },
+          identity === null || identity === undefined
+            ? undefined
+            : typeof identity.sessionId === "number"
+              ? `number:${identity.sessionId}:${identity.pttStartMs}`
+              : `string:${identity.sessionId}`,
+        )
       ) {
         fallback = channel?.is_fallback === true;
         coordinator?.sendRioStatus("listening");
@@ -183,7 +198,9 @@ function startLocalAudioServer() {
       }
       return false;
     },
-    onEnd: () => conversation.cancelInput(),
+    onEnd: () => {
+      if (conversation.isPressed()) conversation.cancelInput();
+    },
     onAudio: (audio, channel, final) => {
       if (!conversation.isPressed()) return;
       if (channel?.is_fallback && !fallback) return;

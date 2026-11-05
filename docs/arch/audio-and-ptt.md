@@ -25,7 +25,8 @@ on demand). All lanes mix through a single CPAL output stream.
   into an unbounded `VecDeque` (no backpressure from the output device; only brief
   mutex contention with the drain thread). The drain thread reads from that `VecDeque`
   and feeds the SPSC `HeapRb` ring buffer with backpressure: it parks (via
-  `park_timeout(5ms)`) when the ring buffer is full, ensuring zero sample drops. The CPAL
+  `park_timeout(5ms)`) when the ring buffer is full. A stalled delivery eventually
+  terminates rather than waiting indefinitely. The CPAL
   callback reads from the SPSC consumer via `try_pop()` — zero mutex acquisitions on the
   hot path. `SincFixedIn<f64>` resampling is configured only when `device_rate != 24_000`;
   a bypass path avoids resampling overhead on native-24 kHz devices. Params: sinc_len 256,
@@ -33,16 +34,16 @@ on demand). All lanes mix through a single CPAL output stream.
   samples (~1s at 48 kHz; actual duration depends on the output device rate); the drain
   thread paces delivery so a larger buffer is not needed. `log::warn` fires when the pending
   `VecDeque` exceeds ~3 seconds of device-rate samples, which surfaces a stalled output device.
-- **Flush**: an `AtomicBool` flag is set by the writer (Release ordering) before it clears
-  the `VecDeque`. The drain thread and the CPAL callback both check it (Acquire ordering)
-  to coordinate a clean flush without races.
+- **Ownership**: Rio samples retain their owner through the resampler, pending queue,
+  drain batch and ring. Retirement invalidates only the captured owners; the callback
+  checks ownership before selecting each sample. A sample already selected for a device
+  buffer can still sound after retirement.
 - **SFX / System lanes**: pre-resampled at load time; these lanes use direct SPSC push
   (no drain thread). The CPAL callback hot-path is a pure sum+volume+clamp with no
   resampling and no mutex acquisition.
 - Volume stored per lane in `AtomicU32` using `f32::to_bits()` for lock-free reads in the
   callback.
-- `finish(Rio)` drains the leftover chunk with zero-pad and resets the resampler;
-  `finish(Sfx/System)` is a no-op.
+- Final pads the open owner's leftover resampler chunk and seals its delivery.
 - Mixer state is held in `Mutex<RioWriteState>` (writer side); the CPAL callback reads
   from lock-free SPSC `HeapRb` ring buffers — one per lane — with no mutex acquisition on
   the hot path.
@@ -68,31 +69,27 @@ Audio capture uses a three-tier config negotiation: exact 24 kHz mono f32 → an
 - `cpal::SupportedStreamConfig::sample_rate()` returns `u32` directly (not a tuple `.0`).
 - Code: `crates/kiki-runtime/src/audio/capture.rs`
 
-### 3. Binary Audio Frame Protocol
+### 3. Audio Transport and Playback Lifecycle
 
-Audio is transmitted as binary WebSocket frames with a 6-byte fixed header:
-`msg_type u8 | sample_rate u32 LE | flags u8` followed by raw PCM16 LE payload.
+Capture uses the existing binary uplink described in [Desktop-Rio Audio IPC](../ipc/desktop-rio-audio.md).
+The dedicated Core-Rio media connection carries identified output operations and
+bidirectional notifications; its version and ordering are described in
+[Core-Rio IPC](../ipc/core-rio.md).
 
-- Non-audio messages (tool_request, transcript, health, overlay, agent_status) remain JSON
-  text frames — the binary protocol is audio-only.
-- **Path A (uplink)**: first frame is JSON `{"type":"ptt_start","ptt_channel":...}`, subsequent
-  frames are binary (`MSG_TYPE_AUDIO_CAPTURE = 0x02`). `ptt_channel` is sent once, not
-  repeated.
-- **Path B (downlink)**: all Rio audio frames are binary (`MSG_TYPE_AUDIO_DATA = 0x01`),
-  sent on a dedicated audio WebSocket (port 7202) to eliminate head-of-line blocking
-  with control messages on :7200. See [ADR-013](../adr/core-rio-audio-transport.md).
-- xAI delivers audio as base64; conversion to raw bytes happens once at the rio
-  coordinator boundary (`Buffer.from(audio, 'base64')`). Core receives raw binary.
-- The `ws` Node library auto-detects `Buffer` type and sends as a binary frame; no explicit
-  `{binary: true}` flag needed.
-- `Message::Binary` handler in Rust must appear **before** the `_ => {}` catch-all in the
-  match arms, or binary frames are silently dropped.
-- `isJsonBuffer()` heuristic: first byte `0x7b` (`{`) or `0x5b` (`[`) → JSON; otherwise
-  binary audio. This heuristic is only relevant for the Runtime-Rio audio path on :8080;
-  the Core-Rio audio path uses a dedicated :7202 connection (binary-only, no heuristic needed).
-- Code: `rio/src/transport/binary-audio.ts`, `rio/src/transport/audio-ws.ts`,
-  `crates/kiki-runtime/src/bridge/stream.rs`
-- IPC doc: `../ipc/desktop-rio-audio.md`
+Each provider request owns a delivery. Provider generation completion, sender
+Final submission, Core final receipt and callback-consumed drain are separate
+transitions. A successful send or final receipt does not prove playback. A new
+pilot interruption captures a cutoff once and retires queued prior speech through
+that cutoff; repeated notification of the same interruption cannot retire a
+successor. An exact incomplete abort affects only its owner. A sealed predecessor
+may continue draining while a successor is generated. Samples already selected for
+a device buffer before retirement may still sound; physical driver output cannot
+be retracted.
+
+The playback data callback performs bounded owner checks without Kiki locks,
+allocation, logging, networking or waits. Native output faults use a separate
+bounded publication path; the narrow overflow exception is described in the
+[mixer implementation](../../crates/kiki-runtime/audio-mixer.md).
 
 ### 4. xAI Audio Pipeline and PTT Lifecycle
 
@@ -190,9 +187,8 @@ The playback path resamples 24 kHz audio to the device's native rate using `Sinc
 480-sample chunks with a leftover buffer for partial chunks. Resampling is performed on the
 writer side (before the intermediate `VecDeque` push), not inside the CPAL callback.
 
-- `flush()` and `stop()` must clear `leftover_buffer` alongside other cleanup. The flush
-  `AtomicBool` is set (Release) by the writer **before** clearing the `VecDeque`; the drain
-  thread and CPAL callback check it (Acquire) to drain without races.
+- The open owner retains its resampler remainder. Final pads and seals that owner;
+  exact abort discards only its remainder and invalidates its queued samples.
 - Base64 PCM16 decoding: decode to bytes, parse `i16` via `from_le_bytes` per 2-byte chunk,
   convert to f32 as `sample as f32 / 32768.0`.
 - Rio lane: resampled f32 samples land in an unbounded `VecDeque`; the `rio-audio-drain`
@@ -280,7 +276,7 @@ Counters cover input/output sample totals, write/resample duration and writer
 mutex wait, device callback cadence, consumed samples, empty pops, and shared
 pending, drain-local and ring occupancy. Queue snapshots are approximate and
 can span concurrent transfers. Counts are lifetime totals per mixer instance;
-provider response identity is not carried by the existing binary audio format.
+the owned transport identifies deliveries separately from these lifetime counters.
 
 `empty_samples` includes normal idle silence. `open_delivery_empty_samples`
 counts empty pops after PCM begins and before a sender final or flush closes the
@@ -295,7 +291,7 @@ These observations distinguish slow provider delivery, local transport loss,
 writer/drain scheduling, backlog and callback/device stalls. They do not establish
 physical audibility downstream of a virtual output device. This instrumentation
 does not introduce prebuffering or change cancellation, resampling, queue limits
-or the existing flush algorithm.
+or queue limits.
 
 
 ## xAI Configured Session Readiness

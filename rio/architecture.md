@@ -168,8 +168,13 @@ response IDs. Grok serializes continuation until the proposing response and all 
 finish. PTT interruption waits for response termination before another response-create; a
 missing `response.done` at the 30 s response deadline recycles the provider connection and
 discards the pending utterance. Grok advertises local suppression, sends no `response.cancel`,
-and queues the next turn until `response.done`. Interruption suppresses subsequent old-response events; it does not truncate PCM
-already queued in Core playback. Native playback interruption belongs to the native adapter.
+and queues the next turn until `response.done`. Each response.create, including a tool
+continuation, receives a request token before submission. Accepted provider response IDs
+bind media and generation callbacks to that token; missing and stale IDs do not mutate
+output. The generation terminal is delivered before starting a queued response, while
+aggregate busy/idle remains provider-processing status. Interruption captures the prior
+output cutoff once per input identity, suppresses old provider events and retires queued
+Core speech through that cutoff. Native playback interruption belongs to the native adapter.
 Abandoning a partial PCM utterance (deadline, capture disconnect or Core disconnect)
 uses the distinct provider input-abort operation. Grok cannot clear its input buffer,
 so it recycles the connection and rejects new input until reconnection; no abandoned
@@ -189,7 +194,10 @@ are updated at PTT or text-turn boundaries, rather than on each telemetry frame.
 
 A completed tool can still return an executed result after interruption, but
 cannot start a new spoken continuation for the interrupted turn. Provider disconnect or shutdown
-settles pending deliveries even when no UI consumes events.
+settles pending deliveries even when no UI consumes events. PCM with no trustworthy
+audio-final aborts its exact owner as incomplete; a completed response with no PCM seals
+an empty output. Submission, Core final receipt and drain remain distinct from provider
+generation completion; see [audio lifecycle](../docs/arch/audio-and-ptt.md).
 
 Duplicate suppression is in-memory and bounded: 1,024 provider call IDs per logical provider
 attachment, and 32 pending tools. At the call-ID limit the session closes instead of evicting

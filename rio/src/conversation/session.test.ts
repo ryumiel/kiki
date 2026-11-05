@@ -333,3 +333,15 @@ it("a throwing operation retirement hook cannot skip End cleanup or allow fresh 
     await session.startNative(new DeterministicProvider(true), true),
   ).toBeNull();
 });
+
+it("deduplicates the same input interruption without interrupting a successor", async () => {
+  const { session, provider } = await setup(undefined, false);
+  const interrupt = vi.spyOn(provider, "interrupt");
+  expect(session.interrupt("input-a")).toBe(true);
+  expect(session.interrupt("input-b")).toBe(true);
+  expect(session.interrupt("input-a")).toBe(false);
+  expect(interrupt).toHaveBeenCalledTimes(2);
+  expect(session.press({ channel: null }, "input-a")).toBe(false);
+  expect(session.press({ channel: null }, "input-c")).toBe(true);
+  expect(interrupt).toHaveBeenCalledTimes(3);
+});

@@ -398,7 +398,13 @@ vi.mock("./conversation/config", async () => {
       // PCM interruption suppresses output without inventing response completion.
       provider.interrupt = () => {};
       return Object.assign(provider, {
-        pcm: { append: vi.fn(), onAudio: vi.fn(), onAudioDone: vi.fn() },
+        pcm: {
+          append: vi.fn(),
+          onRequest: vi.fn(),
+          onAudio: vi.fn(),
+          onAudioDone: vi.fn(),
+          onGenerationDone: vi.fn(),
+        },
       });
     },
   };
@@ -407,6 +413,7 @@ vi.mock("./coordinator/coordinator", () => ({
   RioCoordinator: class {
     sendRioStatus = fixture.status;
     sendTranscript = vi.fn();
+    retireAudio = vi.fn();
     onConnectionChanged = vi.fn();
     onFatalLatch = vi.fn();
     connectToCore = vi.fn(async () => {});
@@ -423,6 +430,7 @@ vi.mock("./core/state-client", () => ({
 }));
 vi.mock("./transport/token", () => ({ loadIpcToken: () => "fixture-only" }));
 vi.mock("./transport/audio-ws", () => ({
+  getSessionContext: () => ({ sessionId: null, pttStartMs: null }),
   startAudioServer: (options: NonNullable<typeof fixture.audio>) => {
     fixture.audio = options;
     return { clients: new Set(), close: vi.fn() };
@@ -451,7 +459,7 @@ it("empty final audio remains idle, while a nonempty turn enters processing", as
   const channel = { recipient_type: "SystemAgent" } as NonNullable<
     Parameters<NonNullable<typeof audio.onStart>>[0]
   >;
-  await vi.waitFor(() => expect(audio.onStart?.(channel)).toBe(true));
+  await vi.waitFor(() => expect(audio.onStart?.(channel, null)).toBe(true));
   audio.onAudio!(Buffer.alloc(0), channel, true);
   expect(fixture.submit).not.toHaveBeenCalled();
   expect(fixture.status.mock.calls.map(([status]) => status)).toEqual([
@@ -459,7 +467,7 @@ it("empty final audio remains idle, while a nonempty turn enters processing", as
     "idle",
   ]);
   fixture.status.mockClear();
-  expect(audio.onStart?.(channel)).toBe(true);
+  expect(audio.onStart?.(channel, null)).toBe(true);
   audio.onAudio!(Buffer.from([1, 2]), channel, true);
   expect(fixture.submit).toHaveBeenCalledTimes(1);
   expect(fixture.status.mock.calls.map(([status]) => status)).toEqual([
@@ -474,7 +482,7 @@ it("queued response completion preserves processing until the provider is idle",
   const channel = { recipient_type: "SystemAgent" } as NonNullable<
     Parameters<NonNullable<typeof audio.onStart>>[0]
   >;
-  await vi.waitFor(() => expect(audio.onStart?.(channel)).toBe(true));
+  await vi.waitFor(() => expect(audio.onStart?.(channel, null)).toBe(true));
   audio.onAudio!(Buffer.from([1, 2]), channel, true);
   expect(fixture.status).toHaveBeenLastCalledWith("processing");
   fixture.status.mockClear();

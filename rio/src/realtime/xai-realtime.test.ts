@@ -190,26 +190,45 @@ describe("XaiRealtimeClient", () => {
   describe("event handlers", () => {
     it("routes response.output_audio.delta to audioCallback", () => {
       const { client } = createConnectedClient();
+      client.commitAndRespond();
+      asInternals(client).handleMessage(
+        JSON.stringify({
+          type: "response.created",
+          response: { id: "fixture" },
+        }),
+      );
       const audioCallback = vi.fn();
       client.onAudio(audioCallback);
 
       asInternals(client).handleMessage(
         JSON.stringify({
+          response_id: "fixture",
           type: "response.output_audio.delta",
-          delta: "SGVsbG8=",
+          delta: "AQIDBA==",
         }),
       );
 
-      expect(audioCallback).toHaveBeenCalledWith("SGVsbG8=");
+      expect(audioCallback).toHaveBeenCalledWith(
+        "AQIDBA==",
+        expect.any(String),
+      );
     });
 
     it("routes response.output_audio.done to audioDoneCallback", () => {
       const { client } = createConnectedClient();
+      client.commitAndRespond();
+      asInternals(client).handleMessage(
+        JSON.stringify({
+          type: "response.created",
+          response: { id: "fixture" },
+        }),
+      );
       const audioDoneCallback = vi.fn();
       client.onAudioDone(audioDoneCallback);
 
       asInternals(client).handleMessage(
         JSON.stringify({
+          response_id: "fixture",
           type: "response.output_audio.done",
         }),
       );
@@ -219,11 +238,19 @@ describe("XaiRealtimeClient", () => {
 
     it("routes response.output_audio_transcript.delta to responseTextCallback", () => {
       const { client } = createConnectedClient();
+      client.commitAndRespond();
+      asInternals(client).handleMessage(
+        JSON.stringify({
+          type: "response.created",
+          response: { id: "fixture" },
+        }),
+      );
       const responseTextCallback = vi.fn();
       client.onResponseText(responseTextCallback);
 
       asInternals(client).handleMessage(
         JSON.stringify({
+          response_id: "fixture",
           type: "response.output_audio_transcript.delta",
           delta: "Hello",
         }),
@@ -234,11 +261,19 @@ describe("XaiRealtimeClient", () => {
 
     it("routes response.output_audio_transcript.done to responseTextCallback with isFinal", () => {
       const { client } = createConnectedClient();
+      client.commitAndRespond();
+      asInternals(client).handleMessage(
+        JSON.stringify({
+          type: "response.created",
+          response: { id: "fixture" },
+        }),
+      );
       const responseTextCallback = vi.fn();
       client.onResponseText(responseTextCallback);
 
       asInternals(client).handleMessage(
         JSON.stringify({
+          response_id: "fixture",
           type: "response.output_audio_transcript.done",
           text: "Hello world",
         }),
@@ -249,11 +284,19 @@ describe("XaiRealtimeClient", () => {
 
     it("handles response.output_audio_transcript.done with undefined text (xAI omits field)", () => {
       const { client } = createConnectedClient();
+      client.commitAndRespond();
+      asInternals(client).handleMessage(
+        JSON.stringify({
+          type: "response.created",
+          response: { id: "fixture" },
+        }),
+      );
       const responseTextCallback = vi.fn();
       client.onResponseText(responseTextCallback);
 
       asInternals(client).handleMessage(
         JSON.stringify({
+          response_id: "fixture",
           type: "response.output_audio_transcript.done",
         }),
       );
@@ -392,6 +435,14 @@ describe("XaiRealtimeClient", () => {
   describe("function calls", () => {
     it("handles response.function_call_arguments.done and sends result", async () => {
       const { client, mockSend } = createConnectedClient();
+      client.commitAndRespond();
+      asInternals(client).handleMessage(
+        JSON.stringify({
+          type: "response.created",
+          response: { id: "fixture" },
+        }),
+      );
+      mockSend.mockClear();
       const functionCallCallback = vi
         .fn()
         .mockResolvedValue("Function executed successfully");
@@ -400,6 +451,7 @@ describe("XaiRealtimeClient", () => {
       asInternals(client).handleMessage(
         JSON.stringify({
           type: "response.function_call_arguments.done",
+          response_id: "fixture",
           name: "execute_comm",
           call_id: "call_123",
           arguments: JSON.stringify({ intent: "COMMS.TANKER_REQUEST_REFUEL" }),
@@ -414,6 +466,12 @@ describe("XaiRealtimeClient", () => {
         "call_123",
       );
 
+      asInternals(client).handleMessage(
+        JSON.stringify({
+          type: "response.done",
+          response: { id: "fixture", status: "completed" },
+        }),
+      );
       expect(mockSend).toHaveBeenCalledTimes(2);
       const createItem = JSON.parse(mockSend.mock.calls[0][0]);
       expect(createItem.type).toBe("conversation.item.create");
