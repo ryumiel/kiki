@@ -10,6 +10,8 @@ import { buildChannelSystemPrompt } from "../transport/audio-ws";
 import { ReconnectBackoff } from "../transport/reconnect-backoff";
 import { classifyConnectionFailure } from "./connection-error";
 
+import { ResponseWatchdog } from "./response-watchdog";
+
 const log = createLogger("rio:xai-realtime");
 
 export interface XaiRealtimeConfig {
@@ -120,7 +122,14 @@ export class XaiRealtimeClient {
   private lastError: string | null = null;
   private isResponding = false;
   private pendingCommit = false;
-  private responseTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly responseWatchdog = new ResponseWatchdog(
+    (record) => {
+      if (String(record.reason).endsWith("_timeout"))
+        log.warn(record, "Voice response diagnostics");
+      else log.info(record, "Voice response diagnostics");
+    },
+    () => this.recycleConnection(),
+  );
   private cancelConnect: ((error: Error) => void) | null = null;
 
   private transcriptCallback: TranscriptCallback | null = null;
@@ -498,14 +507,22 @@ export class XaiRealtimeClient {
     try {
       const event = JSON.parse(data) as Record<string, unknown>;
       const eventType = event.type as string;
+      const nested = event.response;
+      const rawResponseId =
+        event.response_id ??
+        (nested && typeof nested === "object"
+          ? (nested as Record<string, unknown>).id
+          : undefined);
       const responseId =
-        typeof event.response_id === "string"
-          ? event.response_id
-          : (event.response as { id?: string } | undefined)?.id;
+        typeof rawResponseId === "string" &&
+        rawResponseId.length > 0 &&
+        rawResponseId.length <= 256
+          ? rawResponseId
+          : undefined;
       if (eventType === "response.created") {
         if (responseId && this.retiredResponses.has(responseId)) return;
-        this.activeResponseId = responseId ?? null;
-        this.isResponding = true;
+        if (this.responseWatchdog.bind(responseId))
+          this.activeResponseId = responseId ?? null;
         return;
       }
       if (
@@ -514,6 +531,24 @@ export class XaiRealtimeClient {
           (responseId && this.retiredResponses.has(responseId)))
       )
         return;
+
+      if (
+        responseId &&
+        this.activeResponseId &&
+        responseId !== this.activeResponseId
+      )
+        return;
+      if (
+        eventType.startsWith("response.") &&
+        this.responseWatchdog.hasRequest
+      ) {
+        if (responseId && !this.responseWatchdog.accepts(responseId)) return;
+        if (
+          eventType === "response.done" &&
+          !this.responseWatchdog.accepts(responseId)
+        )
+          return;
+      }
 
       switch (eventType) {
         case "session.created":
@@ -537,14 +572,43 @@ export class XaiRealtimeClient {
           break;
 
         case "response.function_call_arguments.done":
+          if (
+            typeof event.call_id === "string" &&
+            event.call_id.length > 0 &&
+            event.call_id.length <= 256 &&
+            this.functionCallCallback !== null &&
+            !this.calls.has(event.call_id) &&
+            typeof event.name === "string" &&
+            typeof event.arguments === "string"
+          ) {
+            try {
+              const args: unknown = JSON.parse(event.arguments);
+              if (args && typeof args === "object" && !Array.isArray(args))
+                this.responseWatchdog.progress(responseId);
+            } catch {
+              /* Malformed arguments are handled by the normal dispatch path. */
+            }
+          }
           this.handleFunctionCall(event);
           break;
 
-        case "response.output_audio.delta":
+        case "response.output_audio.delta": {
+          const audio = event.delta;
+          if (
+            typeof audio === "string" &&
+            audio.length > 0 &&
+            audio.length % 4 === 0 &&
+            /^[A-Za-z0-9+/]*={0,2}$/.test(audio)
+          ) {
+            const bytes = Buffer.from(audio, "base64").length;
+            if (bytes > 0 && bytes % 2 === 0)
+              this.responseWatchdog.progress(responseId, bytes);
+          }
           if (this.audioCallback) {
             this.audioCallback(event.delta as string);
           }
           break;
+        }
 
         case "response.output_audio.done":
           log.info("Audio response complete");
@@ -554,6 +618,8 @@ export class XaiRealtimeClient {
           break;
 
         case "response.output_audio_transcript.delta":
+          if (typeof event.delta === "string" && event.delta.trim().length > 0)
+            this.responseWatchdog.progress(responseId);
           if (this.responseTextCallback) {
             this.responseTextCallback(event.delta as string, false);
           }
@@ -570,15 +636,15 @@ export class XaiRealtimeClient {
           break;
 
         case "response.done": {
-          this.clearResponseTimer();
+          this.responseWatchdog.finish("response_done");
           this.cancelling = false;
           const responseDone = event as ResponseDoneEvent;
           log.info(
             { status: responseDone.response?.status ?? "unknown" },
             "response.done",
           );
-          if (this.activeResponseId)
-            this.retiredResponses.add(this.activeResponseId);
+          const retiredId = this.activeResponseId ?? responseId;
+          if (retiredId) this.retiredResponses.add(retiredId);
           this.activeResponseId = null;
           if (this.retiredResponses.size > 128) {
             this.recycleConnection();
@@ -719,8 +785,11 @@ export class XaiRealtimeClient {
     this.pendingText = null;
     this.pendingContinuation = false;
     // xAI does not support wire cancellation. Suppress subsequent output locally
-    // and serialize the next turn after response.done. Keep the normal deadline.
-    if (this.isResponding) this.cancelling = true;
+    // and serialize the next turn after response.done, with bounded retirement.
+    if (this.isResponding) {
+      this.cancelling = true;
+      this.responseWatchdog.cancel();
+    }
   }
 
   sendAudio(audioBase64: string): void {
@@ -735,13 +804,7 @@ export class XaiRealtimeClient {
   }
 
   private startResponseTimer(): void {
-    this.clearResponseTimer();
-    this.responseTimer = setTimeout(() => {
-      log.warn("Response timeout (30s) - recycling provider connection");
-      // Never create a second response while the server may still be producing
-      // the first one. Drop queued turns and recover on a fresh connection.
-      this.recycleConnection();
-    }, 30000);
+    this.responseWatchdog.start(this.generation);
   }
 
   abortInput(): void {
@@ -764,10 +827,7 @@ export class XaiRealtimeClient {
   }
 
   private clearResponseTimer(): void {
-    if (this.responseTimer !== null) {
-      clearTimeout(this.responseTimer);
-      this.responseTimer = null;
-    }
+    this.responseWatchdog.finish("reset");
   }
 
   private forceResetResponseState(): void {

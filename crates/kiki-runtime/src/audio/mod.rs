@@ -7,6 +7,8 @@ pub mod devices;
 #[cfg(feature = "audio-hardware")]
 pub mod mixer;
 #[cfg(feature = "audio-hardware")]
+mod playback_diagnostics;
+#[cfg(feature = "audio-hardware")]
 pub mod sfx;
 
 #[cfg(not(feature = "audio-hardware"))]

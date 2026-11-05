@@ -34,7 +34,9 @@ impl MixerHandle {
 
 impl AudioPlaybackSink for MixerHandle {
     fn write_samples(&self, pcm16_bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+        let waiting = std::time::Instant::now();
         let mut state = self.state.lock();
+        state.record_lock_wait(waiting.elapsed().as_micros() as u64);
         state.write_samples(pcm16_bytes)
     }
 

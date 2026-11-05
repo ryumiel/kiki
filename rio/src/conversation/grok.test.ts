@@ -38,6 +38,16 @@ import { GrokProvider } from "./grok";
 import { ConversationSession } from "./session";
 
 let session: ConversationSession;
+let completionSequence = 0;
+function completeResponse(socket: (typeof sockets)[number]): void {
+  const response = { id: `fixture-response-${++completionSequence}` };
+  socket.emit(
+    "message",
+    JSON.stringify({ type: "response.created", response }),
+  );
+  socket.emit("message", JSON.stringify({ type: "response.done", response }));
+}
+
 afterEach(async () => {
   await session?.close();
   sockets.length = 0;
@@ -168,7 +178,7 @@ describe("Grok adapter through shared conversation dispatch", () => {
     for (let i = 0; i < 20; i++)
       session.updateState(`responding snapshot ${i}`);
     expect(updates()).toHaveLength(1);
-    socket.emit("message", JSON.stringify({ type: "response.done" }));
+    completeResponse(socket);
     session.submitText("next turn");
     expect(updates()).toHaveLength(2);
     expect(updates()[1].session.instructions).toContain(
@@ -556,14 +566,14 @@ it("completion observes a queued PCM response before publishing terminal idle", 
   session.press({ channel: null });
   session.appendAudio(Buffer.from("queued"));
   session.release();
-  socket.emit("message", JSON.stringify({ type: "response.done" }));
+  completeResponse(socket);
   expect(states).toEqual([true]);
   expect(
     socket.sent.filter(
       (v) => JSON.parse(v).type === "input_audio_buffer.commit",
     ),
   ).toHaveLength(1);
-  socket.emit("message", JSON.stringify({ type: "response.done" }));
+  completeResponse(socket);
   expect(states).toEqual([true, false]);
 });
 
@@ -691,7 +701,7 @@ it.each([
     }),
   );
   await vi.waitFor(() => expect(core.sendToolRequest).toHaveBeenCalledTimes(1));
-  socket.emit("message", JSON.stringify({ type: "response.done" }));
+  completeResponse(socket);
   expect(busy).toEqual([true]);
   if (interrupted) session.interrupt();
   resolve({ version: CONTRACT_VERSION, executed: true });
@@ -707,7 +717,134 @@ it.each([
   ).toHaveLength(interrupted ? 1 : 2);
   if (!interrupted) {
     expect(busy).toEqual([true]);
-    socket.emit("message", JSON.stringify({ type: "response.done" }));
+    completeResponse(socket);
   }
   expect(busy).toEqual([true, false]);
+});
+
+it("valid current PCM renews inactivity but stale and malformed events do not", async () => {
+  vi.useFakeTimers();
+  session = new ConversationSession({ sendToolRequest: vi.fn() });
+  const connecting = session.replace(
+    GrokProvider.create({ apiKey: "fixture-only" }),
+  );
+  await Promise.resolve();
+  await Promise.resolve();
+  const socket = sockets[0];
+  socket.emit("open");
+  await connecting;
+  session.submitText("count slowly");
+  socket.emit("message", JSON.stringify({ type: "response.done" }));
+  socket.emit(
+    "message",
+    JSON.stringify({
+      type: "response.done",
+      response: { id: "unexpected-before-created" },
+    }),
+  );
+  socket.emit(
+    "message",
+    JSON.stringify({ type: "response.created", response: { id: "current" } }),
+  );
+  const audio = (id: string, delta: string) =>
+    socket.emit(
+      "message",
+      JSON.stringify({
+        type: "response.output_audio.delta",
+        response_id: id,
+        delta,
+      }),
+    );
+  await vi.advanceTimersByTimeAsync(20_000);
+  audio("current", Buffer.alloc(960).toString("base64"));
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(socket.readyState).toBe(1);
+  audio("other", Buffer.alloc(960).toString("base64"));
+  audio("current", "not-valid-base64");
+  socket.emit(
+    "message",
+    JSON.stringify({ type: "response.done", response: { id: "other" } }),
+  );
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(socket.readyState).toBe(3);
+});
+
+it("repeated interruption cannot renew retirement after recent audio progress", async () => {
+  vi.useFakeTimers();
+  session = new ConversationSession({ sendToolRequest: vi.fn() });
+  const grok = GrokProvider.create({ apiKey: "fixture-only" });
+  const connecting = session.replace(grok);
+  await Promise.resolve();
+  await Promise.resolve();
+  const socket = sockets[0];
+  socket.emit("open");
+  await connecting;
+  session.submitText("first");
+  socket.emit(
+    "message",
+    JSON.stringify({ type: "response.created", response: { id: "current" } }),
+  );
+  await vi.advanceTimersByTimeAsync(20_000);
+  socket.emit(
+    "message",
+    JSON.stringify({
+      type: "response.output_audio.delta",
+      response_id: "current",
+      delta: Buffer.alloc(960).toString("base64"),
+    }),
+  );
+  await vi.advanceTimersByTimeAsync(5_000);
+  grok.interrupt();
+  await vi.advanceTimersByTimeAsync(20_000);
+  grok.interrupt();
+  socket.emit(
+    "message",
+    JSON.stringify({
+      type: "response.output_audio.delta",
+      response_id: "current",
+      delta: Buffer.alloc(960).toString("base64"),
+    }),
+  );
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(socket.readyState).toBe(1);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(socket.readyState).toBe(3);
+});
+
+it("malformed nested IDs and rejected oversized tool IDs cannot renew a request", async () => {
+  vi.useFakeTimers();
+  session = new ConversationSession({ sendToolRequest: vi.fn() });
+  const connecting = session.replace(
+    GrokProvider.create({ apiKey: "fixture-only" }),
+  );
+  await Promise.resolve();
+  await Promise.resolve();
+  const socket = sockets[0];
+  socket.emit("open");
+  await connecting;
+  session.submitText("first");
+  for (const id of [{ payload: "not an ID" }, 123, "", "x".repeat(257)]) {
+    socket.emit(
+      "message",
+      JSON.stringify({ type: "response.created", response: { id } }),
+    );
+  }
+  socket.emit(
+    "message",
+    JSON.stringify({ type: "response.created", response: { id: "current" } }),
+  );
+  await vi.advanceTimersByTimeAsync(20_000);
+  for (let i = 0; i < 3; i++)
+    socket.emit(
+      "message",
+      JSON.stringify({
+        type: "response.function_call_arguments.done",
+        response_id: "current",
+        name: "execute_comm",
+        call_id: "x".repeat(257),
+        arguments: "{}",
+      }),
+    );
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(socket.readyState).toBe(3);
 });

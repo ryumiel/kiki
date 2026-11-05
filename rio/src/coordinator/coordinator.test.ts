@@ -1259,3 +1259,38 @@ describe("RioCoordinator", () => {
     });
   });
 });
+
+it("reports unavailable audio and asynchronous send errors without PCM payloads", () => {
+  const { coordinator } = createConnectedCoordinator();
+  const internals = asInternals(coordinator);
+  internals.audioSocket = null;
+  coordinator.sendAudioResponseBinary(Buffer.alloc(960), 24000, true);
+  expect(mockLogger.info).toHaveBeenCalledWith(
+    expect.objectContaining({
+      reason: "socket_unavailable",
+      unavailableFrames: 1,
+    }),
+    expect.any(String),
+  );
+  const socket = new WebSocket("ws://fake") as MockSocket;
+  socket.readyState = WebSocket.OPEN;
+  socket.send = vi.fn((_data: Buffer, callback: (error?: Error) => void) =>
+    callback(new Error("fixture failure")),
+  );
+  internals.audioSocket = socket;
+  coordinator.sendAudioResponseBinary(Buffer.alloc(960), 24000, true);
+  expect(mockLogger.info).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      reason: "sender_final",
+      sendErrors: 1,
+      pcmBytesSent: 960,
+    }),
+    expect.any(String),
+  );
+  const records = mockLogger.info.mock.calls.filter(([, message]) =>
+    String(message).includes("Audio delivery diagnostics"),
+  );
+  expect(
+    records.every(([record]) => !Object.values(record).some(Buffer.isBuffer)),
+  ).toBe(true);
+});
