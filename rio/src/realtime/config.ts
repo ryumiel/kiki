@@ -2,11 +2,13 @@ export type XaiConfig = {
   apiKey: string;
   model?: string;
   voice?: string;
+  reasoningEffort?: "high" | "none";
 };
 
 export type XaiConfigOverrides = {
   model?: string;
   voice?: string;
+  reasoningEffort?: "high" | "none";
 };
 
 export const loadXaiConfig = (
@@ -25,5 +27,6 @@ export const loadXaiConfig = (
     apiKey,
     model,
     voice,
+    reasoningEffort: overrides?.reasoningEffort,
   };
 };

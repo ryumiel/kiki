@@ -208,6 +208,15 @@ describe("XaiRealtimeClient response lifecycle", () => {
     const connectPromise = client.connect();
     expect(eventHandlers.open).toBeDefined();
     eventHandlers.open();
+    const socket = asInternals(client).ws;
+    if (!socket) throw new Error("Missing fixture socket");
+    const configuration = JSON.parse(
+      String(vi.mocked(socket.send).mock.calls[0][0]),
+    ).session;
+    simulateServerEvent(client, {
+      type: "session.updated",
+      session: { model: "grok-voice-3.0", ...configuration },
+    });
     await connectPromise;
 
     const internals = asInternals(client);

@@ -9,6 +9,7 @@ export type SettingsJson = {
   xai?: {
     voice?: string | null;
     model?: string | null;
+    reasoning_effort?: "high" | "none" | null;
     [k: string]: unknown;
   };
   [k: string]: unknown;
@@ -17,6 +18,7 @@ export type SettingsJson = {
 export type XaiSettingsFromFile = {
   voice?: string;
   model?: string;
+  reasoningEffort?: "high" | "none";
 };
 
 export function loadSettingsJson(paths: AppPaths): SettingsJson | null {
@@ -46,7 +48,11 @@ export function loadXaiSettingsFromSettingsJson(
   const voice = typeof xai?.voice === "string" ? xai.voice.trim() : undefined;
   const model = typeof xai?.model === "string" ? xai.model.trim() : undefined;
 
+  const reasoning = xai?.reasoning_effort;
+  if (reasoning != null && reasoning !== "high" && reasoning !== "none")
+    throw new Error("Invalid xai.reasoning_effort: expected high or none");
   return {
+    reasoningEffort: reasoning ?? undefined,
     voice: voice && voice.length > 0 ? voice : undefined,
     model: model && model.length > 0 ? model : undefined,
   };

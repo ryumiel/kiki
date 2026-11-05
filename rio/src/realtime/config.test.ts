@@ -33,4 +33,10 @@ describe("loadXaiConfig", () => {
     expect(cfg?.model).toBe("grok-2-realtime");
     expect(cfg?.voice).toBe("Ara");
   });
+  it("passes the persisted reasoning preference to the provider", () => {
+    process.env.XAI_API_KEY = "fixture-only";
+    expect(loadXaiConfig({ reasoningEffort: "none" })?.reasoningEffort).toBe(
+      "none",
+    );
+  });
 });

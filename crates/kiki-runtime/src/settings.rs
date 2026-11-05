@@ -499,10 +499,26 @@ pub(crate) fn clamp_settings_to_spec(settings: &mut Settings) {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct XaiSettings {
+    #[serde(default = "default_xai_reasoning_effort")]
+    pub reasoning_effort: String,
     pub voice: Option<String>,
     pub model: Option<String>,
+}
+
+fn default_xai_reasoning_effort() -> String {
+    "high".to_string()
+}
+
+impl Default for XaiSettings {
+    fn default() -> Self {
+        Self {
+            voice: None,
+            model: None,
+            reasoning_effort: default_xai_reasoning_effort(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1088,6 +1104,7 @@ mod tests {
         let settings: Settings = serde_json::from_str(json).unwrap();
         assert_eq!(settings.xai.voice, Some("Ara".to_string()));
         assert_eq!(settings.xai.model, None);
+        assert_eq!(settings.xai.reasoning_effort, "high");
     }
 
     #[test]
@@ -1104,6 +1121,7 @@ mod tests {
         let settings: Settings = serde_json::from_str(json).unwrap();
         assert_eq!(settings.xai.voice, None);
         assert_eq!(settings.xai.model, None);
+        assert_eq!(settings.xai.reasoning_effort, "high");
     }
 
     #[test]
@@ -1113,6 +1131,7 @@ mod tests {
             xai: XaiSettings {
                 voice: Some("Sal".to_string()),
                 model: Some("grok-2".to_string()),
+                reasoning_effort: "none".to_string(),
             },
             ..Default::default()
         };
@@ -1120,6 +1139,7 @@ mod tests {
         let json = serde_json::to_string(&settings).unwrap();
         let parsed: Settings = serde_json::from_str(&json).unwrap();
 
+        assert_eq!(parsed.xai.reasoning_effort, "none");
         assert_eq!(parsed.xai.voice, Some("Sal".to_string()));
         assert_eq!(parsed.xai.model, Some("grok-2".to_string()));
     }

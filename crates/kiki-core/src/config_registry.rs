@@ -122,13 +122,13 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         default_value: None,
         env_var: Some("XAI_API_KEY"),
     },
-    // ===== SETTINGS xAI PREFERENCES (2) =====
+    // ===== SETTINGS xAI PREFERENCES (3) =====
     ConfigKey {
         key: "xai.model",
         file: ConfigFile::Settings,
         spec: FieldSpec::String,
         secret: false,
-        description: "xAI model name (e.g., 'grok-2-realtime')",
+        description: "xAI model name (default grok-voice-3.0)",
         default_value: None,
         env_var: None,
     },
@@ -139,6 +139,17 @@ pub const CONFIG_KEYS: &[ConfigKey] = &[
         secret: false,
         description: "xAI voice ID (e.g., 'Sal', 'Ara')",
         default_value: None,
+        env_var: None,
+    },
+    ConfigKey {
+        key: "xai.reasoning-effort",
+        file: ConfigFile::Settings,
+        spec: FieldSpec::Enum {
+            variants: &["high", "none"],
+        },
+        secret: false,
+        description: "xAI reasoning effort (high or none; restart Rio to apply)",
+        default_value: Some("high"),
         env_var: None,
     },
     // ===== ENVIRONMENT ADVANCED (7) =====
@@ -938,7 +949,17 @@ mod tests {
 
     #[test]
     fn test_config_keys_count() {
-        assert_eq!(CONFIG_KEYS.len(), 41, "Should have exactly 41 keys");
+        assert_eq!(CONFIG_KEYS.len(), 42, "Should have exactly 42 keys");
+    }
+
+    #[test]
+    fn xai_reasoning_has_a_validated_backward_compatible_default() {
+        let key = find_key("xai.reasoning-effort").unwrap();
+        assert_eq!(key.file, ConfigFile::Settings);
+        assert_eq!(key.default_value, Some("high"));
+        assert!(validate_value(key.key, "high").is_ok());
+        assert!(validate_value(key.key, "none").is_ok());
+        assert!(validate_value(key.key, "low").is_err());
     }
 
     #[test]
@@ -958,7 +979,7 @@ mod tests {
     #[test]
     fn test_all_keys_returns_all() {
         let keys = all_keys();
-        assert_eq!(keys.len(), 41);
+        assert_eq!(keys.len(), 42);
         assert!(keys.iter().any(|k| k.key == "xai.api-key"));
         assert!(keys.iter().any(|k| k.key == "audio.input-volume"));
         assert!(keys.iter().any(|k| k.key == "audio.rio-volume"));
@@ -1335,8 +1356,8 @@ mod tests {
             .count();
 
         assert_eq!(
-            some_count, 26,
-            "Should have exactly 26 keys with Some default_value"
+            some_count, 27,
+            "Should have exactly 27 keys with Some default_value"
         );
         assert_eq!(
             none_count, 15,

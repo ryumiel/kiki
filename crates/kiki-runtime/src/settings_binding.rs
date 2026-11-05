@@ -132,9 +132,10 @@ pub(crate) fn find_binding(dot_key: &str) -> Option<FieldAccessor> {
         "services.auto-start" => bool_bind!(services.auto_start),
         "services.start-on-boot" => bool_bind!(services.start_on_boot),
 
-        // ── xAI (2) ──
+        // ── xAI (3) ──
         "xai.voice" => opt_str_bind!(xai.voice),
         "xai.model" => opt_str_bind!(xai.model),
+        "xai.reasoning-effort" => str_bind!(xai.reasoning_effort),
 
         // ── Speech (2) — flat fields on Settings ──
         "speech.recognition-confidence-threshold" => {
