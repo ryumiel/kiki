@@ -413,6 +413,14 @@ the recorded stage and never includes the thrown value in these bridge events.
 Legacy-send `returned_error` or `exception` precedes the existing throwing
 recovery path; it does not establish that the associated TCP lane failed first.
 
+`state_utf8_replaced` records the numeric malformed-byte count for native state
+text normalized at the producer. Valid UTF-8 and legacy UDP bytes are preserved;
+unrecoverable native bytes become U+FFFD in associated state only. Replacement
+can expand a frame, so the existing final wire/queue limits still apply. A
+`parse_object` close without a bound failure can indicate malformed UTF-8 from
+an unsanitized peer; keep the first event and correlation before assigning cause.
+Do not log the offending recipient or mission text to identify its encoding.
+
 When isolating the live probe, record whether a legacy state receiver owns
 `127.0.0.1:33492`. The probe's update-command client does not bind that output
 port. An absent UDP receiver can affect a connected sender on Windows; compare

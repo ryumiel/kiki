@@ -982,5 +982,142 @@ test('nonempty panel frames survive partial sends and actual Export admission', 
     owner.env.LuaExportStop(); owner:closed()
 end)
 
+local function relayStateWire(owner, peer, wire)
+    local count = 0
+    for line in wire:gmatch('[^\n]+') do
+        local frame = DcsJSON:decode(line)
+        if frame.kind == 'state' then
+            frame.registration_id = wireField(peer, 'registration_id')
+            frame.epoch = wireField(peer, 'epoch'); frame.player_epoch = wireField(peer, 'player_epoch')
+            frame.stream_id = 'stream'
+            local bytes = DcsJSON:encode(frame) .. '\n'
+            for i = 1, #bytes, 127 do peer.inputs[#peer.inputs + 1] = bytes:sub(i, i + 126) end
+            while #peer.inputs > 0 and not peer.closed do owner:frame() end
+            assert(not peer.closed, 'production panel frame rejected at cid ' .. frame.payload.cid)
+            count = count + 1
+        end
+    end
+    return count
+end
+
+test('associated state repairs malformed native UTF8 without changing legacy bytes', function()
+    local replacement = string.char(239, 191, 189)
+    local cases = {
+        {'ASCII "quoted" \\ nul' .. string.char(0), nil, 0},
+        {string.char(194, 128, 223, 191), nil, 0},
+        {string.char(224, 160, 128, 237, 159, 191, 238, 128, 128), nil, 0},
+        {string.char(240, 144, 128, 128, 244, 143, 191, 191), nil, 0},
+        {string.char(233), replacement, 1},
+        {string.char(128, 191), replacement:rep(2), 2},
+        {string.char(192, 175), replacement:rep(2), 2},
+        {string.char(194) .. 'X', replacement .. 'X', 1},
+        {string.char(224, 128, 128), replacement:rep(3), 3},
+        {string.char(237, 160, 128), replacement:rep(3), 3},
+        {string.char(240, 128, 128, 128), replacement:rep(4), 4},
+        {string.char(244, 144, 128, 128), replacement:rep(4), 4},
+        {string.char(245, 128, 128, 128), replacement:rep(4), 4},
+        {string.char(226, 130), replacement:rep(2), 2},
+        {string.char(240, 159, 146), replacement:rep(3), 3},
+        {string.char(254, 255), replacement:rep(2), 2},
+        {string.char(195, 169, 255, 226, 130, 172), string.char(195, 169) .. replacement .. string.char(226, 130, 172), 1},
+    }
+    for _, case in ipairs(cases) do
+        local input, expected, replaced = case[1], case[2] or case[1], case[3]
+        local h, state = registeredPanel(true)
+        collectState(h, 'Synthetic briefing')
+        h.env.vaicom.properties.displayname = function() return input end
+        local legacy = {}
+        function h.env.vaicom.sender:send(bytes) legacy[#legacy + 1] = bytes; return #bytes end
+        h.env.vaicom.state.sendupdateall(); h:tick()
+        eq(#legacy, 11)
+        local wire = table.concat(state.writes)
+        for line in wire:gmatch('[^\n]+') do
+            if line:find('"kind":"state"', 1, true) then
+                local frame = DcsJSON:decode(line)
+                local rawPayload = assert(line:match(',"payload":(.*)}$'))
+                local original = DcsJSON:decode(legacy[frame.payload.cid])
+                if frame.payload.cid == 5 then
+                    eq(frame.payload.availablerecipients.ATC[1].fullname, expected)
+                    eq(frame.payload.availablerecipients.ATC[1].id_, 42)
+                    eq(original.availablerecipients.ATC[1].fullname, input)
+                    if replaced == 0 then eq(rawPayload, legacy[5], 'valid JSON bytes changed') end
+                else eq(rawPayload, legacy[frame.payload.cid], 'unaffected chunk bytes changed') end
+            end
+        end
+        local logs = table.concat(h.logs, '\n')
+        if replaced > 0 then
+            assert(logs:find('state_utf8_replaced replaced_bytes=' .. replaced, 1, true))
+        else assert(not logs:find('state_utf8_replaced', 1, true)) end
+        h.env.vaicom.init.stop(); h:closed()
+
+        local owner = exportBridge(nil, true); local core = owner:peer(activeCoreHello)
+        local peer = owner:peer(stateHello); owner:frame()
+        eq(relayStateWire(owner, peer, wire), 11)
+        assert(not core.closed)
+        owner.env.LuaExportStop(); owner:closed()
+    end
+end)
+
+test('normalization expansion retains the existing final frame bound', function()
+    local h, state = registeredPanel(true)
+    collectState(h, string.char(233):rep(22000))
+    local legacy = {}
+    function h.env.vaicom.sender:send(bytes) legacy[#legacy + 1] = bytes; return #bytes end
+    h.env.vaicom.state.sendupdateall()
+    assert(#legacy[3] < 65536)
+    assert(state.closed)
+    local logs = table.concat(h.logs, '\n')
+    assert(logs:find('state_utf8_replaced replaced_bytes=22000', 1, true))
+    assert(logs:find('reason=frame_bound cid=3', 1, true))
+    h.env.vaicom.init.stop(); h:closed()
+end)
+
+test('repaired state repeats on one binding and real seat changes still withdraw it', function()
+    local h, state = registeredPanel(true)
+    local owner = exportBridge(nil, true); local core = owner:peer(activeCoreHello)
+    local peer = owner:peer(stateHello); owner:frame()
+    local registration = wireField(peer, 'registration_id')
+    local player = wireField(peer, 'player_epoch')
+    local firstOldFrame
+    for _ = 1, 3 do
+        local start = #state.writes
+        collectState(h, 'Synthetic briefing')
+        h.env.vaicom.properties.displayname = function() return 'Synthetic' .. string.char(233) end
+        h.env.vaicom.state.sendupdateall(); h:tick()
+        local pieces = {}
+        for i = start + 1, #state.writes do pieces[#pieces + 1] = state.writes[i] end
+        eq(relayStateWire(owner, peer, table.concat(pieces)), 11)
+        eq(wireField(peer, 'registration_id'), registration)
+        eq(wireField(peer, 'player_epoch'), player)
+        assert(not state.closed and not peer.closed and not core.closed)
+    end
+    for line in table.concat(core.writes):gmatch('[^\n]+') do
+        if line:find('"kind":"state"', 1, true) then firstOldFrame = firstOldFrame or line end
+    end
+    assert(firstOldFrame)
+    h.seat = 1; h:tick(); assert(state.closed)
+    owner.seat = 1; owner:frame(); assert(peer.closed)
+    local replacement = owner:peer(stateHello); owner:frame()
+    assert(wireField(replacement, 'registration_id') ~= registration)
+    assert(wireField(replacement, 'player_epoch') ~= player)
+    replacement.inputs = {firstOldFrame .. '\n'}; owner:frame()
+    assert(replacement.closed, 'old state tuple admitted after actual seat invalidation')
+    assert(not core.closed)
+    h.env.vaicom.init.stop(); h:closed()
+    owner.env.LuaExportStop(); owner:closed()
+end)
+
+test('Export still rejects malformed UTF8 arriving from an unsanitized peer', function()
+    local owner = exportBridge(nil, true); local core = owner:peer(activeCoreHello)
+    local peer = owner:peer(stateHello); owner:frame()
+    peer.inputs = {'{"protocol":1,"producer_id":"kiki_panel_state","stream_id":"stream",'
+        .. '"registration_id":"' .. wireField(peer, 'registration_id') .. '","epoch":"' .. wireField(peer, 'epoch')
+        .. '","sequence":1,"player_epoch":"' .. wireField(peer, 'player_epoch')
+        .. '","frame_id":"f","kind":"state","payload":{"cid":5,"fullname":"' .. string.char(233) .. '"}}\n'}
+    owner:frame(); assert(peer.closed); assert(not core.closed)
+    assert(table.concat(owner.logs, '\n'):find('reason=parse_object', 1, true))
+    owner.env.LuaExportStop(); owner:closed()
+end)
+
 print(string.format('%d passed; %d failed', passed, failures))
 os.exit(failures == 0 and 0 or 1)

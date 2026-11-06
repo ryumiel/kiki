@@ -1008,15 +1008,48 @@ local function queueBridge(channel, frame, cid)
 	if cid then bridgeTrace(channel, 'state_chunk_queued', 'accepted', cid, #frame) end
 	return true
 end
+local function stateJsonUtf8(text)
+	-- The native codec preserves high bytes inside JSON strings. Keep valid
+	-- UTF-8 intact; unknown native encodings must not weaken wire validation.
+	local at, span, replaced, pieces = 1, 1, 0, nil
+	local function continuation(v) return v and v >= 128 and v <= 191 end
+	while at <= #text do
+		local a, b, c, d = text:byte(at, at + 3)
+		local width
+		if a < 128 then width = 1
+		elseif a >= 194 and a <= 223 and continuation(b) then width = 2
+		elseif a >= 224 and a <= 239 and continuation(b) and continuation(c)
+			and (a ~= 224 or b >= 160) and (a ~= 237 or b < 160) then width = 3
+		elseif a >= 240 and a <= 244 and continuation(b) and continuation(c) and continuation(d)
+			and (a ~= 240 or b >= 144) and (a ~= 244 or b < 144) then width = 4
+		end
+		if width then at = at + width
+		else
+			pieces = pieces or {}
+			pieces[#pieces + 1] = text:sub(span, at - 1)
+			pieces[#pieces + 1] = '\239\191\189' -- U+FFFD, one per malformed byte.
+			replaced, at = replaced + 1, at + 1
+			span = at
+		end
+	end
+	if not pieces then return text, 0 end
+	pieces[#pieces + 1] = text:sub(span)
+	return base.table.concat(pieces), replaced
+end
 local function envelope(channel, registration, sequence, kind, frameId, payload)
 	if not registration or not registration.alive or channel.registration ~= registration then return false end
 	channel.stage = 'encode_capture'
 	local function value(v) return v and JSON:encode(v) or 'null' end
+	local payloadJson, replaced = JSON:encode(payload), 0
+	if kind == 'state' then payloadJson, replaced = stateJsonUtf8(payloadJson) end
 	local frame = '{"protocol":1,"producer_id":' .. value(registration.producer)
 		.. ',"registration_id":' .. value(registration.id) .. ',"epoch":' .. value(registration.epoch)
 		.. ',"stream_id":' .. value(registration.stream) .. ',"sequence":' .. base.string.format('%.0f', sequence)
 		.. ',"player_epoch":' .. value(registration.player) .. ',"frame_id":' .. value(frameId)
-		.. ',"kind":' .. value(kind) .. ',"payload":' .. JSON:encode(payload) .. '}\n'
+		.. ',"kind":' .. value(kind) .. ',"payload":' .. payloadJson .. '}\n'
+	if replaced > 0 then
+		bridgeTrace(channel, 'state_utf8_replaced replaced_bytes=' .. replaced, 'invalid_native_utf8', payload.cid, #frame)
+	end
 	return queueBridge(channel, frame, kind == 'state' and payload.cid or nil)
 end
 captureRadio = function(generation, message, _, text)
