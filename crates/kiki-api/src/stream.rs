@@ -728,7 +728,7 @@ fn sse_response_internal(
     let parsed_last_event_id = last_event_id.and_then(|value| value.trim().parse::<u64>().ok());
     let replay_plan = broadcaster.replay_since(parsed_last_event_id);
 
-    let (mut replay_frames, replay_max_seq) = match replay_plan {
+    let (replay_frames, replay_max_seq) = match replay_plan {
         ReplayPlan::Replay(frames) => {
             let replay_max_seq = frames.last().map(|frame| frame.seq);
             (frames, replay_max_seq)
@@ -740,7 +740,7 @@ fn sse_response_internal(
         ),
     };
 
-    if let Some(snapshot) = initial_context {
+    let initial_event = if let Some(snapshot) = initial_context {
         let mut initial = broadcaster.new_frame("event", None, None, StreamSourceEpoch::default(), json!({
             "kind": "context_event", "version": 1,
             "core_instance_id": snapshot.lifecycle.core_instance_id,
@@ -748,13 +748,17 @@ fn sse_response_internal(
             "event": { "kind": "snapshot", "snapshot": snapshot },
         }));
         initial.binding = Some(snapshot.binding);
-        replay_frames.insert(0, initial);
-    }
+        // The snapshot is not retained; acknowledging its fresh seq would skip replay.
+        Some(frame_to_event_without_id(initial))
+    } else {
+        None
+    };
 
     let replay_stream = stream::iter(
-        replay_frames
+        initial_event
             .into_iter()
-            .map(|frame| Ok(frame_to_event(frame))),
+            .chain(replay_frames.into_iter().map(frame_to_event))
+            .map(Ok),
     );
     let live_stream = stream::unfold(
         (
@@ -909,12 +913,14 @@ fn serialize_delta_payload(payload: DcsBiosDeltaPayload) -> serde_json::Result<V
 static FORCE_DELTA_SERIALIZATION_FAILURE: AtomicBool = AtomicBool::new(false);
 
 fn frame_to_event(frame: StreamFrame) -> Event {
+    let id = frame.seq.to_string();
+    frame_to_event_without_id(frame).id(id)
+}
+
+fn frame_to_event_without_id(frame: StreamFrame) -> Event {
     let lane = frame.lane_type.clone();
     let data = serde_json::to_string(&frame).unwrap_or_else(|_| "{}".to_string());
-    Event::default()
-        .id(frame.seq.to_string())
-        .event(lane)
-        .data(data)
+    Event::default().event(lane).data(data)
 }
 
 fn telemetry_payload(snapshot_v2: &ContextSnapshotV2) -> Value {
@@ -1054,6 +1060,85 @@ mod tests {
         let fresh = received.try_recv().unwrap();
         assert!(fresh.payload["lua"]["ias_kts"].is_null());
         assert_eq!(fresh.binding, barrier.binding);
+    }
+
+    #[tokio::test]
+    async fn bootstrap_disconnect_preserves_unseen_replay() {
+        use axum::response::IntoResponse;
+
+        let broadcaster = history_broadcaster();
+        let model = WorldModel::default();
+        broadcaster.emit_context(&model);
+        let cursor = broadcaster.ring_buffer.read().unwrap().newest_seq.unwrap();
+        for text in ["first", "second"] {
+            broadcaster.emit_event("radio_message", json!({ "text": text }), &model);
+        }
+        let snapshot = model.context_snapshot();
+        let response = sse_response_with_initial_context(
+            broadcaster.clone(),
+            None,
+            None,
+            Some(&cursor.to_string()),
+            snapshot.clone(),
+        )
+        .unwrap()
+        .into_response();
+        let mut body = response.into_body().into_data_stream();
+        let bootstrap = String::from_utf8(body.next().await.unwrap().unwrap().to_vec()).unwrap();
+        let bootstrap_data: Value = serde_json::from_str(
+            bootstrap
+                .lines()
+                .find_map(|line| line.strip_prefix("data: "))
+                .unwrap(),
+        )
+        .unwrap();
+        let schema = compile_stream_frame_schema();
+        assert_schema_valid(&schema, &bootstrap_data);
+        assert_eq!(bootstrap_data["payload"]["kind"], "context_event");
+        assert_eq!(bootstrap_data["payload"]["event_sequence"], 1);
+        let delivered_cursor = bootstrap
+            .lines()
+            .find_map(|line| line.strip_prefix("id: "))
+            .unwrap_or(&cursor.to_string())
+            .to_string();
+        assert_eq!(
+            delivered_cursor,
+            cursor.to_string(),
+            "bootstrap must not acknowledge unseen frames"
+        );
+        drop(body);
+        assert_eq!(broadcaster.client_count(), 0);
+
+        let response = sse_response_with_initial_context(
+            broadcaster.clone(),
+            None,
+            None,
+            Some(&delivered_cursor),
+            snapshot,
+        )
+        .unwrap()
+        .into_response();
+        let mut body = response.into_body().into_data_stream();
+        let _bootstrap = body.next().await.unwrap().unwrap();
+        for text in ["first", "second"] {
+            let chunk = String::from_utf8(body.next().await.unwrap().unwrap().to_vec()).unwrap();
+            let frame: Value = serde_json::from_str(
+                chunk
+                    .lines()
+                    .find_map(|line| line.strip_prefix("data: "))
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_schema_valid(&schema, &frame);
+            assert_eq!(frame["payload"]["text"], text);
+            assert_eq!(
+                chunk
+                    .lines()
+                    .find_map(|line| line.strip_prefix("id: "))
+                    .unwrap(),
+                frame["seq"].to_string()
+            );
+        }
     }
 
     fn history_broadcaster() -> Arc<StreamBroadcaster> {
