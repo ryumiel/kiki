@@ -44,6 +44,9 @@ loss. Consumer backpressure can close a connection without losing that ordered
 notification. A drop guard invalidates its writer and reports loss even when the
 client future is cancelled; the writer runs as a scoped future, so cancellation
 also releases the socket instead of detaching a task.
+Closing the event receiver stops the connection and reconnect loop even when
+the peer is idle, releasing the reserved capacity so the receiver can finish
+draining.
 
 Observed session association is not guaranteed original native work-item
 provenance. Radio can remain mission-scoped with unknown seat/audience.

@@ -168,6 +168,7 @@ impl DcsLuaClient {
                     info!("Shutting down client");
                     return Ok(());
                 }
+                _ = self.event_tx.closed() => return Ok(()),
             }
 
             tokio::select! {
@@ -176,6 +177,7 @@ impl DcsLuaClient {
                     info!("Shutting down client");
                     return Ok(());
                 }
+                _ = self.event_tx.closed() => return Ok(()),
             }
         }
     }
@@ -258,6 +260,7 @@ impl DcsLuaClient {
         'connection: loop {
             tokio::select! {
                 _ = &mut write_task => break,
+                _ = self.event_tx.closed() => break,
                 result = reader.read(&mut read_buffer) => {
                     match result {
                         Ok(0) => {
@@ -501,6 +504,45 @@ mod tests {
             if matches!(*event, ProducerEvent::Lost))
         );
         assert!(events.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn closing_an_idle_consumer_releases_terminal_capacity_and_finishes_draining() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (event_tx, mut events) = mpsc::channel(4);
+        let mut client =
+            DcsLuaClient::new(event_tx).with_port(listener.local_addr().unwrap().port());
+        let (_shutdown_tx, shutdown) = broadcast::channel(1);
+        let (_commands_tx, commands) = mpsc::channel(1);
+        let task = tokio::spawn(async move {
+            let result = client.run(shutdown, commands).await;
+            (result, client)
+        });
+        let (mut server, _) = listener.accept().await.unwrap();
+        let hello = read_core_hello(&mut server).await;
+        let mut bytes = serde_json::to_vec(&unknown_welcome(&hello)).unwrap();
+        bytes.push(b'\n');
+        server.write_all(&bytes).await.unwrap();
+        assert!(
+            matches!(tokio::time::timeout(Duration::from_secs(2), events.recv()).await.unwrap(),
+            Some(DcsEvent::Producer(event)) if matches!(*event, ProducerEvent::Connected(_)))
+        );
+        // Keep the peer and shutdown sender alive with no further traffic.
+        events.close();
+        let (result, client) = tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap();
+        result.unwrap();
+        assert!(!client.is_connected().await);
+        assert!(
+            matches!(events.recv().await, Some(DcsEvent::Producer(event))
+            if matches!(*event, ProducerEvent::Lost))
+        );
+        assert!(tokio::time::timeout(Duration::from_secs(2), events.recv())
+            .await
+            .unwrap()
+            .is_none());
     }
 
     #[tokio::test]
