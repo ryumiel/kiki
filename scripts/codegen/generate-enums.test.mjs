@@ -40,6 +40,31 @@ function generatedConstants(root) {
   };
 }
 
+test("context requests and unified state reuse the schema-owned binding and snapshot", async () => {
+  const root = fixtureRoot();
+  try {
+    generateEnums(root);
+    await generateTypes(root);
+    const generated = generatedConstants(root);
+    assert.match(
+      generated.rust,
+      /expected_context: Option<crate::mission_context::Binding>/,
+    );
+    assert.match(
+      generated.typescript,
+      /expected_context\?: import\("\.\/generated-types"\)\.Binding/,
+    );
+    const types = fs.readFileSync(
+      path.join(root, "rio/src/contracts/generated-types.ts"),
+      "utf8",
+    );
+    assert.match(types, /context\?: ContextSnapshot/);
+    assert.match(types, /export interface Binding/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("generates each wire version constant from its independent contract owner", () => {
   const root = fixtureRoot();
   try {

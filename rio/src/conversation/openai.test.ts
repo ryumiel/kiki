@@ -3337,6 +3337,52 @@ onDarwin(
 );
 
 describe("OpenAI transport with fixture credentials", () => {
+  it("version-1 DCS context replaces instructions and accepts only matched updates without creating history items", async () => {
+    const f = await fixture();
+    cleanup.push(() => f.provider.disconnect());
+    const connected = f.provider.connect();
+    await vi.waitFor(() =>
+      expect(f.received[0]).toMatchObject({ type: "session.update" }),
+    );
+    f.send({
+      type: "session.updated",
+      session: (f.received[0] as { session: object }).session,
+    });
+    await connected;
+    f.provider.bindNativeOperation("op");
+    const binding = {
+      core_instance_id: "core",
+      generation: 1,
+      mission_id: "mission",
+      player_revision: 1,
+    };
+    f.provider.updateContext({ channel: null, state: "old cockpit", binding });
+    await vi.waitFor(() => expect(f.received).toHaveLength(2));
+    expect(f.received[1]).toMatchObject({ type: "session.update" });
+    f.send({
+      type: "session.updated",
+      session: (f.received[1] as { session: object }).session,
+    });
+    f.provider.updateContext({
+      channel: null,
+      state: "fresh cockpit",
+      binding: { ...binding, player_revision: 2 },
+    });
+    await vi.waitFor(() => expect(f.received).toHaveLength(3));
+    const update = f.received[2] as { session: { instructions: string } };
+    expect(update.session.instructions).toContain("fresh cockpit");
+    expect(update.session.instructions).not.toContain("old cockpit");
+    expect(
+      f.received.some(
+        (item) =>
+          (item as { type: string }).type === "conversation.item.create",
+      ),
+    ).toBe(false);
+    f.send({ type: "session.updated", session: update.session });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(f.provider.getStatus().state).toBe("connected");
+  });
+
   beforeEach(() => {
     // Keep transport and cancellation coverage portable while the real reader
     // enforces Darwin ACL checks in the integration and credential tests.

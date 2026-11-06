@@ -19,6 +19,36 @@ pub struct RecipientRegistry {
 }
 
 impl RecipientRegistry {
+    pub fn from_domain(domain: &HashMap<String, HashMap<u64, CommsRecipient>>) -> Self {
+        Self {
+            recipients: domain
+                .iter()
+                .map(|(category, entries)| {
+                    (
+                        category.clone(),
+                        entries
+                            .values()
+                            .map(|entry| Recipient {
+                                id: entry.id,
+                                callsign: entry.callsign.clone(),
+                                fullname: entry.fullname.clone(),
+                                unit_type: entry.unit_type.clone(),
+                                freq: entry.freq,
+                                coalition: entry.coalition.clone(),
+                                ishuman: entry.ishuman,
+                                modulation: entry.modulation.clone(),
+                                index: entry.index,
+                                range: entry.range,
+                                pos: entry.pos.clone(),
+                                altfreq: entry.altfreq.clone(),
+                                playerid: entry.playerid.clone(),
+                            })
+                            .collect(),
+                    )
+                })
+                .collect(),
+        }
+    }
     /// Build registry from VAICOM state, merging recipients from chunks 4-8.
     /// Normalizes all frequencies from Hz to MHz at construction time.
     pub fn from_state(state: &VaicomState) -> Self {

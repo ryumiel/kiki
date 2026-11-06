@@ -197,6 +197,7 @@ type Connection = {
   awaitingClear: boolean;
   calls: Set<string>;
   context: ProviderContext;
+  contextInstructions: string[];
 };
 export interface OpenAITransportFixture {
   /** Test factory receives the immutable production origin and request options. */
@@ -428,6 +429,7 @@ export class OpenAIProvider
       awaitingClear: false,
       calls: new Set(),
       context: { channel: null },
+      contextInstructions: [],
     };
     this.active = conn;
     this.state = "connecting";
@@ -641,6 +643,17 @@ export class OpenAIProvider
         return;
       }
       if (event.type === "session.updated") {
+        if (conn.ready && conn.contextInstructions.length) {
+          const instructions = conn.contextInstructions.shift()!;
+          if (
+            !effectiveMatches(event.session, {
+              ...fixedConfig(this.config!),
+              instructions,
+            })
+          )
+            throw failure();
+          return;
+        }
         if (
           conn.ready ||
           !effectiveMatches(event.session, fixedConfig(this.config!))
@@ -1445,12 +1458,30 @@ export class OpenAIProvider
       this.fail(conn);
       throw failure();
     }
+    if (!Object.hasOwn(context, "binding")) {
+      this.send(conn, {
+        type: "conversation.item.create",
+        item: {
+          type: "message",
+          role: "system",
+          content: [{ type: "input_text", text }],
+        },
+      });
+      return;
+    }
+    if (conn.contextInstructions.length >= 16) {
+      this.fail(conn);
+      throw failure();
+    }
+    const instructions = `${this.config?.instructions ?? ""}\n\n${text}\nEarlier discussion is historical; current facts come only from this baseline.`;
+    conn.contextInstructions.push(instructions);
     this.send(conn, {
-      type: "conversation.item.create",
-      item: {
-        type: "message",
-        role: "system",
-        content: [{ type: "input_text", text }],
+      // Replace transient observations instead of leaving prior cockpit system
+      // items in provider history across observed player changes.
+      type: "session.update",
+      session: {
+        ...fixedConfig(this.config!),
+        instructions,
       },
     });
   }

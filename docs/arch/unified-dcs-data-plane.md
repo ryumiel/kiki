@@ -24,6 +24,31 @@ The three-source model is semantic rather than source-loyal. DCS-BIOS remains th
 
 ## World Model Ownership
 
+### Observed context publication
+
+`WorldModel.context` contains the Core occurrence reducer and its private
+session mapping. `runtime/context_task.rs` applies admitted producer observations,
+clears invalidated current projections and publishes their new context snapshot
+under the same WorldModel write boundary. Snapshot queries read that revision
+atomically. Stream publication retires old pending telemetry/deltas before the
+new Binding becomes visible. The [IPC owner](../ipc/core-rio.md#observed-mission-context)
+defines wire identity and comparison semantics.
+
+DCS-BIOS retains its indication/source qualification. The UDP task captures the
+observed Core Binding before reconstruction, invalidates parser receipts when it
+changes, and rejects a completed sample if that Binding changed before model
+publication. Cached or partial pre-fence reconstruction cannot restore readings.
+This is Core-local sample association, not an invented Export registration or proof
+of the original creation time of opaque/native-buffered UDP work. Newly collected
+readings still require the existing source/profile/receipt checks; missing evidence
+remains unavailable. Unassociated legacy Lua/panel callbacks cannot override the
+bridge-qualified view.
+
+Action admission and final UDP/Lua first-write decisions share the full Binding
+dispatch fence. WorldModel critical sections do not perform transport I/O;
+transport readiness waits occur outside the short nonblocking send decision.
+Already-started effects retain their outcome and are never replayed on recovery.
+
 The data plane converges in `kiki-api::WorldModel`, with `ContextSnapshotV2` as the externally published snapshot shape. The model separates concerns into four broad categories:
 
 - `telemetry`: small fast-changing flight fields used for gating and high-rate updates

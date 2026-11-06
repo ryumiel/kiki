@@ -498,6 +498,7 @@ mod tests {
     #[test]
     fn known_envelope_types_align_with_agent_envelope_serialization() {
         let tool_request = ToolRequest {
+            expected_context: None,
             version: CONTRACT_VERSION.to_string(),
             intent: "COMMS.TEST".to_string(),
             payload: None,

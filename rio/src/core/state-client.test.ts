@@ -1,5 +1,6 @@
 import http from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ContextSnapshot } from "../contracts/generated-types";
 import { UNIFIED_STATE_VERSION } from "../contracts/index";
 import type { ReconnectBackoff } from "../transport/reconnect-backoff";
 
@@ -899,6 +900,306 @@ describe("CoreStateClient fatal error classification", () => {
         .mock.calls.filter(([url]) => String(url).includes("/v1/state")).length;
     const prompt = (h: HttpHarness) =>
       buildStateContextPrompt(h.client.getState());
+
+    it.each([
+      [11, 251],
+      [10, 250],
+    ] as const)("reconciles comms revision %i against the accepted snapshot", (commsRevision, expectedFrequency) => {
+      const h = installHttpHarness();
+      const binding = {
+        core_instance_id: "core",
+        generation: 1,
+        mission_id: "mission",
+        player_revision: 1,
+      };
+      const context: ContextSnapshot = {
+        version: 1,
+        context_protocol: 1,
+        binding,
+        lifecycle: {
+          ...binding,
+          status: "active",
+          producer_epoch: "epoch",
+          reason: "confirmed",
+          reference_revision: 1,
+        },
+        observation_id: "core:1",
+        aircraft: null,
+        sources: [],
+        reference_revision: 1,
+      };
+      const baseline = current(10);
+      baseline.context = context;
+      baseline.lua = { altitude_ft: 100 };
+      baseline.comms = {
+        mission: { theatre: "Caucasus" },
+        player: {},
+        radios: [{ name: "UHF", frequency_mhz: 250 }],
+        recipients: {},
+      };
+      const updates: string[] = [];
+      h.client.onStateChanged((state) =>
+        updates.push(
+          `${state.lua.altitude_ft}:${state.comms?.radios[0]?.frequency_mhz}`,
+        ),
+      );
+      h.client.connect();
+      const stream = h.fireResponse(200);
+      send(stream, {
+        ...lifecycle(1, 11),
+        type: "telemetry",
+        binding,
+        payload: { ...defaultPayload(), lua: { altitude_ft: 200 } },
+      });
+      send(stream, {
+        ...lifecycle(2, commsRevision),
+        type: "state",
+        binding,
+        payload: {
+          kind: "comms",
+          comms: {
+            mission: { theatre: "Caucasus" },
+            player: {},
+            radios: [{ name: "UHF", frequency_mhz: 251 }],
+            recipients: {},
+          },
+        },
+      });
+      snapshot(h, baseline);
+      expect(updates).toContain("200:250");
+      expect(updates).toContain(`200:${expectedFrequency}`);
+      if (commsRevision === 11)
+        expect(updates.indexOf("200:250")).toBeLessThan(
+          updates.indexOf("200:251"),
+        );
+      expect(h.client.getState().lua.altitude_ft).toBe(200);
+      expect(h.client.getState().comms?.radios[0]?.frequency_mhz).toBe(
+        expectedFrequency,
+      );
+      expect(h.client.isSynchronized()).toBe(true);
+      expect(fetchCount()).toBe(1);
+      h.client.disconnect();
+    });
+
+    it("retains later lanes and events when a drain callback starts a replacement snapshot", () => {
+      const h = installHttpHarness();
+      const binding = {
+        core_instance_id: "core",
+        generation: 1,
+        mission_id: "mission",
+        player_revision: 1,
+      };
+      const context: ContextSnapshot = {
+        version: 1,
+        context_protocol: 1,
+        binding,
+        lifecycle: {
+          ...binding,
+          status: "active",
+          producer_epoch: "epoch",
+          reason: "confirmed",
+          reference_revision: 1,
+        },
+        observation_id: "core:1",
+        aircraft: null,
+        sources: [],
+        reference_revision: 1,
+      };
+      const baseline = current(10);
+      baseline.context = context;
+      baseline.lua = { altitude_ft: 100 };
+      baseline.comms = {
+        mission: { theatre: "Caucasus" },
+        player: {},
+        radios: [{ name: "UHF", frequency_mhz: 250 }],
+        recipients: {},
+      };
+      const delivery: string[] = [];
+      let replacementStarted = false;
+      h.client.onStateChanged((state) => {
+        if (state.lua.altitude_ft === 200 && !replacementStarted) {
+          replacementStarted = true;
+          delivery.push(`telemetry:${h.client.getLastSeq()}`);
+          void (
+            h.client as unknown as { fetchFullState(): Promise<void> }
+          ).fetchFullState();
+        }
+        if (state.comms?.radios[0]?.frequency_mhz === 251)
+          delivery.push(`comms:${h.client.getLastSeq()}`);
+      });
+      h.client.onEventReceived(() =>
+        delivery.push(`event:${h.client.getLastSeq()}`),
+      );
+      h.client.connect();
+      const stream = h.fireResponse(200);
+      send(stream, {
+        ...lifecycle(1, 11),
+        type: "telemetry",
+        binding,
+        payload: { ...defaultPayload(), lua: { altitude_ft: 200 } },
+      });
+      send(stream, {
+        ...lifecycle(2, 11),
+        type: "state",
+        binding,
+        payload: {
+          kind: "comms",
+          comms: {
+            mission: { theatre: "Caucasus" },
+            player: {},
+            radios: [{ name: "UHF", frequency_mhz: 251 }],
+            recipients: {},
+          },
+        },
+      });
+      send(stream, {
+        ...lifecycle(3, 11),
+        type: "event",
+        binding,
+        payload: { kind: "test_event" },
+      });
+      snapshot(h, baseline);
+      expect(delivery).toEqual(["telemetry:null"]);
+      expect(h.client.getLastSeq()).toBe(1);
+      expect(h.client.getState().comms?.radios[0]?.frequency_mhz).toBe(250);
+      expect(h.client.isSynchronized()).toBe(false);
+      expect(fetchCount()).toBe(2);
+      snapshot(h, baseline);
+      expect(delivery).toEqual([
+        "telemetry:null",
+        "comms:1",
+        "event:2",
+        "comms:3",
+      ]);
+      expect(h.client.getLastSeq()).toBe(3);
+      expect(h.client.isSynchronized()).toBe(true);
+      expect(fetchCount()).toBe(2);
+      h.client.disconnect();
+    });
+
+    it("rejects delayed HTTP baselines before an observed same-Binding reference barrier", () => {
+      const h = installHttpHarness();
+      const binding = {
+        core_instance_id: "core",
+        generation: 1,
+        mission_id: "mission",
+        player_revision: 1,
+      };
+      const context = (reference: number): ContextSnapshot => ({
+        version: 1,
+        context_protocol: 1,
+        binding,
+        lifecycle: {
+          ...binding,
+          status: "active",
+          producer_epoch: "epoch",
+          reason: "confirmed",
+          reference_revision: reference,
+        },
+        observation_id: `core:${reference}`,
+        aircraft: null,
+        sources: [],
+        reference_revision: reference,
+      });
+      const old = current(10);
+      old.context = context(1);
+      h.client.connect();
+      const stream = h.fireResponse(200);
+      send(stream, {
+        ...lifecycle(1, 11),
+        type: "event",
+        binding,
+        payload: {
+          kind: "context_event",
+          version: 1,
+          core_instance_id: "core",
+          event_sequence: 1,
+          event: { kind: "snapshot", snapshot: context(2) },
+        },
+      });
+      expect(h.client.getState().context?.reference_revision).toBe(2);
+      snapshot(h, old);
+      expect(h.client.getState().context?.reference_revision).toBe(2);
+      expect(h.client.getState().revision).toBe(11);
+      expect(h.client.isSynchronized()).toBe(false);
+      expect(fetchCount()).toBe(2);
+      const fresh = current(11);
+      fresh.context = context(2);
+      snapshot(h, fresh);
+      expect(h.client.isSynchronized()).toBe(true);
+      expect(h.client.getState().context?.reference_revision).toBe(2);
+      h.client.disconnect();
+    });
+
+    it("synchronizes while same-reference context and telemetry progress precede every HTTP response", () => {
+      const h = installHttpHarness();
+      const binding = {
+        core_instance_id: "core",
+        generation: 1,
+        mission_id: "mission",
+        player_revision: 1,
+      };
+      const context: ContextSnapshot = {
+        version: 1,
+        context_protocol: 1,
+        binding,
+        lifecycle: {
+          ...binding,
+          status: "active",
+          producer_epoch: "epoch",
+          reason: "confirmed",
+          reference_revision: 1,
+        },
+        observation_id: "core:1",
+        aircraft: null,
+        sources: [],
+        reference_revision: 1,
+      };
+      const state = (revision: number) => ({
+        ...current(revision),
+        context,
+        lua: { altitude_ft: revision },
+      });
+      h.client.connect();
+      const stream = h.fireResponse(200);
+      snapshot(h, state(9));
+      send(stream, lifecycle(1, 10, "resync_required"));
+      let revision = 10;
+      let seq = 1;
+      for (
+        let attempt = 0;
+        attempt < 4 && !h.client.isSynchronized();
+        attempt++
+      ) {
+        const captured = state(revision);
+        revision++;
+        send(stream, {
+          ...lifecycle(++seq, revision),
+          type: "event",
+          binding,
+          payload: {
+            kind: "context_event",
+            version: 1,
+            core_instance_id: "core",
+            event_sequence: attempt + 1,
+            event: { kind: "snapshot", snapshot: context },
+          },
+        });
+        send(stream, {
+          ...lifecycle(++seq, revision),
+          type: "telemetry",
+          binding,
+          payload: { ...defaultPayload(), lua: { altitude_ft: revision } },
+        });
+        snapshot(h, captured);
+      }
+      expect(h.client.isSynchronized()).toBe(true);
+      expect(fetchCount()).toBe(2);
+      expect(h.client.getState().revision).toBe(11);
+      expect(h.client.getState().lua.altitude_ft).toBe(11);
+      expect(h.client.getState().context?.reference_revision).toBe(1);
+      h.client.disconnect();
+    });
 
     it("synchronizes over HTTP/SSE while ordinary progress continues before every response", async () => {
       const actualHttp =

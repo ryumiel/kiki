@@ -65,7 +65,22 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
                 }
             }
             Some(cmd) = command_rx.recv() => {
-                let state_is_stale = current_state.as_ref().is_none_or(|s| s.is_stale());
+                let (cmd, expected) = match cmd {
+                    DcsCommand::Bound { expected_context, command } => (*command, Some(expected_context)),
+                    command => (command, None),
+                };
+                let scoped_client;
+                let bound = expected.is_some();
+                let vaicom_client = if let Some(expected) = expected {
+                    let fence = world_model.read().await.context.dispatch_fence.clone();
+                    scoped_client = vaicom_client.with_context(fence, expected);
+                    &scoped_client
+                } else { vaicom_client.as_ref() };
+                if bound && world_model.read().await.sources.get(kiki_api::world_model::SOURCE_VAICOM_STATE).is_none_or(|source| source.realtime_stale()) {
+                    warn!("Bound command rejected: qualified state unavailable");
+                    continue;
+                }
+                let state_is_stale = !bound && current_state.as_ref().is_none_or(|s| s.is_stale());
 
                 if state_is_stale {
                     // Request fresh state and wait briefly for it
@@ -126,12 +141,16 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
                         let intent_id = payload.intent_id.as_deref().unwrap_or(&id);
                         debug!("Routing comm intent {}", intent_id);
 
-                        let radio_state = current_state.as_ref()
-                            .and_then(VaicomRadioState::from_state)
-                            .unwrap_or_default();
-                        let registry = current_state.as_ref()
-                            .map(RecipientRegistry::from_state)
-                            .unwrap_or_default();
+                        let (radio_state, registry) = if bound {
+                            let model = world_model.read().await;
+                            model.comms.as_ref().map(|comms| (
+                                VaicomRadioState::from_domain(&comms.radios),
+                                RecipientRegistry::from_domain(&comms.recipients),
+                            )).unwrap_or_default()
+                        } else { (
+                            current_state.as_ref().and_then(VaicomRadioState::from_state).unwrap_or_default(),
+                            current_state.as_ref().map(RecipientRegistry::from_state).unwrap_or_default(),
+                        ) };
                         // Resolve the validated callsign against execution-time
                         // state so VAICOM receives the matching unit as well.
                         let recipient_unit_id = payload.recipient.as_deref()
@@ -139,7 +158,7 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
                             .map(|recipient| recipient.id);
 
                         match kiki_dcs::vaicom::execute_comm_intent(
-                            &vaicom_client,
+                            vaicom_client,
                             &catalog,
                             intent_id,
                             payload.recipient.clone(),
@@ -164,7 +183,7 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
                     }
                     DcsCommand::JesterCommand { payload, .. } => {
                         debug!("Routing Jester command");
-                        if let Err(e) = kiki_dcs::vaicom::execute_jester_command(&vaicom_client, payload.sequence).await {
+                        if let Err(e) = kiki_dcs::vaicom::execute_jester_command(vaicom_client, payload.sequence).await {
                              error!("Failed to execute Jester command: {}", e);
                         }
                     }
@@ -195,54 +214,7 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
                 current_state = Some(state);
             }
             Some(event) = event_rx.recv() => {
-                 let transmission = kiki_core::comms::TransmissionEvent {
-                     sender_id: event.sender.id,
-                     receiver_id: event.receiver.id,
-                     text: event.text.clone(),
-                     event_id: event.eventid,
-                 };
-
-                 let mut model = world_model.write().await;
-                 model.update_from_transmission(&transmission);
-
-                 if let Some(comms) = &mut model.comms {
-                     use kiki_core::transcript::{TranscriptCategory, TranscriptEntry};
-                     let ts = std::time::SystemTime::now()
-                         .duration_since(std::time::UNIX_EPOCH)
-                         .unwrap_or_default()
-                         .as_millis() as u64;
-                     comms.transcripts.push(TranscriptEntry {
-                         text: event.text.clone(),
-                         speaker: Some(event.sender.id.to_string()),
-                         category: TranscriptCategory::InGame,
-                         timestamp: ts,
-                         is_final: Some(true),
-                         confidence: None,
-                         recipient_class: None,
-                         session_id: None,
-                         intent_id: None,
-                     });
-                 }
-
-                 stream_broadcaster.emit_status(&model);
-                 let sender = event.sender.id.to_string();
-                 let receiver = event.receiver.id.to_string();
-                 stream_broadcaster.emit_event(
-                     "radio_message",
-                     serde_json::json!({
-                         "text": event.text,
-                         "sender": sender,
-                         "receiver": receiver,
-                         "eventid": event.eventid,
-                         "eventkey": event.eventkey,
-                         "fsm": event.fsm,
-                     }),
-                     &model,
-                 );
-                 let _ = radio_tx.send(RadioMessage {
-                     sender,
-                     text: event.text.clone(),
-                 }).await;
+                 handle_legacy_radio(event, &world_model, &stream_broadcaster, &radio_tx, #[cfg(test)] None).await;
             }
              Some(lifecycle_event) = lifecycle_rx.recv() => {
                  match lifecycle_event {
@@ -282,6 +254,187 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
                 info!("Shutting down manager.");
                 break;
             }
+        }
+    }
+}
+
+// Owns the existing legacy mutation and publication sequence.
+async fn handle_legacy_radio(
+    event: kiki_dcs::vaicom::protocol::RadioEvent,
+    world_model: &RwLock<WorldModel>,
+    stream_broadcaster: &StreamBroadcaster,
+    radio_tx: &mpsc::Sender<RadioMessage>,
+    #[cfg(test)] pause: Option<(
+        tokio::sync::oneshot::Sender<()>,
+        tokio::sync::oneshot::Receiver<()>,
+    )>,
+) {
+    // Pause before write admission to reproduce a producer winning the race.
+    #[cfg(test)]
+    if let Some((reached, resume)) = pause {
+        let _ = reached.send(());
+        let _ = resume.await;
+    }
+    let transmission = kiki_core::comms::TransmissionEvent {
+        sender_id: event.sender.id,
+        receiver_id: event.receiver.id,
+        text: event.text.clone(),
+        event_id: event.eventid,
+    };
+
+    let mut model = world_model.write().await;
+    if model.producer_context_enabled {
+        return;
+    }
+    model.update_from_transmission(&transmission);
+
+    if let Some(comms) = &mut model.comms {
+        use kiki_core::transcript::{TranscriptCategory, TranscriptEntry};
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        comms.transcripts.push(TranscriptEntry {
+            text: event.text.clone(),
+            speaker: Some(event.sender.id.to_string()),
+            category: TranscriptCategory::InGame,
+            timestamp: ts,
+            is_final: Some(true),
+            confidence: None,
+            recipient_class: None,
+            session_id: None,
+            intent_id: None,
+        });
+    }
+
+    stream_broadcaster.emit_status(&model);
+    let sender = event.sender.id.to_string();
+    let receiver = event.receiver.id.to_string();
+    stream_broadcaster.emit_event(
+        "radio_message",
+        serde_json::json!({
+            "text": event.text,
+            "sender": sender,
+            "receiver": receiver,
+            "eventid": event.eventid,
+            "eventkey": event.eventkey,
+            "fsm": event.fsm,
+        }),
+        &model,
+    );
+    let _ = radio_tx
+        .send(RadioMessage {
+            sender,
+            text: event.text.clone(),
+        })
+        .await;
+}
+
+#[cfg(test)]
+mod legacy_radio_tests {
+    use super::*;
+    use kiki_api::world_model::{CommsState, SOURCE_VAICOM_EVENTS};
+    use kiki_dcs::{
+        dcs_bios::{DcsBiosParser, DcsControlCatalog},
+        producer::{OwnerHandshake, PeerWelcome, ProducerEvent},
+    };
+    use serde_json::json;
+    use std::collections::HashMap;
+
+    fn event() -> kiki_dcs::vaicom::protocol::RadioEvent {
+        serde_json::from_value(json!({"domsg":true,"text":"Test radio","pMsgSender":{"id_":12},"pMsgReceiver":{"id_":34},"eventid":7,"eventkey":"test","fsm":"start"})).unwrap()
+    }
+
+    fn stream() -> Arc<StreamBroadcaster> {
+        StreamBroadcaster::new(
+            Box::new(DcsBiosParser::new()),
+            "F-14B".into(),
+            Box::new(DcsControlCatalog::new(HashMap::new())),
+        )
+    }
+
+    #[tokio::test]
+    async fn producer_winning_write_admission_rejects_legacy_effects() {
+        let world = Arc::new(RwLock::new(WorldModel::default()));
+        let stream = stream();
+        let (tx, mut rx) = mpsc::channel(2);
+        assert!(!world.read().await.producer_context_enabled);
+        let (reached_tx, reached_rx) = tokio::sync::oneshot::channel();
+        let (resume_tx, resume_rx) = tokio::sync::oneshot::channel();
+        let task =
+            handle_legacy_radio(event(), &world, &stream, &tx, Some((reached_tx, resume_rx)));
+        tokio::pin!(task);
+        assert!(futures_util::poll!(&mut task).is_pending());
+        reached_rx.await.unwrap();
+        let mut guard = world.write().await;
+        let mut handshake = OwnerHandshake::new();
+        let welcome: PeerWelcome = serde_json::from_value(json!({"protocol":1,"challenge":handshake.hello().challenge,"registration_id":"core-peer","phase":"active","epoch":"E1","player_epoch":"pilot","lifecycle_sequence":1,"owner_snapshot":{"owner_control_sequence":0,"epoch":"E1","player_epoch":"pilot","registrations":[{"registration_id":"radio-registration","producer_id":"vaicom","stream_id":"E1:radio","epoch":"E1","player_epoch":"pilot"}]}})).unwrap();
+        handshake.accept(&welcome).unwrap();
+        super::super::context_task::apply_producer_event(
+            &mut guard,
+            ProducerEvent::Connected(welcome),
+        );
+        guard.comms = Some(CommsState::default());
+        let baseline = guard.clone();
+        let mut frames = stream.subscribe();
+        drop(guard);
+        resume_tx.send(()).unwrap();
+        task.await;
+        let model = world.read().await;
+        assert_eq!(model.revision, baseline.revision);
+        assert_eq!(model.last_updated, baseline.last_updated);
+        assert_eq!(
+            format!("{:?}", model.sources),
+            format!("{:?}", baseline.sources)
+        );
+        assert_eq!(
+            format!("{:?}", model.snapshot_v2),
+            format!("{:?}", baseline.snapshot_v2)
+        );
+        assert!(model.comms.as_ref().unwrap().last_event.is_none());
+        assert!(model.comms.as_ref().unwrap().transcripts.is_empty());
+        assert!(frames.try_recv().is_err());
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn legacy_radio_delivers_before_producer_with_or_without_comms() {
+        for has_comms in [true, false] {
+            let mut model = WorldModel::default();
+            if has_comms {
+                model.comms = Some(CommsState::default());
+            }
+            let world = RwLock::new(model);
+            let stream = stream();
+            let mut frames = stream.subscribe();
+            let (tx, mut rx) = mpsc::channel(2);
+            handle_legacy_radio(event(), &world, &stream, &tx, None).await;
+            let model = world.read().await;
+            assert_eq!(model.revision, 1);
+            assert!(model.sources[SOURCE_VAICOM_EVENTS].connected);
+            if let Some(comms) = &model.comms {
+                assert_eq!(comms.last_event.as_ref().unwrap().text, "Test radio");
+                assert_eq!(comms.transcripts.len(), 1);
+            }
+            let collected: Vec<_> = std::iter::from_fn(|| frames.try_recv().ok()).collect();
+            assert!(collected.iter().any(|f| f.lane_type == "status"));
+            assert!(collected
+                .iter()
+                .any(|f| f.payload["kind"] == "radio_message"
+                    && f.payload["sender"] == "12"
+                    && f.payload["receiver"] == "34"
+                    && f.payload["eventid"] == 7
+                    && f.payload["eventkey"] == "test"
+                    && f.payload["fsm"] == "start"));
+            let radio = rx.try_recv().unwrap();
+            assert_eq!(
+                (radio.sender.as_str(), radio.text.as_str()),
+                ("12", "Test radio")
+            );
+            drop(model);
+            drop(rx);
+            handle_legacy_radio(event(), &world, &stream, &tx, None).await;
+            assert_eq!(world.read().await.revision, 2);
         }
     }
 }

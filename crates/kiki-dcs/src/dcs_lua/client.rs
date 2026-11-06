@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncReadExt;
+#[cfg(test)]
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio::sync::{broadcast, mpsc, Notify, RwLock};
 
@@ -11,11 +13,66 @@ use crate::error::DcsError;
 use crate::producer::{
     parse_message, BridgeMessage, FrameDecoder, OwnerHandshake, ProducerEvent, ProducerSession,
 };
+use kiki_core::mission_context::{Binding, DispatchFence};
 use log::{info, warn};
+
+#[derive(Default)]
+struct OutboundQueue {
+    bytes: crate::producer::PeerQueue,
+    bindings: std::collections::VecDeque<Option<Binding>>,
+    started: bool,
+}
+
+impl OutboundQueue {
+    #[cfg(test)]
+    fn pending_bytes(&self) -> usize {
+        self.bytes.pending_bytes()
+    }
+    fn invalidate(&mut self) {
+        self.bytes.invalidate();
+        self.bindings.clear();
+        self.started = false;
+    }
+    fn is_invalid(&self) -> bool {
+        self.bytes.is_invalid()
+    }
+    fn front(&self) -> Option<&[u8]> {
+        self.bytes.front()
+    }
+    fn push_value(&mut self, message: &impl serde::Serialize) -> Result<(), DcsError> {
+        self.bytes.push_value(message)?;
+        self.bindings.push_back(None);
+        Ok(())
+    }
+    fn push_command(&mut self, command: &DcsCommand) -> Result<(), DcsError> {
+        match command {
+            DcsCommand::Bound {
+                expected_context,
+                command,
+            } => {
+                self.bytes.push_value(command.as_ref())?;
+                self.bindings.push_back(Some(expected_context.clone()));
+                Ok(())
+            }
+            _ => self.push_value(command),
+        }
+    }
+    fn advance(&mut self, count: usize) -> Result<(), DcsError> {
+        let finished = self.front().is_some_and(|bytes| bytes.len() == count);
+        self.bytes.advance(count)?;
+        if finished {
+            self.bindings.pop_front();
+            self.started = false;
+        } else if count > 0 {
+            self.started = true;
+        }
+        Ok(())
+    }
+}
 
 #[derive(Clone, Default)]
 struct OutboundWriter {
-    queue: Arc<std::sync::Mutex<crate::producer::PeerQueue>>,
+    queue: Arc<std::sync::Mutex<OutboundQueue>>,
     available: Arc<Notify>,
     failed: Arc<Notify>,
 }
@@ -40,6 +97,20 @@ impl OutboundWriter {
         }
         result
     }
+
+    fn send_command(&self, command: &DcsCommand) -> Result<(), DcsError> {
+        let result = self
+            .queue
+            .lock()
+            .expect("outbound queue")
+            .push_command(command);
+        if result.is_err() {
+            self.failed.notify_one();
+        } else {
+            self.available.notify_one();
+        }
+        result
+    }
 }
 
 /// Reserve terminal reporting capacity before admitting a producer connection.
@@ -48,14 +119,37 @@ struct ConnectionGuard {
     writer: OutboundWriter,
     lost: Option<mpsc::OwnedPermit<DcsEvent>>,
     producer_connected: bool,
+    dispatch_fence: Option<DispatchFence>,
+    loss_revision: Option<u64>,
+}
+
+impl ConnectionGuard {
+    fn observe_loss(&mut self) {
+        if self.producer_connected && self.loss_revision.is_none() {
+            self.loss_revision = self.dispatch_fence.as_ref().map(|fence| {
+                fence
+                    .lock()
+                    .expect("context dispatch fence")
+                    .withdraw_for_observation()
+            });
+        }
+    }
 }
 
 impl Drop for ConnectionGuard {
     fn drop(&mut self) {
         self.writer.invalidate();
+        self.observe_loss();
         if self.producer_connected {
             if let Some(permit) = self.lost.take() {
-                permit.send(DcsEvent::Producer(Box::new(ProducerEvent::Lost)));
+                let event = match self.loss_revision {
+                    Some(revision) => ProducerEvent::Observed {
+                        revision,
+                        event: Box::new(ProducerEvent::Lost),
+                    },
+                    None => ProducerEvent::Lost,
+                };
+                permit.send(DcsEvent::Producer(Box::new(event)));
             }
         }
     }
@@ -67,9 +161,29 @@ pub struct DcsLuaClient {
     pending_commands: Arc<RwLock<HashMap<String, mpsc::Sender<DcsResponse>>>>,
     active_writer: Arc<RwLock<Option<OutboundWriter>>>,
     session_cache: std::sync::Mutex<Option<ProducerSession>>,
+    dispatch_fence: Option<DispatchFence>,
 }
 
 impl DcsLuaClient {
+    fn producer_observation(&self, event: ProducerEvent, invalidates: bool) -> DcsEvent {
+        let event = if let Some(fence) = &self.dispatch_fence {
+            let revision = {
+                let mut current = fence.lock().expect("context dispatch fence");
+                if invalidates {
+                    current.withdraw_for_observation()
+                } else {
+                    current.observation_revision
+                }
+            };
+            ProducerEvent::Observed {
+                revision,
+                event: Box::new(event),
+            }
+        } else {
+            event
+        };
+        DcsEvent::Producer(Box::new(event))
+    }
     /// Create a client with room for normal events and reserved owner-loss reporting.
     ///
     /// # Panics
@@ -86,11 +200,17 @@ impl DcsLuaClient {
             pending_commands: Arc::new(RwLock::new(HashMap::new())),
             active_writer: Arc::new(RwLock::new(None)),
             session_cache: std::sync::Mutex::new(None),
+            dispatch_fence: None,
         }
     }
 
     pub fn with_port(mut self, port: u16) -> Self {
         self.port = port;
+        self
+    }
+
+    pub fn with_dispatch_fence(mut self, fence: DispatchFence) -> Self {
+        self.dispatch_fence = Some(fence);
         self
     }
 
@@ -112,7 +232,12 @@ impl DcsLuaClient {
             }
         };
 
-        let id = match &command {
+        let inner = match &command {
+            DcsCommand::Bound { command, .. } => command.as_ref(),
+            command => command,
+        };
+        let id = match inner {
+            DcsCommand::Bound { .. } => return Err(DcsError::ContextChanged),
             DcsCommand::DeviceAction { id, .. } => id.clone(),
             DcsCommand::QueryState { id, .. } => id.clone(),
             DcsCommand::JesterCommand { id, .. } => id.clone(),
@@ -127,7 +252,7 @@ impl DcsLuaClient {
             pending.insert(id.clone(), response_tx);
         }
 
-        if let Err(error) = write_tx.send(&command) {
+        if let Err(error) = write_tx.send_command(&command) {
             let mut pending = self.pending_commands.write().await;
             pending.remove(&id);
             return Err(error);
@@ -197,7 +322,7 @@ impl DcsLuaClient {
         shutdown: &mut broadcast::Receiver<()>,
         command_rx: &mut mpsc::Receiver<DcsCommand>,
     ) -> bool {
-        let (mut reader, mut writer) = stream.into_split();
+        let (mut reader, writer) = stream.into_split();
 
         let write_tx = OutboundWriter::default();
         let Ok(lost) = self.event_tx.clone().try_reserve_owned() else {
@@ -207,6 +332,8 @@ impl DcsLuaClient {
             writer: write_tx.clone(),
             lost: Some(lost),
             producer_connected: false,
+            dispatch_fence: self.dispatch_fence.clone(),
+            loss_revision: None,
         };
         let mut handshake = OwnerHandshake::new();
         let mut authority: Option<ProducerSession> = None;
@@ -238,22 +365,51 @@ impl DcsLuaClient {
                     };
                     let mut offset = 0;
                     while offset < bytes.len() {
-                        match writer.write(&bytes[offset..]).await {
+                        if writer.writable().await.is_err() {
+                            writer_state.invalidate();
+                            return;
+                        }
+                        let result = {
+                            let current = self
+                                .dispatch_fence
+                                .as_ref()
+                                .map(|fence| fence.lock().expect("context dispatch fence"));
+                            let mut queue = writer_state.queue.lock().expect("outbound queue");
+                            let expected = queue.bindings.front().and_then(Option::as_ref);
+                            if !queue.started
+                                && expected.is_some_and(|expected| {
+                                    current
+                                        .as_ref()
+                                        .is_none_or(|current| !current.permits(expected))
+                                })
+                            {
+                                let remaining = queue.front().map_or(0, <[u8]>::len);
+                                let _ = queue.advance(remaining);
+                                None
+                            } else {
+                                let result = writer.try_write(&bytes[offset..]);
+                                if let Ok(count) = result {
+                                    if queue.advance(count).is_err() {
+                                        return;
+                                    }
+                                }
+                                Some(result)
+                            }
+                        };
+                        let Some(result) = result else {
+                            self.reject_queued_command(&bytes).await;
+                            break;
+                        };
+                        match result {
+                            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                                continue
+                            }
                             Ok(0) | Err(_) => {
                                 writer_state.invalidate();
                                 return;
                             }
                             Ok(count) => {
                                 offset += count;
-                                let advanced = writer_state
-                                    .queue
-                                    .lock()
-                                    .expect("outbound queue")
-                                    .advance(count);
-                                if advanced.is_err() {
-                                    writer_state.invalidate();
-                                    return;
-                                }
                             }
                         }
                     }
@@ -315,7 +471,7 @@ impl DcsLuaClient {
                                                     Some(session) => session.rebind(owner),
                                                     None => ProducerSession::new(owner),
                                                 });
-                                                self.event_tx.try_send(DcsEvent::Producer(Box::new(ProducerEvent::Connected(welcome))))
+                                                self.event_tx.try_send(self.producer_observation(ProducerEvent::Connected(welcome), true))
                                                     .map_err(|_| DcsError::ProducerPeerInvalid)
                                             })
                                         }
@@ -323,8 +479,9 @@ impl DcsLuaClient {
                                             .as_mut()
                                             .ok_or(DcsError::ProducerPeerInvalid)
                                             .and_then(|owner| {
+                                                let player_changed = matches!(&update.update, crate::producer::OwnerChange::PlayerBindingChanged { player_epoch, .. } if owner.player_epoch() != player_epoch.as_deref());
                                                 owner.apply(&update)?;
-                                                self.event_tx.try_send(DcsEvent::Producer(Box::new(ProducerEvent::Updated(update))))
+                                                self.event_tx.try_send(self.producer_observation(ProducerEvent::Updated(update), player_changed))
                                                     .map_err(|_| DcsError::ProducerPeerInvalid)
                                             }),
                                         Ok(BridgeMessage::Envelope(envelope)) => authority
@@ -337,11 +494,12 @@ impl DcsLuaClient {
                                                 let was_incomplete = owner.stream_incomplete(&registration_id);
                                                 let capture = owner.accept(envelope)?;
                                                 if !was_incomplete && owner.stream_incomplete(&registration_id) {
-                                                    self.event_tx.try_send(DcsEvent::Producer(Box::new(ProducerEvent::CoverageIncomplete {registration_id, producer_id, kind})))
+                                                    self.event_tx.try_send(self.producer_observation(ProducerEvent::CoverageIncomplete {registration_id, producer_id, kind}, false))
                                                         .map_err(|_| DcsError::ProducerPeerInvalid)?;
                                                 }
                                                 if let Some(event) = capture {
-                                                    self.event_tx.try_send(DcsEvent::Producer(Box::new(event)))
+                                                    let ended = matches!(&event, ProducerEvent::Lifecycle(envelope) if envelope.payload.get("phase").and_then(serde_json::Value::as_str) == Some("ended"));
+                                                    self.event_tx.try_send(self.producer_observation(event, ended))
                                                         .map_err(|_| DcsError::ProducerPeerInvalid)?;
                                                 }
                                                 Ok(())
@@ -390,7 +548,7 @@ impl DcsLuaClient {
                     }
                 }
                 Some(cmd) = command_rx.recv() => {
-                    if let Err(error) = write_tx.send(&cmd) {
+                    if let Err(error) = write_tx.send_command(&cmd) {
                         warn!("Invalid DCS Lua writer: {}", error);
                         break;
                     }
@@ -404,6 +562,7 @@ impl DcsLuaClient {
             }
         }
 
+        connection.observe_loss();
         if let Some(mut owner) = authority {
             owner.invalidate();
             *self.session_cache.lock().expect("producer session cache") = Some(owner);
@@ -420,6 +579,27 @@ impl DcsLuaClient {
         info!("DCS disconnected");
         stopping
     }
+
+    async fn reject_queued_command(&self, bytes: &[u8]) {
+        warn!("Queued DCS command rejected: context_changed");
+        let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+            return;
+        };
+        let Some(id) = value.get("id").and_then(serde_json::Value::as_str) else {
+            return;
+        };
+        let response = DcsResponse {
+            id: id.into(),
+            success: false,
+            error: Some("context_changed".into()),
+            data: None,
+        };
+        let sender = self.pending_commands.read().await.get(id).cloned();
+        if let Some(sender) = sender {
+            let _ = sender.try_send(response.clone());
+        }
+        let _ = self.event_tx.try_send(DcsEvent::Response(response));
+    }
 }
 
 #[cfg(test)]
@@ -428,6 +608,59 @@ mod tests {
     use crate::dcs_lua::protocol::CommSendPayload;
     use std::time::Duration;
     use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn queued_lua_actions_keep_the_full_binding_until_first_write() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (events, _received) = mpsc::channel(16);
+        let (shutdown_tx, shutdown) = broadcast::channel(1);
+        let (commands_tx, commands) = mpsc::channel(8);
+        let mut context = kiki_core::mission_context::MissionContextReducer::default();
+        context.active("mission", Some("pilot"));
+        let mut client = DcsLuaClient::new(events)
+            .with_port(listener.local_addr().unwrap().port())
+            .with_dispatch_fence(context.dispatch_fence.clone());
+        let task = tokio::spawn(async move { client.run(shutdown, commands).await });
+        let (mut server, _) = listener.accept().await.unwrap();
+        read_core_hello(&mut server).await;
+        let previous = context.lifecycle.binding();
+        commands_tx
+            .try_send(DcsCommand::Bound {
+                expected_context: previous.clone(),
+                command: Box::new(DcsCommand::Ping {
+                    id: "obsolete".into(),
+                }),
+            })
+            .unwrap();
+        // No await between queueing and observed invalidation on this executor.
+        context.player_changed(Some("rio"));
+        assert_eq!(previous.generation, context.lifecycle.generation);
+        commands_tx
+            .try_send(DcsCommand::Bound {
+                expected_context: context.lifecycle.binding(),
+                command: Box::new(DcsCommand::Ping {
+                    id: "current".into(),
+                }),
+            })
+            .unwrap();
+        let body = tokio::time::timeout(Duration::from_secs(1), async {
+            let mut bytes = Vec::new();
+            loop {
+                let byte = server.read_u8().await.unwrap();
+                if byte == b'\n' {
+                    break bytes;
+                }
+                bytes.push(byte);
+            }
+        })
+        .await
+        .unwrap();
+        let sent: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(sent["id"], "current");
+        assert!(sent.get("expected_context").is_none());
+        shutdown_tx.send(()).unwrap();
+        task.await.unwrap().unwrap();
+    }
 
     #[test]
     #[should_panic(expected = "DCS Lua event channel requires at least two slots")]
@@ -482,6 +715,81 @@ mod tests {
         })
         .await
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn admitted_owner_changes_fence_sends_before_the_event_consumer_runs() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (event_tx, events) = mpsc::channel(16);
+        let (shutdown_tx, shutdown) = broadcast::channel(1);
+        let (commands_tx, commands) = mpsc::channel(8);
+        let mut context = kiki_core::mission_context::MissionContextReducer::default();
+        context.active("E1", Some("pilot"));
+        let old = context.lifecycle.binding();
+        let fence = context.dispatch_fence.clone();
+        let mut client = DcsLuaClient::new(event_tx)
+            .with_port(listener.local_addr().unwrap().port())
+            .with_dispatch_fence(fence.clone());
+        let task = tokio::spawn(async move { client.run(shutdown, commands).await });
+        let (mut server, _) = listener.accept().await.unwrap();
+        let hello = read_core_hello(&mut server).await;
+        let welcome = serde_json::json!({"protocol":1,"challenge":hello.challenge,"registration_id":"core-peer",
+            "phase":"active","epoch":"E1","player_epoch":"pilot","lifecycle_sequence":1,
+            "owner_snapshot":{"owner_control_sequence":0,"epoch":"E1","player_epoch":"pilot","registrations":[]}});
+        let change = serde_json::json!({"protocol":1,"owner_control_sequence":1,
+            "update":{"kind":"player_binding_changed","epoch":"E1","player_epoch":"rio"}});
+        server
+            .write_all(format!("{welcome}\n{change}\n").as_bytes())
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                let observed = { fence.lock().unwrap().observation_revision };
+                if observed >= 2 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            events.len(),
+            2,
+            "no reducer/Rio consumer has drained either observation"
+        );
+        assert!(!fence.lock().unwrap().permits(&old));
+        commands_tx
+            .try_send(DcsCommand::Bound {
+                expected_context: old,
+                command: Box::new(DcsCommand::Ping {
+                    id: "obsolete".into(),
+                }),
+            })
+            .unwrap();
+        commands_tx
+            .try_send(DcsCommand::Ping {
+                id: "barrier".into(),
+            })
+            .unwrap();
+        let bytes = tokio::time::timeout(Duration::from_secs(1), async {
+            let mut bytes = Vec::new();
+            loop {
+                let byte = server.read_u8().await.unwrap();
+                if byte == b'\n' {
+                    break bytes;
+                }
+                bytes.push(byte);
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["id"],
+            "barrier"
+        );
+        shutdown_tx.send(()).unwrap();
+        task.await.unwrap().unwrap();
     }
 
     #[tokio::test]

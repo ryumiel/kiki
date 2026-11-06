@@ -983,6 +983,7 @@ mod tests {
 
         let tool_request = RioEnvelope::ToolRequest {
             payload: ToolRequest {
+                expected_context: None,
                 version: CONTRACT_VERSION.to_string(),
                 intent: "COMMS.TEST".to_string(),
                 payload: None,
@@ -1460,6 +1461,7 @@ mod tests {
             wait_for_rio_connected(&assertion_connection_flag).await;
 
             let request = |trace_id: &str, payload: serde_json::Value| ToolRequest {
+                expected_context: None,
                 version: CONTRACT_VERSION.to_string(),
                 intent: "CHK.LANDING".to_string(),
                 payload: Some(payload),

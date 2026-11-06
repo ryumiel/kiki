@@ -1,0 +1,1504 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:kiki:context",
+  "title": "ContextSnapshot",
+  "$defs": {
+    "binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "core_instance_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "format": "kiki-context-identifier"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "mission_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "format": "kiki-context-identifier"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "player_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "core_instance_id",
+        "generation",
+        "mission_id",
+        "player_revision"
+      ]
+    },
+    "lifecycle": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "core_instance_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "format": "kiki-context-identifier"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "mission_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "format": "kiki-context-identifier"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "player_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "status": {
+          "type": "string",
+          "enum": ["unknown", "active", "ended"]
+        },
+        "producer_epoch": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "format": "kiki-context-identifier"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "startup",
+            "confirmed",
+            "ended",
+            "source_lost",
+            "source_replaced",
+            "player_changed",
+            "protocol_conflict"
+          ]
+        },
+        "reference_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "core_instance_id",
+        "generation",
+        "mission_id",
+        "player_revision",
+        "status",
+        "producer_epoch",
+        "reason",
+        "reference_revision"
+      ]
+    },
+    "snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "context_protocol": {
+          "const": 1
+        },
+        "lifecycle": {
+          "$ref": "#/$defs/lifecycle"
+        },
+        "binding": {
+          "$ref": "#/$defs/binding"
+        },
+        "observation_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "format": "kiki-context-identifier"
+        },
+        "aircraft": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "format": "kiki-context-identifier"
+                },
+                "profile_revision": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "format": "kiki-context-identifier"
+                }
+              },
+              "required": ["id", "profile_revision"]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "source_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "format": "kiki-context-identifier"
+              },
+              "connected": {
+                "type": "boolean"
+              },
+              "stale": {
+                "type": "boolean"
+              }
+            },
+            "required": ["source_id", "connected", "stale"]
+          },
+          "maxItems": 16
+        },
+        "reference_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "version",
+        "context_protocol",
+        "lifecycle",
+        "binding",
+        "observation_id",
+        "aircraft",
+        "sources",
+        "reference_revision"
+      ]
+    },
+    "control": {
+      "$ref": "urn:kiki:cockpit-catalog:v1#/$defs/CockpitControl"
+    },
+    "cockpitQuery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "cockpit"
+        },
+        "aircraft_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "format": "kiki-context-identifier"
+        },
+        "profile_revision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "format": "kiki-context-identifier"
+        },
+        "select": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "systems": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "format": "kiki-context-identifier"
+                  },
+                  "maxItems": 2,
+                  "minItems": 1
+                }
+              },
+              "required": ["systems"]
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "controls": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128,
+                        "format": "kiki-context-identifier"
+                      },
+                      "output_index": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": ["id", "output_index"]
+                  },
+                  "maxItems": 16,
+                  "minItems": 1
+                }
+              },
+              "required": ["controls"]
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "search": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "format": "kiki-context-identifier"
+                },
+                "seat": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "enum": ["pilot", "rio", "shared"]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": ["search", "seat"]
+            }
+          ]
+        }
+      },
+      "required": ["kind", "aircraft_id", "profile_revision", "select"]
+    },
+    "missionQuery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "mission"
+        },
+        "section": {
+          "type": "string",
+          "enum": ["summary", "briefing", "details"]
+        },
+        "cursor": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["kind", "section", "cursor"]
+    },
+    "radioQuery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "radio"
+        },
+        "scope": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "mission_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "format": "kiki-context-identifier"
+                }
+              },
+              "required": ["mission_id"]
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "current": {
+                  "const": true
+                }
+              },
+              "required": ["current"]
+            }
+          ]
+        },
+        "sender_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "format": "kiki-context-identifier"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "receiver_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "format": "kiki-context-identifier"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "after_sequence": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "before_sequence": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cursor": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "scope",
+        "sender_id",
+        "receiver_id",
+        "after_sequence",
+        "before_sequence",
+        "cursor"
+      ]
+    },
+    "navigationQuery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "navigation"
+        },
+        "select": {
+          "type": "string",
+          "enum": ["ownship", "references", "relative_geometry"]
+        },
+        "reference_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "format": "kiki-context-identifier"
+          },
+          "maxItems": 16
+        }
+      },
+      "required": ["kind", "select", "reference_ids"]
+    },
+    "queryRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "call_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "format": "kiki-context-identifier"
+        },
+        "binding": {
+          "$ref": "#/$defs/binding"
+        },
+        "query": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/cockpitQuery"
+            },
+            {
+              "$ref": "#/$defs/missionQuery"
+            },
+            {
+              "$ref": "#/$defs/radioQuery"
+            },
+            {
+              "$ref": "#/$defs/navigationQuery"
+            }
+          ]
+        }
+      },
+      "required": ["version", "call_id", "binding", "query"]
+    },
+    "reading": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "format": "kiki-context-identifier"
+        },
+        "output_index": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "label": {
+          "type": "string"
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "value": {
+          "type": ["boolean", "number", "string", "null"]
+        },
+        "quality": {
+          "type": "string",
+          "enum": ["available", "unobserved", "unavailable", "uninterpreted"]
+        }
+      },
+      "required": ["id", "output_index", "label", "unit", "value", "quality"]
+    },
+    "radioRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "record_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "format": "kiki-context-identifier"
+        },
+        "capture_sequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "captured_mono_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "mission_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "format": "kiki-context-identifier"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "association": {
+          "type": "string",
+          "enum": ["confirmed", "unknown"]
+        },
+        "sender": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "communicator_id": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "format": "kiki-context-identifier"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "label": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "format": "kiki-context-identifier"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": ["communicator_id", "label"]
+        },
+        "receiver": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "communicator_id": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "format": "kiki-context-identifier"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "label": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128,
+                  "format": "kiki-context-identifier"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": ["communicator_id", "label"]
+        },
+        "addressed_to": {
+          "type": "string",
+          "enum": ["pilot", "flight", "other", "unknown"]
+        },
+        "player_revision": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "upstream_event_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "format": "kiki-context-identifier"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "original_text_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "text_state": {
+          "type": "string",
+          "enum": ["captured_final", "omitted_oversize"]
+        },
+        "audio_state": {
+          "const": "not_observed"
+        },
+        "provenance": {
+          "const": "dcs_radio_text"
+        }
+      },
+      "required": [
+        "record_id",
+        "capture_sequence",
+        "captured_mono_ms",
+        "mission_id",
+        "association",
+        "sender",
+        "receiver",
+        "addressed_to",
+        "player_revision",
+        "upstream_event_id",
+        "text",
+        "original_text_bytes",
+        "text_state",
+        "audio_state",
+        "provenance"
+      ]
+    },
+    "radioPage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "radio"
+        },
+        "records": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/radioRecord"
+          },
+          "maxItems": 10
+        },
+        "core_instance_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "format": "kiki-context-identifier"
+        },
+        "high_watermark": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "oldest_retained_sequence": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "evaluated_mono_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "coverage": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "capture_incomplete",
+              "source_unavailable",
+              "retention_evicted",
+              "oversize_omitted",
+              "replay_gap",
+              "core_restarted"
+            ]
+          },
+          "maxItems": 6
+        }
+      },
+      "required": [
+        "kind",
+        "records",
+        "core_instance_id",
+        "high_watermark",
+        "oldest_retained_sequence",
+        "evaluated_mono_ms",
+        "coverage"
+      ]
+    },
+    "position": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "latitude_deg": {
+          "type": "number",
+          "minimum": -90,
+          "maximum": 90
+        },
+        "longitude_deg": {
+          "type": "number",
+          "minimum": -180,
+          "maximum": 180
+        },
+        "altitude_m": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["latitude_deg", "longitude_deg", "altitude_m"]
+    },
+    "ownship": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "position": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/position"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "magnetic_heading_deg": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "exclusiveMaximum": 360
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "position_quality": {
+          "type": "string",
+          "enum": ["available", "unavailable"]
+        },
+        "heading_quality": {
+          "type": "string",
+          "enum": ["available", "unavailable"]
+        }
+      },
+      "required": [
+        "position",
+        "magnetic_heading_deg",
+        "position_quality",
+        "heading_quality"
+      ]
+    },
+    "reference": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "format": "kiki-context-identifier"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "format": "kiki-context-identifier"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "waypoint",
+            "fix_point",
+            "initial_point",
+            "home_base",
+            "bullseye",
+            "airfield"
+          ]
+        },
+        "position": {
+          "$ref": "#/$defs/position"
+        },
+        "meaning": {
+          "type": "string",
+          "enum": ["fixed_reference", "planned_location"]
+        },
+        "provenance": {
+          "type": "string",
+          "enum": [
+            "ownship_route",
+            "own_coalition_bullseye",
+            "terrain_airfield"
+          ]
+        },
+        "reference_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "kind",
+        "position",
+        "meaning",
+        "provenance",
+        "reference_revision"
+      ]
+    },
+    "resultData": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "cockpit"
+            },
+            "aircraft_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "format": "kiki-context-identifier"
+            },
+            "profile_revision": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "format": "kiki-context-identifier"
+            },
+            "readings": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/reading"
+              },
+              "maxItems": 12
+            },
+            "candidates": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/control"
+              },
+              "maxItems": 8
+            }
+          },
+          "required": [
+            "kind",
+            "aircraft_id",
+            "profile_revision",
+            "readings",
+            "candidates"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "mission"
+            },
+            "mission_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "format": "kiki-context-identifier"
+            },
+            "reference_revision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "section": {
+              "const": "summary"
+            },
+            "title": {
+              "type": ["string", "null"]
+            },
+            "theatre": {
+              "type": ["string", "null"]
+            },
+            "multiplayer": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "briefing_available": {
+              "type": "boolean"
+            },
+            "details_available": {
+              "type": "boolean"
+            },
+            "meaning": {
+              "const": "planned_reference"
+            }
+          },
+          "required": [
+            "kind",
+            "mission_id",
+            "reference_revision",
+            "section",
+            "title",
+            "theatre",
+            "multiplayer",
+            "briefing_available",
+            "details_available",
+            "meaning"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "mission"
+            },
+            "mission_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "format": "kiki-context-identifier"
+            },
+            "reference_revision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "section": {
+              "type": "string",
+              "enum": ["briefing", "details"]
+            },
+            "excerpt": {
+              "type": "string"
+            },
+            "byte_offset": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "excerpt_complete": {
+              "type": "boolean"
+            },
+            "meaning": {
+              "const": "planned_reference"
+            }
+          },
+          "required": [
+            "kind",
+            "mission_id",
+            "reference_revision",
+            "section",
+            "excerpt",
+            "byte_offset",
+            "excerpt_complete",
+            "meaning"
+          ]
+        },
+        {
+          "$ref": "#/$defs/radioPage"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "navigation"
+            },
+            "ownship": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ownship"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "references": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/reference"
+              },
+              "maxItems": 16
+            },
+            "geometry": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "reference_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "format": "kiki-context-identifier"
+                  },
+                  "reference_revision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "ownship_observation_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "format": "kiki-context-identifier"
+                  },
+                  "distance_nm": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "initial_bearing_true_deg": {
+                    "anyOf": [
+                      {
+                        "type": "number",
+                        "minimum": 0,
+                        "exclusiveMaximum": 360
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "reference_id",
+                  "reference_revision",
+                  "ownship_observation_id",
+                  "distance_nm",
+                  "initial_bearing_true_deg"
+                ]
+              },
+              "maxItems": 16
+            }
+          },
+          "required": ["kind", "ownship", "references", "geometry"]
+        }
+      ]
+    },
+    "queryResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "call_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "format": "kiki-context-identifier"
+        },
+        "binding": {
+          "$ref": "#/$defs/binding"
+        },
+        "observation_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "format": "kiki-context-identifier"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["ok", "partial", "no_match", "unavailable", "error"]
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "invalid_request",
+                "binding_changed",
+                "unsupported",
+                "cursor_expired",
+                "budget_exceeded",
+                "profile_changed",
+                "timeout"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "data": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/resultData"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "limitations": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "maxItems": 8
+        },
+        "omitted_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "next_cursor": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "version",
+        "call_id",
+        "binding",
+        "observation_id",
+        "status",
+        "error",
+        "data",
+        "limitations",
+        "omitted_count",
+        "next_cursor"
+      ]
+    },
+    "contextEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "core_instance_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "format": "kiki-context-identifier"
+        },
+        "event_sequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "event": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "snapshot"
+                },
+                "snapshot": {
+                  "$ref": "#/$defs/snapshot"
+                }
+              },
+              "required": ["kind", "snapshot"]
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "const": "radio"
+                },
+                "record": {
+                  "$ref": "#/$defs/radioRecord"
+                }
+              },
+              "required": ["kind", "record"]
+            }
+          ]
+        }
+      },
+      "required": ["version", "core_instance_id", "event_sequence", "event"]
+    },
+    "radioResume": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "core_instance_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "format": "kiki-context-identifier"
+        },
+        "capture_sequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": ["core_instance_id", "capture_sequence"]
+    },
+    "radioSyncRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "binding": {
+          "$ref": "#/$defs/binding"
+        },
+        "resume": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/radioResume"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cursor": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["version", "binding", "resume", "cursor"]
+    },
+    "radioSyncResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "binding": {
+          "$ref": "#/$defs/binding"
+        },
+        "status": {
+          "enum": ["ok", "partial", "error"]
+        },
+        "error": {
+          "anyOf": [
+            {
+              "enum": ["binding_changed", "cursor_expired", "invalid_request"]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "data": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/radioPage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "next_cursor": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "version",
+        "binding",
+        "status",
+        "error",
+        "data",
+        "next_cursor"
+      ]
+    }
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "context_protocol": {
+      "const": 1
+    },
+    "lifecycle": {
+      "$ref": "#/$defs/lifecycle"
+    },
+    "binding": {
+      "$ref": "#/$defs/binding"
+    },
+    "observation_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "format": "kiki-context-identifier"
+    },
+    "aircraft": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "format": "kiki-context-identifier"
+            },
+            "profile_revision": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "format": "kiki-context-identifier"
+            }
+          },
+          "required": ["id", "profile_revision"]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "source_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "format": "kiki-context-identifier"
+          },
+          "connected": {
+            "type": "boolean"
+          },
+          "stale": {
+            "type": "boolean"
+          }
+        },
+        "required": ["source_id", "connected", "stale"]
+      },
+      "maxItems": 16
+    },
+    "reference_revision": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    }
+  },
+  "required": [
+    "version",
+    "context_protocol",
+    "lifecycle",
+    "binding",
+    "observation_id",
+    "aircraft",
+    "sources",
+    "reference_revision"
+  ]
+}

@@ -124,6 +124,14 @@ const conversation = new ConversationSession(
           capabilities: coordinator?.getCapabilityHints(),
         })
       : "",
+  () => {
+    const context = stateClient?.getState()?.context;
+    if (!context) return undefined;
+    return stateClient?.isSynchronized() &&
+      context.lifecycle.status === "active"
+      ? context.binding
+      : null;
+  },
 );
 if (nativePaths)
   gateway = new NativeGateway(
@@ -164,6 +172,8 @@ coordinator?.onFatalLatch((reason) => {
   void conversation.close();
 });
 stateClient?.onStateChanged(() => {
+  const context = stateClient.getState().context;
+  if (context) conversation.updateLifecycle(context);
   gateway?.refreshStatus("core_changed");
 });
 

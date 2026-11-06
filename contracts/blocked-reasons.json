@@ -15,6 +15,7 @@
     "NOT_IMPLEMENTED",
     "COMMAND_QUEUE_FULL",
     "COMMAND_QUEUE_CLOSED",
-    "INVALID_ARGUMENTS"
+    "INVALID_ARGUMENTS",
+    "context_changed"
   ]
 }

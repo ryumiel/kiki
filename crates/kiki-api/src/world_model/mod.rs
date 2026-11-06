@@ -22,6 +22,14 @@ pub use kiki_core::world_model_types::{
 
 #[derive(Debug, Clone)]
 pub struct WorldModel {
+    pub context: kiki_core::mission_context::MissionContextReducer,
+    /// Once the observed bridge is present, compatibility packets cannot restore
+    /// current projections after a player/mission fence.
+    pub producer_context_enabled: bool,
+    comms_mission_id: Option<String>,
+    historical_transcripts: HashMap<String, TranscriptBuffer>,
+    context_catalog: Option<std::sync::Arc<kiki_core::cockpit_metadata::CockpitCatalog>>,
+    current_aircraft_id: Option<String>,
     pub snapshot_v2: ContextSnapshotV2,
     pub comms: Option<CommsState>,
     pub(super) active_tx_rx: watch::Receiver<ActiveTx>,
@@ -56,6 +64,12 @@ impl Default for WorldModel {
         sources.insert(SOURCE_VAICOM_EVENTS.to_string(), SourceStatus::default());
 
         Self {
+            context: Default::default(),
+            producer_context_enabled: false,
+            comms_mission_id: None,
+            historical_transcripts: HashMap::new(),
+            context_catalog: None,
+            current_aircraft_id: None,
             snapshot_v2: ContextSnapshotV2::default(),
             comms: None,
             active_tx_rx,
@@ -90,6 +104,9 @@ impl WorldModel {
     }
 
     pub fn update_from_telemetry(&mut self, bios_map: &HashMap<String, ControlValue>) {
+        if self.producer_context_enabled {
+            return;
+        }
         self.snapshot_v2
             .gauges
             .invalidate("Telemetry update did not include reconstructed readings");
@@ -100,6 +117,35 @@ impl WorldModel {
 
     /// Replace the complete indication batch alongside the corresponding BIOS map.
     pub fn update_from_reconstructed_telemetry(
+        &mut self,
+        bios_map: &HashMap<String, ControlValue>,
+        gauges: kiki_core::gauges::GaugeSnapshot,
+    ) {
+        if self.producer_context_enabled {
+            return;
+        }
+        self.apply_reconstructed_telemetry(bios_map, gauges);
+    }
+
+    /// A Core-local reconstruction sample keeps the observed binding captured
+    /// before parsing; it cannot cross a reducer fence while awaiting publication.
+    /// This does not manufacture an Export registration for raw BIOS UDP.
+    pub fn update_from_bound_reconstructed_telemetry(
+        &mut self,
+        binding: &kiki_core::mission_context::Binding,
+        bios_map: &HashMap<String, ControlValue>,
+        gauges: kiki_core::gauges::GaugeSnapshot,
+    ) -> bool {
+        if !self.context.player_available()
+            || !self.context.lifecycle.binding().player_matches(binding)
+        {
+            return false;
+        }
+        self.apply_reconstructed_telemetry(bios_map, gauges);
+        true
+    }
+
+    fn apply_reconstructed_telemetry(
         &mut self,
         bios_map: &HashMap<String, ControlValue>,
         gauges: kiki_core::gauges::GaugeSnapshot,
@@ -162,6 +208,17 @@ impl WorldModel {
 
     /// Merge DCS Lua telemetry into the current snapshot.
     pub fn update_from_lua(&mut self, lua: &LuaSnapshot) {
+        if self.producer_context_enabled {
+            return;
+        }
+        self.apply_lua(lua);
+    }
+
+    pub fn update_from_associated_lua(&mut self, lua: &LuaSnapshot) {
+        self.apply_lua(lua);
+    }
+
+    fn apply_lua(&mut self, lua: &LuaSnapshot) {
         // Lua may arrive between BIOS timeout ticks; expired flap evidence must
         // be withdrawn before deriving phase from the merged snapshot.
         if self
@@ -179,6 +236,19 @@ impl WorldModel {
     }
 
     pub fn update_from_vaicom(&mut self, snapshot: &VaicomSnapshot) {
+        if self.producer_context_enabled {
+            return;
+        }
+        self.apply_vaicom(snapshot);
+    }
+
+    pub fn update_from_associated_vaicom(&mut self, snapshot: &VaicomSnapshot) {
+        self.restore_mission_transcripts();
+        self.apply_vaicom(snapshot);
+    }
+
+    fn apply_vaicom(&mut self, snapshot: &VaicomSnapshot) {
+        self.current_aircraft_id = snapshot.aircraft_id.clone();
         // Load aircraft definition when snapshot has an id that matches a known aircraft.
         let aircraft_definition = snapshot
             .aircraft_id
@@ -262,6 +332,90 @@ impl WorldModel {
     fn bump_revision(&mut self) {
         self.revision = self.revision.saturating_add(1);
         self.last_updated = Instant::now();
+    }
+
+    /// Called in the same write critical section as the reducer transition.
+    /// Retain discussion/radio transcripts across player-only invalidation.
+    pub fn withdraw_context(&mut self, mission_changed: bool) {
+        self.snapshot_v2 = ContextSnapshotV2::default();
+        self.latest_lua_has_finite_ias = false;
+        self.aircraft_definition = None;
+        self.current_aircraft_id = None;
+        if mission_changed {
+            if let (Some(id), Some(comms)) = (self.comms_mission_id.take(), self.comms.as_ref()) {
+                self.historical_transcripts
+                    .insert(id, comms.transcripts.clone());
+            }
+            self.comms = None;
+        } else if let Some(comms) = &mut self.comms {
+            comms.player = Default::default();
+            comms.radios.clear();
+            comms.recipients.clear();
+            comms.presets = None;
+            // Mission text can depend on slot/coalition authorization.
+            comms.mission.briefing = None;
+            comms.mission.details = None;
+        }
+        for source in self.sources.values_mut() {
+            source.connected = false;
+            source.stale = true;
+            source.last_seen_at = None;
+        }
+        self.bump_revision();
+    }
+
+    pub fn restore_mission_transcripts(&mut self) {
+        let Some(id) = self.context.lifecycle.mission_id.clone() else {
+            return;
+        };
+        if self.comms.is_none() {
+            let transcripts = self.historical_transcripts.remove(&id).unwrap_or_default();
+            self.comms = Some(CommsState {
+                transcripts,
+                ..Default::default()
+            });
+        }
+        self.comms_mission_id = Some(id);
+    }
+
+    pub fn context_snapshot(&self) -> kiki_core::mission_context::ContextSnapshot {
+        use kiki_core::mission_context::{ContextSnapshot, ContextSource};
+        let mut sources: Vec<_> = self
+            .sources
+            .iter()
+            .map(|(id, source)| ContextSource {
+                source_id: id.clone(),
+                connected: source.connected && !source.realtime_stale(),
+                stale: source.realtime_stale(),
+            })
+            .collect();
+        sources.sort_by(|a, b| a.source_id.cmp(&b.source_id));
+        ContextSnapshot {
+            version: 1,
+            context_protocol: 1,
+            lifecycle: self.context.lifecycle.clone(),
+            binding: self.context.lifecycle.binding(),
+            observation_id: format!(
+                "{}:{}",
+                self.context.lifecycle.core_instance_id, self.revision
+            ),
+            aircraft: self.current_aircraft_id.as_ref().and_then(|aircraft| {
+                let (id, revision) = self.context_catalog.as_ref()?.identity();
+                (id == aircraft).then(|| kiki_core::mission_context::ContextAircraft {
+                    id: id.into(),
+                    profile_revision: revision.into(),
+                })
+            }),
+            sources,
+            reference_revision: self.context.lifecycle.reference_revision,
+        }
+    }
+
+    pub fn set_context_catalog(
+        &mut self,
+        catalog: Option<std::sync::Arc<kiki_core::cockpit_metadata::CockpitCatalog>>,
+    ) {
+        self.context_catalog = catalog;
     }
 }
 

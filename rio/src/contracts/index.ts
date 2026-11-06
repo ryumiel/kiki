@@ -21,6 +21,7 @@ export const BLOCKED_REASONS = [
   "COMMAND_QUEUE_FULL",
   "COMMAND_QUEUE_CLOSED",
   "INVALID_ARGUMENTS",
+  "context_changed",
 ] as const;
 export type BlockedReason = (typeof BLOCKED_REASONS)[number];
 
@@ -309,6 +310,7 @@ export type Intent =
   | JesterIntent;
 
 export type ToolRequest = {
+  expected_context?: import("./generated-types").Binding;
   version: string;
   intent: Intent;
   payload?: Record<string, unknown>;

@@ -12,6 +12,38 @@ fn sample() -> GaugeSnapshot {
     }]})).unwrap()
 }
 
+#[test]
+fn reconstructed_cockpit_samples_keep_qualification_but_cannot_cross_a_player_fence() {
+    let mut world = WorldModel {
+        producer_context_enabled: true,
+        ..Default::default()
+    };
+    world.context.active("E1", Some("pilot"));
+    let pilot = world.context.lifecycle.binding();
+    assert!(world.update_from_bound_reconstructed_telemetry(&pilot, &HashMap::new(), sample()));
+    assert_eq!(
+        world.snapshot_for_publication().gauges.outputs[0].reading,
+        Some(2000.0)
+    );
+    world.context.player_changed(Some("rio"));
+    world.withdraw_context(false);
+    assert!(!world.update_from_bound_reconstructed_telemetry(&pilot, &HashMap::new(), sample()));
+    assert!(world.snapshot_for_publication().gauges.outputs.is_empty());
+    // Legacy compatibility callbacks cannot repopulate the cleared current view.
+    world.update_from_reconstructed_telemetry(&HashMap::new(), sample());
+    assert!(world.snapshot_for_publication().gauges.outputs.is_empty());
+    let rio = world.context.lifecycle.binding();
+    assert!(world.update_from_bound_reconstructed_telemetry(&rio, &HashMap::new(), sample()));
+    assert_eq!(
+        world.snapshot_for_publication().gauges.outputs[0].reading,
+        Some(2000.0)
+    );
+    assert_eq!(
+        world.snapshot_for_publication().gauges.outputs[0].status,
+        "source-derived-renderer-checked"
+    );
+}
+
 #[tokio::test]
 async fn silent_stream_withdraws_readings_on_http_sse_and_cached_world() {
     let mut world = WorldModel::default();

@@ -1,5 +1,71 @@
 # Core-Rio IPC
 
+## Observed mission context
+
+The version-1 [context contract](../../contracts/context.schema.json) owns the
+wire shapes. Core advertises `context_protocol: 1` in HTTP capability discovery.
+`GET /v1/context/snapshot` returns one atomic lifecycle, Binding, source and
+reference observation under the WorldModel read boundary. The unified-state
+baseline also includes this snapshot. Older Core peers without context discovery
+retain the existing cockpit/action path; absence does not reinterpret legacy
+payloads as version 1.
+
+The authenticated SSE stream starts with a `context_event` snapshot before replay
+or live delivery. Later context snapshots carry their own Core-instance/event
+sequence. Sequence gaps require resnapshot; old-binding replay or coalesced
+telemetry cannot restore withdrawn facts. Bound telemetry/state frames carry the
+captured Binding. Raw BIOS subscription deltas remain an unassociated compatibility
+surface, not a source of version-1 current facts.
+
+Core issues an ordinary mission UUID for an observed producer session, never a
+mission title. Same-title stop/start gets a different ID; a duplicate verified
+active session keeps its ID and generation. Source loss withdraws public identity
+and increments generation once. A challenged reconnect can restore the private
+session-to-mission mapping with a new generation. Ended/replaced sessions cannot
+reactivate. Core restart creates a new Core identity and mapping.
+
+Observed player changes preserve mission/generation and mission-wide radio or
+discussion history. They advance player/reference revisions and withdraw cockpit,
+ownship, addressing and slot-sensitive references before publication. Newly
+associated complete frames rebuild the view. Title/reference content changes do
+not manufacture mission starts. Opaque native callback work may not expose its
+original occurrence or audience; observed association does not certify that origin.
+
+Each DCS turn captures its baseline and Binding together. Mission-scoped reads
+compare Core instance, generation and nonnull mission ID; cockpit/ownship/geometry
+and unsent actions additionally compare player revision and availability. Null
+mission equality never grants authority. `POST /v1/context/query` validates the
+shared strict request and bounds before lookup, returns the current observation
+and rejects stale bindings. Query families not yet implemented return `unsupported`
+with null data; their tools and domain reads belong to the respective consumers.
+The catalog remains independently aircraft/profile-qualified.
+
+Version-1 Rio actions use `context_id: "rio-context-v1"` and mandatory
+`expected_context`. Other clients keep their existing interfaces. Core compares
+the full expected Binding at admission and retains it through command and byte
+queues. UDP and Lua writers serialize the comparison with observed invalidation
+immediately before the first nonblocking datagram/byte write. Readiness waits occur
+outside that short dispatch fence, and transport I/O does not run under WorldModel's
+lock. Admitted adapter-side player/end/loss observations withdraw dispatch authority
+before their queued reducer notifications are consumed. A Core-local observation
+barrier prevents an older queued notification from reopening that authority; only
+the matching current reducer observation restores it. This metadata is not a
+producer token or wire identity. A stale unsent action produces `context_changed`; once sending has begun its
+outcome cannot be retracted or automatically replayed. This is not atomicity with
+a simulator transition Core has not observed.
+
+Rio cancels old turns, continuations and queued output on mission/generation
+changes and resets provider history. A native DCS operation ends at that boundary;
+the pilot can start a new operation after synchronization. Seat-only invalidation
+cancels the obsolete cockpit-bearing response and unsent tools without replacing
+discussion history. Future turns replace transient cockpit instructions with a
+fresh baseline or explicit unavailability, treating earlier discussion as historical.
+Already-sent outcomes remain retained under the existing outcome lifecycle.
+If Core's `context_changed` rejection arrives before the lifecycle event, Rio
+still cancels that stale turn immediately. Until a fresh Binding arrives, later
+explicit questions receive unavailability; Rio does not continue from the old
+baseline or retry the rejected request.
+
 ## Purpose
 The Core-Rio IPC connects the local runtime WebSocket server in `kiki-runtime` to `rio`.
 It carries handshake and tool-execution traffic, transcript and rio-status

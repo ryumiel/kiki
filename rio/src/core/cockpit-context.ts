@@ -84,7 +84,11 @@ export function buildStateContextPrompt(
   state: Readonly<UnifiedState>,
   options: CockpitContextOptions = {},
 ): string {
-  const synchronized = options.synchronized !== false;
+  const synchronized =
+    options.synchronized !== false &&
+    (!state.context ||
+      (state.context.lifecycle.status === "active" &&
+        state.context.binding.mission_id !== null));
   const healthy = (source: keyof UnifiedState["status"]) =>
     synchronized &&
     state.status[source].connected &&

@@ -37,6 +37,8 @@ const STATE_KIND_DCS_BIOS_DELTA: &str = "dcs_bios_delta";
 
 #[derive(Clone, Debug, Serialize)]
 pub struct StreamFrame {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub binding: Option<kiki_core::mission_context::Binding>,
     #[serde(rename = "type")]
     pub lane_type: String,
     pub schema_version: String,
@@ -127,6 +129,10 @@ pub enum StreamRegistrationError {
 }
 
 pub struct StreamBroadcaster {
+    publication: Mutex<()>,
+    current_binding: Mutex<Option<kiki_core::mission_context::Binding>>,
+    current_reference_revision: AtomicU64,
+    context_event_sequence: AtomicU64,
     cockpit_metadata: Option<Arc<kiki_core::cockpit_metadata::CockpitCatalog>>,
     tx: broadcast::Sender<StreamFrame>,
     seq: AtomicU64,
@@ -154,6 +160,10 @@ impl StreamBroadcaster {
         )));
 
         let broadcaster = Arc::new(Self {
+            publication: Mutex::new(()),
+            current_binding: Mutex::new(None),
+            current_reference_revision: AtomicU64::new(0),
+            context_event_sequence: AtomicU64::new(1),
             cockpit_metadata,
             tx,
             seq: AtomicU64::new(0),
@@ -178,6 +188,41 @@ impl StreamBroadcaster {
     /// Immutable projection, independent of live subscription state.
     pub fn cockpit_metadata(&self) -> Option<Arc<kiki_core::cockpit_metadata::CockpitCatalog>> {
         self.cockpit_metadata.clone()
+    }
+
+    pub fn emit_context(&self, model: &WorldModel) {
+        let _publication = self.publication.lock().expect("context publication");
+        let binding = model.context.lifecycle.binding();
+        let mut current = self
+            .current_binding
+            .lock()
+            .expect("current context binding");
+        let references_changed = self
+            .current_reference_revision
+            .swap(model.context.lifecycle.reference_revision, Ordering::SeqCst)
+            != model.context.lifecycle.reference_revision;
+        if current.as_ref() != Some(&binding) || references_changed {
+            self.pending_telemetry
+                .lock()
+                .expect("pending telemetry")
+                .take();
+            self.pending_state_delta
+                .lock()
+                .expect("pending state")
+                .take();
+            *current = Some(binding);
+        }
+        drop(current);
+        self.emit_event(
+            "context_event",
+            json!({
+                "version": 1,
+                "core_instance_id": model.context.lifecycle.core_instance_id,
+                "event_sequence": self.context_event_sequence.fetch_add(1, Ordering::SeqCst),
+                "event": { "kind": "snapshot", "snapshot": model.context_snapshot() },
+            }),
+            model,
+        );
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<StreamFrame> {
@@ -469,6 +514,7 @@ impl StreamBroadcaster {
     }
 
     fn flush_telemetry_if_due(&self) {
+        let _publication = self.publication.lock().expect("context publication");
         let elapsed = if let Ok(last_emit) = self.last_telemetry_emit.lock() {
             last_emit.elapsed()
         } else {
@@ -502,6 +548,7 @@ impl StreamBroadcaster {
     }
 
     fn flush_state_if_due(&self) {
+        let _publication = self.publication.lock().expect("context publication");
         let elapsed = if let Ok(last_emit) = self.last_state_emit.lock() {
             last_emit.elapsed()
         } else {
@@ -589,6 +636,11 @@ impl StreamBroadcaster {
         payload: Value,
     ) -> StreamFrame {
         StreamFrame {
+            binding: self
+                .current_binding
+                .lock()
+                .expect("current context binding")
+                .clone(),
             lane_type: lane_type.to_string(),
             schema_version: STREAM_SCHEMA_VERSION.to_string(),
             seq: self.seq.fetch_add(1, Ordering::SeqCst),
@@ -619,7 +671,7 @@ pub fn sse_response(
     broadcaster: Arc<StreamBroadcaster>,
     last_event_id: Option<&str>,
 ) -> Result<Sse<BoxStream<'static, Result<Event, Infallible>>>, StreamRegistrationError> {
-    sse_response_internal(broadcaster, None, None, last_event_id)
+    sse_response_internal(broadcaster, None, None, last_event_id, None)
 }
 
 pub fn sse_response_with_subscriptions(
@@ -628,7 +680,29 @@ pub fn sse_response_with_subscriptions(
     requested_client_id: Option<String>,
     last_event_id: Option<&str>,
 ) -> Result<Sse<BoxStream<'static, Result<Event, Infallible>>>, StreamRegistrationError> {
-    sse_response_internal(broadcaster, subscribe, requested_client_id, last_event_id)
+    sse_response_internal(
+        broadcaster,
+        subscribe,
+        requested_client_id,
+        last_event_id,
+        None,
+    )
+}
+
+pub fn sse_response_with_initial_context(
+    broadcaster: Arc<StreamBroadcaster>,
+    subscribe: Option<String>,
+    requested_client_id: Option<String>,
+    last_event_id: Option<&str>,
+    snapshot: kiki_core::mission_context::ContextSnapshot,
+) -> Result<Sse<BoxStream<'static, Result<Event, Infallible>>>, StreamRegistrationError> {
+    sse_response_internal(
+        broadcaster,
+        subscribe,
+        requested_client_id,
+        last_event_id,
+        Some(snapshot),
+    )
 }
 
 #[allow(dead_code)]
@@ -641,6 +715,7 @@ fn sse_response_internal(
     subscribe: Option<String>,
     requested_client_id: Option<String>,
     last_event_id: Option<&str>,
+    initial_context: Option<kiki_core::mission_context::ContextSnapshot>,
 ) -> Result<Sse<BoxStream<'static, Result<Event, Infallible>>>, StreamRegistrationError> {
     let initial_subscriptions = parse_subscriptions(subscribe.as_deref());
 
@@ -665,10 +740,25 @@ fn sse_response_internal(
         ),
     };
 
+    let initial_event = if let Some(snapshot) = initial_context {
+        let mut initial = broadcaster.new_frame("event", None, None, StreamSourceEpoch::default(), json!({
+            "kind": "context_event", "version": 1,
+            "core_instance_id": snapshot.lifecycle.core_instance_id,
+            "event_sequence": broadcaster.context_event_sequence.load(Ordering::SeqCst).saturating_sub(1),
+            "event": { "kind": "snapshot", "snapshot": snapshot },
+        }));
+        initial.binding = Some(snapshot.binding);
+        // The snapshot is not retained; acknowledging its fresh seq would skip replay.
+        Some(frame_to_event_without_id(initial))
+    } else {
+        None
+    };
+
     let replay_stream = stream::iter(
-        replay_frames
+        initial_event
             .into_iter()
-            .map(|frame| Ok(frame_to_event(frame))),
+            .chain(replay_frames.into_iter().map(frame_to_event))
+            .map(Ok),
     );
     let live_stream = stream::unfold(
         (
@@ -795,13 +885,17 @@ fn delta_payload_to_frame(
             );
         }
     };
-    broadcaster.new_frame(
+    let mut frame = broadcaster.new_frame(
         "state",
         snapshot_seq,
         observed_at,
         source_epoch,
         payload_json,
-    )
+    );
+    // Raw subscription deltas have no producer/player association. The bound
+    // context path uses the receipt-qualified atomic telemetry snapshot instead.
+    frame.binding = None;
+    frame
 }
 
 fn serialize_delta_payload(payload: DcsBiosDeltaPayload) -> serde_json::Result<Value> {
@@ -819,12 +913,14 @@ fn serialize_delta_payload(payload: DcsBiosDeltaPayload) -> serde_json::Result<V
 static FORCE_DELTA_SERIALIZATION_FAILURE: AtomicBool = AtomicBool::new(false);
 
 fn frame_to_event(frame: StreamFrame) -> Event {
+    let id = frame.seq.to_string();
+    frame_to_event_without_id(frame).id(id)
+}
+
+fn frame_to_event_without_id(frame: StreamFrame) -> Event {
     let lane = frame.lane_type.clone();
     let data = serde_json::to_string(&frame).unwrap_or_else(|_| "{}".to_string());
-    Event::default()
-        .id(frame.seq.to_string())
-        .event(lane)
-        .data(data)
+    Event::default().event(lane).data(data)
 }
 
 fn telemetry_payload(snapshot_v2: &ContextSnapshotV2) -> Value {
@@ -931,6 +1027,119 @@ mod tests {
     use serde_json::Value;
 
     const HISTORY_BUDGET: usize = 8 * 1024 * 1024;
+
+    #[tokio::test]
+    async fn context_fence_retires_coalesced_old_player_telemetry() {
+        let broadcaster = history_broadcaster();
+        let mut received = broadcaster.subscribe();
+        let mut model = WorldModel::default();
+        model.context.active("E1", Some("pilot"));
+        broadcaster.emit_context(&model);
+        received.try_recv().unwrap();
+        model.update_from_lua(&kiki_core::context_v2::LuaSnapshot {
+            ias_kts: Some(250.0),
+            ..Default::default()
+        });
+        *broadcaster.last_telemetry_emit.lock().unwrap() = Instant::now();
+        broadcaster.emit_telemetry(&model);
+        assert!(broadcaster.pending_telemetry.lock().unwrap().is_some());
+        model.context.player_changed(Some("rio"));
+        model.withdraw_context(false);
+        broadcaster.emit_context(&model);
+        assert!(broadcaster.pending_telemetry.lock().unwrap().is_none());
+        let barrier = received.try_recv().unwrap();
+        assert_eq!(barrier.payload["kind"], "context_event");
+        assert_eq!(
+            barrier.binding.as_ref(),
+            Some(&model.context.lifecycle.binding())
+        );
+        *broadcaster.last_telemetry_emit.lock().unwrap() = Instant::now() - Duration::from_secs(1);
+        broadcaster.flush_telemetry_if_due();
+        assert!(received.try_recv().is_err());
+        broadcaster.emit_telemetry(&model);
+        let fresh = received.try_recv().unwrap();
+        assert!(fresh.payload["lua"]["ias_kts"].is_null());
+        assert_eq!(fresh.binding, barrier.binding);
+    }
+
+    #[tokio::test]
+    async fn bootstrap_disconnect_preserves_unseen_replay() {
+        use axum::response::IntoResponse;
+
+        let broadcaster = history_broadcaster();
+        let model = WorldModel::default();
+        broadcaster.emit_context(&model);
+        let cursor = broadcaster.ring_buffer.read().unwrap().newest_seq.unwrap();
+        for text in ["first", "second"] {
+            broadcaster.emit_event("radio_message", json!({ "text": text }), &model);
+        }
+        let snapshot = model.context_snapshot();
+        let response = sse_response_with_initial_context(
+            broadcaster.clone(),
+            None,
+            None,
+            Some(&cursor.to_string()),
+            snapshot.clone(),
+        )
+        .unwrap()
+        .into_response();
+        let mut body = response.into_body().into_data_stream();
+        let bootstrap = String::from_utf8(body.next().await.unwrap().unwrap().to_vec()).unwrap();
+        let bootstrap_data: Value = serde_json::from_str(
+            bootstrap
+                .lines()
+                .find_map(|line| line.strip_prefix("data: "))
+                .unwrap(),
+        )
+        .unwrap();
+        let schema = compile_stream_frame_schema();
+        assert_schema_valid(&schema, &bootstrap_data);
+        assert_eq!(bootstrap_data["payload"]["kind"], "context_event");
+        assert_eq!(bootstrap_data["payload"]["event_sequence"], 1);
+        let delivered_cursor = bootstrap
+            .lines()
+            .find_map(|line| line.strip_prefix("id: "))
+            .unwrap_or(&cursor.to_string())
+            .to_string();
+        assert_eq!(
+            delivered_cursor,
+            cursor.to_string(),
+            "bootstrap must not acknowledge unseen frames"
+        );
+        drop(body);
+        assert_eq!(broadcaster.client_count(), 0);
+
+        let response = sse_response_with_initial_context(
+            broadcaster.clone(),
+            None,
+            None,
+            Some(&delivered_cursor),
+            snapshot,
+        )
+        .unwrap()
+        .into_response();
+        let mut body = response.into_body().into_data_stream();
+        let _bootstrap = body.next().await.unwrap().unwrap();
+        for text in ["first", "second"] {
+            let chunk = String::from_utf8(body.next().await.unwrap().unwrap().to_vec()).unwrap();
+            let frame: Value = serde_json::from_str(
+                chunk
+                    .lines()
+                    .find_map(|line| line.strip_prefix("data: "))
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_schema_valid(&schema, &frame);
+            assert_eq!(frame["payload"]["text"], text);
+            assert_eq!(
+                chunk
+                    .lines()
+                    .find_map(|line| line.strip_prefix("id: "))
+                    .unwrap(),
+                frame["seq"].to_string()
+            );
+        }
+    }
 
     fn history_broadcaster() -> Arc<StreamBroadcaster> {
         StreamBroadcaster::new(
@@ -1383,6 +1592,14 @@ mod tests {
         let stream_frame = load_contract_schema("stream-frame.schema.json");
 
         jsonschema::JSONSchema::options()
+            .with_document(
+                "urn:kiki:cockpit-catalog:v1".to_string(),
+                load_contract_schema("cockpit-catalog.schema.json"),
+            )
+            .with_document(
+                "urn:kiki:context".to_string(),
+                load_contract_schema("context.schema.json"),
+            )
             .with_document("urn:kiki:telemetry-payload".to_string(), telemetry_sub)
             .with_document("urn:kiki:state-comms-payload".to_string(), comms_sub)
             .with_document("urn:kiki:state-delta-payload".to_string(), delta_sub)

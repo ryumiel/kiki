@@ -49,12 +49,27 @@ describe("cross-language: Rust → TS unified-state fixture", () => {
     expect(prompt).not.toContain("Sniper 1-1");
   });
 
-  it("formats the serialized values when their sources are explicitly healthy", () => {
+  it("formats serialized values only with healthy sources and active lifecycle authority", () => {
     const healthy = structuredClone(state);
     for (const source of Object.values(healthy.status)) {
       source.connected = true;
       source.stale = false;
     }
+    expect(buildStateContextPrompt(healthy)).not.toContain("15000");
+    if (!healthy.context) throw new Error("Rust fixture must publish context");
+    healthy.context.binding = {
+      ...healthy.context.binding,
+      generation: 1,
+      mission_id: "fixture-mission",
+      player_revision: 1,
+    };
+    healthy.context.lifecycle = {
+      ...healthy.context.lifecycle,
+      ...healthy.context.binding,
+      status: "active",
+      producer_epoch: "fixture-epoch",
+      reason: "confirmed",
+    };
     const prompt = buildStateContextPrompt(healthy);
     expect(prompt).not.toBe("");
     expect(prompt).toContain("Enroute");

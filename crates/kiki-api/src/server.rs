@@ -23,7 +23,7 @@ use tower_http::cors::CorsLayer;
 
 use kiki_core::config_registry::NetworkConfig;
 
-use super::stream::{sse_response_with_subscriptions, StreamBroadcaster, StreamRegistrationError};
+use super::stream::{StreamBroadcaster, StreamRegistrationError};
 use crate::runtime_trait::ApiRuntime;
 use crate::state_contract::{comms_response_data, CommsResponseData};
 use crate::subscriptions::SubscriptionError;
@@ -75,6 +75,7 @@ pub struct StatusResponse {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct UnifiedStateResponse {
+    pub context: kiki_core::mission_context::ContextSnapshot,
     pub version: String,
     pub revision: u64,
     pub status: StatusResponse,
@@ -115,6 +116,7 @@ struct CapabilitiesQuery {
 
 #[derive(Debug, Serialize)]
 struct CapabilitiesResponse {
+    context_protocol: u8,
     version: String,
     entries: Vec<CallabilityEntry>,
 }
@@ -200,6 +202,8 @@ pub async fn serve_http_listener(
         .route("/v1/command", post(command_handler))
         .route("/v1/capabilities", get(capabilities_handler))
         .route("/v1/context/catalog", get(cockpit_catalog_handler))
+        .route("/v1/context/snapshot", get(context_snapshot_handler))
+        .route("/v1/context/query", post(context_query_handler))
         .route("/v1/transcripts", get(transcripts_handler))
         .route("/v1/briefing", get(briefing_handler))
         .route("/v1/debug/metrics", get(debug_metrics_handler));
@@ -266,6 +270,79 @@ async fn cockpit_catalog_handler(
         _ => StatusCode::OK,
     };
     (status, Json(page))
+}
+
+async fn context_snapshot_handler(
+    State(state): State<HttpServerState>,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+) -> Response {
+    let snapshot = state.world_model.read().await.context_snapshot();
+    if query.is_some_and(|query| !query.is_empty()) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(context_error(snapshot, "http".into(), "invalid_request")),
+        )
+            .into_response();
+    }
+    Json(snapshot).into_response()
+}
+
+fn context_error(
+    snapshot: kiki_core::mission_context::ContextSnapshot,
+    call_id: String,
+    error: &str,
+) -> kiki_core::mission_context::QueryResult {
+    kiki_core::mission_context::QueryResult {
+        version: 1,
+        call_id,
+        binding: snapshot.binding,
+        observation_id: snapshot.observation_id,
+        status: "error".into(),
+        error: Some(error.into()),
+        data: None,
+        limitations: Vec::new(),
+        omitted_count: 0,
+        next_cursor: None,
+    }
+}
+
+async fn context_query_handler(
+    State(state): State<HttpServerState>,
+    payload: Result<Json<Value>, JsonRejection>,
+) -> Json<kiki_core::mission_context::QueryResult> {
+    use kiki_core::mission_context::{validate_query_request, QueryRequest};
+    // Validate all bounds and selectors before looking at any domain data.
+    let request = match payload {
+        Ok(Json(value)) if validate_query_request(&value) => {
+            serde_json::from_value::<QueryRequest>(value).ok()
+        }
+        _ => None,
+    };
+    let model = state.world_model.read().await;
+    let snapshot = model.context_snapshot();
+    let mut result = context_error(snapshot.clone(), "http".into(), "invalid_request");
+    if let Some(request) = request {
+        result.call_id = request.call_id;
+        let player_scope = matches!(request.query["kind"].as_str(), Some("cockpit"))
+            || (request.query["kind"] == "navigation" && request.query["select"] != "references");
+        let matches = model.context.observation_is_current()
+            && snapshot.lifecycle.status == kiki_core::mission_context::LifecycleStatus::Active
+            && if player_scope {
+                model.context.player_available()
+                    && snapshot.binding.player_matches(&request.binding)
+            } else {
+                snapshot.binding.mission_matches(&request.binding)
+            };
+        result.error = Some(
+            if !matches {
+                "binding_changed"
+            } else {
+                "unsupported"
+            }
+            .into(),
+        );
+    }
+    Json(result)
 }
 
 async fn health_handler(State(state): State<HttpServerState>) -> Json<Value> {
@@ -375,6 +452,7 @@ pub fn build_unified_state_typed(
     let comms = world_model.comms.as_ref().map(comms_response_data);
 
     UnifiedStateResponse {
+        context: world_model.context_snapshot(),
         version: UNIFIED_STATE_VERSION.to_string(),
         revision,
         status,
@@ -409,11 +487,13 @@ async fn stream_handler(
     headers: HeaderMap,
 ) -> Response {
     let last_event_id = headers.get("last-event-id").and_then(|v| v.to_str().ok());
-    match sse_response_with_subscriptions(
+    let model = state.world_model.read().await;
+    match super::stream::sse_response_with_initial_context(
         state.stream_broadcaster,
         query.subscribe,
         query.client_id,
         last_event_id,
+        model.context_snapshot(),
     ) {
         Ok(response) => response.into_response(),
         Err(StreamRegistrationError::MaxClientsReached) => error_response(
@@ -574,6 +654,7 @@ async fn capabilities_handler(
     (
         StatusCode::OK,
         Json(CapabilitiesResponse {
+            context_protocol: 1,
             version: CONTRACT_VERSION.to_string(),
             entries,
         }),
@@ -808,10 +889,8 @@ mod tests {
     }
 
     fn representative_world_model() -> WorldModel {
-        let mut world_model = WorldModel {
-            revision: 42,
-            ..WorldModel::default()
-        };
+        let mut world_model = WorldModel::default();
+        world_model.revision = 42;
         world_model.snapshot_v2.derived.phase = FlightPhase::Enroute;
         world_model.snapshot_v2.derived.phase_confidence = 0.95;
         world_model.snapshot_v2.lua.altitude_ft = Some(15_000.0);
@@ -958,6 +1037,14 @@ mod tests {
         // Validate against the contract schema before writing
         let schema = JSONSchema::options()
             .with_document(
+                "urn:kiki:cockpit-catalog:v1".to_string(),
+                load_contract_schema("cockpit-catalog.schema.json"),
+            )
+            .with_document(
+                "urn:kiki:context".to_string(),
+                load_contract_schema("context.schema.json"),
+            )
+            .with_document(
                 "urn:kiki:telemetry-payload".into(),
                 load_contract_schema("schemas/telemetry-payload.schema.json"),
             )
@@ -985,6 +1072,14 @@ mod tests {
     fn test_build_unified_state_matches_contract_schema() {
         let schema = JSONSchema::options()
             .with_document(
+                "urn:kiki:cockpit-catalog:v1".to_string(),
+                load_contract_schema("cockpit-catalog.schema.json"),
+            )
+            .with_document(
+                "urn:kiki:context".to_string(),
+                load_contract_schema("context.schema.json"),
+            )
+            .with_document(
                 "urn:kiki:telemetry-payload".into(),
                 load_contract_schema("schemas/telemetry-payload.schema.json"),
             )
@@ -1011,6 +1106,14 @@ mod tests {
     #[test]
     fn test_build_unified_state_absent_comms_matches_contract_schema() {
         let schema = JSONSchema::options()
+            .with_document(
+                "urn:kiki:cockpit-catalog:v1".to_string(),
+                load_contract_schema("cockpit-catalog.schema.json"),
+            )
+            .with_document(
+                "urn:kiki:context".to_string(),
+                load_contract_schema("context.schema.json"),
+            )
             .with_document(
                 "urn:kiki:telemetry-payload".into(),
                 load_contract_schema("schemas/telemetry-payload.schema.json"),
@@ -1045,6 +1148,14 @@ mod tests {
     #[test]
     fn test_build_unified_state_with_audio_matches_contract_schema() {
         let schema = JSONSchema::options()
+            .with_document(
+                "urn:kiki:cockpit-catalog:v1".to_string(),
+                load_contract_schema("cockpit-catalog.schema.json"),
+            )
+            .with_document(
+                "urn:kiki:context".to_string(),
+                load_contract_schema("context.schema.json"),
+            )
             .with_document(
                 "urn:kiki:telemetry-payload".into(),
                 load_contract_schema("schemas/telemetry-payload.schema.json"),
@@ -1103,6 +1214,103 @@ mod tests {
         ) -> Vec<kiki_core::intents::capabilities::CallabilityEntry> {
             vec![]
         }
+    }
+
+    #[tokio::test]
+    async fn context_routes_share_atomic_binding_and_reject_stale_full_player_reads() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let world = Arc::new(RwLock::new(WorldModel::default()));
+        world.write().await.context.active("E1", Some("pilot"));
+        let before = world.read().await.context.lifecycle.binding();
+        let (shutdown, stop) = broadcast::channel(1);
+        let task = tokio::spawn(serve_http_listener(
+            listener,
+            Arc::new(RwLock::new(StubRuntime)),
+            world.clone(),
+            StreamBroadcaster::new(
+                Box::new(DcsBiosParser::new()),
+                "F-14B".into(),
+                Box::new(DcsControlCatalog::new(Default::default())),
+            ),
+            Arc::new(AtomicBool::new(false)),
+            stop,
+            Some(Arc::from("context-secret")),
+        ));
+        for (method, path, authorized, payload, expected_status, expected_error) in [
+            ("GET", "/v1/context/snapshot", false, None, "401", None),
+            ("GET", "/v1/context/snapshot", true, None, "200", None),
+            (
+                "POST",
+                "/v1/context/query",
+                true,
+                Some(
+                    serde_json::json!({"version":1,"call_id":"mission","binding":before,"query":{"kind":"mission","section":"summary","cursor":null}}),
+                ),
+                "200",
+                Some("unsupported"),
+            ),
+            (
+                "POST",
+                "/v1/context/query",
+                true,
+                Some(
+                    serde_json::json!({"version":1,"call_id":"cockpit","binding":before,"query":{"kind":"cockpit","aircraft_id":"F-14B","profile_revision":"test","select":{"systems":["electrical"]}}}),
+                ),
+                "200",
+                Some("binding_changed"),
+            ),
+            (
+                "POST",
+                "/v1/context/query",
+                true,
+                Some(serde_json::json!({"version":1,"binding":before,"query":{}})),
+                "200",
+                Some("invalid_request"),
+            ),
+        ] {
+            if expected_error == Some("binding_changed") {
+                let mut model = world.write().await;
+                model.context.player_changed(Some("rio"));
+                model.withdraw_context(false);
+            }
+            let body = payload.map(|value| value.to_string()).unwrap_or_default();
+            let auth = if authorized {
+                "Authorization: Bearer context-secret\r\n"
+            } else {
+                ""
+            };
+            let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+            socket.write_all(format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            let mut response = String::new();
+            tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                socket.read_to_string(&mut response),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert!(
+                response.starts_with(&format!("HTTP/1.1 {expected_status}")),
+                "{response}"
+            );
+            if authorized {
+                let value: Value =
+                    serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+                assert_eq!(
+                    value["binding"]["mission_id"],
+                    serde_json::to_value(&before.mission_id).unwrap()
+                );
+                if let Some(error) = expected_error {
+                    assert_eq!(value["error"], error);
+                    assert!(value["data"].is_null());
+                }
+                assert!(value.to_string().len() <= 8192);
+            }
+        }
+        shutdown.send(()).unwrap();
+        task.await.unwrap();
     }
 
     #[tokio::test]

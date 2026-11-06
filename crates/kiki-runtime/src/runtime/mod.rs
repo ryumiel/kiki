@@ -1,3 +1,4 @@
+mod context_task;
 #[cfg(test)]
 mod journey_tests;
 mod lua_task;
@@ -291,6 +292,7 @@ pub struct CoreRuntime {
     logger: EventLogger,
     last_rule_eval: Instant,
     command_tx: mpsc::Sender<DcsCommand>,
+    pub context_fence: Option<kiki_core::mission_context::DispatchFence>,
     vaicom_mode: bool,
     vaicom_client: Option<Arc<VaicomClient>>,
     catalog: Arc<IntentCatalog>,
@@ -386,6 +388,7 @@ impl CoreRuntime {
             logger: EventLogger::new(session_dir),
             last_rule_eval: Instant::now(),
             command_tx,
+            context_fence: None,
             vaicom_mode,
             vaicom_client: None,
             revision: 0,
@@ -514,6 +517,29 @@ impl CoreRuntime {
         validation_ctx: &ToolValidationContext,
         request: ToolRequest,
     ) -> ToolResponse {
+        let context_fence = self.context_fence.clone();
+        let expected_context = request.expected_context.clone();
+        let admission = context_fence
+            .as_ref()
+            .map(|fence| fence.lock().expect("context dispatch fence"));
+        if (request.context_id == "rio-context-v1" && request.expected_context.is_none())
+            || request.expected_context.as_ref().is_some_and(|expected| {
+                admission
+                    .as_ref()
+                    .is_none_or(|current| !current.permits(expected))
+            })
+        {
+            return ToolResponse {
+                outcome: Some(kiki_core::contracts::ToolOutcome::Blocked),
+                version: request.version,
+                executed: false,
+                blocked_reason: Some("context_changed".into()),
+                suggestions: None,
+                trace_id: request.trace_id,
+                timestamp: request.timestamp,
+            };
+        }
+        drop(admission);
         if let Some(sim) = &self.simulation {
             if let Some(trace) = request.trace_id.as_ref() {
                 if let Some((fingerprint, response)) = sim.results.get(trace) {
@@ -610,7 +636,7 @@ impl CoreRuntime {
                     .and_then(|value| value.as_str())
                     .filter(|value| !value.is_empty());
                 let cmd = DcsCommandBuilder::comm_send_intent(&intent, recipient);
-                self.admit_command(cmd, &mut response);
+                self.admit_command(cmd, &mut response, expected_context.as_ref());
             } else if intent.starts_with("JESTER.") {
                 let mapping = kiki_core::aircraft::AircraftCommands::load_f14()
                     .lookup_by_intent_id(&intent)
@@ -707,7 +733,7 @@ impl CoreRuntime {
                     response.executed = false;
                     response.blocked_reason = Some("INVALID_ARGUMENTS".into());
                 } else if let Some(cmd) = direct_action {
-                    self.admit_command(cmd, &mut response);
+                    self.admit_command(cmd, &mut response, expected_context.as_ref());
                 } else if let Some(sequence) = resolved_sequence {
                     let cmd = kiki_dcs::dcs_lua::protocol::DcsCommand::JesterCommand {
                         id: format!("jester-{}", uuid::Uuid::new_v4()),
@@ -716,7 +742,7 @@ impl CoreRuntime {
                             intent_id: Some(intent.clone()),
                         },
                     };
-                    self.admit_command(cmd, &mut response);
+                    self.admit_command(cmd, &mut response, expected_context.as_ref());
                 } else {
                     response.executed = false;
                     response.blocked_reason = Some("NOT_IMPLEMENTED".to_string());
@@ -799,10 +825,34 @@ impl CoreRuntime {
         &self,
         cmd: kiki_dcs::dcs_lua::protocol::DcsCommand,
         response: &mut ToolResponse,
+        expected: Option<&kiki_core::mission_context::Binding>,
     ) {
         use kiki_core::contracts::ToolOutcome;
         use tokio::sync::mpsc::error::TrySendError;
-        match self.command_tx.try_send(cmd) {
+        let cmd = match expected {
+            Some(binding) => DcsCommand::Bound {
+                expected_context: binding.clone(),
+                command: Box::new(cmd),
+            },
+            None => cmd,
+        };
+        let admission = self
+            .context_fence
+            .as_ref()
+            .map(|fence| fence.lock().expect("context dispatch fence"));
+        if expected.is_some_and(|expected| {
+            admission
+                .as_ref()
+                .is_none_or(|current| !current.permits(expected))
+        }) {
+            response.executed = false;
+            response.outcome = Some(ToolOutcome::Blocked);
+            response.blocked_reason = Some("context_changed".into());
+            return;
+        }
+        let queued = self.command_tx.try_send(cmd);
+        drop(admission);
+        match queued {
             Ok(()) => {
                 response.outcome = Some(ToolOutcome::Queued);
             }
@@ -1123,6 +1173,8 @@ impl CoreRuntime {
             }
         }
         let world_model = Arc::new(RwLock::new(WorldModel::default()));
+        runtime.write().await.context_fence =
+            Some(world_model.read().await.context.dispatch_fence.clone());
         world_model.write().await.snapshot_v2.gauges =
             runtime.read().await.ingest.reconstructed_gauges();
         let bios_controls = runtime.read().await.ingest.controls().clone();
@@ -1131,6 +1183,10 @@ impl CoreRuntime {
             "F-14B".to_string(),
             Box::new(DcsControlCatalog::for_aircraft("F-14B", bios_controls)),
         );
+        world_model
+            .write()
+            .await
+            .set_context_catalog(stream_broadcaster.cockpit_metadata());
         let (transcript_tx, _) = broadcast::channel::<TranscriptEvent>(64);
         let (rio_status_tx, _) = broadcast::channel::<String>(16);
         let rio_connected = Arc::new(AtomicBool::new(false));
@@ -1313,6 +1369,8 @@ impl CoreRuntime {
             dcs_lua_radio_tx,
             dcs_lua_command_rx,
             lua_telemetry_tx,
+            world_model.clone(),
+            stream_broadcaster.clone(),
         )));
 
         let lua_world_model = world_model.clone();
@@ -1488,6 +1546,7 @@ mod tests {
 
     fn checklist_request(action: &str) -> ToolRequest {
         ToolRequest {
+            expected_context: None,
             version: "1".to_string(),
             intent: "CHK.LANDING".to_string(),
             payload: Some(serde_json::json!({ "action": action })),
@@ -1553,6 +1612,7 @@ mod tests {
         let validation_ctx = world_model.validation_context();
 
         let request = ToolRequest {
+            expected_context: None,
             version: "1".to_string(),
             intent: "TEST.NOOP".to_string(),
             payload: None,
@@ -1594,6 +1654,7 @@ mod tests {
         ))));
 
         let request = ToolRequest {
+            expected_context: None,
             version: "1".to_string(),
             intent: "TEST.NOOP".to_string(),
             payload: None,
@@ -1621,6 +1682,7 @@ mod tests {
         let response = runtime.process_tool_request(
             &validation_ctx,
             ToolRequest {
+                expected_context: None,
                 version: "1".to_string(),
                 intent: "CHK.LANDING".to_string(),
                 payload: Some(serde_json::json!({ "action": "start" })),
@@ -1659,6 +1721,7 @@ mod tests {
             let response = runtime.process_tool_request(
                 &validation_ctx,
                 ToolRequest {
+                    expected_context: None,
                     version: "1".to_string(),
                     intent: "CHK.LANDING".to_string(),
                     payload: Some(payload),
@@ -1685,6 +1748,7 @@ mod tests {
         let unknown = runtime.process_tool_request(
             &validation_ctx,
             ToolRequest {
+                expected_context: None,
                 intent: "CHK.UNKNOWN".to_string(),
                 ..checklist_request("start")
             },
@@ -1695,6 +1759,7 @@ mod tests {
         let missing = runtime.process_tool_request(
             &validation_ctx,
             ToolRequest {
+                expected_context: None,
                 payload: None,
                 ..checklist_request("start")
             },
@@ -2007,15 +2072,18 @@ mod tests {
 
         for request in [
             ToolRequest {
+                expected_context: None,
                 payload: Some(serde_json::json!(["abort"])),
                 ..checklist_request("abort")
             },
             ToolRequest {
+                expected_context: None,
                 intent: "CHK.UNKNOWN".to_string(),
                 ..checklist_request("abort")
             },
             checklist_request("start"),
             ToolRequest {
+                expected_context: None,
                 intent: "CHK.STARTUP".to_string(),
                 ..checklist_request("advance")
             },

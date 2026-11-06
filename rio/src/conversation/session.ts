@@ -1,5 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import type { Binding, ContextSnapshot } from "../contracts/generated-types";
 import type { InternalToolResponse } from "../coordinator/coordinator";
+import { playerMatches } from "../core/context";
 import { encodeNativeClient } from "../transport/native-client";
 import type { ConversationMode } from "../transport/native-source";
 import {
@@ -90,10 +92,12 @@ type NativeOperation = {
 };
 const positiveId = (value: number) =>
   Number.isSafeInteger(value) && value > 0 && value <= 2_147_483_647;
-const boundedReason = (reason: unknown) =>
-  typeof reason === "string" && /^[A-Z][A-Z0-9_]{0,127}$/.test(reason)
-    ? reason
-    : "CORE_REJECTED";
+function boundedReason(reason: unknown): string {
+  if (reason === "context_changed") return "CONTEXT_CHANGED";
+  if (typeof reason === "string" && /^[A-Z][A-Z0-9_]{0,127}$/.test(reason))
+    return reason;
+  return "CORE_REJECTED";
+}
 async function within<T>(
   value: Promise<T> | T,
   ms: number,
@@ -156,6 +160,12 @@ export interface ConversationObserver {
 
 /** One conversation owner. No command replay, even after timeout or reconnection. */
 export class ConversationSession {
+  private lifecycleEnabled = false;
+  private currentBinding: Binding | null = null;
+  private currentContextActive = false;
+  private rejectedBinding: Binding | null = null;
+  private turnBinding: Binding | null = null;
+  private turnInterruption: number | null = null;
   readonly conversationId = randomUUID();
   private context: ProviderContext = { channel: null };
   private provider: ConversationProvider | null = null;
@@ -176,6 +186,7 @@ export class ConversationSession {
   private nativeCleanup: Promise<void> = Promise.resolve();
   private nativeQuarantined = false;
   private nativeRetiring = false;
+  private nativeLifecycleFences = 0;
   private nativeCleanupOwner: ConversationProvider | null = null;
   private outcomes = new Map<
     string,
@@ -187,12 +198,125 @@ export class ConversationSession {
     private readonly timeoutMs = 10_000,
     private readonly mode: ConversationMode = "dcs",
     private readonly stateSource?: () => string,
+    private readonly bindingSource?: () => Binding | null | undefined,
   ) {}
 
   private captureContext(): ProviderContext {
-    return this.mode === "dcs" && this.stateSource
-      ? { ...this.context, state: this.stateSource() }
-      : { ...this.context };
+    if (this.mode !== "dcs") return { ...this.context };
+    this.turnInterruption = this.interruption;
+    const observedBinding = this.bindingSource?.();
+    const versionOne = this.lifecycleEnabled || observedBinding !== undefined;
+    if (versionOne) {
+      this.turnBinding =
+        observedBinding === undefined ? this.currentBinding : observedBinding;
+      if (this.turnBinding) this.turnBinding = { ...this.turnBinding };
+      if (this.lifecycleEnabled && !this.currentContextActive)
+        this.turnBinding = null;
+    }
+    let state: { state?: string } = {};
+    if (this.lifecycleEnabled && !this.currentContextActive)
+      state = {
+        state:
+          "Current DCS state unavailable: waiting for a fresh binding. All earlier cockpit and addressing facts are withdrawn.",
+      };
+    else if (this.stateSource) state = { state: this.stateSource() };
+    return {
+      ...this.context,
+      ...state,
+      ...(versionOne ? { binding: this.turnBinding } : {}),
+    };
+  }
+
+  private turnCurrent(binding = this.turnBinding): boolean {
+    if (this.mode !== "dcs") return true;
+    if (this.lifecycleEnabled && !this.currentContextActive) return false;
+    const observed = this.bindingSource?.();
+    if (!this.lifecycleEnabled && observed === undefined) return true;
+    return playerMatches(
+      binding,
+      observed === undefined ? this.currentBinding : observed,
+    );
+  }
+
+  private turnOutputCurrent(): boolean {
+    if (this.mode !== "dcs" || !this.lifecycleEnabled) return true;
+    // A fresh unavailable turn may explain the missing state without gaining
+    // DCS tool authority. Interruptions still retire its output immediately.
+    return (
+      this.turnInterruption === this.interruption &&
+      (this.turnBinding === null || this.turnCurrent())
+    );
+  }
+
+  private rejectCurrentContext(): void {
+    if (
+      this.turnBinding &&
+      playerMatches(this.turnBinding, this.currentBinding)
+    ) {
+      this.rejectedBinding = { ...this.turnBinding };
+      this.currentContextActive = false;
+    }
+    this.turnBinding = null;
+    this.context = { channel: null };
+    this.resetPress();
+    try {
+      this.interrupt();
+    } finally {
+      for (const cancel of this.pending) cancel();
+      this.pending.clear();
+    }
+  }
+
+  /** A lifecycle barrier cancels work; it never submits a replacement request. */
+  updateLifecycle(snapshot: ContextSnapshot | null): void {
+    if (this.mode !== "dcs") return;
+    const previous = this.currentBinding;
+    this.lifecycleEnabled = true;
+    if (!playerMatches(this.rejectedBinding, snapshot?.binding))
+      this.rejectedBinding = null;
+    this.currentContextActive =
+      snapshot?.lifecycle.status === "active" && this.rejectedBinding === null;
+    this.currentBinding = snapshot ? { ...snapshot.binding } : null;
+    const next = this.currentBinding;
+    if (
+      previous &&
+      next &&
+      previous.core_instance_id === next.core_instance_id &&
+      previous.generation === next.generation &&
+      previous.mission_id === next.mission_id &&
+      previous.player_revision === next.player_revision
+    )
+      return;
+    const missionChanged =
+      !!previous &&
+      !!next &&
+      (previous.core_instance_id !== next.core_instance_id ||
+        previous.generation !== next.generation ||
+        previous.mission_id !== next.mission_id);
+    this.turnBinding = null;
+    this.context = { channel: null };
+    const op = this.nativeOperation;
+    this.nativeLifecycleFences++;
+    try {
+      if (op && (missionChanged || (op.entitlement && !op.responseId))) {
+        // An unidentified generation cannot be retired by clearing local state.
+        void this.endNative(op.id, "CONTEXT_CHANGED");
+      } else if (op) {
+        op.entitlement = null;
+        void this.retireNativeResponse(op, "CONTEXT_CHANGED");
+        this.abortNativeInput(op, "CONTEXT_CHANGED");
+      }
+      if (this.pressed) this.cancelInput();
+      this.interrupt();
+      for (const cancel of this.pending) cancel();
+      this.pending.clear();
+      if (missionChanged && !op && this.provider)
+        void this.replace(this.provider).catch(() =>
+          this.observer.health?.(false, "CONTEXT_RESET_FAILED"),
+        );
+    } finally {
+      this.nativeLifecycleFences--;
+    }
   }
 
   nativeOperationId(): string | null {
@@ -511,7 +635,13 @@ export class ConversationSession {
     playedSamples = 0,
   ): boolean {
     const op = this.currentNative(id);
-    if (op?.ready && !op.responseId && op.entitlement && !op.inputAborting) {
+    if (
+      op?.ready &&
+      !this.nativeLifecycleFences &&
+      !op.responseId &&
+      op.entitlement &&
+      !op.inputAborting
+    ) {
       let cancellation: boolean | Promise<boolean> | undefined;
       try {
         cancellation = op.native.cancelNativePendingTurn?.();
@@ -544,6 +674,7 @@ export class ConversationSession {
     if (
       !op ||
       !op.ready ||
+      this.nativeLifecycleFences > 0 ||
       op.reconciling ||
       op.inputAborting ||
       op.input ||
@@ -1176,6 +1307,7 @@ export class ConversationSession {
     }
     op.calls.add(proposal.callId);
     const authorityEpoch = op.authorityEpoch;
+    const binding = this.turnBinding ? { ...this.turnBinding } : null;
     const authorized = () =>
       this.currentNative(op.id) === op &&
       op.authorityEpoch === authorityEpoch &&
@@ -1188,7 +1320,8 @@ export class ConversationSession {
       op.committed &&
       !op.input &&
       !op.inputAborting &&
-      !op.reconciling;
+      !op.reconciling &&
+      this.turnCurrent(binding);
     const validated =
       this.mode !== "dcs"
         ? { reason: "TOOLS_DISABLED" }
@@ -1299,6 +1432,7 @@ export class ConversationSession {
             validated.intent,
             validated.args,
             {
+              ...(binding ? { expectedContext: binding } : {}),
               authorized,
               onSent: (id) => {
                 trace = id;
@@ -1306,6 +1440,11 @@ export class ConversationSession {
             },
           );
           observe(response);
+          if (response.blocked_reason === "context_changed") {
+            if (authorized()) this.rejectCurrentContext();
+            finish(null);
+            return;
+          }
           if (authorized())
             finish({
               output: JSON.stringify({
@@ -1363,7 +1502,8 @@ export class ConversationSession {
         if (active()) this.observer.transcript?.(text, "pilot", final);
       });
       provider.onResponseText((text, final) => {
-        if (active()) this.observer.transcript?.(text, "kiki", final);
+        if (active() && this.turnOutputCurrent())
+          this.observer.transcript?.(text, "kiki", final);
       });
       provider.onResponseDone(() => {
         if (active()) this.observer.done?.();
@@ -1377,7 +1517,11 @@ export class ConversationSession {
         this.observer.health?.(ready);
       });
       provider.onToolProposal(async (proposal) => {
-        if (!active() || provider.getStatus().state !== "connected")
+        if (
+          !active() ||
+          !this.turnCurrent() ||
+          provider.getStatus().state !== "connected"
+        )
           return null;
         if (
           typeof proposal.callId !== "string" ||
@@ -1417,6 +1561,7 @@ export class ConversationSession {
             continueResponse: true,
           };
         const interruption = this.interruption;
+        const binding = this.turnBinding ? { ...this.turnBinding } : null;
         return new Promise<ProviderToolResult | null>((resolve) => {
           let settled = false;
           const finish = (output: string | null) => {
@@ -1425,7 +1570,7 @@ export class ConversationSession {
             clearTimeout(timer);
             this.pending.delete(cancel);
             resolve(
-              output !== null && active()
+              output !== null && active() && this.turnCurrent(binding)
                 ? {
                     output,
                     continueResponse: interruption === this.interruption,
@@ -1446,7 +1591,25 @@ export class ConversationSession {
             this.timeoutMs,
           );
           this.pending.add(cancel);
-          void dispatchProposal(this.core, proposal).then(finish, () =>
+          const authority =
+            this.lifecycleEnabled || binding
+              ? {
+                  ...(binding ? { expectedContext: binding } : {}),
+                  authorized: () =>
+                    active() &&
+                    interruption === this.interruption &&
+                    this.turnCurrent(binding),
+                  onSent: () => {},
+                }
+              : undefined;
+          void dispatchProposal(this.core, proposal, authority, () => {
+            if (
+              active() &&
+              interruption === this.interruption &&
+              this.turnCurrent(binding)
+            )
+              this.rejectCurrentContext();
+          }).then(finish, () =>
             finish(
               JSON.stringify({
                 success: false,
@@ -1549,6 +1712,7 @@ export class ConversationSession {
   }
   interrupt(key: string = randomUUID()): boolean {
     if (this.interruptionKeys.has(key)) return false;
+    this.turnInterruption = null;
     this.interruptionKeys.add(key);
     this.observer.interruption?.(key);
     if (this.nativeOperation) {
@@ -1576,6 +1740,7 @@ export class ConversationSession {
   async close(): Promise<void> {
     if (this.nativeOperation || this.nativeStart) await this.endNative(null);
     ++this.generation;
+    this.turnInterruption = null;
     this.resetPress();
     for (const cancel of this.pending) cancel();
     this.pending.clear();

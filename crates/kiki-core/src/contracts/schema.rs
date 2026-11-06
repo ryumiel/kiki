@@ -19,6 +19,17 @@ impl ToolSchemaValidator {
         let checklist_action_schema = load_schema("checklist-action.schema.json");
 
         let request = JSONSchema::options()
+            .with_document(
+                "urn:kiki:cockpit-catalog:v1".to_string(),
+                load_schema("cockpit-catalog.schema.json"),
+            )
+            .with_format("kiki-context-identifier", |text| {
+                !text.is_empty() && text.len() <= 128
+            })
+            .with_document(
+                "urn:kiki:context".to_string(),
+                load_schema("context.schema.json"),
+            )
             .should_validate_formats(true)
             .with_document(
                 "https://kiki.local/contracts/checklist-action.schema.json".to_string(),
@@ -27,6 +38,10 @@ impl ToolSchemaValidator {
             .compile(&request_schema)
             .expect("invalid tool request schema");
         let response = JSONSchema::options()
+            .with_document(
+                "urn:kiki:cockpit-catalog:v1".to_string(),
+                load_schema("cockpit-catalog.schema.json"),
+            )
             .should_validate_formats(true)
             .compile(&response_schema)
             .expect("invalid tool response schema");
@@ -314,6 +329,7 @@ mod tests {
     fn test_tool_request_struct_minimal() {
         let v = &*VALIDATOR;
         let req = ToolRequest {
+            expected_context: None,
             version: CONTRACT_VERSION.into(),
             intent: "COMMS.ATC_INBOUND".into(),
             payload: None,
@@ -328,6 +344,7 @@ mod tests {
     fn test_tool_request_struct_full() {
         let v = &*VALIDATOR;
         let req = ToolRequest {
+            expected_context: None,
             version: CONTRACT_VERSION.into(),
             intent: "COMMS.ATC_INBOUND".into(),
             payload: Some(json!({ "frequency": 251.0 })),

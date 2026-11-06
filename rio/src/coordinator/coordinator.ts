@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import WebSocket from "ws";
-import type { CallabilityEntry } from "../contracts/generated-types";
+import type { Binding, CallabilityEntry } from "../contracts/generated-types";
 import {
   type BlockedReason,
   CONTRACT_VERSION,
@@ -21,6 +21,7 @@ export type { CallabilityEntry } from "../contracts/generated-types";
 export type ToolRequestCallback = (request: ToolRequest) => void;
 export type ToolResponseHandler = (response: ToolResponse) => void;
 export interface DispatchAuthority {
+  expectedContext?: Binding;
   authorized(): boolean;
   onSent(traceId: string): void;
 }
@@ -862,7 +863,12 @@ export class RioCoordinator {
       version: CONTRACT_VERSION,
       intent,
       payload,
-      context_id: "rio-conversation",
+      context_id: authority?.expectedContext
+        ? "rio-context-v1"
+        : "rio-conversation",
+      ...(authority?.expectedContext
+        ? { expected_context: authority.expectedContext }
+        : {}),
       trace_id: traceId,
       timestamp: new Date().toISOString(),
     };

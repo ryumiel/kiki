@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ContextSnapshot } from "../contracts/generated-types";
 import { CONTRACT_VERSION } from "../contracts/index";
 import type { InternalToolResponse } from "../coordinator/coordinator";
 import { createToolSchemaValidator } from "../validation/tool-schema";
@@ -18,6 +19,189 @@ const success = {
   trace_id: "core-trace",
 };
 const sessions: ConversationSession[] = [];
+
+function lifecycle(player = 1, generation = 1): ContextSnapshot {
+  const binding = {
+    core_instance_id: "core",
+    generation,
+    mission_id: "mission",
+    player_revision: player,
+  };
+  return {
+    version: 1,
+    context_protocol: 1,
+    binding,
+    lifecycle: {
+      ...binding,
+      status: "active",
+      producer_epoch: "epoch",
+      reason: "confirmed",
+      reference_revision: player,
+    },
+    observation_id: `core:${player}`,
+    aircraft: null,
+    sources: [],
+    reference_revision: player,
+  };
+}
+
+it("seat invalidation cancels pending continuation and unsent actions without replacing discussion", async () => {
+  let complete!: (response: InternalToolResponse) => void;
+  const { session, provider, send } = await setup(
+    vi.fn(
+      () =>
+        new Promise((resolve) => {
+          complete = resolve;
+        }),
+    ),
+    false,
+  );
+  const disconnect = vi.spyOn(provider, "disconnect");
+  session.updateLifecycle(lifecycle());
+  vi.spyOn(provider, "submitTurn").mockImplementation(() => {});
+  session.submitText("request refueling");
+  const pending = provider.propose(proposal("bound-turn"));
+  expect(send).toHaveBeenCalledTimes(1);
+  const authority = (send.mock.calls as unknown as unknown[][])[0]?.[2] as {
+    expectedContext: unknown;
+    authorized: () => boolean;
+  };
+  expect(authority.expectedContext).toEqual(lifecycle().binding);
+  session.updateLifecycle(lifecycle(2));
+  expect(authority.authorized()).toBe(false);
+  expect(await pending).toBeNull();
+  expect(await provider.propose(proposal("obsolete"))).toBeNull();
+  expect(disconnect).not.toHaveBeenCalled();
+  complete(success);
+  await Promise.resolve();
+  expect(provider.results).toHaveLength(0);
+});
+
+it("mission generation changes replace provider history without replaying a request", async () => {
+  const { session, provider, send } = await setup(undefined, false);
+  const disconnect = vi.spyOn(provider, "disconnect");
+  const connect = vi.spyOn(provider, "connect");
+  const submit = vi.spyOn(provider, "submitTurn");
+  session.updateLifecycle(lifecycle());
+  session.updateLifecycle(lifecycle(1, 2));
+  await vi.waitFor(() => expect(connect).toHaveBeenCalledOnce());
+  expect(disconnect).toHaveBeenCalledOnce();
+  expect(submit).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("Core context rejection cancels the turn before Rio receives its lifecycle event", async () => {
+  const send = vi.fn(
+    async (): Promise<InternalToolResponse> => ({
+      version: CONTRACT_VERSION,
+      executed: false,
+      blocked_reason: "context_changed",
+    }),
+  );
+  const { session, provider } = await setup(send, false);
+  session.updateLifecycle(lifecycle());
+  vi.spyOn(provider, "submitTurn").mockImplementation(() => {});
+  session.submitText("request refuel");
+  const interrupt = vi.spyOn(provider, "interrupt");
+  const disconnect = vi.spyOn(provider, "disconnect");
+  expect(await provider.propose(proposal("rejected-context"))).toBeNull();
+  expect(interrupt).toHaveBeenCalledOnce();
+  expect(disconnect).not.toHaveBeenCalled();
+  expect(provider.results).toHaveLength(0);
+  session.updateLifecycle(lifecycle());
+  session.submitText("another explicit question");
+  expect(provider.context?.state).toContain("unavailable");
+  expect(await provider.propose(proposal("still-old"))).toBeNull();
+  expect(send).toHaveBeenCalledOnce();
+});
+
+it("a late context rejection cannot cancel a newer seat's turn", async () => {
+  let complete!: (response: InternalToolResponse) => void;
+  const send = vi.fn(
+    () =>
+      new Promise<InternalToolResponse>((resolve) => {
+        complete = resolve;
+      }),
+  );
+  const { session, provider } = await setup(send, false);
+  session.updateLifecycle(lifecycle());
+  vi.spyOn(provider, "submitTurn").mockImplementation(() => {});
+  session.submitText("old seat request");
+  const pending = provider.propose(proposal("old-seat"));
+  session.updateLifecycle(lifecycle(2));
+  expect(await pending).toBeNull();
+  session.submitText("new seat request");
+  const interrupt = vi.spyOn(provider, "interrupt");
+  complete({
+    version: CONTRACT_VERSION,
+    executed: false,
+    blocked_reason: "context_changed",
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(interrupt).not.toHaveBeenCalled();
+  expect(provider.context?.binding).toEqual(lifecycle(2).binding);
+});
+it.each([
+  "unknown",
+  "rejected",
+] as const)("delivers fresh unavailable answers after %s while denying DCS actions", async (transition) => {
+  const provider = new DeterministicProvider(false);
+  const responseRegistration = vi.spyOn(provider, "onResponseText");
+  const transcript = vi.fn();
+  const send = vi.fn(
+    async (): Promise<InternalToolResponse> => ({
+      version: CONTRACT_VERSION,
+      executed: false,
+      blocked_reason: "context_changed",
+    }),
+  );
+  const session = new ConversationSession(
+    { sendToolRequest: send },
+    { transcript },
+  );
+  sessions.push(session);
+  await session.replace(provider);
+  vi.spyOn(provider, "submitTurn").mockImplementation(() => {});
+  const respond = (text: string, final: boolean) => {
+    const callback = responseRegistration.mock.lastCall?.[0];
+    if (!callback) throw new Error("Response callback not registered");
+    callback(text, final);
+  };
+  session.updateLifecycle(lifecycle());
+  session.submitText("old request");
+  if (transition === "unknown") {
+    const unknown = lifecycle();
+    unknown.binding.mission_id = null;
+    unknown.lifecycle.mission_id = null;
+    unknown.lifecycle.status = "unknown";
+    unknown.lifecycle.producer_epoch = null;
+    session.updateLifecycle(unknown);
+    await vi.waitFor(() =>
+      expect(provider.getStatus().state).toBe("connected"),
+    );
+  } else {
+    expect(await provider.propose(proposal("rejected"))).toBeNull();
+  }
+  respond("retired cockpit response", true);
+  expect(transcript).not.toHaveBeenCalled();
+  session.submitText("what is available now?");
+  expect(provider.context?.state).toContain("unavailable");
+  expect(provider.context?.binding).toBeNull();
+  respond("Current DCS state is unavailable.", true);
+  expect(transcript).toHaveBeenCalledExactlyOnceWith(
+    "Current DCS state is unavailable.",
+    "kiki",
+    true,
+  );
+  const sentBefore = send.mock.calls.length;
+  expect(await provider.propose(proposal("no-authority"))).toBeNull();
+  expect(send).toHaveBeenCalledTimes(sentBefore);
+  session.interrupt();
+  respond("late unavailable response", true);
+  expect(transcript).toHaveBeenCalledTimes(1);
+});
+
 async function setup(
   send = vi.fn(async (): Promise<InternalToolResponse> => success),
   native = true,

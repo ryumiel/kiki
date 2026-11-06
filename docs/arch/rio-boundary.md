@@ -14,6 +14,14 @@ General and Radio Training compositions do not require Core.
 - Rio owns conversational UX, transcription/orchestration, and tool-selection logic.
 - Rio is not allowed to bypass Core contracts or recreate simulation semantics inside `rio/`.
 
+Core also owns observed mission occurrence and player Binding. Its
+[context reducer and protocol](../ipc/core-rio.md#observed-mission-context)
+atomically withdraw stale facts and fence unsent actions. Rio captures that Binding
+with a turn, cancels obsolete responses/continuations and owns provider history
+reset. Seat-only changes retain discussion; mission/generation changes reset it.
+These transitions are attached only in the DCS composition and introduce no Core
+resource or lifecycle dependency into General or Training.
+
 ## Conversation and media providers
 
 The implemented [conversation provider boundary](../../rio/src/conversation/provider.ts)
