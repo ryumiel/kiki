@@ -210,6 +210,74 @@ describe("Grok adapter through shared conversation dispatch", () => {
     );
   });
 
+  it("captures a long-held PTT baseline at release without mutating the active response", async () => {
+    vi.useFakeTimers();
+    let latest = "press-time baseline";
+    session = new ConversationSession(
+      { sendToolRequest: vi.fn() },
+      {},
+      10_000,
+      "dcs",
+      () => latest,
+    );
+    const connecting = session.replace(
+      GrokProvider.create({ apiKey: "fixture-only" }),
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    const socket = sockets[0];
+    socket.emit("open");
+    await connecting;
+    socket.sent.length = 0;
+    expect(session.press({ channel: null })).toBe(true);
+    session.appendAudio(Buffer.from("test audio"));
+    await vi.advanceTimersByTimeAsync(15_000);
+    latest = "release-time baseline";
+    expect(session.release()).toBe(true);
+    const events = socket.sent.map((v) => JSON.parse(v));
+    expect(
+      events.find((v) => v.type === "session.update").session.instructions,
+    ).toContain("release-time baseline");
+    expect(events.findIndex((v) => v.type === "session.update")).toBeLessThan(
+      events.findIndex((v) => v.type === "input_audio_buffer.commit"),
+    );
+  });
+
+  it("keeps a queued turn's submitted baseline and discards canceled context", async () => {
+    const send = vi.fn();
+    session = new ConversationSession({ sendToolRequest: send });
+    const connecting = session.replace(
+      GrokProvider.create({ apiKey: "fixture-only" }),
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    const socket = sockets[0];
+    socket.emit("open");
+    await connecting;
+    socket.sent.length = 0;
+    session.updateState("first baseline");
+    session.submitText("Fuel, altitude and radio status?");
+    session.updateState("second baseline");
+    session.submitText("queued question");
+    session.updateContext({ channel: null, state: "later cache" });
+    const updates = () =>
+      socket.sent
+        .map((v) => JSON.parse(v))
+        .filter((v) => v.type === "session.update");
+    expect(updates()).toHaveLength(1);
+    expect(updates()[0].session.instructions).toContain("first baseline");
+    completeResponse(socket);
+    expect(updates()).toHaveLength(2);
+    expect(send).not.toHaveBeenCalled();
+    expect(updates()[1].session.instructions).toContain("second baseline");
+    expect(updates()[1].session.instructions).not.toContain("later cache");
+    session.updateState("canceled baseline");
+    session.submitText("cancel this queue entry");
+    session.interrupt();
+    completeResponse(socket);
+    expect(updates()).toHaveLength(2);
+  });
+
   it("preserves session preferences and PCM while using the validated tool/result path", async () => {
     const core = {
       sendToolRequest: vi.fn(async () => ({

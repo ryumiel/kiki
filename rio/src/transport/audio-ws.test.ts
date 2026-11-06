@@ -537,8 +537,9 @@ describe("audio-ws", () => {
     };
 
     const prompt = buildChannelSystemPrompt(fallbackChannel);
-    expect(prompt).toContain("Vosk");
+    expect(prompt).toContain("Local speech recognition");
     expect(prompt).toContain("Tanker");
+    expect(prompt).toContain("Station and radio are unknown");
     // Should NOT mention "radio frequency" (ICS-safe)
     expect(prompt).not.toContain("radio frequency");
   });
@@ -558,7 +559,9 @@ describe("audio-ws", () => {
 
     const prompt = buildChannelSystemPrompt(fallbackRadioChannel);
     // Should use fallback prompt, not the Radio prompt
-    expect(prompt).toContain("Vosk");
+    expect(prompt).toContain("Local speech recognition");
+    expect(prompt).not.toContain("Texaco");
+    expect(prompt).not.toContain("264");
     expect(prompt).not.toContain("transmitting on TX1");
   });
 

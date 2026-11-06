@@ -38,6 +38,36 @@ Kiki should prefer structured situational context over generic conversational gu
 
 This context is expected to shape both recognition and response quality. The same utterance may mean different things depending on aircraft, phase of flight, selected radio, or available recipients.
 
+### Compact cockpit baseline
+
+Each submitted DCS conversation turn receives a deterministic compact baseline
+from the already synchronized state cache, without a query round trip. Text
+submission and nonempty PTT release capture that turn's baseline. A queued turn
+keeps its captured baseline; later telemetry cannot change an older response or
+its tool continuation. Canceled pending turns cannot publish their context.
+
+The fixed allowlist covers aircraft/callsign, qualified inferred phase, altitude,
+IAS, qualified fuel indication and BINGO indication, engine RPM/TIT, reported
+actual PTT, bounded radio tuning and known recipient candidates. An unverified
+heading is withheld rather than labeled magnetic. Mission references, captured
+traffic and normalized spatial fields require their separately owned inputs.
+
+The dynamic baseline targets 1,200–2,400 UTF-8 bytes and must remain below 4,096
+bytes. Policy, tool definitions, history and detailed query results are counted
+separately. At most two radios, four known recipients and six advisory capability
+groups appear. Optional rows are omitted whole to fit the budget; units,
+qualifications and an omission notice are retained. Missing data, uninterpreted
+indications and bound-omitted rows remain distinguishable.
+
+Disconnected, stale or unsynchronized inputs cannot appear current. Each new
+baseline explicitly withdraws unavailable earlier facts, while independently
+healthy input families remain useful. Limitations use cockpit/domain terms.
+Recipient candidates do not establish selection or reachability; fallback input
+carrying only a recipient class cannot establish a station or radio. Switches
+and BINGO indications do not establish system health or fuel endurance.
+Capability hints are advisory and do not alter action tools or Core execution
+checks. General and Training retain their own context and mode boundaries.
+
 ## Two-Lane Interaction Model
 
 Kiki uses two complementary lanes.

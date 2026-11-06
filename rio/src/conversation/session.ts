@@ -186,7 +186,14 @@ export class ConversationSession {
     private readonly observer: ConversationObserver = {},
     private readonly timeoutMs = 10_000,
     private readonly mode: ConversationMode = "dcs",
+    private readonly stateSource?: () => string,
   ) {}
+
+  private captureContext(): ProviderContext {
+    return this.mode === "dcs" && this.stateSource
+      ? { ...this.context, state: this.stateSource() }
+      : { ...this.context };
+  }
 
   nativeOperationId(): string | null {
     return this.nativeOperation?.id ?? null;
@@ -656,7 +663,7 @@ export class ConversationSession {
     }
     const authorityEpoch = op.authorityEpoch;
     try {
-      op.provider.updateContext(this.context);
+      op.provider.updateContext(this.captureContext());
       if (
         this.currentNative(id) !== op ||
         !op.ready ||
@@ -1488,7 +1495,7 @@ export class ConversationSession {
     this.interrupt();
     if (this.provider.getStatus().state !== "connected")
       throw new Error("Provider is recovering abandoned input");
-    this.provider.updateContext(this.context);
+    this.provider.updateContext(this.captureContext());
     this.provider.submitTurn(text);
   }
   isResponding(): boolean {
@@ -1517,7 +1524,7 @@ export class ConversationSession {
     this.pressInterruptionKey = interruptionKey;
     this.pressed = true;
     this.hasAudio = false;
-    this.updateContext(context);
+    this.context = { ...context };
     this.pressTimer = setTimeout(() => {
       this.cancelInput();
     }, 20_000);
@@ -1534,7 +1541,10 @@ export class ConversationSession {
       this.hasAudio || this.provider?.capabilities.media === "native";
     this.resetPress(submit);
     this.pressInterruptionKey = null;
-    if (submit) this.provider?.submitTurn();
+    if (submit && this.provider) {
+      this.provider.updateContext(this.captureContext());
+      this.provider.submitTurn();
+    }
     return submit;
   }
   interrupt(key: string = randomUUID()): boolean {

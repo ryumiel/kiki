@@ -117,6 +117,13 @@ const conversation = new ConversationSession(
   },
   10_000,
   composition.mode,
+  () =>
+    stateClient
+      ? buildStateContextPrompt(stateClient.getState(), {
+          synchronized: stateClient.isSynchronized(),
+          capabilities: coordinator?.getCapabilityHints(),
+        })
+      : "",
 );
 if (nativePaths)
   gateway = new NativeGateway(
@@ -156,8 +163,7 @@ coordinator?.onFatalLatch((reason) => {
   log.error({ reason }, "Core requires operator recovery");
   void conversation.close();
 });
-stateClient?.onStateChanged((state) => {
-  conversation.updateState(buildStateContextPrompt(state));
+stateClient?.onStateChanged(() => {
   gateway?.refreshStatus("core_changed");
 });
 
@@ -184,9 +190,6 @@ function startLocalAudioServer() {
         conversation.press(
           {
             channel,
-            state: stateClient
-              ? buildStateContextPrompt(stateClient.getState())
-              : "",
           },
           identity === null || identity === undefined
             ? undefined

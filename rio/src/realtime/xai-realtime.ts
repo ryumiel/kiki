@@ -124,6 +124,9 @@ export class XaiRealtimeClient {
     | null = null;
   private cancelling = false;
   private pendingText: string | null = null;
+  private nextInstructions: string | null = null;
+  private pendingTextInstructions: string | null = null;
+  private pendingCommitInstructions: string | null = null;
   private pendingContinuation = false;
   private toolsPending = 0;
   private retiredResponses = new Set<string>();
@@ -201,6 +204,8 @@ export class XaiRealtimeClient {
     this.activeResponseId = null;
     this.cancelling = false;
     this.pendingText = null;
+    this.pendingTextInstructions = null;
+    this.pendingCommitInstructions = null;
     this.pendingContinuation = false;
     this.toolsPending = 0;
     const model = resolveXaiModel(this.config.model);
@@ -490,6 +495,8 @@ export class XaiRealtimeClient {
     this.calls.clear();
     this.pendingContinuation = false;
     this.pendingText = null;
+    this.pendingTextInstructions = null;
+    this.pendingCommitInstructions = null;
     this.toolsPending = 0;
     this.cancelling = false;
     this.backoff.stop();
@@ -759,10 +766,12 @@ export class XaiRealtimeClient {
           if (this.pendingText !== null) {
             const text = this.pendingText;
             this.pendingText = null;
-            this.sendText(text);
+            this.sendText(text, this.pendingTextInstructions);
+            this.pendingTextInstructions = null;
           } else if (this.pendingCommit) {
             this.pendingCommit = false;
-            this.commitAndRespond();
+            this.commitAndRespond(this.pendingCommitInstructions);
+            this.pendingCommitInstructions = null;
           } else this.flushContinuation();
           // Publish completion after the next queued response has acquired state,
           // so consumers can distinguish continued processing from terminal idle.
@@ -890,6 +899,8 @@ export class XaiRealtimeClient {
     this.settleRequest("interrupted");
     this.pendingCommit = false;
     this.pendingText = null;
+    this.pendingTextInstructions = null;
+    this.pendingCommitInstructions = null;
     this.pendingContinuation = false;
     // xAI does not support wire cancellation. Suppress subsequent output locally
     // and serialize the next turn after response.done, with bounded retirement.
@@ -963,6 +974,8 @@ export class XaiRealtimeClient {
     this.isResponding = false;
     this.pendingCommit = false;
     this.pendingText = null;
+    this.pendingTextInstructions = null;
+    this.pendingCommitInstructions = null;
     this.pendingContinuation = false;
     this.cancelling = false;
     this.clearResponseTimer();
@@ -971,7 +984,7 @@ export class XaiRealtimeClient {
     }
   }
 
-  commitAndRespond(): void {
+  commitAndRespond(instructions = this.nextInstructions): void {
     if (this.state !== "connected") return;
     log.info(
       { isResponding: this.isResponding, pendingCommit: this.pendingCommit },
@@ -979,10 +992,12 @@ export class XaiRealtimeClient {
     );
     if (this.isResponding) {
       this.pendingCommit = true;
+      this.pendingCommitInstructions = instructions;
       log.info("Queuing commit — waiting for current response to complete");
       return;
     }
 
+    this.installInstructions(instructions);
     this.send({ type: "input_audio_buffer.commit" });
     this.isResponding = true;
     this.startResponseTimer();
@@ -1003,22 +1018,24 @@ export class XaiRealtimeClient {
     if (channelPrompt) instructions += `\n\n${channelPrompt}`;
     if (dcsContext) instructions += `\n\n${dcsContext}`;
 
-    this.send({
-      type: "session.update",
-      session: {
-        instructions,
-      },
-    });
+    this.nextInstructions = instructions;
   }
 
-  sendText(text: string): void {
+  private installInstructions(instructions: string | null): void {
+    if (instructions !== null)
+      this.send({ type: "session.update", session: { instructions } });
+  }
+
+  sendText(text: string, instructions = this.nextInstructions): void {
     if (this.state !== "connected") return;
     if (this.isResponding) {
       if (this.pendingText !== null)
         throw new Error("A text turn is already pending");
       this.pendingText = text;
+      this.pendingTextInstructions = instructions;
       return;
     }
+    this.installInstructions(instructions);
     this.send({
       type: "conversation.item.create",
       item: {

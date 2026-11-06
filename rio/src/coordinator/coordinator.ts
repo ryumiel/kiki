@@ -720,6 +720,16 @@ export class RioCoordinator {
     );
   }
 
+  getCapabilityHints(): {
+    stale: boolean;
+    entries: readonly CallabilityEntry[];
+  } {
+    return {
+      stale: !this.isReady() || this.capabilityStale,
+      entries: [...this.capabilityMirror.values()],
+    };
+  }
+
   private applyCapabilitySnapshot(
     seq: number,
     _digest: string,

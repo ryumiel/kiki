@@ -96,11 +96,11 @@ export const formatChannelLog = (ctx: PttChannelContext): string => {
 
 export const buildChannelSystemPrompt = (ctx: PttChannelContext): string => {
   if (ctx.is_fallback) {
-    const rcptLabel = ctx.recipient ?? "an unknown station";
+    const category = ctx.recipient_category ?? "unknown";
     return (
-      `Vosk local speech recognition could not parse the pilot's communication to ${rcptLabel}. ` +
+      `Local speech recognition could not interpret the pilot's communication. ` +
       `Transcribe the audio and identify the intended command or communication. ` +
-      `The pilot was addressing ${rcptLabel}.`
+      `Intended recipient class: ${JSON.stringify(category)}. Station and radio are unknown; do not infer either from the class.`
     );
   }
   if (ctx.recipient_type === "SystemAgent") {
