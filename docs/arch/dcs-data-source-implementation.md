@@ -62,6 +62,35 @@ stays qualified. This documented limit is not a perfect-attribution acceptance
 gate. See the [wire boundary](../ipc/vaicom-dcs-udp.md#producer-bridge-transition)
 and [manual verification](../tools/vaicom-live-test.md#producer-association-recording).
 
+## Ownship telemetry
+
+KikiExport checks current ownship permission for each capture, reads only
+`LoGetSelfData().Position`, and calls the runtime-provided DCS geographic
+converter with `(x,z)` for latitude/longitude. Prefer the installed Export.lua's
+`LoLoCoordinatesToGeoCoordinates`; accept `LoCoordinatesToGeoCoordinates` when
+only that documented alias exists. Missing/failed conversion is unavailable.
+DCS local axes are x north, z east and y up, in meters;
+geographic results are degrees, not raw local axes. Conversion failures and
+nonfinite/out-of-range coordinates omit the position. Local y is not exported
+as MSL altitude without verification, so altitude remains null.
+
+`LoGetMagneticYaw()` is captured separately from self-data `Heading`; Core
+normalizes radians once with positive modulo into `[0,360)`. No magnetic
+variation model, track substitution or other-object position accessor is used.
+The [native procedure](../tools/vaicom-live-test.md#ownship-accessor-recording)
+checks accessor sign/reference, north wraparound and actual conversion behavior;
+API names and offline fixtures alone are insufficient evidence.
+
+The existing challenged producer admission supplies immutable session/player
+association before WorldModel mutation. Ownship uses f64 precision and complete
+capture replacement, unlike older optional Lua scalars that merge when present.
+Missing position and heading withdraw independently. Compatibility telemetry
+cannot populate these version-1 facts. Publication and ownship queries check
+Lua freshness and player availability under the WorldModel lock. Observed
+seat/slot changes clear them while retaining mission/discussion/radio history;
+fresh qualified captures recover them under the new player Binding. Native
+opaque callback limitations remain those of the observed producer sessions.
+
 ## DCS-BIOS ID Correction Map
 
 The following table maps identifiers used in investigation documentation to the canonical IDs required by the runtime.

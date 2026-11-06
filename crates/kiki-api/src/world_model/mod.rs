@@ -186,6 +186,10 @@ impl WorldModel {
     /// Read-time freshness also protects HTTP/SSE between timeout ticks.
     pub fn snapshot_for_publication(&self) -> ContextSnapshotV2 {
         let mut snapshot = self.snapshot_v2.clone();
+        if !self.ownship_source_current() {
+            snapshot.lua.ownship_position = None;
+            snapshot.lua.magnetic_heading_deg = None;
+        }
         if self
             .sources
             .get(SOURCE_DCS_BIOS)
@@ -211,14 +215,14 @@ impl WorldModel {
         if self.producer_context_enabled {
             return;
         }
-        self.apply_lua(lua);
+        self.apply_lua(lua, false);
     }
 
     pub fn update_from_associated_lua(&mut self, lua: &LuaSnapshot) {
-        self.apply_lua(lua);
+        self.apply_lua(lua, true);
     }
 
-    fn apply_lua(&mut self, lua: &LuaSnapshot) {
+    fn apply_lua(&mut self, lua: &LuaSnapshot, associated: bool) {
         // Lua may arrive between BIOS timeout ticks; expired flap evidence must
         // be withdrawn before deriving phase from the merged snapshot.
         if self
@@ -231,8 +235,53 @@ impl WorldModel {
                 .invalidate("DCS-BIOS stream is stale");
         }
         self.merge_lua(lua);
+        // A complete capture replaces these independent facts, including an
+        // unavailable accessor. Compatibility telemetry cannot authorize them.
+        let (position, heading) = if associated {
+            (
+                lua.ownship_position.and_then(|value| value.validated()),
+                lua.magnetic_heading_deg
+                    .filter(|value| value.is_finite() && (0.0..360.0).contains(value)),
+            )
+        } else {
+            (None, None)
+        };
+        self.snapshot_v2.lua.ownship_position = position;
+        self.snapshot_v2.lua.magnetic_heading_deg = heading;
         self.touch_source(SOURCE_DCS_LUA);
         self.bump_revision();
+    }
+
+    fn ownship_source_current(&self) -> bool {
+        self.producer_context_enabled
+            && self.context.player_available()
+            && self
+                .sources
+                .get(SOURCE_DCS_LUA)
+                .is_some_and(|source| source.connected && !source.stale && !source.realtime_stale())
+    }
+
+    /// Caller holds the WorldModel read lock and checks the full player Binding.
+    pub fn ownship_context_data(&self) -> serde_json::Value {
+        let (position, heading) = if self.ownship_source_current() {
+            (
+                self.snapshot_v2.lua.ownship_position,
+                self.snapshot_v2.lua.magnetic_heading_deg,
+            )
+        } else {
+            (None, None)
+        };
+        serde_json::json!({
+            "kind": "navigation",
+            "ownship": {
+                "position": position,
+                "magnetic_heading_deg": heading,
+                "position_quality": if position.is_some() { "available" } else { "unavailable" },
+                "heading_quality": if heading.is_some() { "available" } else { "unavailable" }
+            },
+            "references": [],
+            "geometry": []
+        })
     }
 
     pub fn update_from_vaicom(&mut self, snapshot: &VaicomSnapshot) {
@@ -424,6 +473,77 @@ mod tests {
     use super::*;
     use kiki_core::context::FlightPhase;
     use tokio::sync::mpsc;
+
+    fn ownship_sample() -> LuaSnapshot {
+        LuaSnapshot {
+            ownship_position: Some(kiki_core::context_v2::OwnshipPosition {
+                latitude_deg: 36.236738491,
+                longitude_deg: -115.034124567,
+                altitude_m: None,
+            }),
+            magnetic_heading_deg: Some(359.9),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn ownship_requires_association_and_replaces_unavailable_facts() {
+        let mut model = WorldModel::default();
+        model.update_from_lua(&ownship_sample());
+        assert_eq!(model.snapshot_for_publication().lua.ownship_position, None);
+        model.context.active("mission", Some("pilot"));
+        model.producer_context_enabled = true;
+        model.update_from_associated_lua(&ownship_sample());
+        assert_eq!(
+            model.ownship_context_data()["ownship"]["heading_quality"],
+            "available"
+        );
+        model.update_from_associated_lua(&LuaSnapshot {
+            magnetic_heading_deg: Some(0.0),
+            ..Default::default()
+        });
+        let data = model.ownship_context_data();
+        assert_eq!(data["ownship"]["position_quality"], "unavailable");
+        assert_eq!(data["ownship"]["magnetic_heading_deg"], 0.0);
+        model.update_from_associated_lua(&LuaSnapshot::default());
+        assert_eq!(
+            model.ownship_context_data()["ownship"]["heading_quality"],
+            "unavailable"
+        );
+    }
+
+    #[test]
+    fn ownship_expires_at_read_time_and_recovers_after_player_withdrawal() {
+        let mut model = WorldModel::default();
+        model.context.active("mission", Some("pilot"));
+        model.producer_context_enabled = true;
+        model.update_from_associated_lua(&ownship_sample());
+        let binding = model.context.lifecycle.binding();
+        model.sources.get_mut(SOURCE_DCS_LUA).unwrap().last_seen_at =
+            Some(Instant::now() - Duration::from_secs(3));
+        assert!(model.ownship_context_data()["ownship"]["position"].is_null());
+        model.update_from_associated_lua(&ownship_sample());
+        assert!(model
+            .snapshot_for_publication()
+            .lua
+            .ownship_position
+            .is_some());
+        model.context.player_changed(Some("rio"));
+        model.withdraw_context(false);
+        assert_eq!(model.context.lifecycle.mission_id, binding.mission_id);
+        assert_eq!(model.context.lifecycle.generation, binding.generation);
+        assert!(model.ownship_context_data()["ownship"]["position"].is_null());
+        model.update_from_associated_lua(&ownship_sample());
+        assert!(model.ownship_context_data()["ownship"]["position"].is_object());
+        model
+            .context
+            .unknown(kiki_core::mission_context::LifecycleReason::SourceLost);
+        assert!(model
+            .snapshot_for_publication()
+            .lua
+            .ownship_position
+            .is_none());
+    }
 
     fn sample_snapshot() -> VaicomSnapshot {
         let mut recipients = HashMap::new();
