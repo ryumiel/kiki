@@ -955,6 +955,76 @@ describe("CoreStateClient fatal error classification", () => {
       h.client.disconnect();
     });
 
+    it("synchronizes while same-reference context and telemetry progress precede every HTTP response", () => {
+      const h = installHttpHarness();
+      const binding = {
+        core_instance_id: "core",
+        generation: 1,
+        mission_id: "mission",
+        player_revision: 1,
+      };
+      const context: ContextSnapshot = {
+        version: 1,
+        context_protocol: 1,
+        binding,
+        lifecycle: {
+          ...binding,
+          status: "active",
+          producer_epoch: "epoch",
+          reason: "confirmed",
+          reference_revision: 1,
+        },
+        observation_id: "core:1",
+        aircraft: null,
+        sources: [],
+        reference_revision: 1,
+      };
+      const state = (revision: number) => ({
+        ...current(revision),
+        context,
+        lua: { altitude_ft: revision },
+      });
+      h.client.connect();
+      const stream = h.fireResponse(200);
+      snapshot(h, state(9));
+      send(stream, lifecycle(1, 10, "resync_required"));
+      let revision = 10;
+      let seq = 1;
+      for (
+        let attempt = 0;
+        attempt < 4 && !h.client.isSynchronized();
+        attempt++
+      ) {
+        const captured = state(revision);
+        revision++;
+        send(stream, {
+          ...lifecycle(++seq, revision),
+          type: "event",
+          binding,
+          payload: {
+            kind: "context_event",
+            version: 1,
+            core_instance_id: "core",
+            event_sequence: attempt + 1,
+            event: { kind: "snapshot", snapshot: context },
+          },
+        });
+        send(stream, {
+          ...lifecycle(++seq, revision),
+          type: "telemetry",
+          binding,
+          payload: { ...defaultPayload(), lua: { altitude_ft: revision } },
+        });
+        snapshot(h, captured);
+      }
+      expect(h.client.isSynchronized()).toBe(true);
+      expect(fetchCount()).toBe(2);
+      expect(h.client.getState().revision).toBe(11);
+      expect(h.client.getState().lua.altitude_ft).toBe(11);
+      expect(h.client.getState().context?.reference_revision).toBe(1);
+      h.client.disconnect();
+    });
+
     it("synchronizes over HTTP/SSE while ordinary progress continues before every response", async () => {
       const actualHttp =
         await vi.importActual<typeof import("node:http")>("node:http");
