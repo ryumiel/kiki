@@ -403,8 +403,9 @@ A versioned Core must connect to seed the observed session and receive typed
 producer events. Legacy Core/CLI UDP status alone cannot establish that path.
 Verify owner welcome/control/capture parsing as well as legacy state recovery.
 
-With the updated scripts loaded and the operator in the cockpit, run the bounded
-read-only probe below. It connects as Core for five seconds, requests state and
+On the Windows host running patched DCS, with the updated scripts loaded and the
+operator in the cockpit, run the bounded read-only probe below. It connects to
+local DCS as Core for five seconds, requests state and
 requires an active welcome, typed telemetry and a complete panel state frame.
 It reports capture counts without radio text. Radio capture requires actual
 traffic during that interval; zero radio captures alone is not a failure.

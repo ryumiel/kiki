@@ -281,6 +281,8 @@ fn tagged_adapter_events_cannot_be_injected_through_legacy_json() {
     .is_err());
 }
 
+// This probe connects to a local Windows DCS instance.
+#[cfg(windows)]
 #[tokio::test]
 #[ignore = "Manual: patched DCS mission required; set KIKI_DCS_LIVE_TEST=1"]
 async fn live_observed_producer_smoke() {
