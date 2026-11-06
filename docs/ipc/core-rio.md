@@ -40,6 +40,41 @@ and rejects stale bindings. Query families not yet implemented return `unsupport
 with null data; their tools and domain reads belong to the respective consumers.
 The catalog remains independently aircraft/profile-qualified.
 
+### Detailed cockpit reads
+
+`query_cockpit` uses the authenticated HTTP query endpoint, separately from action
+dispatch. Its selector comes from the [context contract](../../contracts/context.schema.json);
+Rio supplies the captured turn's aircraft/profile and Binding. Search returns
+catalog candidates, never an automatically selected reading. Broad system reads
+return bounded interpreted rows and explicit omissions with narrowing advice.
+Core reads the catalog, source health and reconstructed indications under the
+same WorldModel lock as the result's observation identity. Source loss withdraws
+readings; aircraft/profile replacement rejects the old request. Input-only
+controls are unavailable and unreviewed controls remain uninterpreted. Raw
+protocol numbers are never relabeled as physical readings. Reconstructed values
+retain an estimate qualification; selected settings do not establish operation.
+
+Rio's `ReadOnlyTurn` owns the common three-attempt budget across query domains,
+five-second deadlines and original-result retention for that submitted turn.
+Invalid attempts consume budget. A repeated call ID with identical arguments
+returns its original observation, including unavailable/timeout results; changed
+arguments are invalid. Both provider paths cancel pending reads on interruption,
+replacement or binding withdrawal and fence late completions before continuation.
+Queries never pass through action dispatch or create action outcome records.
+Later turns use a fresh baseline and new query state; earlier readings remain
+historical data. Provider adapters remove prior read-only call/result items before
+the next submitted baseline, retaining discussion and action outcome history.
+General and Training expose no DCS query tools. A Core peer
+without version-1 context discovery does not enable these tools.
+
+Results retain whole rows within the shared byte cap. Validation failures return
+HTTP 400, binding/profile conflicts 409 and unsupported queries 426. Source
+unavailability uses HTTP 200 with qualified null data. The loopback test
+`cargo test -p kiki-api detailed_cockpit_http -- --nocapture` measures 20 sequential
+authenticated local calls, reporting median and p95 duration independently of
+provider latency. Rio's `context-query.test.ts` measures the client against a local
+fixture; neither test establishes live DCS timing or a provider round trip.
+
 Version-1 Rio actions use `context_id: "rio-context-v1"` and mandatory
 `expected_context`. Other clients keep their existing interfaces. Core compares
 the full expected Binding at admission and retains it through command and byte

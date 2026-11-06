@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { Binding, ContextSnapshot } from "../contracts/generated-types";
 import type { InternalToolResponse } from "../coordinator/coordinator";
 import { playerMatches } from "../core/context";
+import { ReadOnlyTurn } from "../core/context-query";
 import { encodeNativeClient } from "../transport/native-client";
 import type { ConversationMode } from "../transport/native-source";
 import {
@@ -19,6 +20,13 @@ import type {
   ProviderSessionConfig,
   ProviderToolResult,
 } from "./provider";
+import {
+  isReadOnlyTool,
+  qualifyCockpitResult,
+  READ_ONLY_TOOLS,
+  type ReadOnlyQueries,
+  readOnlyQuery,
+} from "./read-only-tools";
 import {
   CONVERSATION_TOOLS,
   dispatchProposal,
@@ -160,6 +168,7 @@ export interface ConversationObserver {
 
 /** One conversation owner. No command replay, even after timeout or reconnection. */
 export class ConversationSession {
+  private readOnlyTurn: ReadOnlyTurn | null = null;
   private lifecycleEnabled = false;
   private currentBinding: Binding | null = null;
   private currentContextActive = false;
@@ -199,9 +208,50 @@ export class ConversationSession {
     private readonly mode: ConversationMode = "dcs",
     private readonly stateSource?: () => string,
     private readonly bindingSource?: () => Binding | null | undefined,
+    private readonly readOnlyQueries?: ReadOnlyQueries,
   ) {}
 
+  private conversationTools(): ProviderSessionConfig["tools"] {
+    if (this.mode !== "dcs") return [];
+    return this.readOnlyQueries?.snapshot()?.context_protocol === 1
+      ? [...CONVERSATION_TOOLS, ...READ_ONLY_TOOLS]
+      : CONVERSATION_TOOLS;
+  }
+
+  private async queryProposal(
+    proposal: import("./provider").ProviderToolProposal,
+    authorized: () => boolean,
+  ): Promise<ProviderToolResult | null> {
+    const turn = this.readOnlyTurn;
+    if (!turn || this.mode !== "dcs" || !authorized()) return null;
+    const qualify = this.readOnlyQueries?.qualify;
+    const result = await turn.query(
+      proposal.callId,
+      readOnlyQuery(proposal, turn.snapshot),
+      authorized,
+      { name: proposal.name, arguments: proposal.arguments },
+      proposal.name === "query_cockpit"
+        ? (result) =>
+            qualifyCockpitResult(
+              result,
+              turn.snapshot,
+              this.readOnlyQueries?.snapshot() ?? null,
+            )
+        : qualify
+          ? (result) => qualify(proposal, result)
+          : undefined,
+    );
+    if (!result || this.readOnlyTurn !== turn || !authorized()) return null;
+    if (result.error === "binding_changed") {
+      this.rejectCurrentContext();
+      return null;
+    }
+    return { output: JSON.stringify(result), continueResponse: true };
+  }
+
   private captureContext(): ProviderContext {
+    this.readOnlyTurn?.cancel();
+    this.readOnlyTurn = null;
     if (this.mode !== "dcs") return { ...this.context };
     this.turnInterruption = this.interruption;
     const observedBinding = this.bindingSource?.();
@@ -213,6 +263,20 @@ export class ConversationSession {
       if (this.lifecycleEnabled && !this.currentContextActive)
         this.turnBinding = null;
     }
+    const queries = this.readOnlyQueries;
+    const snapshot = queries?.snapshot();
+    if (
+      queries &&
+      snapshot?.context_protocol === 1 &&
+      this.turnCurrent(snapshot.binding) &&
+      this.turnBinding &&
+      playerMatches(snapshot.binding, this.turnBinding)
+    ) {
+      this.readOnlyTurn = new ReadOnlyTurn(
+        structuredClone(snapshot),
+        queries.transport,
+      );
+    }
     let state: { state?: string } = {};
     if (this.lifecycleEnabled && !this.currentContextActive)
       state = {
@@ -223,6 +287,12 @@ export class ConversationSession {
     return {
       ...this.context,
       ...state,
+      ...(this.readOnlyQueries
+        ? {
+            readOnlyTools:
+              snapshot?.context_protocol === 1 ? READ_ONLY_TOOLS : [],
+          }
+        : {}),
       ...(versionOne ? { binding: this.turnBinding } : {}),
     };
   }
@@ -361,7 +431,7 @@ export class ConversationSession {
             this.mode !== "dcs"
               ? GENERAL_CONVERSATION_INSTRUCTIONS
               : CONVERSATION_INSTRUCTIONS,
-          tools: this.mode !== "dcs" ? [] : CONVERSATION_TOOLS,
+          tools: this.conversationTools(),
           profile: INITIAL_AIRBRIDGE_PROFILE,
         });
         adapter.onNativeToolProposal((proposal) =>
@@ -1190,6 +1260,8 @@ export class ConversationSession {
     op: NativeOperation,
     reason: string,
   ): Promise<boolean> {
+    this.readOnlyTurn?.cancel();
+    this.readOnlyTurn = null;
     if (op.reconciling) return op.responseRetirement ?? Promise.resolve(true);
     const responseId = op.responseId;
     const output = op.output;
@@ -1298,7 +1370,7 @@ export class ConversationSession {
       typeof proposal.callId !== "string" ||
       !proposal.callId ||
       proposal.callId.length > 256 ||
-      op.calls.has(proposal.callId)
+      (op.calls.has(proposal.callId) && !isReadOnlyTool(proposal.name))
     )
       return null;
     if (op.calls.size >= 1024) {
@@ -1322,6 +1394,17 @@ export class ConversationSession {
       !op.inputAborting &&
       !op.reconciling &&
       this.turnCurrent(binding);
+    if (isReadOnlyTool(proposal.name) && this.mode === "dcs") {
+      op.pendingDeliveries++;
+      try {
+        const value = await this.queryProposal(proposal, authorized);
+        if (value && authorized()) op.entitlement = "continuation";
+        return value;
+      } finally {
+        op.pendingDeliveries--;
+        this.finishNativeResponse(op);
+      }
+    }
     const validated =
       this.mode !== "dcs"
         ? { reason: "TOOLS_DISABLED" }
@@ -1480,7 +1563,7 @@ export class ConversationSession {
         this.mode !== "dcs"
           ? GENERAL_CONVERSATION_INSTRUCTIONS
           : CONVERSATION_INSTRUCTIONS,
-      tools: this.mode !== "dcs" ? [] : CONVERSATION_TOOLS,
+      tools: this.conversationTools(),
     },
   ): Promise<void> {
     if (
@@ -1511,6 +1594,8 @@ export class ConversationSession {
       provider.onHealth((ready) => {
         if (!active()) return;
         if (!ready) {
+          this.readOnlyTurn?.cancel();
+          this.readOnlyTurn = null;
           this.resetPress();
           for (const cancel of this.pending) cancel();
         }
@@ -1529,6 +1614,18 @@ export class ConversationSession {
           proposal.callId.length > 256
         )
           return null;
+        if (isReadOnlyTool(proposal.name) && this.mode === "dcs") {
+          const interruption = this.interruption;
+          const binding = this.turnBinding ? { ...this.turnBinding } : null;
+          return this.queryProposal(
+            proposal,
+            () =>
+              active() &&
+              interruption === this.interruption &&
+              this.turnCurrent(binding) &&
+              provider.getStatus().state === "connected",
+          );
+        }
         if (this.calls.has(proposal.callId)) return null;
         // Never evict and then dispatch a repeated call. Capacity ends this session.
         if (this.calls.size >= 1024) {
@@ -1712,6 +1809,8 @@ export class ConversationSession {
   }
   interrupt(key: string = randomUUID()): boolean {
     if (this.interruptionKeys.has(key)) return false;
+    this.readOnlyTurn?.cancel();
+    this.readOnlyTurn = null;
     this.turnInterruption = null;
     this.interruptionKeys.add(key);
     this.observer.interruption?.(key);
@@ -1738,6 +1837,8 @@ export class ConversationSession {
     if (wasPressed) this.observer.inputEnded?.(submitted);
   }
   async close(): Promise<void> {
+    this.readOnlyTurn?.cancel();
+    this.readOnlyTurn = null;
     if (this.nativeOperation || this.nativeStart) await this.endNative(null);
     ++this.generation;
     this.turnInterruption = null;

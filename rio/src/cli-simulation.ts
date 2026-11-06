@@ -4,6 +4,7 @@ import { DeterministicProvider } from "./conversation/deterministic";
 import type { ProviderToolProposal } from "./conversation/provider";
 import { ConversationSession } from "./conversation/session";
 import { RioCoordinator } from "./coordinator/coordinator";
+import { ContextQueryClient } from "./core/context-query";
 import { buildStateContextPrompt, CoreStateClient } from "./core/state-client";
 
 const token = process.env.KIKI_IPC_TOKEN;
@@ -54,6 +55,12 @@ const conversation = new ConversationSession(
       synchronized: state.isSynchronized(),
       capabilities: core.getCapabilityHints(),
     }),
+  () => (state.isSynchronized() ? state.getState().context?.binding : null),
+  {
+    transport: new ContextQueryClient(stateUrl, token),
+    snapshot: () =>
+      state.isSynchronized() ? (state.getState().context ?? null) : null,
+  },
 );
 core.onConnectionChanged((ready) => {
   state.disconnect();
