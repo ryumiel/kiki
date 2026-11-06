@@ -77,7 +77,7 @@ pub fn evaluate(
         if search.is_some() {
             candidates.push(json!(control));
         } else {
-            readings.push(reading(control, gauges));
+            readings.push(reading(control, gauges, &mut result.limitations));
         }
     }
     // Unknown explicit keys must not silently disappear or acquire another key's reading.
@@ -128,7 +128,11 @@ fn qualified(gauges: &GaugeSnapshot) -> bool {
             .is_some_and(|s| s.exporter_matches && s.aircraft_matches)
 }
 
-fn reading(control: &CockpitControl, gauges: &GaugeSnapshot) -> Value {
+fn reading(
+    control: &CockpitControl,
+    gauges: &GaugeSnapshot,
+    limitations: &mut Vec<String>,
+) -> Value {
     let mut quality = "uninterpreted";
     let mut value = Value::Null;
     if control.output_index.is_none() {
@@ -143,8 +147,14 @@ fn reading(control: &CockpitControl, gauges: &GaugeSnapshot) -> Value {
             quality = "unavailable";
             // Only the reconstructor's reviewed physical/categorical projection is
             // eligible. Its diagnostics (raw/fraction/draw argument) are not values.
-            if output.status.starts_with("source-derived-")
-                && output.status != "source-derived-awaiting-live"
+            let registered_estimate = matches!(
+                (output.status.as_str(), output.role_status.as_str()),
+                ("empirical-display-estimate", "empirical-registered")
+                    | ("source-model-display-estimate", "source-model-registered")
+            );
+            if (output.status.starts_with("source-derived-")
+                && output.status != "source-derived-awaiting-live")
+                || registered_estimate
             {
                 value = match control.interpretation {
                     Interpretation::Number if output.units == control.unit => output
@@ -173,6 +183,12 @@ fn reading(control: &CockpitControl, gauges: &GaugeSnapshot) -> Value {
                 };
                 if !value.is_null() {
                     quality = "available";
+                    if registered_estimate {
+                        let qualification = "Registered display estimates use reviewed mappings; current display validity and physical accuracy are not established.";
+                        if !limitations.iter().any(|item| item == qualification) {
+                            limitations.push(qualification.into());
+                        }
+                    }
                 }
             }
         }
@@ -273,6 +289,69 @@ mod tests {
         g.outputs[0].categorical_state = None;
         let r = run(rows, select, &g, true);
         assert!(r.data.unwrap()["readings"][0]["value"].is_null());
+    }
+    #[test]
+    fn registered_rpm_estimates_are_available_with_limits_but_unqualified_values_are_not() {
+        let mut rpm = control("PLT_ENGINE_RPM_L", Interpretation::Number);
+        rpm.unit = Some("percent RPM indicated".into());
+        let select = json!({"controls":[{"id":"PLT_ENGINE_RPM_L","output_index":0}]});
+        let mut g = gauges();
+        let output = &mut g.outputs[0];
+        output.identifier = rpm.id.clone();
+        output.reading = Some(82.0);
+        output.units = rpm.unit.clone();
+        output.categorical_state = Some("test_context_unknown".into());
+        for (status, role) in [
+            ("empirical-display-estimate", "empirical-registered"),
+            ("source-model-display-estimate", "source-model-registered"),
+        ] {
+            g.outputs[0].status = status.into();
+            g.outputs[0].role_status = role.into();
+            let r = run(vec![rpm.clone()], select.clone(), &g, true);
+            let owner: Value =
+                serde_json::from_str(include_str!("../../../contracts/context.schema.json"))
+                    .unwrap();
+            let schema = json!({"$schema":owner["$schema"],"$defs":owner["$defs"],"$ref":"#/$defs/queryResult"});
+            let validator = jsonschema::JSONSchema::options()
+                .with_document(
+                    "urn:kiki:cockpit-catalog:v1".into(),
+                    serde_json::from_str(include_str!(
+                        "../../../contracts/cockpit-catalog.schema.json"
+                    ))
+                    .unwrap(),
+                )
+                .compile(&schema)
+                .unwrap();
+            assert!(validator.is_valid(&serde_json::to_value(&r).unwrap()));
+            assert!(r.limitations.iter().any(|s| s.contains("display validity")));
+            let reading = &r.data.unwrap()["readings"][0];
+            assert_eq!(reading["value"], 82.0);
+            assert_eq!(reading["quality"], "available");
+        }
+        for (status, role) in [
+            ("empirical-display-estimate", "unverified"),
+            ("source-model-display-estimate", "unverified"),
+            ("extrapolated-display-estimate", "empirical-registered"),
+            ("source-derived-awaiting-live", "verified"),
+            ("unavailable", "empirical-registered"),
+        ] {
+            g.outputs[0].status = status.into();
+            g.outputs[0].role_status = role.into();
+            let r = run(vec![rpm.clone()], select.clone(), &g, true);
+            let reading = &r.data.unwrap()["readings"][0];
+            assert!(reading["value"].is_null(), "{status}/{role}");
+            assert_eq!(reading["quality"], "unavailable");
+        }
+        g.outputs[0].status = "empirical-display-estimate".into();
+        g.outputs[0].role_status = "empirical-registered".into();
+        g.outputs[0].units = Some("raw".into());
+        assert!(run(vec![rpm.clone()], select.clone(), &g, true)
+            .data
+            .unwrap()["readings"][0]["value"]
+            .is_null());
+        g.outputs[0].units = rpm.unit.clone();
+        g.outputs[0].reading = Some(f64::NAN);
+        assert!(run(vec![rpm], select, &g, true).data.unwrap()["readings"][0]["value"].is_null());
     }
     #[test]
     fn system_and_byte_limits_keep_whole_rows_with_omissions() {

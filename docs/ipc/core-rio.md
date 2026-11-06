@@ -53,6 +53,9 @@ readings; aircraft/profile replacement rejects the old request. Input-only
 controls are unavailable and unreviewed controls remain uninterpreted. Raw
 protocol numbers are never relabeled as physical readings. Reconstructed values
 retain an estimate qualification; selected settings do not establish operation.
+Reviewed empirical and source-model display estimates retain explicit mapping,
+display-validity and accuracy limits. Extrapolated or unqualified estimates remain
+unavailable.
 
 Rio's `ReadOnlyTurn` owns the common three-attempt budget across query domains,
 five-second deadlines and original-result retention for that submitted turn.
