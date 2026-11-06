@@ -125,6 +125,7 @@ vi.mock("../../src/coordinator/coordinator", () => ({
     sendTranscript = vi.fn();
     onConnectionChanged = vi.fn();
     onFatalLatch = vi.fn();
+    getCapabilityHints = () => ({ stale: true, entries: [] });
     connectToCore = vi.fn(async () => {});
     disconnect = vi.fn();
     beginAudio = vi.fn(() => true);
@@ -359,7 +360,7 @@ test("actual authenticated audio ingress composes session and provider wire even
   );
   expect(audioEventTypesSince(provider, 0)).toEqual([]);
   await vi.waitFor(() =>
-    expect(eventsOf("session.update", provider)).toHaveLength(2),
+    expect(eventsOf("session.update", provider)).toHaveLength(1),
   );
   const fullInitialization = eventsOf("session.update", provider).filter(
     (event) =>
@@ -371,9 +372,11 @@ test("actual authenticated audio ingress composes session and provider wire even
 
   const client = await openClient(url);
   await send(client, pttStart());
-  await vi.waitFor(() =>
-    expect(eventsOf("session.update", provider)).toHaveLength(3),
+  await processingBarrier(
+    client,
+    "PTT metadata captured without configuring provider",
   );
+  expect(eventsOf("session.update", provider)).toHaveLength(1);
   const contextBeforeAudio = eventsOf("session.update", provider).length;
   const validTurnStart = provider.events.length;
   const first = Buffer.from([0x01, 0x02, 0x03, 0x04]);
@@ -396,7 +399,17 @@ test("actual authenticated audio ingress composes session and provider wire even
     "input_audio_buffer.commit",
     "response.create",
   ]);
-  expect(eventsOf("session.update", provider)).toHaveLength(contextBeforeAudio);
+  expect(eventsOf("session.update", provider)).toHaveLength(
+    contextBeforeAudio + 1,
+  );
+  const submittedEvents = provider.events.slice(validTurnStart);
+  expect(
+    submittedEvents.findIndex((event) => event.type === "session.update"),
+  ).toBeLessThan(
+    submittedEvents.findIndex(
+      (event) => event.type === "input_audio_buffer.commit",
+    ),
+  );
   expect(eventsOf("session.update", provider).at(-1)?.session).toMatchObject({
     instructions: expect.stringContaining("Pilot is speaking directly to you"),
   });
@@ -429,7 +442,7 @@ test("actual authenticated audio ingress composes session and provider wire even
     "response.create",
   ]);
   expect(eventsOf("session.update", provider).at(-1)?.session).toMatchObject({
-    instructions: expect.stringContaining("Vosk local speech recognition"),
+    instructions: expect.stringContaining("Local speech recognition"),
   });
   completeResponse(provider);
 });
@@ -438,7 +451,7 @@ test("actual audio ingress rejects unauthorized and malformed input without prov
   const { url, provider } = await loadActualEntrypoint();
   provider.open();
   await vi.waitFor(() =>
-    expect(eventsOf("session.update", provider)).toHaveLength(2),
+    expect(eventsOf("session.update", provider)).toHaveLength(1),
   );
 
   await expect(
@@ -468,7 +481,7 @@ test.each([
   const { url, provider } = await loadActualEntrypoint();
   provider.open();
   await vi.waitFor(() =>
-    expect(eventsOf("session.update", provider)).toHaveLength(2),
+    expect(eventsOf("session.update", provider)).toHaveLength(1),
   );
   const client = await openClient(url);
   await send(client, pttStart());

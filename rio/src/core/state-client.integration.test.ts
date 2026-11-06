@@ -41,8 +41,21 @@ describe("cross-language: Rust → TS unified-state fixture", () => {
     expect(state.snapshot).toBeDefined();
   });
 
-  it("buildStateContextPrompt produces meaningful output", () => {
+  it("withdraws the serialized fixture's disconnected source facts", () => {
     const prompt = buildStateContextPrompt(state);
+    expect(prompt).toContain("Withdraw all earlier facts");
+    expect(prompt).not.toContain("Enroute");
+    expect(prompt).not.toContain("15000");
+    expect(prompt).not.toContain("Sniper 1-1");
+  });
+
+  it("formats the serialized values when their sources are explicitly healthy", () => {
+    const healthy = structuredClone(state);
+    for (const source of Object.values(healthy.status)) {
+      source.connected = true;
+      source.stale = false;
+    }
+    const prompt = buildStateContextPrompt(healthy);
     expect(prompt).not.toBe("");
     expect(prompt).toContain("Enroute");
     expect(prompt).toContain("15000");
