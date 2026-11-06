@@ -153,6 +153,7 @@ impl RioClient {
 
     pub fn build_tool_request(&self, intent: &str, context_id: &str) -> ToolRequest {
         ToolRequest {
+            expected_context: None,
             version: CONTRACT_VERSION.to_string(),
             intent: intent.to_string(),
             payload: None,

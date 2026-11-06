@@ -102,6 +102,7 @@ impl ToolBridge {
     ) -> Option<String> {
         let normalized_intent = normalize_checklist_intent(intent);
         let request = contracts::ToolRequest {
+            expected_context: None,
             version: contracts::CONTRACT_VERSION.to_string(),
             intent: normalized_intent,
             payload: None,
@@ -365,6 +366,7 @@ fn normalized_request(
     normalized_intent: &str,
 ) -> contracts::ToolRequest {
     contracts::ToolRequest {
+        expected_context: None,
         version: request.version.clone(),
         intent: normalized_intent.to_string(),
         payload: request.payload.clone(),
@@ -460,6 +462,7 @@ mod tests {
 
     fn make_request(intent: &str) -> contracts::ToolRequest {
         contracts::ToolRequest {
+            expected_context: None,
             version: contracts::CONTRACT_VERSION.to_string(),
             intent: intent.to_string(),
             payload: None,
@@ -471,6 +474,7 @@ mod tests {
 
     fn make_request_with_context(intent: &str, context_id: &str) -> contracts::ToolRequest {
         contracts::ToolRequest {
+            expected_context: None,
             context_id: context_id.to_string(),
             ..make_request(intent)
         }

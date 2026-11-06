@@ -65,7 +65,22 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
                 }
             }
             Some(cmd) = command_rx.recv() => {
-                let state_is_stale = current_state.as_ref().is_none_or(|s| s.is_stale());
+                let (cmd, expected) = match cmd {
+                    DcsCommand::Bound { expected_context, command } => (*command, Some(expected_context)),
+                    command => (command, None),
+                };
+                let scoped_client;
+                let bound = expected.is_some();
+                let vaicom_client = if let Some(expected) = expected {
+                    let fence = world_model.read().await.context.dispatch_fence.clone();
+                    scoped_client = vaicom_client.with_context(fence, expected);
+                    &scoped_client
+                } else { vaicom_client.as_ref() };
+                if bound && world_model.read().await.sources.get(kiki_api::world_model::SOURCE_VAICOM_STATE).is_none_or(|source| source.realtime_stale()) {
+                    warn!("Bound command rejected: qualified state unavailable");
+                    continue;
+                }
+                let state_is_stale = !bound && current_state.as_ref().is_none_or(|s| s.is_stale());
 
                 if state_is_stale {
                     // Request fresh state and wait briefly for it
@@ -126,12 +141,16 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
                         let intent_id = payload.intent_id.as_deref().unwrap_or(&id);
                         debug!("Routing comm intent {}", intent_id);
 
-                        let radio_state = current_state.as_ref()
-                            .and_then(VaicomRadioState::from_state)
-                            .unwrap_or_default();
-                        let registry = current_state.as_ref()
-                            .map(RecipientRegistry::from_state)
-                            .unwrap_or_default();
+                        let (radio_state, registry) = if bound {
+                            let model = world_model.read().await;
+                            model.comms.as_ref().map(|comms| (
+                                VaicomRadioState::from_domain(&comms.radios),
+                                RecipientRegistry::from_domain(&comms.recipients),
+                            )).unwrap_or_default()
+                        } else { (
+                            current_state.as_ref().and_then(VaicomRadioState::from_state).unwrap_or_default(),
+                            current_state.as_ref().map(RecipientRegistry::from_state).unwrap_or_default(),
+                        ) };
                         // Resolve the validated callsign against execution-time
                         // state so VAICOM receives the matching unit as well.
                         let recipient_unit_id = payload.recipient.as_deref()
@@ -139,7 +158,7 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
                             .map(|recipient| recipient.id);
 
                         match kiki_dcs::vaicom::execute_comm_intent(
-                            &vaicom_client,
+                            vaicom_client,
                             &catalog,
                             intent_id,
                             payload.recipient.clone(),
@@ -164,7 +183,7 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
                     }
                     DcsCommand::JesterCommand { payload, .. } => {
                         debug!("Routing Jester command");
-                        if let Err(e) = kiki_dcs::vaicom::execute_jester_command(&vaicom_client, payload.sequence).await {
+                        if let Err(e) = kiki_dcs::vaicom::execute_jester_command(vaicom_client, payload.sequence).await {
                              error!("Failed to execute Jester command: {}", e);
                         }
                     }
@@ -195,6 +214,7 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
                 current_state = Some(state);
             }
             Some(event) = event_rx.recv() => {
+                 if world_model.read().await.producer_context_enabled { continue; }
                  let transmission = kiki_core::comms::TransmissionEvent {
                      sender_id: event.sender.id,
                      receiver_id: event.receiver.id,

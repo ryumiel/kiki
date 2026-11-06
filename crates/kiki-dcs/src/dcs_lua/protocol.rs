@@ -3,6 +3,12 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DcsCommand {
+    /// Internal queue envelope; the contained legacy command alone is sent.
+    #[serde(skip)]
+    Bound {
+        expected_context: kiki_core::mission_context::Binding,
+        command: Box<DcsCommand>,
+    },
     DeviceAction {
         id: String,
         payload: DeviceActionPayload,

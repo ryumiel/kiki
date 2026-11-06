@@ -10,10 +10,13 @@ pub async fn run_dcs_lua_client(
     radio_tx: mpsc::Sender<RadioMessage>,
     command_rx: mpsc::Receiver<DcsCommand>,
     telemetry_tx: mpsc::Sender<TelemetryPayload>,
+    world_model: std::sync::Arc<tokio::sync::RwLock<kiki_api::world_model::WorldModel>>,
+    stream_broadcaster: std::sync::Arc<kiki_api::StreamBroadcaster>,
 ) {
     let (event_tx, mut event_rx) = mpsc::channel::<DcsEvent>(32);
 
-    let mut client = DcsLuaClient::new(event_tx);
+    let fence = world_model.read().await.context.dispatch_fence.clone();
+    let mut client = DcsLuaClient::new(event_tx).with_dispatch_fence(fence);
 
     let client_task = tokio::spawn(async move {
         if let Err(e) = client.run(shutdown, command_rx).await {
@@ -24,21 +27,13 @@ pub async fn run_dcs_lua_client(
     while let Some(event) = event_rx.recv().await {
         match event {
             DcsEvent::Producer(event) => {
-                // #493 exposes validated observations at the adapter boundary.
-                // The mission reducer/history integration is owned by #497/#498;
-                // legacy telemetry/UDP continue supplying compatibility views.
-                debug!(
-                    "Validated DCS producer event: {}",
-                    match *event {
-                        kiki_dcs::producer::ProducerEvent::Connected(_) => "connected",
-                        kiki_dcs::producer::ProducerEvent::Updated(_) => "owner_update",
-                        kiki_dcs::producer::ProducerEvent::Lifecycle(_) => "lifecycle",
-                        kiki_dcs::producer::ProducerEvent::CoverageIncomplete { .. } =>
-                            "capture_incomplete",
-                        kiki_dcs::producer::ProducerEvent::Capture { .. } => "capture",
-                        kiki_dcs::producer::ProducerEvent::Lost => "lost",
-                    }
-                );
+                let mut model = world_model.write().await;
+                if super::context_task::apply_producer_event(&mut model, *event) {
+                    stream_broadcaster.emit_context(&model);
+                    stream_broadcaster.emit_telemetry(&model);
+                    stream_broadcaster.emit_state(&model);
+                    stream_broadcaster.emit_status(&model);
+                }
             }
             DcsEvent::Hello(payload) => {
                 info!(

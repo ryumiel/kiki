@@ -52,6 +52,13 @@ start_services()
 - `kiki-core` remains the lower-level execution and state engine; dependency direction stays launcher/headless → runtime → core.
 - Tauri-specific UI state and command wiring remain outside this crate.
 
+`runtime/context_task.rs` consumes admitted producer observations into the Core
+occurrence reducer under WorldModel's atomic publication boundary. Live composition
+shares its full Binding fence with action admission and both final transport writers.
+The explicit simulation supplies synthetic session authority only within that
+composition. [Core–Rio context](../../docs/ipc/core-rio.md#observed-mission-context)
+owns lifecycle semantics and native source limits.
+
 ## Key Design Decisions
 
 ### 1. Staged startup via `RuntimeWiring`

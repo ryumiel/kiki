@@ -8,6 +8,8 @@ use std::path::PathBuf;
 /// categories without parsing strings.
 #[derive(Debug, thiserror::Error)]
 pub enum DcsError {
+    #[error("context_changed")]
+    ContextChanged,
     // -- Transport errors --------------------------------------------------
     #[error("WebSocket error")]
     WebSocket(#[source] Box<tungstenite::Error>),

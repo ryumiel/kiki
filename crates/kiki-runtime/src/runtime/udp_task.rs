@@ -40,6 +40,7 @@ pub async fn run_udp_listener(
 
     let mut buf = [0u8; 4096];
     let mut packet_count: u64 = 0;
+    let mut bios_binding = None;
 
     let mut freshness_tick = tokio::time::interval(std::time::Duration::from_millis(250));
     loop {
@@ -47,13 +48,28 @@ pub async fn run_udp_listener(
             result = socket.recv_from(&mut buf) => {
                 match result {
                     Ok((len, _)) => {
+                        let (binding, bound_path) = {
+                            let model = world_model.read().await;
+                            (model.context.lifecycle.binding(), model.producer_context_enabled)
+                        };
                         let mut rt = runtime.write().await;
+                        if bios_binding.as_ref() != Some(&binding) {
+                            // Existing receipt invalidation rejects partial/cached
+                            // pre-fence observations before collecting this sample.
+                            rt.ingest.invalidate_receipts();
+                            bios_binding = Some(binding.clone());
+                        }
                         let (bios_map, gauges) = rt.process_telemetry_with_gauges(&buf[..len]);
                         let should_eval = rt.should_evaluate_rules();
                         drop(rt);
 
                         let mut model = world_model.write().await;
-                        model.update_from_reconstructed_telemetry(&bios_map, gauges);
+                        if bound_path {
+                            if !model.update_from_bound_reconstructed_telemetry(&binding, &bios_map, gauges) { continue; }
+                        } else if model.producer_context_enabled {
+                            // A bridge established authority during reconstruction.
+                            continue;
+                        } else { model.update_from_reconstructed_telemetry(&bios_map, gauges); }
                         stream_broadcaster.ingest_dcs_bios_packet(&buf[..len], &model);
                         stream_broadcaster.emit_telemetry(&model);
                         stream_broadcaster.emit_status(&model);

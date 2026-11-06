@@ -1,5 +1,6 @@
 import http from "node:http";
 import type {
+  ContextSnapshot,
   EventFrame,
   SourceStatus,
   StateFrame,
@@ -13,7 +14,12 @@ import { createLogger } from "../logging";
 import { classifyConnectionFailure } from "../realtime/connection-error";
 import { ReconnectBackoff } from "../transport/reconnect-backoff";
 import { reloadIpcToken } from "../transport/token";
-import { createStateSchemaValidator } from "../validation/tool-schema";
+import {
+  createContextEventValidator,
+  createContextSnapshotValidator,
+  createStateSchemaValidator,
+} from "../validation/tool-schema";
+import { playerMatches } from "./context";
 
 /** Flat map of DCS-BIOS control values (matches UnifiedState["bios"]). */
 export type BiosMap = { [k: string]: (boolean | number | string) | undefined };
@@ -60,6 +66,8 @@ const log = createLogger("rio:state-client");
 
 const MAX_BUFFERED_EVENTS = 50;
 const validateSnapshot = createStateSchemaValidator();
+const validateContextSnapshot = createContextSnapshotValidator();
+const validateContextEvent = createContextEventValidator();
 
 interface ParsedSseEvent {
   id?: string;
@@ -110,6 +118,8 @@ export function normalizeUnifiedState(
 }
 
 export class CoreStateClient {
+  private latestContext: ContextSnapshot | null = null;
+  private contextEventSequence: number | null = null;
   private baseUrl: string;
   private token: string | null;
   private state: UnifiedState;
@@ -511,6 +521,12 @@ export class CoreStateClient {
       this.invalidateGaugeReadings("Core state synchronization pending");
     }
 
+    // Lifecycle is a barrier even while an older full-state response is in
+    // flight. Fence the conversation before delivering any later data callback.
+    if (frame.type === "event" && frame.payload.kind === "context_event") {
+      this.applyContextEvent(frame);
+    }
+
     if (this.frameCallback) {
       this.frameCallback(frame);
     }
@@ -529,6 +545,17 @@ export class CoreStateClient {
 
   private handleFrame(frame: StreamFrame): void {
     if (this.lastErrorFatal) return;
+    if (
+      this.latestContext &&
+      (frame.type === "telemetry" || frame.type === "state")
+    ) {
+      if (!playerMatches(frame.binding, this.latestContext.binding)) return;
+      if (
+        frame.snapshot_seq !== null &&
+        frame.snapshot_seq < this.state.revision
+      )
+        return;
+    }
     switch (frame.type) {
       case "telemetry":
         this.handleTelemetry(frame);
@@ -566,7 +593,9 @@ export class CoreStateClient {
     this.state.snapshot.phase = p.derived.phase;
     this.state.snapshot.phase_confidence = p.derived.phase_confidence;
 
-    this.state.revision++;
+    this.state.revision = this.latestContext
+      ? (frame.snapshot_seq ?? this.state.revision + 1)
+      : this.state.revision + 1;
     this.notifyStateChange();
   }
 
@@ -595,11 +624,14 @@ export class CoreStateClient {
       recipients: comms.recipients ?? {},
     } as unknown as NonNullable<UnifiedState["comms"]>;
 
-    this.state.revision++;
+    this.state.revision = this.latestContext
+      ? (frame.snapshot_seq ?? this.state.revision + 1)
+      : this.state.revision + 1;
     this.notifyStateChange();
   }
 
   private handleEvent(frame: EventFrame): void {
+    if (frame.payload.kind === "context_event") return;
     this.eventBuffer.push({ frame, receivedAt: Date.now() });
 
     while (this.eventBuffer.length > MAX_BUFFERED_EVENTS) {
@@ -609,6 +641,78 @@ export class CoreStateClient {
     if (this.eventCallback) {
       this.eventCallback(frame);
     }
+  }
+
+  private applyContextEvent(frame: EventFrame): void {
+    const payload = frame.payload;
+    const { kind: _kind, observed_at: _observed, ...envelope } = payload;
+    if (!validateContextEvent(envelope)) return;
+    const event = payload.event as
+      | { kind?: unknown; snapshot?: unknown }
+      | undefined;
+    const sequence = payload.event_sequence;
+    if (
+      payload.version !== 1 ||
+      !Number.isSafeInteger(sequence) ||
+      (sequence as number) < 0 ||
+      event?.kind !== "snapshot" ||
+      !validateContextSnapshot(event.snapshot)
+    )
+      return;
+    const snapshot = event.snapshot as ContextSnapshot;
+    if (payload.core_instance_id !== snapshot.binding.core_instance_id) return;
+    const previous = this.latestContext;
+    if (
+      previous?.binding.core_instance_id === snapshot.binding.core_instance_id
+    ) {
+      if (
+        snapshot.binding.generation < previous.binding.generation ||
+        (snapshot.binding.generation === previous.binding.generation &&
+          snapshot.binding.player_revision <
+            previous.binding.player_revision) ||
+        (this.contextEventSequence !== null &&
+          (sequence as number) <= this.contextEventSequence)
+      )
+        return;
+      if (
+        this.contextEventSequence !== null &&
+        sequence !== this.contextEventSequence + 1
+      ) {
+        this.synchronized = false;
+        void this.fetchFullState(frame.snapshot_seq ?? 0);
+      }
+    }
+    this.contextEventSequence = sequence as number;
+    this.latestContext = snapshot;
+    if (!playerMatches(previous?.binding, snapshot.binding)) {
+      const empty = CoreStateClient.defaultState();
+      this.state = {
+        ...empty,
+        revision: frame.snapshot_seq ?? this.state.revision,
+        context: snapshot,
+      };
+      this.eventBuffer = [];
+    } else {
+      this.state.context = snapshot;
+      if (previous?.reference_revision !== snapshot.reference_revision) {
+        this.state.comms = undefined;
+      }
+      this.state.revision = Math.max(
+        this.state.revision,
+        frame.snapshot_seq ?? 0,
+      );
+    }
+    for (const source of snapshot.sources) {
+      if (source.source_id in this.state.status) {
+        const key = source.source_id as keyof UnifiedState["status"];
+        this.state.status[key] = {
+          ...this.state.status[key],
+          connected: source.connected,
+          stale: source.stale,
+        };
+      }
+    }
+    this.notifyStateChange();
   }
 
   private handleStatus(frame: StatusFrame): void {
@@ -721,7 +825,27 @@ export class CoreStateClient {
                 resolve();
                 return;
               }
+              const newest = this.latestContext;
+              if (
+                newest &&
+                (!snapshot.context ||
+                  snapshot.context.binding.core_instance_id !==
+                    newest.binding.core_instance_id ||
+                  snapshot.context.binding.generation <
+                    newest.binding.generation ||
+                  (snapshot.context.binding.generation ===
+                    newest.binding.generation &&
+                    snapshot.context.binding.player_revision <
+                      newest.binding.player_revision))
+              ) {
+                void this.fetchFullState(
+                  Math.max(requiredRevision, this.state.revision),
+                );
+                resolve();
+                return;
+              }
               this.state = snapshot;
+              if (snapshot.context) this.latestContext = snapshot.context;
               const frames = this.bufferedFrames;
               this.bufferedFrames = [];
               for (const entry of frames) {

@@ -140,6 +140,10 @@ pub struct CockpitCatalog {
 }
 
 impl CockpitCatalog {
+    pub fn identity(&self) -> (&str, &str) {
+        let first = &self.pages[0];
+        (&first.aircraft_id, &first.profile_revision)
+    }
     pub fn new(
         aircraft: String,
         revision: String,

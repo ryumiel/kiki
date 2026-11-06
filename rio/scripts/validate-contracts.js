@@ -22,7 +22,13 @@ const loadJson = (file) =>
   JSON.parse(fs.readFileSync(path.join(contractsDir, file), "utf8"));
 
 const ajv = new Ajv2020({ allErrors: true });
+ajv.addFormat(
+  "kiki-context-identifier",
+  (text) => text.length > 0 && Buffer.byteLength(text, "utf8") <= 128,
+);
 addFormats(ajv, ["date-time"]);
+ajv.addSchema(loadJson("cockpit-catalog.schema.json"));
+ajv.addSchema(loadJson("context.schema.json"));
 
 ajv.addSchema(loadJson("schemas/callability-entry.schema.json"));
 ajv.addSchema(loadJson("schemas/telemetry-payload.schema.json"));
@@ -33,7 +39,8 @@ ajv.addSchema(loadJson("dcs-bios-delta.schema.json"));
 const validateFile = (schemaFile, dataFile) => {
   const schema = loadJson(schemaFile);
   const data = loadJson(dataFile);
-  const validate = ajv.compile(schema);
+  const validate =
+    (schema.$id && ajv.getSchema(schema.$id)) || ajv.compile(schema);
 
   if (!validate(data)) {
     const errors = validate.errors

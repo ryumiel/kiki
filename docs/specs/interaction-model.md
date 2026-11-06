@@ -40,6 +40,23 @@ This context is expected to shape both recognition and response quality. The sam
 
 ### Compact cockpit baseline
 
+Observed mission identity and cockpit/seat validity are separate. Seat/slot
+changes keep the current mission and discussion/radio history, but cancel an
+obsolete cockpit-bearing response and all unsent actions. Current cockpit,
+ownship, addressing and slot-sensitive references are withdrawn until refreshed
+under the new player Binding. Later prompts use fresh qualified state or explicit
+unavailability, and treat earlier discussion as historical. A seat change never
+automatically retries the canceled question or action.
+
+An observed mission/source generation change fences old turns and query
+continuations and resets provider mission history. Native DCS operations end at
+that boundary and can be started again once synchronized. Same-title restarts
+are distinct occurrences; Rio reconnect alone does not create one. Already-sent
+outcomes remain recorded without replay. General and Training are unaffected.
+The [IPC owner](../ipc/core-rio.md#observed-mission-context) defines the shared
+Binding and observed lifecycle limits; opaque native callback origin is not
+silently inferred from the newest seat or packet arrival.
+
 Each submitted DCS conversation turn receives a deterministic compact baseline
 from the already synchronized state cache, without a query round trip. Text
 submission and nonempty PTT release capture that turn's baseline. A queued turn

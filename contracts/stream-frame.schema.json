@@ -32,6 +32,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "binding": { "$ref": "urn:kiki:context#/$defs/binding" },
         "type": { "const": "telemetry" },
         "schema_version": { "$ref": "#/$defs/schemaVersion" },
         "seq": { "type": "integer", "minimum": 0 },
@@ -54,6 +55,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "binding": { "$ref": "urn:kiki:context#/$defs/binding" },
         "type": { "const": "state" },
         "schema_version": { "$ref": "#/$defs/schemaVersion" },
         "seq": { "type": "integer", "minimum": 0 },
@@ -81,6 +83,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "binding": { "$ref": "urn:kiki:context#/$defs/binding" },
         "type": { "const": "event" },
         "schema_version": { "$ref": "#/$defs/schemaVersion" },
         "seq": { "type": "integer", "minimum": 0 },
@@ -108,6 +111,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "binding": { "$ref": "urn:kiki:context#/$defs/binding" },
         "type": { "const": "status" },
         "schema_version": { "$ref": "#/$defs/schemaVersion" },
         "seq": { "type": "integer", "minimum": 0 },

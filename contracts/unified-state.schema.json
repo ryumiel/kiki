@@ -5,6 +5,7 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "context": { "$ref": "urn:kiki:context#/$defs/snapshot" },
     "version": { "type": "string", "default": "0.1.0" },
     "revision": { "type": "integer", "minimum": 0 },
     "status": {

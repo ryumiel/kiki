@@ -13,6 +13,26 @@ pub struct VaicomRadioState {
 }
 
 impl VaicomRadioState {
+    pub fn from_domain(radios: &[kiki_core::comms::CommsRadio]) -> Self {
+        Self {
+            radios: radios
+                .iter()
+                .map(|radio| RadioInfo {
+                    name: radio.name.clone(),
+                    freq: radio.frequency_mhz,
+                    modulation: radio.modulation.clone(),
+                    volume: radio.volume,
+                    guard: radio.guard,
+                    on: None,
+                    intercom: radio.intercom,
+                    deviceid: radio.device_id,
+                    isavailable: None,
+                    am: None,
+                    fm: None,
+                })
+                .collect(),
+        }
+    }
     /// Create from chunk 2 payload.
     pub fn from_chunk2(chunk: &Chunk2Payload) -> Self {
         Self {

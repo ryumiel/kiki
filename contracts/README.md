@@ -21,6 +21,16 @@ Tauri UI DTOs, separate from native-client protocol messages.
 
 ### Consumer-facing data contracts
 
+[`context.schema.json`](context.schema.json) owns version-1 observed mission
+lifecycle, mission/player Binding, atomic snapshot, context-event and shared
+query/result and radio-sync envelopes. Its `kiki-context-identifier` format
+asserts the 128-UTF-8-byte identifier bound; consumers register that format.
+The ordinary JSON contract generator emits Rio/desktop mirrors. Core types in
+`kiki-core::mission_context` conform to this schema; the reducer, HTTP/SSE and
+queued-transport tests verify runtime admission and publication. Query-family
+implementations remain with their owning modules; a shared envelope does not
+advertise an implemented query. See [Core–Rio IPC](../docs/ipc/core-rio.md#observed-mission-context).
+
 [`dcs-producer.schema.json`](dcs-producer.schema.json) owns the version-1
 Export bridge handshake, producer envelope and owner registration/control
 shapes. Its `kiki-dcs-identifier` format is a required assertion of the

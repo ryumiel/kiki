@@ -46,6 +46,7 @@ pub fn dispatch_tool_request(
     trace_id: Option<String>,
 ) -> ToolDispatchResult {
     let request = ToolRequest {
+        expected_context: None,
         version: CONTRACT_VERSION.to_string(),
         intent: intent_id.clone(),
         payload,

@@ -99,6 +99,35 @@ shipped native path.
 
 ## Lifecycle and recovery
 
+### Observed mission and player fences
+
+`core/state-client.ts` consumes the Core-issued context snapshot and ordered
+`context_event` barriers, even while an older baseline fetch is in flight.
+It clears invalidated cached projections immediately and rejects older-binding
+telemetry/replay before those facts can reach a turn. `core/context.ts` implements
+the shared mission/full-player comparisons; equal null missions grant no authority.
+The [Core–Rio IPC owner](../docs/ipc/core-rio.md#observed-mission-context)
+defines the wire contract and Core reducer transitions.
+
+`ConversationSession` captures Binding alongside its baseline at submission and
+passes it through proposal ownership to `RioCoordinator`. The coordinator puts
+that captured expectation on version-1 requests and rechecks turn authority at
+the actual socket send. Core still owns admission and the final queued dispatch
+check; a Rio-side comparison alone cannot authorize an action.
+
+Player-only changes retire obsolete cockpit-bearing responses, queued input,
+continuations and unsent tools without replacing provider discussion. Grok uses
+replaceable turn instructions; version-1 DCS OpenAI context also replaces verified
+session instructions rather than appending transient cockpit system items to
+history. Later prompts withdraw missing facts and qualify prior discussion as
+historical. General/Training retain their existing context/history behavior.
+
+Mission/generation changes cancel old work and reset provider history. Legacy
+providers reconnect without submitting a replacement turn; native DCS operations
+end and may be started again after synchronization. Retained sent outcomes remain
+observable, with no automatic action/request replay. Older Core peers lacking
+version-1 context retain the existing baseline/action path.
+
 ### Compact cockpit context
 
 `core/cockpit-context.ts` is a pure allowlist formatter over the existing unified

@@ -16,6 +16,8 @@ export async function generateTypes(rootDir, outputRoot = rootDir) {
   // 1. Load all schemas that have $id fields into a URN map
   // ---------------------------------------------------------------------------
   const urnSchemaFiles = [
+    path.join(contractsDir, "context.schema.json"),
+    path.join(contractsDir, "cockpit-catalog.schema.json"),
     path.join(contractsDir, "schemas", "telemetry-payload.schema.json"),
     path.join(contractsDir, "schemas", "state-comms-payload.schema.json"),
     path.join(contractsDir, "schemas", "state-delta-payload.schema.json"),
@@ -132,6 +134,10 @@ export async function generateTypes(rootDir, outputRoot = rootDir) {
 
   const schemasToGenerate = [
     {
+      file: path.join(contractsDir, "context.schema.json"),
+      title: "ContextSnapshot",
+    },
+    {
       file: path.join(contractsDir, "cockpit-catalog.schema.json"),
       title: "CockpitCatalogPage",
     },
@@ -195,12 +201,26 @@ export async function generateTypes(rootDir, outputRoot = rootDir) {
   for (const { file, title } of schemasToGenerate) {
     const raw = JSON.parse(fs.readFileSync(file, "utf8"));
     const resolved = resolveUrnRefs(raw);
+    if (
+      title === "UnifiedState" &&
+      raw.properties?.context?.$ref === "urn:kiki:context#/$defs/snapshot"
+    ) {
+      // Reuse the named owner instead of creating a second tuple-expanded
+      // projection of the same bounded snapshot contract.
+      resolved.properties.context = { tsType: "ContextSnapshot" };
+    }
 
     if (title) {
       resolved.title = title;
     }
 
-    const ts = await compile(resolved, title, jstsOptions);
+    // Shared context envelopes contain several bounded result families. Their
+    // runtime schemas enforce caps; tuple unions obscure the reusable TS types.
+    const options =
+      title === "ContextSnapshot"
+        ? { ...jstsOptions, ignoreMinAndMaxItems: true }
+        : jstsOptions;
+    const ts = await compile(resolved, title, options);
     generatedBlocks.push(ts.trim());
   }
 

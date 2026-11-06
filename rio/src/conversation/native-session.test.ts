@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import type { ContextSnapshot } from "../contracts/generated-types";
 import type { Intent } from "../contracts/index";
 import { CONTRACT_VERSION } from "../contracts/index";
 import type {
@@ -12,6 +13,30 @@ import { ConversationSession } from "./session";
 import type { ToolDispatcher } from "./tools";
 
 const sessions: ConversationSession[] = [];
+function missionContext(player = 1, generation = 1): ContextSnapshot {
+  const binding = {
+    core_instance_id: "core",
+    generation,
+    mission_id: "mission",
+    player_revision: player,
+  };
+  return {
+    version: 1,
+    context_protocol: 1,
+    binding,
+    lifecycle: {
+      ...binding,
+      status: "active",
+      producer_epoch: "epoch",
+      reason: "confirmed",
+      reference_revision: player,
+    },
+    observation_id: `core:${player}`,
+    aircraft: null,
+    sources: [],
+    reference_revision: player,
+  };
+}
 afterEach(async () => {
   for (const session of sessions.splice(0)) await session.close();
   vi.useRealTimers();
@@ -49,6 +74,97 @@ function commit(session: ConversationSession, op: string, utterance = 1) {
   expect(session.nativeInput(op, utterance, 0, Buffer.alloc(960))).toBe(true);
   expect(session.nativeRelease(op, utterance, 480)).toBe(true);
 }
+
+it("native seat changes cancel an obsolete response and queued proposal while retaining the operation", async () => {
+  const { provider, session, send, output } = fixture();
+  session.updateLifecycle(missionContext());
+  const op = await start(session, provider);
+  const disconnect = vi.spyOn(provider, "disconnect");
+  commit(session, op);
+  expect(provider.context?.binding).toEqual(missionContext().binding);
+  expect(provider.emitNativeResponse(op, "old-response")).toBe(true);
+  const pending = provider.proposeNative({
+    operationId: op,
+    responseId: "old-response",
+    callId: "queued",
+    name: "execute_comm",
+    arguments: { intent: "COMMS.TANKER_REQUEST_REFUEL" },
+  });
+  session.updateLifecycle(missionContext(2));
+  expect(await pending).toBeNull();
+  expect(send).not.toHaveBeenCalled();
+  expect(
+    provider.emitNativeAudio(
+      op,
+      "old-response",
+      "item",
+      0,
+      0,
+      Buffer.alloc(960),
+    ),
+  ).toBe(false);
+  expect(output).not.toHaveBeenCalled();
+  expect(disconnect).not.toHaveBeenCalled();
+  expect(session.nativeOperationId()).toBe(op);
+});
+
+it("native mission changes clear provider history and retain already-sent outcomes without replay", async () => {
+  const send = vi.fn<ToolDispatcher["sendToolRequest"]>(
+    async (_intent, _args, authority) => {
+      authority?.onSent("sent-trace");
+      return {
+        version: CONTRACT_VERSION,
+        executed: true,
+        trace_id: "sent-trace",
+      };
+    },
+  );
+  const { provider, session } = fixture(send);
+  session.updateLifecycle(missionContext());
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "response")).toBe(true);
+  await provider.proposeNative({
+    operationId: op,
+    responseId: "response",
+    callId: "sent",
+    name: "execute_comm",
+    arguments: { intent: "COMMS.TANKER_REQUEST_REFUEL" },
+  });
+  expect(send).toHaveBeenCalledOnce();
+  const disconnect = vi.spyOn(provider, "disconnect");
+  session.updateLifecycle(missionContext(1, 2));
+  await vi.waitFor(() => expect(disconnect).toHaveBeenCalledOnce());
+  expect(session.nativeOperationId()).toBeNull();
+  expect(session.nativeOutcomes(op).records).toHaveLength(1);
+  expect(send).toHaveBeenCalledOnce();
+});
+
+it.each([
+  "general",
+  "training",
+] as const)("%s never reads DCS binding or reacts to its transitions", async (mode) => {
+  const state = vi.fn(() => "DCS state");
+  const binding = vi.fn(() => missionContext().binding);
+  const provider = new DeterministicProvider(true);
+  const session = new ConversationSession(
+    { sendToolRequest: vi.fn() },
+    {},
+    10_000,
+    mode,
+    state,
+    binding,
+  );
+  sessions.push(session);
+  const op = await start(session, provider);
+  const disconnect = vi.spyOn(provider, "disconnect");
+  session.updateLifecycle(missionContext());
+  session.updateLifecycle(missionContext(2, 2));
+  commit(session, op);
+  expect(state).not.toHaveBeenCalled();
+  expect(binding).not.toHaveBeenCalled();
+  expect(disconnect).not.toHaveBeenCalled();
+});
 
 it("requires a committed turn and installs current context before synchronous response", async () => {
   const { provider, session } = fixture();

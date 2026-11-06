@@ -167,6 +167,7 @@ export function toolOutcome(response: InternalToolResponse) {
 export async function dispatchProposal(
   core: ToolDispatcher,
   proposal: ProviderToolProposal,
+  authority?: import("../coordinator/coordinator").DispatchAuthority,
 ): Promise<string> {
   const validated = validateProposal(proposal);
   if ("reason" in validated) {
@@ -176,7 +177,9 @@ export async function dispatchProposal(
       reason: validated.reason,
     });
   }
-  const response = await core.sendToolRequest(validated.intent, validated.args);
+  const response = await (authority
+    ? core.sendToolRequest(validated.intent, validated.args, authority)
+    : core.sendToolRequest(validated.intent, validated.args));
   return JSON.stringify({
     success: response.executed,
     outcome: toolOutcome(response),

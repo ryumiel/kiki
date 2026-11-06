@@ -61,6 +61,11 @@ impl SimulatedExecutor {
 
 pub fn simulated_world(scenario: SimulationScenario) -> WorldModel {
     let mut world = WorldModel::default();
+    // Explicit synthetic composition only; real DCS never infers a session from
+    // display data or packet arrival.
+    world
+        .context
+        .active("explicit-simulation", Some("simulated-player"));
     let mut snapshot = VaicomSnapshot::default();
     snapshot.mission.title = Some("Kiki explicit macOS SIMULATION".into());
     snapshot.player.callsign = Some("SIMULATION".into());
@@ -139,8 +144,10 @@ pub async fn run_simulation(
         executions: 0,
         results: HashMap::new(),
     });
+    let simulated_world = simulated_world(scenario);
+    core.context_fence = Some(simulated_world.context.dispatch_fence.clone());
     let runtime = Arc::new(RwLock::new(core));
-    let world = Arc::new(RwLock::new(simulated_world(scenario)));
+    let world = Arc::new(RwLock::new(simulated_world));
     let broadcaster = StreamBroadcaster::new(
         Box::new(kiki_dcs::dcs_bios::DcsBiosParser::new()),
         "F-14B".into(),
@@ -331,6 +338,7 @@ mod tests {
     }
     fn request(trace: &str) -> ToolRequest {
         ToolRequest {
+            expected_context: None,
             version: kiki_core::contracts::CONTRACT_VERSION.into(),
             intent: "COMMS.TANKER_REQUEST_REFUEL".into(),
             payload: Some(serde_json::json!({"recipient":"Texaco","input":"radio"})),

@@ -11,7 +11,7 @@ pub const STREAM_SCHEMA_VERSION: &str = "1.0.0";
 pub const DELTA_SCHEMA_VERSION: &str = "1.0.0";
 pub const UNIFIED_STATE_VERSION: &str = "0.1.0";
 
-pub const BLOCKED_REASONS: [&str; 15] = [
+pub const BLOCKED_REASONS: [&str; 16] = [
     "INTENT_UNKNOWN",
     "RADIO_NOT_ACTIVE",
     "RADIO_NOT_TUNED",
@@ -27,6 +27,7 @@ pub const BLOCKED_REASONS: [&str; 15] = [
     "COMMAND_QUEUE_FULL",
     "COMMAND_QUEUE_CLOSED",
     "INVALID_ARGUMENTS",
+    "context_changed",
 ];
 
 pub const COMMS_INTENTS: [&str; 225] = [
@@ -272,6 +273,8 @@ pub enum ToolOutcome {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_context: Option<crate::mission_context::Binding>,
     pub version: String,
     pub intent: String,
     pub payload: Option<Value>,

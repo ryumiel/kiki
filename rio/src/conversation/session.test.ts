@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ContextSnapshot } from "../contracts/generated-types";
 import { CONTRACT_VERSION } from "../contracts/index";
 import type { InternalToolResponse } from "../coordinator/coordinator";
 import { createToolSchemaValidator } from "../validation/tool-schema";
@@ -18,6 +19,76 @@ const success = {
   trace_id: "core-trace",
 };
 const sessions: ConversationSession[] = [];
+
+function lifecycle(player = 1, generation = 1): ContextSnapshot {
+  const binding = {
+    core_instance_id: "core",
+    generation,
+    mission_id: "mission",
+    player_revision: player,
+  };
+  return {
+    version: 1,
+    context_protocol: 1,
+    binding,
+    lifecycle: {
+      ...binding,
+      status: "active",
+      producer_epoch: "epoch",
+      reason: "confirmed",
+      reference_revision: player,
+    },
+    observation_id: `core:${player}`,
+    aircraft: null,
+    sources: [],
+    reference_revision: player,
+  };
+}
+
+it("seat invalidation cancels pending continuation and unsent actions without replacing discussion", async () => {
+  let complete!: (response: InternalToolResponse) => void;
+  const { session, provider, send } = await setup(
+    vi.fn(
+      () =>
+        new Promise((resolve) => {
+          complete = resolve;
+        }),
+    ),
+    false,
+  );
+  const disconnect = vi.spyOn(provider, "disconnect");
+  session.updateLifecycle(lifecycle());
+  vi.spyOn(provider, "submitTurn").mockImplementation(() => {});
+  session.submitText("request refueling");
+  const pending = provider.propose(proposal("bound-turn"));
+  expect(send).toHaveBeenCalledTimes(1);
+  const authority = (send.mock.calls as unknown as unknown[][])[0]?.[2] as {
+    expectedContext: unknown;
+    authorized: () => boolean;
+  };
+  expect(authority.expectedContext).toEqual(lifecycle().binding);
+  session.updateLifecycle(lifecycle(2));
+  expect(authority.authorized()).toBe(false);
+  expect(await pending).toBeNull();
+  expect(await provider.propose(proposal("obsolete"))).toBeNull();
+  expect(disconnect).not.toHaveBeenCalled();
+  complete(success);
+  await Promise.resolve();
+  expect(provider.results).toHaveLength(0);
+});
+
+it("mission generation changes replace provider history without replaying a request", async () => {
+  const { session, provider, send } = await setup(undefined, false);
+  const disconnect = vi.spyOn(provider, "disconnect");
+  const connect = vi.spyOn(provider, "connect");
+  const submit = vi.spyOn(provider, "submitTurn");
+  session.updateLifecycle(lifecycle());
+  session.updateLifecycle(lifecycle(1, 2));
+  await vi.waitFor(() => expect(connect).toHaveBeenCalledOnce());
+  expect(disconnect).toHaveBeenCalledOnce();
+  expect(submit).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+});
 async function setup(
   send = vi.fn(async (): Promise<InternalToolResponse> => success),
   native = true,

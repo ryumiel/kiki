@@ -13,6 +13,44 @@ const TAXI_INTENT: &str = "COMMS.ATC_REQUEST_TAXI_TO_RUNWAY";
 const DEADLINE: Duration = Duration::from_secs(2);
 const OBSERVATION: Duration = Duration::from_millis(400);
 
+#[test]
+fn binding_admission_rejects_player_change_before_rio_receives_an_event() {
+    let f = fixture();
+    let mut world = WorldModel::default();
+    world.context.active("E1", Some("pilot"));
+    world.update_from_telemetry(&f.bios);
+    world.update_from_lua(&f.lua);
+    world.update_from_vaicom(&kiki_dcs::vaicom::vaicom_state_to_snapshot(&f.vaicom));
+    world.set_active_tx(ActiveTx::Radio(0));
+    let old_validation = world.validation_context();
+    let binding = world.context.lifecycle.binding();
+    let (tx, mut rx) = mpsc::channel(8);
+    let (overlay, _) = broadcast::channel(16);
+    let mut runtime = CoreRuntime::new(tx, true, overlay, None, None, None);
+    runtime.context_fence = Some(world.context.dispatch_fence.clone());
+    let request = ToolRequest {
+        expected_context: Some(binding.clone()),
+        version: "1".into(),
+        intent: TAXI_INTENT.into(),
+        payload: Some(serde_json::json!({"recipient":"Bravo Tower"})),
+        context_id: "rio-context-v1".into(),
+        trace_id: Some("first".into()),
+        timestamp: None,
+    };
+    let accepted = runtime.process_tool_request(&old_validation, request.clone());
+    assert!(accepted.executed);
+    assert!(
+        matches!(rx.try_recv().unwrap(), DcsCommand::Bound { expected_context, .. } if expected_context == binding)
+    );
+    world.context.player_changed(Some("rio"));
+    world.withdraw_context(false);
+    assert_eq!(world.context.lifecycle.generation, binding.generation);
+    let rejected = runtime.process_tool_request(&old_validation, request);
+    assert!(!rejected.executed);
+    assert_eq!(rejected.blocked_reason.as_deref(), Some("context_changed"));
+    assert!(rx.try_recv().is_err());
+}
+
 /// Queue admission tests deliberately hold the receiver instead of racing a worker.
 #[test]
 fn queue_admission_reports_full_closed_and_explicit_recovery() {
@@ -40,6 +78,7 @@ fn queue_admission_reports_full_closed_and_explicit_recovery() {
         let coordinator = Arc::new(SessionEventCoordinator::new(sink.clone()));
         runtime.set_session_event_coordinator(Some(coordinator.clone()));
         let request = |trace: &str| ToolRequest {
+            expected_context: None,
             version: "1".into(),
             intent: intent.into(),
             payload: Some(serde_json::json!({"recipient":"Bravo Tower", "sequence":[1,2]})),
@@ -159,6 +198,7 @@ fn validation_rejection_does_not_enter_command_queue() {
         let response = runtime.process_tool_request(
             &WorldModel::default().validation_context(),
             ToolRequest {
+                expected_context: None,
                 version: "1".into(),
                 intent: intent.into(),
                 payload: None,
@@ -203,6 +243,7 @@ fn unsupported_carrier_commands_preserve_recognition_and_never_enter_command_que
             let response = runtime.process_tool_request(
                 &WorldModel::default().validation_context(),
                 ToolRequest {
+                    expected_context: None,
                     version: "1".into(),
                     intent: intent.into(),
                     payload: None,
@@ -344,6 +385,7 @@ impl CommandHarness {
         self.runtime.process_tool_request(
             &context,
             ToolRequest {
+                expected_context: None,
                 version: "1".into(),
                 intent: intent.into(),
                 payload: Some(serde_json::json!({ "recipient": recipient, "input": "radio" })),
@@ -455,6 +497,7 @@ async fn dispatch_jester(
     harness.runtime.process_tool_request(
         &context,
         ToolRequest {
+            expected_context: None,
             version: "1".into(),
             intent: intent.into(),
             payload: Some(payload),
@@ -517,6 +560,7 @@ fn unknown_jester_intent_cannot_supply_its_own_mapping() {
         let response = runtime.process_tool_request(
             &context,
             ToolRequest {
+                expected_context: None,
                 version: "1".into(),
                 intent: "JESTER.UNKNOWN".into(),
                 payload: Some(payload),
@@ -970,6 +1014,7 @@ fn jester_proxy_invalid_arguments_never_enter_queue() {
             let response = runtime.process_tool_request(
                 &context,
                 ToolRequest {
+                    expected_context: None,
                     version: "1".into(),
                     intent: intent.into(),
                     payload: Some(payload.clone()),
@@ -1058,6 +1103,7 @@ fn jester_tuning_invalid_arguments_and_wrong_input_never_queue() {
             let response = runtime.process_tool_request(
                 &context,
                 ToolRequest {
+                    expected_context: None,
                     version: "1".into(),
                     intent: intent.into(),
                     payload: Some(payload.clone()),

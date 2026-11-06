@@ -44,8 +44,12 @@ number parsing retains its existing behavior.
 Capture deduplication is scoped to the issued registration, using a 1,024-sequence
 window. At most one eleven-chunk frame per registered stream is assembled; mixed,
 old and malformed chunks cannot complete a new frame. Revocation discards partial
-assembly. Owner loss/gaps withdraw local admission. Core mission IDs, conversation
-history and final action dispatch remain downstream lifecycle responsibilities.
+assembly. Owner loss/gaps withdraw local admission. The runtime reducer owns Core
+mission IDs and publication; Rio owns conversation history. Bound queued commands
+retain their full expected Binding through the writer queue and compare it at
+the first nonblocking transport write, serialized with observed invalidation.
+Readiness waits and rejection reporting happen outside that short dispatch fence.
+See [Core–Rio context](../../../../docs/ipc/core-rio.md#observed-mission-context).
 
 The client requires an event channel with at least two slots: one for normal
 events and one reserved before admission for terminal owner loss. The constructor

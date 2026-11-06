@@ -1,0 +1,251 @@
+//! Consume admitted #493 observations under the same WorldModel publication lock.
+
+use kiki_api::world_model::WorldModel;
+use kiki_core::mission_context::LifecycleReason;
+use kiki_dcs::producer::{CapturePayload, OwnerChange, OwnerPhase, ProducerEvent};
+
+/// Returns whether publication changed. Adapter events are already challenged,
+/// ordered, registration-admitted and assembled; no UDP arrival creates identity.
+pub(super) fn apply_producer_event(model: &mut WorldModel, event: ProducerEvent) -> bool {
+    let previous = model.context.lifecycle.binding();
+    let mut withdraw = false;
+    let mut published = false;
+    match event {
+        ProducerEvent::Connected(welcome) => {
+            let first_association = !model.producer_context_enabled;
+            model.producer_context_enabled = true;
+            match (welcome.phase, welcome.epoch.as_deref()) {
+                (OwnerPhase::Active, Some(epoch)) => {
+                    withdraw = model.context.active(epoch, welcome.player_epoch.as_deref());
+                }
+                (OwnerPhase::Ended, Some(epoch)) => {
+                    withdraw = model.context.end(epoch);
+                    if !withdraw {
+                        withdraw = model.context.unknown(LifecycleReason::Ended);
+                    }
+                }
+                _ => withdraw = model.context.unknown(LifecycleReason::SourceLost),
+            }
+            withdraw |= first_association;
+            published = true;
+        }
+        ProducerEvent::Updated(update) => {
+            if let OwnerChange::PlayerBindingChanged {
+                epoch,
+                player_epoch,
+            } = update.update
+            {
+                if model.context.lifecycle.producer_epoch.as_ref() == Some(&epoch) {
+                    withdraw = model.context.player_changed(player_epoch.as_deref());
+                }
+            }
+        }
+        ProducerEvent::Lifecycle(envelope) => {
+            if let Some(epoch) = envelope.epoch.as_deref() {
+                if envelope
+                    .payload
+                    .get("phase")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("ended")
+                {
+                    withdraw = model.context.end(epoch);
+                }
+                // Active sessions are established by challenged welcomes, never
+                // promoted from data. Duplicate active notifications are harmless.
+            }
+        }
+        ProducerEvent::Lost => withdraw = model.context.unknown(LifecycleReason::SourceLost),
+        ProducerEvent::Capture { envelope, payload } => {
+            let current_mission = model.context.lifecycle.status
+                == kiki_core::mission_context::LifecycleStatus::Active
+                && envelope.epoch.is_some()
+                && envelope.epoch == model.context.lifecycle.producer_epoch;
+            match payload {
+                CapturePayload::Telemetry(telemetry)
+                    if model.context.accepts_capture(
+                        envelope.epoch.as_deref(),
+                        envelope.player_epoch.as_deref(),
+                    ) =>
+                {
+                    model.update_from_associated_lua(&kiki_dcs::dcs_lua::lua_payload_to_snapshot(
+                        &telemetry,
+                    ));
+                    published = true;
+                }
+                CapturePayload::State(state)
+                    if model.context.accepts_capture(
+                        envelope.epoch.as_deref(),
+                        envelope.player_epoch.as_deref(),
+                    ) =>
+                {
+                    let snapshot = kiki_dcs::vaicom::vaicom_state_to_snapshot(&state);
+                    // Coalition/reference changes cannot leave previously authorized
+                    // briefing/addressing projections visible during replacement.
+                    if model
+                        .comms
+                        .as_ref()
+                        .is_some_and(|old| old.player.coalition != snapshot.player.coalition)
+                    {
+                        model.context.lifecycle.reference_revision += 1;
+                        model.withdraw_context(false);
+                    }
+                    if model.comms.as_ref().is_some_and(|old| {
+                        old.mission.title != snapshot.mission.title
+                            || old.mission.theatre != snapshot.mission.theatre
+                            || old.mission.briefing != snapshot.mission.briefing
+                            || old.mission.details != snapshot.mission.details
+                            || old.mission.multiplayer != snapshot.mission.multiplayer
+                    }) {
+                        model.context.lifecycle.reference_revision += 1;
+                    }
+                    model.update_from_associated_vaicom(&snapshot);
+                    published = true;
+                }
+                CapturePayload::Radio(radio) if current_mission => {
+                    model.restore_mission_transcripts();
+                    model.update_from_transmission(&kiki_core::comms::TransmissionEvent {
+                        sender_id: radio.sender.id,
+                        receiver_id: radio.receiver.id,
+                        text: radio.text.clone(),
+                        event_id: radio.eventid,
+                    });
+                    if let Some(comms) = &mut model.comms {
+                        comms
+                            .transcripts
+                            .push(kiki_core::transcript::TranscriptEntry {
+                                text: radio.text,
+                                speaker: Some(radio.sender.id.to_string()),
+                                category: kiki_core::transcript::TranscriptCategory::InGame,
+                                timestamp: std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .unwrap_or_default()
+                                    .as_millis() as u64,
+                                is_final: Some(true),
+                                confidence: None,
+                                recipient_class: None,
+                                session_id: None,
+                                intent_id: None,
+                            });
+                    }
+                    // #498 owns the bounded ledger and captured-audience records.
+                    published = true;
+                }
+                _ => {}
+            }
+        }
+        ProducerEvent::CoverageIncomplete { .. } => {}
+    }
+    if withdraw {
+        let next = model.context.lifecycle.binding();
+        model.withdraw_context(!previous.mission_matches(&next));
+    }
+    published || withdraw
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kiki_dcs::producer::{
+        OwnerHandshake, OwnerSnapshot, OwnerUpdate, PeerWelcome, ProducerEnvelope, ProducerSession,
+        Registration,
+    };
+    use serde_json::json;
+
+    fn welcome(handshake: &OwnerHandshake, epoch: &str, player: &str) -> PeerWelcome {
+        let registration = Registration {
+            registration_id: "export-registration".into(),
+            producer_id: "kiki_export".into(),
+            stream_id: format!("{epoch}:export"),
+            epoch: epoch.into(),
+            player_epoch: Some(player.into()),
+        };
+        PeerWelcome {
+            protocol: 1,
+            challenge: handshake.hello().challenge.clone(),
+            registration_id: "core-peer".into(),
+            phase: OwnerPhase::Active,
+            epoch: Some(epoch.into()),
+            player_epoch: Some(player.into()),
+            lifecycle_sequence: 1,
+            owner_snapshot: Some(OwnerSnapshot {
+                owner_control_sequence: 0,
+                epoch: Some(epoch.into()),
+                player_epoch: Some(player.into()),
+                registrations: vec![registration],
+            }),
+        }
+    }
+
+    #[test]
+    fn real_producer_admission_drives_atomic_player_withdrawal_and_recovery() {
+        let mut handshake = OwnerHandshake::new();
+        let first = welcome(&handshake, "E1", "pilot");
+        let mut source = ProducerSession::new(handshake.accept(&first).unwrap());
+        let mut model = WorldModel::default();
+        assert!(apply_producer_event(
+            &mut model,
+            ProducerEvent::Connected(first.clone())
+        ));
+        let original = model.context.lifecycle.binding();
+        let envelope: ProducerEnvelope = serde_json::from_value(json!({
+            "protocol":1,"producer_id":"kiki_export","epoch":"E1","stream_id":"E1:export",
+            "sequence":1,"player_epoch":"pilot","frame_id":"frame-1","kind":"state",
+            "registration_id":"export-registration","payload":{"indicated_airspeed_kt":250.0}
+        }))
+        .unwrap();
+        let capture = source.accept(envelope.clone()).unwrap().unwrap();
+        let delayed = capture.clone();
+        assert!(apply_producer_event(&mut model, capture));
+        assert_eq!(model.snapshot_v2.lua.ias_kts, Some(250.0));
+        assert!(source.accept(envelope).unwrap().is_none());
+        model.restore_mission_transcripts();
+        let revoke = OwnerUpdate {
+            protocol: 1,
+            owner_control_sequence: 1,
+            update: OwnerChange::RegistrationRevoked {
+                registration: first.owner_snapshot.unwrap().registrations.remove(0),
+            },
+        };
+        source.apply(&revoke).unwrap();
+        apply_producer_event(&mut model, ProducerEvent::Updated(revoke));
+        let change = OwnerUpdate {
+            protocol: 1,
+            owner_control_sequence: 2,
+            update: OwnerChange::PlayerBindingChanged {
+                epoch: "E1".into(),
+                player_epoch: Some("rio".into()),
+            },
+        };
+        source.apply(&change).unwrap();
+        assert!(apply_producer_event(
+            &mut model,
+            ProducerEvent::Updated(change)
+        ));
+        let snapshot = model.context_snapshot();
+        assert_eq!(snapshot.binding.generation, original.generation);
+        assert_eq!(snapshot.binding.mission_id, original.mission_id);
+        assert!(snapshot.binding.player_revision > original.player_revision);
+        assert!(model.snapshot_for_publication().lua.ias_kts.is_none());
+        assert!(!model
+            .context
+            .dispatch_fence
+            .lock()
+            .unwrap()
+            .permits(&original));
+        assert!(!apply_producer_event(&mut model, delayed));
+        assert!(model.snapshot_for_publication().lua.ias_kts.is_none());
+        assert!(apply_producer_event(&mut model, ProducerEvent::Lost));
+        assert!(!apply_producer_event(&mut model, ProducerEvent::Lost));
+        let mut reconnect = OwnerHandshake::new();
+        let restored = welcome(&reconnect, "E1", "rio");
+        reconnect.accept(&restored).unwrap();
+        apply_producer_event(&mut model, ProducerEvent::Connected(restored));
+        assert_eq!(model.context.lifecycle.mission_id, original.mission_id);
+        assert!(model.context.lifecycle.generation > original.generation);
+        let mut restart = OwnerHandshake::new();
+        let restarted = welcome(&restart, "E2", "pilot");
+        restart.accept(&restarted).unwrap();
+        apply_producer_event(&mut model, ProducerEvent::Connected(restarted));
+        assert_ne!(model.context.lifecycle.mission_id, original.mission_id);
+    }
+}

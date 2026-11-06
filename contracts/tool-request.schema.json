@@ -4,6 +4,7 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "expected_context": { "$ref": "urn:kiki:context#/$defs/binding" },
     "version": {
       "type": "string"
     },
@@ -42,6 +43,13 @@
           }
         }
       }
+    },
+    {
+      "if": {
+        "properties": { "context_id": { "const": "rio-context-v1" } },
+        "required": ["context_id"]
+      },
+      "then": { "required": ["expected_context"] }
     }
   ]
 }

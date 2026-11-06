@@ -1,5 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import type { Binding, ContextSnapshot } from "../contracts/generated-types";
 import type { InternalToolResponse } from "../coordinator/coordinator";
+import { playerMatches } from "../core/context";
 import { encodeNativeClient } from "../transport/native-client";
 import type { ConversationMode } from "../transport/native-source";
 import {
@@ -90,10 +92,12 @@ type NativeOperation = {
 };
 const positiveId = (value: number) =>
   Number.isSafeInteger(value) && value > 0 && value <= 2_147_483_647;
-const boundedReason = (reason: unknown) =>
-  typeof reason === "string" && /^[A-Z][A-Z0-9_]{0,127}$/.test(reason)
-    ? reason
-    : "CORE_REJECTED";
+function boundedReason(reason: unknown): string {
+  if (reason === "context_changed") return "CONTEXT_CHANGED";
+  if (typeof reason === "string" && /^[A-Z][A-Z0-9_]{0,127}$/.test(reason))
+    return reason;
+  return "CORE_REJECTED";
+}
 async function within<T>(
   value: Promise<T> | T,
   ms: number,
@@ -156,6 +160,10 @@ export interface ConversationObserver {
 
 /** One conversation owner. No command replay, even after timeout or reconnection. */
 export class ConversationSession {
+  private lifecycleEnabled = false;
+  private currentBinding: Binding | null = null;
+  private currentContextActive = false;
+  private turnBinding: Binding | null = null;
   readonly conversationId = randomUUID();
   private context: ProviderContext = { channel: null };
   private provider: ConversationProvider | null = null;
@@ -187,12 +195,77 @@ export class ConversationSession {
     private readonly timeoutMs = 10_000,
     private readonly mode: ConversationMode = "dcs",
     private readonly stateSource?: () => string,
+    private readonly bindingSource?: () => Binding | null | undefined,
   ) {}
 
   private captureContext(): ProviderContext {
-    return this.mode === "dcs" && this.stateSource
-      ? { ...this.context, state: this.stateSource() }
-      : { ...this.context };
+    if (this.mode !== "dcs") return { ...this.context };
+    const observedBinding = this.bindingSource?.();
+    const versionOne = this.lifecycleEnabled || observedBinding !== undefined;
+    if (versionOne) {
+      this.turnBinding =
+        observedBinding === undefined ? this.currentBinding : observedBinding;
+      if (this.turnBinding) this.turnBinding = { ...this.turnBinding };
+    }
+    return {
+      ...this.context,
+      ...(this.stateSource ? { state: this.stateSource() } : {}),
+      ...(versionOne ? { binding: this.turnBinding } : {}),
+    };
+  }
+
+  private turnCurrent(binding = this.turnBinding): boolean {
+    if (this.mode !== "dcs") return true;
+    if (this.lifecycleEnabled && !this.currentContextActive) return false;
+    const observed = this.bindingSource?.();
+    if (!this.lifecycleEnabled && observed === undefined) return true;
+    return playerMatches(
+      binding,
+      observed === undefined ? this.currentBinding : observed,
+    );
+  }
+
+  /** A lifecycle barrier cancels work; it never submits a replacement request. */
+  updateLifecycle(snapshot: ContextSnapshot | null): void {
+    if (this.mode !== "dcs") return;
+    const previous = this.currentBinding;
+    this.lifecycleEnabled = true;
+    this.currentContextActive = snapshot?.lifecycle.status === "active";
+    this.currentBinding = snapshot ? { ...snapshot.binding } : null;
+    const next = this.currentBinding;
+    if (
+      previous &&
+      next &&
+      previous.core_instance_id === next.core_instance_id &&
+      previous.generation === next.generation &&
+      previous.mission_id === next.mission_id &&
+      previous.player_revision === next.player_revision
+    )
+      return;
+    const missionChanged =
+      !!previous &&
+      !!next &&
+      (previous.core_instance_id !== next.core_instance_id ||
+        previous.generation !== next.generation ||
+        previous.mission_id !== next.mission_id);
+    this.turnBinding = null;
+    this.context = { channel: null };
+    this.resetPress();
+    this.interrupt();
+    for (const cancel of this.pending) cancel();
+    this.pending.clear();
+    if (missionChanged) {
+      if (this.nativeOperation)
+        void this.endNative(this.nativeOperation.id, "CONTEXT_CHANGED");
+      else if (this.provider)
+        void this.replace(this.provider).catch(() =>
+          this.observer.health?.(false, "CONTEXT_RESET_FAILED"),
+        );
+    } else if (this.nativeOperation) {
+      // Existing retirement reconciles already-played audio and blocks new input
+      // until safe. Mission/discussion history is retained on a seat-only fence.
+      this.nativeReady(this.nativeOperation.id, false);
+    }
   }
 
   nativeOperationId(): string | null {
@@ -1176,6 +1249,7 @@ export class ConversationSession {
     }
     op.calls.add(proposal.callId);
     const authorityEpoch = op.authorityEpoch;
+    const binding = this.turnBinding ? { ...this.turnBinding } : null;
     const authorized = () =>
       this.currentNative(op.id) === op &&
       op.authorityEpoch === authorityEpoch &&
@@ -1188,7 +1262,8 @@ export class ConversationSession {
       op.committed &&
       !op.input &&
       !op.inputAborting &&
-      !op.reconciling;
+      !op.reconciling &&
+      this.turnCurrent(binding);
     const validated =
       this.mode !== "dcs"
         ? { reason: "TOOLS_DISABLED" }
@@ -1299,6 +1374,7 @@ export class ConversationSession {
             validated.intent,
             validated.args,
             {
+              ...(binding ? { expectedContext: binding } : {}),
               authorized,
               onSent: (id) => {
                 trace = id;
@@ -1363,7 +1439,8 @@ export class ConversationSession {
         if (active()) this.observer.transcript?.(text, "pilot", final);
       });
       provider.onResponseText((text, final) => {
-        if (active()) this.observer.transcript?.(text, "kiki", final);
+        if (active() && this.turnCurrent())
+          this.observer.transcript?.(text, "kiki", final);
       });
       provider.onResponseDone(() => {
         if (active()) this.observer.done?.();
@@ -1377,7 +1454,11 @@ export class ConversationSession {
         this.observer.health?.(ready);
       });
       provider.onToolProposal(async (proposal) => {
-        if (!active() || provider.getStatus().state !== "connected")
+        if (
+          !active() ||
+          !this.turnCurrent() ||
+          provider.getStatus().state !== "connected"
+        )
           return null;
         if (
           typeof proposal.callId !== "string" ||
@@ -1417,6 +1498,7 @@ export class ConversationSession {
             continueResponse: true,
           };
         const interruption = this.interruption;
+        const binding = this.turnBinding ? { ...this.turnBinding } : null;
         return new Promise<ProviderToolResult | null>((resolve) => {
           let settled = false;
           const finish = (output: string | null) => {
@@ -1425,7 +1507,7 @@ export class ConversationSession {
             clearTimeout(timer);
             this.pending.delete(cancel);
             resolve(
-              output !== null && active()
+              output !== null && active() && this.turnCurrent(binding)
                 ? {
                     output,
                     continueResponse: interruption === this.interruption,
@@ -1446,14 +1528,27 @@ export class ConversationSession {
             this.timeoutMs,
           );
           this.pending.add(cancel);
-          void dispatchProposal(this.core, proposal).then(finish, () =>
-            finish(
-              JSON.stringify({
-                success: false,
-                outcome: "unknown",
-                reason: "DISPATCH_FAILED",
-              }),
-            ),
+          const authority =
+            this.lifecycleEnabled || binding
+              ? {
+                  ...(binding ? { expectedContext: binding } : {}),
+                  authorized: () =>
+                    active() &&
+                    interruption === this.interruption &&
+                    this.turnCurrent(binding),
+                  onSent: () => {},
+                }
+              : undefined;
+          void dispatchProposal(this.core, proposal, authority).then(
+            finish,
+            () =>
+              finish(
+                JSON.stringify({
+                  success: false,
+                  outcome: "unknown",
+                  reason: "DISPATCH_FAILED",
+                }),
+              ),
           );
         });
       });

@@ -38,6 +38,21 @@ High value fields:
 
 ## Mission lifecycle beacons
 
+Observed occurrence identity is owned by `kiki-core::mission_context` and the
+runtime reducer in `runtime/context_task.rs`, consuming the admitted Export bridge
+events delivered by `kiki-dcs::producer`. The legacy beacons and
+`detect_new_mission` remain compatibility notifications; they cannot mint a
+confirmed occurrence. The [Core–Rio lifecycle protocol](../ipc/core-rio.md#observed-mission-context)
+defines mission/player fences and current publication.
+
+After bridge authority is established, unassociated legacy state/event callbacks
+cannot refill the qualified current view. Associated panel state refreshes player
+radios/recipients; bound commands resolve recipients from that qualified model
+rather than the manager's legacy UDP cache. Player changes retain mission-wide
+transcripts, with prior-seat audience remaining uncertain. Private mission
+transcripts survive observed source loss/reconnect; the bounded radio ledger and
+query surfaces have their own ownership.
+
 VAICOM also emits plain-text beacons on the state channel:
 
 - `missiondata.update.beacon.lock` (mission start)

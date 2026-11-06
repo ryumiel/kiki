@@ -17,6 +17,7 @@ pub mod intents;
 pub mod ipc_token;
 pub mod logging;
 pub mod mission;
+pub mod mission_context;
 pub mod overlay;
 pub mod paths;
 pub mod routing;
