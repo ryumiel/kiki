@@ -292,13 +292,20 @@ async fn live_observed_producer_smoke() {
         Ok("1"),
         "Explicit live-test opt-in required"
     );
+    let seconds = std::env::var("KIKI_DCS_LIVE_SECONDS")
+        .map(|value| value.parse::<u64>().expect("Live duration must be seconds"))
+        .unwrap_or(5);
+    assert!(
+        (1..=120).contains(&seconds),
+        "Live duration must be 1..=120 seconds"
+    );
     let (events_tx, mut events) = mpsc::channel(64);
     let (shutdown_tx, shutdown) = broadcast::channel(1);
     let (_commands_tx, commands) = mpsc::channel(1);
     let mut client = DcsLuaClient::new(events_tx);
     let task = tokio::spawn(async move { client.run(shutdown, commands).await });
     let requester = kiki_dcs::vaicom::VaicomClient::new().await.unwrap();
-    let deadline = tokio::time::sleep(Duration::from_secs(5));
+    let deadline = tokio::time::sleep(Duration::from_secs(seconds));
     tokio::pin!(deadline);
     let mut refresh = tokio::time::interval(Duration::from_millis(500));
     let (mut welcomed, mut telemetry, mut state, mut radio, mut gaps) = (0, 0, 0, 0, 0);
@@ -321,7 +328,12 @@ async fn live_observed_producer_smoke() {
                         ProducerEvent::Capture { payload, .. } => match payload {
                             CapturePayload::Telemetry(_) => telemetry += 1,
                             CapturePayload::State(_) => state += 1,
-                            CapturePayload::Radio(_) => radio += 1,
+                            CapturePayload::Radio(_) => {
+                                radio += 1;
+                                if radio == 1 {
+                                    println!("First typed radio capture validated");
+                                }
+                            }
                         },
                         ProducerEvent::CoverageIncomplete { .. } | ProducerEvent::Lost => gaps += 1,
                         _ => {}

@@ -408,6 +408,8 @@ read-only probe below. It connects as Core for five seconds, requests state and
 requires an active welcome, typed telemetry and a complete panel state frame.
 It reports capture counts without radio text. Radio capture requires actual
 traffic during that interval; zero radio captures alone is not a failure.
+Set `KIKI_DCS_LIVE_SECONDS` to1–120 seconds when an operator needs a longer
+window to generate traffic; the default is five seconds.
 
 ```powershell
 $env:KIKI_DCS_LIVE_TEST = '1'
