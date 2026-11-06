@@ -125,7 +125,7 @@ const conversation = new ConversationSession(
         })
       : "",
   () => {
-    const context = stateClient?.getState().context;
+    const context = stateClient?.getState()?.context;
     if (!context) return undefined;
     return stateClient?.isSynchronized() &&
       context.lifecycle.status === "active"
