@@ -60,6 +60,10 @@ owns lookup, handoff, retention and coverage behavior.
 Panel deduplication remains at issued-registration admission, using producer,
 stream and capture sequence rather than the repeatable upstream event ID.
 Runtime forwards admitted capture-gap notifications into sticky ledger coverage.
+Registration revocation also marks coverage incomplete: a panel close or overflow
+can lose pending captures while the Core owner connection remains healthy. A new
+registration's sequence restart does not erase that qualification. Since issued
+registrations do not declare payload kinds, this loss marker is conservative.
 Each accepted message gets a unique Core record ID. Session-associated captures
 with no original-seat proof remain mission-wide records with null player revision
 and unknown audience, even after seat/slot changes. Legacy unassociated callbacks

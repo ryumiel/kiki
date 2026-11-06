@@ -45,17 +45,23 @@ pub(super) fn apply_producer_event(
             withdraw |= first_association;
             published = true;
         }
-        ProducerEvent::Updated(update) => {
-            if let OwnerChange::PlayerBindingChanged {
+        ProducerEvent::Updated(update) => match update.update {
+            OwnerChange::PlayerBindingChanged {
                 epoch,
                 player_epoch,
-            } = update.update
-            {
+            } => {
                 if model.context.lifecycle.producer_epoch.as_ref() == Some(&epoch) {
                     withdraw = model.context.player_changed(player_epoch.as_deref());
                 }
             }
-        }
+            // A panel close/overflow can lose captures without disconnecting
+            // the healthy Core owner. Registrations do not advertise kinds;
+            // conservatively preserve this loss across any fresh issuance.
+            OwnerChange::RegistrationRevoked { .. } => {
+                published = model.mark_radio_incomplete();
+            }
+            OwnerChange::RegistrationIssued { .. } => {}
+        },
         ProducerEvent::Lifecycle(envelope) => {
             if let Some(epoch) = envelope.epoch.as_deref() {
                 if envelope

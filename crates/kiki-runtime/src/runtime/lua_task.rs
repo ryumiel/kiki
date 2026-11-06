@@ -216,6 +216,70 @@ mod radio_delivery_tests {
         model.withdraw_context(true);
     }
 
+    #[tokio::test]
+    async fn revoked_registration_coverage_survives_healthy_reissue_and_sequence_restart() {
+        use kiki_dcs::producer::{OwnerChange, OwnerUpdate};
+        let (world, stream, mut session, welcome) = fixture();
+        let registration = welcome.owner_snapshot.as_ref().unwrap().registrations[0].clone();
+        let (tx, mut rx) = mpsc::channel(8);
+        handle_producer_event(ProducerEvent::Connected(welcome), &world, &stream, &tx).await;
+        handle_producer_event(
+            session.accept(envelope(1)).unwrap().unwrap(),
+            &world,
+            &stream,
+            &tx,
+        )
+        .await;
+        let before = world.read().await.context.lifecycle.binding();
+        let revoke = OwnerUpdate {
+            protocol: 1,
+            owner_control_sequence: 1,
+            update: OwnerChange::RegistrationRevoked {
+                registration: registration.clone(),
+            },
+        };
+        session.apply(&revoke).unwrap();
+        handle_producer_event(ProducerEvent::Updated(revoke), &world, &stream, &tx).await;
+        assert!(session.accept(envelope(2)).unwrap().is_none());
+        let mut replacement = registration;
+        replacement.registration_id = "replacement-radio".into();
+        replacement.stream_id = "E1:replacement-radio".into();
+        let issued = OwnerUpdate {
+            protocol: 1,
+            owner_control_sequence: 2,
+            update: OwnerChange::RegistrationIssued {
+                registration: replacement.clone(),
+            },
+        };
+        session.apply(&issued).unwrap();
+        handle_producer_event(ProducerEvent::Updated(issued), &world, &stream, &tx).await;
+        let mut fresh = envelope(1);
+        fresh.registration_id = Some(replacement.registration_id);
+        fresh.stream_id = replacement.stream_id;
+        handle_producer_event(
+            session.accept(fresh).unwrap().unwrap(),
+            &world,
+            &stream,
+            &tx,
+        )
+        .await;
+        assert!(rx.try_recv().is_ok());
+        assert!(rx.try_recv().is_ok());
+        let mut model = world.write().await;
+        assert_eq!(model.context.lifecycle.binding(), before);
+        assert!(!model.sources[kiki_api::world_model::SOURCE_VAICOM_EVENTS].realtime_stale());
+        let read = model
+            .radio_history
+            .replay(&before, None, None, true, 1)
+            .unwrap();
+        assert_eq!(read.page.records.len(), 2);
+        assert!(read
+            .page
+            .coverage
+            .iter()
+            .any(|flag| flag == "capture_incomplete"));
+    }
+
     fn fixture() -> (
         Arc<tokio::sync::RwLock<WorldModel>>,
         Arc<StreamBroadcaster>,
