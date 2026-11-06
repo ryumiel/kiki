@@ -66,10 +66,10 @@ pub fn evaluate(
     }
     let limit = if search.is_some() {
         8
-    } else if systems.is_some() {
-        12
     } else {
-        16
+        // The common result contract caps readings, independently of the
+        // request's allowance of up to 16 explicit selector keys.
+        12
     };
     let mut readings = Vec::new();
     let mut candidates = Vec::new();
@@ -324,6 +324,44 @@ mod tests {
             assert!(r.data.is_none());
         }
     }
+    #[test]
+    fn explicit_thirteen_to_sixteen_keys_keep_a_schema_valid_bounded_result() {
+        let owner: Value =
+            serde_json::from_str(include_str!("../../../contracts/context.schema.json")).unwrap();
+        let schema =
+            json!({"$schema":owner["$schema"],"$defs":owner["$defs"],"$ref":"#/$defs/queryResult"});
+        let validator = jsonschema::JSONSchema::options()
+            .with_document(
+                "urn:kiki:cockpit-catalog:v1".into(),
+                serde_json::from_str(include_str!(
+                    "../../../contracts/cockpit-catalog.schema.json"
+                ))
+                .unwrap(),
+            )
+            .compile(&schema)
+            .unwrap();
+        for count in 13..=16 {
+            let rows = (0..count)
+                .map(|i| control(&format!("LAMP_{i:02}"), Interpretation::Boolean))
+                .collect();
+            let keys: Vec<_> = (0..count)
+                .map(|i| json!({"id":format!("LAMP_{i:02}"),"output_index":0}))
+                .collect();
+            let r = run(rows, json!({"controls":keys}), &gauges(), true);
+            assert_eq!(r.status, "partial");
+            assert_eq!(r.omitted_count, count - 12);
+            assert_eq!(
+                r.data.as_ref().unwrap()["readings"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                12
+            );
+            assert!(validator.is_valid(&serde_json::to_value(&r).unwrap()));
+            assert!(serde_json::to_vec(&r).unwrap().len() <= MAX_RESULT_BYTES);
+        }
+    }
+
     #[test]
     fn input_only_and_no_match_are_explicit() {
         let mut c = control("INPUT", Interpretation::None);

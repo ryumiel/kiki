@@ -240,9 +240,29 @@ it("real authenticated HTTP path measures local IPC and rejects oversized result
     });
     req.on("end", () => {
       res.setHeader("Content-Type", "application/json");
-      res.end(
-        oversize ? "x".repeat(8193) : JSON.stringify(result(JSON.parse(text))),
-      );
+      const request: QueryRequest = JSON.parse(text);
+      const response = result(request);
+      if (
+        request.query.kind === "cockpit" &&
+        "controls" in request.query.select
+      ) {
+        response.status = "partial";
+        response.data = {
+          kind: "cockpit",
+          aircraft_id: request.query.aircraft_id,
+          profile_revision: request.query.profile_revision,
+          candidates: [],
+          readings: request.query.select.controls.slice(0, 12).map((key) => ({
+            ...key,
+            label: key.id,
+            unit: null,
+            value: null,
+            quality: "unobserved",
+          })),
+        };
+        response.omitted_count = request.query.select.controls.length - 12;
+      }
+      res.end(oversize ? "x".repeat(8193) : JSON.stringify(response));
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -271,6 +291,29 @@ it("real authenticated HTTP path measures local IPC and rejects oversized result
     console.info(
       `loopback context-query fixture: 20 sequential calls; median=${times[10].toFixed(3)}ms p95=${times[18].toFixed(3)}ms; no provider round trip`,
     );
+    for (let count = 13; count <= 16; count++) {
+      const response = await client.query(
+        {
+          ...request,
+          query: {
+            ...cockpit,
+            kind: "cockpit",
+            select: {
+              controls: Array.from({ length: count }, (_, i) => ({
+                id: `LAMP_${i}`,
+                output_index: 0,
+              })),
+            },
+          },
+        },
+        new AbortController().signal,
+      );
+      expect(response.status).toBe("partial");
+      expect(response.omitted_count).toBe(count - 12);
+      expect(
+        response.data?.kind === "cockpit" && response.data.readings.length,
+      ).toBe(12);
+    }
     oversize = true;
     await expect(
       client.query(request, new AbortController().signal),
