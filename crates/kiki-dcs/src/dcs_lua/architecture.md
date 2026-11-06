@@ -39,11 +39,13 @@ old and malformed chunks cannot complete a new frame. Revocation discards partia
 assembly. Owner loss/gaps withdraw local admission. Core mission IDs, conversation
 history and final action dispatch remain downstream lifecycle responsibilities.
 
-The client reserves one event-channel slot before admission for terminal owner
-loss. Consumer backpressure can close a connection without losing that ordered
-notification. A drop guard invalidates its writer and reports loss even when the
-client future is cancelled; the writer runs as a scoped future, so cancellation
-also releases the socket instead of detaching a task.
+The client requires an event channel with at least two slots: one for normal
+events and one reserved before admission for terminal owner loss. The constructor
+asserts this minimum immediately. Consumer backpressure can close a connection
+without losing that ordered notification. A drop guard invalidates its writer and
+reports loss even when the client future is cancelled. The writer runs as a
+scoped future, so cancellation also releases the socket instead of detaching a
+task.
 Closing the event receiver stops the connection and reconnect loop even when
 the peer is idle, releasing the reserved capacity so the receiver can finish
 draining.

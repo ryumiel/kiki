@@ -70,7 +70,16 @@ pub struct DcsLuaClient {
 }
 
 impl DcsLuaClient {
+    /// Create a client with room for normal events and reserved owner-loss reporting.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the event channel has fewer than two slots.
     pub fn new(event_tx: mpsc::Sender<DcsEvent>) -> Self {
+        assert!(
+            event_tx.max_capacity() >= 2,
+            "DCS Lua event channel requires at least two slots"
+        );
         Self {
             port: DCS_LUA_DEFAULT_PORT,
             event_tx,
@@ -419,6 +428,13 @@ mod tests {
     use crate::dcs_lua::protocol::CommSendPayload;
     use std::time::Duration;
     use tokio::net::TcpListener;
+
+    #[test]
+    #[should_panic(expected = "DCS Lua event channel requires at least two slots")]
+    fn constructor_rejects_a_single_slot_event_channel() {
+        let (events, _received) = mpsc::channel(1);
+        let _client = DcsLuaClient::new(events);
+    }
 
     #[tokio::test]
     async fn shutdown_while_connected_stops_the_reconnect_loop() {
