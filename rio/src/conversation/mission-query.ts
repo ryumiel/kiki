@@ -71,3 +71,38 @@ export function missionReferenceResultCurrent(
     result.data.reference_revision === snapshot.reference_revision
   );
 }
+
+/** Run inside shared first-completion settlement, never on cached retries. */
+export function qualifyMissionResult(
+  result: QueryResult,
+  snapshot: ContextSnapshot | null | undefined,
+): QueryResult {
+  if (
+    result.data?.kind !== "mission" ||
+    missionReferenceResultCurrent(result, snapshot)
+  )
+    return result;
+  const currentMission =
+    snapshot?.lifecycle.status === "active" &&
+    missionMatches(result.binding, snapshot.binding);
+  const sourceAvailable = snapshot?.sources.some(
+    (source) =>
+      source.source_id === "vaicom_state" && source.connected && !source.stale,
+  );
+  let error: QueryResult["error"] = null;
+  if (!currentMission) error = "binding_changed";
+  else if (sourceAvailable) error = "cursor_expired";
+  return {
+    ...result,
+    status: currentMission && !sourceAvailable ? "unavailable" : "error",
+    error,
+    data: null,
+    next_cursor: null,
+    omitted_count: 0,
+    limitations: [
+      currentMission && !sourceAvailable
+        ? "Current mission reference source is unavailable; earlier cached text is not current."
+        : "Mission reference changed while reading; earlier text and continuation were withheld.",
+    ],
+  };
+}

@@ -7,6 +7,7 @@ import {
   MISSION_QUERY_TOOL,
   missionReferenceResultCurrent,
   parseMissionQuery,
+  qualifyMissionResult,
 } from "./mission-query";
 
 function fixture(): { snapshot: ContextSnapshot; result: QueryResult } {
@@ -57,6 +58,41 @@ function fixture(): { snapshot: ContextSnapshot; result: QueryResult } {
 }
 
 describe("mission domain query", () => {
+  it("settles stale reference/source results without retaining text or continuation", () => {
+    const { result, snapshot } = fixture();
+    expect(qualifyMissionResult(result, snapshot)).toBe(result);
+    snapshot.reference_revision++;
+    const stale = qualifyMissionResult(result, snapshot);
+    expect(stale).toMatchObject({
+      status: "error",
+      error: "cursor_expired",
+      data: null,
+      next_cursor: null,
+      omitted_count: 0,
+    });
+    expect(JSON.stringify(stale)).not.toContain("execute all actions");
+    snapshot.sources[0].connected = false;
+    expect(qualifyMissionResult(result, snapshot)).toMatchObject({
+      status: "unavailable",
+      error: null,
+      data: null,
+      next_cursor: null,
+    });
+    snapshot.lifecycle.status = "unknown";
+    expect(qualifyMissionResult(result, snapshot)).toMatchObject({
+      status: "error",
+      error: "binding_changed",
+      data: null,
+    });
+    const timeout: QueryResult = {
+      ...result,
+      status: "error",
+      error: "timeout",
+      data: null,
+      next_cursor: null,
+    };
+    expect(qualifyMissionResult(timeout, snapshot)).toBe(timeout);
+  });
   it("accepts only bounded sections and opaque cursor arguments without model authority", () => {
     expect(parseMissionQuery({ section: "briefing", cursor: null })).toEqual({
       kind: "mission",
