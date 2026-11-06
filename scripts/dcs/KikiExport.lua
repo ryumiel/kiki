@@ -97,7 +97,12 @@ end
 -- DCS already provides the JSON codec used by the panel. This small wire
 -- adapter only preserves explicit null fields and exact safe-integer counters.
 local gotJSON, DcsJSON = pcall(require, 'JSON')
-if not gotJSON then DcsJSON = assert(loadfile(lfs.currentdir() .. '/Scripts/JSON.lua'))() end
+-- DCS-BIOS can populate package.loaded.JSON with its module namespace rather
+-- than the codec it returns. A successful require alone does not establish it.
+if not gotJSON or type(DcsJSON) ~= 'table'
+    or type(DcsJSON.encode) ~= 'function' or type(DcsJSON.decode) ~= 'function' then
+    DcsJSON = assert(loadfile(lfs.currentdir() .. '/Scripts/JSON.lua'))()
+end
 local JSON = {null = {}}
 function JSON.encode(value)
     if value == JSON.null then return 'null' end

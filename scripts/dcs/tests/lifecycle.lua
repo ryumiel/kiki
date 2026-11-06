@@ -59,7 +59,7 @@ local function harness()
     e.io = {open = function() if h.trace then return {close = function() end} end end}
     e.require = function(name)
         if name == 'socket' then return h.socket end
-        if name == 'JSON' then return DcsJSON end
+        if name == 'JSON' then return h.jsonModule or DcsJSON end
         if name == 'optionsEditor' then return {getOption = function() end} end
         if name == 'dxgui' then return {
             SetupApplicationUpdateCallback = function() end, EnableHighSpeedUpdate = function() end,
@@ -74,6 +74,13 @@ local function harness()
     e.RecepientState = {VOID = 1, TUNED = 2, CAN_BE_TUNED = 3, CANNOT_BE_TUNED = 4}
     e.utils = {COLOR = {LIGHT_GRAY = 1, WHITE = 2}}
     e.lfs = {writedir = function() return '' end, currentdir = function() return '' end}
+    e.loadfile = function(path)
+        if path == '/Scripts/JSON.lua' then
+            h.jsonFileLoads = (h.jsonFileLoads or 0) + 1
+            return loadfile(jsonPath)
+        end
+        return loadfile(path)
+    end
     e.DCS = {getMissionOptions = function() return {difficulty = {}} end, getVersion = function() return {1} end}
     e.DCS.setUserCallbacks = function(callbacks) h.hooks = callbacks end
     e.net = {get_my_player_id = function() return 1 end}
@@ -484,8 +491,9 @@ test('manual diagnostic hook observes notifications without filter decisions', f
     eq(h.traceWrites, 2000)
     assert(table.concat(h.logs, '\n'):find('trace_limit_reached', 1, true))
 end)
-local function exportBridge()
+local function exportBridge(jsonModule)
     local h = harness()
+    h.jsonModule = jsonModule
     h.env.LoGetIndicatedAirSpeed = function() return 0 end
     h.env.LoGetVerticalVelocity = function() return 0 end
     h.env.LoGetMachNumber = function() return 0 end
@@ -509,6 +517,20 @@ local function exportBridge()
 end
 local coreHello = '{"protocol":1,"role":"core","challenge":"core-nonce","producer_id":null,"stream_id":null}\n'
 local panelHello = '{"protocol":1,"role":"radio_panel","challenge":"panel-nonce","producer_id":"panel","stream_id":"stream"}\n'
+
+test('export bridge survives an incompatible shared JSON module cache', function()
+    for _, cached in ipairs({{}, true, {encode = function() end}}) do
+        local h = exportBridge(cached)
+        local core = h:peer(coreHello:gsub('core%-nonce', string.rep('a', 32)))
+        h:frame()
+        local wire = table.concat(core.writes)
+        eq(h.jsonFileLoads, 1)
+        assert(wire:find('"phase":"active"', 1, true))
+        assert(wire:find('"type":"telemetry"', 1, true))
+        assert(not core.closed)
+        h.env.LuaExportStop(); h:closed()
+    end
+end)
 
 test('bridge challenged roles remain unknown and independent', function()
     local h = exportBridge(); local core = h:peer(coreHello); h:frame()
