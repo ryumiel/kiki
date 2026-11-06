@@ -979,6 +979,102 @@ describe("CoreStateClient fatal error classification", () => {
       h.client.disconnect();
     });
 
+    it("retains later lanes and events when a drain callback starts a replacement snapshot", () => {
+      const h = installHttpHarness();
+      const binding = {
+        core_instance_id: "core",
+        generation: 1,
+        mission_id: "mission",
+        player_revision: 1,
+      };
+      const context: ContextSnapshot = {
+        version: 1,
+        context_protocol: 1,
+        binding,
+        lifecycle: {
+          ...binding,
+          status: "active",
+          producer_epoch: "epoch",
+          reason: "confirmed",
+          reference_revision: 1,
+        },
+        observation_id: "core:1",
+        aircraft: null,
+        sources: [],
+        reference_revision: 1,
+      };
+      const baseline = current(10);
+      baseline.context = context;
+      baseline.lua = { altitude_ft: 100 };
+      baseline.comms = {
+        mission: { theatre: "baseline" },
+        player: {},
+        radios: [],
+        recipients: {},
+      };
+      const delivery: string[] = [];
+      let replacementStarted = false;
+      h.client.onStateChanged((state) => {
+        if (state.lua.altitude_ft === 200 && !replacementStarted) {
+          replacementStarted = true;
+          delivery.push(`telemetry:${h.client.getLastSeq()}`);
+          void (
+            h.client as unknown as { fetchFullState(): Promise<void> }
+          ).fetchFullState();
+        }
+        if (state.comms?.mission?.theatre === "new")
+          delivery.push(`comms:${h.client.getLastSeq()}`);
+      });
+      h.client.onEventReceived(() =>
+        delivery.push(`event:${h.client.getLastSeq()}`),
+      );
+      h.client.connect();
+      const stream = h.fireResponse(200);
+      send(stream, {
+        ...lifecycle(1, 11),
+        type: "telemetry",
+        binding,
+        payload: { ...defaultPayload(), lua: { altitude_ft: 200 } },
+      });
+      send(stream, {
+        ...lifecycle(2, 11),
+        type: "state",
+        binding,
+        payload: {
+          kind: "comms",
+          comms: {
+            mission: { theatre: "new" },
+            player: {},
+            radios: [],
+            recipients: {},
+          },
+        },
+      });
+      send(stream, {
+        ...lifecycle(3, 11),
+        type: "event",
+        binding,
+        payload: { kind: "test_event" },
+      });
+      snapshot(h, baseline);
+      expect(delivery).toEqual(["telemetry:null"]);
+      expect(h.client.getLastSeq()).toBe(1);
+      expect(h.client.getState().comms?.mission?.theatre).toBe("baseline");
+      expect(h.client.isSynchronized()).toBe(false);
+      expect(fetchCount()).toBe(2);
+      snapshot(h, baseline);
+      expect(delivery).toEqual([
+        "telemetry:null",
+        "comms:1",
+        "event:2",
+        "comms:3",
+      ]);
+      expect(h.client.getLastSeq()).toBe(3);
+      expect(h.client.isSynchronized()).toBe(true);
+      expect(fetchCount()).toBe(2);
+      h.client.disconnect();
+    });
+
     it("rejects delayed HTTP baselines before an observed same-Binding reference barrier", () => {
       const h = installHttpHarness();
       const binding = {
