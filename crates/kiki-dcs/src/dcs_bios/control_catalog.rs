@@ -7,16 +7,34 @@ use super::{ControlDef, OutputDef};
 /// DCS-BIOS-backed implementation of the domain control catalog.
 pub struct DcsControlCatalog {
     controls: HashMap<String, ControlDef>,
+    metadata: Option<std::sync::Arc<kiki_core::cockpit_metadata::CockpitCatalog>>,
 }
 
 impl DcsControlCatalog {
     /// Creates a catalog from control definitions already loaded by the runtime.
     pub fn new(controls: HashMap<String, ControlDef>) -> Self {
-        Self { controls }
+        Self {
+            controls,
+            metadata: None,
+        }
+    }
+}
+
+impl DcsControlCatalog {
+    /// Compose read-only metadata for the exact loaded aircraft definitions.
+    pub fn for_aircraft(aircraft: &str, controls: HashMap<String, ControlDef>) -> Self {
+        let metadata = super::cockpit_metadata::build(aircraft, &controls);
+        Self { controls, metadata }
     }
 }
 
 impl ControlCatalog for DcsControlCatalog {
+    fn cockpit_metadata(
+        &self,
+    ) -> Option<std::sync::Arc<kiki_core::cockpit_metadata::CockpitCatalog>> {
+        self.metadata.clone()
+    }
+
     fn contains(&self, id: &str) -> bool {
         self.controls.contains_key(id)
     }

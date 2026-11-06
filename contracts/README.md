@@ -88,6 +88,19 @@ configuration estimates. The telemetry payload schema owns the shared `GaugeSnap
 `unified-state.schema.json` references it, and normal contract codegen emits the
 Rio/desktop types. Runtime publishes records separately from BIOS and Lua maps.
 
+The [cockpit catalog schema](cockpit-catalog.schema.json) owns version-1
+read-only catalog pages and the request definition. Its generated TypeScript
+mirror is included in the ordinary contract generation output. The F-14
+[reviewed metadata map](aircraft/f-14/cockpit-metadata.json) owns explicit
+identifier/output-index seat and system membership; its strict DCS adapter
+loader and tests check those entries against the loaded BIOS catalog and
+reconstruction semantics. It does not authorize command execution or replace
+the gauge profile's source qualification. The shared
+[catalog fixture](fixtures/cockpit-catalog.json), positive/negative AJV checks
+in Rio contract validation, and Rust production-page/schema tests verify the
+wire contract. Endpoint and continuation semantics live in
+[Core–Rio IPC](../docs/ipc/core-rio.md#qualified-read-only-cockpit-catalog).
+
 ### Generated verification artifacts
 
 Authoritative artifact: the generator or the schema the artifact instantiates. `fixtures/` holds the binary wire fixtures and the fallback metadata frame that `fixtures/gen_fixtures.ps1` writes from the wire format recorded in [fixtures/README.md](fixtures/README.md) and `fixtures/manifest.json`; neither codec writes them, and the Rust and TypeScript codec tests read them to prove byte-for-byte agreement, so a wire-format change updates the script, the fixtures, and both codecs in one PR. The same folder holds the sample JSON payloads (`capabilities-catalog.json`, `capability-*.json`, `stream-frame-*.json`) that Rio's `validate:contracts` checks against their schemas, and `unified-state-full.json`, which the Rust test in `crates/kiki-api/src/server.rs` generates and Rio's state-client integration test and AJV consumer `rio/scripts/validate-contracts.js` (`npm run validate:contracts`) read. The independent CI `unified-state-fixture` job delivers the current-run payload and its provenance to `typescript-tests` and `contract-validation`; see [CI artifact custody](../docs/ci/pipeline-architecture.md#job-topology). Missing or mismatched artifacts fail consumption without Linux regeneration. `fallback-audio-example.json` at the top level is a hand-maintained instance of `fallback-audio.schema.json` checked the same way. These verify agreement between implementations and are never edited to make a test pass.

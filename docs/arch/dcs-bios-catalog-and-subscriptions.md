@@ -106,3 +106,40 @@ Client can validate the stream hasn't drifted.
 - Catalog can be fetched and validated.
 - Subscribed deltas update reliably with bounded memory.
 - Client reconnect can replay or cleanly resync.
+
+## Qualified metadata projection
+
+The read-only context catalog is separate from the first-output subscription
+API. Core owns immutable metadata/page types in
+`crates/kiki-core/src/cockpit_metadata.rs`; `ControlCatalog` optionally supplies
+that projection. The DCS adapter composes it from the complete loaded output
+vectors and the aircraft-owned
+[reviewed mapping](../../contracts/aircraft/f-14/cockpit-metadata.json).
+Runtime supplies the F-14B projection to the same broadcaster that owns the
+subscription catalog; HTTP transport consumes only Core types. Simulation and
+unconfigured catalogs can omit metadata without changing legacy subscriptions.
+
+The reviewed map assigns exact identifier/output keys to electrical, hydraulic,
+engines/fuel and radar groups, with explicit seat assignments. It deliberately
+does not promote native categories or identifier-prefix guesses into reviewed
+membership. Initial entries cover generator selections and warning indications,
+hydraulic pressures and selectors, engine/fuel indications, and RIO radar
+selectors/settings. Missing membership means unreviewed coverage, not absence
+of the control or system. Input definitions remain non-executable metadata.
+
+For those keys, reconstruction supplies potential units, interpretation and
+reviewed selector labels only when the loaded address/type/mask/shift/domain
+matches the corresponding profile output. All other output identities remain
+present and uninterpreted. This projection does not bypass live reconstruction
+qualification, infer physical quantities from raw fractions, or establish
+operational health from a selected control. The metadata revision covers both
+loaded definitions and reviewed semantics. Catalog instances retain bounded
+pages and opaque cursor identities; replacement expires their continuations.
+
+The [Core–Rio protocol](../ipc/core-rio.md#qualified-read-only-cockpit-catalog)
+owns endpoint behavior; the [catalog schema](../../contracts/cockpit-catalog.schema.json)
+owns wire shape. Adapter tests compare curated coverage and semantics against
+the bundled catalog and reconstruction evidence, including added, input-only
+and drifted outputs. Core tests check row/UTF-8 limits and cursor replacement;
+API tests exercise the production router with authentication and a runtime that
+rejects any command-dispatch attempt.

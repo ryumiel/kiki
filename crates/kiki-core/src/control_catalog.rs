@@ -2,6 +2,10 @@
 
 /// A catalog that recognizes control identifiers and can read their current values.
 pub trait ControlCatalog: Send + Sync {
+    /// Optional immutable read-only metadata, independent of subscription values.
+    fn cockpit_metadata(&self) -> Option<std::sync::Arc<crate::cockpit_metadata::CockpitCatalog>> {
+        None
+    }
     /// Returns whether the catalog recognizes `id`, including input-only controls.
     fn contains(&self, id: &str) -> bool;
 

@@ -540,3 +540,41 @@ OpenAI credentials and media stay outside this control path. Portable loopback t
 local process/protocol behavior only. Windows offline IPC smoke and the stronger manual
 qualification are described in [CI smoke coverage](../ci/pipeline-architecture.md#isolated-ipc-smoke-qualification);
 they do not qualify normal app/CLI bootstrap, devices, LAN, firewall, or real-network use.
+
+## Qualified read-only cockpit catalog
+
+`GET /v1/context/catalog` serves the immutable metadata projection described by
+[the catalog schema](../../contracts/cockpit-catalog.schema.json), including its
+request definition. It uses the HTTP API's existing bearer-token middleware and
+deny-all CORS policy. It never calls action validation or command dispatch.
+
+A first request supplies the aircraft ID and may omit the profile revision to
+discover the current catalog. Subsequent pages supply that returned revision and
+the opaque cursor verbatim. Pages contain complete rows in stable identifier and
+output-index order, bounded to 64 entries and 65,536 serialized UTF-8 bytes,
+including the envelope. Consumers keep the catalog outside the model prompt.
+The profile revision is a deterministic, non-security cache identity covering
+loaded definitions, the reviewed mapping and reconstruction profile/semantics.
+Catalog replacement invalidates every old cursor, including replacement by an
+identical profile. A continuation never silently switches revisions.
+
+Aircraft/profile mismatch or a stale/unknown cursor returns HTTP 409 with
+`profile_changed` and no controls. Malformed, unknown, oversized or empty query
+parameters return HTTP 400 with `invalid_request`; a cursor without its profile
+revision is invalid. A missing or unsupported configured catalog returns
+`unavailable`/`unsupported`, with no controls or cursor. This catalog endpoint
+alone does not advertise the complete context protocol or imply availability of
+mission-bound query endpoints.
+
+Each output retains its own identity; a null output index represents an
+input-only control whose reading is unavailable. Reviewed systems and seats come
+from [the aircraft metadata map](../../contracts/aircraft/f-14/cockpit-metadata.json),
+not DCS-BIOS categories. Unreviewed entries retain their BIOS descriptions,
+empty reviewed system membership and no interpretation. Their `shared` seat is
+a catalog-wide fallback, not evidence that a control exists in both cockpits.
+
+Metadata describes potential interpretation, not a current reading. A reviewed
+numeric unit or enum label is exposed only for the matching loaded output
+specification. Extra or drifted outputs remain uninterpreted. Actual readings
+still require the reconstruction source, aircraft, receipt and validity gates;
+selected positions and warning lamps do not establish operational system health.

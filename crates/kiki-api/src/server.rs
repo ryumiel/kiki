@@ -199,6 +199,7 @@ pub async fn serve_http_listener(
         .route("/v1/subscriptions", post(subscriptions_handler))
         .route("/v1/command", post(command_handler))
         .route("/v1/capabilities", get(capabilities_handler))
+        .route("/v1/context/catalog", get(cockpit_catalog_handler))
         .route("/v1/transcripts", get(transcripts_handler))
         .route("/v1/briefing", get(briefing_handler))
         .route("/v1/debug/metrics", get(debug_metrics_handler));
@@ -226,6 +227,45 @@ pub async fn serve_http_listener(
     if let Err(e) = server.await {
         error!("Server error: {}", e);
     }
+}
+
+async fn cockpit_catalog_handler(
+    State(state): State<HttpServerState>,
+    query: Result<
+        Query<kiki_core::cockpit_metadata::CockpitCatalogRequest>,
+        axum::extract::rejection::QueryRejection,
+    >,
+) -> (
+    StatusCode,
+    Json<kiki_core::cockpit_metadata::CockpitCatalogPage>,
+) {
+    use kiki_core::cockpit_metadata::{CatalogError, CatalogStatus, CockpitCatalogPage};
+    let Ok(Query(query)) = query else {
+        let mut page = CockpitCatalogPage::unavailable();
+        page.status = CatalogStatus::Error;
+        page.error = Some(CatalogError::InvalidRequest);
+        return (StatusCode::BAD_REQUEST, Json(page));
+    };
+    if !query.is_valid() {
+        let mut page = CockpitCatalogPage::unavailable();
+        page.status = CatalogStatus::Error;
+        page.error = Some(CatalogError::InvalidRequest);
+        return (StatusCode::BAD_REQUEST, Json(page));
+    }
+    let Some(catalog) = state.stream_broadcaster.cockpit_metadata() else {
+        return (StatusCode::OK, Json(CockpitCatalogPage::unavailable()));
+    };
+    let page = catalog.page(
+        &query.aircraft_id,
+        query.profile_revision.as_deref(),
+        query.cursor.as_deref(),
+    );
+    let status = match page.error {
+        Some(CatalogError::InvalidRequest) => StatusCode::BAD_REQUEST,
+        Some(CatalogError::ProfileChanged) => StatusCode::CONFLICT,
+        _ => StatusCode::OK,
+    };
+    (status, Json(page))
 }
 
 async fn health_handler(State(state): State<HttpServerState>) -> Json<Value> {
@@ -1063,6 +1103,100 @@ mod tests {
         ) -> Vec<kiki_core::intents::capabilities::CallabilityEntry> {
             vec![]
         }
+    }
+
+    #[tokio::test]
+    async fn cockpit_metadata_production_route_is_authenticated_bounded_and_read_only() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        struct NoCommands;
+        impl crate::runtime_trait::ApiRuntime for NoCommands {
+            fn process_tool_request(
+                &mut self,
+                _: &kiki_core::world_model_types::ToolValidationContext,
+                _: kiki_core::contracts::ToolRequest,
+            ) -> kiki_core::contracts::ToolResponse {
+                panic!("metadata must not execute a command")
+            }
+            fn resolve_capabilities(
+                &self,
+                _: &kiki_core::world_model_types::ToolValidationContext,
+                _: Option<RecipientClass>,
+            ) -> Vec<CallabilityEntry> {
+                panic!("metadata must not resolve action capabilities")
+            }
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../third_party/dcs-bios/Scripts/DCS-BIOS/doc/json");
+        let controls = kiki_dcs::dcs_bios::load_aircraft_controls("F-14B", &root).unwrap();
+        let (shutdown, stop) = broadcast::channel(1);
+        let server = tokio::spawn(serve_http_listener(
+            listener,
+            Arc::new(RwLock::new(NoCommands)),
+            Arc::new(RwLock::new(WorldModel::default())),
+            StreamBroadcaster::new(
+                Box::new(DcsBiosParser::new()),
+                "F-14B".into(),
+                Box::new(DcsControlCatalog::for_aircraft("F-14B", controls)),
+            ),
+            Arc::new(AtomicBool::new(false)),
+            stop,
+            Some(Arc::from("test-secret")),
+        ));
+        for (path, authorized, status) in [
+            ("/v1/context/catalog?aircraft_id=F-14B", false, "401"),
+            ("/v1/context/catalog?aircraft_id=F-14B", true, "200"),
+            (
+                "/v1/context/catalog?aircraft_id=F-14B&profile_revision=old",
+                true,
+                "409",
+            ),
+            ("/v1/context/catalog?aircraft_id=F-14A", true, "409"),
+            (
+                "/v1/context/catalog?aircraft_id=F-14B&command=press",
+                true,
+                "400",
+            ),
+            ("/v1/context/catalog", true, "400"),
+        ] {
+            let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let auth = if authorized {
+                "Authorization: Bearer test-secret\r\n"
+            } else {
+                ""
+            };
+            client.write_all(format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n{auth}Origin: https://example.invalid\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+            let mut response = String::new();
+            tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                client.read_to_string(&mut response),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert!(
+                response.starts_with(&format!("HTTP/1.1 {status}")),
+                "{path}: {response}"
+            );
+            let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+            assert!(!headers
+                .to_lowercase()
+                .contains("access-control-allow-origin"));
+            if authorized {
+                assert!(body.len() <= kiki_core::cockpit_metadata::CATALOG_MAX_BYTES);
+                let page: kiki_core::cockpit_metadata::CockpitCatalogPage =
+                    serde_json::from_str(body).unwrap();
+                if status == "200" {
+                    assert_eq!(page.controls.len(), 64);
+                    assert!(page.next_cursor.is_some());
+                } else {
+                    assert!(page.controls.is_empty());
+                }
+            }
+        }
+        shutdown.send(()).unwrap();
+        server.await.unwrap();
     }
 
     #[tokio::test]
