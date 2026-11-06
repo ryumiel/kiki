@@ -860,12 +860,13 @@ export class CoreStateClient {
                 const { frame, sequence } = entry;
                 // Every buffered synchronization status is represented by this
                 // snapshot; replay only ordinary statuses and newer state.
+                // Applied lane progress does not expand snapshot coverage.
                 if (
                   frame.type === "event" ||
                   (frame.type === "status" &&
                     !isSourceHealthStatus(frame) &&
                     frame.payload.kind !== "resync_required") ||
-                  (frame.snapshot_seq ?? 0) > this.state.revision
+                  (frame.snapshot_seq ?? 0) > snapshotRevision
                 )
                   this.handleFrame(frame);
                 // Older state frames are already represented by the snapshot;

@@ -901,6 +901,84 @@ describe("CoreStateClient fatal error classification", () => {
     const prompt = (h: HttpHarness) =>
       buildStateContextPrompt(h.client.getState());
 
+    it.each([
+      [11, "new"],
+      [10, "baseline"],
+    ] as const)("reconciles comms revision %i against the accepted snapshot", (commsRevision, expectedTheatre) => {
+      const h = installHttpHarness();
+      const binding = {
+        core_instance_id: "core",
+        generation: 1,
+        mission_id: "mission",
+        player_revision: 1,
+      };
+      const context: ContextSnapshot = {
+        version: 1,
+        context_protocol: 1,
+        binding,
+        lifecycle: {
+          ...binding,
+          status: "active",
+          producer_epoch: "epoch",
+          reason: "confirmed",
+          reference_revision: 1,
+        },
+        observation_id: "core:1",
+        aircraft: null,
+        sources: [],
+        reference_revision: 1,
+      };
+      const baseline = current(10);
+      baseline.context = context;
+      baseline.lua = { altitude_ft: 100 };
+      baseline.comms = {
+        mission: { theatre: "baseline" },
+        player: {},
+        radios: [],
+        recipients: {},
+      };
+      const updates: string[] = [];
+      h.client.onStateChanged((state) =>
+        updates.push(
+          `${state.lua.altitude_ft}:${state.comms?.mission?.theatre}`,
+        ),
+      );
+      h.client.connect();
+      const stream = h.fireResponse(200);
+      send(stream, {
+        ...lifecycle(1, 11),
+        type: "telemetry",
+        binding,
+        payload: { ...defaultPayload(), lua: { altitude_ft: 200 } },
+      });
+      send(stream, {
+        ...lifecycle(2, commsRevision),
+        type: "state",
+        binding,
+        payload: {
+          kind: "comms",
+          comms: {
+            mission: { theatre: "new" },
+            player: {},
+            radios: [],
+            recipients: {},
+          },
+        },
+      });
+      snapshot(h, baseline);
+      expect(updates).toContain("200:baseline");
+      expect(updates).toContain(`200:${expectedTheatre}`);
+      if (commsRevision === 11)
+        expect(updates.indexOf("200:baseline")).toBeLessThan(
+          updates.indexOf("200:new"),
+        );
+      expect(h.client.getState().lua.altitude_ft).toBe(200);
+      expect(h.client.getState().comms?.mission?.theatre).toBe(expectedTheatre);
+      expect(h.client.isSynchronized()).toBe(true);
+      expect(fetchCount()).toBe(1);
+      h.client.disconnect();
+    });
+
     it("rejects delayed HTTP baselines before an observed same-Binding reference barrier", () => {
       const h = installHttpHarness();
       const binding = {
