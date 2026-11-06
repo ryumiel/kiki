@@ -1,0 +1,440 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "urn:kiki:dcs-producer",
+  "title": "DCS producer bridge messages",
+  "description": "Authoritative wire shapes for the version-1 Export loopback bridge. Validators must register kiki-dcs-identifier as a required UTF-8 byte-bound assertion. Runtime validation enforces challenge/role binding, ordered owner controls and issued observed-session registrations. Association describes Kiki capture under observed lifecycle boundaries, not guaranteed original opaque native-work provenance. NDJSON wire frames including newline are bounded to 65,536 bytes and per-peer unsent queues to 256 KiB.",
+  "oneOf": [
+    {
+      "$ref": "#/definitions/peer_hello"
+    },
+    {
+      "$ref": "#/definitions/peer_welcome"
+    },
+    {
+      "$ref": "#/definitions/producer_envelope"
+    },
+    {
+      "$ref": "#/definitions/owner_update"
+    }
+  ],
+  "definitions": {
+    "identifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "format": "kiki-dcs-identifier",
+      "description": "Nonempty opaque identifier, at most 128 UTF-8 bytes. The required format asserts the byte bound; content alone cannot prove identity, entropy or freshness."
+    },
+    "counter": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "registration": {
+      "type": "object",
+      "properties": {
+        "registration_id": {
+          "$ref": "#/definitions/identifier"
+        },
+        "producer_id": {
+          "$ref": "#/definitions/identifier"
+        },
+        "stream_id": {
+          "$ref": "#/definitions/identifier"
+        },
+        "epoch": {
+          "$ref": "#/definitions/identifier"
+        },
+        "player_epoch": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/identifier"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "registration_id",
+        "producer_id",
+        "stream_id",
+        "epoch",
+        "player_epoch"
+      ],
+      "additionalProperties": false
+    },
+    "lifecycle": {
+      "type": "object",
+      "properties": {
+        "phase": {
+          "enum": ["active", "ended"]
+        },
+        "lifecycle_sequence": {
+          "$ref": "#/definitions/counter"
+        }
+      },
+      "required": ["phase", "lifecycle_sequence"],
+      "additionalProperties": false
+    },
+    "owner_snapshot": {
+      "type": "object",
+      "properties": {
+        "owner_control_sequence": {
+          "$ref": "#/definitions/counter"
+        },
+        "epoch": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/identifier"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "player_epoch": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/identifier"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "registrations": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/definitions/registration"
+          }
+        }
+      },
+      "required": [
+        "owner_control_sequence",
+        "epoch",
+        "player_epoch",
+        "registrations"
+      ],
+      "additionalProperties": false
+    },
+    "peer_hello": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "integer",
+          "const": 1
+        },
+        "role": {
+          "enum": ["core", "radio_panel"]
+        },
+        "challenge": {
+          "$ref": "#/definitions/identifier"
+        },
+        "producer_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/identifier"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stream_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/identifier"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["protocol", "role", "challenge", "producer_id", "stream_id"],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "role": {
+                "const": "core"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "producer_id": {
+                "type": "null"
+              },
+              "stream_id": {
+                "type": "null"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "producer_id": {
+                "$ref": "#/definitions/identifier"
+              },
+              "stream_id": {
+                "$ref": "#/definitions/identifier"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "peer_welcome": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "integer",
+          "const": 1
+        },
+        "challenge": {
+          "$ref": "#/definitions/identifier"
+        },
+        "registration_id": {
+          "$ref": "#/definitions/identifier"
+        },
+        "phase": {
+          "enum": ["active", "ended", "unknown"]
+        },
+        "epoch": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/identifier"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "player_epoch": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/identifier"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lifecycle_sequence": {
+          "$ref": "#/definitions/counter"
+        },
+        "owner_snapshot": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/owner_snapshot"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "protocol",
+        "challenge",
+        "registration_id",
+        "phase",
+        "epoch",
+        "player_epoch",
+        "lifecycle_sequence",
+        "owner_snapshot"
+      ],
+      "additionalProperties": false
+    },
+    "producer_envelope": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "integer",
+          "const": 1
+        },
+        "producer_id": {
+          "$ref": "#/definitions/identifier"
+        },
+        "epoch": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/identifier"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stream_id": {
+          "$ref": "#/definitions/identifier"
+        },
+        "sequence": {
+          "$ref": "#/definitions/counter"
+        },
+        "player_epoch": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/identifier"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "frame_id": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/identifier"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "enum": ["lifecycle", "state", "radio", "references"]
+        },
+        "payload": {
+          "type": "object"
+        },
+        "registration_id": {
+          "$ref": "#/definitions/identifier"
+        }
+      },
+      "required": [
+        "protocol",
+        "producer_id",
+        "epoch",
+        "stream_id",
+        "sequence",
+        "player_epoch",
+        "frame_id",
+        "kind",
+        "payload"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "state"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "frame_id": {
+                "$ref": "#/definitions/identifier"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "enum": ["lifecycle", "radio"]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "frame_id": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "lifecycle"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "#/definitions/lifecycle"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "owner_update": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "integer",
+          "const": 1
+        },
+        "owner_control_sequence": {
+          "$ref": "#/definitions/counter"
+        },
+        "update": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "registration_issued"
+                },
+                "registration": {
+                  "$ref": "#/definitions/registration"
+                }
+              },
+              "required": ["kind", "registration"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "registration_revoked"
+                },
+                "registration": {
+                  "$ref": "#/definitions/registration"
+                }
+              },
+              "required": ["kind", "registration"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "const": "player_binding_changed"
+                },
+                "epoch": {
+                  "$ref": "#/definitions/identifier"
+                },
+                "player_epoch": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/definitions/identifier"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": ["kind", "epoch", "player_epoch"],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": ["protocol", "owner_control_sequence", "update"],
+      "additionalProperties": false
+    }
+  }
+}

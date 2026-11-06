@@ -21,6 +21,19 @@ Tauri UI DTOs, separate from native-client protocol messages.
 
 ### Consumer-facing data contracts
 
+[`dcs-producer.schema.json`](dcs-producer.schema.json) owns the version-1
+Export bridge handshake, producer envelope and owner registration/control
+shapes. Its `kiki-dcs-identifier` format is a required assertion of the
+128-UTF-8-byte identifier bound; validators must register it rather than ignore
+unknown formats. `kiki-dcs::producer` implements the wire codec and owner-channel
+admission primitives, with schema/codec and transport-boundary tests in
+`crates/kiki-dcs/tests/producer_bridge.rs`. There is no TypeScript mirror: the
+defined bridge endpoints are Lua/Rust, with no Rio/web consumer. Export/panel
+producers and the Lua adapter use observed-session registrations, capture/frame
+metadata and typed admission. This is not a guarantee of original opaque native
+callback provenance. See the
+[integration transition](../docs/ipc/vaicom-dcs-udp.md#producer-bridge-transition).
+
 Authoritative artifact: the JSON Schema or data file in this directory. Members: every `*.schema.json` at this level, every schema under `schemas/`, the intent catalog and grammar data under `intents/` other than the `_example.json` template (see [intents/README.md](intents/README.md)), per-aircraft definitions under `aircraft/`, terrain data under `terrain/`, and the data files `checklists.json`, `blocked-reasons.json`, `intent-export-metadata.json`, `intent-ux.json`, `tool-contract.json`, and `rio-audio-output-v1.json`. Where a schema and a data file are paired (`checklists`, `intent-ux`, `fallback-audio`), the schema is authoritative for the shape and the data file for the content; Rio's `validate:contracts` checks each pair. Generated Rust and TypeScript enums and types come from `scripts/codegen/` and are build outputs. Where a Rust type also implements one of these shapes, the schema is the contract and the Rust type conforms to it.
 
 Generated control and state wire versions have four independent owners: [`tool-contract.json`](tool-contract.json)

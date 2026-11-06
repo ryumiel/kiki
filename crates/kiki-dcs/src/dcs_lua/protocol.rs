@@ -67,11 +67,22 @@ pub struct DcsResponse {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DcsEvent {
+    /// Validated owner-channel output, never accepted through legacy JSON.
+    #[serde(skip_deserializing)]
+    Producer(Box<crate::producer::ProducerEvent>),
     Hello(HelloPayload),
-    MissionChange { payload: MissionChangePayload },
-    SimulationStop { payload: serde_json::Value },
-    Message { payload: MessagePayload },
-    Telemetry { payload: Box<TelemetryPayload> },
+    MissionChange {
+        payload: MissionChangePayload,
+    },
+    SimulationStop {
+        payload: serde_json::Value,
+    },
+    Message {
+        payload: MessagePayload,
+    },
+    Telemetry {
+        payload: Box<TelemetryPayload>,
+    },
     Response(DcsResponse),
 }
 

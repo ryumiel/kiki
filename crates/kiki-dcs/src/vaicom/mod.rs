@@ -34,6 +34,18 @@ pub const VAICOM_DEFAULT_PORT: u16 = 33491;
 pub const VAICOM_STATE_PORT: u16 = 33492;
 pub const VAICOM_EVENTS_PORT: u16 = 44111;
 
+/// Compatibility UDP has no owner authority. Version-marked traffic must use
+/// the challenged bridge and cannot become a permissive legacy DTO.
+pub(crate) fn parse_legacy_packet<T: serde::de::DeserializeOwned>(
+    bytes: &[u8],
+) -> Result<Option<T>, serde_json::Error> {
+    let value: serde_json::Value = serde_json::from_slice(bytes)?;
+    if value.get("protocol").is_some() {
+        return Ok(None);
+    }
+    serde_json::from_value(value).map(Some)
+}
+
 /// Mission lifecycle events parsed from VAICOM beacons
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MissionLifecycleEvent {

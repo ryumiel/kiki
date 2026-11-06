@@ -277,6 +277,63 @@ Radio message events emitted by `RadioCommandDialogsPanel.lua`. There are two pa
 }
 ```
 
+## Producer Bridge Transition
+
+The [producer schema](../../contracts/dcs-producer.schema.json) owns the role
+handshake, capture envelope and ordered owner-control shapes. Export serves
+separate Core/panel sockets on loopback. Core sends a fresh UUID challenge on
+each connection and validates its echoed welcome/snapshot; panel welcomes have
+a null owner snapshot. Missing nullable fields and unknown wire fields are
+rejected. A gapped owner-control sequence or owner loss withdraws local authority.
+
+An observed `LuaExportStart` establishes a session. The first Core UUID can seed
+ordinary owner-local session/registration IDs; reconnect preserves the surviving
+session, while observed stop/start changes it. A duplicate active start is
+idempotent. Unexpected replacement is unknown until supported start evidence.
+No simulator RNG or persistent panel-counter custody is required. A well-formed
+peer without usable observed binding receives an unknown/null welcome.
+
+The panel opens `kiki_panel_radio` and `kiki_panel_state` producer streams.
+Registrations are captured by callbacks/collections, never read from a newest-
+token global at Core ingress. State captures carry an observed player token and
+reserve a frame identity before collection. Radio uses null player association
+and survives seat-only cockpit invalidation. Actual producer teardown/socket
+loss revokes that source; recovery uses a fresh registration in the same session.
+
+Versioned captures travel panel → Export → Core on the existing TCP bridge.
+Export queues issuance/revocation before their data on the same Core connection,
+so UDP/control arrival races cannot create authority. Only exact issued session,
+registration, producer, stream and player tuples are admitted. Raw legacy UDP
+and the legacy telemetry view remain available for compatibility, with no new
+association inferred. Protocol-marked UDP is rejected by those legacy parsers.
+
+`ProducerSession` uses a 1,024-sequence window per issued registration. Reordering
+is accepted once; duplicates/too-old values are rejected and gaps remain explicit.
+Eleven state chunks join only within identical registration/session/stream/player/
+frame identity and consistent capture sequence. Old/incomplete/mixed frames cannot
+complete a newer collection. Reference fields currently travel in these validated
+state chunks; a standalone reference payload requires its owning codec.
+
+`DcsEvent::Producer` exposes validated snapshots, controls, lifecycle, captures
+and coverage/loss events to downstream consumers. It cannot be injected as a
+legacy JSON event. The mission reducer and radio ledger own subsequent Core
+mission IDs, conversation/history publication, source-health and final action
+guards; the bridge does not silently turn compatibility data into that context.
+
+Each newline-delimited frame is at most 65,536 UTF-8 wire bytes, including newline.
+Queues retain at most 256 KiB of unsent bytes per peer and exact partial offsets.
+Coalesced reads/writes preserve individual frame bounds. At most 66 sockets and
+64 active registrations are retained. Export and panel perform bounded nonblocking
+I/O per frame; observed stop makes one bounded best-effort end-message drain,
+then closes peers. Slow/full/invalid peers and consumer backpressure close the
+connection. Missing end delivery still withdraws admission through owner loss.
+
+Association means capture under Kiki's observed lifecycle. Opaque native queued
+work may lack original occurrence/seat evidence. Keep that limitation and unknown
+audience explicit; do not claim hearing, acknowledgement or current clearance.
+Perfect native queue attribution is not an acceptance prerequisite. See the
+[manual recording procedure](../tools/vaicom-live-test.md#producer-association-recording).
+
 ## Verification Commands
 
 Check if ports are in use:

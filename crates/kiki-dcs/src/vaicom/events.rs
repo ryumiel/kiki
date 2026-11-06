@@ -34,7 +34,7 @@ impl VaicomEventListener {
                         bind_addr: addr.clone(),
                         source,
                     })?;
-            if let Ok(event) = serde_json::from_slice::<RadioEvent>(&buf[..len]) {
+            if let Ok(Some(event)) = super::parse_legacy_packet::<RadioEvent>(&buf[..len]) {
                 if event.domsg {
                     if let Err(e) = self.sender.send(event).await {
                         warn!("Failed to send VAICOM event: {}", e);
@@ -66,5 +66,31 @@ mod tests {
         assert_eq!(event.text, "Message text");
         assert_eq!(event.sender.id, 123);
         assert_eq!(event.receiver.id, 456);
+    }
+
+    #[test]
+    fn protocol_markers_cannot_bypass_the_owner_through_legacy_udp() {
+        for version in [serde_json::json!(1), serde_json::Value::Null] {
+            let radio = serde_json::json!({"protocol":version,"domsg":true,"text":"untrusted"});
+            assert!(super::super::parse_legacy_packet::<RadioEvent>(
+                &serde_json::to_vec(&radio).unwrap()
+            )
+            .unwrap()
+            .is_none());
+            let chunk = serde_json::json!({"protocol":version,"cid":11,"client":"VAICOMPRO"});
+            assert!(
+                super::super::parse_legacy_packet::<crate::vaicom::protocol::StateChunk>(
+                    &serde_json::to_vec(&chunk).unwrap()
+                )
+                .unwrap()
+                .is_none()
+            );
+        }
+        assert!(
+            super::super::parse_legacy_packet::<RadioEvent>(br#"{"domsg":true,"text":"legacy"}"#)
+                .unwrap()
+                .unwrap()
+                .domsg
+        );
     }
 }

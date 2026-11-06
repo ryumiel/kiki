@@ -18,3 +18,45 @@ The Core connects as a client to a DCS-hosted TCP server (default: `127.0.0.1:44
 
 ## Failure Modes & Observability
 - **Connection Loss**: Core detects socket closure and marks `dcs_lua` source as disconnected in `UnifiedState`.
+
+## Observed producer sessions
+
+[`crate::producer`](../producer.rs) implements the
+[producer contract](../../../../contracts/dcs-producer.schema.json), bounded wire
+queues/framing and one-use Core handshakes. `DcsLuaClient` validates the matching
+snapshot and ordered controls, then `ProducerSession` admits only issued tuples.
+Panel capture data is relayed through the owner connection after its issuance
+updates, avoiding a race between independent control and UDP data arrivals.
+
+`DcsEvent::Producer` carries typed control/lifecycle/capture/coverage events for
+downstream mission reduction. It cannot be injected through legacy JSON.
+Existing telemetry and UDP views remain explicitly unassociated compatibility
+paths. A protocol-marked packet never falls back to those permissive parsers.
+
+Producer integer fields retain their raw JSON tokens until BigDecimal parses
+them exactly. The adapter accepts integral decimal/exponent forms and rejects
+fractions, negative nonzero values and values above the safe counter bound.
+Digit-count/scale checks bound rescaling before integer tests or conversion.
+Exact zero remains valid beyond the library's scale range by parsing its
+coefficient separately. Only BigDecimal's `std` feature is enabled; legacy JSON
+number parsing retains its existing behavior.
+
+Capture deduplication is scoped to the issued registration, using a 1,024-sequence
+window. At most one eleven-chunk frame per registered stream is assembled; mixed,
+old and malformed chunks cannot complete a new frame. Revocation discards partial
+assembly. Owner loss/gaps withdraw local admission. Core mission IDs, conversation
+history and final action dispatch remain downstream lifecycle responsibilities.
+
+The client requires an event channel with at least two slots: one for normal
+events and one reserved before admission for terminal owner loss. The constructor
+asserts this minimum immediately. Consumer backpressure can close a connection
+without losing that ordered notification. A drop guard invalidates its writer and
+reports loss even when the client future is cancelled. The writer runs as a
+scoped future, so cancellation also releases the socket instead of detaching a
+task.
+Closing the event receiver stops the connection and reconnect loop even when
+the peer is idle, releasing the reserved capacity so the receiver can finish
+draining.
+
+Observed session association is not guaranteed original native work-item
+provenance. Radio can remain mission-scoped with unknown seat/audience.

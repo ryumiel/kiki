@@ -308,7 +308,7 @@ Simulation and network callbacks:
 | `onPlayerDisconnect(id, err_code)` | none | Never called for the local player id. |
 | `onPlayerStart(id)` | none | Remote player entered simulation. |
 | `onPlayerStop(id)` | none | Remote player left simulation. |
-| `onPlayerChangeSlot(id)` | none | Remote player changed slot. |
+| `onPlayerChangeSlot(id)` | none | Player successfully changed slot. The vendor reference does not exclude the local player; local same-aircraft seat coverage and radio ordering still need proof. |
 | `onPlayerTryConnect(addr, name, ucid, playerID)` | `true` or `false, reason` | Direct network callback. Return breaks the hook chain. |
 | `onPlayerTrySendChat(playerID, msg, to)` | filtered message string | Returning `''` drops the message. Returning `nil` continues the chain. |
 | `onPlayerTryChangeSlot(playerID, side, slotID)` | `true` or `false` | Direct network callback. |
@@ -750,6 +750,16 @@ Structured returns:
 ```
 
 ### Kiki-observed exports beyond the 2.9.24.20232 local snapshot comment block
+
+Newer installed DCS 2.9.31.29434 `Scripts/Export.lua` and the
+[DCS 2.9.30 scripting notes](https://www.digitalcombatsimulator.com/en/news/changelog/release/2.9.30.28536/)
+document `LoGetPlayerSeat()` as the active zero-based multicrew seat, requiring
+ownship export permission. Hook/UI access uses the `Export` namespace under the
+vendor control API. Check function availability, explicit permission, call
+success and a nonnegative integer result; missing or restricted access is
+unknown, never seat zero. This is a current-seat snapshot, not a change-event
+ordering or queued-message provenance guarantee. The legacy cockpit `SEAT`
+parameter appears in AH-64-specific radio selection and is not an F-14 fallback.
 
 The current Kiki export script uses a few `Lo*` calls that are either newer than the 2.9.24.20232 local snapshot comment block or documented differently there.
 

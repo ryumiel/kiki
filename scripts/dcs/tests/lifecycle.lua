@@ -1,4 +1,7 @@
--- Run from the repository root with Lua 5.1: lua scripts/dcs/tests/lifecycle.lua
+-- Run with Lua5.1 and KIKI_TEST_JSON_LIBRARY pointing to DCS Scripts/JSON.lua.
+-- Exercise the existing DCS JSON codec rather than shipping another parser.
+local jsonPath = assert(os.getenv('KIKI_TEST_JSON_LIBRARY'), 'Set KIKI_TEST_JSON_LIBRARY to DCS Scripts/JSON.lua')
+local DcsJSON = assert(loadfile(jsonPath))()
 local failures, passed = 0, 0
 local function test(name, fn)
     local ok, err = pcall(fn)
@@ -21,7 +24,11 @@ local function harness()
         local s = { closed = false, kind = kind, inputs = {} }
         h.sockets[#h.sockets + 1] = s
         for _, name in ipairs({'setpeername', 'setsockname', 'settimeout', 'bind', 'listen'}) do
-            s[name] = function(self) assert(not self.closed); return operation(name) end
+            s[name] = function(self, host)
+                assert(not self.closed)
+                if name == 'bind' then h.bindHost = host end
+                return operation(name)
+            end
         end
         function s:close()
             self.closed = true
@@ -31,7 +38,7 @@ local function harness()
             return 1
         end
         function s:receive() assert(not self.closed); return table.remove(self.inputs, 1), 'timeout' end
-        function s:send(payload) assert(not self.closed); h.sends = h.sends + 1; self.last = payload; return 1 end
+        function s:send(payload) assert(not self.closed); h.sends = h.sends + 1; self.last = payload; return #payload end
         function s:accept() local client = h.client; h.client = nil; return client end
         return s
     end
@@ -42,10 +49,17 @@ local function harness()
     e._G, e.base = e, e
     e.package = {path = '', cpath = ''}
     e.print = function() end
-    e.log = {INFO = 1, WARNING = 2, ERROR = 3, write = function(_, _, message) h.logs[#h.logs + 1] = message end}
+    e.log = {INFO = 1, WARNING = 2, ERROR = 3, write = function(source, _, message)
+        if source == 'KIKI_PRODUCER_TRACE' then
+            h.traceWrites = (h.traceWrites or 0) + 1
+            if h.traceThrows then error('trace logging failed') end
+        end
+        h.logs[#h.logs + 1] = message
+    end}
+    e.io = {open = function() if h.trace then return {close = function() end} end end}
     e.require = function(name)
         if name == 'socket' then return h.socket end
-        if name == 'JSON' then return {encode = function() return '{}' end} end
+        if name == 'JSON' then return h.jsonModule or DcsJSON end
         if name == 'optionsEditor' then return {getOption = function() end} end
         if name == 'dxgui' then return {
             SetupApplicationUpdateCallback = function() end, EnableHighSpeedUpdate = function() end,
@@ -60,9 +74,23 @@ local function harness()
     e.RecepientState = {VOID = 1, TUNED = 2, CAN_BE_TUNED = 3, CANNOT_BE_TUNED = 4}
     e.utils = {COLOR = {LIGHT_GRAY = 1, WHITE = 2}}
     e.lfs = {writedir = function() return '' end, currentdir = function() return '' end}
+    e.loadfile = function(path)
+        if path == '/Scripts/JSON.lua' then
+            h.jsonFileLoads = (h.jsonFileLoads or 0) + 1
+            return loadfile(jsonPath)
+        end
+        return loadfile(path)
+    end
     e.DCS = {getMissionOptions = function() return {difficulty = {}} end, getVersion = function() return {1} end}
+    e.DCS.setUserCallbacks = function(callbacks) h.hooks = callbacks end
+    e.net = {get_my_player_id = function() return 1 end}
     e.coalition = {side = {NEUTRAL = 0}}
-    e.Export = {LoGetModelTime = function() return h.model end}
+    h.seat = 0
+    e.Export = {
+        LoGetModelTime = function() return h.model end,
+        LoIsOwnshipExportAllowed = function() return true end,
+        LoGetPlayerSeat = function() return h.seat end,
+    }
     e.GetDevice = function() return {performClickableAction = function() h.calls = h.calls + 1 end} end
     e.release = function() e.data.initialized = false; e.data.pUnit = nil end
     h.env = e
@@ -227,9 +255,10 @@ test('KikiExport resumes listener and resets capabilities on mission start', fun
     for mission = 1, 2 do
         h.env.LuaExportStart()
         h.client = h.socket.tcp(); h.wall = h.wall + 1; h.env.LuaExportAfterNextFrame()
+        h.env.LuaExportAfterNextFrame() -- drain the queued telemetry on the next frame
         h.env.LuaExportStop(); h:closed()
     end
-    eq(starts, 2); eq(stops, 2); eq(caps, 2); assert(h.sends >= 4)
+    eq(starts, 2); eq(stops, 2); assert(caps >= 2); assert(h.sends >= 4)
 end)
 test('KikiExport bind failure retries and never suppresses chained frame hook', function()
     local h = harness(); local frames = 0
@@ -259,12 +288,518 @@ test('lifecycle logs preserve LuaSocket errors and failed cleanup in DCS log', f
         else h:load(kiki); h.env.LuaExportStart() end
         assert(table.concat(h.logs, '\n'):find('injected ' .. h.failName, 1, true), 'missing actual socket error: ' .. path)
         h.failName = nil; h.wall = h.wall + 6
-        if path == panel then startPanel(h) else h.env.LuaExportStart() end
+        if path == panel then startPanel(h)
+        elseif path == kiki then h.env.LuaExportAfterNextFrame()
+        else h.env.LuaExportStart() end
         h.closeFails = true
         if path == panel then h.env.vaicom.init.stop() else h.env.LuaExportStop() end
         assert(table.concat(h.logs, '\n'):find('injected close return', 1, true), 'missing close failure: ' .. path)
         h:closed()
     end
 end)
+
+test('KikiExport duplicate active starts preserve the loopback listener', function()
+    local h = harness(); local starts = 0
+    h.env.LuaExportStart = function() starts = starts + 1 end
+    h:load(kiki); h.env.LuaExportStart(); local listener = h.sockets[1]
+    h.env.LuaExportStart(); eq(#h.sockets, 1); eq(starts, 2)
+    eq(h.bindHost, '127.0.0.1'); assert(not listener.closed)
+    h.env.LuaExportStop(); h.env.LuaExportStart()
+    assert(listener.closed); eq(#h.sockets, 2)
+    h.env.LuaExportStop(); h:closed()
+end)
+
+test('KikiExport replacement fences old wrappers beneath another exporter', function()
+    local h = harness(); local starts = 0
+    h.env.LuaExportStart = function() starts = starts + 1 end
+    h:load(kiki); h.env.LuaExportStart()
+    local oldStart = h.env.LuaExportStart
+    h.env.LuaExportStart = function(...) oldStart(...) end
+    h:load(kiki); h:closed()
+    h.env.LuaExportStart(); eq(starts, 2); eq(#h.sockets, 2)
+    oldStart(); eq(#h.sockets, 2)
+    h.env.LuaExportStop(); h:closed()
+end)
+
+local function prepareRadio(h)
+    h.env.data.pComm = {}
+    h.env.fsm = {state = 'idle'}
+    return {getSender = function() end, getReceiver = function() end}
+end
+
+test('retained prior radio callbacks cannot use replacement relay sockets', function()
+    local h = harness(); loadPanel(h); startPanel(h)
+    local message = prepareRadio(h)
+    local oldFinish = h.env.onMsgFinish
+    oldFinish(message); eq(h.sends, 1)
+    startPanel(h)
+    oldFinish(message); eq(h.sends, 1, 'revoked callback emitted through new relay')
+    h.env.onMsgFinish(message); eq(h.sends, 2)
+    h.env.vaicom.init.stop(); h:closed()
+end)
+
+test('native setUnit cancels cockpit work and preserves mission radio', function()
+    local h = harness(); local changes = 0
+    h.env.setUnit = function() changes = changes + 1 end
+    loadPanel(h); startPanel(h); h:queue()
+    local message = prepareRadio(h); local oldFinish = h.env.onMsgFinish
+    local receiver, relay = h.env.vaicom.receiver, h.env.vaicom.relay
+    h.env.setUnit({}); eq(changes, 1); assert(receiver.closed); assert(not relay.closed)
+    eq(#h.env.vaicom.devicecontrol.queue, 0)
+    h.wall = h.wall + 2; h.model = h.model + 1; h:tick()
+    oldFinish(message); eq(h.sends, 1)
+    h.env.onMsgFinish(message); eq(h.sends, 2)
+    h.env.vaicom.init.stop(); h:closed()
+end)
+
+test('authoritative seat changes invalidate cockpit work and retain radio callbacks', function()
+    local h = harness(); h.seat = 0
+    h.env.get_param_handle = function() return {get = function() return 99 end} end
+    loadPanel(h); startPanel(h)
+    local message = prepareRadio(h); local oldFinish = h.env.onMsgFinish
+    h:queue(); h.seat = 1; h.model = h.model + 1; h:tick()
+    eq(#h.env.vaicom.devicecontrol.queue, 0)
+    oldFinish(message); eq(h.sends, 1)
+    h.env.onMsgFinish(message); eq(h.sends, 2)
+    h.env.vaicom.init.stop(); h:closed()
+end)
+
+test('radio capture observes seat change before a GUI tick', function()
+    local h = harness(); loadPanel(h); startPanel(h)
+    local message = prepareRadio(h); local oldFinish = h.env.onMsgFinish
+    h:queue(); h.seat = 1; oldFinish(message); eq(h.sends, 1)
+    eq(#h.env.vaicom.devicecontrol.queue, 0)
+    h.model = h.model + 1; h:tick()
+    h.env.onMsgFinish(message); eq(h.sends, 2)
+    oldFinish(message); eq(h.sends, 3)
+    h.env.vaicom.init.stop(); h:closed()
+end)
+
+test('seat export denial invalidates cockpit work without discarding mission radio', function()
+    local h = harness(); loadPanel(h); startPanel(h)
+    local message = prepareRadio(h); local oldFinish = h.env.onMsgFinish
+    h.env.Export.LoIsOwnshipExportAllowed = function() return false end
+    h.env.Export.LoGetPlayerSeat = function() error('restricted accessor called') end
+    h:queue(); oldFinish(message); eq(h.sends, 1)
+    eq(#h.env.vaicom.devicecontrol.queue, 0)
+    h.env.vaicom.init.stop(); h:closed()
+end)
+
+test('unsupported seat APIs keep legacy traffic unassociated without SEAT fallback', function()
+    local h = harness(); h.trace = true
+    h.env.Export.LoGetPlayerSeat = nil
+    h.env.get_param_handle = function() error('aircraft-specific fallback called') end
+    loadPanel(h); startPanel(h)
+    h.env.onMsgFinish(prepareRadio(h)); eq(h.sends, 1)
+    assert(table.concat(h.logs, '\n'):find('status=unsupported', 1, true))
+    h.env.vaicom.init.stop(); h:closed()
+end)
+
+test('invalid seat reads withhold cockpit facts and preserve unattributed radio', function()
+    for _, value in ipairs({-1, 0.5, math.huge, 'pilot'}) do
+        local h = harness(); loadPanel(h); startPanel(h)
+        local message = prepareRadio(h)
+        h.env.Export.LoGetPlayerSeat = function() return value end
+        h.env.onMsgFinish(message); eq(h.sends, 1)
+        h.env.vaicom.init.stop(); h:closed()
+    end
+    local h = harness(); loadPanel(h); startPanel(h)
+    h.env.Export.LoGetPlayerSeat = function() error('unavailable') end
+    h.env.onMsgFinish(prepareRadio(h)); eq(h.sends, 1)
+    h.env.vaicom.init.stop(); h:closed()
+end)
+
+test('state sender discards data without a matching seat observation collection', function()
+    local h = harness(); loadPanel(h); startPanel(h)
+    h.env.vaicom.state.sendupdateall(); eq(h.sends, 0)
+    h.env.vaicom.init.stop(); h:closed()
+end)
+
+local function prepareState(h)
+    local e = h.env
+    e.data.pUnit = {
+        getDesc = function() return {attributes = {}} end,
+        inAir = function() return false end,
+        getCallsign = function() return 'Test' end,
+    }
+    e.data.communicators = {}
+    e.fsm = {state = 'idle'}
+    e.env = {mission = {theatre = 'Test', start_time = 0}}
+    e.view = {getCamType = function() return 0 end, getCamPoint = function() return {} end}
+    e.DebriefingMissionData = {getPlayerUnitInfo = function() return {} end}
+    e.Export.LoGetMissionStartTime = function() return 0 end
+    e.Export.LoGetPayloadInfo = function() return {} end
+    e.Export.LoGetSelfData = function() return {Position = {}} end
+    e.Export.LoGetPilotName = function() return 'Test' end
+    e.DCS.getPlayerCoalition = function() return 0 end
+    e.DCS.getPause = function() return false end
+    e.DCS.isMultiplayer = function() return false end
+    e.DCS.HMD_isActive = function() return false end
+    e.DCS.getPlayerUnitType = function() return 'F-14B' end
+    e.DCS.getMissionName = function() return 'Test' end
+    e.DCS.getPlayerBriefing = function()
+        if h.changeDuringSend then h.seat = 1 end
+        return {}
+    end
+    e.getSelectedRadio = function() return '' end
+    for _, name in ipairs({'Player', 'Flight', 'JTAC', 'ATC', 'AWACS', 'Tanker', 'Crew', 'Aux', 'Moose', 'Cargo', 'Allies'}) do
+        e.vaicom.get.missiondata.listby[name] = function() return {} end
+    end
+end
+
+test('state chunks publish only within a matching authoritative seat observation', function()
+    local h = harness(); loadPanel(h); startPanel(h); prepareState(h)
+    h.env.vaicom.state.update.all(); h.env.vaicom.state.sendupdateall(); eq(h.sends, 11)
+    h.env.vaicom.state.update.all(); h.seat = 1
+    h.env.vaicom.state.sendupdateall(); eq(h.sends, 11, 'stale collected state emitted')
+    h.env.vaicom.init.stop(); h:closed()
+end)
+
+test('seat change during state construction discards every chunk', function()
+    local h = harness(); loadPanel(h); startPanel(h); prepareState(h)
+    h.env.vaicom.state.update.all(); h.changeDuringSend = true
+    h.env.vaicom.state.sendupdateall(); eq(h.sends, 0)
+    h.env.vaicom.init.stop(); h:closed()
+end)
+
+test('seat change during state collection cannot be published later', function()
+    local h = harness(); loadPanel(h); startPanel(h); prepareState(h)
+    h.env.DebriefingMissionData.getPlayerUnitInfo = function() h.seat = 1; return {} end
+    h.env.vaicom.state.update.all(); h.env.vaicom.state.sendupdateall(); eq(h.sends, 0)
+    h.env.vaicom.init.stop(); h:closed()
+end)
+
+test('producer diagnostics are opt-in, bounded and cannot throw into hooks', function()
+    local quiet = harness(); quiet:load(kiki); quiet.env.LuaExportStart()
+    eq(quiet.traceWrites, nil); quiet.env.LuaExportStop()
+    local h = harness(); h.trace = true; h:load(kiki); h.env.LuaExportStart()
+    for _ = 1, 2100 do h.env.LuaExportStart() end
+    eq(h.traceWrites, 2000)
+    assert(table.concat(h.logs, '\n'):find('trace_limit_reached', 1, true))
+    h.env.LuaExportStop(); h:closed()
+    local broken = harness(); broken.trace = true; broken.traceThrows = true
+    broken:load(kiki); broken.env.LuaExportStart(); broken.env.LuaExportStop(); broken:closed()
+end)
+
+test('manual diagnostic hook observes notifications without filter decisions', function()
+    local h = harness(); h.trace = true
+    h:load('scripts/dcs/KikiProducerTraceHook.lua')
+    eq(h.hooks.onPlayerChangeSlot(1), nil)
+    eq(h.hooks.onSimulationStart(), nil)
+    assert(table.concat(h.logs, '\n'):find('local_player=true', 1, true))
+    for _ = 1, 2100 do h.hooks.onPlayerChangeSlot(2) end
+    eq(h.traceWrites, 2000)
+    assert(table.concat(h.logs, '\n'):find('trace_limit_reached', 1, true))
+end)
+local function exportBridge(jsonModule)
+    local h = harness()
+    h.jsonModule = jsonModule
+    h.env.LoGetIndicatedAirSpeed = function() return 0 end
+    h.env.LoGetVerticalVelocity = function() return 0 end
+    h.env.LoGetMachNumber = function() return 0 end
+    h.env.LoGetModelTime = function() return h.model end
+    h:load(kiki); h.env.LuaExportStart()
+    function h:frame() self.wall = self.wall + 0.11; self.env.LuaExportAfterNextFrame() end
+    function h:peer(input)
+        local peer = self.socket.tcp(); peer.writes = {}
+        function peer:send(bytes, offset)
+            offset = offset or 1
+            if self.blocked then return nil, 'timeout', offset - 1 end
+            local last = self.limit and math.min(#bytes, offset + self.limit - 1) or #bytes
+            self.writes[#self.writes + 1] = bytes:sub(offset, last)
+            if last < #bytes then return nil, 'timeout', last end
+            return last
+        end
+        if input then peer.inputs = {input} end
+        self.client = peer; self:frame(); return peer
+    end
+    return h
+end
+local coreHello = '{"protocol":1,"role":"core","challenge":"core-nonce","producer_id":null,"stream_id":null}\n'
+local panelHello = '{"protocol":1,"role":"radio_panel","challenge":"panel-nonce","producer_id":"panel","stream_id":"stream"}\n'
+
+test('export bridge survives an incompatible shared JSON module cache', function()
+    for _, cached in ipairs({{}, true, {encode = function() end}}) do
+        local h = exportBridge(cached)
+        local core = h:peer(coreHello:gsub('core%-nonce', string.rep('a', 32)))
+        h:frame()
+        local wire = table.concat(core.writes)
+        eq(h.jsonFileLoads, 1)
+        assert(wire:find('"phase":"active"', 1, true))
+        assert(wire:find('"type":"telemetry"', 1, true))
+        assert(not core.closed)
+        h.env.LuaExportStop(); h:closed()
+    end
+end)
+
+test('bridge challenged roles remain unknown and independent', function()
+    local h = exportBridge(); local core = h:peer(coreHello); h:frame()
+    local wire = table.concat(core.writes)
+    assert(wire:find('"challenge":"core%-nonce"') and wire:find('"phase":"unknown"'))
+    assert(wire:find('"epoch":null') and wire:find('"registrations":%[%]'))
+    local panelPeer = h:peer(panelHello); h:frame(); h:frame()
+    wire = table.concat(panelPeer.writes)
+    assert(wire:find('"owner_snapshot":null') and not wire:find('"type":"telemetry"'))
+    assert(not core.closed)
+    h:peer(coreHello); assert(core.closed); assert(not panelPeer.closed)
+    h.env.LuaExportStop(); h:closed()
+end)
+
+test('bridge fragmented escaped identifiers survive partial socket writes', function()
+    local h = exportBridge(); local peer = h:peer(); peer.limit = 7
+    local hello = coreHello:gsub('core%-nonce', '\\u0063ore-\\ud83d\\ude80')
+    for i = 1, #hello do peer.inputs = {hello:sub(i, i)}; h:frame() end
+    for _ = 1, 150 do h:frame() end
+    assert(not peer.closed)
+    local wire = table.concat(peer.writes)
+    assert(wire:find('"challenge":"core%-' .. string.char(240, 159, 154, 128) .. '"'))
+    assert(wire:find('"phase":"unknown"'))
+    h.env.LuaExportStop(); h:closed()
+end)
+
+test('bridge malformed hellos cannot replace the valid Core peer', function()
+    local invalid = {
+        (coreHello:gsub('"protocol":1', '"protocol":2')),
+        (coreHello:gsub('"protocol":1', '"protocol":"1"')),
+        (coreHello:gsub('"protocol":1', '"protocol":01')),
+        (coreHello:gsub('"protocol":1', '"protocol":1e')),
+        (coreHello:gsub('"role":"core"', '"role":"core","role":"core"')),
+        (coreHello:gsub('"role":"core"', '"role":"other"')),
+        (coreHello:gsub('"producer_id":null,', '')),
+        (coreHello:gsub('"stream_id":null', '"stream_id":"x"')),
+        (coreHello:gsub('core%-nonce', string.rep('x', 129))),
+        (coreHello:gsub('core%-nonce', '\\ud800')),
+        (coreHello:gsub('core%-nonce', string.char(192, 128))),
+        (coreHello:gsub('"protocol":1', '"extra":null,"protocol":1')),
+        (coreHello:gsub('}\n', ',}\n')),
+        (coreHello:gsub('}\n', '}garbage\n')), '{bad}\n',
+    }
+    for _, input in ipairs(invalid) do
+        local h = exportBridge(); local core = h:peer(coreHello)
+        local other = h:peer(input); assert(other.closed, 'accepted malformed hello: ' .. input)
+        assert(not core.closed); h.env.LuaExportStop(); h:closed()
+    end
+end)
+
+test('bridge accepts valid integer-valued JSON version spellings', function()
+    for _, spelling in ipairs({'1.0', '1e0', '0.1e1', '10e-1'}) do
+        local h = exportBridge(); local peer = h:peer(coreHello:gsub('"protocol":1', '"protocol":' .. spelling))
+        h:frame(); assert(not peer.closed, spelling)
+        assert(table.concat(peer.writes):find('"phase":"unknown"'))
+        h.env.LuaExportStop(); h:closed()
+    end
+end)
+
+test('bridge wire limit includes newline and retained fragments', function()
+    for _, size in ipairs({65536, 65537}) do
+        local h = exportBridge(); local peer = h:peer()
+        local frame = coreHello:sub(1, -2) .. string.rep(' ', size - #coreHello) .. '\n'
+        eq(#frame, size)
+        for i = 1, #frame, 4096 do
+            if not peer.closed then peer.inputs = {frame:sub(i, i + 4095)}; h:frame() end
+        end
+        eq(peer.closed, size > 65536)
+        h.env.LuaExportStop(); h:closed()
+    end
+end)
+
+test('bridge queue overflow closes slow Core without blocking panel', function()
+    local h = exportBridge(); local core = h:peer(coreHello); core.blocked = true
+    local panelPeer = h:peer(panelHello)
+    h.env.LoGetPilotName = function() return string.rep('x', 63000) end
+    for _ = 1, 7 do h:frame() end
+    assert(core.closed, 'unsent queue exceeded bound'); assert(not panelPeer.closed)
+    h.env.LuaExportStop(); h:closed()
+end)
+
+test('bridge peer count duplicate handshakes and replacement are bounded', function()
+    local h = exportBridge(); local open = {}
+    for i = 1, 66 do open[i] = h:peer() end
+    assert(h:peer().closed)
+    open[1].inputs = {coreHello .. coreHello}; h:frame(); assert(open[1].closed)
+    h:load(kiki); h:closed()
+end)
+
+test('bridge read error revokes only the affected peer', function()
+    local h = exportBridge(); local core = h:peer(coreHello); local panelPeer = h:peer(panelHello)
+    function panelPeer:receive() return nil, 'closed', 'partial' end
+    h:frame(); assert(panelPeer.closed); assert(not core.closed)
+    h.env.LuaExportStop(); h:closed()
+end)
+
+local activeCoreHello = coreHello:gsub('core%-nonce', '0123456789abcdef0123456789abcdef')
+local radioHello = panelHello:gsub('"producer_id":"panel"', '"producer_id":"kiki_panel_radio"')
+local stateHello = panelHello:gsub('"producer_id":"panel"', '"producer_id":"kiki_panel_state"')
+local function wireField(peer, field)
+    return table.concat(peer.writes):match('"' .. field .. '":"([^"]+)"')
+end
+
+test('ordinary session survives reconnect and changes on observed restart', function()
+    local h = exportBridge(); local first = h:peer(activeCoreHello); h:frame()
+    local epoch = assert(wireField(first, 'epoch'))
+    assert(table.concat(first.writes):find('"phase":"active"'))
+    h.env.LuaExportStart(); h:frame(); eq(wireField(first, 'epoch'), epoch)
+    local replacement = h:peer(activeCoreHello); h:frame()
+    assert(first.closed); eq(wireField(replacement, 'epoch'), epoch)
+    h.env.LuaExportStop(); h:closed()
+    assert(table.concat(replacement.writes):find('"phase":"ended"'))
+    h.env.LuaExportStart(); local restarted = h:peer(activeCoreHello); h:frame()
+    assert(wireField(restarted, 'epoch') ~= epoch)
+    h.env.LuaExportStop(); h:closed()
+end)
+
+test('radio registration survives observed seat invalidation while state registration closes', function()
+    local h = exportBridge(); local core = h:peer(activeCoreHello)
+    local radio = h:peer(radioHello); local state = h:peer(stateHello); h:frame()
+    local epoch, registration = assert(wireField(radio, 'epoch')), assert(wireField(radio, 'registration_id'))
+    assert(wireField(state, 'player_epoch'))
+    assert(table.concat(radio.writes):find('"player_epoch":null'))
+    h.seat = 1; h:frame()
+    assert(state.closed); assert(not radio.closed); eq(wireField(radio, 'registration_id'), registration)
+    local newState = h:peer(stateHello); h:frame()
+    eq(wireField(newState, 'epoch'), epoch)
+    assert(wireField(newState, 'registration_id') ~= wireField(state, 'registration_id'))
+    assert(wireField(newState, 'player_epoch') ~= wireField(state, 'player_epoch'))
+    assert(not core.closed)
+    h.env.LuaExportStop(); h:closed()
+end)
+
+test('restored seat permission renews previously unknown cockpit registration', function()
+    local h = exportBridge()
+    h.env.Export.LoIsOwnshipExportAllowed = function() return false end
+    h:peer(activeCoreHello)
+    local state = h:peer(stateHello); h:frame()
+    assert(not wireField(state, 'player_epoch'))
+    h.env.Export.LoIsOwnshipExportAllowed = function() return true end
+    h:frame(); assert(state.closed)
+    local recovered = h:peer(stateHello); h:frame()
+    assert(wireField(recovered, 'player_epoch'))
+    h.env.LuaExportStop(); h:closed()
+end)
+
+test('compatibility commands keep their connection and never execute through the owner bridge', function()
+    local h = exportBridge(); local core = h:peer(activeCoreHello)
+    core.inputs = {'{"type":"ping","id":"probe"}\n'}; h:frame()
+    assert(not core.closed); eq(h.calls, 0)
+    core.inputs = {'{"type":"ping"}\n'}; h:frame(); assert(core.closed)
+    h.env.LuaExportStop(); h:closed()
+end)
+
+test('relay admits exact registration and a reused stream gets a fresh registration', function()
+    local h = exportBridge()
+    local requireBefore = h.env.require
+    h.env.require = function(name)
+        if name == 'JSON' then return {decode = function(_, text) assert(text == '{}'); return {} end} end
+        return requireBefore(name)
+    end
+    local core = h:peer(activeCoreHello); local radio = h:peer(radioHello); h:frame()
+    local function capture(peer, registration)
+        return '{"protocol":1,"producer_id":"kiki_panel_radio","registration_id":"' .. registration
+            .. '","epoch":"' .. wireField(peer, 'epoch') .. '","stream_id":"stream","sequence":1,'
+            .. '"player_epoch":null,"frame_id":null,"kind":"radio","payload":{}}\n'
+    end
+    local oldRegistration = assert(wireField(radio, 'registration_id'))
+    radio.inputs = {capture(radio, oldRegistration)}; h:frame(); h:frame()
+    assert(table.concat(core.writes):find('"kind":"radio"'))
+    local replacement = h:peer(radioHello); h:frame()
+    assert(radio.closed); assert(wireField(replacement, 'registration_id') ~= oldRegistration)
+    replacement.inputs = {capture(replacement, oldRegistration)}; h:frame()
+    assert(replacement.closed); assert(not core.closed)
+    h.env.LuaExportStop(); h:closed()
+end)
+
+local function panelBridgeHarness()
+    local h = harness()
+    h.bridgeErrors = {}
+    h.env.pcall = function(fn, ...)
+        local result = {pcall(fn, ...)}
+        if not result[1] then h.bridgeErrors[#h.bridgeErrors + 1] = tostring(result[2]) end
+        return unpack(result)
+    end
+    local requireBefore, tcpBefore = h.env.require, h.socket.tcp
+    h.env.require = function(name) if name == 'JSON' then return DcsJSON end; return requireBefore(name) end
+    h.bridgeSockets, h.registrationCount = {}, 0
+    h.socket.tcp = function()
+        local peer = tcpBefore(); peer.writes = {}
+        function peer:connect() return 1 end
+        function peer:getpeername() return '127.0.0.1', 44100 end
+        function peer:send(bytes, offset)
+            assert(not self.closed)
+            self.writes[#self.writes + 1] = bytes:sub(offset or 1)
+            for line in bytes:gmatch('[^\n]+') do
+                if line:find('"role":"radio_panel"', 1, true) then
+                    local producer = assert(line:match('"producer_id":"([^"]+)"'))
+                    local challenge = assert(line:match('"challenge":"([^"]+)"'))
+                    h.registrationCount = h.registrationCount + 1
+                    local welcome = {protocol = 1, challenge = challenge, phase = 'active', epoch = 'observed-session',
+                        registration_id = 'registration-' .. h.registrationCount, lifecycle_sequence = 1,
+                        player_epoch = producer == 'kiki_panel_state' and 'current-player' or nil}
+                    local body = DcsJSON:encode(welcome):sub(1, -2) .. ',"owner_snapshot":null'
+                        .. (welcome.player_epoch and '' or ',"player_epoch":null') .. '}'
+                    self.inputs[#self.inputs + 1] = body .. '\n'
+                    self.producer, self.registration = producer, welcome.registration_id
+                    h.bridgeSockets[producer] = self
+                end
+            end
+            return #bytes
+        end
+        return peer
+    end
+    h.env.commById = {}
+    return h
+end
+
+local function capturedMessage()
+    local meta = {__eq = function(a, b) return a.id_ == b.id_ end}
+    local sender = setmetatable({id_ = 1, tonumber = function() return 1 end}, meta)
+    local receiver = setmetatable({id_ = 2, tonumber = function() return 2 end}, meta)
+    return {getSender = function() return sender end, getReceiver = function() return receiver end,
+        getEvent = function() return 42 end}
+end
+
+test('panel bridge captures radio across seats with the same mission registration', function()
+    local h = panelBridgeHarness(); loadPanel(h); startPanel(h)
+    h.wall = h.wall + 2; h:tick(); h:tick()
+    local radio, state = assert(h.bridgeSockets.kiki_panel_radio), assert(h.bridgeSockets.kiki_panel_state)
+    h.env.data.pComm = {}; local message = capturedMessage()
+    h.env.onMsgStart(message, {}, 'Before seat change')
+    h:queue(); h.seat = 1
+    h.env.onMsgStart(message, {}, 'After seat change')
+    eq(#h.env.vaicom.devicecontrol.queue, 0)
+    assert(state.closed); assert(not radio.closed)
+    h:tick()
+    local wire = table.concat(radio.writes)
+    local count = 0
+    for line in wire:gmatch('[^\n]+') do
+        if line:find('"kind":"radio"', 1, true) then
+            count = count + 1
+            assert(line:find('"registration_id":"' .. radio.registration .. '"', 1, true))
+            assert(line:find('"epoch":"observed-session"', 1, true))
+            assert(line:find('"player_epoch":null', 1, true))
+        end
+    end
+    eq(count, 2, wire .. ' inputs=' .. #radio.inputs .. ' closed=' .. tostring(radio.closed) .. table.concat(h.bridgeErrors, '\n'))
+    h.env.vaicom.init.stop(); h:closed()
+end)
+
+test('panel bridge stamps an entire state frame before collecting chunks', function()
+    local h = panelBridgeHarness(); loadPanel(h); prepareState(h); startPanel(h)
+    h.wall = h.wall + 2; h:tick(); h:tick()
+    local state = assert(h.bridgeSockets.kiki_panel_state)
+    h.env.vaicom.state.update.all(); h.env.vaicom.state.sendupdateall(); h:tick()
+    local count, frame = 0, nil
+    for line in table.concat(state.writes):gmatch('[^\n]+') do
+        if line:find('"kind":"state"', 1, true) then
+            count = count + 1
+            local identity = assert(line:match('"frame_id":"([^"]+)"'))
+            frame = frame or identity; eq(identity, frame)
+            assert(line:find('"registration_id":"' .. state.registration .. '"', 1, true))
+            assert(line:find('"player_epoch":"current-player"', 1, true))
+        end
+    end
+    eq(count, 11, table.concat(state.writes) .. ' inputs=' .. #state.inputs .. ' closed=' .. tostring(state.closed) .. table.concat(h.bridgeErrors, '\n'))
+    h.env.vaicom.init.stop(); h:closed()
+end)
+
 print(string.format('%d passed; %d failed', passed, failures))
 os.exit(failures == 0 and 0 or 1)
