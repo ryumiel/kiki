@@ -902,9 +902,9 @@ describe("CoreStateClient fatal error classification", () => {
       buildStateContextPrompt(h.client.getState());
 
     it.each([
-      [11, "new"],
-      [10, "baseline"],
-    ] as const)("reconciles comms revision %i against the accepted snapshot", (commsRevision, expectedTheatre) => {
+      [11, 251],
+      [10, 250],
+    ] as const)("reconciles comms revision %i against the accepted snapshot", (commsRevision, expectedFrequency) => {
       const h = installHttpHarness();
       const binding = {
         core_instance_id: "core",
@@ -932,15 +932,15 @@ describe("CoreStateClient fatal error classification", () => {
       baseline.context = context;
       baseline.lua = { altitude_ft: 100 };
       baseline.comms = {
-        mission: { theatre: "baseline" },
+        mission: { theatre: "Caucasus" },
         player: {},
-        radios: [],
+        radios: [{ name: "UHF", frequency_mhz: 250 }],
         recipients: {},
       };
       const updates: string[] = [];
       h.client.onStateChanged((state) =>
         updates.push(
-          `${state.lua.altitude_ft}:${state.comms?.mission?.theatre}`,
+          `${state.lua.altitude_ft}:${state.comms?.radios[0]?.frequency_mhz}`,
         ),
       );
       h.client.connect();
@@ -958,22 +958,24 @@ describe("CoreStateClient fatal error classification", () => {
         payload: {
           kind: "comms",
           comms: {
-            mission: { theatre: "new" },
+            mission: { theatre: "Caucasus" },
             player: {},
-            radios: [],
+            radios: [{ name: "UHF", frequency_mhz: 251 }],
             recipients: {},
           },
         },
       });
       snapshot(h, baseline);
-      expect(updates).toContain("200:baseline");
-      expect(updates).toContain(`200:${expectedTheatre}`);
+      expect(updates).toContain("200:250");
+      expect(updates).toContain(`200:${expectedFrequency}`);
       if (commsRevision === 11)
-        expect(updates.indexOf("200:baseline")).toBeLessThan(
-          updates.indexOf("200:new"),
+        expect(updates.indexOf("200:250")).toBeLessThan(
+          updates.indexOf("200:251"),
         );
       expect(h.client.getState().lua.altitude_ft).toBe(200);
-      expect(h.client.getState().comms?.mission?.theatre).toBe(expectedTheatre);
+      expect(h.client.getState().comms?.radios[0]?.frequency_mhz).toBe(
+        expectedFrequency,
+      );
       expect(h.client.isSynchronized()).toBe(true);
       expect(fetchCount()).toBe(1);
       h.client.disconnect();
@@ -1007,9 +1009,9 @@ describe("CoreStateClient fatal error classification", () => {
       baseline.context = context;
       baseline.lua = { altitude_ft: 100 };
       baseline.comms = {
-        mission: { theatre: "baseline" },
+        mission: { theatre: "Caucasus" },
         player: {},
-        radios: [],
+        radios: [{ name: "UHF", frequency_mhz: 250 }],
         recipients: {},
       };
       const delivery: string[] = [];
@@ -1022,7 +1024,7 @@ describe("CoreStateClient fatal error classification", () => {
             h.client as unknown as { fetchFullState(): Promise<void> }
           ).fetchFullState();
         }
-        if (state.comms?.mission?.theatre === "new")
+        if (state.comms?.radios[0]?.frequency_mhz === 251)
           delivery.push(`comms:${h.client.getLastSeq()}`);
       });
       h.client.onEventReceived(() =>
@@ -1043,9 +1045,9 @@ describe("CoreStateClient fatal error classification", () => {
         payload: {
           kind: "comms",
           comms: {
-            mission: { theatre: "new" },
+            mission: { theatre: "Caucasus" },
             player: {},
-            radios: [],
+            radios: [{ name: "UHF", frequency_mhz: 251 }],
             recipients: {},
           },
         },
@@ -1059,7 +1061,7 @@ describe("CoreStateClient fatal error classification", () => {
       snapshot(h, baseline);
       expect(delivery).toEqual(["telemetry:null"]);
       expect(h.client.getLastSeq()).toBe(1);
-      expect(h.client.getState().comms?.mission?.theatre).toBe("baseline");
+      expect(h.client.getState().comms?.radios[0]?.frequency_mhz).toBe(250);
       expect(h.client.isSynchronized()).toBe(false);
       expect(fetchCount()).toBe(2);
       snapshot(h, baseline);
