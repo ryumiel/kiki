@@ -242,13 +242,24 @@ mod tests {
         let envelope: ProducerEnvelope = serde_json::from_value(json!({
             "protocol":1,"producer_id":"kiki_export","epoch":"E1","stream_id":"E1:export",
             "sequence":1,"player_epoch":"pilot","frame_id":"frame-1","kind":"state",
-            "registration_id":"export-registration","payload":{"indicated_airspeed_kt":250.0}
+            "registration_id":"export-registration","payload":{"indicated_airspeed_kt":250.0,
+                "ownship_position":{"latitude_deg":36.2,"longitude_deg":-115.0,"altitude_m":null},
+                "magnetic_yaw_rad":-std::f64::consts::FRAC_PI_2}
         }))
         .unwrap();
         let capture = source.accept(envelope.clone()).unwrap().unwrap();
         let delayed = capture.clone();
         assert!(apply_producer_event(&mut model, capture).0);
         assert_eq!(model.snapshot_v2.lua.ias_kts, Some(250.0));
+        assert_eq!(
+            model.snapshot_for_publication().lua.magnetic_heading_deg,
+            Some(270.0)
+        );
+        assert!(model
+            .snapshot_for_publication()
+            .lua
+            .ownship_position
+            .is_some());
         assert!(source.accept(envelope).unwrap().is_none());
         model.restore_mission_transcripts();
         let revoke = OwnerUpdate {
@@ -275,6 +286,11 @@ mod tests {
         assert_eq!(snapshot.binding.mission_id, original.mission_id);
         assert!(snapshot.binding.player_revision > original.player_revision);
         assert!(model.snapshot_for_publication().lua.ias_kts.is_none());
+        assert!(model
+            .snapshot_for_publication()
+            .lua
+            .ownship_position
+            .is_none());
         assert!(!model
             .context
             .dispatch_fence
@@ -282,6 +298,11 @@ mod tests {
             .unwrap()
             .permits(&original));
         assert!(!apply_producer_event(&mut model, delayed).0);
+        assert!(model
+            .snapshot_for_publication()
+            .lua
+            .magnetic_heading_deg
+            .is_none());
         assert!(model.snapshot_for_publication().lua.ias_kts.is_none());
         assert!(apply_producer_event(&mut model, ProducerEvent::Lost).0);
         assert!(!apply_producer_event(&mut model, ProducerEvent::Lost).0);

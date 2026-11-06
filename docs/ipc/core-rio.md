@@ -78,6 +78,26 @@ authenticated local calls, reporting median and p95 duration independently of
 provider latency. Rio's `context-query.test.ts` measures the client against a local
 fixture; neither test establishes live DCS timing or a provider round trip.
 
+### Ownship reads
+
+`POST /v1/context/query` with `query: {"kind":"navigation","select":"ownship",
+"reference_ids":[]}` returns the existing navigation result shape, with empty
+`references` and `geometry`. It requires the full current player Binding.
+`ownship.position` uses WGS84 degrees and nullable meters MSL; unverified altitude
+is null. `magnetic_heading_deg` is DCS magnetic yaw normalized into `[0,360)`.
+Position and heading have separate `available`/`unavailable` qualities: both
+available yields `ok`, one yields `partial`, neither yields `unavailable`.
+Missing values are explicit nulls, never zero-coordinate or north defaults.
+
+Only admitted associated Export captures populate these facts. Each complete
+capture replaces both fields, including accessor failure/omission. Expired Lua
+source, observed player withdrawal or unknown lifecycle hides them at read time
+in both telemetry publication and queries. Known old player/session input cannot
+restore them. The telemetry fields `lua.ownship_position` and
+`lua.magnetic_heading_deg` share the existing context Position definition; legacy
+`heading_rad` retains its unverified reference. Heading is not track, and this
+query does not calculate coordinate-derived or magnetic bearings.
+
 Version-1 Rio actions use `context_id: "rio-context-v1"` and mandatory
 `expected_context`. Other clients keep their existing interfaces. Core compares
 the full expected Binding at admission and retains it through command and byte
