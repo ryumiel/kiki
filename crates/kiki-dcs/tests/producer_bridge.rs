@@ -576,6 +576,7 @@ fn raw_integer_precision_is_checked_without_a_rounded_value_oracle() {
         // expectations instead follow exact mathematical integer/bound rules.
         for number in [
             "1.0000000000000001",
+            "1.00000000000000000000000000001e0",
             "0.99999999999999999",
             "9007199254740991.1",
             "-1e-999",
@@ -585,6 +586,8 @@ fn raw_integer_precision_is_checked_without_a_rounded_value_oracle() {
             "18446744073709551615",
             "1e99999999999999999999999999",
             "1e-99999999999999999999999999",
+            "1e9223372036854775807",
+            "1e-9223372036854775807",
         ] {
             assert!(
                 parse_message(raw(number).as_bytes()).is_err(),
@@ -599,6 +602,7 @@ fn raw_integer_precision_is_checked_without_a_rounded_value_oracle() {
             ("1e0", 1),
             ("10e-1", 1),
             ("0.001e3", 1),
+            ("0.000000000000000000000000000001e30", 1),
             ("1000000000000000000000000000000e-30", 1),
             ("9007199254740991.0", MAX_SEQUENCE),
             ("90071992547409910e-1", MAX_SEQUENCE),
@@ -627,6 +631,26 @@ fn raw_integer_precision_is_checked_without_a_rounded_value_oracle() {
     assert_eq!(parsed.sequence, 1);
     let fraction = raw.replace("e-63000", "e-63001");
     assert!(parse_message(fraction.as_bytes()).is_err());
+    let nonzero_coefficient = format!("1{}e-63000", "234567890".repeat(7_000));
+    let fraction = canonical.replacen(
+        "\"sequence\":0",
+        &format!("\"sequence\":{nonzero_coefficient}"),
+        1,
+    );
+    assert!(parse_message(fraction.as_bytes()).is_err());
+    for coefficient in ["0", "1"] {
+        let number = format!("{coefficient}e{}", "9".repeat(63_000));
+        let raw = canonical.replacen("\"sequence\":0", &format!("\"sequence\":{number}"), 1);
+        let parsed = parse_message(raw.as_bytes());
+        if coefficient == "0" {
+            let BridgeMessage::Envelope(parsed) = parsed.unwrap() else {
+                panic!("expected envelope");
+            };
+            assert_eq!(parsed.sequence, 0);
+        } else {
+            assert!(parsed.is_err());
+        }
+    }
 }
 
 #[test]

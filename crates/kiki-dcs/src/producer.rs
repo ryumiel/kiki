@@ -9,6 +9,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Write};
 
+use bigdecimal::{BigDecimal, ToPrimitive, Zero};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
@@ -30,52 +31,37 @@ fn safe_integer<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Er
         .ok_or_else(|| serde::de::Error::custom("expected a nonnegative safe integer"))
 }
 
-// RawValue has already validated JSON syntax. This only normalizes numeric
-// tokens; strings, booleans, arrays and objects cannot start with a digit.
+// RawValue owns JSON syntax; BigDecimal owns exact decimal parsing. Kiki only
+// applies integer/range policy and bounds potentially expensive rescaling.
 fn decimal_integer(token: &str) -> Option<u64> {
-    let (negative, unsigned) = token
-        .strip_prefix('-')
-        .map_or((false, token), |unsigned| (true, unsigned));
-    if !unsigned.as_bytes().first()?.is_ascii_digit() {
-        return None;
-    }
-    let (coefficient, exponent) = unsigned.split_once(['e', 'E']).unwrap_or((unsigned, "0"));
-    let fraction_digits = coefficient
-        .find('.')
-        .map_or(0, |point| coefficient.len() - point - 1);
-    let digits: Vec<u8> = coefficient.bytes().filter(|digit| *digit != b'.').collect();
-    let Some(first_nonzero) = digits.iter().position(|digit| *digit != b'0') else {
-        // Exact zero stays zero for either sign and any valid JSON exponent.
-        return Some(0);
+    let decimal = match token.parse::<BigDecimal>() {
+        Ok(decimal) => decimal,
+        Err(_) => {
+            // Zero stays zero beyond the library's signed scale range. Let the
+            // library parse/test the coefficient rather than parsing digits here.
+            let (coefficient, _) = token.split_once(['e', 'E'])?;
+            return coefficient
+                .parse::<BigDecimal>()
+                .ok()?
+                .is_zero()
+                .then_some(0);
+        }
     };
-    if negative {
+    if decimal.is_zero() {
+        return Some(0);
+    }
+    if decimal.sign() == bigdecimal::num_bigint::Sign::Minus {
         return None;
     }
-    let digits = &digits[first_nonzero..];
-    let trailing_zeroes = digits
-        .iter()
-        .rev()
-        .take_while(|digit| **digit == b'0')
-        .count();
-    let significant = &digits[..digits.len() - trailing_zeroes];
-    let power = exponent
-        .parse::<i64>()
-        .ok()?
-        .checked_add(trailing_zeroes as i64)?
-        .checked_sub(fraction_digits as i64)?;
-    let zeroes = usize::try_from(power).ok()?;
-    let max_digits = MAX_SEQUENCE.ilog10() as usize + 1;
-    if significant.len().checked_add(zeroes)? > max_digits {
+    // is_integer/to_u64 can construct powers of ten. First bound their scale by
+    // the wire-sized coefficient, or at most 15 appended zeroes for small inputs.
+    let integer_digits =
+        i128::from(decimal.digits()) - i128::from(decimal.fractional_digit_count());
+    let max_digits = i128::from(MAX_SEQUENCE.ilog10()) + 1;
+    if !(1..=max_digits).contains(&integer_digits) || !decimal.is_integer() {
         return None;
     }
-    let mut value = 0_u64;
-    for digit in significant {
-        value = value.checked_mul(10)?.checked_add((digit - b'0') as u64)?;
-    }
-    for _ in 0..zeroes {
-        value = value.checked_mul(10)?;
-    }
-    (value <= MAX_SEQUENCE).then_some(value)
+    decimal.to_u64().filter(|value| *value <= MAX_SEQUENCE)
 }
 
 fn protocol_integer<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {

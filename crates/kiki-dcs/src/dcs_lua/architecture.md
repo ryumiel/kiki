@@ -33,6 +33,14 @@ downstream mission reduction. It cannot be injected through legacy JSON.
 Existing telemetry and UDP views remain explicitly unassociated compatibility
 paths. A protocol-marked packet never falls back to those permissive parsers.
 
+Producer integer fields retain their raw JSON tokens until BigDecimal parses
+them exactly. The adapter accepts integral decimal/exponent forms and rejects
+fractions, negative nonzero values and values above the safe counter bound.
+Digit-count/scale checks bound rescaling before integer tests or conversion.
+Exact zero remains valid beyond the library's scale range by parsing its
+coefficient separately. Only BigDecimal's `std` feature is enabled; legacy JSON
+number parsing retains its existing behavior.
+
 Capture deduplication is scoped to the issued registration, using a 1,024-sequence
 window. At most one eleven-chunk frame per registered stream is assembled; mixed,
 old and malformed chunks cannot complete a new frame. Revocation discards partial
