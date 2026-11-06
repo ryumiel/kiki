@@ -26,6 +26,7 @@ import type {
   ProviderToolProposal,
   ProviderToolResult,
 } from "./provider";
+import { isReadOnlyTool } from "./read-only-tools";
 
 const textTimingLog = createLogger("rio:openai");
 
@@ -187,7 +188,8 @@ type Connection = {
   retirement: RetirementState;
   retirementTimer: ReturnType<typeof setTimeout> | null;
   pendingTools: number;
-  toolOutputs: Array<{ callId: string; output: string }>;
+  toolOutputs: Array<{ callId: string; output: string; transient?: boolean }>;
+  queryItems: Set<string>;
   toolOutputBytes: number;
   continuationEarned: boolean;
   continuationSent: boolean;
@@ -197,7 +199,7 @@ type Connection = {
   awaitingClear: boolean;
   calls: Set<string>;
   context: ProviderContext;
-  contextInstructions: string[];
+  contextUpdates: Array<ReturnType<typeof fixedConfig>>;
 };
 export interface OpenAITransportFixture {
   /** Test factory receives the immutable production origin and request options. */
@@ -429,7 +431,8 @@ export class OpenAIProvider
       awaitingClear: false,
       calls: new Set(),
       context: { channel: null },
-      contextInstructions: [],
+      contextUpdates: [],
+      queryItems: new Set(),
     };
     this.active = conn;
     this.state = "connecting";
@@ -643,15 +646,9 @@ export class OpenAIProvider
         return;
       }
       if (event.type === "session.updated") {
-        if (conn.ready && conn.contextInstructions.length) {
-          const instructions = conn.contextInstructions.shift()!;
-          if (
-            !effectiveMatches(event.session, {
-              ...fixedConfig(this.config!),
-              instructions,
-            })
-          )
-            throw failure();
+        if (conn.ready && conn.contextUpdates.length) {
+          const expected = conn.contextUpdates.shift()!;
+          if (!effectiveMatches(event.session, expected)) throw failure();
           return;
         }
         if (
@@ -1025,6 +1022,11 @@ export class OpenAIProvider
       conn.calls.add(item.call_id);
       conn.pendingTools++;
       const callId = item.call_id;
+      const transient = isReadOnlyTool(item.name);
+      if (transient) {
+        if (!safeId(item.id)) throw failure();
+        conn.queryItems.add(item.id);
+      }
       const operationId = conn.bound!;
       void this.nativeTool({
         operationId,
@@ -1057,6 +1059,7 @@ export class OpenAIProvider
             conn.toolOutputs.push({
               callId,
               output: result.output,
+              transient,
             });
             conn.toolOutputBytes += Buffer.byteLength(result.output);
             conn.continuationEarned ||= result.continueResponse;
@@ -1320,10 +1323,13 @@ export class OpenAIProvider
     conn.continuationSent = true;
     try {
       for (const result of conn.toolOutputs) {
+        const id = result.transient ? `query_${randomUUID()}` : undefined;
+        if (id) conn.queryItems.add(id);
         this.send(conn, {
           type: "conversation.item.create",
           item: {
             type: "function_call_output",
+            ...(id ? { id } : {}),
             call_id: result.callId,
             output: result.output,
           },
@@ -1469,21 +1475,31 @@ export class OpenAIProvider
       });
       return;
     }
-    if (conn.contextInstructions.length >= 16) {
+    for (const itemId of conn.queryItems)
+      this.send(conn, { type: "conversation.item.delete", item_id: itemId });
+    conn.queryItems.clear();
+    if (conn.contextUpdates.length >= 16) {
       this.fail(conn);
       throw failure();
     }
     const instructions = `${this.config?.instructions ?? ""}\n\n${text}\nEarlier discussion is historical; current facts come only from this baseline.`;
-    conn.contextInstructions.push(instructions);
-    this.send(conn, {
-      // Replace transient observations instead of leaving prior cockpit system
-      // items in provider history across observed player changes.
-      type: "session.update",
-      session: {
-        ...fixedConfig(this.config!),
-        instructions,
-      },
-    });
+    const session = {
+      ...fixedConfig(this.config!),
+      instructions,
+      ...(context.readOnlyTools
+        ? {
+            tools: [
+              ...this.config!.tools.filter(
+                (tool) => !isReadOnlyTool(tool.name),
+              ),
+              ...context.readOnlyTools,
+            ],
+          }
+        : {}),
+    };
+    conn.contextUpdates.push(session);
+    // Retain the exact dynamic tool list with this baseline's expected echo.
+    this.send(conn, { type: "session.update", session });
   }
   appendNativeInput(audio: Buffer): void {
     const conn = this.active;

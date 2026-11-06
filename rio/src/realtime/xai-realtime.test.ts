@@ -465,6 +465,86 @@ describe("XaiRealtimeClient", () => {
   });
 
   describe("function calls", () => {
+    it("updates discovered read-only tools at the next submitted turn", () => {
+      const { client, mockSend } = createConnectedClient();
+      const tools = [
+        {
+          type: "function" as const,
+          name: "query_cockpit",
+          description: "read",
+          parameters: { type: "object" as const, properties: {} },
+        },
+      ];
+      client.updateChannelContext(null, "fresh baseline", tools);
+      client.sendText("read");
+      const sent = mockSend.mock.calls.map(([s]) => JSON.parse(s));
+      expect(
+        sent
+          .find((e) => e.type === "session.update")
+          .session.tools.some(
+            (t: { name: string }) => t.name === "query_cockpit",
+          ),
+      ).toBe(true);
+      client.disconnect();
+    });
+    it("removes prior read-only call and result items before the next turn, retaining discussion", async () => {
+      const { client, mockSend } = createConnectedClient();
+      client.onFunctionCall(async () => ({
+        output: "qualified cockpit observation",
+        continueResponse: true,
+      }));
+      client.commitAndRespond();
+      const event = (value: unknown) =>
+        asInternals(client).handleMessage(JSON.stringify(value));
+      event({ type: "response.created", response: { id: "query-response" } });
+      event({
+        type: "response.function_call_arguments.done",
+        response_id: "query-response",
+        item_id: "query-input",
+        name: "query_cockpit",
+        call_id: "query-call",
+        arguments: "{}",
+      });
+      await vi.waitFor(() =>
+        expect(
+          mockSend.mock.calls.some(
+            ([s]) =>
+              JSON.parse(s).item?.output === "qualified cockpit observation",
+          ),
+        ).toBe(true),
+      );
+      const output = mockSend.mock.calls
+        .map(([s]) => JSON.parse(s))
+        .find((e) => e.item?.output === "qualified cockpit observation");
+      event({
+        type: "response.done",
+        response: { id: "query-response", status: "completed" },
+      });
+      event({ type: "response.created", response: { id: "answer" } });
+      event({
+        type: "response.done",
+        response: { id: "answer", status: "completed" },
+      });
+      mockSend.mockClear();
+      client.sendText("fresh question");
+      const sent = mockSend.mock.calls.map(([s]) => JSON.parse(s));
+      expect(
+        sent
+          .filter((e) => e.type === "conversation.item.delete")
+          .map((e) => e.item_id),
+      ).toEqual(["query-input", output.item.id]);
+      expect(
+        sent.findIndex((e) => e.type === "conversation.item.delete"),
+      ).toBeLessThan(sent.findIndex((e) => e.type === "response.create"));
+      expect(
+        sent.some(
+          (e) =>
+            e.type === "conversation.item.create" && e.item?.role === "user",
+        ),
+      ).toBe(true);
+      client.disconnect();
+    });
+
     it("handles response.function_call_arguments.done and sends result", async () => {
       const { client, mockSend } = createConnectedClient();
       client.commitAndRespond();

@@ -140,6 +140,9 @@ pub struct CockpitCatalog {
 }
 
 impl CockpitCatalog {
+    pub fn controls(&self) -> impl Iterator<Item = &CockpitControl> {
+        self.pages.iter().flat_map(|page| &page.controls)
+    }
     pub fn identity(&self) -> (&str, &str) {
         let first = &self.pages[0];
         (&first.aircraft_id, &first.profile_revision)

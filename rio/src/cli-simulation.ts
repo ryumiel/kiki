@@ -4,6 +4,7 @@ import { DeterministicProvider } from "./conversation/deterministic";
 import type { ProviderToolProposal } from "./conversation/provider";
 import { ConversationSession } from "./conversation/session";
 import { RioCoordinator } from "./coordinator/coordinator";
+import { ContextQueryClient } from "./core/context-query";
 import { buildStateContextPrompt, CoreStateClient } from "./core/state-client";
 
 const token = process.env.KIKI_IPC_TOKEN;
@@ -54,6 +55,12 @@ const conversation = new ConversationSession(
       synchronized: state.isSynchronized(),
       capabilities: core.getCapabilityHints(),
     }),
+  () => (state.isSynchronized() ? state.getState().context?.binding : null),
+  {
+    transport: new ContextQueryClient(stateUrl, token),
+    snapshot: () =>
+      state.isSynchronized() ? (state.getState().context ?? null) : null,
+  },
 );
 core.onConnectionChanged((ready) => {
   state.disconnect();
@@ -106,6 +113,10 @@ async function main() {
     } else if (command.op === "text")
       conversation.submitText(command.text ?? "");
     else if (command.op === "tool") {
+      // A simulation proposal belongs to a real turn so Binding and query
+      // observations are captured before the provider can dispatch it.
+      if (!conversation.press({ channel: null }) || !conversation.release())
+        throw new Error("Simulation provider could not start a tool turn");
       const result = await provider.propose(command.proposal);
       output({
         event: "result",

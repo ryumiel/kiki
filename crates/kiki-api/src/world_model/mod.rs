@@ -466,6 +466,31 @@ impl WorldModel {
     ) {
         self.context_catalog = catalog;
     }
+
+    pub fn query_cockpit(
+        &self,
+        result: &mut kiki_core::mission_context::QueryResult,
+        query: &serde_json::Value,
+    ) {
+        let Some(catalog) = &self.context_catalog else {
+            return;
+        };
+        if self.current_aircraft_id.as_deref() != Some(catalog.identity().0) {
+            result.error = Some("profile_changed".into());
+            return;
+        }
+        let live = self
+            .sources
+            .get(SOURCE_DCS_BIOS)
+            .is_some_and(|s| s.connected && !s.realtime_stale());
+        kiki_core::cockpit_query::evaluate(
+            result,
+            query,
+            catalog,
+            &self.snapshot_for_publication().gauges,
+            live,
+        );
+    }
 }
 
 #[cfg(test)]

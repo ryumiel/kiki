@@ -9,6 +9,7 @@ import type {
 import { encodeNativeClient } from "../transport/native-client";
 import { DeterministicProvider } from "./deterministic";
 import { GENERAL_CONVERSATION_INSTRUCTIONS } from "./policy";
+import type { ReadOnlyQueries } from "./read-only-tools";
 import { ConversationSession } from "./session";
 import type { ToolDispatcher } from "./tools";
 
@@ -48,6 +49,7 @@ function fixture(
     executed: true,
     trace_id: "core-trace",
   })),
+  queries?: ReadOnlyQueries,
 ) {
   const provider = new DeterministicProvider(true);
   const output = vi.fn(() => true);
@@ -55,10 +57,60 @@ function fixture(
   const session = new ConversationSession(
     { sendToolRequest: send },
     { nativeAudio: output, nativeOutputDone: outputDone },
+    10000,
+    "dcs",
+    undefined,
+    queries ? () => queries.snapshot()?.binding : undefined,
+    queries,
   );
   sessions.push(session);
   return { provider, session, send, output, outputDone };
 }
+
+it("native read-only queries retain observations and cancel when the seat changes", async () => {
+  let snap = missionContext();
+  snap.aircraft = { id: "F-14B", profile_revision: "profile" };
+  const query = vi.fn(
+    async (request: import("../contracts/generated-types").QueryRequest) => ({
+      version: 1 as const,
+      call_id: request.call_id,
+      binding: snap.binding,
+      observation_id: "core:2",
+      status: "unavailable" as const,
+      error: null,
+      data: null,
+      limitations: ["No current indication."],
+      omitted_count: 0,
+      next_cursor: null,
+    }),
+  );
+  const { provider, session, send } = fixture(undefined, {
+    transport: { query },
+    snapshot: () => snap,
+  });
+  session.updateLifecycle(snap);
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "read-response")).toBe(true);
+  const proposal = {
+    operationId: op,
+    responseId: "read-response",
+    callId: "read",
+    name: "query_cockpit",
+    arguments: { select: { systems: ["electrical"] } },
+  };
+  const a = await provider.proposeNative(proposal);
+  expect(a?.continueResponse).toBe(true);
+  expect(await provider.proposeNative(proposal)).toEqual(a);
+  expect(query).toHaveBeenCalledOnce();
+  expect(send).not.toHaveBeenCalled();
+  query.mockImplementation(() => new Promise(() => {}));
+  const pending = provider.proposeNative({ ...proposal, callId: "pending" });
+  snap = missionContext(2);
+  session.updateLifecycle(snap);
+  expect(await pending).toBeNull();
+  expect(session.nativeOperationId()).toBe(op);
+});
 
 async function start(
   session: ConversationSession,
