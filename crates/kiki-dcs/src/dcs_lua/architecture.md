@@ -18,3 +18,26 @@ The Core connects as a client to a DCS-hosted TCP server (default: `127.0.0.1:44
 
 ## Failure Modes & Observability
 - **Connection Loss**: Core detects socket closure and marks `dcs_lua` source as disconnected in `UnifiedState`.
+
+## Observed producer sessions
+
+[`crate::producer`](../producer.rs) implements the
+[producer contract](../../../../contracts/dcs-producer.schema.json), bounded wire
+queues/framing and one-use Core handshakes. `DcsLuaClient` validates the matching
+snapshot and ordered controls, then `ProducerSession` admits only issued tuples.
+Panel capture data is relayed through the owner connection after its issuance
+updates, avoiding a race between independent control and UDP data arrivals.
+
+`DcsEvent::Producer` carries typed control/lifecycle/capture/coverage events for
+downstream mission reduction. It cannot be injected through legacy JSON.
+Existing telemetry and UDP views remain explicitly unassociated compatibility
+paths. A protocol-marked packet never falls back to those permissive parsers.
+
+Capture deduplication is scoped to the issued registration, using a 1,024-sequence
+window. At most one eleven-chunk frame per registered stream is assembled; mixed,
+old and malformed chunks cannot complete a new frame. Revocation discards partial
+assembly. Owner loss/gaps withdraw local admission. Core mission IDs, conversation
+history and final action dispatch remain downstream lifecycle responsibilities.
+
+Observed session association is not guaranteed original native work-item
+provenance. Radio can remain mission-scoped with unknown seat/audience.

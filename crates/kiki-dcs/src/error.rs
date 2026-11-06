@@ -57,6 +57,24 @@ pub enum DcsError {
     #[error("handshake role mismatch")]
     HandshakeRoleMismatch,
 
+    #[error("invalid DCS producer field {field}")]
+    ProducerField { field: &'static str },
+
+    #[error("DCS producer frame exceeds {limit} bytes")]
+    ProducerFrameTooLarge { limit: usize },
+
+    #[error("DCS producer queue exceeds {limit} bytes")]
+    ProducerQueueFull { limit: usize },
+
+    #[error("DCS producer peer is invalidated")]
+    ProducerPeerInvalid,
+
+    #[error("DCS producer connection ended within a frame")]
+    ProducerIncompleteFrame,
+
+    #[error("DCS producer control sequence gap: expected {expected}, received {received}")]
+    ProducerControlGap { expected: u64, received: u64 },
+
     #[error("unexpected message: expected {expected}")]
     UnexpectedMessage { expected: &'static str },
 

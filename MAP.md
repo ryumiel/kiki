@@ -78,6 +78,7 @@
 - Where is the VAICOM adapter documented? → [crates/kiki-dcs/src/vaicom/README.md](crates/kiki-dcs/src/vaicom/README.md)
 - Where are tool runbooks indexed? → [docs/tools/README.md](docs/tools/README.md)
 - Where is the DCS patcher runbook? → [docs/tools/dcs-patcher-cli.md](docs/tools/dcs-patcher-cli.md)
+- How do I record DCS producer lifecycle and player-change observations? → [producer recording procedure](docs/tools/vaicom-live-test.md#producer-association-recording)
 - Where is the DCS backup and restore runbook? → [docs/tools/dcs-backup-cli.md](docs/tools/dcs-backup-cli.md)
 - Where are the embedded VAICOM Lua sources? → [scripts/vaicom-lua/](scripts/vaicom-lua/) (compile-time embedded into patcher binary; see [README](scripts/vaicom-lua/README.md) for provenance and sync)
 - Where is the desktop UI reorganization roadmap doc? → [docs/roadmap/desktop-ui-and-api-surface-reorganization.md](docs/roadmap/desktop-ui-and-api-surface-reorganization.md)

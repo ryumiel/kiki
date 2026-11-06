@@ -10,6 +10,65 @@ local 	JSON    	= base.require('JSON')
 local 	dcsoptions 	= base.require('optionsEditor')
 local   Gui         = base.require('dxgui')
 
+-- One immutable callback owner per installation. These are local generations,
+-- never evidence of a DCS mission/player association.
+base.KikiPanelTraceState = base.KikiPanelTraceState or { sequence = 0, generation = 0 }
+local traceState = base.KikiPanelTraceState
+local traceEnabled = false
+base.pcall(function()
+	local marker = base.io.open(base.lfs.writedir() .. 'Scripts/KikiProducerTrace.enabled', 'r')
+	if marker then marker:close(); traceEnabled = true end
+end)
+local function producerTrace(event, generation)
+	if not traceEnabled or traceState.sequence >= 2000 then return end
+	traceState.sequence = traceState.sequence + 1
+	base.pcall(function()
+		if traceState.sequence == 2000 then event = 'trace_limit_reached' end
+		base.log.write('KIKI_PRODUCER_TRACE', base.log.INFO,
+			'panel seq=' .. traceState.sequence .. ' generation=' .. (generation or 0) .. ' event=' .. event
+			.. ' model_time=' .. base.tostring(base.Export.LoGetModelTime and base.Export.LoGetModelTime() or 'unknown'))
+	end)
+end
+local radioGeneration
+local invalidateCockpit, captureRadio, beginStateFrame, sendStateChunk
+local pumpBridges, closeBridges, closeStateBridge
+local function revokeRadioCallbacks(reason)
+	if radioGeneration and not radioGeneration.revoked then
+		radioGeneration.revoked = true
+		producerTrace(reason, radioGeneration.id)
+	end
+end
+
+local seatObservation = { initialized = false, revision = 0 }
+local function readPlayerSeat()
+	local api = base.Export
+	if not api or base.type(api.LoGetPlayerSeat) ~= 'function' then return nil, 'unsupported' end
+	if base.type(api.LoIsOwnshipExportAllowed) ~= 'function' then return nil, 'permission_unknown' end
+	local permitted, allowed = base.pcall(api.LoIsOwnshipExportAllowed)
+	if not permitted or allowed ~= true then return nil, 'restricted' end
+	local ok, seat = base.pcall(api.LoGetPlayerSeat)
+	if not ok or base.type(seat) ~= 'number' or seat < 0 or seat > 9007199254740991 or seat % 1 ~= 0 then
+		return nil, 'unavailable'
+	end
+	return seat, 'available'
+end
+local function observePlayerSeat(context)
+	local seat, status = readPlayerSeat()
+	if not seatObservation.initialized or seat ~= seatObservation.seat or status ~= seatObservation.status then
+		if seatObservation.initialized and seatObservation.seat ~= nil then
+			if invalidateCockpit then invalidateCockpit() end
+		end
+		seatObservation.initialized = true
+		seatObservation.seat, seatObservation.status = seat, status
+		seatObservation.revision = seatObservation.revision + 1
+		producerTrace('seat_observed seat_index=' .. base.tostring(seat or 'unknown')
+			.. ' source=LoGetPlayerSeat status=' .. status .. ' at=' .. context,
+			radioGeneration and radioGeneration.id)
+	end
+	return seat, seatObservation.revision
+end
+local collectedSeatRevision, collectedFrame
+
 local colorByRecepientState = {
 		[RecepientState.VOID] 				= utils.COLOR.LIGHT_GRAY,	 
 		[RecepientState.TUNED] 				= utils.COLOR.WHITE, 		 
@@ -18,6 +77,7 @@ local colorByRecepientState = {
 	}
 
 function initialize(pUnitIn, easyComm, intercomId, communicators)
+	revokeRadioCallbacks('initialize_begin')
 	count=count+1	
 	base.assert(COMMUNICATOR_VOID ~= nil)
 	base.assert(COMMUNICATOR_AUTO ~= nil)
@@ -107,6 +167,7 @@ function initialize(pUnitIn, easyComm, intercomId, communicators)
 	setHeightCommandMenu( heightMenu )
 	base.vaicom.init.stop()
 	base.vaicom.init.start()
+	producerTrace('initialize_complete', radioGeneration and radioGeneration.id)
 end
 function checkRadioCommunicatorTuned(target, communicator, communicatorId)
 	local tuned = false
@@ -799,7 +860,7 @@ function SetParameters(recipientcomm)
 		end
 	return returnparams		
 end
-function onMsgStart(pMessage, pRecepient, text)
+local function radioMessageStart(generation, pMessage, pRecepient, text)
 	if not data.initialized then
 		return
 	end	
@@ -843,9 +904,11 @@ function onMsgStart(pMessage, pRecepient, text)
 	sendtbl.parameters 		= pMessage:getTable().parameters
 	sendtbl.speech 			= base.vaicom.state.currentspeech
 	sendtbl.fsm				= base.tostring(base.fsm.state)
-	if base.vaicom.relay then base.pcall(function() socket.try(base.vaicom.relay:send(JSON:encode(sendtbl))) end) end
+	if not generation.revoked and base.vaicom.relay then
+		base.pcall(function() socket.try(base.vaicom.relay:send(JSON:encode(sendtbl))) end)
+	end
 end
-function onMsgFinish(pMessage, pRecepient, text)
+local function radioMessageFinish(generation, pMessage, pRecepient, text)
 	if not data.initialized then
 		return
 	end
@@ -863,8 +926,31 @@ function onMsgFinish(pMessage, pRecepient, text)
 	sendtbl = {}
 	sendtbl.domsg			= false
 	sendtbl.fsm				= base.tostring(base.fsm.state)
-	if base.vaicom.relay then base.pcall(function() socket.try(base.vaicom.relay:send(JSON:encode(sendtbl))) end) end
+	if not generation.revoked and base.vaicom.relay then
+		base.pcall(function() socket.try(base.vaicom.relay:send(JSON:encode(sendtbl))) end)
+	end
 end
+
+local function installRadioCallbacks()
+	revokeRadioCallbacks('callback_replaced')
+	traceState.generation = traceState.generation + 1
+	local generation = { id = traceState.generation, revoked = false }
+	radioGeneration = generation
+	onMsgStart = function(...)
+		observePlayerSeat('radio_start')
+		if captureRadio then base.pcall(captureRadio, generation, ...) end
+		producerTrace(generation.revoked and 'radio_start_revoked' or 'radio_start', generation.id)
+		return radioMessageStart(generation, ...)
+	end
+	onMsgFinish = function(...)
+		observePlayerSeat('radio_finish')
+		producerTrace(generation.revoked and 'radio_finish_revoked' or 'radio_finish', generation.id)
+		return radioMessageFinish(generation, ...)
+	end
+	producerTrace('callback_installed', generation.id)
+end
+installRadioCallbacks()
+revokeRadioCallbacks('awaiting_initialization')
 
 base.vaicom = base.vaicom or {}
 -- Keep the callback owner across panel reloads, so a new module cannot leak it.
@@ -895,7 +981,158 @@ local function cancelPendingCommands()
 	base.vaicom.state.activemessage = {}
 end
 
+local bridges = { radio = {}, state = {} }
+local connectionOrdinal = 0
+local function closeBridge(channel)
+	if channel.registration then channel.registration.alive = false end
+	channel.registration, channel.partial, channel.queue, channel.pending, channel.offset = nil, '', {}, 0, 1
+	local sock = channel.socket; channel.socket = nil
+	closeSocket(sock, 'producer bridge')
+	channel.nextRetry = socket.gettime() + 1
+end
+closeStateBridge = function() closeBridge(bridges.state); collectedFrame = nil end
+closeBridges = function() closeBridge(bridges.radio); closeStateBridge() end
+local function queueBridge(channel, frame)
+	if not channel.socket then return false end
+	if #frame > 65536 or channel.pending + #frame > 262144 then closeBridge(channel); return false end
+	channel.queue[#channel.queue + 1] = frame
+	channel.pending = channel.pending + #frame
+	return true
+end
+local function envelope(channel, registration, sequence, kind, frameId, payload)
+	if not registration or not registration.alive or channel.registration ~= registration then return false end
+	local function value(v) return v and JSON:encode(v) or 'null' end
+	local frame = '{"protocol":1,"producer_id":' .. value(registration.producer)
+		.. ',"registration_id":' .. value(registration.id) .. ',"epoch":' .. value(registration.epoch)
+		.. ',"stream_id":' .. value(registration.stream) .. ',"sequence":' .. base.string.format('%.0f', sequence)
+		.. ',"player_epoch":' .. value(registration.player) .. ',"frame_id":' .. value(frameId)
+		.. ',"kind":' .. value(kind) .. ',"payload":' .. JSON:encode(payload) .. '}\n'
+	return queueBridge(channel, frame)
+end
+captureRadio = function(generation, message, _, text)
+	local registration = generation.registration
+	if generation.revoked or not registration or not registration.alive then return end
+	if registration.sequence >= 9007199254740991 then closeBridge(bridges.radio); return end
+	registration.sequence = registration.sequence + 1
+	producerTrace('radio_capture registration=' .. registration.id .. ' sequence=' .. base.string.format('%.0f', registration.sequence), generation.id)
+	local sender, receiver = message:getSender(), message:getReceiver()
+	local function identity(entity)
+		local id = entity and entity.id_
+		return {id_ = base.type(id) == 'number' and id >= 0 and id <= 9007199254740991 and id % 1 == 0 and id or 0}
+	end
+	envelope(bridges.radio, registration, registration.sequence, 'radio', nil,
+		{domsg = true, eventid = message.getEvent and message:getEvent() or 0,
+		text = text or '', pMsgSender = identity(sender), pMsgReceiver = identity(receiver)})
+end
+beginStateFrame = function()
+	local registration = bridges.state.registration
+	if not registration or not registration.alive or not registration.player then return nil end
+	if registration.sequence > 9007199254740991 - 11 then closeStateBridge(); return nil end
+	local first = registration.sequence + 1
+	if registration.sequence == 0 then producerTrace('state_stream_first_capture registration=' .. registration.id) end
+	registration.sequence = registration.sequence + 11
+	return {registration = registration, first = first,
+		id = registration.stream .. ':f:' .. base.string.format('%.0f', first)}
+end
+sendStateChunk = function(frame, cid, payload)
+	if frame then envelope(bridges.state, frame.registration, frame.first + cid - 1, 'state', frame.id, payload) end
+end
+local function pumpBridge(channel, producer)
+	if not channel.socket then
+		if channel.nextRetry and socket.gettime() < channel.nextRetry then return end
+		if connectionOrdinal >= 9007199254740991 then return end
+		connectionOrdinal = connectionOrdinal + 1
+		channel.challenge = producer .. ':' .. base.string.format('%.0f', connectionOrdinal)
+		channel.stream = channel.challenge
+		channel.socket = socket.try(socket.tcp())
+		socket.try(channel.socket:settimeout(0))
+		channel.partial, channel.queue, channel.pending, channel.offset = '', {}, 0, 1
+		local connected, err = channel.socket:connect('127.0.0.1', 44100)
+		if not connected and err ~= 'timeout' and err ~= 'Operation already in progress' then closeBridge(channel); return end
+		channel.connectDeadline = socket.gettime() + 2
+	end
+	if not channel.helloSent then
+		if not channel.socket:getpeername() then
+			if socket.gettime() >= channel.connectDeadline then closeBridge(channel) end
+			return
+		end
+		queueBridge(channel, JSON:encode({protocol = 1, role = 'radio_panel', challenge = channel.challenge,
+			producer_id = producer, stream_id = channel.stream}) .. '\n')
+		channel.helloSent = true
+	end
+	local body, err, partial = channel.socket:receive(4096)
+	local bytes, at = body or partial or '', 1
+	while at <= #bytes and channel.socket do
+		local newline = bytes:find('\n', at, true)
+		local piece = bytes:sub(at, newline and newline - 1 or #bytes)
+		if #channel.partial + #piece >= 65536 then closeBridge(channel); return end
+		channel.partial = channel.partial .. piece
+		if not newline then break end
+		local raw = channel.partial
+		local message = JSON:decode(raw); channel.partial = ''
+		if message.protocol == 1 then
+			local function id(v) return base.type(v) == 'string' and #v > 0 and #v <= 128 end
+			local fields = {protocol = true, challenge = true, registration_id = true, phase = true,
+				epoch = true, player_epoch = true, lifecycle_sequence = true, owner_snapshot = true}
+			for key in base.pairs(message) do if not fields[key] then closeBridge(channel); return end end
+			if channel.registration or message.challenge ~= channel.challenge or message.phase ~= 'active'
+				or not id(message.epoch) or not id(message.registration_id)
+				or (message.player_epoch ~= nil and not id(message.player_epoch))
+				or (producer == 'kiki_panel_radio' and message.player_epoch ~= nil)
+				or base.type(message.lifecycle_sequence) ~= 'number' or message.lifecycle_sequence < 0
+				or message.lifecycle_sequence > 9007199254740991 or message.lifecycle_sequence % 1 ~= 0
+				or not raw:find('"owner_snapshot"%s*:%s*null') or not raw:find('"player_epoch"%s*:')
+				or message.owner_snapshot ~= nil then closeBridge(channel); return end
+			channel.registration = {id = message.registration_id, producer = producer, stream = channel.stream,
+				epoch = message.epoch, player = message.player_epoch, sequence = 0, alive = true}
+			producerTrace('bridge_registered producer=' .. producer .. ' epoch=' .. message.epoch
+				.. ' registration=' .. message.registration_id, radioGeneration and radioGeneration.id)
+			if channel == bridges.radio then
+				channel.registration.player = nil
+				installRadioCallbacks()
+				radioGeneration.registration = channel.registration
+			end
+		elseif message.type ~= 'hello' then closeBridge(channel); return end
+		at = newline + 1
+	end
+	if not body and err ~= 'timeout' then closeBridge(channel); return end
+	if not channel.registration and socket.gettime() >= channel.connectDeadline then closeBridge(channel); return end
+	local pieces, budget = {}, 65536
+	for index, frame in base.ipairs(channel.queue) do
+		local offset = index == 1 and channel.offset or 1
+		local piece = frame:sub(offset, offset + budget - 1)
+		pieces[#pieces + 1], budget = piece, budget - #piece
+		if budget == 0 then break end
+	end
+	local bytes = base.table.concat(pieces)
+	if #bytes > 0 then
+		local sent, sendError, last = channel.socket:send(bytes)
+		local written = sent or last or 0
+		if base.type(written) ~= 'number' or written < 0 or written > #bytes then closeBridge(channel); return end
+		channel.pending = channel.pending - written
+		while written > 0 do
+			local count = base.math.min(written, #channel.queue[1] - channel.offset + 1)
+			channel.offset, written = channel.offset + count, written - count
+			if channel.offset > #channel.queue[1] then base.table.remove(channel.queue, 1); channel.offset = 1 end
+		end
+		if not sent and sendError ~= 'timeout' then closeBridge(channel) end
+	end
+end
+pumpBridges = function(skipRadio)
+	for name, producer in base.pairs({radio = 'kiki_panel_radio', state = 'kiki_panel_state'}) do
+		if not (skipRadio and name == 'radio') then
+		local channel = bridges[name]
+		if not channel.socket then channel.helloSent = false end
+		local ok = base.pcall(pumpBridge, channel, producer)
+		if not ok then closeBridge(channel) end
+		end
+	end
+end
+
 local function closeSockets()
+	if closeBridges then closeBridges() end
+	revokeRadioCallbacks('sockets_closed')
+	collectedSeatRevision = nil
 	lifecycle.ready = false
 	for _, name in base.ipairs({"sender", "receiver", "relay"}) do
 		local sock = base.vaicom[name]
@@ -903,6 +1140,15 @@ local function closeSockets()
 		closeSocket(sock, name)
 	end
 end
+
+local function closeCockpitSockets()
+	closeStateBridge()
+	collectedSeatRevision, lifecycle.ready = nil, false
+	for _, name in base.ipairs({'sender', 'receiver'}) do
+		local sock = base.vaicom[name]; base.vaicom[name] = nil; closeSocket(sock, name)
+	end
+end
+invalidateCockpit = function() cancelPendingCommands(); closeCockpitSockets() end
 
 local function openSockets()
 	local now = socket.gettime()
@@ -912,6 +1158,7 @@ local function openSockets()
 	local ok, err = base.pcall(function()
 		local config = base.vaicom.config
 		for _, name in base.ipairs({"sender", "receiver", "relay"}) do
+			if not base.vaicom[name] then
 			local sock = socket.try(socket.udp())
 			pending[name] = sock
 			if name == "receiver" then
@@ -922,6 +1169,7 @@ local function openSockets()
 				socket.try(sock:setpeername(config.relayaddress, config.relayport))
 			end
 			socket.try(sock:settimeout(0))
+			end
 		end
 	end)
 	if not ok then
@@ -931,35 +1179,50 @@ local function openSockets()
 	end
 	for name, sock in base.pairs(pending) do base.vaicom[name] = sock end
 	lifecycle.ready = true
+	if not radioGeneration or radioGeneration.revoked then installRadioCallbacks() end
 	return true
 end
 
 local function processVaicomFrame()
 	if not lifecycle.active then return end
+	-- Existing radio transport must drain even while cockpit/control sockets
+	-- await fresh simulation progress after a seat change.
+	local hadRadio = bridges.radio.socket ~= nil
+	if hadRadio then
+		local ok = base.pcall(pumpBridge, bridges.radio, 'kiki_panel_radio')
+		if not ok then closeBridge(bridges.radio) end
+	end
 	-- Validate the mission before touching the device queue or receiving input.
 	if not data.initialized or not data.pUnit then
 		cancelPendingCommands()
 		closeSockets()
 		lifecycle.lastModelTime = nil
 		lifecycle.lastUnit = nil
+		lifecycle.lastSeatRevision = nil
 		return
 	end
 	local now = base.Export.LoGetModelTime and base.Export.LoGetModelTime() or 0
 	local previousModelTime = lifecycle.lastModelTime
-	if (lifecycle.lastModelTime and now < lifecycle.lastModelTime)
-		or (lifecycle.lastUnit and lifecycle.lastUnit ~= data.pUnit) then
+	local _, seatRevision = observePlayerSeat('frame')
+	if lifecycle.lastModelTime and now < lifecycle.lastModelTime then
+		cancelPendingCommands(); closeSockets(); lifecycle.nextRetry = nil
+	elseif (lifecycle.lastUnit and lifecycle.lastUnit ~= data.pUnit)
+		or (lifecycle.lastSeatRevision ~= nil and lifecycle.lastSeatRevision ~= seatRevision) then
+		producerTrace('polled_binding_invalidation', radioGeneration and radioGeneration.id)
 		cancelPendingCommands()
-		closeSockets()
+		closeCockpitSockets()
 		lifecycle.nextRetry = nil
 	end
 	lifecycle.lastModelTime = now
 	lifecycle.lastUnit = data.pUnit
+	lifecycle.lastSeatRevision = seatRevision
 	if not lifecycle.ready then
 		-- Panel initialization precedes Export.lua autostarts. Wait for actual
 		-- simulation progress so child processes cannot inherit these sockets.
 		if not previousModelTime or now <= previousModelTime then return end
 		if not openSockets() then return end
 	end
+	pumpBridges(hadRadio)
 	if base.vaicom and base.vaicom.devicecontrol and base.vaicom.devicecontrol.busy then
 		local now = base.Export.LoGetModelTime and base.Export.LoGetModelTime() or 0
 		while #base.vaicom.devicecontrol.queue > 0 and base.vaicom.devicecontrol.queue[1].executeAt <= now do
@@ -1700,6 +1963,9 @@ base.vaicom.state = {
 									},																	
 		update =					{		
 			all = function()
+				collectedSeatRevision = nil
+				local _, seatRevision = observePlayerSeat('collection_begin')
+				collectedFrame = beginStateFrame()
 				base.vaicom.state.timer								= data.initialized and base.Export.LoGetModelTime()
 				base.vaicom.state.tod								= data.initialized and base.Export.LoGetMissionStartTime()
 				base.vaicom.state.playerunit 						= data.initialized and data.pUnit
@@ -1752,9 +2018,16 @@ base.vaicom.state = {
 				base.vaicom.state.dcsid 							= data.initialized and base.DCS.getPlayerUnitType()
 				base.vaicom.state.dcsmodulecat						= data.initialized and data.pUnit and data.pUnit:getDesc().attributes and data.pUnit:getDesc().attributes.Helicopters and 'Helicopters' or 'Planes'
 				base.vaicom.state.airborne							= data.initialized and data.pUnit and data.pUnit:inAir()		
+				local _, finalSeatRevision = observePlayerSeat('collection_end')
+				if seatRevision == finalSeatRevision then collectedSeatRevision = seatRevision end
 			end,
 									},								
 			sendupdateall = function()
+				local _, seatRevision = observePlayerSeat('state_begin')
+				if collectedSeatRevision ~= seatRevision then
+					producerTrace('state_collection_discarded', radioGeneration and radioGeneration.id)
+					return
+				end
 				local chunk = {}	
 				chunk[1] 		= {
 									dcsversion			= base.vaicom.state.dcsversion,
@@ -1890,12 +2163,18 @@ base.vaicom.state = {
 								
 					end
 				end
+				local _, finalSeatRevision = observePlayerSeat('state_end')
+				if seatRevision ~= finalSeatRevision then
+					producerTrace('state_collection_discarded', radioGeneration and radioGeneration.id)
+					return
+				end
 				for i= 1,11 do
 					local sndtbl = chunk[i]
 					sndtbl.cid 				= i									
 					sndtbl.client 			= "VAICOMPRO"
 					sndtbl.mode 			= "normal"
 					sndtbl.type 			= "missiondata.update"
+					sendStateChunk(collectedFrame, i, sndtbl)
 					socket.try(base.vaicom.sender:send(JSON:encode(sndtbl)))
 				end	
 			end,								
@@ -1926,6 +2205,7 @@ end,
 		cancelPendingCommands()
 		lifecycle.lastModelTime = nil
 		lifecycle.lastUnit = nil
+		lifecycle.lastSeatRevision = nil
 	end,
 }
 
@@ -1934,7 +2214,22 @@ local originalRelease = release
 if originalRelease == lifecycle.releaseWrapper then originalRelease = lifecycle.originalRelease end
 lifecycle.originalRelease = originalRelease
 function release(...)
+	producerTrace('release', radioGeneration and radioGeneration.id)
 	base.vaicom.init.stop()
 	if originalRelease then return originalRelease(...) end
 end
 lifecycle.releaseWrapper = release
+
+-- Native setUnit is independent of initialize. Observe and revoke immediately;
+-- observing this entry does not prove notification ordering or seat coverage.
+local originalSetUnit = setUnit
+if originalSetUnit == lifecycle.setUnitWrapper then originalSetUnit = lifecycle.originalSetUnit end
+lifecycle.originalSetUnit = originalSetUnit
+if originalSetUnit then
+	function setUnit(...)
+		closeCockpitSockets()
+		cancelPendingCommands()
+		return originalSetUnit(...)
+	end
+	lifecycle.setUnitWrapper = setUnit
+end

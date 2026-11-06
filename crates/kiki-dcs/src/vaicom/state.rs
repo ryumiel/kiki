@@ -210,7 +210,7 @@ impl VaicomStateListener {
                 }
             }
 
-            if let Ok(chunk) = serde_json::from_slice::<StateChunk>(data) {
+            if let Ok(Some(chunk)) = super::parse_legacy_packet::<StateChunk>(data) {
                 if total_packets <= 11 {
                     debug!("Chunk {} received", chunk.cid);
                 }

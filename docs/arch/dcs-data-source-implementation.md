@@ -35,6 +35,33 @@ flowchart LR
       WorldModel --> Stream["/v1/stream and local consumers"]
 ```
 
+## Observed producer sessions
+
+Export owns observed start/stop sessions on the existing loopback bridge.
+A Core UUID seeds ordinary in-memory session and registration identifiers;
+reconnect preserves the surviving owner session, while observed stop/start
+changes it. Duplicate active starts are idempotent. Unexpected owner replacement
+withdraws association until supported start evidence. Title, time and arrival
+order never manufacture a mission reset.
+
+Radio registrations are mission-scoped. Seat/unit observations invalidate
+cockpit collections and pending actions without revoking otherwise valid radio
+capture. The panel uses guarded `Export.LoGetPlayerSeat`, never the aircraft-
+specific `SEAT` parameter as a fallback. Real native teardown/socket loss remains
+a source gap; it does not erase the mission's retained history.
+
+Captures carry immutable local session/registration, sequence and frame metadata.
+The [producer module](../../crates/kiki-dcs/src/producer.rs) validates owner controls,
+deduplicates captures and assembles matching state chunks. Tagged adapter events
+are distinct from legacy compatibility views; downstream mission reduction and
+radio history own their publication into conversation context.
+
+Association describes Kiki's observed session/capture. Opaque native queued work
+may not expose its original occurrence or seat, so uncertain audience/provenance
+stays qualified. This documented limit is not a perfect-attribution acceptance
+gate. See the [wire boundary](../ipc/vaicom-dcs-udp.md#producer-bridge-transition)
+and [manual verification](../tools/vaicom-live-test.md#producer-association-recording).
+
 ## DCS-BIOS ID Correction Map
 
 The following table maps identifiers used in investigation documentation to the canonical IDs required by the runtime.

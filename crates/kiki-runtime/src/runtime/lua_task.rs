@@ -23,6 +23,23 @@ pub async fn run_dcs_lua_client(
 
     while let Some(event) = event_rx.recv().await {
         match event {
+            DcsEvent::Producer(event) => {
+                // #493 exposes validated observations at the adapter boundary.
+                // The mission reducer/history integration is owned by #497/#498;
+                // legacy telemetry/UDP continue supplying compatibility views.
+                debug!(
+                    "Validated DCS producer event: {}",
+                    match *event {
+                        kiki_dcs::producer::ProducerEvent::Connected(_) => "connected",
+                        kiki_dcs::producer::ProducerEvent::Updated(_) => "owner_update",
+                        kiki_dcs::producer::ProducerEvent::Lifecycle(_) => "lifecycle",
+                        kiki_dcs::producer::ProducerEvent::CoverageIncomplete { .. } =>
+                            "capture_incomplete",
+                        kiki_dcs::producer::ProducerEvent::Capture { .. } => "capture",
+                        kiki_dcs::producer::ProducerEvent::Lost => "lost",
+                    }
+                );
+            }
             DcsEvent::Hello(payload) => {
                 info!(
                     "Hello from DCS: version={}, source={:?}",

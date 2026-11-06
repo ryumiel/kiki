@@ -14,10 +14,11 @@
        dofile(lfs.writedir() .. [[Scripts\KikiExport.lua]])
 
     PROTOCOL:
-    - Listens on :44100 (Kiki Core DCS Lua adapter connects to this server)
-    - Accepts connection from 127.0.0.1:44100 (Kiki Core DCS Lua adapter)
-    - Sends hello handshake on accept: {"type":"hello","version":"1.0.0","source":"dcs_export"}
-    - Sends telemetry every ~100ms (10Hz): {"type":"telemetry","payload":{...}}
+    - Listens on 127.0.0.1:44100 (Kiki Core DCS Lua adapter connects to this server)
+    - Role-tagged Core/panel PeerHello receives the observed session welcome.
+    - Legacy greeting/telemetry remains unassociated compatibility traffic.
+    - Core telemetry every ~100ms (10Hz): {"type":"telemetry","payload":{...}}
+    - Frames <=65536 bytes including newline; unsent queue <=256 KiB per peer.
     
     TELEMETRY FIELDS (always sent):
     - indicated_airspeed_kt: IAS in knots (LoGetIndicatedAirSpeed() * 1.94384)
@@ -44,100 +45,74 @@
 
 local socket = require("socket")
 
--- Inlined JSON library (rxi/json.lua style - encode only)
-local JSON = (function()
-    local json = { _version = "0.1.2" }
+-- Diagnostic observations only: no mission/player identity is inferred here.
+local traceState = KikiExportTraceState or { sequence = 0, load = 0 }
+KikiExportTraceState = traceState
+traceState.load = traceState.load + 1
+local traceLoad = traceState.load
+local traceEnabled = false
+pcall(function()
+    local marker = io.open(lfs.writedir() .. 'Scripts/KikiProducerTrace.enabled', 'r')
+    if marker then marker:close(); traceEnabled = true end
+end)
+local function producerTrace(event)
+    if not traceEnabled or traceState.sequence >= 2000 then return end
+    traceState.sequence = traceState.sequence + 1
+    pcall(function()
+        if traceState.sequence == 2000 then event = 'trace_limit_reached' end
+        log.write('KIKI_PRODUCER_TRACE', log.INFO,
+            'export seq=' .. traceState.sequence .. ' load=' .. traceLoad .. ' event=' .. event
+            .. ' model_time=' .. tostring(LoGetModelTime and LoGetModelTime() or 'unknown'))
+    end)
+end
 
-    local encode
-
-    local escape_char_map = {
-        ["\\"] = "\\\\",
-        ["\""] = "\\\"",
-        ["\b"] = "\\b",
-        ["\f"] = "\\f",
-        ["\n"] = "\\n",
-        ["\r"] = "\\r",
-        ["\t"] = "\\t"
-    }
-
-    local escape_char_map_inv = { ["/"] = "/" }
-    for k, v in pairs(escape_char_map) do
-        escape_char_map_inv[v] = k
-    end
-
-    local function escape_char(c)
-        return escape_char_map[c] or string.format("\\u%04x", c:byte())
-    end
-
-    local function encode_nil()
-        return "null"
-    end
-
-    local function encode_table(val, stack)
-        local res = {}
-        stack = stack or {}
-
-        if stack[val] then
-            error("circular reference")
+local seatObserved, lastSeat, lastSeatStatus = false, nil, nil
+local observedBindingChange
+local function tracePlayerSeat()
+    local seat, status
+    local getSeat = LoGetPlayerSeat
+    if not getSeat and type(Export) == 'table' then getSeat = Export.LoGetPlayerSeat end
+    local permission = LoIsOwnshipExportAllowed
+    if not permission and type(Export) == 'table' then permission = Export.LoIsOwnshipExportAllowed end
+    if type(getSeat) ~= 'function' then status = 'unsupported'
+    elseif type(permission) ~= 'function' then status = 'permission_unknown'
+    else
+        local ok, allowed = pcall(permission)
+        if not ok or allowed ~= true then status = 'restricted'
+        else
+            local got, value = pcall(getSeat)
+            if got and type(value) == 'number' and value >= 0 and value <= 9007199254740991 and value % 1 == 0 then
+                seat, status = value, 'available'
+            else status = 'unavailable' end
         end
-
-        stack[val] = true
-
-        if rawget(val, 1) ~= nil or next(val) == nil then
-            local n = 0
-            for _, v in ipairs(val) do
-                n = n + 1
-                res[n] = encode(v, stack)
-            end
-            stack[val] = nil
-            return "[" .. table.concat(res, ",") .. "]"
-        end
-
-        for k, v in pairs(val) do
-            if type(k) ~= "string" then
-                error("invalid table: mixed or invalid key types")
-            end
-            res[#res + 1] = encode(k, stack) .. ":" .. encode(v, stack)
-        end
-
-        stack[val] = nil
-        return "{" .. table.concat(res, ",") .. "}"
     end
-
-    local function encode_string(val)
-        return "\"" .. val:gsub("[%z\1-\31\\\"]", escape_char) .. "\""
+    if not seatObserved or seat ~= lastSeat or status ~= lastSeatStatus then
+        seatObserved, lastSeat, lastSeatStatus = true, seat, status
+        if observedBindingChange then observedBindingChange() end
+        producerTrace('seat_observed seat_index=' .. tostring(seat or 'unknown')
+            .. ' source=LoGetPlayerSeat status=' .. status)
     end
+end
 
-    local function encode_number(val)
-        if val ~= val or val <= -math.huge or val >= math.huge then
-            error("unexpected number value")
-        end
-        return string.format("%.14g", val)
+-- DCS already provides the JSON codec used by the panel. This small wire
+-- adapter only preserves explicit null fields and exact safe-integer counters.
+local gotJSON, DcsJSON = pcall(require, 'JSON')
+if not gotJSON then DcsJSON = assert(loadfile(lfs.currentdir() .. '/Scripts/JSON.lua'))() end
+local JSON = {null = {}}
+function JSON.encode(value)
+    if value == JSON.null then return 'null' end
+    if type(value) == 'number' and value % 1 == 0 then return string.format('%.0f', value) end
+    if type(value) ~= 'table' then return DcsJSON:encode(value) end
+    local rows = {}
+    if rawget(value, 1) ~= nil or next(value) == nil then
+        for _, item in ipairs(value) do rows[#rows + 1] = JSON.encode(item) end
+        return '[' .. table.concat(rows, ',') .. ']'
     end
-
-    local type_func_map = {
-        ["nil"] = encode_nil,
-        ["table"] = encode_table,
-        ["string"] = encode_string,
-        ["number"] = encode_number,
-        ["boolean"] = tostring
-    }
-
-    encode = function(val, stack)
-        local t = type(val)
-        local f = type_func_map[t]
-        if f then
-            return f(val, stack)
-        end
-        error("unexpected type: " .. t)
+    for key, item in pairs(value) do
+        rows[#rows + 1] = DcsJSON:encode(key) .. ':' .. JSON.encode(item)
     end
-
-    function json.encode(val)
-        return encode(val)
-    end
-
-    return json
-end)()
+    return '{' .. table.concat(rows, ',') .. '}'
+end
 
 local kiki = {
     host = "127.0.0.1",
@@ -149,6 +124,138 @@ local kiki = {
     reconnect_interval = 5,
     last_reconnect = 0
 }
+
+-- IDs describe Kiki's observed lifecycle, not opaque native work-item origin.
+-- Existing Core UUIDs seed a surviving owner; simple local ordinals distinguish
+-- sessions/registrations. Panel reconnect needs no persistent counter custody.
+local MAX_FRAME, MAX_QUEUE, MAX_PEERS = 65536, 262144, 66
+local peers, lifecycleSequence = {}, 0
+local session = { starts = 0, ordinal = 0, control = 0, registrations = {} }
+local function nextOrdinal()
+    if session.ordinal >= 9007199254740991 then
+        session.exhausted = true
+        return nil
+    end
+    session.ordinal = session.ordinal + 1
+    return string.format('%.0f', session.ordinal)
+end
+local function sessionId(domain)
+    local ordinal = nextOrdinal()
+    if not ordinal or not session.namespace then return nil end
+    return session.namespace .. ':' .. domain .. ':' .. ordinal
+end
+local function nullable(value) return value or JSON.null end
+
+local function utf8Valid(s)
+    local i = 1
+    while i <= #s do
+        local a, b, c, d = s:byte(i, i + 3)
+        local function continuation(v) return v and v >= 128 and v <= 191 end
+        if a < 128 then i = i + 1
+        elseif a >= 194 and a <= 223 and continuation(b) then i = i + 2
+        elseif a >= 224 and a <= 239 and continuation(b) and continuation(c)
+            and (a ~= 224 or b >= 160) and (a ~= 237 or b < 160) then i = i + 3
+        elseif a >= 240 and a <= 244 and continuation(b) and continuation(c) and continuation(d)
+            and (a ~= 240 or b >= 144) and (a ~= 244 or b < 144) then i = i + 4
+        else return false end
+    end
+    return true
+end
+
+-- Only PeerHello is accepted on the owner input. Parse its flat scalar object
+-- strictly, preserving required nulls and rejecting duplicate/unknown fields.
+-- No general decoder, recursive input or model-controlled code is evaluated.
+-- The existing DCS codec owns JSON syntax, numbers and string/unicode escapes.
+-- Check only framing details it does not expose: full-object consumption, depth,
+-- control bytes and duplicate top-level wire fields (including explicit nulls).
+local function decodeObject(text)
+    assert(utf8Valid(text) and text:match('^[ \t\r\n]*{'), 'invalid JSON object')
+    local depth, quoted, escaped, first, complete, lowAt = 0, false, false, nil, false, nil
+    local fields = {}
+    local allowed = {protocol = true, role = true, challenge = true, producer_id = true, stream_id = true,
+        epoch = true, sequence = true, player_epoch = true, frame_id = true, kind = true,
+        payload = true, registration_id = true, type = true, id = true}
+    for index = 1, #text do
+        local c = text:sub(index, index)
+        if quoted then
+            assert(c:byte() >= 32, 'control in string')
+            if escaped then escaped = false
+            elseif c == '\\' then
+                if text:sub(index + 1, index + 1) == 'u' then
+                    local code = tonumber(text:sub(index + 2, index + 5), 16)
+                    if code and code >= 55296 and code <= 56319 then
+                        assert(text:sub(index + 6, index + 7) == '\\u', 'unpaired surrogate')
+                        local low = tonumber(text:sub(index + 8, index + 11), 16)
+                        assert(low and low >= 56320 and low <= 57343, 'unpaired surrogate'); lowAt = index + 6
+                    elseif code and code >= 56320 and code <= 57343 then
+                        assert(lowAt == index, 'unpaired surrogate'); lowAt = nil
+                    end
+                end
+                escaped = true
+            elseif c == '"' then
+                quoted = false
+                if depth == 1 then
+                    local shape = text:sub(index + 1):match('^[ \t\r\n]*:[ \t\r\n]*(.)')
+                    if shape then
+                        local key = DcsJSON:decode(text:sub(first, index))
+                        assert(allowed[key] and not fields[key], 'unknown/duplicate field')
+                        fields[key] = shape
+                    end
+                end
+            end
+        else
+            assert(c:byte() >= 32 or c == '\t' or c == '\r' or c == '\n', 'invalid whitespace')
+            if c == '"' then quoted, first = true, index
+            elseif c == '{' or c == '[' then depth = depth + 1; assert(depth <= 128, 'JSON nesting')
+            elseif c == '}' or c == ']' then
+                depth = depth - 1
+                if depth == 0 then
+                    assert(text:sub(index + 1):match('^[ \t\r\n]*$'), 'trailing JSON data')
+                    complete = true; break
+                end
+            end
+        end
+    end
+    assert(complete and not quoted, 'incomplete JSON')
+    local value = DcsJSON:decode(text)
+    assert(type(value) == 'table', 'invalid JSON object')
+    for key in pairs(fields) do if value[key] == nil then value[key] = JSON.null end end
+    return value, fields
+end
+
+local function parseFrame(text)
+    local value, shapes = decodeObject(text)
+    local function id(v) return type(v) == 'string' and #v > 0 and #v <= 128 and utf8Valid(v) end
+    local required
+    if value.type ~= nil and value.protocol == nil then
+        local commands = {ping = true, device_action = true, query_state = true, jester_command = true, comm_send = true}
+        assert(commands[value.type] and id(value.id), 'invalid compatibility command')
+        required = {type = true, id = true}
+        if value.type ~= 'ping' then
+            assert(shapes.payload == '{', 'invalid command payload'); required.payload = true
+        end
+    elseif value.role ~= nil then
+        required = {protocol = true, role = true, challenge = true, producer_id = true, stream_id = true}
+        assert(value.protocol == 1 and id(value.challenge), 'invalid hello')
+        assert((value.role == 'core' and value.producer_id == JSON.null and value.stream_id == JSON.null)
+            or (value.role == 'radio_panel' and id(value.producer_id) and id(value.stream_id)), 'invalid role identity')
+    else
+        required = {protocol = true, producer_id = true, stream_id = true, epoch = true, sequence = true,
+            player_epoch = true, frame_id = true, kind = true, payload = true, registration_id = true}
+        assert(value.protocol == 1 and id(value.producer_id) and id(value.stream_id)
+            and id(value.epoch) and id(value.registration_id), 'invalid capture identity')
+        assert(type(value.sequence) == 'number' and value.sequence >= 0
+            and value.sequence <= 9007199254740991 and value.sequence % 1 == 0, 'invalid sequence')
+        assert(shapes.payload == '{' and type(value.payload) == 'table', 'invalid payload object')
+        assert(value.player_epoch == JSON.null or id(value.player_epoch), 'invalid player epoch')
+        assert((value.kind == 'state' and id(value.frame_id))
+            or (value.kind == 'radio' and value.frame_id == JSON.null)
+            or (value.kind == 'references' and (value.frame_id == JSON.null or id(value.frame_id))), 'invalid frame')
+    end
+    for key in pairs(required) do assert(value[key] ~= nil, 'missing field') end
+    for key in pairs(value) do assert(required[key], 'unexpected field') end
+    return value
+end
 
 local SEND_INTERVAL_S = 0.1
 local last_send_time = 0
@@ -207,22 +314,223 @@ function kiki.send(msg)
         return false, err
     end
 
-    local ok, sendErr = kiki.client:send(json .. "\n")
-    if not ok then
-        kikiLog(log.WARNING, "Send failed: " .. tostring(sendErr))
-        kiki.disconnect()
-        return false, sendErr
-    end
+    return kiki.enqueue(kiki.corePeer, json .. "\n")
+end
 
+local revokeRegistration
+local function closePeer(peer)
+    if peer.closed then return end
+    peer.closed = true
+    peer.queue, peer.pending, peer.partial = {}, 0, ''
+    closeSocket(peer.socket, 'producer peer')
+    if kiki.corePeer == peer then
+        kiki.corePeer, kiki.client, kiki.connected = nil, nil, false
+    end
+    if revokeRegistration and peer.registration then revokeRegistration(peer.registration) end
+end
+
+function kiki.enqueue(peer, frame)
+    if not peer or peer.closed then return false, 'Peer closed' end
+    if #frame > MAX_FRAME or peer.pending + #frame > MAX_QUEUE then
+        closePeer(peer); return false, 'Producer frame/queue bound exceeded'
+    end
+    peer.queue[#peer.queue + 1] = frame
+    peer.pending = peer.pending + #frame
     return true
+end
+
+local function ownerUpdate(change)
+    if session.control >= 9007199254740991 then
+        session.exhausted, session.epoch, session.player = true, nil, nil
+        session.registrations = {}
+        for _, peer in ipairs(peers) do closePeer(peer) end
+        return false
+    end
+    session.control = session.control + 1
+    local core = kiki.corePeer
+    if core and core.role == 'core' and not core.closed then
+        return kiki.enqueue(core, JSON.encode({protocol = 1,
+            owner_control_sequence = session.control, update = change}) .. '\n')
+    end
+    return true
+end
+
+revokeRegistration = function(registration)
+    if session.registrations[registration.registration_id] then
+        session.registrations[registration.registration_id] = nil
+        ownerUpdate({kind = 'registration_revoked', registration = registration})
+    end
+end
+
+local function registerProducer(producer, stream, player)
+    if not session.epoch or session.exhausted then return nil end
+    local count = 0
+    for _ in pairs(session.registrations) do count = count + 1 end
+    if count >= 64 then return nil end
+    local id = sessionId('r')
+    if not id then return nil end
+    local registration = {registration_id = id, producer_id = producer,
+        stream_id = stream, epoch = session.epoch, player_epoch = nullable(player)}
+    session.registrations[id] = registration
+    ownerUpdate({kind = 'registration_issued', registration = registration})
+    return registration
+end
+
+local function renewPlayer()
+    if not session.epoch or session.exhausted then return end
+    local old = {}
+    for _, registration in pairs(session.registrations) do
+        if registration.producer_id ~= 'kiki_panel_radio' then old[#old + 1] = registration end
+    end
+    for _, registration in ipairs(old) do revokeRegistration(registration) end
+    for _, peer in ipairs(peers) do
+        if peer.registration and peer.producer == 'kiki_panel_state' then closePeer(peer) end
+    end
+    session.player = lastSeatStatus == 'available' and sessionId('p') or nil
+    ownerUpdate({kind = 'player_binding_changed', epoch = session.epoch,
+        player_epoch = nullable(session.player)})
+    if session.exportRegistration then session.exportRegistration = nil end
+end
+observedBindingChange = renewPlayer
+
+local function snapshot()
+    local registrations = {}
+    for _, registration in pairs(session.registrations) do registrations[#registrations + 1] = registration end
+    return {owner_control_sequence = session.control, epoch = nullable(session.epoch),
+        player_epoch = nullable(session.player), registrations = registrations}
+end
+
+local function exporterRegistration()
+    if not session.exportRegistration then
+        local stream = sessionId('s')
+        if stream then session.exportRegistration = registerProducer('kiki_export', stream, session.player) end
+        session.exportSequence = 0
+    end
+    return session.exportRegistration
+end
+
+local function flushPeer(peer)
+    -- Coalesce bounded wire bytes so eleven state chunks need not wait eleven
+    -- simulation frames. A partial write may cross any number of delimiters.
+    local pieces, budget = {}, MAX_FRAME
+    for index, frame in ipairs(peer.queue) do
+        local offset = index == 1 and peer.offset or 1
+        local piece = frame:sub(offset, offset + budget - 1)
+        pieces[#pieces + 1], budget = piece, budget - #piece
+        if budget == 0 then break end
+    end
+    local bytes = table.concat(pieces)
+    if #bytes == 0 then return end
+    local sent, err, partial = peer.socket:send(bytes)
+    local written = sent or partial or 0
+    if type(written) ~= 'number' or written < 0 or written > #bytes then closePeer(peer); return end
+    peer.pending = peer.pending - written
+    while written > 0 do
+        local count = math.min(written, #peer.queue[1] - peer.offset + 1)
+        peer.offset, written = peer.offset + count, written - count
+        if peer.offset > #peer.queue[1] then table.remove(peer.queue, 1); peer.offset = 1 end
+    end
+    if not sent and err ~= 'timeout' then closePeer(peer) end
+end
+
+local function welcome(peer, hello)
+    -- A slow compatibility peer may have queued telemetry before its hello.
+    -- Keep only a partially transmitted frame (never truncate JSON); discard
+    -- other unassociated backlog so the snapshot precedes subsequent data.
+    local current = peer.queue[1]
+    if current and peer.offset > 1 then
+        peer.queue, peer.pending = {current}, #current - peer.offset + 1
+    else peer.queue, peer.pending, peer.offset = {}, 0, 1 end
+    if hello.role == 'core' then
+        -- The production Core supplies an existing UUID. Other well-shaped
+        -- correlation values still handshake, but cannot seed an active ID.
+        if not session.namespace and #hello.challenge == 32 and hello.challenge:match('^[0-9a-f]+$') then
+            session.namespace = hello.challenge
+            if kiki.active and not session.exhausted then
+                session.epoch = sessionId('m')
+                producerTrace('session_active epoch=' .. tostring(session.epoch))
+                renewPlayer()
+            end
+        end
+        if kiki.corePeer and kiki.corePeer ~= peer then closePeer(kiki.corePeer) end
+        kiki.corePeer, kiki.client, kiki.connected = peer, peer.socket, true
+    else
+        if kiki.corePeer == peer then
+            kiki.corePeer, kiki.client, kiki.connected = nil, nil, false
+        end
+        for _, old in ipairs(peers) do
+            if old ~= peer and old.role == 'radio_panel' and old.producer == hello.producer_id then closePeer(old) end
+        end
+    end
+    peer.role, peer.producer, peer.stream = hello.role, hello.producer_id, hello.stream_id
+    if hello.role == 'radio_panel' then
+        if hello.producer_id ~= 'kiki_panel_radio' and hello.producer_id ~= 'kiki_panel_state' then
+            -- Unsupported producers receive no authorizing registration.
+            peer.unsupported = true
+        end
+        if hello.producer_id == 'kiki_panel_state' then renewPlayer() end
+        local player = hello.producer_id == 'kiki_panel_state' and session.player or nil
+        if not peer.unsupported then peer.registration = registerProducer(hello.producer_id, hello.stream_id, player) end
+    end
+    local registration = peer.registration
+    local epoch = not session.exhausted and session.epoch or nil
+    if hello.role == 'radio_panel' and not registration then epoch = nil end
+    kiki.enqueue(peer, JSON.encode({protocol = 1, challenge = hello.challenge,
+        registration_id = registration and registration.registration_id or (sessionId('c') or hello.challenge),
+        phase = epoch and 'active' or 'unknown', epoch = nullable(epoch),
+        player_epoch = nullable(hello.role == 'core' and session.player or (registration and registration.player_epoch)),
+        lifecycle_sequence = lifecycleSequence,
+        owner_snapshot = hello.role == 'core' and snapshot() or JSON.null}) .. '\n')
+end
+
+local function readPeer(peer)
+    -- Fixed-size receive avoids LuaSocket's unbounded receive('*l') buffer.
+    local body, err, partial = peer.socket:receive(4096)
+    local bytes = body or partial or ''
+    local at = 1
+    while at <= #bytes and not peer.closed do
+        local newline = bytes:find('\n', at, true)
+        local piece = bytes:sub(at, newline and newline - 1 or #bytes)
+        if #peer.partial + #piece >= MAX_FRAME then closePeer(peer); return end
+        peer.partial = peer.partial .. piece
+        if not newline then break end
+        local raw = peer.partial
+        local ok, message = pcall(parseFrame, raw)
+        peer.partial = ''
+        if not ok then closePeer(peer); return end
+        if message.type then
+            -- The legacy Export endpoint did not execute these commands. Keep
+            -- its connection behavior without adding an action implementation.
+            if peer.role and peer.role ~= 'core' then closePeer(peer); return end
+        elseif not peer.role then
+            if not message.role then closePeer(peer); return end
+            welcome(peer, message)
+        else
+            local registration = peer.registration
+            if peer.role ~= 'radio_panel' or message.role or not registration
+                or session.registrations[registration.registration_id] ~= registration
+                or message.registration_id ~= registration.registration_id
+                or message.epoch ~= registration.epoch or message.player_epoch ~= registration.player_epoch
+                or message.producer_id ~= registration.producer_id or message.stream_id ~= registration.stream_id
+                or (peer.producer == 'kiki_panel_radio' and message.kind ~= 'radio')
+                or (peer.producer == 'kiki_panel_state' and message.kind ~= 'state') then
+                closePeer(peer); return
+            end
+            -- Controls were enqueued before this capture on the same Core peer.
+            -- Preserve raw payload bytes; Core performs kind-specific validation.
+            if kiki.corePeer and kiki.corePeer.role == 'core' then kiki.enqueue(kiki.corePeer, raw .. '\n') end
+        end
+        at = newline + 1
+    end
+    if not body and err ~= 'timeout' then closePeer(peer) end
 end
 
 function kiki.startServer()
     local server
     local ok, err = pcall(function()
         server = socket.try(socket.tcp())
-        socket.try(server:bind("*", kiki.port))
-        socket.try(server:listen(1))
+        socket.try(server:bind(kiki.host, kiki.port))
+        socket.try(server:listen(MAX_PEERS))
         socket.try(server:settimeout(0))
     end)
     if not ok then
@@ -236,16 +544,19 @@ function kiki.startServer()
 end
 
 function kiki.disconnect()
-    if kiki.client then
-        local client = kiki.client
-        kiki.client = nil
-        closeSocket(client, 'client')
-    end
-    kiki.connected = false
+    if kiki.corePeer then closePeer(kiki.corePeer) end
     kikiLog(log.INFO, "Disconnected from Kiki Core")
 end
 
 function kiki.sendTelemetry()
+    local registration, captureSequence, frameId
+    if kiki.corePeer and kiki.corePeer.role == 'core' and session.epoch then
+        registration = exporterRegistration()
+        if not registration or session.exportSequence >= 9007199254740991 then return false, 'Capture unavailable' end
+        session.exportSequence = session.exportSequence + 1
+        captureSequence = session.exportSequence
+        frameId = registration.stream_id .. ':f:' .. string.format('%.0f', captureSequence)
+    end
     local ias_ms = LoGetIndicatedAirSpeed()
     local vs_ms = LoGetVerticalVelocity()
     local mach = LoGetMachNumber()
@@ -353,6 +664,17 @@ function kiki.sendTelemetry()
         end
     end
 
+    if registration then
+        if session.registrations[registration.registration_id] ~= registration then return false, 'Capture revoked' end
+        local ok, err = kiki.send({protocol = 1, producer_id = registration.producer_id,
+            registration_id = registration.registration_id, epoch = registration.epoch,
+            stream_id = registration.stream_id, sequence = captureSequence,
+            player_epoch = registration.player_epoch, frame_id = frameId, kind = 'state', payload = payload})
+        if not ok then return false, err end
+        -- Explicit compatibility view for existing Core telemetry consumers.
+        -- The tagged capture above remains separate for the mission reducer.
+        return kiki.send({type = 'telemetry', payload = payload})
+    end
     return kiki.send({ type = "telemetry", payload = payload })
 end
 
@@ -360,17 +682,40 @@ end
 local _prevLuaExportAfterNextFrame = LuaExportAfterNextFrame
 local _prevLuaExportStop = LuaExportStop
 local _prevLuaExportStart = LuaExportStart
+local previousOwner = KikiExportOwner
+if previousOwner then
+    previousOwner.current = false
+    previousOwner.shutdown()
+    if _prevLuaExportStart == previousOwner.start then _prevLuaExportStart = previousOwner.previousStart end
+    if _prevLuaExportStop == previousOwner.stop then _prevLuaExportStop = previousOwner.previousStop end
+    if _prevLuaExportAfterNextFrame == previousOwner.frame then _prevLuaExportAfterNextFrame = previousOwner.previousFrame end
+end
+local owner = { current = true }
+KikiExportOwner = owner
 
 local function closeServer()
-    kiki.disconnect()
+    for _, peer in ipairs(peers) do closePeer(peer) end
+    peers = {}
     local server = kiki.server
     kiki.server = nil
     closeSocket(server, 'listener')
 end
 
 local function startMission()
+    if not owner.current then return end
+    if kiki.active then
+        producerTrace('start_duplicate')
+        return
+    end
     closeServer()
     kiki.active = true
+    if lifecycleSequence >= 9007199254740991 then session.exhausted = true
+    else lifecycleSequence = lifecycleSequence + 1 end
+    session.registrations, session.exportRegistration, session.player = {}, nil, nil
+    session.epoch = not session.exhausted and sessionId('m') or nil
+    if session.epoch then producerTrace('session_active epoch=' .. session.epoch) end
+    seatObserved, lastSeat, lastSeatStatus = false, nil, nil
+    producerTrace('start')
     mp_caps.ownship = nil
     last_send_time = 0
     kiki.last_reconnect = socket.gettime()
@@ -390,30 +735,50 @@ function LuaExportStart(...)
 end
 
 local function afterNextFrame()
-    if not kiki.active then return end
+    if not owner.current or not kiki.active then return end
+    tracePlayerSeat()
     if not kiki.server and socket.gettime() - kiki.last_reconnect >= kiki.reconnect_interval then
         kiki.last_reconnect = socket.gettime()
         kiki.startServer()
     end
-    -- Always try accept — handles initial connect AND reconnect after Core restart
+    -- One accept per frame; unhandshaken peers have a fixed total count bound.
     if kiki.server then
         local newclient = kiki.server:accept()
         if newclient then
-            -- Close any old client
-            if kiki.client then
-                kiki.disconnect()
+            if #peers >= MAX_PEERS then closeSocket(newclient, 'excess peer')
+            else
+                local ok = newclient:settimeout(0)
+                if not ok then closeSocket(newclient, 'peer setup')
+                else
+                    local peer = {socket = newclient, queue = {}, offset = 1, pending = 0, partial = ''}
+                    peers[#peers + 1] = peer
+                    -- Compatibility preface is unassociated. A panel must skip
+                    -- this greeting and require its challenged v1 welcome.
+                    kiki.enqueue(peer, '{"type":"hello","version":"1.0.0","source":"dcs_export"}\n')
+                end
             end
-            kiki.client = newclient
-            kiki.client:settimeout(0)
-            kiki.connected = true
-            kikiLog(log.INFO, "Client connected to KikiExport server")
+        end
+    end
 
-            -- Send hello handshake
-            kiki.send({
-                type = "hello",
-                version = "1.0.0",
-                source = "dcs_export"
-            })
+    for _, peer in ipairs(peers) do
+        if not peer.closed then
+            local ok = pcall(readPeer, peer)
+            if not ok then closePeer(peer) end
+            if not peer.closed then
+                local flushed = pcall(flushPeer, peer)
+                if not flushed then closePeer(peer) end
+            end
+        end
+    end
+    for i = #peers, 1, -1 do if peers[i].closed then table.remove(peers, i) end end
+    if not kiki.corePeer then
+        -- Older Core builds never send PeerHello. Their compatibility stream
+        -- remains unassociated and cannot install any owner/producer authority.
+        for _, peer in ipairs(peers) do
+            if not peer.role then
+                kiki.corePeer, kiki.client, kiki.connected = peer, peer.socket, true
+                break
+            end
         end
     end
 
@@ -431,6 +796,9 @@ local function afterNextFrame()
         end
     end
 
+    -- New telemetry was enqueued after the first flush; it waits for the next
+    -- frame rather than making an unbounded second write in this frame.
+
 end
 
 function LuaExportAfterNextFrame(...)
@@ -439,11 +807,48 @@ function LuaExportAfterNextFrame(...)
 end
 
 function LuaExportStop(...)
-    kiki.active = false
-    closeServer()
-    kikiLog(log.INFO, "KikiExport stopped")
+    if owner.current then
+        producerTrace(kiki.active and 'stop' or 'stop_duplicate')
+        if kiki.active then
+            if lifecycleSequence >= 9007199254740991 then session.exhausted = true
+            else lifecycleSequence = lifecycleSequence + 1 end
+        end
+        local core = kiki.corePeer
+        if core and core.role == 'core' and session.epoch and not session.exhausted then
+            local registration = exporterRegistration()
+            if registration and session.exportSequence < 9007199254740991 then
+                session.exportSequence = session.exportSequence + 1
+                kiki.send({protocol = 1, producer_id = registration.producer_id,
+                    registration_id = registration.registration_id, epoch = registration.epoch,
+                    stream_id = registration.stream_id, sequence = session.exportSequence,
+                    player_epoch = registration.player_epoch, frame_id = JSON.null, kind = 'lifecycle',
+                    payload = {phase = 'ended', lifecycle_sequence = lifecycleSequence}})
+                -- One bounded best-effort drain at observed stop. A slow peer
+                -- is closed; Core then withdraws source authority on loss.
+                for _ = 1, 64 do
+                    if core.closed or core.pending == 0 then break end
+                    local before = core.pending
+                    local ok = pcall(flushPeer, core)
+                    if not ok or core.pending == before then break end
+                end
+            end
+        end
+        kiki.active = false
+        closeServer()
+        session.registrations, session.exportRegistration, session.epoch, session.player = {}, nil, nil, nil
+        kikiLog(log.INFO, "KikiExport stopped")
+    end
     chain(_prevLuaExportStop, 'chained LuaExportStop', ...)
 end
+
+owner.start, owner.stop, owner.frame = LuaExportStart, LuaExportStop, LuaExportAfterNextFrame
+owner.previousStart, owner.previousStop, owner.previousFrame = _prevLuaExportStart, _prevLuaExportStop, _prevLuaExportAfterNextFrame
+owner.shutdown = function()
+    kiki.active = false
+    closeServer()
+    producerTrace('script_replaced_unknown')
+end
+producerTrace('script_loaded_unknown')
 
 -- Export.lua can launch child processes that inherit open Windows sockets.
 -- Open only from LuaExportStart, after the loader has finished those launches.

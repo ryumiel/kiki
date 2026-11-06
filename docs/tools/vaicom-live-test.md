@@ -48,6 +48,10 @@ Use it when investigating simulator behavior:
 
 ## Prerequisites
 
+For producer lifecycle and player-association evidence, use the separate
+[producer recording procedure](#producer-association-recording) below. The
+connection/command tests in this guide do not establish that association.
+
 ### Software Requirements
 
 | Component | Version | Status Check |
@@ -343,6 +347,111 @@ A complete successful test shows:
 Exit code: `0`
 
 ---
+
+## Producer association recording
+
+Verify observed sessions, seat-stable radio capture and cockpit invalidation.
+Association means capture during Kiki's observed lifecycle; it does not guarantee
+the original occurrence/seat of opaque native queued work. Record that limit
+instead of requiring perfect callback attribution. A track replay is a new run,
+not a continuation of the recorded session.
+
+### Prepare the tested build
+
+Use the target DCS version and F-14 variant. Record single-/multiplayer mode,
+source revision and dirty diff, and producer file hashes. The operator controls
+mission/seat/radio actions; these checks do not authorize automated transmissions.
+
+Close DCS and VAICOM before a managed update. Preserve the installation/data-root
+binding that owns its backups; do not create fresh state to bypass drift or an
+unmanaged result. Example:
+
+```powershell
+$DcsRoot = 'D:/Program Files/Eagle Dynamics/DCS World'
+$SavedGames = Join-Path $env:USERPROFILE 'Saved Games/DCS'
+$env:KIKI_DATA_DIR = Join-Path $env:APPDATA 'Kiki'
+$env:KIKI_TEST_JSON_LIBRARY = Join-Path $DcsRoot 'Scripts/JSON.lua'
+lua scripts/dcs/tests/lifecycle.lua
+cargo run -p kiki-tools --bin dcs-patcher -- --dcs-root $DcsRoot --saved-games $SavedGames status
+cargo run -p kiki-tools --bin dcs-patcher -- --dcs-root $DcsRoot --saved-games $SavedGames --dry-run apply
+cargo run -p kiki-tools --bin dcs-patcher -- --dcs-root $DcsRoot --saved-games $SavedGames --scope all apply
+```
+
+The fixture uses DCS's existing JSON library rather than a second parser.
+`status` may exit1 for an available update. Inspect preflight and stop on drift,
+unexpected files or failure; never manually append the panel over managed state.
+This checkout's patcher embeds its Lua sources, so an older installed binary
+does not contain the update. See the [patcher runbook](dcs-patcher-cli.md) for
+selectors, backup custody and rollback.
+
+Enable `Scripts/KikiProducerTrace.enabled` under the verified Saved Games profile
+before launch. The optional `scripts/dcs/KikiProducerTraceHook.lua` may be copied
+to that profile's `Scripts/Hooks/` for notification observations. Preserve and
+inspect existing files rather than overwriting them blindly. Neither diagnostics
+nor the observer grants registration authority or makes slot-admission decisions.
+
+Create a fresh local evidence directory. Retain the source diff and hashes, DCS
+version/variant, operator checklist and filtered `KIKI_PRODUCER_TRACE` lines from
+that profile's `Logs/dcs.log`. Diagnostic contexts stop after2,000 events; a
+`trace_limit_reached` marker means later coverage is incomplete. Traces omit radio
+text, player names, unit identifiers and mission titles. Session/registration IDs
+are local correlation values, not proof of original native work-item provenance.
+
+### Native cases
+
+A versioned Core must connect to seed the observed session and receive typed
+producer events. Legacy Core/CLI UDP status alone cannot establish that path.
+Verify owner welcome/control/capture parsing as well as legacy state recovery.
+
+With the updated scripts loaded and the operator in the cockpit, run the bounded
+read-only probe below. It connects as Core for five seconds, requests state and
+requires an active welcome, typed telemetry and a complete panel state frame.
+It reports capture counts without radio text. Radio capture requires actual
+traffic during that interval; zero radio captures alone is not a failure.
+
+```powershell
+$env:KIKI_DCS_LIVE_TEST = '1'
+cargo test --locked -p kiki-dcs --test producer_bridge live_observed_producer_smoke -- --ignored --nocapture
+Remove-Item Env:KIKI_DCS_LIVE_TEST
+```
+
+Stop another versioned Core before the probe so it cannot replace the probe's
+connection. Repeating the probe also tests a fresh challenge against the surviving
+observed session; compare session IDs in the output.
+
+| Case | Operator action | Expected observed behavior |
+| --- | --- | --- |
+| Startup | Enter cockpit, advance simulation and receive traffic | Export start/session_active; state/radio bridge_registered; typed telemetry, complete state frame and radio capture |
+| Seat | Pilot → RIO → pilot with traffic active | Same session/radio registration; seat observations advance; old cockpit collection/unsent action canceled; fresh state registration/frame recovers |
+| Slot | Choose another aircraft/slot | Same running session; new cockpit binding/registration and fresh qualified state; radio retained or an explicit native source gap |
+| Spectator | Leave cockpit, hold, then return | Current cockpit unavailable during hold; no mission restart; source teardown/recovery qualified; history retained by its consumer |
+| Restart | Stop/start the same title | Old session closes/ends; new observed start has a new session; known old registration/frame input rejected |
+| Reconnect | Restart/reconnect Core without ending DCS mission | Surviving owner session unchanged; new challenged connection/snapshot; old connection cannot establish authority |
+| Replacement | Reload the producer in an explicitly prepared case | Known old callbacks revoked; no unobserved synthetic start; unknown until supported lifecycle evidence |
+
+Do not repeat unchanged cases merely to collect more traces. Fixture tests cover
+duplicate/reordered captures, partial I/O, queue overflow, mixed/incomplete chunks
+and deliberately retained old Lua closures. Native checks establish actual target
+integration and observed recovery. Missing events are missing coverage, not proof
+that a native callback never happened.
+
+### Interpretation and cleanup
+
+Report observed behavior, counterexamples and unavailable evidence separately.
+Cross-context log/model-time order is not an engine happens-before guarantee.
+Current-seat sampling cannot prove every intermediate transition. Opaque native
+work may reach a current callback without exposing its original occurrence/seat;
+qualify that uncertainty and audience rather than inventing provenance, pilot
+acknowledgement or current clearance. Known stale Kiki identities still fail
+admission. These documented native limits are accepted scope, not an additional
+perfect-attribution completion gate.
+
+With DCS closed, remove only the recording marker/observer you own to disable
+diagnostics on the next launch. Preserve the evidence directory. To revert the
+managed patch set, follow the patcher runbook using the same selectors/data root.
+Revert restores its captured baseline, which may differ from the Kiki version
+installed immediately before this test; restoring that version requires its known
+bundle and a normal managed apply.
 
 ## Related Documentation
 
