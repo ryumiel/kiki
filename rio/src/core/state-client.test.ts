@@ -2291,8 +2291,12 @@ describe("buildStateContextPrompt", () => {
   it("keeps Lua IAS precedence and unrelated flight formatting", () => {
     const state = qualifiedState();
     state.lua = { ias_kts: 350, altitude_ft: 15000, heading_rad: Math.PI };
+    state.status.dcs_lua = { connected: true, stale: false, epoch: 1 };
     const prompt = buildStateContextPrompt(state);
-    expect(prompt).toContain("Aircraft state: alt 15000ft, 350kts, hdg 180°");
+    expect(prompt).toContain(
+      "Aircraft state: altitude 15000 ft; IAS 350 knots IAS",
+    );
+    expect(prompt).not.toContain("180°");
     expect(prompt).not.toContain("250");
     expect(prompt).toContain("10000 lb (cockpit indication)");
   });
@@ -2372,19 +2376,24 @@ describe("buildStateContextPrompt", () => {
   ])("preserves literal BINGO boolean %s", (bingo) => {
     const state = CoreStateClient.defaultState();
     state.bios = { PLT_WARN_BINGO: bingo };
-    expect(buildStateContextPrompt(state).includes("Fuel: BINGO")).toBe(
-      bingo === true,
-    );
+    state.status.dcs_bios = { connected: true, stale: false, epoch: 1 };
+    expect(
+      buildStateContextPrompt(state).includes("BINGO indication: on"),
+    ).toBe(bingo === true);
   });
 
-  it("returns empty string for default state", () => {
-    expect(buildStateContextPrompt(CoreStateClient.defaultState())).toBe("");
+  it("withdraws previous facts explicitly for default state", () => {
+    expect(buildStateContextPrompt(CoreStateClient.defaultState())).toContain(
+      "Withdraw all earlier facts",
+    );
   });
 
   it("includes flight phase when known", () => {
     const state = CoreStateClient.defaultState();
     state.derived.phase = "Enroute";
     state.derived.phase_confidence = 0.9;
+    state.status.dcs_bios = { connected: true, stale: false, epoch: 1 };
+    state.status.dcs_lua = { connected: true, stale: false, epoch: 1 };
 
     const prompt = buildStateContextPrompt(state);
     expect(prompt).toContain("Enroute");
@@ -2398,11 +2407,12 @@ describe("buildStateContextPrompt", () => {
       ias_kts: 350,
       heading_rad: (270 * Math.PI) / 180, // 270° west
     };
+    state.status.dcs_lua = { connected: true, stale: false, epoch: 1 };
 
     const prompt = buildStateContextPrompt(state);
     expect(prompt).toContain("15000");
     expect(prompt).toContain("350");
-    expect(prompt).toContain("270");
+    expect(prompt).not.toContain("270");
   });
 
   it("includes comms data when present", () => {
@@ -2413,19 +2423,21 @@ describe("buildStateContextPrompt", () => {
       radios: [{ name: "UHF", frequency_mhz: 127.5 }],
       recipients: { ATC: [{ id_: 1001, callsign: "Batumi Tower" }] },
     };
+    state.status.vaicom_state = { connected: true, stale: false, epoch: 1 };
 
     const prompt = buildStateContextPrompt(state);
     expect(prompt).toContain("Sniper 1-1");
     expect(prompt).toContain("127.5 MHz");
-    expect(prompt).toContain("Available recipients: 1");
+    expect(prompt).toContain('Known recipient: "ATC" "Batumi Tower"');
   });
 
-  it("includes connected data sources", () => {
+  it("does not treat connected but stale sources as available", () => {
     const state = CoreStateClient.defaultState();
     state.status.dcs_bios.connected = true;
 
     const prompt = buildStateContextPrompt(state);
-    expect(prompt).toContain("DCS-BIOS");
+    expect(prompt).toContain("Cockpit indications: unavailable");
+    expect(prompt).not.toContain("DCS-BIOS");
   });
 
   it("starts with 'Current DCS state:' header when non-empty", () => {

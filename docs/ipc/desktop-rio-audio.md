@@ -174,6 +174,14 @@ Rio now forwards accepted PCM through the optional media surface of its selected
 adapter. `ConversationSession` owns first-press/release handling, a bounded held-PTT deadline,
 and interruption requests; the provider adapter owns wire response creation and cancellation.
 The existing fallback/SystemAgent routing remains in the legacy service composition.
+Channel metadata remains bound to the PTT session. Rio captures the latest
+synchronized cockpit baseline at nonempty release, then installs the captured
+instructions before provider input commit and response creation. A long hold
+therefore uses release-time cockpit context. Queued turns retain their own
+captured instructions; older continuations are unchanged. Fallback recipient
+class alone supplies no station or radio identity. The
+[interaction model](../specs/interaction-model.md#compact-cockpit-baseline)
+owns baseline content, bounds and source qualification.
 The [deployment matrix](../arch/rio-boundary.md#deployment-and-resource-matrix)
 retains this protocol and its local-runtime/Grok consumers; native composition
 allocates no listener/output for it or Core audio socket. JSON chunk encoding is

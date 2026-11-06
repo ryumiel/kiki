@@ -65,6 +65,48 @@ it("requires a committed turn and installs current context before synchronous re
   expect(provider.emitNativeResponse(op, "extra")).toBe(false);
 });
 
+it("captures native DCS state at release after a held input, leaving continuations unchanged", async () => {
+  let baseline = "before hold";
+  const source = vi.fn(() => baseline);
+  const provider = new DeterministicProvider(true);
+  const session = new ConversationSession(
+    { sendToolRequest: vi.fn() },
+    {},
+    10_000,
+    "dcs",
+    source,
+  );
+  sessions.push(session);
+  const op = await start(session, provider);
+  expect(session.nativePress(op, 1)).toBe(true);
+  expect(session.nativeInput(op, 1, 0, Buffer.alloc(960))).toBe(true);
+  baseline = "after hold";
+  expect(session.nativeRelease(op, 1, 480)).toBe(true);
+  expect(provider.context?.state).toBe("after hold");
+  baseline = "later telemetry";
+  expect(provider.emitNativeResponse(op, "first")).toBe(true);
+  expect(provider.context?.state).toBe("after hold");
+  expect(source).toHaveBeenCalledTimes(1);
+});
+
+it("does not read DCS context in General mode", async () => {
+  const source = vi.fn(() => {
+    throw new Error("DCS accessed");
+  });
+  const provider = new DeterministicProvider(true);
+  const session = new ConversationSession(
+    { sendToolRequest: vi.fn() },
+    {},
+    10_000,
+    "general",
+    source,
+  );
+  sessions.push(session);
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(source).not.toHaveBeenCalled();
+});
+
 it("holds the original admission while initial response identity is pending", async () => {
   const { provider, session, send } = fixture();
   const op = await start(session, provider);

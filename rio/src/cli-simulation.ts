@@ -47,14 +47,18 @@ const conversation = new ConversationSession(
       if (terminalReason) output({ event: "failure", error: terminalReason });
     },
   },
+  10_000,
+  "dcs",
+  () =>
+    buildStateContextPrompt(state.getState(), {
+      synchronized: state.isSynchronized(),
+      capabilities: core.getCapabilityHints(),
+    }),
 );
 core.onConnectionChanged((ready) => {
   state.disconnect();
   if (ready) state.connect();
 });
-state.onStateChanged((snapshot) =>
-  conversation.updateState(buildStateContextPrompt(snapshot)),
-);
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
 let closing = false;
 async function close() {

@@ -99,6 +99,32 @@ shipped native path.
 
 ## Lifecycle and recovery
 
+### Compact cockpit context
+
+`core/cockpit-context.ts` is a pure allowlist formatter over the existing unified
+state and advisory capability mirror. The production DCS composition supplies a
+state reader to the session, so text submission and nonempty PTT release render
+the latest synchronized cache without an HTTP or provider query. Native DCS uses
+the same reader at commit. General and Training do not read this DCS source.
+The behavior and packing limits belong to the
+[interaction model](../docs/specs/interaction-model.md#compact-cockpit-baseline).
+
+Stream synchronization gates cached facts. Flight, cockpit and radio-addressing
+families additionally use their independent source health; phase inference
+requires both flight and cockpit inputs. Qualified fuel/IAS readings retain the
+existing instrument-specific status allowlists. The generic heading input has no
+verified magnetic reference and is withheld. Audio PTT is a reported indication,
+with no inferred transmitter or recipient. Capability groups remain advisory;
+action tools and Core validation are unchanged.
+
+The session caches telemetry without changing an active response. Legacy PTT
+retains its channel metadata but captures its baseline at release. The Grok
+adapter caches next-turn instructions; a queued text/audio submission owns the
+captured instructions, installed immediately before its item/commit and response
+creation. Older tool continuations keep the previous instructions. Interrupted
+queue entries lose their context with the input. Native response and retirement
+ownership remain unchanged.
+
 This section describes the implemented Rio session, native gateway and provider
 boundary. The direct adapter has local fake verification and a passed bounded
 live exchange; the desktop has offline actual-peer verification and a scoped

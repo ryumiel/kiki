@@ -350,7 +350,8 @@ describe("XaiRealtimeClient", () => {
         recipient_category: null,
       });
 
-      expect(mockSend).toHaveBeenCalledTimes(1);
+      expect(mockSend).not.toHaveBeenCalled();
+      client.commitAndRespond();
       const sent = JSON.parse(mockSend.mock.calls[0][0]);
 
       expect(sent.type).toBe("session.update");
@@ -374,6 +375,7 @@ describe("XaiRealtimeClient", () => {
         recipient_type: "Radio",
         recipient_category: null,
       });
+      client.sendText("test turn");
 
       const sent = JSON.parse(mockSend.mock.calls[0][0]);
       expect(sent.session.instructions).toContain("AWACS");
@@ -384,6 +386,7 @@ describe("XaiRealtimeClient", () => {
       const { client, mockSend } = createConnectedClient();
 
       client.updateChannelContext(null);
+      client.sendText("test turn");
 
       const sent = JSON.parse(mockSend.mock.calls[0][0]);
       expect(sent.session.instructions).toContain(
@@ -394,6 +397,35 @@ describe("XaiRealtimeClient", () => {
   });
 
   describe("audio operations", () => {
+    it("retains the queued audio baseline while cache changes and earlier continuations run", async () => {
+      const { client, mockSend } = createConnectedClient();
+      client.updateChannelContext(null, "first audio baseline");
+      client.commitAndRespond();
+      asInternals(client).handleMessage(
+        JSON.stringify({ type: "response.created", response: { id: "old" } }),
+      );
+      client.updateChannelContext(null, "queued audio baseline");
+      client.commitAndRespond();
+      client.updateChannelContext(null, "later cache");
+      const updates = () =>
+        mockSend.mock.calls
+          .map(([text]) => JSON.parse(text))
+          .filter((event) => event.type === "session.update");
+      expect(updates()).toHaveLength(1);
+      asInternals(client).handleMessage(
+        JSON.stringify({
+          type: "response.done",
+          response: { id: "old", status: "completed" },
+        }),
+      );
+      expect(updates()).toHaveLength(2);
+      expect(updates()[1].session.instructions).toContain(
+        "queued audio baseline",
+      );
+      expect(updates()[1].session.instructions).not.toContain("later cache");
+      await client.disconnect();
+    });
+
     it("sends input_audio_buffer.append with base64 audio", () => {
       const { client, mockSend } = createConnectedClient();
 

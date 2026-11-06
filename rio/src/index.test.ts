@@ -416,6 +416,7 @@ vi.mock("./coordinator/coordinator", () => ({
     retireAudio = vi.fn();
     onConnectionChanged = vi.fn();
     onFatalLatch = vi.fn();
+    getCapabilityHints = () => ({ stale: true, entries: [] });
     connectToCore = vi.fn(async () => {});
     disconnect = vi.fn();
   },
@@ -425,6 +426,7 @@ vi.mock("./core/state-client", () => ({
   CoreStateClient: class {
     onStateChanged = vi.fn();
     getState = () => null;
+    isSynchronized = () => false;
     disconnect = vi.fn();
   },
 }));
