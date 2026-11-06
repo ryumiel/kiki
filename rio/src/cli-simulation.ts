@@ -113,6 +113,10 @@ async function main() {
     } else if (command.op === "text")
       conversation.submitText(command.text ?? "");
     else if (command.op === "tool") {
+      // A simulation proposal belongs to a real turn so Binding and query
+      // observations are captured before the provider can dispatch it.
+      if (!conversation.press({ channel: null }) || !conversation.release())
+        throw new Error("Simulation provider could not start a tool turn");
       const result = await provider.propose(command.proposal);
       output({
         event: "result",
