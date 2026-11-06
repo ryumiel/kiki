@@ -133,23 +133,27 @@ pub(super) fn apply_producer_event(
                     let player_revision = (envelope.player_epoch.is_some()
                         && envelope.player_epoch.as_deref() == model.context.player_epoch())
                     .then_some(model.context.lifecycle.player_revision);
-                    model.radio_history.capture(
-                        &instance,
-                        kiki_core::transcript::radio::RadioCapture {
-                            mission_id,
-                            player_revision,
-                            sender: kiki_core::transcript::radio::Communicator::from_producer(
-                                &envelope.producer_id,
-                                radio.sender.id,
-                            ),
-                            receiver: kiki_core::transcript::radio::Communicator::from_producer(
-                                &envelope.producer_id,
-                                radio.receiver.id,
-                            ),
-                            upstream_event_id: Some(radio.eventid.to_string()),
-                            text: radio.text.clone(),
-                        },
-                    );
+                    let capture_sequence = model
+                        .radio_history
+                        .capture(
+                            &instance,
+                            kiki_core::transcript::radio::RadioCapture {
+                                mission_id,
+                                player_revision,
+                                sender: kiki_core::transcript::radio::Communicator::from_producer(
+                                    &envelope.producer_id,
+                                    radio.sender.id,
+                                ),
+                                receiver: kiki_core::transcript::radio::Communicator::from_producer(
+                                    &envelope.producer_id,
+                                    radio.receiver.id,
+                                ),
+                                upstream_event_id: Some(radio.eventid.to_string()),
+                                text: radio.text.clone(),
+                            },
+                        )
+                        .capture_sequence;
+                    model.prune_radio_transcripts();
                     model.update_from_transmission(&kiki_core::comms::TransmissionEvent {
                         sender_id: radio.sender.id,
                         receiver_id: radio.receiver.id,
@@ -157,9 +161,8 @@ pub(super) fn apply_producer_event(
                         event_id: radio.eventid,
                     });
                     if let Some(comms) = &mut model.comms {
-                        comms
-                            .transcripts
-                            .push(kiki_core::transcript::TranscriptEntry {
+                        comms.transcripts.push_radio(
+                            kiki_core::transcript::TranscriptEntry {
                                 text: radio.text.clone(),
                                 speaker: Some(radio.sender.id.to_string()),
                                 category: kiki_core::transcript::TranscriptCategory::InGame,
@@ -172,7 +175,9 @@ pub(super) fn apply_producer_event(
                                 recipient_class: None,
                                 session_id: None,
                                 intent_id: None,
-                            });
+                            },
+                            capture_sequence,
+                        );
                     }
                     accepted_radio = Some(radio);
                     published = true;

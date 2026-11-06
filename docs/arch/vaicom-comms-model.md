@@ -57,11 +57,14 @@ snapshots and radio-event publication with the existing context reducer lock.
 The [radio history protocol](../ipc/core-rio.md#captured-radio-history-and-replay)
 owns lookup, handoff, retention and coverage behavior.
 
-Compatibility transcript recovery preserves already-retained conversation
-entries first, fills the remaining transcript capacity with the newest retained
-mission radio, then orders the combined projection by Core receipt timestamps.
-An entry's timestamp may precede model-lock admission; recovery does not evict
-saved conversation merely because its timestamp precedes intervening radio.
+Compatibility transcript recovery preserves the surviving FIFO slots in their
+original admission order, including their original speaker and timestamp fields.
+Private capture references replace archived radio text and resolve only exact
+same-mission records still available in the bounded ledger. Unavailable radio
+slots disappear without backfilling previously evicted entries. Timestamps never
+determine recovery order: they may precede model-lock admission. Archived radio
+references are pruned after each capture and before withdrawal; existing nonradio
+history retention is unchanged.
 
 Panel deduplication remains at issued-registration admission, using producer,
 stream and capture sequence rather than the repeatable upstream event ID.

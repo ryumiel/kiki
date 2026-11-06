@@ -300,6 +300,82 @@ mod radio_delivery_tests {
     fn envelope(sequence: u64) -> ProducerEnvelope {
         serde_json::from_value(json!({"protocol":1,"producer_id":"vaicom","epoch":"E1","stream_id":"E1:radio","sequence":sequence,"player_epoch":"pilot","frame_id":null,"kind":"radio","registration_id":"radio-registration","payload":{"domsg":true,"text":"Test radio","pMsgSender":{"id_":12},"pMsgReceiver":{"id_":34},"eventid":7,"eventkey":"test","fsm":"start"}})).unwrap()
     }
+
+    #[tokio::test]
+    async fn recovery_triggering_radio_preserves_uninterrupted_mixed_fifo() {
+        use kiki_core::transcript::{TranscriptCategory, TranscriptEntry};
+        let (world, _, mut session, welcome) = fixture();
+        let mut model = world.write().await;
+        super::super::context_task::apply_producer_event(
+            &mut model,
+            ProducerEvent::Connected(welcome.clone()),
+        );
+        for sequence in 1..=500 {
+            let mut input = envelope(sequence);
+            input.payload["text"] = json!(format!("radio-{sequence}"));
+            let event = session.accept(input).unwrap().unwrap();
+            super::super::context_task::apply_producer_event(&mut model, event);
+        }
+        model
+            .comms
+            .as_mut()
+            .unwrap()
+            .transcripts
+            .push(TranscriptEntry {
+                text: "later admitted Rio with a prelock timestamp".into(),
+                speaker: Some("Rio".into()),
+                category: TranscriptCategory::Rio,
+                timestamp: 0,
+                is_final: Some(true),
+                confidence: None,
+                recipient_class: None,
+                session_id: None,
+                intent_id: None,
+            });
+        let mut uninterrupted = model.clone();
+        for sequence in 501..=503 {
+            super::super::context_task::apply_producer_event(&mut model, ProducerEvent::Lost);
+            super::super::context_task::apply_producer_event(
+                &mut model,
+                ProducerEvent::Connected(welcome.clone()),
+            );
+            assert!(model.comms.is_none());
+            let event = session.accept(envelope(sequence)).unwrap().unwrap();
+            super::super::context_task::apply_producer_event(&mut uninterrupted, event.clone());
+            super::super::context_task::apply_producer_event(&mut model, event);
+            let entries = |model: &WorldModel| {
+                let mut entries =
+                    serde_json::to_value(model.comms.as_ref().unwrap().transcripts.entries())
+                        .unwrap();
+                // Each reducer samples its own clock only for the new append.
+                for entry in entries
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .rev()
+                    .take((sequence - 500) as usize)
+                {
+                    entry["timestamp"] = json!(0);
+                }
+                entries
+            };
+            let actual = entries(&model);
+            let expected = entries(&uninterrupted);
+            assert_eq!(
+                actual.as_array().unwrap().len(),
+                expected.as_array().unwrap().len()
+            );
+            for (index, (actual, expected)) in actual
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(expected.as_array().unwrap())
+                .enumerate()
+            {
+                assert_eq!(actual, expected, "FIFO slot {index}, capture {sequence}");
+            }
+        }
+    }
     async fn radio_frame(
         frames: &mut tokio::sync::broadcast::Receiver<kiki_api::stream::StreamFrame>,
     ) -> kiki_api::stream::StreamFrame {

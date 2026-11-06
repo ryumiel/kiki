@@ -290,17 +290,21 @@ async fn handle_legacy_radio(
     // Compatibility captures have no observed session and can never be promoted
     // into current or historical mission queries on a later handshake.
     let instance = model.context.lifecycle.core_instance_id.clone();
-    model.radio_history.capture(
-        &instance,
-        kiki_core::transcript::radio::RadioCapture {
-            mission_id: None,
-            player_revision: None,
-            sender: kiki_core::transcript::radio::Communicator::vaicom(event.sender.id),
-            receiver: kiki_core::transcript::radio::Communicator::vaicom(event.receiver.id),
-            upstream_event_id: Some(event.eventid.to_string()),
-            text: event.text.clone(),
-        },
-    );
+    let capture_sequence = model
+        .radio_history
+        .capture(
+            &instance,
+            kiki_core::transcript::radio::RadioCapture {
+                mission_id: None,
+                player_revision: None,
+                sender: kiki_core::transcript::radio::Communicator::vaicom(event.sender.id),
+                receiver: kiki_core::transcript::radio::Communicator::vaicom(event.receiver.id),
+                upstream_event_id: Some(event.eventid.to_string()),
+                text: event.text.clone(),
+            },
+        )
+        .capture_sequence;
+    model.prune_radio_transcripts();
 
     if let Some(comms) = &mut model.comms {
         use kiki_core::transcript::{TranscriptCategory, TranscriptEntry};
@@ -308,17 +312,20 @@ async fn handle_legacy_radio(
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as u64;
-        comms.transcripts.push(TranscriptEntry {
-            text: event.text.clone(),
-            speaker: Some(event.sender.id.to_string()),
-            category: TranscriptCategory::InGame,
-            timestamp: ts,
-            is_final: Some(true),
-            confidence: None,
-            recipient_class: None,
-            session_id: None,
-            intent_id: None,
-        });
+        comms.transcripts.push_radio(
+            TranscriptEntry {
+                text: event.text.clone(),
+                speaker: Some(event.sender.id.to_string()),
+                category: TranscriptCategory::InGame,
+                timestamp: ts,
+                is_final: Some(true),
+                confidence: None,
+                recipient_class: None,
+                session_id: None,
+                intent_id: None,
+            },
+            capture_sequence,
+        );
     }
 
     stream_broadcaster.emit_status(&model);

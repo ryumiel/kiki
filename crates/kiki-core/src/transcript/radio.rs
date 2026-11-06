@@ -71,8 +71,6 @@ impl Communicator {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RadioRecord {
-    #[serde(skip)]
-    captured_unix_ms: u64,
     pub record_id: String,
     pub capture_sequence: u64,
     pub captured_mono_ms: u64,
@@ -234,6 +232,20 @@ impl RadioLedger {
         self.records.back().map(|(record, _)| record)
     }
 
+    /// Resolve only an exact retained, mission-associated capture with text.
+    pub fn retained_text(&self, mission: &str, sequence: u64) -> Option<&str> {
+        self.records
+            .iter()
+            .map(|(record, _)| record)
+            .find(|record| {
+                record.capture_sequence == sequence
+                    && record.association == "confirmed"
+                    && record.mission_id.as_deref() == Some(mission)
+            })?
+            .text
+            .as_deref()
+    }
+
     pub fn capture(&mut self, instance: &str, mut input: RadioCapture) -> &RadioRecord {
         self.sequence = self
             .sequence
@@ -246,10 +258,6 @@ impl RadioLedger {
             .upstream_event_id
             .filter(|id| !id.is_empty() && id.len() <= 128);
         let mut record = RadioRecord {
-            captured_unix_ms: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as u64,
             record_id: format!("{instance}:{}", self.sequence),
             capture_sequence: self.sequence,
             captured_mono_ms: self.now_ms(),
@@ -341,28 +349,6 @@ impl RadioLedger {
             }
         };
         self.read(cursor, available, now)
-    }
-
-    /// Compatibility view, rebuilt from the sole bounded radio authority.
-    pub fn transcripts(&self, mission: &str) -> Vec<super::TranscriptEntry> {
-        self.records
-            .iter()
-            .map(|(r, _)| r)
-            .filter(|r| r.mission_id.as_deref() == Some(mission))
-            .filter_map(|r| {
-                r.text.as_ref().map(|text| super::TranscriptEntry {
-                    text: text.clone(),
-                    speaker: r.sender.communicator_id.clone(),
-                    category: super::TranscriptCategory::InGame,
-                    timestamp: r.captured_unix_ms,
-                    is_final: Some(true),
-                    confidence: None,
-                    recipient_class: None,
-                    session_id: None,
-                    intent_id: None,
-                })
-            })
-            .collect()
     }
 
     pub fn replay(
@@ -612,7 +598,9 @@ mod tests {
         assert_eq!(record.text, None);
         assert_eq!(record.text_state, "omitted_oversize");
         assert!(serialized_size(record) <= MAX_RECORD_BYTES);
-        assert!(ledger.transcripts("mission").is_empty());
+        assert!(ledger
+            .retained_text("mission", record.capture_sequence)
+            .is_none());
         let mut c = Communicator {
             communicator_id: Some("界".repeat(43)),
             label: Some("é".repeat(65)),
