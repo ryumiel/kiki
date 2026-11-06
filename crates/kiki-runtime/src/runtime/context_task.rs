@@ -4,16 +4,21 @@ use kiki_api::world_model::WorldModel;
 use kiki_core::mission_context::LifecycleReason;
 use kiki_dcs::producer::{CapturePayload, OwnerChange, OwnerPhase, ProducerEvent};
 
-/// Returns whether publication changed. Adapter events are already challenged,
+/// Returns publication change and any radio accepted by the mission reducer.
+/// Adapter events are already challenged,
 /// ordered, registration-admitted and assembled; no UDP arrival creates identity.
-pub(super) fn apply_producer_event(model: &mut WorldModel, event: ProducerEvent) -> bool {
+pub(super) fn apply_producer_event(
+    model: &mut WorldModel,
+    event: ProducerEvent,
+) -> (bool, Option<Box<kiki_dcs::vaicom::protocol::RadioEvent>>) {
     let previous = model.context.lifecycle.binding();
     let mut withdraw = false;
     let mut published = false;
+    let mut accepted_radio = None;
     match event {
         ProducerEvent::Observed { revision, event } => {
             if revision < model.context.observation_revision {
-                return false;
+                return (false, None);
             }
             model.context.observation_revision = revision;
             let changed = apply_producer_event(model, *event);
@@ -124,7 +129,7 @@ pub(super) fn apply_producer_event(model: &mut WorldModel, event: ProducerEvent)
                         comms
                             .transcripts
                             .push(kiki_core::transcript::TranscriptEntry {
-                                text: radio.text,
+                                text: radio.text.clone(),
                                 speaker: Some(radio.sender.id.to_string()),
                                 category: kiki_core::transcript::TranscriptCategory::InGame,
                                 timestamp: std::time::SystemTime::now()
@@ -138,6 +143,7 @@ pub(super) fn apply_producer_event(model: &mut WorldModel, event: ProducerEvent)
                                 intent_id: None,
                             });
                     }
+                    accepted_radio = Some(radio);
                     // #498 owns the bounded ledger and captured-audience records.
                     published = true;
                 }
@@ -150,7 +156,7 @@ pub(super) fn apply_producer_event(model: &mut WorldModel, event: ProducerEvent)
         let next = model.context.lifecycle.binding();
         model.withdraw_context(!previous.mission_matches(&next));
     }
-    published || withdraw
+    (published || withdraw, accepted_radio)
 }
 
 #[cfg(test)]
@@ -231,10 +237,7 @@ mod tests {
         let first = welcome(&handshake, "E1", "pilot");
         let mut source = ProducerSession::new(handshake.accept(&first).unwrap());
         let mut model = WorldModel::default();
-        assert!(apply_producer_event(
-            &mut model,
-            ProducerEvent::Connected(first.clone())
-        ));
+        assert!(apply_producer_event(&mut model, ProducerEvent::Connected(first.clone())).0);
         let original = model.context.lifecycle.binding();
         let envelope: ProducerEnvelope = serde_json::from_value(json!({
             "protocol":1,"producer_id":"kiki_export","epoch":"E1","stream_id":"E1:export",
@@ -244,7 +247,7 @@ mod tests {
         .unwrap();
         let capture = source.accept(envelope.clone()).unwrap().unwrap();
         let delayed = capture.clone();
-        assert!(apply_producer_event(&mut model, capture));
+        assert!(apply_producer_event(&mut model, capture).0);
         assert_eq!(model.snapshot_v2.lua.ias_kts, Some(250.0));
         assert!(source.accept(envelope).unwrap().is_none());
         model.restore_mission_transcripts();
@@ -266,10 +269,7 @@ mod tests {
             },
         };
         source.apply(&change).unwrap();
-        assert!(apply_producer_event(
-            &mut model,
-            ProducerEvent::Updated(change)
-        ));
+        assert!(apply_producer_event(&mut model, ProducerEvent::Updated(change)).0);
         let snapshot = model.context_snapshot();
         assert_eq!(snapshot.binding.generation, original.generation);
         assert_eq!(snapshot.binding.mission_id, original.mission_id);
@@ -281,10 +281,10 @@ mod tests {
             .lock()
             .unwrap()
             .permits(&original));
-        assert!(!apply_producer_event(&mut model, delayed));
+        assert!(!apply_producer_event(&mut model, delayed).0);
         assert!(model.snapshot_for_publication().lua.ias_kts.is_none());
-        assert!(apply_producer_event(&mut model, ProducerEvent::Lost));
-        assert!(!apply_producer_event(&mut model, ProducerEvent::Lost));
+        assert!(apply_producer_event(&mut model, ProducerEvent::Lost).0);
+        assert!(!apply_producer_event(&mut model, ProducerEvent::Lost).0);
         let mut reconnect = OwnerHandshake::new();
         let restored = welcome(&reconnect, "E1", "rio");
         reconnect.accept(&restored).unwrap();
