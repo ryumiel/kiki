@@ -384,6 +384,123 @@ fn wire_accepts(value: &Value) -> bool {
 }
 
 #[test]
+fn raw_integer_number_spellings_match_the_schema_across_bridge_shapes() {
+    let handshake = OwnerHandshake::new();
+    let update = json!({"protocol":1,"owner_control_sequence":1,
+        "update":{"kind":"registration_revoked","registration":registration()}});
+    let lifecycle = json!({"protocol":1,"producer_id":"kiki_export","epoch":null,
+        "stream_id":"export","sequence":0,"player_epoch":null,"frame_id":null,
+        "kind":"lifecycle","payload":{"phase":"active","lifecycle_sequence":1}});
+    let cases = [
+        (
+            serde_json::to_value(handshake.hello()).unwrap(),
+            "protocol",
+            "1",
+        ),
+        (
+            serde_json::to_value(welcome(&handshake, vec![])).unwrap(),
+            "protocol",
+            "1",
+        ),
+        (serde_json::to_value(envelope()).unwrap(), "protocol", "1"),
+        (update.clone(), "protocol", "1"),
+        (serde_json::to_value(envelope()).unwrap(), "sequence", "0"),
+        (update, "owner_control_sequence", "1"),
+        (
+            serde_json::to_value(welcome(&handshake, vec![])).unwrap(),
+            "owner_control_sequence",
+            "0",
+        ),
+        (
+            serde_json::to_value(welcome(&handshake, vec![])).unwrap(),
+            "lifecycle_sequence",
+            "1",
+        ),
+        (lifecycle, "lifecycle_sequence", "1"),
+    ];
+    for (value, field, original) in cases {
+        let canonical = serde_json::to_string(&value).unwrap();
+        let marker = format!("\"{field}\":{original}");
+        assert!(canonical.contains(&marker), "missing test field {marker}");
+        for number in ["1.0", "1e0", "1E+0", "10e-1"] {
+            let raw = canonical.replacen(&marker, &format!("\"{field}\":{number}"), 1);
+            let decoded: Value = serde_json::from_str(&raw).unwrap();
+            assert!(schema().is_valid(&decoded), "schema rejected {raw}");
+            assert!(
+                parse_message(raw.as_bytes()).is_ok(),
+                "codec rejected {raw}"
+            );
+        }
+    }
+}
+
+#[test]
+fn raw_counter_spellings_preserve_safe_bounds_and_reject_other_types() {
+    let canonical = serde_json::to_string(&envelope()).unwrap();
+    let raw =
+        |number: &str| canonical.replacen("\"sequence\":0", &format!("\"sequence\":{number}"), 1);
+    for number in [
+        "0.0",
+        "0e0",
+        "9007199254740991",
+        "9007199254740991.0",
+        "9.007199254740991e15",
+    ] {
+        let bytes = raw(number);
+        let value: Value = serde_json::from_str(&bytes).unwrap();
+        assert!(schema().is_valid(&value), "schema rejected {number}");
+        let BridgeMessage::Envelope(decoded) = parse_message(bytes.as_bytes()).unwrap() else {
+            panic!("expected capture envelope");
+        };
+        assert_eq!(
+            decoded.sequence,
+            if number.starts_with('0') {
+                0
+            } else {
+                MAX_SEQUENCE
+            },
+            "{number}"
+        );
+        let lifecycle = format!(
+            r#"{{"protocol":1,"producer_id":"kiki_export","epoch":null,"stream_id":"export","sequence":0,"player_epoch":null,"frame_id":null,"kind":"lifecycle","payload":{{"phase":"active","lifecycle_sequence":{number}}}}}"#
+        );
+        let BridgeMessage::Envelope(decoded) = parse_message(lifecycle.as_bytes()).unwrap() else {
+            panic!("expected lifecycle envelope");
+        };
+        assert_eq!(
+            decoded.payload["lifecycle_sequence"].as_u64(),
+            Some(if number.starts_with('0') {
+                0
+            } else {
+                MAX_SEQUENCE
+            }),
+            "nested {number}"
+        );
+    }
+    for number in [
+        "1.5",
+        "15e-1",
+        "-1.0",
+        "9007199254740992.0",
+        "9.007199254740992e15",
+        "18446744073709551615",
+        "true",
+        "\"1\"",
+        "null",
+        "{}",
+        "[]",
+    ] {
+        let bytes = raw(number);
+        let value: Value = serde_json::from_str(&bytes).unwrap();
+        assert!(!schema().is_valid(&value), "schema accepted {number}");
+        assert!(
+            parse_message(bytes.as_bytes()).is_err(),
+            "codec accepted {number}"
+        );
+    }
+}
+
+#[test]
 fn strict_wire_examples_conform_to_the_authoritative_schema() {
     let mut handshake = OwnerHandshake::new();
     let accepted = welcome(&handshake, vec![registration()]);

@@ -22,6 +22,22 @@ pub const MAX_QUEUE_BYTES: usize = 256 * 1024;
 pub const MAX_REGISTRATIONS: usize = 64;
 pub const MAX_SEQUENCE: u64 = 9_007_199_254_740_991;
 
+// JSON Schema integers include integer-valued decimal/exponent spellings.
+// Keep the same safe-number range used by the Lua owner after JSON decoding.
+fn safe_integer<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    let number = Box::<serde_json::value::RawValue>::deserialize(deserializer)?;
+    let value = number.get().parse::<f64>().ok().filter(|value| {
+        value.is_finite() && value.fract() == 0.0 && (0.0..=MAX_SEQUENCE as f64).contains(value)
+    });
+    value
+        .map(|value| value as u64)
+        .ok_or_else(|| serde::de::Error::custom("expected a nonnegative safe integer"))
+}
+
+fn protocol_integer<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {
+    u8::try_from(safe_integer(deserializer)?).map_err(serde::de::Error::custom)
+}
+
 // deserialize_with makes nullable fields required rather than defaulting a
 // missing field to None. Missing and explicit null have different wire meaning.
 fn nullable<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -63,6 +79,7 @@ pub enum ProducerKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PeerHello {
+    #[serde(deserialize_with = "protocol_integer")]
     pub protocol: u8,
     pub role: PeerRole,
     pub challenge: String,
@@ -128,6 +145,7 @@ impl Registration {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OwnerSnapshot {
+    #[serde(deserialize_with = "safe_integer")]
     pub owner_control_sequence: u64,
     #[serde(deserialize_with = "nullable")]
     pub epoch: Option<String>,
@@ -167,6 +185,7 @@ impl OwnerSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PeerWelcome {
+    #[serde(deserialize_with = "protocol_integer")]
     pub protocol: u8,
     pub challenge: String,
     pub registration_id: String,
@@ -175,6 +194,7 @@ pub struct PeerWelcome {
     pub epoch: Option<String>,
     #[serde(deserialize_with = "nullable")]
     pub player_epoch: Option<String>,
+    #[serde(deserialize_with = "safe_integer")]
     pub lifecycle_sequence: u64,
     #[serde(deserialize_with = "nullable")]
     pub owner_snapshot: Option<OwnerSnapshot>,
@@ -220,13 +240,15 @@ impl PeerWelcome {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "WireEnvelope")]
 pub struct ProducerEnvelope {
+    #[serde(deserialize_with = "protocol_integer")]
     pub protocol: u8,
     pub producer_id: String,
     #[serde(deserialize_with = "nullable")]
     pub epoch: Option<String>,
     pub stream_id: String,
+    #[serde(deserialize_with = "safe_integer")]
     pub sequence: u64,
     #[serde(deserialize_with = "nullable")]
     pub player_epoch: Option<String>,
@@ -242,14 +264,63 @@ pub struct ProducerEnvelope {
     pub registration_id: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+// Preserve lifecycle counters before converting payloads into generic Values.
+// Other payload numbers keep the existing serde_json decoding behavior.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireEnvelope {
+    #[serde(deserialize_with = "protocol_integer")]
+    protocol: u8,
+    producer_id: String,
+    #[serde(deserialize_with = "nullable")]
+    epoch: Option<String>,
+    stream_id: String,
+    #[serde(deserialize_with = "safe_integer")]
+    sequence: u64,
+    #[serde(deserialize_with = "nullable")]
+    player_epoch: Option<String>,
+    #[serde(deserialize_with = "nullable")]
+    frame_id: Option<String>,
+    kind: ProducerKind,
+    payload: Box<serde_json::value::RawValue>,
+    #[serde(default, deserialize_with = "present_string")]
+    registration_id: Option<String>,
+}
+
+impl TryFrom<WireEnvelope> for ProducerEnvelope {
+    type Error = serde_json::Error;
+
+    fn try_from(wire: WireEnvelope) -> Result<Self, Self::Error> {
+        let payload = if wire.kind == ProducerKind::Lifecycle {
+            let lifecycle: LifecyclePayload = serde_json::from_str(wire.payload.get())?;
+            serde_json::from_value(serde_json::to_value(lifecycle)?)?
+        } else {
+            serde_json::from_str(wire.payload.get())?
+        };
+        Ok(Self {
+            protocol: wire.protocol,
+            producer_id: wire.producer_id,
+            epoch: wire.epoch,
+            stream_id: wire.stream_id,
+            sequence: wire.sequence,
+            player_epoch: wire.player_epoch,
+            frame_id: wire.frame_id,
+            kind: wire.kind,
+            payload,
+            registration_id: wire.registration_id,
+        })
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LifecyclePayload {
     phase: LifecyclePhase,
+    #[serde(deserialize_with = "safe_integer")]
     lifecycle_sequence: u64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum LifecyclePhase {
     Active,
@@ -307,7 +378,9 @@ pub enum OwnerChange {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OwnerUpdate {
+    #[serde(deserialize_with = "protocol_integer")]
     pub protocol: u8,
+    #[serde(deserialize_with = "safe_integer")]
     pub owner_control_sequence: u64,
     pub update: OwnerChange,
 }
@@ -330,13 +403,34 @@ impl OwnerUpdate {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum BridgeMessage {
     Hello(PeerHello),
     Welcome(PeerWelcome),
     Envelope(ProducerEnvelope),
     Update(OwnerUpdate),
+}
+
+impl<'de> Deserialize<'de> for BridgeMessage {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // An untagged derive buffers numbers through serde's generic Content,
+        // losing their wire spelling before the safe-integer codec sees them.
+        let raw = Box::<serde_json::value::RawValue>::deserialize(deserializer)?;
+        let body = raw.get();
+        if let Ok(message) = serde_json::from_str::<PeerHello>(body) {
+            return Ok(Self::Hello(message));
+        }
+        if let Ok(message) = serde_json::from_str::<PeerWelcome>(body) {
+            return Ok(Self::Welcome(message));
+        }
+        if let Ok(message) = serde_json::from_str::<ProducerEnvelope>(body) {
+            return Ok(Self::Envelope(message));
+        }
+        serde_json::from_str::<OwnerUpdate>(body)
+            .map(Self::Update)
+            .map_err(serde::de::Error::custom)
+    }
 }
 
 impl BridgeMessage {
