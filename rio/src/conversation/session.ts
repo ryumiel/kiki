@@ -294,7 +294,7 @@ export class ConversationSession {
         previous.mission_id !== next.mission_id);
     this.turnBinding = null;
     this.context = { channel: null };
-    this.resetPress();
+    if (this.pressed) this.cancelInput();
     this.interrupt();
     for (const cancel of this.pending) cancel();
     this.pending.clear();

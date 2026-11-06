@@ -655,6 +655,85 @@ it.each([
   ]);
 });
 
+it("discards old-player PCM before accepting fresh input after a seat change", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(Math, "random").mockReturnValue(0.5);
+  const inputEnded = vi.fn();
+  session = new ConversationSession(
+    { sendToolRequest: vi.fn() },
+    { inputEnded },
+  );
+  const grok = GrokProvider.create({ apiKey: "fixture-only" });
+  const updateContext = vi.spyOn(grok, "updateContext");
+  const connecting = session.replace(grok);
+  await Promise.resolve();
+  await Promise.resolve();
+  const old = sockets[0];
+  old.emit("open");
+  await connecting;
+  const snapshot = (player: number) => {
+    const binding = {
+      core_instance_id: "core",
+      generation: 1,
+      mission_id: "mission",
+      player_revision: player,
+    };
+    return {
+      version: 1 as const,
+      context_protocol: 1 as const,
+      binding,
+      lifecycle: {
+        ...binding,
+        status: "active" as const,
+        producer_epoch: "epoch",
+        reason: "confirmed" as const,
+        reference_revision: player,
+      },
+      observation_id: `core:${player}`,
+      aircraft: null,
+      sources: [],
+      reference_revision: player,
+    };
+  };
+  session.updateLifecycle(snapshot(1));
+  expect(session.press({ channel: null })).toBe(true);
+  session.appendAudio(Buffer.from("old-player"));
+  expect(old.sent.map((v) => JSON.parse(v))).toContainEqual({
+    type: "input_audio_buffer.append",
+    audio: Buffer.from("old-player").toString("base64"),
+  });
+  session.updateLifecycle(snapshot(2));
+  expect(session.release()).toBe(false);
+  expect(inputEnded).toHaveBeenCalledExactlyOnceWith(false);
+  expect(old.readyState).toBe(3);
+  expect(session.press({ channel: null })).toBe(false);
+  expect(old.sent.map((v) => JSON.parse(v).type)).not.toContain(
+    "input_audio_buffer.commit",
+  );
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(sockets).toHaveLength(2);
+  const next = sockets[1];
+  next.emit("open");
+  await Promise.resolve();
+  expect(session.press({ channel: null })).toBe(true);
+  session.appendAudio(Buffer.from("new-player"));
+  expect(session.release()).toBe(true);
+  expect(updateContext).toHaveBeenLastCalledWith(
+    expect.objectContaining({ binding: snapshot(2).binding }),
+  );
+  expect(
+    next.sent
+      .map((v) => JSON.parse(v))
+      .filter((v) => v.type.startsWith("input_audio_buffer.")),
+  ).toEqual([
+    {
+      type: "input_audio_buffer.append",
+      audio: Buffer.from("new-player").toString("base64"),
+    },
+    { type: "input_audio_buffer.commit" },
+  ]);
+});
+
 it("completion observes a queued PCM response before publishing terminal idle", async () => {
   const states: boolean[] = [];
   session = new ConversationSession(
