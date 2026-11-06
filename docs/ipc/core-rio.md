@@ -275,6 +275,58 @@ For canonical shape and downstream query payloads, use [transcripts-response.sch
 > Both Rio-originated transcripts and in-game radio messages (via VAICOM events)
 > are stored and queryable via `GET /v1/transcripts`. See [transcripts-response.schema.json](../../contracts/transcripts-response.schema.json).
 
+### Captured radio history and replay
+
+The version-1 context protocol uses one Core-owned bounded radio ledger,
+independent of the compatibility transcript view. The authoritative record,
+query, replay and coverage shapes are in
+[`context.schema.json`](../../contracts/context.schema.json). `GET /v1/transcripts`
+keeps its existing schema; it is not a mission-history or completeness API.
+Historical radio projections are rebuilt from the bounded ledger rather than
+retained in separate per-mission radio buffers.
+
+`POST /v1/context/query` with a radio query returns newest captures first.
+Explicit mission scope permits last-recorded lookup after source loss; current
+scope requires an active observed mission. Both validate the request's current
+Core/mission fence, while seat-only revisions do not invalidate history pages.
+Unknown-association captures cannot be queried by mission or reassigned later.
+
+Core retains at most 500 records and 2 MiB of serialized record bytes across
+missions. Each record fits 4,096 serialized UTF-8 bytes, including JSON escaping.
+Oversize text becomes a null-text omission with its original byte count;
+the history API never returns a shortened clearance. Oversize labels become
+null. Record IDs are unique Core-instance/capture-sequence identities, unrelated
+to upstream event IDs. Communicator IDs are producer-namespaced, never assumed
+aircraft unit IDs; missing/zero IDs and unproved audience remain unknown.
+Capture time is Core-local monotonic time. Final captured text and unobserved
+audio do not establish playback completion, hearing or pilot acknowledgement.
+
+Every history or sync page contains at most ten whole records and 8,192 bytes
+including the envelope. The opaque cursor pins filters, ordering and the initial
+high-watermark; later captures do not enter that snapshot. Handles expire after
+60 seconds from initial snapshot creation and use a bounded 128-handle LRU.
+Known capture gaps, source loss, global retention eviction and oversize omissions
+remain explicit coverage qualifications. Instance-wide flags are conservative:
+they may qualify a mission even when the missing capture's mission is unknown.
+
+For replay, subscribe to the authenticated event stream first and buffer live
+`context_event` radio records. Request `POST /v1/context/radio-sync` with the
+current mission binding and the previous Core-instance/sequence pair, or null
+on cold attach. Core atomically snapshots high-watermark H and returns ascending
+replay pages up to H. Cold attach replays at most the newest 100 records and
+qualifies omitted earlier history. A different Core instance forces cold attach
+with restart and replay-gap coverage. Deduplicate replay/live overlap by record
+ID; after draining replay, apply buffered captures above H. Consumer buffering
+is bounded to 100 records/256 KiB; overflow requires a new handoff with a gap.
+This protocol does not itself cause speech or implement Rio's selection policy.
+
+Malformed radio reads return HTTP 400, changed binding 409, expired/evicted
+cursor 410, and unsupported protocol 426. Error envelopes have null data and no
+cursor; restart from the retained range rather than claiming completeness.
+Successful reads, partial coverage and no match use HTTP 200. Source-unavailable
+history is last recorded evidence, not proof of the latest transmission.
+Auth and origin restrictions are the same as other Core HTTP endpoints.
+
 **Example (final done — text may be omitted):**
 ```json
 {

@@ -31,6 +31,11 @@ queued-transport tests verify runtime admission and publication. Query-family
 implementations remain with their owning modules; a shared envelope does not
 advertise an implemented query. See [Core–Rio IPC](../docs/ipc/core-rio.md#observed-mission-context).
 
+Radio history and replay are implemented by `kiki-core::transcript::radio` and
+the authenticated Core HTTP/context-event paths. Their production tests validate
+records and responses against these existing definitions; no separate radio
+schema or reinterpretation of `transcripts-response.schema.json` is introduced.
+
 [`dcs-producer.schema.json`](dcs-producer.schema.json) owns the version-1
 Export bridge handshake, producer envelope and owner registration/control
 shapes. Its `kiki-dcs-identifier` format is a required assertion of the

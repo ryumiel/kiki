@@ -23,6 +23,7 @@ pub use kiki_core::world_model_types::{
 #[derive(Debug, Clone)]
 pub struct WorldModel {
     pub context: kiki_core::mission_context::MissionContextReducer,
+    pub radio_history: kiki_core::transcript::radio::RadioLedger,
     /// Once the observed bridge is present, compatibility packets cannot restore
     /// current projections after a player/mission fence.
     pub producer_context_enabled: bool,
@@ -65,6 +66,7 @@ impl Default for WorldModel {
 
         Self {
             context: Default::default(),
+            radio_history: Default::default(),
             producer_context_enabled: false,
             comms_mission_id: None,
             historical_transcripts: HashMap::new(),
@@ -84,6 +86,14 @@ impl Default for WorldModel {
 }
 
 impl WorldModel {
+    pub fn mark_radio_incomplete(&mut self) -> bool {
+        let changed = self.radio_history.mark_incomplete();
+        if changed {
+            self.bump_revision();
+        }
+        changed
+    }
+
     pub fn set_active_tx_receiver(&mut self, active_tx_rx: watch::Receiver<ActiveTx>) {
         self.active_tx_rx = active_tx_rx;
         self.active_tx = *self.active_tx_rx.borrow();
@@ -343,8 +353,11 @@ impl WorldModel {
         self.current_aircraft_id = None;
         if mission_changed {
             if let (Some(id), Some(comms)) = (self.comms_mission_id.take(), self.comms.as_ref()) {
-                self.historical_transcripts
-                    .insert(id, comms.transcripts.clone());
+                let mut transcripts = comms.transcripts.clone();
+                transcripts.retain_non_radio();
+                if !transcripts.is_empty() {
+                    self.historical_transcripts.insert(id, transcripts);
+                }
             }
             self.comms = None;
         } else if let Some(comms) = &mut self.comms {
@@ -369,7 +382,10 @@ impl WorldModel {
             return;
         };
         if self.comms.is_none() {
-            let transcripts = self.historical_transcripts.remove(&id).unwrap_or_default();
+            let mut transcripts = self.historical_transcripts.remove(&id).unwrap_or_default();
+            for entry in self.radio_history.transcripts(&id) {
+                transcripts.push(entry);
+            }
             self.comms = Some(CommsState {
                 transcripts,
                 ..Default::default()

@@ -287,6 +287,20 @@ async fn handle_legacy_radio(
         return;
     }
     model.update_from_transmission(&transmission);
+    // Compatibility captures have no observed session and can never be promoted
+    // into current or historical mission queries on a later handshake.
+    let instance = model.context.lifecycle.core_instance_id.clone();
+    model.radio_history.capture(
+        &instance,
+        kiki_core::transcript::radio::RadioCapture {
+            mission_id: None,
+            player_revision: None,
+            sender: kiki_core::transcript::radio::Communicator::vaicom(event.sender.id),
+            receiver: kiki_core::transcript::radio::Communicator::vaicom(event.receiver.id),
+            upstream_event_id: Some(event.eventid.to_string()),
+            text: event.text.clone(),
+        },
+    );
 
     if let Some(comms) = &mut model.comms {
         use kiki_core::transcript::{TranscriptCategory, TranscriptEntry};

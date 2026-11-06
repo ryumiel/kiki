@@ -51,7 +51,28 @@ radios/recipients; bound commands resolve recipients from that qualified model
 rather than the manager's legacy UDP cache. Player changes retain mission-wide
 transcripts, with prior-seat audience remaining uncertain. Private mission
 transcripts survive observed source loss/reconnect; the bounded radio ledger and
-query surfaces have their own ownership.
+query surfaces are owned by `kiki-core::transcript::radio`. WorldModel retains one
+ledger across observed mission transitions and serializes capture, replay/query
+snapshots and radio-event publication with the existing context reducer lock.
+The [radio history protocol](../ipc/core-rio.md#captured-radio-history-and-replay)
+owns lookup, handoff, retention and coverage behavior.
+
+Panel deduplication remains at issued-registration admission, using producer,
+stream and capture sequence rather than the repeatable upstream event ID.
+Runtime forwards admitted capture-gap notifications into sticky ledger coverage.
+Each accepted message gets a unique Core record ID. Session-associated captures
+with no original-seat proof remain mission-wide records with null player revision
+and unknown audience, even after seat/slot changes. Legacy unassociated callbacks
+remain unknown and are never promoted into a mission by a later handshake.
+
+The current radio payload exposes communicator numbers without authoritative
+unit mapping or labels. Nonzero values become producer-namespaced communicator
+IDs; zero stays unknown. Core does not fill audience from the current cockpit,
+infer flight membership or interpret an ID as an aircraft unit. An opaque native
+callback delivered to a current registration may lack its original creation-time
+or seat evidence. Confirmed association means observed-session capture, not
+perfect native-origin attribution. Captured final text does not prove audio was
+played, completed or heard.
 
 VAICOM also emits plain-text beacons on the state channel:
 

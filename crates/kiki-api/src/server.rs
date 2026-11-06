@@ -1,4 +1,5 @@
 use log::{error, info, warn};
+mod context_radio;
 use std::net::SocketAddr;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -204,6 +205,7 @@ pub async fn serve_http_listener(
         .route("/v1/context/catalog", get(cockpit_catalog_handler))
         .route("/v1/context/snapshot", get(context_snapshot_handler))
         .route("/v1/context/query", post(context_query_handler))
+        .route("/v1/context/radio-sync", post(context_radio::sync_handler))
         .route("/v1/transcripts", get(transcripts_handler))
         .route("/v1/briefing", get(briefing_handler))
         .route("/v1/debug/metrics", get(debug_metrics_handler));
@@ -309,8 +311,16 @@ fn context_error(
 async fn context_query_handler(
     State(state): State<HttpServerState>,
     payload: Result<Json<Value>, JsonRejection>,
-) -> Json<kiki_core::mission_context::QueryResult> {
+) -> Response {
     use kiki_core::mission_context::{validate_query_request, QueryRequest};
+    let radio_request = payload
+        .as_ref()
+        .is_ok_and(|Json(v)| v["query"]["kind"] == "radio");
+    let unsupported_radio = radio_request
+        && payload.as_ref().is_ok_and(|Json(v)| {
+            v.get("version")
+                .is_some_and(|version| version.is_u64() && version != 1)
+        });
     // Validate all bounds and selectors before looking at any domain data.
     let request = match payload {
         Ok(Json(value)) if validate_query_request(&value) => {
@@ -318,6 +328,31 @@ async fn context_query_handler(
         }
         _ => None,
     };
+    if request.as_ref().is_some_and(|r| r.query["kind"] == "radio") {
+        return context_radio::history(&state, request.expect("validated radio request")).await;
+    }
+    if radio_request {
+        let model = state.world_model.read().await;
+        let error = if unsupported_radio {
+            "unsupported"
+        } else {
+            "invalid_request"
+        };
+        let status = if unsupported_radio {
+            StatusCode::UPGRADE_REQUIRED
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        return (
+            status,
+            Json(context_error(
+                model.context_snapshot(),
+                "http".into(),
+                error,
+            )),
+        )
+            .into_response();
+    }
     let model = state.world_model.read().await;
     let snapshot = model.context_snapshot();
     let mut result = context_error(snapshot.clone(), "http".into(), "invalid_request");
@@ -342,7 +377,7 @@ async fn context_query_handler(
             .into(),
         );
     }
-    Json(result)
+    Json(result).into_response()
 }
 
 async fn health_handler(State(state): State<HttpServerState>) -> Json<Value> {

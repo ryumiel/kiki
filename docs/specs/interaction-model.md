@@ -57,6 +57,14 @@ The [IPC owner](../ipc/core-rio.md#observed-mission-context) defines the shared
 Binding and observed lifecycle limits; opaque native callback origin is not
 silently inferred from the newest seat or packet arrival.
 
+Captured radio history is bounded last-recorded text, never evidence of heard
+audio, pilot acknowledgement or an action authorization. Seat/slot changes keep
+mission history while preserving uncertain original audience. Observed restarts
+isolate current traffic; explicit historical lookup remains qualified by capture
+gaps, source loss, omissions and retention. The
+[radio history protocol](../ipc/core-rio.md#captured-radio-history-and-replay)
+defines the Core lookup/replay boundary. Captures do not automatically cause speech.
+
 Each submitted DCS conversation turn receives a deterministic compact baseline
 from the already synchronized state cache, without a query round trip. Text
 submission and nonempty PTT release capture that turn's baseline. A queued turn

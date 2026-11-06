@@ -70,7 +70,10 @@ pub(super) fn apply_producer_event(
                 // promoted from data. Duplicate active notifications are harmless.
             }
         }
-        ProducerEvent::Lost => withdraw = model.context.unknown(LifecycleReason::SourceLost),
+        ProducerEvent::Lost => {
+            model.mark_radio_incomplete();
+            withdraw = model.context.unknown(LifecycleReason::SourceLost);
+        }
         ProducerEvent::Capture { envelope, payload } => {
             let current_mission = model.context.lifecycle.status
                 == kiki_core::mission_context::LifecycleStatus::Active
@@ -119,6 +122,28 @@ pub(super) fn apply_producer_event(
                 }
                 CapturePayload::Radio(radio) if current_mission => {
                     model.restore_mission_transcripts();
+                    let instance = model.context.lifecycle.core_instance_id.clone();
+                    let mission_id = model.context.lifecycle.mission_id.clone();
+                    let player_revision = (envelope.player_epoch.is_some()
+                        && envelope.player_epoch.as_deref() == model.context.player_epoch())
+                    .then_some(model.context.lifecycle.player_revision);
+                    model.radio_history.capture(
+                        &instance,
+                        kiki_core::transcript::radio::RadioCapture {
+                            mission_id,
+                            player_revision,
+                            sender: kiki_core::transcript::radio::Communicator::from_producer(
+                                &envelope.producer_id,
+                                radio.sender.id,
+                            ),
+                            receiver: kiki_core::transcript::radio::Communicator::from_producer(
+                                &envelope.producer_id,
+                                radio.receiver.id,
+                            ),
+                            upstream_event_id: Some(radio.eventid.to_string()),
+                            text: radio.text.clone(),
+                        },
+                    );
                     model.update_from_transmission(&kiki_core::comms::TransmissionEvent {
                         sender_id: radio.sender.id,
                         receiver_id: radio.receiver.id,
@@ -144,11 +169,16 @@ pub(super) fn apply_producer_event(
                             });
                     }
                     accepted_radio = Some(radio);
-                    // #498 owns the bounded ledger and captured-audience records.
                     published = true;
                 }
                 _ => {}
             }
+        }
+        ProducerEvent::CoverageIncomplete {
+            kind: kiki_dcs::producer::ProducerKind::Radio,
+            ..
+        } => {
+            published = model.mark_radio_incomplete();
         }
         ProducerEvent::CoverageIncomplete { .. } => {}
     }

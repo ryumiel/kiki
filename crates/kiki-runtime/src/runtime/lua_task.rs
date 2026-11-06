@@ -85,6 +85,9 @@ async fn handle_producer_event(
             stream_broadcaster.emit_status(&model);
         }
         if let Some(event) = &radio {
+            if let Some(record) = model.radio_history.latest() {
+                stream_broadcaster.emit_radio(record, &model);
+            }
             stream_broadcaster.emit_event(
                 "radio_message",
                 serde_json::json!({
@@ -120,6 +123,98 @@ mod radio_delivery_tests {
     };
     use serde_json::json;
     use std::{collections::HashMap, sync::Arc, time::Duration};
+
+    #[tokio::test]
+    async fn mission_wide_radio_ledger_and_live_records_survive_seat_change_without_readdressing() {
+        let (world, stream, _, mut welcome) = fixture();
+        let mut handshake = OwnerHandshake::new();
+        welcome.challenge = handshake.hello().challenge.clone();
+        welcome.owner_snapshot.as_mut().unwrap().registrations[0].player_epoch = None;
+        let mut session = ProducerSession::new(handshake.accept(&welcome).unwrap());
+        let (tx, mut rx) = mpsc::channel(8);
+        handle_producer_event(ProducerEvent::Connected(welcome), &world, &stream, &tx).await;
+        let binding = world.read().await.context.lifecycle.binding();
+        let mut frames = stream.subscribe();
+        for sequence in 1..=2 {
+            if sequence == 2 {
+                let mut model = world.write().await;
+                model.context.player_changed(Some("rio"));
+                model.withdraw_context(false);
+            }
+            let mut e = envelope(sequence);
+            e.player_epoch = None;
+            let event = session.accept(e.clone()).unwrap().unwrap();
+            assert!(session.accept(e).unwrap().is_none());
+            handle_producer_event(event, &world, &stream, &tx).await;
+            let record = loop {
+                let frame = frames.recv().await.unwrap();
+                if frame.payload["kind"] == "context_event"
+                    && frame.payload["event"]["kind"] == "radio"
+                {
+                    break frame.payload["event"]["record"].clone();
+                }
+            };
+            assert_eq!(record["capture_sequence"], sequence);
+            assert_eq!(
+                record["mission_id"],
+                serde_json::to_value(&binding.mission_id).unwrap()
+            );
+            assert_eq!(record["association"], "confirmed");
+            assert!(record["player_revision"].is_null());
+            assert_eq!(record["addressed_to"], "unknown");
+            assert_eq!(record["sender"]["communicator_id"], "vaicom:12");
+            assert_eq!(record["audio_state"], "not_observed");
+            assert!(rx.try_recv().is_ok());
+        }
+        let mut model = world.write().await;
+        let query = kiki_core::transcript::radio::RadioQuery {
+            kind: "radio".into(),
+            scope: kiki_core::transcript::radio::RadioScope::Current { current: true },
+            sender_id: None,
+            receiver_id: None,
+            after_sequence: None,
+            before_sequence: None,
+            cursor: None,
+        };
+        let current = model.context.lifecycle.binding();
+        let read = model
+            .radio_history
+            .history(&current, query.clone(), true, 1)
+            .unwrap();
+        assert_eq!(read.page.records.len(), 2);
+        assert_ne!(
+            read.page.records[0].record_id,
+            read.page.records[1].record_id
+        );
+        assert_eq!(
+            read.page.records[0].upstream_event_id,
+            read.page.records[1].upstream_event_id
+        );
+        apply_restart(&mut model);
+        let mut old = envelope(3);
+        old.player_epoch = None;
+        assert!(
+            !super::super::context_task::apply_producer_event(
+                &mut model,
+                session.accept(old).unwrap().unwrap()
+            )
+            .0
+        );
+        let next = model.context.lifecycle.binding();
+        assert!(model
+            .radio_history
+            .history(&next, query, true, 2)
+            .unwrap()
+            .page
+            .records
+            .is_empty());
+    }
+
+    fn apply_restart(model: &mut WorldModel) {
+        model.context.end("E1");
+        model.context.active("E2", Some("pilot"));
+        model.withdraw_context(true);
+    }
 
     fn fixture() -> (
         Arc<tokio::sync::RwLock<WorldModel>>,

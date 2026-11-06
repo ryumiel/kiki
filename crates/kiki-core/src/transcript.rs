@@ -2,6 +2,8 @@ use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
 
+pub mod radio;
+
 pub const DEFAULT_TRANSCRIPT_CAPACITY: usize = 500;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +58,11 @@ impl TranscriptBuffer {
 
     pub fn entries(&self) -> &VecDeque<TranscriptEntry> {
         &self.entries
+    }
+
+    pub fn retain_non_radio(&mut self) {
+        self.entries
+            .retain(|entry| entry.category != TranscriptCategory::InGame);
     }
 
     pub fn filter_by_category(&self, category: &TranscriptCategory) -> Vec<&TranscriptEntry> {
