@@ -1129,7 +1129,7 @@ impl CoreRuntime {
         let stream_broadcaster = StreamBroadcaster::new(
             Box::new(kiki_dcs::dcs_bios::DcsBiosParser::new()),
             "F-14B".to_string(),
-            Box::new(DcsControlCatalog::new(bios_controls)),
+            Box::new(DcsControlCatalog::for_aircraft("F-14B", bios_controls)),
         );
         let (transcript_tx, _) = broadcast::channel::<TranscriptEvent>(64);
         let (rio_status_tx, _) = broadcast::channel::<String>(16);

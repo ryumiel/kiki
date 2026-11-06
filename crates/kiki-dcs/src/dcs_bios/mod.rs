@@ -6,6 +6,7 @@
 //! - Gauge denormalization via per-aircraft lookup tables
 
 mod checkpoint;
+mod cockpit_metadata;
 mod control_catalog;
 pub mod gauge_lut;
 pub mod generic_extract;

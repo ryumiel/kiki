@@ -1,0 +1,114 @@
+{
+  "version": 1,
+  "aircraft_id": "F-14B",
+  "controls": [
+    {
+      "id": "PLT_L_GEN_SW",
+      "output_index": 0,
+      "seat": "pilot",
+      "systems": ["electrical"]
+    },
+    {
+      "id": "PLT_R_GEN_SW",
+      "output_index": 0,
+      "seat": "pilot",
+      "systems": ["electrical"]
+    },
+    {
+      "id": "PLT_WARN_LGEN",
+      "output_index": 0,
+      "seat": "pilot",
+      "systems": ["electrical"]
+    },
+    {
+      "id": "PLT_WARN_RGEN",
+      "output_index": 0,
+      "seat": "pilot",
+      "systems": ["electrical"]
+    },
+    {
+      "id": "PLT_HYD_PRESS_COMB",
+      "output_index": 0,
+      "seat": "pilot",
+      "systems": ["hydraulic"]
+    },
+    {
+      "id": "PLT_HYD_PRESS_FLY",
+      "output_index": 0,
+      "seat": "pilot",
+      "systems": ["hydraulic"]
+    },
+    {
+      "id": "PLT_HYD_TRANS_PUMPLT_SW",
+      "output_index": 0,
+      "seat": "pilot",
+      "systems": ["hydraulic"]
+    },
+    {
+      "id": "PLT_HYD_ISOL_SW",
+      "output_index": 0,
+      "seat": "pilot",
+      "systems": ["hydraulic"]
+    },
+    {
+      "id": "PLT_ENGINE_RPM_L",
+      "output_index": 0,
+      "seat": "pilot",
+      "systems": ["engines-fuel"]
+    },
+    {
+      "id": "PLT_ENGINE_RPM_R",
+      "output_index": 0,
+      "seat": "pilot",
+      "systems": ["engines-fuel"]
+    },
+    {
+      "id": "PLT_FUEL_AFT_L",
+      "output_index": 0,
+      "seat": "pilot",
+      "systems": ["engines-fuel"]
+    },
+    {
+      "id": "PLT_FUEL_FWD_R",
+      "output_index": 0,
+      "seat": "pilot",
+      "systems": ["engines-fuel"]
+    },
+    {
+      "id": "PLT_FUEL_TOTAL_DISP",
+      "output_index": 0,
+      "seat": "pilot",
+      "systems": ["engines-fuel"]
+    },
+    {
+      "id": "RIO_FUEL_TOTAL_DISP",
+      "output_index": 0,
+      "seat": "rio",
+      "systems": ["engines-fuel"]
+    },
+    {
+      "id": "RIO_RADAR_STABI",
+      "output_index": 0,
+      "seat": "rio",
+      "systems": ["radar"]
+    },
+    {
+      "id": "RIO_RADAR_VSL",
+      "output_index": 0,
+      "seat": "rio",
+      "systems": ["radar"]
+    },
+    {
+      "id": "RIO_RADAR_AZI_SCAN",
+      "output_index": 0,
+      "seat": "rio",
+      "systems": ["radar"]
+    },
+    {
+      "id": "RIO_RADAR_ELE_BARS",
+      "output_index": 0,
+      "seat": "rio",
+      "systems": ["radar"]
+    }
+  ]
+}

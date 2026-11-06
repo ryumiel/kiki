@@ -1,0 +1,222 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:kiki:cockpit-catalog:v1",
+  "title": "CockpitCatalogPage",
+  "description": "Immutable read-only metadata. Interpretation describes supported semantics, never a current reading.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "aircraft_id",
+    "profile_revision",
+    "status",
+    "error",
+    "controls",
+    "next_cursor"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "aircraft_id": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "profile_revision": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "status": {
+      "enum": ["ok", "unavailable", "error"]
+    },
+    "error": {
+      "enum": [null, "invalid_request", "profile_changed", "unsupported"]
+    },
+    "controls": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "$ref": "#/$defs/CockpitControl"
+      }
+    },
+    "next_cursor": {
+      "type": ["string", "null"],
+      "minLength": 1,
+      "maxLength": 128
+    }
+  },
+  "$defs": {
+    "CockpitControl": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "output_index",
+        "label",
+        "seat",
+        "systems",
+        "interpretation",
+        "unit",
+        "enum_labels",
+        "provenance"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "output_index": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "seat": {
+          "enum": ["pilot", "rio", "shared"]
+        },
+        "systems": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": ["electrical", "hydraulic", "engines-fuel", "radar"]
+          }
+        },
+        "interpretation": {
+          "enum": ["boolean", "number", "enum", "text", "none"]
+        },
+        "unit": {
+          "type": ["string", "null"]
+        },
+        "enum_labels": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["value", "label"],
+            "properties": {
+              "value": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 65535
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "provenance": {
+          "enum": ["bios_definition", "reviewed_reconstruction"]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "output_index": {
+                "type": "null"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "interpretation": {
+                "const": "none"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "interpretation": {
+                "const": "none"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "unit": {
+                "type": "null"
+              },
+              "enum_labels": {
+                "maxItems": 0,
+                "type": "array"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "CockpitCatalogRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["aircraft_id"],
+      "properties": {
+        "aircraft_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "profile_revision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "cursor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "dependentRequired": {
+        "cursor": ["profile_revision"]
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "ok"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "aircraft_id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "profile_revision": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "error": {
+            "type": "null"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "controls": {
+            "maxItems": 0,
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": "null"
+          },
+          "error": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  ]
+}

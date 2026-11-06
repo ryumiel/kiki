@@ -143,6 +143,22 @@ const run = () => {
 
   validateFile("intent-ux.schema.json", "intent-ux.json");
   validateChecklistActionExamples();
+  validateFile("cockpit-catalog.schema.json", "fixtures/cockpit-catalog.json");
+  const cockpitSchema = ajv.getSchema("urn:kiki:cockpit-catalog:v1");
+  const cockpit = loadJson("fixtures/cockpit-catalog.json");
+  for (const invalid of [
+    { ...cockpit, extra: true },
+    { ...cockpit, controls: [{ ...cockpit.controls[0], output_index: null }] },
+    {
+      ...cockpit,
+      controls: [{ ...cockpit.controls[0], systems: ["catalog-category"] }],
+    },
+    { ...cockpit, status: "error" },
+    { ...cockpit, controls: Array(65).fill(cockpit.controls[0]) },
+  ]) {
+    if (cockpitSchema(invalid))
+      throw new Error("Invalid cockpit metadata accepted");
+  }
   const audioSchema = ajv.compile(loadJson("rio-audio-output.schema.json"));
   const ready = {
     type: "audio_ready",

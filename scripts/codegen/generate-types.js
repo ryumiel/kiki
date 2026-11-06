@@ -132,6 +132,10 @@ export async function generateTypes(rootDir, outputRoot = rootDir) {
 
   const schemasToGenerate = [
     {
+      file: path.join(contractsDir, "cockpit-catalog.schema.json"),
+      title: "CockpitCatalogPage",
+    },
+    {
       file: path.join(contractsDir, "checklist-action.schema.json"),
       title: "ChecklistAction",
     },

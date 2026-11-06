@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "aircraft_id": "F-14B",
+  "profile_revision": "fixture-profile",
+  "status": "ok",
+  "error": null,
+  "controls": [
+    {
+      "id": "PLT_L_GEN_SW",
+      "output_index": 0,
+      "label": "PILOT Left Generator Switch",
+      "seat": "pilot",
+      "systems": [
+        "electrical"
+      ],
+      "interpretation": "enum",
+      "unit": null,
+      "enum_labels": [
+        {
+          "value": 0,
+          "label": "selected_TEST"
+        },
+        {
+          "value": 1,
+          "label": "selected_OFF_RESET"
+        },
+        {
+          "value": 2,
+          "label": "selected_NORM"
+        }
+      ],
+      "provenance": "reviewed_reconstruction"
+    }
+  ],
+  "next_cursor": null
+}

@@ -2,6 +2,7 @@ pub mod aircraft;
 pub mod audio_health;
 pub mod bootstrap;
 pub mod checklists;
+pub mod cockpit_metadata;
 pub mod comms;
 pub mod config_registry;
 pub mod context;

@@ -1335,6 +1335,73 @@ fn decode_output(parser: &DcsBiosParser, spec: &serde_json::Value) -> Option<ser
     }
 }
 
+/// Potential interpretation only; actual readings still require all live source
+/// and aircraft gates in GaugeReconstructor::observe. No value is decoded here.
+pub(super) fn metadata_semantics(
+    id: &str,
+    index: usize,
+    output: &super::OutputDef,
+) -> Option<(
+    kiki_core::cockpit_metadata::Interpretation,
+    Option<String>,
+    Vec<kiki_core::cockpit_metadata::EnumLabel>,
+)> {
+    use kiki_core::cockpit_metadata::{EnumLabel, Interpretation};
+    static METADATA_PROFILE: OnceLock<Profile> = OnceLock::new();
+    let profile =
+        METADATA_PROFILE.get_or_init(|| serde_json::from_str(PROFILE).expect("embedded profile"));
+    let channel = profile.channels.get(id)?;
+    let spec = channel.outputs.get(index)?;
+    let matches = match output {
+        super::OutputDef::Integer {
+            address,
+            mask,
+            shift_by,
+            max_value,
+        } => {
+            spec["type"] == "integer"
+                && spec["address"].as_u64() == Some(u64::from(*address))
+                && spec["mask"].as_u64() == Some(u64::from(*mask))
+                && spec["shift_by"].as_u64() == Some(u64::from(*shift_by))
+                && spec["max_value"].as_u64() == Some(u64::from(*max_value))
+        }
+        super::OutputDef::Str {
+            address,
+            max_length,
+        } => {
+            spec["type"] == "string"
+                && spec["address"].as_u64() == Some(u64::from(*address))
+                && spec["max_length"].as_u64() == Some(u64::from(*max_length))
+        }
+    };
+    if !matches {
+        return None;
+    }
+    match channel.method.as_str() {
+        "control" => {
+            let (_, positions) = controls::POSITIONS.iter().find(|(key, _)| *key == id)?;
+            let labels = positions
+                .iter()
+                .enumerate()
+                .map(|(i, label)| EnumLabel {
+                    value: i as u16,
+                    label: (*label).into(),
+                })
+                .collect();
+            Some((Interpretation::Enum, None, labels))
+        }
+        "lamp" => Some((Interpretation::Boolean, None, Vec::new())),
+        "indicated_curve" | "counter" | "setting" => {
+            Some((Interpretation::Number, channel.units.clone(), Vec::new()))
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn metadata_profile_fingerprint() -> u64 {
+    normalized_fingerprint(PROFILE)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

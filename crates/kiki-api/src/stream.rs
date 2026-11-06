@@ -127,6 +127,7 @@ pub enum StreamRegistrationError {
 }
 
 pub struct StreamBroadcaster {
+    cockpit_metadata: Option<Arc<kiki_core::cockpit_metadata::CockpitCatalog>>,
     tx: broadcast::Sender<StreamFrame>,
     seq: AtomicU64,
     client_seq: AtomicU64,
@@ -146,12 +147,14 @@ impl StreamBroadcaster {
         aircraft: String,
         catalog: Box<dyn ControlCatalog>,
     ) -> Arc<Self> {
+        let cockpit_metadata = catalog.cockpit_metadata();
         let (tx, _) = broadcast::channel::<StreamFrame>(64);
         let subscriptions = Arc::new(Mutex::new(SubscriptionRuntime::new(
             source, aircraft, catalog,
         )));
 
         let broadcaster = Arc::new(Self {
+            cockpit_metadata,
             tx,
             seq: AtomicU64::new(0),
             client_seq: AtomicU64::new(1),
@@ -170,6 +173,11 @@ impl StreamBroadcaster {
         broadcaster.spawn_telemetry_flush_task();
         broadcaster.spawn_state_flush_task();
         broadcaster
+    }
+
+    /// Immutable projection, independent of live subscription state.
+    pub fn cockpit_metadata(&self) -> Option<Arc<kiki_core::cockpit_metadata::CockpitCatalog>> {
+        self.cockpit_metadata.clone()
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<StreamFrame> {
