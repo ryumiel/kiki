@@ -1,4 +1,5 @@
 mod bios_mapping;
+mod mission_reference;
 mod recipients;
 mod types;
 
@@ -28,6 +29,7 @@ pub struct WorldModel {
     pub producer_context_enabled: bool,
     comms_mission_id: Option<String>,
     historical_transcripts: HashMap<String, TranscriptBuffer>,
+    mission_reference: mission_reference::MissionReferenceState,
     context_catalog: Option<std::sync::Arc<kiki_core::cockpit_metadata::CockpitCatalog>>,
     current_aircraft_id: Option<String>,
     pub snapshot_v2: ContextSnapshotV2,
@@ -68,6 +70,7 @@ impl Default for WorldModel {
             producer_context_enabled: false,
             comms_mission_id: None,
             historical_transcripts: HashMap::new(),
+            mission_reference: Default::default(),
             context_catalog: None,
             current_aircraft_id: None,
             snapshot_v2: ContextSnapshotV2::default(),
@@ -248,6 +251,9 @@ impl WorldModel {
     }
 
     fn apply_vaicom(&mut self, snapshot: &VaicomSnapshot) {
+        if self.producer_context_enabled {
+            self.refresh_mission_reference(snapshot);
+        }
         self.current_aircraft_id = snapshot.aircraft_id.clone();
         // Load aircraft definition when snapshot has an id that matches a known aircraft.
         let aircraft_definition = snapshot
@@ -342,6 +348,7 @@ impl WorldModel {
         self.aircraft_definition = None;
         self.current_aircraft_id = None;
         if mission_changed {
+            self.mission_reference = Default::default();
             if let (Some(id), Some(comms)) = (self.comms_mission_id.take(), self.comms.as_ref()) {
                 self.historical_transcripts
                     .insert(id, comms.transcripts.clone());

@@ -95,24 +95,14 @@ pub(super) fn apply_producer_event(
                     ) =>
                 {
                     let snapshot = kiki_dcs::vaicom::vaicom_state_to_snapshot(&state);
-                    // Coalition/reference changes cannot leave previously authorized
-                    // briefing/addressing projections visible during replacement.
+                    // Reference authorization/content is reconciled atomically
+                    // by WorldModel before replacing the public projection.
                     if model
                         .comms
                         .as_ref()
                         .is_some_and(|old| old.player.coalition != snapshot.player.coalition)
                     {
-                        model.context.lifecycle.reference_revision += 1;
                         model.withdraw_context(false);
-                    }
-                    if model.comms.as_ref().is_some_and(|old| {
-                        old.mission.title != snapshot.mission.title
-                            || old.mission.theatre != snapshot.mission.theatre
-                            || old.mission.briefing != snapshot.mission.briefing
-                            || old.mission.details != snapshot.mission.details
-                            || old.mission.multiplayer != snapshot.mission.multiplayer
-                    }) {
-                        model.context.lifecycle.reference_revision += 1;
                     }
                     model.update_from_associated_vaicom(&snapshot);
                     published = true;
@@ -191,6 +181,82 @@ mod tests {
                 registrations: vec![registration],
             }),
         }
+    }
+
+    #[test]
+    fn mission_references_survive_verified_seat_only_recollection_and_expire_on_slot_change() {
+        use kiki_dcs::vaicom::chunks::{Chunk2Payload, Chunk3Payload};
+        use kiki_dcs::vaicom::state::VaicomState;
+        fn state(player: &str, unit: u64, coalition: &str, text: &str) -> ProducerEvent {
+            let envelope = serde_json::from_value(json!({
+                "protocol":1,"producer_id":"kiki_panel_state","epoch":"E1","stream_id":"state",
+                "sequence":1,"player_epoch":player,"frame_id":"complete-frame","kind":"state",
+                "registration_id":"state-registration","payload":{}
+            }))
+            .unwrap();
+            ProducerEvent::Capture {
+                envelope: Box::new(envelope),
+                payload: CapturePayload::State(Box::new(VaicomState {
+                    chunk2: Some(Chunk2Payload {
+                        id: Some("F-14B".into()),
+                        playerunitid: Some(unit),
+                        playercoalition: Some(coalition.into()),
+                        ..Default::default()
+                    }),
+                    chunk3: Some(Chunk3Payload {
+                        missiontitle: Some("Same title".into()),
+                        missionbriefing: Some(text.into()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                })),
+            }
+        }
+        let mut model = WorldModel::default();
+        apply_producer_event(
+            &mut model,
+            ProducerEvent::Connected(welcome(&OwnerHandshake::new(), "E1", "pilot")),
+        );
+        apply_producer_event(&mut model, state("pilot", 42, "blue", "Original plan"));
+        let mission = model.context.lifecycle.binding();
+        let reference = model.context.lifecycle.reference_revision;
+        let delayed = state("pilot", 42, "blue", "Stale plan");
+        apply_producer_event(
+            &mut model,
+            ProducerEvent::Updated(OwnerUpdate {
+                protocol: 1,
+                owner_control_sequence: 1,
+                update: OwnerChange::PlayerBindingChanged {
+                    epoch: "E1".into(),
+                    player_epoch: Some("rio".into()),
+                },
+            }),
+        );
+        assert!(model.comms.as_ref().unwrap().mission.briefing.is_none());
+        assert!(!model
+            .context
+            .dispatch_fence
+            .lock()
+            .unwrap()
+            .permits(&mission));
+        assert!(!apply_producer_event(&mut model, delayed).0);
+        assert_eq!(model.context.lifecycle.reference_revision, reference);
+        apply_producer_event(&mut model, state("rio", 42, "blue", "Original plan"));
+        assert_eq!(model.context.lifecycle.reference_revision, reference);
+        assert_eq!(
+            model.comms.as_ref().unwrap().mission.briefing.as_deref(),
+            Some("Original plan")
+        );
+        apply_producer_event(&mut model, state("rio", 42, "blue", "Edited plan"));
+        assert!(model.context.lifecycle.reference_revision > reference);
+        let edited = model.context.lifecycle.reference_revision;
+        apply_producer_event(&mut model, state("rio", 43, "red", "Other slot plan"));
+        assert!(model.context.lifecycle.reference_revision > edited);
+        assert_eq!(
+            model.comms.as_ref().unwrap().mission.briefing.as_deref(),
+            Some("Other slot plan")
+        );
+        assert!(mission.mission_matches(&model.context.lifecycle.binding()));
     }
 
     #[test]

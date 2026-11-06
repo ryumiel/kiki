@@ -13,6 +13,9 @@ This crate exists so the host runtime can offer a stable API boundary without mi
 - `subscriptions.rs` — per-client DCS-BIOS delta subscriptions and payload shaping via typed `SubscriptionError` failures.
 - `world_model/` — `WorldModel`, `RadioContext`, and `ToolValidationContext` used by the API layer.
 - `runtime_trait.rs` — `ApiRuntime`, the narrow trait surface the host runtime must implement.
+- `mission_query.rs` — private bounded mission excerpts and opaque cursor store;
+  `world_model/mission_reference.rs` reconciles reference authorization/content
+  independently of cockpit seat validity. See [mission query IPC](../../docs/ipc/core-rio.md#mission-reference-queries).
 
 ## Boundaries And Constraints
 

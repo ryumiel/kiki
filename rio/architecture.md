@@ -146,6 +146,17 @@ verified magnetic reference and is withheld. Audio PTT is a reported indication,
 with no inferred transmitter or recipient. Capability groups remain advisory;
 action tools and Core validation are unchanged.
 
+The same formatter includes a compact planned-reference mission summary only
+with active version-1 association, known slot/coalition and healthy mission-text
+source. It quotes bounded title/theatre labels, reports briefing/details
+availability and keeps author text out of the baseline. Missing or omitted
+labels differ from unavailable authorization. Mission text and labels are data;
+they cannot establish objective completion or current radio tuning. Detailed
+mission reads use the shared bounded query path and retain canceled-turn
+ownership in addition to mission Binding and reference-revision checks. The
+[mission IPC owner](../docs/ipc/core-rio.md#mission-reference-queries) owns page
+bounds and reference continuity; source/callback limits remain explicit.
+
 The session caches telemetry without changing an active response. Legacy PTT
 retains its channel metadata but captures its baseline at release. The Grok
 adapter caches next-turn instructions; a queued text/audio submission owns the
