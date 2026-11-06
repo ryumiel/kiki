@@ -14,6 +14,21 @@ delivery sequencing in the [platform roadmap](../roadmap/pluggable-platform-arch
 
 For current system architecture, see [../arch/overview.md](../arch/overview.md). For the specs bucket index, see [README.md](README.md). For concrete comm intent behavior, see [comms-intents.md](comms-intents.md).
 
+## Qualified ownship facts
+
+Ownship position and DCS magnetic heading are independent current observations,
+available through the bounded ownship query. Position is WGS84 latitude/longitude;
+altitude is meters MSL only when verified, otherwise unknown. Heading is magnetic,
+not track or the reference of a coordinate-derived bearing. Missing one fact does
+not hide the other; missing/stale observations are reported as unavailable.
+
+Only fresh telemetry associated with the current mission and full player Binding
+can answer a current ownship question. Observed seat/slot changes withdraw those
+facts until fresh qualified capture, preserving mission and discussion/radio
+history. No hidden other-object position, guessed magnetic variation or previous
+seat's cached location may fill a gap. The compact cockpit baseline continues to
+withhold legacy unverified heading; this query does not add baseline rows.
+
 ## Product Intent
 
 Kiki is meant to feel like a capable companion system in VR rather than a thin voice command layer. Depending on the moment, it should be able to act like a wingmate, a RIO, a coach, or a tool router while remaining operationally trustworthy.

@@ -111,6 +111,12 @@ configuration estimates. The telemetry payload schema owns the shared `GaugeSnap
 `unified-state.schema.json` references it, and normal contract codegen emits the
 Rio/desktop types. Runtime publishes records separately from BIOS and Lua maps.
 
+The context schema's `position` definition also owns the WGS84 shape used by
+`lua.ownship_position`. Telemetry owns the nullable normalized magnetic-heading
+field; unified state references those telemetry properties rather than defining
+another position/heading contract. Ownship availability and Binding semantics
+are described in [Core–Rio IPC](../docs/ipc/core-rio.md#ownship-reads).
+
 The [cockpit catalog schema](cockpit-catalog.schema.json) owns version-1
 read-only catalog pages and the request definition. Its generated TypeScript
 mirror is included in the ordinary contract generation output. The F-14

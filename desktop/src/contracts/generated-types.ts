@@ -524,6 +524,18 @@ export interface TelemetryPayload {
     pitch_rad?: number | null;
     bank_rad?: number | null;
     heading_rad?: number | null;
+    /**
+     * Fresh associated ownship coordinates; null on unavailable capture or source/player withdrawal.
+     */
+    ownship_position?: {
+      latitude_deg: number;
+      longitude_deg: number;
+      altitude_m: number | null;
+    } | null;
+    /**
+     * DCS magnetic yaw normalized once by Core; independent of legacy heading_rad and track.
+     */
+    magnetic_heading_deg?: number | null;
     engine_rpm_pct_l?: number | null;
     engine_rpm_pct_r?: number | null;
     engine_tit_c_l?: number | null;
@@ -918,6 +930,18 @@ export interface LuaSnapshot {
   pitch_rad?: number | null;
   bank_rad?: number | null;
   heading_rad?: number | null;
+  /**
+   * Fresh associated ownship coordinates; null on unavailable capture or source/player withdrawal.
+   */
+  ownship_position?: {
+    latitude_deg: number;
+    longitude_deg: number;
+    altitude_m: number | null;
+  } | null;
+  /**
+   * DCS magnetic yaw normalized once by Core; independent of legacy heading_rad and track.
+   */
+  magnetic_heading_deg?: number | null;
   engine_rpm_pct_l?: number | null;
   engine_rpm_pct_r?: number | null;
   engine_tit_c_l?: number | null;

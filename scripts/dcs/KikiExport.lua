@@ -553,6 +553,65 @@ function kiki.disconnect()
     kikiLog(log.INFO, "Disconnected from Kiki Core")
 end
 
+local function finite(value)
+    return type(value) == 'number' and value == value and value ~= math.huge and value ~= -math.huge
+end
+
+local ownshipTraceTime = -math.huge
+local function captureOwnship(payload)
+    -- Recheck permission for each capture; the legacy capability cache is not
+    -- evidence that a new ownship observation is currently authorized.
+    local allowed, permission = pcall(LoIsOwnshipExportAllowed)
+    local selfData, geographic, yaw
+    local convert, conversionApi, conversionStatus
+    if type(LoLoCoordinatesToGeoCoordinates) == 'function' then
+        convert, conversionApi = LoLoCoordinatesToGeoCoordinates, 'LoLoCoordinatesToGeoCoordinates'
+    elseif type(LoCoordinatesToGeoCoordinates) == 'function' then
+        convert, conversionApi = LoCoordinatesToGeoCoordinates, 'LoCoordinatesToGeoCoordinates'
+    end
+    conversionStatus = convert and 'unavailable' or 'unsupported'
+    local status = 'restricted'
+    if allowed and permission == true then
+        status = 'unavailable'
+        local ok, value = pcall(LoGetSelfData)
+        if ok and type(value) == 'table' then selfData = value end
+        local position = selfData and selfData.Position
+        if type(position) == 'table' and finite(position.x) and finite(position.z) then
+            ok, value = pcall(convert, position.x, position.z)
+            conversionStatus = ok and 'invalid' or 'error'
+            if ok and type(value) == 'table' and finite(value.latitude) and finite(value.longitude)
+                and value.latitude >= -90 and value.latitude <= 90
+                and value.longitude >= -180 and value.longitude <= 180 then
+                geographic = value
+                conversionStatus = 'available'
+                -- Local y is intentionally not labeled MSL without native proof.
+                payload.ownship_position = {latitude_deg = value.latitude, longitude_deg = value.longitude}
+            end
+        end
+        ok, value = pcall(LoGetMagneticYaw)
+        if selfData and ok and finite(value) then
+            yaw = value
+            payload.magnetic_yaw_rad = yaw
+        end
+        if geographic or yaw then status = 'captured' end
+    end
+    -- Opt-in existing producer trace; bounded by producerTrace's record cap.
+    -- Raw values support native verification, never substitute for it.
+    local now = socket.gettime()
+    if traceEnabled and now - ownshipTraceTime >= 1 then
+        ownshipTraceTime = now
+        local p = selfData and selfData.Position or {}
+        local g = selfData and selfData.LatLongAlt or {}
+        producerTrace('ownship status=' .. status .. ' magnetic_yaw_rad=' .. tostring(yaw)
+            .. ' conversion_api=' .. tostring(conversionApi) .. ' conversion_status=' .. conversionStatus
+            .. ' x=' .. tostring(p.x) .. ' y=' .. tostring(p.y) .. ' z=' .. tostring(p.z)
+            .. ' latitude_deg=' .. tostring(geographic and geographic.latitude)
+            .. ' longitude_deg=' .. tostring(geographic and geographic.longitude)
+            .. ' self_lat=' .. tostring(g.Lat) .. ' self_lon=' .. tostring(g.Long)
+            .. ' self_alt=' .. tostring(g.Alt))
+    end
+end
+
 function kiki.sendTelemetry()
     local registration, captureSequence, frameId
     if kiki.corePeer and kiki.corePeer.role == 'core' and session.epoch then
@@ -573,6 +632,8 @@ function kiki.sendTelemetry()
         mach_number = mach,
         model_time_s = model_time
     }
+
+    captureOwnship(payload)
 
     if mp_caps.ownship then
         local ok, engine = pcall(LoGetEngineInfo)

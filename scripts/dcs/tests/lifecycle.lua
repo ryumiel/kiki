@@ -518,6 +518,47 @@ end
 local coreHello = '{"protocol":1,"role":"core","challenge":"core-nonce","producer_id":null,"stream_id":null}\n'
 local panelHello = '{"protocol":1,"role":"radio_panel","challenge":"panel-nonce","producer_id":"panel","stream_id":"stream"}\n'
 
+test('ownship capture uses DCS conversion and independently withdraws unavailable accessors', function()
+    local h = exportBridge()
+    local peer = h:peer(coreHello)
+    h.env.LoIsOwnshipExportAllowed = function() return true end
+    h.env.LoGetSelfData = function() return {Position = {x = 123, y = 456, z = -789}} end
+    h.env.LoCoordinatesToGeoCoordinates = function(x, z)
+        eq(x, 123); eq(z, -789)
+        return {latitude = 36.236738491, longitude = -115.034124567}
+    end
+    h.env.LoGetMagneticYaw = function() return -math.pi / 2 end
+    local function capture()
+        peer.writes = {}; h:frame(); h:frame()
+        local latest
+        for line in table.concat(peer.writes):gmatch('[^\n]+') do
+            local value = DcsJSON:decode(line)
+            if value.type == 'telemetry' then latest = value.payload end
+        end
+        return assert(latest)
+    end
+    local payload = capture()
+    eq(payload.ownship_position.latitude_deg, 36.236738491)
+    eq(payload.ownship_position.altitude_m, nil)
+    assert(math.abs(payload.magnetic_yaw_rad + math.pi / 2) < 1e-12)
+    -- The installed DCS Export.lua names the doubled-Lo accessor; keep the
+    -- documented single-Lo alias compatible without assuming either exists.
+    h.env.LoLoCoordinatesToGeoCoordinates = h.env.LoCoordinatesToGeoCoordinates
+    h.env.LoCoordinatesToGeoCoordinates = function() error('wrong alias selected') end
+    payload = capture(); eq(payload.ownship_position.latitude_deg, 36.236738491)
+    h.env.LoLoCoordinatesToGeoCoordinates = nil
+    h.env.LoCoordinatesToGeoCoordinates = function() error('unsupported') end
+    payload = capture(); eq(payload.ownship_position, nil); assert(math.abs(payload.magnetic_yaw_rad + math.pi / 2) < 1e-12)
+    h.env.LoGetMagneticYaw = function() return 0/0 end
+    payload = capture(); eq(payload.magnetic_yaw_rad, nil)
+    h.env.LoCoordinatesToGeoCoordinates = function() return {latitude = 91, longitude = 0} end
+    payload = capture(); eq(payload.ownship_position, nil)
+    h.env.LoIsOwnshipExportAllowed = function() return false end
+    h.env.LoGetSelfData = function() error('must not provide new ownship data') end
+    payload = capture(); eq(payload.ownship_position, nil); eq(payload.magnetic_yaw_rad, nil)
+    h.env.LuaExportStop(); h:closed()
+end)
+
 test('export bridge survives an incompatible shared JSON module cache', function()
     for _, cached in ipairs({{}, true, {encode = function() end}}) do
         local h = exportBridge(cached)

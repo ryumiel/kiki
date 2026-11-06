@@ -416,7 +416,7 @@ The 2.9.24.20232 `Export.lua` comment block plus current Kiki usage support this
 | `LoSetCameraPosition(pos)` | no return documented | Set external camera pose. |
 | `LoSetCommand(command[, value])` | no return documented | Send a simulation command. |
 | `LoGeoCoordinatesToLoCoordinates(longitude_degrees, latitude_degrees)` | `{x, y, z}` | World coordinate conversion. |
-| `LoCoordinatesToGeoCoordinates(x, z)` | `{latitude, longitude}` | The 2.9.24.20232 local snapshot comment block spells this as `LoLoCoordinatesToGeoCoordinates`; treat the doubled `Lo` as a documentation typo. |
+| `LoLoCoordinatesToGeoCoordinates(x, z)` / `LoCoordinatesToGeoCoordinates(x, z)` | `{latitude, longitude}` | Installed `Scripts/Export.lua` uses doubled `Lo`; `API/Sim_ControlAPI.md` lists single `Lo`. Detect the actual runtime function rather than assuming either spelling is a typo. Verify the returned coordinate fields in a native capture. |
 | `LoGetVersionInfo()` | version table | The 2.9.24.20232 local snapshot shows this in the executable example code and demonstrates fields such as `ProductName`, `FileVersion[1..4]`, and `ProductVersion[1..4]`, but does not give a dedicated API signature block for it. |
 
 `LoGetCameraPosition()` returns:
@@ -761,6 +761,35 @@ unknown, never seat zero. This is a current-seat snapshot, not a change-event
 ordering or queued-message provenance guarantee. The legacy cockpit `SEAT`
 parameter appears in AH-64-specific radio selection and is not an F-14 fallback.
 
+### Recorded ownship samples
+
+DCS 2.9.31.29434, F-14B, was checked at two stationary ownship locations.
+The runtime exposed `LoLoCoordinatesToGeoCoordinates(x,z)`, returning a table
+with `latitude` and `longitude` in degrees. The single-`Lo` spelling alone did
+not produce a usable position in the initial capture. The corrected exporter
+used SHA-256 `cdcaca113d2e3c08027807e5ee32b06f0e54ea3d8de5a31df54bf69f77f8b7f9`.
+
+| Location | Converted ownship position | Independent F10 display | Raw magnetic yaw (rad) | Core degrees / cockpit magnetic display |
+| --- | --- | --- | --- | --- |
+| Maykop-Khanskaya | 44.691121311497, 40.048552683367 | N44°41.467′ E040°02.913′ | 3.7286813224303 | 213.6377 / 214 |
+| Nellis | 36.225686708598, -115.043336763 | N latitude minutes 13.541′, W115°02.600′; captured latitude degree 36 | 0.48571205535998 | 27.8293 / 028 |
+
+Coordinates and headings agree at displayed rounding, without an additional
+magnetic correction. Geographic conversion also closely matched self-data
+`LatLongAlt`; altitude was deliberately left null because that comparison does
+not independently establish MSL reference. Maykop captured 95 admitted telemetry
+frames and 18 complete panel frames with no reported loss. Nellis captured 48
+telemetry frames with no reported loss, but its broader bridge smoke test failed
+the separate complete-panel-frame requirement (zero panel frames).
+
+These are physical spot checks, not a native sweep through every heading or a
+restricted-multiplayer test. Wraparound, invalid/missing accessor values, source
+expiry and known stale player/session rejection have offline regression coverage.
+The initial conversion failure also demonstrated unavailable position alongside
+available heading. Neither sample establishes opaque native callback origin.
+The [recording procedure](../tools/vaicom-live-test.md#ownship-accessor-recording)
+describes how to reproduce bounded captures when source behavior changes.
+
 The current Kiki export script uses a few `Lo*` calls that are either newer than the 2.9.24.20232 local snapshot comment block or documented differently there.
 
 | Function | Observed use in Kiki | Notes |
@@ -841,7 +870,7 @@ These shapes are inferred from stock DCS UI scripts plus local VAICOM usage rath
 - Treat the mission scripting environment, hook environment, export environment, and cockpit/UI patch environment as separate states.
 - For current hook behavior, prefer the stock 2.9.24.20232 `patched/Scripts/Hooks/` files over the older `Sim.*` hook reference. The live hook surface in those scripts is `DCS.*`, with additional `net.*` helpers not covered by the older reference.
 - Do not rely on `LoGetAltitude()` having only one signature. The 2.9.24.20232 local snapshot comment block documents a 2-argument terrain query, while Kiki currently uses a zero-argument ownship-altitude form.
-- Treat `LoLoCoordinatesToGeoCoordinates` in the 2.9.24.20232 local `Export.lua` comment block as a typo for `LoCoordinatesToGeoCoordinates`.
+- Coordinate-converter naming differs between installed Export.lua comments and the control API list. KikiExport detects the exposed function and traces its selected name; missing/failed conversion remains unavailable. See the [ownship recording procedure](../tools/vaicom-live-test.md#ownship-accessor-recording).
 - Do not treat older docs or secondary stubs as proof that an export API exists in the current stock build. In this baseline, `LoGetAngleOfSideSlip`, `LoGetF15_TWS_Contacts`, `LoGetHeightWithObjects`, `LoGetFMData`, and `LoGetWindAtPoint` were not found in `patched/Scripts/`.
 - Do not write `fn and fn() or true` around `LoIsOwnshipExportAllowed()` or similar capability probes. In Lua, an actual `false` return value will fall through to `true`. KikiExport uses `pcall()` plus explicit comparison instead.
 - Device and communicator APIs are real and useful, but they are surfaced through cockpit/UI scripts and are not covered by the older DCS hook and export docs.

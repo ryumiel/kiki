@@ -333,6 +333,31 @@ async fn context_query_handler(
             } else {
                 snapshot.binding.mission_matches(&request.binding)
             };
+        if matches && request.query["kind"] == "navigation" && request.query["select"] == "ownship"
+        {
+            let data = model.ownship_context_data();
+            let position = data["ownship"]["position"].is_object();
+            let heading = data["ownship"]["magnetic_heading_deg"].is_number();
+            result.status = match (position, heading) {
+                (true, true) => "ok",
+                (false, false) => "unavailable",
+                _ => "partial",
+            }
+            .into();
+            result.error = None;
+            if !position {
+                result
+                    .limitations
+                    .push("Ownship position unavailable".into());
+            }
+            if !heading {
+                result
+                    .limitations
+                    .push("DCS magnetic heading unavailable".into());
+            }
+            result.data = Some(data);
+            return Json(result);
+        }
         result.error = Some(
             if !matches {
                 "binding_changed"
@@ -1314,6 +1339,78 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ownship_query_reports_partial_unavailable_and_rejects_old_player_binding() {
+        let harness = build_health_test_harness();
+        let state_model = harness.world_model.clone();
+        let state = {
+            let mut model = state_model.write().await;
+            model.context.active("mission", Some("pilot"));
+            model.producer_context_enabled = true;
+            model.update_from_associated_lua(&kiki_core::context_v2::LuaSnapshot {
+                magnetic_heading_deg: Some(359.9),
+                ..Default::default()
+            });
+            model.context.lifecycle.binding()
+        };
+        // Exercise the actual handler through Axum extraction, under the same
+        // WorldModel lock as publication. Auth is covered by the route test above.
+        let router = harness.router;
+        let schema_owner = load_contract_schema("context.schema.json");
+        let schema = JSONSchema::options()
+            .with_document(
+                "urn:kiki:cockpit-catalog:v1".into(),
+                load_contract_schema("cockpit-catalog.schema.json"),
+            )
+            .compile(
+                &serde_json::json!({"$defs":schema_owner["$defs"], "$ref":"#/$defs/queryResult"}),
+            )
+            .unwrap();
+        for phase in 0..3 {
+            if phase == 1 {
+                state_model
+                    .write()
+                    .await
+                    .sources
+                    .get_mut(SOURCE_DCS_LUA)
+                    .unwrap()
+                    .last_seen_at =
+                    Some(std::time::Instant::now() - std::time::Duration::from_secs(3));
+            } else if phase == 2 {
+                let mut model = state_model.write().await;
+                model.context.player_changed(Some("rio"));
+                model.withdraw_context(false);
+            }
+            use tower::ServiceExt;
+            let request = serde_json::json!({"version":1,"call_id":"ownship","binding":state,"query":{"kind":"navigation","select":"ownship","reference_ids":[]}});
+            let response = router
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method("POST")
+                        .uri("/v1/context/query")
+                        .header("content-type", "application/json")
+                        .body(axum::body::Body::from(request.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let body = axum::body::to_bytes(response.into_body(), 8192)
+                .await
+                .unwrap();
+            let result: Value = serde_json::from_slice(&body).unwrap();
+            assert!(schema.is_valid(&result), "{result}");
+            assert_eq!(result["status"], ["partial", "unavailable", "error"][phase]);
+            if phase == 0 {
+                assert_eq!(result["data"]["ownship"]["magnetic_heading_deg"], 359.9);
+            }
+            if phase == 2 {
+                assert_eq!(result["error"], "binding_changed");
+                assert!(result["data"].is_null());
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn cockpit_metadata_production_route_is_authenticated_bounded_and_read_only() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         struct NoCommands;
@@ -1586,7 +1683,12 @@ mod tests {
         };
 
         let public = axum::Router::new().route("/health", axum::routing::get(health_handler));
-        let authed = axum::Router::new().route("/v1/state", axum::routing::get(state_handler));
+        let authed = axum::Router::new()
+            .route("/v1/state", axum::routing::get(state_handler))
+            .route(
+                "/v1/context/query",
+                axum::routing::post(context_query_handler),
+            );
         let router = public
             .merge(authed)
             .layer(CorsLayer::new())
