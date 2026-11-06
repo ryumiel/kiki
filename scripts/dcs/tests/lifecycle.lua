@@ -491,8 +491,9 @@ test('manual diagnostic hook observes notifications without filter decisions', f
     eq(h.traceWrites, 2000)
     assert(table.concat(h.logs, '\n'):find('trace_limit_reached', 1, true))
 end)
-local function exportBridge(jsonModule)
+local function exportBridge(jsonModule, trace)
     local h = harness()
+    h.trace = trace
     h.jsonModule = jsonModule
     h.env.LoGetIndicatedAirSpeed = function() return 0 end
     h.env.LoGetVerticalVelocity = function() return 0 end
@@ -749,8 +750,9 @@ test('relay admits exact registration and a reused stream gets a fresh registrat
     h.env.LuaExportStop(); h:closed()
 end)
 
-local function panelBridgeHarness()
+local function panelBridgeHarness(trace)
     local h = harness()
+    h.trace = trace
     h.bridgeErrors = {}
     h.env.pcall = function(fn, ...)
         local result = {pcall(fn, ...)}
@@ -766,6 +768,11 @@ local function panelBridgeHarness()
         function peer:getpeername() return '127.0.0.1', 44100 end
         function peer:send(bytes, offset)
             assert(not self.closed)
+            if self.blocked then return nil, 'timeout', 0 end
+            if self.limit and #bytes > self.limit then
+                self.writes[#self.writes + 1] = bytes:sub(1, self.limit)
+                return nil, 'timeout', self.limit
+            end
             self.writes[#self.writes + 1] = bytes:sub(offset or 1)
             for line in bytes:gmatch('[^\n]+') do
                 if line:find('"role":"radio_panel"', 1, true) then
@@ -840,6 +847,139 @@ test('panel bridge stamps an entire state frame before collecting chunks', funct
     end
     eq(count, 11, table.concat(state.writes) .. ' inputs=' .. #state.inputs .. ' closed=' .. tostring(state.closed) .. table.concat(h.bridgeErrors, '\n'))
     h.env.vaicom.init.stop(); h:closed()
+end)
+
+local function collectState(h, briefing)
+    h.env.DCS.getPlayerBriefing = function() return {descText = briefing} end
+    h.env.vaicom.state.update.all()
+    h.env.vaicom.state.availablerecipients.ATC = {{}}
+    local values = {id = 42, missioncallsign = 'Fixture recipient', range = 100,
+        pos = {x = 1, y = 2, z = 3}, displayname = 'Fixture recipient', coalition = 2,
+        altfreq = 0, frequency = 250000000, modulation = 'AM', human = false, playerid = 0}
+    for name, value in pairs(values) do
+        local captured = value
+        h.env.vaicom.properties[name] = function() return captured end
+    end
+end
+
+local function registeredPanel(trace)
+    local h = panelBridgeHarness(trace); loadPanel(h); prepareState(h); startPanel(h)
+    h.wall = h.wall + 2; h:tick(); h:tick()
+    return h, assert(h.bridgeSockets.kiki_panel_state)
+end
+
+test('panel diagnostics identify frame and queue bounds without payload text', function()
+    local h, state = registeredPanel(true)
+    collectState(h, 'PRIVATE_BRIEFING' .. string.rep('x', 65536))
+    h.env.vaicom.state.sendupdateall()
+    assert(state.closed)
+    local logs = table.concat(h.logs, '\n')
+    assert(logs:find('reason=frame_bound cid=3 wire_bytes=', 1, true))
+    assert(not logs:find('PRIVATE_BRIEFING', 1, true))
+    assert(not logs:find('Fixture recipient', 1, true))
+    h.env.vaicom.init.stop(); h:closed()
+
+    h, state = registeredPanel(true); state.blocked = true
+    for _ = 1, 6 do
+        collectState(h, string.rep('x', 60000)); h.env.vaicom.state.sendupdateall()
+    end
+    assert(state.closed)
+    assert(table.concat(h.logs, '\n'):find('reason=queue_bound cid=3 wire_bytes=', 1, true))
+    h.env.vaicom.init.stop(); h:closed()
+end)
+
+test('legacy state send failure is diagnosed and retains throwing behavior', function()
+    for _, throws in ipairs({false, true}) do
+        local h, state = registeredPanel(true)
+        collectState(h, 'private mission text')
+        function h.env.vaicom.sender:send()
+            if throws then error('synthetic private send exception') end
+            return nil, 'synthetic private send error'
+        end
+        local ok = pcall(h.env.vaicom.state.sendupdateall)
+        assert(not ok)
+        local logs = table.concat(h.logs, '\n')
+        local reason = throws and 'exception' or 'returned_error'
+        assert(logs:find('event=legacy_state_send', 1, true))
+        assert(logs:find('reason=' .. reason .. ' cid=1 wire_bytes=', 1, true))
+        assert(not logs:find('synthetic private', 1, true))
+        -- The first associated chunk was queued before the unchanged legacy throw.
+        assert(not state.closed); h:tick()
+        h.env.vaicom.init.stop(); h:closed()
+    end
+end)
+
+test('new panel failure diagnostics remain opt-in and tolerate a broken logger', function()
+    for _, trace in ipairs({false, true}) do
+        local h, state = registeredPanel(trace)
+        h.traceThrows = true
+        collectState(h, string.rep('x', 65536))
+        assert(pcall(h.env.vaicom.state.sendupdateall))
+        assert(state.closed)
+        if not trace then eq(h.traceWrites, nil) end
+        h.env.vaicom.init.stop(); h:closed()
+    end
+end)
+
+test('Export diagnostics separate parser and issued-registration rejection', function()
+    for _, malformed in ipairs({false, true}) do
+        local h = exportBridge(nil, true); local core = h:peer(activeCoreHello)
+        local state = h:peer(stateHello); h:frame()
+        if malformed then state.inputs = {'{"private_mission_text":"do not log"}\n'}
+        else
+            state.inputs = {'{"protocol":1,"producer_id":"kiki_panel_state","stream_id":"stream",'
+                .. '"registration_id":"wrong","epoch":"' .. wireField(state, 'epoch')
+                .. '","sequence":1,"player_epoch":"' .. wireField(state, 'player_epoch')
+                .. '","frame_id":"f","kind":"state","payload":{"cid":1}}\n'}
+        end
+        h:frame(); assert(state.closed); assert(not core.closed)
+        local logs = table.concat(h.logs, '\n')
+        assert(logs:find('reason=' .. (malformed and 'parse_field' or 'registration_mismatch'), 1, true))
+        assert(not logs:find('private_mission_text', 1, true))
+        h.env.LuaExportStop(); h:closed()
+    end
+end)
+
+test('nonempty panel frames survive partial sends and actual Export admission', function()
+    local h, state = registeredPanel(true)
+    state.limit = 127
+    local start = #state.writes
+    collectState(h, 'Fixture briefing' .. string.rep('x', 60000)); h.env.vaicom.state.sendupdateall()
+    for _ = 1, 700 do h:tick() end
+    local lines = {}
+    for i = start + 1, #state.writes do lines[#lines + 1] = state.writes[i] end
+    local wire = table.concat(lines)
+    local count = 0
+    for line in wire:gmatch('[^\n]+') do
+        local payload = DcsJSON:decode(line).payload
+        count = count + 1
+        if payload.cid == 5 then eq(payload.availablerecipients.ATC[1].id_, 42) end
+    end
+    eq(count, 11); assert(not state.closed)
+    h.env.vaicom.init.stop(); h:closed()
+
+    -- Rebind the generated envelopes to an actual issued Export tuple. Payload
+    -- bytes still come from the production panel serializer and DCS JSON codec.
+    local owner = exportBridge(nil, true); local core = owner:peer(activeCoreHello)
+    local peer = owner:peer(stateHello); owner:frame()
+    local admitted = 0
+    for line in wire:gmatch('[^\n]+') do
+        local frame = DcsJSON:decode(line)
+        frame.registration_id = wireField(peer, 'registration_id')
+        frame.epoch = wireField(peer, 'epoch'); frame.player_epoch = wireField(peer, 'player_epoch')
+        frame.stream_id = 'stream'
+        local bytes = DcsJSON:encode(frame) .. '\n'
+        for i = 1, #bytes, 127 do peer.inputs[#peer.inputs + 1] = bytes:sub(i, i + 126) end
+        while #peer.inputs > 0 and not peer.closed do owner:frame() end
+        assert(not peer.closed, 'production panel frame rejected at cid ' .. frame.payload.cid)
+        admitted = admitted + 1
+    end
+    eq(admitted, 11)
+    local relayed = table.concat(core.writes)
+    assert(relayed:find('Fixture recipient', 1, true))
+    assert(not table.concat(owner.logs, '\n'):find('Fixture recipient', 1, true))
+    assert(not core.closed)
+    owner.env.LuaExportStop(); owner:closed()
 end)
 
 print(string.format('%d passed; %d failed', passed, failures))

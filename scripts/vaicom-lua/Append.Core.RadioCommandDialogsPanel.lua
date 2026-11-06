@@ -981,9 +981,16 @@ local function cancelPendingCommands()
 	base.vaicom.state.activemessage = {}
 end
 
-local bridges = { radio = {}, state = {} }
+local bridges = { radio = {producer = 'kiki_panel_radio'}, state = {producer = 'kiki_panel_state'} }
 local connectionOrdinal = 0
-local function closeBridge(channel)
+local function bridgeTrace(channel, event, reason, cid, wireBytes)
+	producerTrace(event .. ' producer=' .. channel.producer
+		.. ' connection=' .. (channel.connection or 0) .. ' stage=' .. (channel.stage or 'idle')
+		.. ' reason=' .. reason .. ' cid=' .. (cid or 0) .. ' wire_bytes=' .. (wireBytes or 0)
+		.. ' pending_bytes=' .. (channel.pending or 0))
+end
+local function closeBridge(channel, reason, cid, wireBytes)
+	if channel.socket then bridgeTrace(channel, 'bridge_close', reason or 'lifecycle', cid, wireBytes) end
 	if channel.registration then channel.registration.alive = false end
 	channel.registration, channel.partial, channel.queue, channel.pending, channel.offset = nil, '', {}, 0, 1
 	local sock = channel.socket; channel.socket = nil
@@ -992,22 +999,25 @@ local function closeBridge(channel)
 end
 closeStateBridge = function() closeBridge(bridges.state); collectedFrame = nil end
 closeBridges = function() closeBridge(bridges.radio); closeStateBridge() end
-local function queueBridge(channel, frame)
+local function queueBridge(channel, frame, cid)
 	if not channel.socket then return false end
-	if #frame > 65536 or channel.pending + #frame > 262144 then closeBridge(channel); return false end
+	if #frame > 65536 then closeBridge(channel, 'frame_bound', cid, #frame); return false end
+	if channel.pending + #frame > 262144 then closeBridge(channel, 'queue_bound', cid, #frame); return false end
 	channel.queue[#channel.queue + 1] = frame
 	channel.pending = channel.pending + #frame
+	if cid then bridgeTrace(channel, 'state_chunk_queued', 'accepted', cid, #frame) end
 	return true
 end
 local function envelope(channel, registration, sequence, kind, frameId, payload)
 	if not registration or not registration.alive or channel.registration ~= registration then return false end
+	channel.stage = 'encode_capture'
 	local function value(v) return v and JSON:encode(v) or 'null' end
 	local frame = '{"protocol":1,"producer_id":' .. value(registration.producer)
 		.. ',"registration_id":' .. value(registration.id) .. ',"epoch":' .. value(registration.epoch)
 		.. ',"stream_id":' .. value(registration.stream) .. ',"sequence":' .. base.string.format('%.0f', sequence)
 		.. ',"player_epoch":' .. value(registration.player) .. ',"frame_id":' .. value(frameId)
 		.. ',"kind":' .. value(kind) .. ',"payload":' .. JSON:encode(payload) .. '}\n'
-	return queueBridge(channel, frame)
+	return queueBridge(channel, frame, kind == 'state' and payload.cid or nil)
 end
 captureRadio = function(generation, message, _, text)
 	local registration = generation.registration
@@ -1037,44 +1047,58 @@ end
 sendStateChunk = function(frame, cid, payload)
 	if frame then envelope(bridges.state, frame.registration, frame.first + cid - 1, 'state', frame.id, payload) end
 end
+local function sendLegacyState(cid, bytes)
+	bridges.state.stage = 'legacy_send'
+	local ok, sent, err = base.pcall(function() return base.vaicom.sender:send(bytes) end)
+	local reason = 'sent'
+	if not ok then reason = 'exception'
+	elseif not sent then reason = 'returned_error' end
+	bridgeTrace(bridges.state, 'legacy_state_send', reason, cid, #bytes)
+	-- Preserve the existing throwing send behavior while recording its stage.
+	if not ok then base.error(sent, 0) end
+	socket.try(sent, err)
+end
 local function pumpBridge(channel, producer)
 	if not channel.socket then
 		if channel.nextRetry and socket.gettime() < channel.nextRetry then return end
 		if connectionOrdinal >= 9007199254740991 then return end
 		connectionOrdinal = connectionOrdinal + 1
+		channel.connection, channel.stage = connectionOrdinal, 'connect'
 		channel.challenge = producer .. ':' .. base.string.format('%.0f', connectionOrdinal)
 		channel.stream = channel.challenge
 		channel.socket = socket.try(socket.tcp())
 		socket.try(channel.socket:settimeout(0))
 		channel.partial, channel.queue, channel.pending, channel.offset = '', {}, 0, 1
 		local connected, err = channel.socket:connect('127.0.0.1', 44100)
-		if not connected and err ~= 'timeout' and err ~= 'Operation already in progress' then closeBridge(channel); return end
+		if not connected and err ~= 'timeout' and err ~= 'Operation already in progress' then closeBridge(channel, 'connect_error'); return end
 		channel.connectDeadline = socket.gettime() + 2
 	end
 	if not channel.helloSent then
 		if not channel.socket:getpeername() then
-			if socket.gettime() >= channel.connectDeadline then closeBridge(channel) end
+			if socket.gettime() >= channel.connectDeadline then closeBridge(channel, 'connect_timeout') end
 			return
 		end
 		queueBridge(channel, JSON:encode({protocol = 1, role = 'radio_panel', challenge = channel.challenge,
 			producer_id = producer, stream_id = channel.stream}) .. '\n')
 		channel.helloSent = true
 	end
+	channel.stage = 'receive'
 	local body, err, partial = channel.socket:receive(4096)
 	local bytes, at = body or partial or '', 1
 	while at <= #bytes and channel.socket do
 		local newline = bytes:find('\n', at, true)
 		local piece = bytes:sub(at, newline and newline - 1 or #bytes)
-		if #channel.partial + #piece >= 65536 then closeBridge(channel); return end
+		if #channel.partial + #piece >= 65536 then closeBridge(channel, 'receive_bound', nil, #channel.partial + #piece + 1); return end
 		channel.partial = channel.partial .. piece
 		if not newline then break end
 		local raw = channel.partial
+		channel.stage = 'decode_welcome'
 		local message = JSON:decode(raw); channel.partial = ''
 		if message.protocol == 1 then
 			local function id(v) return base.type(v) == 'string' and #v > 0 and #v <= 128 end
 			local fields = {protocol = true, challenge = true, registration_id = true, phase = true,
 				epoch = true, player_epoch = true, lifecycle_sequence = true, owner_snapshot = true}
-			for key in base.pairs(message) do if not fields[key] then closeBridge(channel); return end end
+			for key in base.pairs(message) do if not fields[key] then closeBridge(channel, 'welcome_field'); return end end
 			if channel.registration or message.challenge ~= channel.challenge or message.phase ~= 'active'
 				or not id(message.epoch) or not id(message.registration_id)
 				or (message.player_epoch ~= nil and not id(message.player_epoch))
@@ -1082,21 +1106,22 @@ local function pumpBridge(channel, producer)
 				or base.type(message.lifecycle_sequence) ~= 'number' or message.lifecycle_sequence < 0
 				or message.lifecycle_sequence > 9007199254740991 or message.lifecycle_sequence % 1 ~= 0
 				or not raw:find('"owner_snapshot"%s*:%s*null') or not raw:find('"player_epoch"%s*:')
-				or message.owner_snapshot ~= nil then closeBridge(channel); return end
+				or message.owner_snapshot ~= nil then closeBridge(channel, 'welcome_identity'); return end
 			channel.registration = {id = message.registration_id, producer = producer, stream = channel.stream,
 				epoch = message.epoch, player = message.player_epoch, sequence = 0, alive = true}
-			producerTrace('bridge_registered producer=' .. producer .. ' epoch=' .. message.epoch
+			producerTrace('bridge_registered producer=' .. producer .. ' connection=' .. channel.connection .. ' epoch=' .. message.epoch
 				.. ' registration=' .. message.registration_id, radioGeneration and radioGeneration.id)
 			if channel == bridges.radio then
 				channel.registration.player = nil
 				installRadioCallbacks()
 				radioGeneration.registration = channel.registration
 			end
-		elseif message.type ~= 'hello' then closeBridge(channel); return end
+		elseif message.type ~= 'hello' then closeBridge(channel, 'unexpected_message'); return end
 		at = newline + 1
 	end
-	if not body and err ~= 'timeout' then closeBridge(channel); return end
-	if not channel.registration and socket.gettime() >= channel.connectDeadline then closeBridge(channel); return end
+	if not body and err ~= 'timeout' then closeBridge(channel, 'receive_error'); return end
+	if not channel.registration and socket.gettime() >= channel.connectDeadline then closeBridge(channel, 'welcome_timeout'); return end
+	channel.stage = 'send'
 	local pieces, budget = {}, 65536
 	for index, frame in base.ipairs(channel.queue) do
 		local offset = index == 1 and channel.offset or 1
@@ -1108,14 +1133,14 @@ local function pumpBridge(channel, producer)
 	if #bytes > 0 then
 		local sent, sendError, last = channel.socket:send(bytes)
 		local written = sent or last or 0
-		if base.type(written) ~= 'number' or written < 0 or written > #bytes then closeBridge(channel); return end
+		if base.type(written) ~= 'number' or written < 0 or written > #bytes then closeBridge(channel, 'send_result', nil, #bytes); return end
 		channel.pending = channel.pending - written
 		while written > 0 do
 			local count = base.math.min(written, #channel.queue[1] - channel.offset + 1)
 			channel.offset, written = channel.offset + count, written - count
 			if channel.offset > #channel.queue[1] then base.table.remove(channel.queue, 1); channel.offset = 1 end
 		end
-		if not sent and sendError ~= 'timeout' then closeBridge(channel) end
+		if not sent and sendError ~= 'timeout' then closeBridge(channel, 'send_error', nil, #bytes) end
 	end
 end
 pumpBridges = function(skipRadio)
@@ -1124,7 +1149,7 @@ pumpBridges = function(skipRadio)
 		local channel = bridges[name]
 		if not channel.socket then channel.helloSent = false end
 		local ok = base.pcall(pumpBridge, channel, producer)
-		if not ok then closeBridge(channel) end
+		if not ok then closeBridge(channel, 'exception') end
 		end
 	end
 end
@@ -2175,7 +2200,7 @@ base.vaicom.state = {
 					sndtbl.mode 			= "normal"
 					sndtbl.type 			= "missiondata.update"
 					sendStateChunk(collectedFrame, i, sndtbl)
-					socket.try(base.vaicom.sender:send(JSON:encode(sndtbl)))
+					sendLegacyState(i, JSON:encode(sndtbl))
 				end	
 			end,								
 }
