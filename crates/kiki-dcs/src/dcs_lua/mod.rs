@@ -14,7 +14,7 @@ const MAX_AIRCRAFT_TYPE_LEN_BYTES: usize = 64;
 
 /// Convert a DCS Lua `TelemetryPayload` into the domain `LuaSnapshot` type.
 ///
-/// All `f64` fields are narrowed to `f32`.
+/// Legacy scalar fields narrow to `f32`; ownship coordinates/heading retain `f64`.
 /// `model_time_s` is intentionally ignored (no consumer).
 /// `updated_at` is left as `None` — the WorldModel sets it on receipt.
 pub fn lua_payload_to_snapshot(payload: &TelemetryPayload) -> kiki_core::context_v2::LuaSnapshot {
@@ -54,6 +54,10 @@ pub fn lua_payload_to_snapshot(payload: &TelemetryPayload) -> kiki_core::context
         radar_alt_ft: payload.radar_alt_ft.map(|v| v as f32),
         g_force: payload.g_force.map(|v| v as f32),
         heading_rad: payload.heading_rad.map(|v| v as f32),
+        ownship_position: payload.ownship_position.and_then(|value| value.validated()),
+        magnetic_heading_deg: payload
+            .magnetic_yaw_rad
+            .and_then(kiki_core::context_v2::magnetic_yaw_degrees),
         pitch_rad: payload.pitch_rad.map(|v| v as f32),
         bank_rad: payload.bank_rad.map(|v| v as f32),
         tas_ms: payload.true_airspeed_ms.map(|v| v as f32),
@@ -91,6 +95,63 @@ fn cap_aircraft_type_len(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ownship_keeps_geographic_precision_and_does_not_relabel_legacy_heading() {
+        let payload: TelemetryPayload = serde_json::from_value(serde_json::json!({
+            "ownship_position": {"latitude_deg": 36.236738491, "longitude_deg": -115.034124567, "altitude_m": null},
+            "magnetic_yaw_rad": -std::f64::consts::FRAC_PI_2,
+            "heading_rad": 1.0
+        })).unwrap();
+        let snapshot = lua_payload_to_snapshot(&payload);
+        assert_eq!(
+            snapshot.ownship_position.unwrap().latitude_deg,
+            36.236738491
+        );
+        assert_eq!(snapshot.magnetic_heading_deg, Some(270.0));
+        let legacy = lua_payload_to_snapshot(&TelemetryPayload {
+            heading_rad: Some(1.0),
+            ..Default::default()
+        });
+        assert_eq!(legacy.magnetic_heading_deg, None);
+    }
+
+    #[test]
+    fn invalid_ownship_inputs_withdraw_independently() {
+        use kiki_core::context_v2::{magnetic_yaw_degrees, OwnshipPosition};
+        for (yaw, expected) in [
+            (0.0, 0.0),
+            (std::f64::consts::TAU, 0.0),
+            (-std::f64::consts::TAU, 0.0),
+            (std::f64::consts::FRAC_PI_2, 90.0),
+            (-std::f64::consts::FRAC_PI_2, 270.0),
+        ] {
+            assert!((magnetic_yaw_degrees(yaw).unwrap() - expected).abs() < 1e-10);
+        }
+        for yaw in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(magnetic_yaw_degrees(yaw), None);
+        }
+        assert!(magnetic_yaw_degrees(-f64::MIN_POSITIVE).unwrap() < 360.0);
+        for (latitude_deg, longitude_deg, altitude_m) in [
+            (91.0, 0.0, None),
+            (0.0, -181.0, None),
+            (f64::NAN, 0.0, None),
+            (0.0, 0.0, Some(f64::INFINITY)),
+        ] {
+            let payload = TelemetryPayload {
+                ownship_position: Some(OwnshipPosition {
+                    latitude_deg,
+                    longitude_deg,
+                    altitude_m,
+                }),
+                magnetic_yaw_rad: Some(0.0),
+                ..Default::default()
+            };
+            let snapshot = lua_payload_to_snapshot(&payload);
+            assert_eq!(snapshot.ownship_position, None);
+            assert_eq!(snapshot.magnetic_heading_deg, Some(0.0));
+        }
+    }
 
     #[test]
     fn preserves_short_aircraft_type() {

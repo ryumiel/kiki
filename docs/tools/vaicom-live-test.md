@@ -456,6 +456,63 @@ Revert restores its captured baseline, which may differ from the Kiki version
 installed immediately before this test; restoring that version requires its known
 bundle and a normal managed apply.
 
+## Ownship accessor recording
+
+This is native telemetry verification, separate from offline communication-command
+checks. Use the managed preparation procedure above, with the existing installation
+selectors and backup data root. A Saved Games-only dry run must name only the
+intended exporter update before applying it. Do not copy over managed files or
+reset their ownership state. Close DCS for apply; preserve the current installed
+exporter hash and the managed backup/rollback information.
+
+Enable the existing `Scripts/KikiProducerTrace.enabled` marker before launch.
+The exporter emits at most one `event=ownship` diagnostic per second within the
+existing 2,000-record cap. It records raw local x/y/z, self-data geographic values,
+DCS-converted latitude/longitude and raw magnetic yaw. Null/unavailable values
+stay unavailable. The probe below additionally records admitted session/player/
+frame association and Core-normalized values, without radio text or pilot names:
+
+```powershell
+$env:KIKI_DCS_LIVE_TEST = '1'
+$env:KIKI_DCS_OWNSHIP_CAPTURE = '1'
+$env:KIKI_DCS_LIVE_SECONDS = '120'
+cargo test --locked -p kiki-dcs --test producer_bridge live_observed_producer_smoke -- --ignored --nocapture
+```
+
+Stop another Core before this probe; it must not replace the probe connection.
+Remove these environment overrides after capture. Retain stdout plus the matching
+filtered producer log, exporter/source hashes and DCS build, terrain, F-14 variant,
+seat, mission date and export-permission settings. The smoke result validates
+transport only: an operator comparison is still required for physical semantics.
+
+| Case | Operator comparison | Required evidence |
+| --- | --- | --- |
+| Heading | Hold cardinal and intermediate magnetic headings; cross north in both directions | Raw yaw, independently observed cockpit magnetic reference and normalized degrees at matching model times; sign, radians and `[0,360)` wrap without additional variation correction |
+| Position | Hold a known airfield/ramp coordinate, then move north/east | Known WGS84 coordinates versus converted latitude/longitude; local x/z directions and meter units; no swapped axes/degrees; local y and self altitude recorded but altitude remains null unless its MSL reference is proved |
+| Unavailable | Leave the aircraft or use an export-restricted mission, then return | Actual nil/error/permission/source-loss result, no north/zero fallback, observed withdrawal followed by a fresh associated capture |
+| Binding | Pilot → RIO → pilot, then change slot | Same mission with changed cockpit registration/player association; old facts withdrawn and new qualified facts recovered |
+
+Select native cases for the behavior under investigation; this table is not a
+requirement to repeat all earlier lifecycle qualification for an ownship change.
+Known-position and cockpit-magnetic spot checks establish accessor reference,
+units and conversion on the sampled build. Deterministic wraparound, unavailable
+values and stale-binding edges also have offline regression coverage. A native
+sweep or additional lifecycle run is useful when samples disagree or a changed
+source assumption needs that evidence. Record coverage limits explicitly.
+
+Use separate bounded probes if a selected scenario takes longer than two minutes. Record
+the magnetic reference and known coordinate values explicitly; a track file, API
+name, successful socket connection or synthetic accessor fixture cannot establish
+them. Unavailable/unsupported sources block only the corresponding promised fact.
+Do not infer hidden positions for other aircraft or moving objects. A seat/slot
+change preserves mission and discussion/radio history under the accepted observed
+lifecycle rules, without promising original attribution of opaque native work.
+
+Disable only the trace marker created for this run once capture is complete, with
+DCS closed. Managed rollback follows the same data-root procedure above; it may
+restore the pre-Kiki baseline, so retain the previous installed source bundle when
+the desired rollback is the preceding Kiki version.
+
 ## Related Documentation
 
 - [VAICOM Adapter](../../crates/kiki-dcs/src/vaicom/README.md)

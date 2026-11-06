@@ -38,6 +38,38 @@ pub enum PowerState {
     Running,
 }
 
+/// WGS84 coordinates converted by DCS from the player's own local position.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OwnshipPosition {
+    pub latitude_deg: f64,
+    pub longitude_deg: f64,
+    /// Meters MSL, or absent when the source reference has not been verified.
+    pub altitude_m: Option<f64>,
+}
+
+impl OwnshipPosition {
+    pub fn validated(self) -> Option<Self> {
+        (self.latitude_deg.is_finite()
+            && (-90.0..=90.0).contains(&self.latitude_deg)
+            && self.longitude_deg.is_finite()
+            && (-180.0..=180.0).contains(&self.longitude_deg)
+            && self.altitude_m.is_none_or(f64::is_finite))
+        .then_some(self)
+    }
+}
+
+/// Normalize DCS magnetic yaw, independently of the legacy self-data Heading.
+pub fn magnetic_yaw_degrees(radians: f64) -> Option<f64> {
+    if !radians.is_finite() {
+        return None;
+    }
+    // Reduce before conversion to avoid overflow. Floating point rounding of a
+    // tiny negative yaw can produce 360; collapse that endpoint back to north.
+    let degrees = radians.rem_euclid(std::f64::consts::TAU).to_degrees();
+    Some(if degrees >= 360.0 { 0.0 } else { degrees })
+}
+
 /// Snapshot of values from the DCS Lua Export API.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct LuaSnapshot {
@@ -45,6 +77,10 @@ pub struct LuaSnapshot {
     pub pitch_rad: Option<f32>,
     pub bank_rad: Option<f32>,
     pub heading_rad: Option<f32>,
+    #[serde(default)]
+    pub ownship_position: Option<OwnshipPosition>,
+    #[serde(default)]
+    pub magnetic_heading_deg: Option<f64>,
 
     // Engine actuals (truth values, not gauge indications)
     pub engine_rpm_pct_l: Option<f32>,

@@ -311,6 +311,8 @@ async fn live_observed_producer_smoke() {
     tokio::pin!(deadline);
     let mut refresh = tokio::time::interval(Duration::from_millis(500));
     let (mut welcomed, mut telemetry, mut state, mut radio, mut gaps) = (0, 0, 0, 0, 0);
+    let record_ownship = std::env::var("KIKI_DCS_OWNSHIP_CAPTURE").as_deref() == Ok("1");
+    let mut last_ownship = std::time::Instant::now() - Duration::from_secs(1);
     loop {
         tokio::select! {
             _ = &mut deadline => break,
@@ -327,8 +329,23 @@ async fn live_observed_producer_smoke() {
                                     welcome.owner_snapshot.as_ref().map_or(0, |s| s.registrations.len()));
                             }
                         }
-                        ProducerEvent::Capture { payload, .. } => match payload {
-                            CapturePayload::Telemetry(_) => telemetry += 1,
+                        ProducerEvent::Capture { envelope, payload } => match payload {
+                            CapturePayload::Telemetry(payload) => {
+                                telemetry += 1;
+                                if record_ownship && last_ownship.elapsed() >= Duration::from_secs(1) {
+                                    last_ownship = std::time::Instant::now();
+                                    let snapshot = kiki_dcs::dcs_lua::lua_payload_to_snapshot(&payload);
+                                    println!("ownship {}", serde_json::json!({
+                                        "epoch": envelope.epoch,
+                                        "player_epoch": envelope.player_epoch,
+                                        "frame_id": envelope.frame_id,
+                                        "model_time_s": payload.model_time_s,
+                                        "magnetic_yaw_rad": payload.magnetic_yaw_rad,
+                                        "magnetic_heading_deg": snapshot.magnetic_heading_deg,
+                                        "position": snapshot.ownship_position
+                                    }));
+                                }
+                            },
                             CapturePayload::State(_) => state += 1,
                             CapturePayload::Radio(_) => {
                                 radio += 1;
