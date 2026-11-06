@@ -382,8 +382,20 @@ impl WorldModel {
             return;
         };
         if self.comms.is_none() {
-            let mut transcripts = self.historical_transcripts.remove(&id).unwrap_or_default();
-            for entry in self.radio_history.transcripts(&id) {
+            let saved = self.historical_transcripts.remove(&id).unwrap_or_default();
+            let mut entries = self.radio_history.transcripts(&id);
+            // These conversation entries already survived the shared capacity.
+            // Receipt clocks can precede lock admission, so reserve their slots
+            // before selecting the newest radio projection for recovery.
+            let radio_capacity =
+                kiki_core::transcript::DEFAULT_TRANSCRIPT_CAPACITY.saturating_sub(saved.len());
+            entries.drain(..entries.len().saturating_sub(radio_capacity));
+            entries.extend(saved.entries().iter().cloned());
+            // Stable receipt-time sorting keeps each source's order and lets
+            // saved discussion follow radio when millisecond timestamps tie.
+            entries.sort_by_key(|entry| entry.timestamp);
+            let mut transcripts = TranscriptBuffer::default();
+            for entry in entries {
                 transcripts.push(entry);
             }
             self.comms = Some(CommsState {
@@ -440,6 +452,110 @@ mod tests {
     use super::*;
     use kiki_core::context::FlightPhase;
     use tokio::sync::mpsc;
+
+    #[test]
+    fn same_mission_recovery_preserves_newer_discussion_in_full_mixed_transcripts() {
+        check_full_mixed_transcript_recovery(false);
+    }
+
+    #[test]
+    fn retained_discussion_with_prelock_timestamp_survives_recovery() {
+        check_full_mixed_transcript_recovery(true);
+    }
+
+    fn check_full_mixed_transcript_recovery(prelock_timestamp: bool) {
+        use kiki_core::transcript::{
+            radio::{Communicator, RadioCapture},
+            TranscriptCategory, TranscriptEntry,
+        };
+        let mut model = WorldModel::default();
+        model.context.active("same-session", Some("pilot"));
+        model.restore_mission_transcripts();
+        let mission = model.context.lifecycle.mission_id.clone().unwrap();
+        let instance = model.context.lifecycle.core_instance_id.clone();
+        for i in 0..500 {
+            model.radio_history.capture(
+                &instance,
+                RadioCapture {
+                    mission_id: Some(mission.clone()),
+                    player_revision: None,
+                    sender: Communicator::vaicom(12),
+                    receiver: Communicator::vaicom(0),
+                    upstream_event_id: Some("7".into()),
+                    text: format!("radio-{i}"),
+                },
+            );
+        }
+        let radio = model.radio_history.transcripts(&mission);
+        // Rio ingress timestamps before taking the model lock, so an entry
+        // appended later can have an earlier timestamp than intervening radio.
+        let discussion_timestamp = if prelock_timestamp {
+            radio.first().unwrap().timestamp.saturating_sub(1)
+        } else {
+            radio.last().unwrap().timestamp + 1
+        };
+        let comms = model.comms.as_mut().unwrap();
+        for entry in radio {
+            comms.transcripts.push(entry);
+        }
+        comms.transcripts.push(TranscriptEntry {
+            text: "newer conversation must survive recovery".into(),
+            speaker: Some("Rio".into()),
+            category: TranscriptCategory::Rio,
+            timestamp: discussion_timestamp,
+            is_final: Some(true),
+            confidence: None,
+            recipient_class: None,
+            session_id: None,
+            intent_id: None,
+        });
+        let before: Vec<_> = comms
+            .transcripts
+            .entries()
+            .iter()
+            .map(|entry| entry.text.clone())
+            .collect();
+        assert_eq!(before.len(), 500);
+        assert_eq!(
+            before.last().unwrap(),
+            "newer conversation must survive recovery"
+        );
+        model
+            .context
+            .unknown(kiki_core::mission_context::LifecycleReason::SourceLost);
+        model.withdraw_context(true);
+        model.context.active("same-session", Some("pilot"));
+        assert_eq!(
+            model.context.lifecycle.mission_id.as_deref(),
+            Some(mission.as_str())
+        );
+        model.restore_mission_transcripts();
+        let after: Vec<_> = model
+            .comms
+            .as_ref()
+            .unwrap()
+            .transcripts
+            .entries()
+            .iter()
+            .map(|entry| entry.text.clone())
+            .collect();
+        assert_eq!(after.len(), before.len());
+        assert!(after
+            .iter()
+            .any(|text| text == "newer conversation must survive recovery"));
+        let radio_before: Vec<_> = before
+            .iter()
+            .filter(|text| text.starts_with("radio-"))
+            .collect();
+        let radio_after: Vec<_> = after
+            .iter()
+            .filter(|text| text.starts_with("radio-"))
+            .collect();
+        assert_eq!(radio_after, radio_before);
+        if !prelock_timestamp {
+            assert_eq!(after, before);
+        }
+    }
 
     fn sample_snapshot() -> VaicomSnapshot {
         let mut recipients = HashMap::new();
