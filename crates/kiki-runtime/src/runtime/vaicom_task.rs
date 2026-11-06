@@ -214,7 +214,7 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
                 current_state = Some(state);
             }
             Some(event) = event_rx.recv() => {
-                 handle_legacy_radio(event, &world_model, &stream_broadcaster, &radio_tx).await;
+                 handle_legacy_radio(event, &world_model, &stream_broadcaster, &radio_tx, #[cfg(test)] None).await;
             }
              Some(lifecycle_event) = lifecycle_rx.recv() => {
                  match lifecycle_event {
@@ -264,7 +264,17 @@ async fn handle_legacy_radio(
     world_model: &RwLock<WorldModel>,
     stream_broadcaster: &StreamBroadcaster,
     radio_tx: &mpsc::Sender<RadioMessage>,
+    #[cfg(test)] pause: Option<(
+        tokio::sync::oneshot::Sender<()>,
+        tokio::sync::oneshot::Receiver<()>,
+    )>,
 ) {
+    // Pause before write admission to reproduce a producer winning the race.
+    #[cfg(test)]
+    if let Some((reached, resume)) = pause {
+        let _ = reached.send(());
+        let _ = resume.await;
+    }
     let transmission = kiki_core::comms::TransmissionEvent {
         sender_id: event.sender.id,
         receiver_id: event.receiver.id,
@@ -349,10 +359,14 @@ mod legacy_radio_tests {
         let stream = stream();
         let (tx, mut rx) = mpsc::channel(2);
         assert!(!world.read().await.producer_context_enabled);
-        let mut guard = world.write().await;
-        let task = handle_legacy_radio(event(), &world, &stream, &tx);
+        let (reached_tx, reached_rx) = tokio::sync::oneshot::channel();
+        let (resume_tx, resume_rx) = tokio::sync::oneshot::channel();
+        let task =
+            handle_legacy_radio(event(), &world, &stream, &tx, Some((reached_tx, resume_rx)));
         tokio::pin!(task);
         assert!(futures_util::poll!(&mut task).is_pending());
+        reached_rx.await.unwrap();
+        let mut guard = world.write().await;
         let mut handshake = OwnerHandshake::new();
         let welcome: PeerWelcome = serde_json::from_value(json!({"protocol":1,"challenge":handshake.hello().challenge,"registration_id":"core-peer","phase":"active","epoch":"E1","player_epoch":"pilot","lifecycle_sequence":1,"owner_snapshot":{"owner_control_sequence":0,"epoch":"E1","player_epoch":"pilot","registrations":[{"registration_id":"radio-registration","producer_id":"vaicom","stream_id":"E1:radio","epoch":"E1","player_epoch":"pilot"}]}})).unwrap();
         handshake.accept(&welcome).unwrap();
@@ -364,6 +378,7 @@ mod legacy_radio_tests {
         let baseline = guard.clone();
         let mut frames = stream.subscribe();
         drop(guard);
+        resume_tx.send(()).unwrap();
         task.await;
         let model = world.read().await;
         assert_eq!(model.revision, baseline.revision);
@@ -393,7 +408,7 @@ mod legacy_radio_tests {
             let stream = stream();
             let mut frames = stream.subscribe();
             let (tx, mut rx) = mpsc::channel(2);
-            handle_legacy_radio(event(), &world, &stream, &tx).await;
+            handle_legacy_radio(event(), &world, &stream, &tx, None).await;
             let model = world.read().await;
             assert_eq!(model.revision, 1);
             assert!(model.sources[SOURCE_VAICOM_EVENTS].connected);
@@ -418,7 +433,7 @@ mod legacy_radio_tests {
             );
             drop(model);
             drop(rx);
-            handle_legacy_radio(event(), &world, &stream, &tx).await;
+            handle_legacy_radio(event(), &world, &stream, &tx, None).await;
             assert_eq!(world.read().await.revision, 2);
         }
     }
