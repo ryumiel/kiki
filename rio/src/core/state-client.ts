@@ -836,7 +836,10 @@ export class CoreStateClient {
                   (snapshot.context.binding.generation ===
                     newest.binding.generation &&
                     snapshot.context.binding.player_revision <
-                      newest.binding.player_revision))
+                      newest.binding.player_revision) ||
+                  snapshot.context.reference_revision <
+                    newest.reference_revision ||
+                  snapshotRevision < this.state.revision)
               ) {
                 void this.fetchFullState(
                   Math.max(requiredRevision, this.state.revision),

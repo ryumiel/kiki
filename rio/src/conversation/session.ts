@@ -165,6 +165,7 @@ export class ConversationSession {
   private currentContextActive = false;
   private rejectedBinding: Binding | null = null;
   private turnBinding: Binding | null = null;
+  private turnInterruption: number | null = null;
   readonly conversationId = randomUUID();
   private context: ProviderContext = { channel: null };
   private provider: ConversationProvider | null = null;
@@ -201,6 +202,7 @@ export class ConversationSession {
 
   private captureContext(): ProviderContext {
     if (this.mode !== "dcs") return { ...this.context };
+    this.turnInterruption = this.interruption;
     const observedBinding = this.bindingSource?.();
     const versionOne = this.lifecycleEnabled || observedBinding !== undefined;
     if (versionOne) {
@@ -232,6 +234,16 @@ export class ConversationSession {
     return playerMatches(
       binding,
       observed === undefined ? this.currentBinding : observed,
+    );
+  }
+
+  private turnOutputCurrent(): boolean {
+    if (this.mode !== "dcs" || !this.lifecycleEnabled) return true;
+    // A fresh unavailable turn may explain the missing state without gaining
+    // DCS tool authority. Interruptions still retire its output immediately.
+    return (
+      this.turnInterruption === this.interruption &&
+      (this.turnBinding === null || this.turnCurrent())
     );
   }
 
@@ -1476,7 +1488,7 @@ export class ConversationSession {
         if (active()) this.observer.transcript?.(text, "pilot", final);
       });
       provider.onResponseText((text, final) => {
-        if (active() && this.turnCurrent())
+        if (active() && this.turnOutputCurrent())
           this.observer.transcript?.(text, "kiki", final);
       });
       provider.onResponseDone(() => {
@@ -1686,6 +1698,7 @@ export class ConversationSession {
   }
   interrupt(key: string = randomUUID()): boolean {
     if (this.interruptionKeys.has(key)) return false;
+    this.turnInterruption = null;
     this.interruptionKeys.add(key);
     this.observer.interruption?.(key);
     if (this.nativeOperation) {
@@ -1713,6 +1726,7 @@ export class ConversationSession {
   async close(): Promise<void> {
     if (this.nativeOperation || this.nativeStart) await this.endNative(null);
     ++this.generation;
+    this.turnInterruption = null;
     this.resetPress();
     for (const cancel of this.pending) cancel();
     this.pending.clear();

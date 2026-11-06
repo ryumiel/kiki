@@ -1,5 +1,6 @@
 import http from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ContextSnapshot } from "../contracts/generated-types";
 import { UNIFIED_STATE_VERSION } from "../contracts/index";
 import type { ReconnectBackoff } from "../transport/reconnect-backoff";
 
@@ -899,6 +900,60 @@ describe("CoreStateClient fatal error classification", () => {
         .mock.calls.filter(([url]) => String(url).includes("/v1/state")).length;
     const prompt = (h: HttpHarness) =>
       buildStateContextPrompt(h.client.getState());
+
+    it("rejects delayed HTTP baselines before an observed same-Binding reference barrier", () => {
+      const h = installHttpHarness();
+      const binding = {
+        core_instance_id: "core",
+        generation: 1,
+        mission_id: "mission",
+        player_revision: 1,
+      };
+      const context = (reference: number): ContextSnapshot => ({
+        version: 1,
+        context_protocol: 1,
+        binding,
+        lifecycle: {
+          ...binding,
+          status: "active",
+          producer_epoch: "epoch",
+          reason: "confirmed",
+          reference_revision: reference,
+        },
+        observation_id: `core:${reference}`,
+        aircraft: null,
+        sources: [],
+        reference_revision: reference,
+      });
+      const old = current(10);
+      old.context = context(1);
+      h.client.connect();
+      const stream = h.fireResponse(200);
+      send(stream, {
+        ...lifecycle(1, 11),
+        type: "event",
+        binding,
+        payload: {
+          kind: "context_event",
+          version: 1,
+          core_instance_id: "core",
+          event_sequence: 1,
+          event: { kind: "snapshot", snapshot: context(2) },
+        },
+      });
+      expect(h.client.getState().context?.reference_revision).toBe(2);
+      snapshot(h, old);
+      expect(h.client.getState().context?.reference_revision).toBe(2);
+      expect(h.client.getState().revision).toBe(11);
+      expect(h.client.isSynchronized()).toBe(false);
+      expect(fetchCount()).toBe(2);
+      const fresh = current(11);
+      fresh.context = context(2);
+      snapshot(h, fresh);
+      expect(h.client.isSynchronized()).toBe(true);
+      expect(h.client.getState().context?.reference_revision).toBe(2);
+      h.client.disconnect();
+    });
 
     it("synchronizes over HTTP/SSE while ordinary progress continues before every response", async () => {
       const actualHttp =

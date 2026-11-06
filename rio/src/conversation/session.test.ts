@@ -142,6 +142,66 @@ it("a late context rejection cannot cancel a newer seat's turn", async () => {
   expect(interrupt).not.toHaveBeenCalled();
   expect(provider.context?.binding).toEqual(lifecycle(2).binding);
 });
+it.each([
+  "unknown",
+  "rejected",
+] as const)("delivers fresh unavailable answers after %s while denying DCS actions", async (transition) => {
+  const provider = new DeterministicProvider(false);
+  const responseRegistration = vi.spyOn(provider, "onResponseText");
+  const transcript = vi.fn();
+  const send = vi.fn(
+    async (): Promise<InternalToolResponse> => ({
+      version: CONTRACT_VERSION,
+      executed: false,
+      blocked_reason: "context_changed",
+    }),
+  );
+  const session = new ConversationSession(
+    { sendToolRequest: send },
+    { transcript },
+  );
+  sessions.push(session);
+  await session.replace(provider);
+  vi.spyOn(provider, "submitTurn").mockImplementation(() => {});
+  const respond = (text: string, final: boolean) => {
+    const callback = responseRegistration.mock.lastCall?.[0];
+    if (!callback) throw new Error("Response callback not registered");
+    callback(text, final);
+  };
+  session.updateLifecycle(lifecycle());
+  session.submitText("old request");
+  if (transition === "unknown") {
+    const unknown = lifecycle();
+    unknown.binding.mission_id = null;
+    unknown.lifecycle.mission_id = null;
+    unknown.lifecycle.status = "unknown";
+    unknown.lifecycle.producer_epoch = null;
+    session.updateLifecycle(unknown);
+    await vi.waitFor(() =>
+      expect(provider.getStatus().state).toBe("connected"),
+    );
+  } else {
+    expect(await provider.propose(proposal("rejected"))).toBeNull();
+  }
+  respond("retired cockpit response", true);
+  expect(transcript).not.toHaveBeenCalled();
+  session.submitText("what is available now?");
+  expect(provider.context?.state).toContain("unavailable");
+  expect(provider.context?.binding).toBeNull();
+  respond("Current DCS state is unavailable.", true);
+  expect(transcript).toHaveBeenCalledExactlyOnceWith(
+    "Current DCS state is unavailable.",
+    "kiki",
+    true,
+  );
+  const sentBefore = send.mock.calls.length;
+  expect(await provider.propose(proposal("no-authority"))).toBeNull();
+  expect(send).toHaveBeenCalledTimes(sentBefore);
+  session.interrupt();
+  respond("late unavailable response", true);
+  expect(transcript).toHaveBeenCalledTimes(1);
+});
+
 async function setup(
   send = vi.fn(async (): Promise<InternalToolResponse> => success),
   native = true,
