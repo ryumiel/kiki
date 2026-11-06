@@ -186,6 +186,7 @@ export class ConversationSession {
   private nativeCleanup: Promise<void> = Promise.resolve();
   private nativeQuarantined = false;
   private nativeRetiring = false;
+  private nativeLifecycleFences = 0;
   private nativeCleanupOwner: ConversationProvider | null = null;
   private outcomes = new Map<
     string,
@@ -294,21 +295,27 @@ export class ConversationSession {
         previous.mission_id !== next.mission_id);
     this.turnBinding = null;
     this.context = { channel: null };
-    if (this.pressed) this.cancelInput();
-    this.interrupt();
-    for (const cancel of this.pending) cancel();
-    this.pending.clear();
-    if (missionChanged) {
-      if (this.nativeOperation)
-        void this.endNative(this.nativeOperation.id, "CONTEXT_CHANGED");
-      else if (this.provider)
+    const op = this.nativeOperation;
+    this.nativeLifecycleFences++;
+    try {
+      if (op && (missionChanged || (op.entitlement && !op.responseId))) {
+        // An unidentified generation cannot be retired by clearing local state.
+        void this.endNative(op.id, "CONTEXT_CHANGED");
+      } else if (op) {
+        op.entitlement = null;
+        void this.retireNativeResponse(op, "CONTEXT_CHANGED");
+        this.abortNativeInput(op, "CONTEXT_CHANGED");
+      }
+      if (this.pressed) this.cancelInput();
+      this.interrupt();
+      for (const cancel of this.pending) cancel();
+      this.pending.clear();
+      if (missionChanged && !op && this.provider)
         void this.replace(this.provider).catch(() =>
           this.observer.health?.(false, "CONTEXT_RESET_FAILED"),
         );
-    } else if (this.nativeOperation) {
-      // Existing retirement reconciles already-played audio and blocks new input
-      // until safe. Mission/discussion history is retained on a seat-only fence.
-      this.nativeReady(this.nativeOperation.id, false);
+    } finally {
+      this.nativeLifecycleFences--;
     }
   }
 
@@ -628,7 +635,13 @@ export class ConversationSession {
     playedSamples = 0,
   ): boolean {
     const op = this.currentNative(id);
-    if (op?.ready && !op.responseId && op.entitlement && !op.inputAborting) {
+    if (
+      op?.ready &&
+      !this.nativeLifecycleFences &&
+      !op.responseId &&
+      op.entitlement &&
+      !op.inputAborting
+    ) {
       let cancellation: boolean | Promise<boolean> | undefined;
       try {
         cancellation = op.native.cancelNativePendingTurn?.();
@@ -661,6 +674,7 @@ export class ConversationSession {
     if (
       !op ||
       !op.ready ||
+      this.nativeLifecycleFences > 0 ||
       op.reconciling ||
       op.inputAborting ||
       op.input ||

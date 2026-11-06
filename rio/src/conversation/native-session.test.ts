@@ -108,6 +108,103 @@ it("native seat changes cancel an obsolete response and queued proposal while re
   expect(session.nativeOperationId()).toBe(op);
 });
 
+it("admits a fresh turn after a player change without renewing media readiness", async () => {
+  const { provider, session } = fixture();
+  session.updateLifecycle(missionContext());
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "old-response")).toBe(true);
+  expect(
+    provider.emitNativeAudio(
+      op,
+      "old-response",
+      "item",
+      0,
+      0,
+      Buffer.alloc(960),
+    ),
+  ).toBe(true);
+  expect(session.nativePlayback(op, 1, 240, "playing")).toBe(true);
+  let settle!: (value: boolean) => void;
+  const native = provider.native;
+  if (!native) throw new Error("fixture native adapter missing");
+  const reconcile = vi.spyOn(native, "reconcileNativeHistory").mockReturnValue(
+    new Promise<boolean>((resolve) => {
+      settle = resolve;
+    }),
+  );
+  const next = missionContext(2);
+  next.lifecycle.reason = "player_changed";
+  session.updateLifecycle(next);
+  expect(session.nativePress(op, 2)).toBe(false);
+  await vi.waitFor(() =>
+    expect(reconcile).toHaveBeenCalledWith("item", 0, 240),
+  );
+  expect(session.nativePress(op, 2)).toBe(false);
+  settle(true);
+  await vi.waitFor(() => expect(session.nativePress(op, 2)).toBe(true));
+  expect(session.nativeInput(op, 2, 0, Buffer.alloc(960))).toBe(true);
+  expect(session.nativeRelease(op, 2, 480)).toBe(true);
+  expect(provider.context?.binding).toEqual(next.binding);
+  expect(provider.nativeCommits).toBe(2);
+});
+it("closes an unidentified generation on a player change", async () => {
+  const { provider, session } = fixture();
+  session.updateLifecycle(missionContext());
+  const op = await start(session, provider);
+  commit(session, op);
+  const next = missionContext(2);
+  next.lifecycle.reason = "player_changed";
+  session.updateLifecycle(next);
+  expect(session.nativeOperationId()).toBeNull();
+  expect(session.nativePress(op, 2)).toBe(false);
+  expect(provider.emitNativeResponse(op, "late")).toBe(false);
+});
+
+it("does not restore lost media readiness on a player change", async () => {
+  const { provider, session } = fixture();
+  session.updateLifecycle(missionContext());
+  const op = await start(session, provider);
+  expect(session.nativeReady(op, false)).toBe(true);
+  const next = missionContext(2);
+  next.lifecycle.reason = "player_changed";
+  session.updateLifecycle(next);
+  session.updateLifecycle(next);
+  expect(session.nativePress(op, 1)).toBe(false);
+});
+it("keeps a player fence closed through reentrant callbacks and pending input discard", async () => {
+  const provider = new DeterministicProvider(true);
+  const next = missionContext(2);
+  next.lifecycle.reason = "player_changed";
+  let op = "";
+  const session = new ConversationSession(
+    { sendToolRequest: vi.fn() },
+    {
+      nativeInputAborted: () => {
+        session.updateLifecycle(next);
+        expect(session.nativePress(op, 2)).toBe(false);
+      },
+    },
+  );
+  sessions.push(session);
+  session.updateLifecycle(missionContext());
+  op = await start(session, provider);
+  const native = provider.native;
+  if (!native) throw new Error("fixture native adapter missing");
+  let finish!: () => void;
+  vi.spyOn(native, "discardNativeInput").mockReturnValue(
+    new Promise<void>((resolve) => {
+      finish = resolve;
+    }),
+  );
+  expect(session.nativePress(op, 1)).toBe(true);
+  expect(session.nativeInput(op, 1, 0, Buffer.alloc(960))).toBe(true);
+  session.updateLifecycle(next);
+  expect(session.nativeRelease(op, 1, 480)).toBe(false);
+  expect(session.nativePress(op, 2)).toBe(false);
+  finish();
+  await vi.waitFor(() => expect(session.nativePress(op, 2)).toBe(true));
+});
 it("native mission changes clear provider history and retain already-sent outcomes without replay", async () => {
   const send = vi.fn<ToolDispatcher["sendToolRequest"]>(
     async (_intent, _args, authority) => {
