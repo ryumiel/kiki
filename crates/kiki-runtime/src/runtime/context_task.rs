@@ -11,6 +11,17 @@ pub(super) fn apply_producer_event(model: &mut WorldModel, event: ProducerEvent)
     let mut withdraw = false;
     let mut published = false;
     match event {
+        ProducerEvent::Observed { revision, event } => {
+            if revision < model.context.observation_revision {
+                return false;
+            }
+            model.context.observation_revision = revision;
+            let changed = apply_producer_event(model, *event);
+            // A queued older observation must not reopen an authority already
+            // withdrawn for a newer adapter-side player/loss transition.
+            model.context.refresh_dispatch();
+            return changed;
+        }
         ProducerEvent::Connected(welcome) => {
             let first_association = !model.producer_context_enabled;
             model.producer_context_enabled = true;
@@ -174,6 +185,44 @@ mod tests {
                 registrations: vec![registration],
             }),
         }
+    }
+
+    #[test]
+    fn queued_older_observations_cannot_reopen_a_newer_adapter_dispatch_barrier() {
+        let mut model = WorldModel::default();
+        model.context.active("E1", Some("pilot"));
+        let original = model.context.lifecycle.binding();
+        let fence = model.context.dispatch_fence.clone();
+        let handshake_revision = fence.lock().unwrap().withdraw_for_observation();
+        let player_revision = fence.lock().unwrap().withdraw_for_observation();
+        let hello = OwnerHandshake::new();
+        apply_producer_event(
+            &mut model,
+            ProducerEvent::Observed {
+                revision: handshake_revision,
+                event: Box::new(ProducerEvent::Connected(welcome(&hello, "E1", "pilot"))),
+            },
+        );
+        assert!(!fence.lock().unwrap().permits(&original));
+        assert!(!model.context.player_available());
+        apply_producer_event(
+            &mut model,
+            ProducerEvent::Observed {
+                revision: player_revision,
+                event: Box::new(ProducerEvent::Updated(OwnerUpdate {
+                    protocol: 1,
+                    owner_control_sequence: 1,
+                    update: OwnerChange::PlayerBindingChanged {
+                        epoch: "E1".into(),
+                        player_epoch: Some("rio".into()),
+                    },
+                })),
+            },
+        );
+        let current = model.context.lifecycle.binding();
+        assert_eq!(original.generation, current.generation);
+        assert!(!fence.lock().unwrap().permits(&original));
+        assert!(fence.lock().unwrap().permits(&current));
     }
 
     #[test]

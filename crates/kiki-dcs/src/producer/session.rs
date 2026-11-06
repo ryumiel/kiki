@@ -22,6 +22,12 @@ pub enum CapturePayload {
 /// accepted as legacy wire events or silently converted into Core mission IDs.
 #[derive(Debug, Clone)]
 pub enum ProducerEvent {
+    /// Core-local dispatch barrier carried with an admitted adapter observation.
+    /// This variant is not deserializable and is never accepted from the wire.
+    Observed {
+        revision: u64,
+        event: Box<ProducerEvent>,
+    },
     Connected(PeerWelcome),
     Updated(OwnerUpdate),
     Lifecycle(Box<ProducerEnvelope>),
@@ -108,6 +114,9 @@ pub struct ProducerSession {
 }
 
 impl ProducerSession {
+    pub fn player_epoch(&self) -> Option<&str> {
+        self.authority.player_epoch.as_deref()
+    }
     pub fn new(authority: OwnerAuthority) -> Self {
         let epoch = authority.epoch.clone();
         Self {

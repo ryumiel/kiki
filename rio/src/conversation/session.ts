@@ -163,6 +163,7 @@ export class ConversationSession {
   private lifecycleEnabled = false;
   private currentBinding: Binding | null = null;
   private currentContextActive = false;
+  private rejectedBinding: Binding | null = null;
   private turnBinding: Binding | null = null;
   readonly conversationId = randomUUID();
   private context: ProviderContext = { channel: null };
@@ -206,10 +207,19 @@ export class ConversationSession {
       this.turnBinding =
         observedBinding === undefined ? this.currentBinding : observedBinding;
       if (this.turnBinding) this.turnBinding = { ...this.turnBinding };
+      if (this.lifecycleEnabled && !this.currentContextActive)
+        this.turnBinding = null;
     }
+    let state: { state?: string } = {};
+    if (this.lifecycleEnabled && !this.currentContextActive)
+      state = {
+        state:
+          "Current DCS state unavailable: waiting for a fresh binding. All earlier cockpit and addressing facts are withdrawn.",
+      };
+    else if (this.stateSource) state = { state: this.stateSource() };
     return {
       ...this.context,
-      ...(this.stateSource ? { state: this.stateSource() } : {}),
+      ...state,
       ...(versionOne ? { binding: this.turnBinding } : {}),
     };
   }
@@ -225,12 +235,34 @@ export class ConversationSession {
     );
   }
 
+  private rejectCurrentContext(): void {
+    if (
+      this.turnBinding &&
+      playerMatches(this.turnBinding, this.currentBinding)
+    ) {
+      this.rejectedBinding = { ...this.turnBinding };
+      this.currentContextActive = false;
+    }
+    this.turnBinding = null;
+    this.context = { channel: null };
+    this.resetPress();
+    try {
+      this.interrupt();
+    } finally {
+      for (const cancel of this.pending) cancel();
+      this.pending.clear();
+    }
+  }
+
   /** A lifecycle barrier cancels work; it never submits a replacement request. */
   updateLifecycle(snapshot: ContextSnapshot | null): void {
     if (this.mode !== "dcs") return;
     const previous = this.currentBinding;
     this.lifecycleEnabled = true;
-    this.currentContextActive = snapshot?.lifecycle.status === "active";
+    if (!playerMatches(this.rejectedBinding, snapshot?.binding))
+      this.rejectedBinding = null;
+    this.currentContextActive =
+      snapshot?.lifecycle.status === "active" && this.rejectedBinding === null;
     this.currentBinding = snapshot ? { ...snapshot.binding } : null;
     const next = this.currentBinding;
     if (
@@ -1382,6 +1414,11 @@ export class ConversationSession {
             },
           );
           observe(response);
+          if (response.blocked_reason === "context_changed") {
+            if (authorized()) this.rejectCurrentContext();
+            finish(null);
+            return;
+          }
           if (authorized())
             finish({
               output: JSON.stringify({
@@ -1539,16 +1576,21 @@ export class ConversationSession {
                   onSent: () => {},
                 }
               : undefined;
-          void dispatchProposal(this.core, proposal, authority).then(
-            finish,
-            () =>
-              finish(
-                JSON.stringify({
-                  success: false,
-                  outcome: "unknown",
-                  reason: "DISPATCH_FAILED",
-                }),
-              ),
+          void dispatchProposal(this.core, proposal, authority, () => {
+            if (
+              active() &&
+              interruption === this.interruption &&
+              this.turnCurrent(binding)
+            )
+              this.rejectCurrentContext();
+          }).then(finish, () =>
+            finish(
+              JSON.stringify({
+                success: false,
+                outcome: "unknown",
+                reason: "DISPATCH_FAILED",
+              }),
+            ),
           );
         });
       });

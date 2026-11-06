@@ -46,7 +46,11 @@ the full expected Binding at admission and retains it through command and byte
 queues. UDP and Lua writers serialize the comparison with observed invalidation
 immediately before the first nonblocking datagram/byte write. Readiness waits occur
 outside that short dispatch fence, and transport I/O does not run under WorldModel's
-lock. A stale unsent action produces `context_changed`; once sending has begun its
+lock. Admitted adapter-side player/end/loss observations withdraw dispatch authority
+before their queued reducer notifications are consumed. A Core-local observation
+barrier prevents an older queued notification from reopening that authority; only
+the matching current reducer observation restores it. This metadata is not a
+producer token or wire identity. A stale unsent action produces `context_changed`; once sending has begun its
 outcome cannot be retracted or automatically replayed. This is not atomicity with
 a simulator transition Core has not observed.
 
@@ -57,6 +61,10 @@ cancels the obsolete cockpit-bearing response and unsent tools without replacing
 discussion history. Future turns replace transient cockpit instructions with a
 fresh baseline or explicit unavailability, treating earlier discussion as historical.
 Already-sent outcomes remain retained under the existing outcome lifecycle.
+If Core's `context_changed` rejection arrives before the lifecycle event, Rio
+still cancels that stale turn immediately. Until a fresh Binding arrives, later
+explicit questions receive unavailability; Rio does not continue from the old
+baseline or retry the rejected request.
 
 ## Purpose
 The Core-Rio IPC connects the local runtime WebSocket server in `kiki-runtime` to `rio`.

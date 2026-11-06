@@ -89,6 +89,59 @@ it("mission generation changes replace provider history without replaying a requ
   expect(submit).not.toHaveBeenCalled();
   expect(send).not.toHaveBeenCalled();
 });
+
+it("Core context rejection cancels the turn before Rio receives its lifecycle event", async () => {
+  const send = vi.fn(
+    async (): Promise<InternalToolResponse> => ({
+      version: CONTRACT_VERSION,
+      executed: false,
+      blocked_reason: "context_changed",
+    }),
+  );
+  const { session, provider } = await setup(send, false);
+  session.updateLifecycle(lifecycle());
+  vi.spyOn(provider, "submitTurn").mockImplementation(() => {});
+  session.submitText("request refuel");
+  const interrupt = vi.spyOn(provider, "interrupt");
+  const disconnect = vi.spyOn(provider, "disconnect");
+  expect(await provider.propose(proposal("rejected-context"))).toBeNull();
+  expect(interrupt).toHaveBeenCalledOnce();
+  expect(disconnect).not.toHaveBeenCalled();
+  expect(provider.results).toHaveLength(0);
+  session.updateLifecycle(lifecycle());
+  session.submitText("another explicit question");
+  expect(provider.context?.state).toContain("unavailable");
+  expect(await provider.propose(proposal("still-old"))).toBeNull();
+  expect(send).toHaveBeenCalledOnce();
+});
+
+it("a late context rejection cannot cancel a newer seat's turn", async () => {
+  let complete!: (response: InternalToolResponse) => void;
+  const send = vi.fn(
+    () =>
+      new Promise<InternalToolResponse>((resolve) => {
+        complete = resolve;
+      }),
+  );
+  const { session, provider } = await setup(send, false);
+  session.updateLifecycle(lifecycle());
+  vi.spyOn(provider, "submitTurn").mockImplementation(() => {});
+  session.submitText("old seat request");
+  const pending = provider.propose(proposal("old-seat"));
+  session.updateLifecycle(lifecycle(2));
+  expect(await pending).toBeNull();
+  session.submitText("new seat request");
+  const interrupt = vi.spyOn(provider, "interrupt");
+  complete({
+    version: CONTRACT_VERSION,
+    executed: false,
+    blocked_reason: "context_changed",
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(interrupt).not.toHaveBeenCalled();
+  expect(provider.context?.binding).toEqual(lifecycle(2).binding);
+});
 async function setup(
   send = vi.fn(async (): Promise<InternalToolResponse> => success),
   native = true,

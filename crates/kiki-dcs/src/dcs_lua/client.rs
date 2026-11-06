@@ -119,14 +119,37 @@ struct ConnectionGuard {
     writer: OutboundWriter,
     lost: Option<mpsc::OwnedPermit<DcsEvent>>,
     producer_connected: bool,
+    dispatch_fence: Option<DispatchFence>,
+    loss_revision: Option<u64>,
+}
+
+impl ConnectionGuard {
+    fn observe_loss(&mut self) {
+        if self.producer_connected && self.loss_revision.is_none() {
+            self.loss_revision = self.dispatch_fence.as_ref().map(|fence| {
+                fence
+                    .lock()
+                    .expect("context dispatch fence")
+                    .withdraw_for_observation()
+            });
+        }
+    }
 }
 
 impl Drop for ConnectionGuard {
     fn drop(&mut self) {
         self.writer.invalidate();
+        self.observe_loss();
         if self.producer_connected {
             if let Some(permit) = self.lost.take() {
-                permit.send(DcsEvent::Producer(Box::new(ProducerEvent::Lost)));
+                let event = match self.loss_revision {
+                    Some(revision) => ProducerEvent::Observed {
+                        revision,
+                        event: Box::new(ProducerEvent::Lost),
+                    },
+                    None => ProducerEvent::Lost,
+                };
+                permit.send(DcsEvent::Producer(Box::new(event)));
             }
         }
     }
@@ -142,6 +165,25 @@ pub struct DcsLuaClient {
 }
 
 impl DcsLuaClient {
+    fn producer_observation(&self, event: ProducerEvent, invalidates: bool) -> DcsEvent {
+        let event = if let Some(fence) = &self.dispatch_fence {
+            let revision = {
+                let mut current = fence.lock().expect("context dispatch fence");
+                if invalidates {
+                    current.withdraw_for_observation()
+                } else {
+                    current.observation_revision
+                }
+            };
+            ProducerEvent::Observed {
+                revision,
+                event: Box::new(event),
+            }
+        } else {
+            event
+        };
+        DcsEvent::Producer(Box::new(event))
+    }
     /// Create a client with room for normal events and reserved owner-loss reporting.
     ///
     /// # Panics
@@ -290,6 +332,8 @@ impl DcsLuaClient {
             writer: write_tx.clone(),
             lost: Some(lost),
             producer_connected: false,
+            dispatch_fence: self.dispatch_fence.clone(),
+            loss_revision: None,
         };
         let mut handshake = OwnerHandshake::new();
         let mut authority: Option<ProducerSession> = None;
@@ -427,7 +471,7 @@ impl DcsLuaClient {
                                                     Some(session) => session.rebind(owner),
                                                     None => ProducerSession::new(owner),
                                                 });
-                                                self.event_tx.try_send(DcsEvent::Producer(Box::new(ProducerEvent::Connected(welcome))))
+                                                self.event_tx.try_send(self.producer_observation(ProducerEvent::Connected(welcome), true))
                                                     .map_err(|_| DcsError::ProducerPeerInvalid)
                                             })
                                         }
@@ -435,8 +479,9 @@ impl DcsLuaClient {
                                             .as_mut()
                                             .ok_or(DcsError::ProducerPeerInvalid)
                                             .and_then(|owner| {
+                                                let player_changed = matches!(&update.update, crate::producer::OwnerChange::PlayerBindingChanged { player_epoch, .. } if owner.player_epoch() != player_epoch.as_deref());
                                                 owner.apply(&update)?;
-                                                self.event_tx.try_send(DcsEvent::Producer(Box::new(ProducerEvent::Updated(update))))
+                                                self.event_tx.try_send(self.producer_observation(ProducerEvent::Updated(update), player_changed))
                                                     .map_err(|_| DcsError::ProducerPeerInvalid)
                                             }),
                                         Ok(BridgeMessage::Envelope(envelope)) => authority
@@ -449,11 +494,12 @@ impl DcsLuaClient {
                                                 let was_incomplete = owner.stream_incomplete(&registration_id);
                                                 let capture = owner.accept(envelope)?;
                                                 if !was_incomplete && owner.stream_incomplete(&registration_id) {
-                                                    self.event_tx.try_send(DcsEvent::Producer(Box::new(ProducerEvent::CoverageIncomplete {registration_id, producer_id, kind})))
+                                                    self.event_tx.try_send(self.producer_observation(ProducerEvent::CoverageIncomplete {registration_id, producer_id, kind}, false))
                                                         .map_err(|_| DcsError::ProducerPeerInvalid)?;
                                                 }
                                                 if let Some(event) = capture {
-                                                    self.event_tx.try_send(DcsEvent::Producer(Box::new(event)))
+                                                    let ended = matches!(&event, ProducerEvent::Lifecycle(envelope) if envelope.payload.get("phase").and_then(serde_json::Value::as_str) == Some("ended"));
+                                                    self.event_tx.try_send(self.producer_observation(event, ended))
                                                         .map_err(|_| DcsError::ProducerPeerInvalid)?;
                                                 }
                                                 Ok(())
@@ -516,6 +562,7 @@ impl DcsLuaClient {
             }
         }
 
+        connection.observe_loss();
         if let Some(mut owner) = authority {
             owner.invalidate();
             *self.session_cache.lock().expect("producer session cache") = Some(owner);
@@ -668,6 +715,81 @@ mod tests {
         })
         .await
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn admitted_owner_changes_fence_sends_before_the_event_consumer_runs() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (event_tx, events) = mpsc::channel(16);
+        let (shutdown_tx, shutdown) = broadcast::channel(1);
+        let (commands_tx, commands) = mpsc::channel(8);
+        let mut context = kiki_core::mission_context::MissionContextReducer::default();
+        context.active("E1", Some("pilot"));
+        let old = context.lifecycle.binding();
+        let fence = context.dispatch_fence.clone();
+        let mut client = DcsLuaClient::new(event_tx)
+            .with_port(listener.local_addr().unwrap().port())
+            .with_dispatch_fence(fence.clone());
+        let task = tokio::spawn(async move { client.run(shutdown, commands).await });
+        let (mut server, _) = listener.accept().await.unwrap();
+        let hello = read_core_hello(&mut server).await;
+        let welcome = serde_json::json!({"protocol":1,"challenge":hello.challenge,"registration_id":"core-peer",
+            "phase":"active","epoch":"E1","player_epoch":"pilot","lifecycle_sequence":1,
+            "owner_snapshot":{"owner_control_sequence":0,"epoch":"E1","player_epoch":"pilot","registrations":[]}});
+        let change = serde_json::json!({"protocol":1,"owner_control_sequence":1,
+            "update":{"kind":"player_binding_changed","epoch":"E1","player_epoch":"rio"}});
+        server
+            .write_all(format!("{welcome}\n{change}\n").as_bytes())
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                let observed = { fence.lock().unwrap().observation_revision };
+                if observed >= 2 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            events.len(),
+            2,
+            "no reducer/Rio consumer has drained either observation"
+        );
+        assert!(!fence.lock().unwrap().permits(&old));
+        commands_tx
+            .try_send(DcsCommand::Bound {
+                expected_context: old,
+                command: Box::new(DcsCommand::Ping {
+                    id: "obsolete".into(),
+                }),
+            })
+            .unwrap();
+        commands_tx
+            .try_send(DcsCommand::Ping {
+                id: "barrier".into(),
+            })
+            .unwrap();
+        let bytes = tokio::time::timeout(Duration::from_secs(1), async {
+            let mut bytes = Vec::new();
+            loop {
+                let byte = server.read_u8().await.unwrap();
+                if byte == b'\n' {
+                    break bytes;
+                }
+                bytes.push(byte);
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["id"],
+            "barrier"
+        );
+        shutdown_tx.send(()).unwrap();
+        task.await.unwrap().unwrap();
     }
 
     #[tokio::test]

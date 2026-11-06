@@ -325,8 +325,8 @@ async fn context_query_handler(
         result.call_id = request.call_id;
         let player_scope = matches!(request.query["kind"].as_str(), Some("cockpit"))
             || (request.query["kind"] == "navigation" && request.query["select"] != "references");
-        let matches = snapshot.lifecycle.status
-            == kiki_core::mission_context::LifecycleStatus::Active
+        let matches = model.context.observation_is_current()
+            && snapshot.lifecycle.status == kiki_core::mission_context::LifecycleStatus::Active
             && if player_scope {
                 model.context.player_available()
                     && snapshot.binding.player_matches(&request.binding)

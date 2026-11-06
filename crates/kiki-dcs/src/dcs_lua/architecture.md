@@ -48,6 +48,10 @@ assembly. Owner loss/gaps withdraw local admission. The runtime reducer owns Cor
 mission IDs and publication; Rio owns conversation history. Bound queued commands
 retain their full expected Binding through the writer queue and compare it at
 the first nonblocking transport write, serialized with observed invalidation.
+Admitted player/end/loss observations withdraw that authority before event-queue
+delivery. A Core-local observation barrier travels with typed events so an older
+queued welcome cannot reopen a newer withdrawal; producer wire identities stay
+unchanged.
 Readiness waits and rejection reporting happen outside that short dispatch fence.
 See [Core–Rio context](../../../../docs/ipc/core-rio.md#observed-mission-context).
 

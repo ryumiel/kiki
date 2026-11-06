@@ -168,6 +168,7 @@ export async function dispatchProposal(
   core: ToolDispatcher,
   proposal: ProviderToolProposal,
   authority?: import("../coordinator/coordinator").DispatchAuthority,
+  contextChanged?: () => void,
 ): Promise<string> {
   const validated = validateProposal(proposal);
   if ("reason" in validated) {
@@ -180,6 +181,7 @@ export async function dispatchProposal(
   const response = await (authority
     ? core.sendToolRequest(validated.intent, validated.args, authority)
     : core.sendToolRequest(validated.intent, validated.args));
+  if (response.blocked_reason === "context_changed") contextChanged?.();
   return JSON.stringify({
     success: response.executed,
     outcome: toolOutcome(response),

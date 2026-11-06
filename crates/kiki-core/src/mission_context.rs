@@ -160,9 +160,20 @@ pub fn validate_query_request(value: &serde_json::Value) -> bool {
 pub struct DispatchContext {
     pub binding: Binding,
     pub player_available: bool,
+    /// Core-local adapter barrier, never a producer registration or wire ID.
+    pub observation_revision: u64,
 }
 
 impl DispatchContext {
+    pub fn withdraw_for_observation(&mut self) -> u64 {
+        self.player_available = false;
+        self.observation_revision = self
+            .observation_revision
+            .checked_add(1)
+            .filter(|revision| *revision <= 9_007_199_254_740_991)
+            .expect("Core context observation sequence exhausted; restart Core");
+        self.observation_revision
+    }
     pub fn permits(&self, expected: &Binding) -> bool {
         self.player_available && self.binding.player_matches(expected)
     }
@@ -177,6 +188,7 @@ pub struct MissionContextReducer {
     missions: HashMap<String, String>,
     ended: HashSet<String>,
     pub dispatch_fence: DispatchFence,
+    pub observation_revision: u64,
 }
 
 impl Default for MissionContextReducer {
@@ -194,6 +206,7 @@ impl Default for MissionContextReducer {
         let dispatch_fence = Arc::new(Mutex::new(DispatchContext {
             binding: lifecycle.binding(),
             player_available: false,
+            observation_revision: 0,
         }));
         Self {
             lifecycle,
@@ -201,13 +214,26 @@ impl Default for MissionContextReducer {
             missions: HashMap::new(),
             ended: HashSet::new(),
             dispatch_fence,
+            observation_revision: 0,
         }
     }
 }
 
 impl MissionContextReducer {
     pub fn player_available(&self) -> bool {
+        self.has_player() && self.observation_is_current()
+    }
+
+    fn has_player(&self) -> bool {
         self.lifecycle.status == LifecycleStatus::Active && self.player_epoch.is_some()
+    }
+
+    pub fn observation_is_current(&self) -> bool {
+        self.dispatch_fence
+            .lock()
+            .expect("context dispatch fence")
+            .observation_revision
+            == self.observation_revision
     }
 
     pub fn player_epoch(&self) -> Option<&str> {
@@ -215,7 +241,7 @@ impl MissionContextReducer {
     }
 
     pub fn accepts_capture(&self, epoch: Option<&str>, player: Option<&str>) -> bool {
-        self.lifecycle.status == LifecycleStatus::Active
+        self.player_available()
             && epoch.is_some()
             && epoch == self.lifecycle.producer_epoch.as_deref()
             && player.is_some()
@@ -308,14 +334,13 @@ impl MissionContextReducer {
         true
     }
 
-    fn refresh_dispatch(&self) {
+    pub fn refresh_dispatch(&self) {
         // No model lock is acquired by transport code; this short mutex orders
         // invalidation against first-byte sends without a cross-lock cycle.
         let mut current = self.dispatch_fence.lock().expect("context dispatch fence");
-        *current = DispatchContext {
-            binding: self.lifecycle.binding(),
-            player_available: self.player_available(),
-        };
+        current.binding = self.lifecycle.binding();
+        current.player_available =
+            self.has_player() && current.observation_revision == self.observation_revision;
     }
 }
 
