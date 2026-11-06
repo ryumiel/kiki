@@ -39,5 +39,11 @@ old and malformed chunks cannot complete a new frame. Revocation discards partia
 assembly. Owner loss/gaps withdraw local admission. Core mission IDs, conversation
 history and final action dispatch remain downstream lifecycle responsibilities.
 
+The client reserves one event-channel slot before admission for terminal owner
+loss. Consumer backpressure can close a connection without losing that ordered
+notification. A drop guard invalidates its writer and reports loss even when the
+client future is cancelled; the writer runs as a scoped future, so cancellation
+also releases the socket instead of detaching a task.
+
 Observed session association is not guaranteed original native work-item
 provenance. Radio can remain mission-scoped with unknown seat/audience.

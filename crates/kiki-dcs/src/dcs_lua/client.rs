@@ -42,6 +42,25 @@ impl OutboundWriter {
     }
 }
 
+/// Reserve terminal reporting capacity before admitting a producer connection.
+/// Drop also covers external cancellation of the enclosing client future.
+struct ConnectionGuard {
+    writer: OutboundWriter,
+    lost: Option<mpsc::OwnedPermit<DcsEvent>>,
+    producer_connected: bool,
+}
+
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        self.writer.invalidate();
+        if self.producer_connected {
+            if let Some(permit) = self.lost.take() {
+                permit.send(DcsEvent::Producer(Box::new(ProducerEvent::Lost)));
+            }
+        }
+    }
+}
+
 pub struct DcsLuaClient {
     port: u16,
     event_tx: mpsc::Sender<DcsEvent>,
@@ -67,7 +86,11 @@ impl DcsLuaClient {
     }
 
     pub async fn is_connected(&self) -> bool {
-        self.active_writer.read().await.is_some()
+        self.active_writer
+            .read()
+            .await
+            .as_ref()
+            .is_some_and(|writer| !writer.queue.lock().expect("outbound queue").is_invalid())
     }
 
     pub async fn send_command(&self, command: DcsCommand) -> Result<DcsResponse, DcsError> {
@@ -166,6 +189,14 @@ impl DcsLuaClient {
         let (mut reader, mut writer) = stream.into_split();
 
         let write_tx = OutboundWriter::default();
+        let Ok(lost) = self.event_tx.clone().try_reserve_owned() else {
+            return false;
+        };
+        let mut connection = ConnectionGuard {
+            writer: write_tx.clone(),
+            lost: Some(lost),
+            producer_connected: false,
+        };
         let mut handshake = OwnerHandshake::new();
         let mut authority: Option<ProducerSession> = None;
         // One fresh challenge per TCP connection, including legacy peers. Legacy
@@ -180,7 +211,7 @@ impl DcsLuaClient {
         }
 
         let writer_state = write_tx.clone();
-        let write_task = tokio::spawn(async move {
+        let write_task = async move {
             loop {
                 writer_state.available.notified().await;
                 loop {
@@ -217,7 +248,8 @@ impl DcsLuaClient {
                     }
                 }
             }
-        });
+        };
+        tokio::pin!(write_task);
 
         let mut decoder = FrameDecoder::default();
         let mut read_buffer = [0_u8; 8192];
@@ -225,6 +257,7 @@ impl DcsLuaClient {
 
         'connection: loop {
             tokio::select! {
+                _ = &mut write_task => break,
                 result = reader.read(&mut read_buffer) => {
                     match result {
                         Ok(0) => {
@@ -264,6 +297,7 @@ impl DcsLuaClient {
                                     let accepted = match parse_message(&body) {
                                         Ok(BridgeMessage::Welcome(welcome)) if authority.is_none() => {
                                             handshake.accept(&welcome).and_then(|owner| {
+                                                connection.producer_connected = true;
                                                 let cached = self.session_cache.lock().expect("producer session cache").take();
                                                 authority = Some(match cached {
                                                     Some(session) => session.rebind(owner),
@@ -361,9 +395,6 @@ impl DcsLuaClient {
         if let Some(mut owner) = authority {
             owner.invalidate();
             *self.session_cache.lock().expect("producer session cache") = Some(owner);
-            let _ = self
-                .event_tx
-                .try_send(DcsEvent::Producer(Box::new(ProducerEvent::Lost)));
         }
         {
             let mut guard = self.active_writer.write().await;
@@ -372,9 +403,8 @@ impl DcsLuaClient {
 
         write_tx.invalidate();
         drop(write_tx);
-        // A stalled peer must not hold shutdown while the writer drains.
-        write_task.abort();
-        let _ = write_task.await;
+        // The scoped writer future is dropped with this connection, including
+        // cancellation; no detached task can retain its socket or queued work.
         info!("DCS disconnected");
         stopping
     }
@@ -419,6 +449,102 @@ mod tests {
         })
     }
 
+    async fn read_core_hello(server: &mut TcpStream) -> crate::producer::PeerHello {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let mut bytes = Vec::new();
+            loop {
+                let byte = server.read_u8().await.unwrap();
+                if byte == b'\n' {
+                    return serde_json::from_slice(&bytes).unwrap();
+                }
+                bytes.push(byte);
+                assert!(bytes.len() < crate::producer::MAX_FRAME_BYTES);
+            }
+        })
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn saturated_consumer_still_receives_ordered_owner_loss() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (mut server, _) = listener.accept().await.unwrap();
+        let (event_tx, mut events) = mpsc::channel(2);
+        let client = Arc::new(DcsLuaClient::new(event_tx));
+        let task_client = client.clone();
+        let (_shutdown_tx, mut shutdown) = broadcast::channel(1);
+        let (_commands_tx, mut commands) = mpsc::channel(1);
+        let task = tokio::spawn(async move {
+            task_client
+                .handle_connection(stream, &mut shutdown, &mut commands)
+                .await
+        });
+        let hello = read_core_hello(&mut server).await;
+        let mut bytes = serde_json::to_vec(&unknown_welcome(&hello)).unwrap();
+        bytes.extend_from_slice(b"\n{\"type\":\"telemetry\",\"payload\":{\"mach_number\":0.5}}\n");
+        server.write_all(&bytes).await.unwrap();
+        // Do not drain: Connected fills capture capacity, forcing teardown.
+        tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!client.is_connected().await);
+        assert!(
+            matches!(events.try_recv().unwrap(), DcsEvent::Producer(event)
+            if matches!(*event, ProducerEvent::Connected(_)))
+        );
+        assert!(
+            matches!(events.try_recv().unwrap(), DcsEvent::Producer(event)
+            if matches!(*event, ProducerEvent::Lost))
+        );
+        assert!(events.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn cancellation_releases_writer_socket_and_reports_owner_loss() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (mut server, _) = listener.accept().await.unwrap();
+        let (event_tx, mut events) = mpsc::channel(4);
+        let client = Arc::new(DcsLuaClient::new(event_tx));
+        let task_client = client.clone();
+        let (_shutdown_tx, mut shutdown) = broadcast::channel(1);
+        let (_commands_tx, mut commands) = mpsc::channel(1);
+        let task = tokio::spawn(async move {
+            task_client
+                .handle_connection(stream, &mut shutdown, &mut commands)
+                .await
+        });
+        let hello = read_core_hello(&mut server).await;
+        let mut bytes = serde_json::to_vec(&unknown_welcome(&hello)).unwrap();
+        bytes.push(b'\n');
+        server.write_all(&bytes).await.unwrap();
+        assert!(
+            matches!(tokio::time::timeout(Duration::from_secs(2), events.recv()).await.unwrap(),
+            Some(DcsEvent::Producer(event)) if matches!(*event, ProducerEvent::Connected(_)))
+        );
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(!client.is_connected().await);
+        assert!(
+            matches!(events.try_recv().unwrap(), DcsEvent::Producer(event)
+            if matches!(*event, ProducerEvent::Lost))
+        );
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), server.read_u8())
+                .await
+                .unwrap()
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::UnexpectedEof
+        );
+    }
+
     async fn owner_fixture(
         responses: impl FnOnce(&crate::producer::PeerHello) -> Vec<serde_json::Value>,
     ) -> (String, Vec<DcsEvent>) {
@@ -436,19 +562,7 @@ mod tests {
                 .handle_connection(stream, &mut shutdown, &mut commands)
                 .await;
         });
-        let mut hello = Vec::new();
-        tokio::time::timeout(Duration::from_secs(2), async {
-            loop {
-                let byte = server.read_u8().await.unwrap();
-                if byte == b'\n' {
-                    break;
-                }
-                hello.push(byte);
-            }
-        })
-        .await
-        .unwrap();
-        let hello: crate::producer::PeerHello = serde_json::from_slice(&hello).unwrap();
+        let hello = read_core_hello(&mut server).await;
         hello.validate().unwrap();
         let mut bytes = Vec::new();
         for response in responses(&hello) {
