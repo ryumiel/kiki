@@ -22,16 +22,60 @@ pub const MAX_QUEUE_BYTES: usize = 256 * 1024;
 pub const MAX_REGISTRATIONS: usize = 64;
 pub const MAX_SEQUENCE: u64 = 9_007_199_254_740_991;
 
-// JSON Schema integers include integer-valued decimal/exponent spellings.
-// Keep the same safe-number range used by the Lua owner after JSON decoding.
+// JSON Schema integers include integral decimal/exponent spellings. Decide
+// integrality and bounds before any rounding can erase a fraction or sign.
 fn safe_integer<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
     let number = Box::<serde_json::value::RawValue>::deserialize(deserializer)?;
-    let value = number.get().parse::<f64>().ok().filter(|value| {
-        value.is_finite() && value.fract() == 0.0 && (0.0..=MAX_SEQUENCE as f64).contains(value)
-    });
-    value
-        .map(|value| value as u64)
+    decimal_integer(number.get())
         .ok_or_else(|| serde::de::Error::custom("expected a nonnegative safe integer"))
+}
+
+// RawValue has already validated JSON syntax. This only normalizes numeric
+// tokens; strings, booleans, arrays and objects cannot start with a digit.
+fn decimal_integer(token: &str) -> Option<u64> {
+    let (negative, unsigned) = token
+        .strip_prefix('-')
+        .map_or((false, token), |unsigned| (true, unsigned));
+    if !unsigned.as_bytes().first()?.is_ascii_digit() {
+        return None;
+    }
+    let (coefficient, exponent) = unsigned.split_once(['e', 'E']).unwrap_or((unsigned, "0"));
+    let fraction_digits = coefficient
+        .find('.')
+        .map_or(0, |point| coefficient.len() - point - 1);
+    let digits: Vec<u8> = coefficient.bytes().filter(|digit| *digit != b'.').collect();
+    let Some(first_nonzero) = digits.iter().position(|digit| *digit != b'0') else {
+        // Exact zero stays zero for either sign and any valid JSON exponent.
+        return Some(0);
+    };
+    if negative {
+        return None;
+    }
+    let digits = &digits[first_nonzero..];
+    let trailing_zeroes = digits
+        .iter()
+        .rev()
+        .take_while(|digit| **digit == b'0')
+        .count();
+    let significant = &digits[..digits.len() - trailing_zeroes];
+    let power = exponent
+        .parse::<i64>()
+        .ok()?
+        .checked_add(trailing_zeroes as i64)?
+        .checked_sub(fraction_digits as i64)?;
+    let zeroes = usize::try_from(power).ok()?;
+    let max_digits = MAX_SEQUENCE.ilog10() as usize + 1;
+    if significant.len().checked_add(zeroes)? > max_digits {
+        return None;
+    }
+    let mut value = 0_u64;
+    for digit in significant {
+        value = value.checked_mul(10)?.checked_add((digit - b'0') as u64)?;
+    }
+    for _ in 0..zeroes {
+        value = value.checked_mul(10)?;
+    }
+    (value <= MAX_SEQUENCE).then_some(value)
 }
 
 fn protocol_integer<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {

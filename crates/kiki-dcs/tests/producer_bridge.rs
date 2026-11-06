@@ -501,6 +501,135 @@ fn raw_counter_spellings_preserve_safe_bounds_and_reject_other_types() {
 }
 
 #[test]
+fn raw_integer_precision_is_checked_without_a_rounded_value_oracle() {
+    let handshake = OwnerHandshake::new();
+    let update = json!({"protocol":1,"owner_control_sequence":1,
+        "update":{"kind":"registration_revoked","registration":registration()}});
+    let lifecycle = json!({"protocol":1,"producer_id":"kiki_export","epoch":null,
+        "stream_id":"export","sequence":0,"player_epoch":null,"frame_id":null,
+        "kind":"lifecycle","payload":{"phase":"active","lifecycle_sequence":1}});
+    let cases = [
+        (
+            serde_json::to_value(handshake.hello()).unwrap(),
+            "protocol",
+            "1",
+            "protocol",
+            true,
+        ),
+        (
+            serde_json::to_value(welcome(&handshake, vec![])).unwrap(),
+            "protocol",
+            "1",
+            "protocol",
+            true,
+        ),
+        (
+            serde_json::to_value(envelope()).unwrap(),
+            "protocol",
+            "1",
+            "protocol",
+            true,
+        ),
+        (update.clone(), "protocol", "1", "protocol", true),
+        (
+            serde_json::to_value(envelope()).unwrap(),
+            "sequence",
+            "0",
+            "sequence",
+            false,
+        ),
+        (
+            update,
+            "owner_control_sequence",
+            "1",
+            "owner_control_sequence",
+            false,
+        ),
+        (
+            serde_json::to_value(welcome(&handshake, vec![])).unwrap(),
+            "owner_control_sequence",
+            "0",
+            "owner_snapshot.owner_control_sequence",
+            false,
+        ),
+        (
+            serde_json::to_value(welcome(&handshake, vec![])).unwrap(),
+            "lifecycle_sequence",
+            "1",
+            "lifecycle_sequence",
+            false,
+        ),
+        (
+            lifecycle,
+            "lifecycle_sequence",
+            "1",
+            "payload.lifecycle_sequence",
+            false,
+        ),
+    ];
+    for (value, field, original, path, is_protocol) in cases {
+        let canonical = serde_json::to_string(&value).unwrap();
+        let marker = format!("\"{field}\":{original}");
+        assert!(canonical.contains(&marker));
+        let raw = |number| canonical.replacen(&marker, &format!("\"{field}\":{number}"), 1);
+        // Value and the schema library round these tokens through f64. These
+        // expectations instead follow exact mathematical integer/bound rules.
+        for number in [
+            "1.0000000000000001",
+            "0.99999999999999999",
+            "9007199254740991.1",
+            "-1e-999",
+            "1e-999",
+            "-0.00000000000000000000000000001",
+            "9007199254740992",
+            "18446744073709551615",
+            "1e99999999999999999999999999",
+            "1e-99999999999999999999999999",
+        ] {
+            assert!(
+                parse_message(raw(number).as_bytes()).is_err(),
+                "accepted {path}={number}"
+            );
+        }
+        for (number, expected) in [
+            ("-0.0", 0),
+            ("0e99999999999999999999999999", 0),
+            ("-0e-99999999999999999999999999", 0),
+            ("1.0", 1),
+            ("1e0", 1),
+            ("10e-1", 1),
+            ("0.001e3", 1),
+            ("1000000000000000000000000000000e-30", 1),
+            ("9007199254740991.0", MAX_SEQUENCE),
+            ("90071992547409910e-1", MAX_SEQUENCE),
+        ] {
+            let parsed = parse_message(raw(number).as_bytes());
+            if is_protocol && expected != 1 {
+                assert!(parsed.is_err(), "accepted protocol {number}");
+            } else {
+                let parsed = serde_json::to_value(parsed.unwrap()).unwrap();
+                let numeric = path.split('.').fold(&parsed, |value, field| &value[field]);
+                assert_eq!(numeric.as_u64(), Some(expected), "{path}={number}");
+            }
+        }
+    }
+    // A coefficient close to the wire limit can still be a small exact integer.
+    let coefficient = format!("1{}", "0".repeat(63_000));
+    let canonical = serde_json::to_string(&envelope()).unwrap();
+    let raw = canonical.replacen(
+        "\"sequence\":0",
+        &format!("\"sequence\":{coefficient}e-63000"),
+        1,
+    );
+    let BridgeMessage::Envelope(parsed) = parse_message(raw.as_bytes()).unwrap() else {
+        panic!("expected envelope");
+    };
+    assert_eq!(parsed.sequence, 1);
+    let fraction = raw.replace("e-63000", "e-63001");
+    assert!(parse_message(fraction.as_bytes()).is_err());
+}
+
+#[test]
 fn strict_wire_examples_conform_to_the_authoritative_schema() {
     let mut handshake = OwnerHandshake::new();
     let accepted = welcome(&handshake, vec![registration()]);
