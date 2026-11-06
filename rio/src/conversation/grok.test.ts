@@ -686,7 +686,8 @@ it("discards old-player PCM before accepting fresh input after a seat change", a
         ...binding,
         status: "active" as const,
         producer_epoch: "epoch",
-        reason: "confirmed" as const,
+        reason:
+          player === 1 ? ("confirmed" as const) : ("player_changed" as const),
         reference_revision: player,
       },
       observation_id: `core:${player}`,
