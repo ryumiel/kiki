@@ -163,6 +163,10 @@ pub struct TelemetryPayload {
     #[serde(default)]
     pub heading_rad: Option<f64>,
     #[serde(default)]
+    pub ownship_position: Option<kiki_core::context_v2::OwnshipPosition>,
+    #[serde(default)]
+    pub magnetic_yaw_rad: Option<f64>,
+    #[serde(default)]
     pub aircraft_type: Option<String>,
     #[serde(default)]
     pub true_airspeed_ms: Option<f64>,

@@ -1,8 +1,10 @@
 import { CONTRACT_VERSION } from "./contracts/index";
 import { configuredProvider } from "./conversation/config";
+import { qualifyMissionResult } from "./conversation/mission-query";
 import { PcmOutput, pcmPrebufferMs } from "./conversation/pcm-output";
 import { ConversationSession } from "./conversation/session";
 import { RioCoordinator } from "./coordinator/coordinator";
+import { ContextQueryClient } from "./core/context-query";
 import { buildStateContextPrompt, CoreStateClient } from "./core/state-client";
 import { createLogger } from "./logging";
 import { resolveAppPaths } from "./paths";
@@ -132,6 +134,24 @@ const conversation = new ConversationSession(
       ? context.binding
       : null;
   },
+  stateClient
+    ? {
+        transport: new ContextQueryClient(
+          process.env.CORE_HTTP_URL ?? "http://127.0.0.1:7201",
+        ),
+        snapshot: () =>
+          stateClient.isSynchronized()
+            ? (stateClient.getState().context ?? null)
+            : null,
+        qualify: (_proposal, result) =>
+          qualifyMissionResult(
+            result,
+            stateClient.isSynchronized()
+              ? stateClient.getState().context
+              : null,
+          ),
+      }
+    : undefined,
 );
 if (nativePaths)
   gateway = new NativeGateway(

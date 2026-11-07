@@ -28,6 +28,8 @@ export interface ProviderCapabilities {
   interruption: "cancel-response" | "suppress-response" | "unsupported";
 }
 export interface ProviderContext {
+  /** Replaced at DCS turn submission after version-1 context discovery. */
+  readOnlyTools?: ProviderSessionConfig["tools"];
   /** Present only on version-1 DCS turns; transient state is replaceable. */
   binding?: import("../contracts/generated-types").Binding | null;
   channel: PttChannelContext | null;

@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import WebSocket from "ws";
 import type {
   ProviderSessionConfig,
   ProviderToolResult,
 } from "../conversation/provider";
+import { isReadOnlyTool } from "../conversation/read-only-tools";
 import { CONVERSATION_TOOLS } from "../conversation/tools";
 import { createLogger } from "../logging";
 import type { PttChannelContext } from "../transport/audio-ws";
@@ -111,6 +113,8 @@ export class XaiRealtimeClient {
     this.sessionConfig = config;
   }
   private generation = 0;
+  private readonly queryItems = new Set<string>();
+  private nextReadOnlyTools: ProviderSessionConfig["tools"] | undefined;
   private interruption = 0;
   private activeResponseId: string | null = null;
   private requestToken: string | null = null;
@@ -200,6 +204,7 @@ export class XaiRealtimeClient {
     this.cancelConnect?.(new Error("Connection attempt replaced"));
     const generation = ++this.generation;
     this.calls.clear();
+    this.queryItems.clear();
     this.retiredResponses.clear();
     this.activeResponseId = null;
     this.cancelling = false;
@@ -493,6 +498,7 @@ export class XaiRealtimeClient {
     this.cancelConnect?.(new Error("Provider connection cancelled"));
     ++this.generation;
     this.calls.clear();
+    this.queryItems.clear();
     this.pendingContinuation = false;
     this.pendingText = null;
     this.pendingTextInstructions = null;
@@ -831,6 +837,18 @@ export class XaiRealtimeClient {
     const interruption = this.interruption;
 
     try {
+      const transient = isReadOnlyTool(name);
+      if (transient) {
+        if (
+          typeof event.item_id !== "string" ||
+          !event.item_id ||
+          event.item_id.length > 128
+        ) {
+          this.recycleConnection();
+          return;
+        }
+        this.queryItems.add(event.item_id);
+      }
       let args: Record<string, unknown>;
       try {
         args = JSON.parse(argsStr) as Record<string, unknown>;
@@ -847,10 +865,13 @@ export class XaiRealtimeClient {
         this.state !== "connected"
       )
         return;
+      const resultId = transient ? `query_${randomUUID()}` : undefined;
+      if (resultId) this.queryItems.add(resultId);
       this.send({
         type: "conversation.item.create",
         item: {
           type: "function_call_output",
+          ...(resultId ? { id: resultId } : {}),
           call_id: callId,
           output: typeof result === "string" ? result : result.output,
         },
@@ -1007,6 +1028,7 @@ export class XaiRealtimeClient {
   updateChannelContext(
     channelContext: PttChannelContext | null,
     dcsContext?: string,
+    readOnlyTools?: ProviderSessionConfig["tools"],
   ): void {
     if (this.state !== "connected") return;
     const channelPrompt = channelContext
@@ -1019,11 +1041,30 @@ export class XaiRealtimeClient {
     if (dcsContext) instructions += `\n\n${dcsContext}`;
 
     this.nextInstructions = instructions;
+    this.nextReadOnlyTools = readOnlyTools;
   }
 
   private installInstructions(instructions: string | null): void {
+    for (const itemId of this.queryItems)
+      this.send({ type: "conversation.item.delete", item_id: itemId });
+    this.queryItems.clear();
     if (instructions !== null)
-      this.send({ type: "session.update", session: { instructions } });
+      this.send({
+        type: "session.update",
+        session: {
+          instructions,
+          ...(this.nextReadOnlyTools
+            ? {
+                tools: [
+                  ...(this.sessionConfig?.tools ?? CONVERSATION_TOOLS).filter(
+                    (tool) => !isReadOnlyTool(tool.name),
+                  ),
+                  ...this.nextReadOnlyTools,
+                ],
+              }
+            : {}),
+        },
+      });
   }
 
   sendText(text: string, instructions = this.nextInstructions): void {

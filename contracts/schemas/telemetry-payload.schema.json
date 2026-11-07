@@ -166,6 +166,20 @@
         "pitch_rad": { "type": ["number", "null"] },
         "bank_rad": { "type": ["number", "null"] },
         "heading_rad": { "type": ["number", "null"] },
+        "ownship_position": {
+          "description": "Fresh associated ownship coordinates; null on unavailable capture or source/player withdrawal.",
+          "anyOf": [
+            { "$ref": "urn:kiki:context#/$defs/position" },
+            { "type": "null" }
+          ]
+        },
+        "magnetic_heading_deg": {
+          "description": "DCS magnetic yaw normalized once by Core; independent of legacy heading_rad and track.",
+          "anyOf": [
+            { "type": "number", "minimum": 0, "exclusiveMaximum": 360 },
+            { "type": "null" }
+          ]
+        },
         "engine_rpm_pct_l": { "type": ["number", "null"] },
         "engine_rpm_pct_r": { "type": ["number", "null"] },
         "engine_tit_c_l": { "type": ["number", "null"] },

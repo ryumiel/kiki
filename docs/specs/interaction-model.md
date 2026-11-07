@@ -14,6 +14,21 @@ delivery sequencing in the [platform roadmap](../roadmap/pluggable-platform-arch
 
 For current system architecture, see [../arch/overview.md](../arch/overview.md). For the specs bucket index, see [README.md](README.md). For concrete comm intent behavior, see [comms-intents.md](comms-intents.md).
 
+## Qualified ownship facts
+
+Ownship position and DCS magnetic heading are independent current observations,
+available through the bounded ownship query. Position is WGS84 latitude/longitude;
+altitude is meters MSL only when verified, otherwise unknown. Heading is magnetic,
+not track or the reference of a coordinate-derived bearing. Missing one fact does
+not hide the other; missing/stale observations are reported as unavailable.
+
+Only fresh telemetry associated with the current mission and full player Binding
+can answer a current ownship question. Observed seat/slot changes withdraw those
+facts until fresh qualified capture, preserving mission and discussion/radio
+history. No hidden other-object position, guessed magnetic variation or previous
+seat's cached location may fill a gap. The compact cockpit baseline continues to
+withhold legacy unverified heading; this query does not add baseline rows.
+
 ## Product Intent
 
 Kiki is meant to feel like a capable companion system in VR rather than a thin voice command layer. Depending on the moment, it should be able to act like a wingmate, a RIO, a coach, or a tool router while remaining operationally trustworthy.
@@ -112,6 +127,28 @@ dependencies. Verification uses the mission query fixtures in
 context reducer tests and the Rio mission baseline/tool tests. Offline tests
 check observed associations and data handling, without claiming original
 opaque native callback attribution.
+
+### Detailed cockpit questions
+
+When the compact baseline cannot answer a question, Rio may request a bounded
+read-only cockpit observation from Core. Queries do not execute actions or imply
+that a switch selection produced an operational effect. Search presents labeled
+candidates and requires clarification or explicit selection when ambiguous.
+Unreviewed controls remain uninterpreted; input-only controls and lost sources
+do not acquire invented readings. Broad requests retain whole rows, report
+omissions and advise narrowing rather than silently choosing or clipping data.
+
+Each turn shares one three-call budget across all read-only domains, including
+invalid attempts. Identical call-ID retransmissions retain their original
+observation and do not refresh it; changed arguments are rejected. A call times
+out after five seconds. Cancellation, supersession and binding changes prevent
+obsolete continuations. A later turn uses a new baseline and treats earlier
+readings as historical, querying again if a fresh detailed answer is needed.
+Source loss and aircraft/profile changes withdraw current readings. Seat/slot
+changes preserve mission discussion while withdrawing obsolete cockpit facts.
+The [context protocol](../ipc/core-rio.md#detailed-cockpit-reads) owns exact
+selectors, quality fields and result bounds. General and Training remain free of
+DCS query dependencies.
 
 ## Two-Lane Interaction Model
 

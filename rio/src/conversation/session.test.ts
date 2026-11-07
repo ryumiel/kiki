@@ -20,6 +20,217 @@ const success = {
 };
 const sessions: ConversationSession[] = [];
 
+it.each([
+  "source",
+  "profile",
+])("withdraws a delayed cockpit result after same-binding %s change before caching", async (change) => {
+  const provider = new DeterministicProvider(false);
+  vi.spyOn(provider, "submitTurn").mockImplementation(() => {});
+  let snap = lifecycle();
+  snap.aircraft = { id: "F-14B", profile_revision: "profile" };
+  snap.sources = [{ source_id: "dcs_bios", connected: true, stale: false }];
+  let complete!: (
+    value: import("../contracts/generated-types").QueryResult,
+  ) => void;
+  const query = vi.fn(
+    () =>
+      new Promise<import("../contracts/generated-types").QueryResult>(
+        (resolve) => {
+          complete = resolve;
+        },
+      ),
+  );
+  const session = new ConversationSession(
+    { sendToolRequest: vi.fn() },
+    {},
+    10000,
+    "dcs",
+    undefined,
+    () => snap.binding,
+    { transport: { query }, snapshot: () => snap },
+  );
+  sessions.push(session);
+  session.updateLifecycle(snap);
+  await session.replace(provider);
+  session.submitText("generator?");
+  const proposal = {
+    callId: "delayed",
+    name: "query_cockpit",
+    arguments: { select: { systems: ["electrical"] } },
+  };
+  const pending = provider.propose(proposal);
+  await Promise.resolve();
+  snap = structuredClone(snap);
+  if (change === "source") snap.sources[0].connected = false;
+  else snap.aircraft!.profile_revision = "replacement";
+  session.updateLifecycle(snap);
+  complete({
+    version: 1,
+    call_id: "delayed",
+    binding: snap.binding,
+    observation_id: "core:1",
+    status: "ok",
+    error: null,
+    data: {
+      kind: "cockpit",
+      aircraft_id: "F-14B",
+      profile_revision: "profile",
+      candidates: [],
+      readings: [
+        {
+          id: "LAMP",
+          output_index: 0,
+          label: "Lamp",
+          unit: null,
+          value: true,
+          quality: "available",
+        },
+      ],
+    },
+    limitations: [],
+    omitted_count: 0,
+    next_cursor: null,
+  });
+  const first = await pending;
+  expect(JSON.parse(first!.output).data).toBeNull();
+  expect(JSON.parse(first!.output).status).toBe(
+    change === "source" ? "unavailable" : "error",
+  );
+  expect(await provider.propose(proposal)).toEqual(first);
+  expect(query).toHaveBeenCalledOnce();
+});
+
+it("discovers read-only tools after provider startup and withdraws them without version-1 context", async () => {
+  const provider = new DeterministicProvider(false);
+  vi.spyOn(provider, "submitTurn").mockImplementation(() => {});
+  let snap: ContextSnapshot | null = null;
+  const session = new ConversationSession(
+    { sendToolRequest: vi.fn() },
+    {},
+    10000,
+    "dcs",
+    undefined,
+    () => snap?.binding,
+    { transport: { query: vi.fn() }, snapshot: () => snap },
+  );
+  sessions.push(session);
+  await session.replace(provider);
+  expect(
+    provider.configuration?.tools.some((t) => t.name === "query_cockpit"),
+  ).toBe(false);
+  snap = lifecycle();
+  session.updateLifecycle(snap);
+  session.submitText("cockpit?");
+  expect(
+    provider.context?.readOnlyTools?.some((t) => t.name === "query_cockpit"),
+  ).toBe(true);
+  snap = null;
+  session.updateLifecycle(null);
+  session.submitText("status?");
+  expect(provider.context?.readOnlyTools).toEqual([]);
+});
+
+it("read-only calls stay separate from actions, retain duplicates and refresh later turns", async () => {
+  const provider = new DeterministicProvider(false);
+  vi.spyOn(provider, "submitTurn").mockImplementation(() => {});
+  const snap = lifecycle();
+  snap.aircraft = { id: "F-14B", profile_revision: "profile" };
+  let observation = 1;
+  const query = vi.fn(
+    async (request: import("../contracts/generated-types").QueryRequest) => ({
+      version: 1 as const,
+      call_id: request.call_id,
+      binding: snap.binding,
+      observation_id: `core:${observation++}`,
+      status: "unavailable" as const,
+      error: null,
+      data: null,
+      limitations: ["Cockpit readings unavailable."],
+      omitted_count: 0,
+      next_cursor: null,
+    }),
+  );
+  const send = vi.fn();
+  const session = new ConversationSession(
+    { sendToolRequest: send },
+    {},
+    10000,
+    "dcs",
+    () => "Fresh baseline; earlier readings historical",
+    () => snap.binding,
+    { transport: { query }, snapshot: () => snap },
+  );
+  sessions.push(session);
+  session.updateLifecycle(snap);
+  await session.replace(provider);
+  expect(
+    provider.configuration?.tools.some((t) => t.name === "query_cockpit"),
+  ).toBe(true);
+  const proposal = {
+    callId: "read",
+    name: "query_cockpit",
+    arguments: { select: { systems: ["electrical"] } },
+  };
+  session.submitText("generator indications?");
+  const a = await provider.propose(proposal);
+  expect(await provider.propose(proposal)).toEqual(a);
+  expect(query).toHaveBeenCalledOnce();
+  expect(send).not.toHaveBeenCalled();
+  session.submitText("and now?");
+  const b = await provider.propose(proposal);
+  expect(JSON.parse(a!.output).observation_id).not.toBe(
+    JSON.parse(b!.output).observation_id,
+  );
+  expect(provider.context?.state).toContain("historical");
+});
+
+it.each([
+  "cancel",
+  "supersede",
+  "seat",
+  "loss",
+])("read-only %s suppresses obsolete continuation", async (change) => {
+  const provider = new DeterministicProvider(false);
+  vi.spyOn(provider, "submitTurn").mockImplementation(() => {});
+  let snap = lifecycle();
+  snap.aircraft = { id: "F-14B", profile_revision: "profile" };
+  const query = vi.fn(
+    () =>
+      new Promise<import("../contracts/generated-types").QueryResult>(() => {}),
+  );
+  const session = new ConversationSession(
+    { sendToolRequest: vi.fn() },
+    {},
+    10000,
+    "dcs",
+    undefined,
+    () => snap.binding,
+    { transport: { query }, snapshot: () => snap },
+  );
+  sessions.push(session);
+  session.updateLifecycle(snap);
+  await session.replace(provider);
+  session.submitText("read cockpit");
+  const pending = provider.propose({
+    callId: "read",
+    name: "query_cockpit",
+    arguments: { select: { systems: ["electrical"] } },
+  });
+  if (change === "cancel") session.interrupt();
+  else if (change === "supersede") session.submitText("new request");
+  else {
+    snap = lifecycle(2);
+    if (change === "loss") {
+      snap.lifecycle.status = "unknown";
+      snap.binding.mission_id = null;
+      snap.lifecycle.mission_id = null;
+    }
+    session.updateLifecycle(snap);
+  }
+  expect(await pending).toBeNull();
+  expect(provider.results).toHaveLength(0);
+});
+
 function lifecycle(player = 1, generation = 1): ContextSnapshot {
   const binding = {
     core_instance_id: "core",

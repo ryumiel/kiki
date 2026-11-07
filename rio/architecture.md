@@ -50,6 +50,30 @@ produces an **unknown** outcome. No command is automatically replayed. Core resp
 remain governed by [the contracts](../contracts/); simulation completion specifically means
 an action recorded by the in-memory executor, not a DCS effect.
 
+## Read-only query ownership
+
+Detailed cockpit questions use `conversation/read-only-tools.ts` and
+`core/context-query.ts`, independently of `RioCoordinator` action dispatch.
+`ContextQueryClient` sends only to the configured authenticated Core endpoint and
+validates bounded results against the canonical context schema. `ReadOnlyTurn`
+captures one snapshot and owns the budget, deadlines and original-result cache
+for all read-only families. Domain integrations extend the small tool mapping;
+they share this turn object rather than adding another budget or continuation
+owner. `ConversationSession` binds it to ordinary and native turn cancellation.
+The snapshot callback must expose only synchronized version-1 context.
+An optional synchronous domain qualifier runs before the first result settles in
+the turn cache; duplicates return that qualified result without reevaluating
+freshness. Transport, deadline and binding failures retain their original errors.
+Turn context also replaces the advertised read-only tool list after discovery,
+so a provider started before Core synchronization can acquire the tools on its
+next submitted turn without treating a legacy peer as version 1.
+
+Core interprets readings and retains observation/source qualification. Rio
+chooses selectors and asks for clarification when search is ambiguous; it never
+scales raw telemetry or infers system operation from a selected switch. Protocol,
+bounds and local IPC measurement procedure are owned by
+[Core–Rio IPC](../docs/ipc/core-rio.md#detailed-cockpit-reads).
+
 ## Provider and media boundary
 
 General reuses `ConversationSession`, the native gateway and the OpenAI or
@@ -156,6 +180,15 @@ mission reads use the shared bounded query path and retain canceled-turn
 ownership in addition to mission Binding and reference-revision checks. The
 [mission IPC owner](../docs/ipc/core-rio.md#mission-reference-queries) owns page
 bounds and reference continuity; source/callback limits remain explicit.
+
+`conversation/mission-query.ts` defines the mission tool/parser and domain result
+qualification. `read-only-tools.ts` registers it alongside cockpit queries;
+both use the same `ReadOnlyTurn` and configured `ContextQueryClient`. Production
+and simulation compositions supply the mission qualifier with the latest
+synchronized snapshot. It withdraws a delayed changed-reference or lost-source
+result before the shared cache settles its first completion. Duplicate calls
+reuse that settled result without refreshing qualification. The built-in
+cockpit qualifier and native/legacy canceled-turn ownership remain in force.
 
 The session caches telemetry without changing an active response. Legacy PTT
 retains its channel metadata but captures its baseline at release. The Grok
