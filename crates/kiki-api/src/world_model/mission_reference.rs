@@ -51,13 +51,22 @@ impl WorldModel {
             self.mission_reference.player_revision = None;
             return;
         };
-        let changed = self
-            .mission_reference
-            .previous
-            .as_ref()
-            .is_none_or(|(old, text)| {
-                old != &authorization || !same_content(text, &snapshot.mission)
-            });
+        // Revocations also precede normal seat changes. Suspend reads at loss,
+        // then distinguish same-player source recovery from a verified new-seat
+        // collection using the reference's existing associated player revision.
+        let same_player_source_loss =
+            self.mission_reference.player_revision == Some(self.context.lifecycle.player_revision)
+                && self.sources.get(SOURCE_VAICOM_STATE).is_none_or(|source| {
+                    !source.connected || source.stale || source.realtime_stale()
+                });
+        let changed = same_player_source_loss
+            || self
+                .mission_reference
+                .previous
+                .as_ref()
+                .is_none_or(|(old, text)| {
+                    old != &authorization || !same_content(text, &snapshot.mission)
+                });
         if changed {
             self.context.lifecycle.reference_revision += 1;
         }

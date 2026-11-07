@@ -163,11 +163,13 @@ cursor continuity. Slot/coalition changes or unknown authorization advance the
 reference revision and withdraw the earlier projection atomically. Mission end,
 source loss and restart fence old reads. Existing cockpit/action/canceled-turn
 checks remain independent, and opaque native callback origin remains unproved.
-Observed registration revocation immediately withdraws current projections and
-expires reference cursors before recollection. Registrations do not advertise
-capture kinds, so revocation conservatively fences all current sources while
-retaining mission identity and radio history; unchanged recollection cannot
-restore pre-loss cursors.
+Observed registration revocation immediately withdraws current projections.
+Registrations do not advertise capture kinds, so revocation conservatively fences
+all current sources while retaining mission identity and radio history. Plain
+and cursor reads return unavailable/null during that gap. Same-player source
+recovery advances the reference revision even for unchanged content. A newly
+associated seat collection instead applies the authorization/content comparison
+above, preserving continuity only when both are unchanged.
 
 ## Purpose
 The Core-Rio IPC connects the local runtime WebSocket server in `kiki-runtime` to `rio`.
