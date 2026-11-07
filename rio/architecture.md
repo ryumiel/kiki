@@ -84,6 +84,10 @@ live records above its watermark by record ID. Both snapshot and radio event
 positions participate in gap detection. Connection, mission and Core-instance
 changes revoke pending work; seat changes retain mission records and original
 addressing. Buffer overflow or expired pages recover with explicit gaps.
+HTTP-first binding changes withdraw obsolete compact eligibility before SSE
+catches up: mission/Core replacements suspend the old replay fence, and newer
+player revisions suppress old-pilot relevance without deleting mission history.
+The consumer does not adopt a response binding as the current state snapshot.
 
 Each accepted page anchors capture age to Core's evaluation time and local
 request-start time. New live events schedule coalesced synchronization, outside

@@ -341,6 +341,78 @@ it("retires mission/connection work even if a transport ignores cancellation, pr
 });
 
 it.each([
+  "mission",
+  "core",
+])("withdraws HTTP-first %s replacement before SSE and waits for an authoritative binding", async (change) => {
+  const sync = vi.fn(async (_request: RadioSyncRequest, _signal: AbortSignal) =>
+    radioPage([radioRecord(1)]),
+  );
+  const { context } = fixture(sync);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(selected(context)).toHaveLength(1);
+  const next = radioSnapshot(
+    1,
+    change === "mission" ? 2 : 1,
+    change === "core" ? "new-core" : "core",
+  );
+  sync.mockResolvedValueOnce({
+    ...radioPage(),
+    binding: next.binding,
+    status: "error",
+    error: "binding_changed",
+    data: null,
+  });
+  live(context, radioRecord(2));
+  await vi.advanceTimersByTimeAsync(250);
+  expect(selected(context)).toEqual([]);
+  expect(context.prompt()).toContain(
+    "waiting for synchronized mission binding",
+  );
+  context.update(radioSnapshot()); // cached old telemetry cannot lift the barrier
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(sync).toHaveBeenCalledTimes(2);
+  const recovered = radioPage();
+  recovered.binding = next.binding;
+  recovered.data!.core_instance_id = next.binding.core_instance_id;
+  sync.mockResolvedValueOnce(recovered);
+  context.update(next);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(sync.mock.calls[2][0]).toMatchObject({
+    binding: next.binding,
+    resume: null,
+  });
+  expect(selected(context)).toEqual([]);
+});
+
+it("withdraws HTTP-first old-seat pilot relevance while retaining flight/history, without adopting the response player", async () => {
+  const sync = vi.fn(async (_request: RadioSyncRequest, _signal: AbortSignal) =>
+    radioPage([
+      radioRecord(1),
+      radioRecord(2, { addressed_to: "flight", player_revision: null }),
+    ]),
+  );
+  const { context } = fixture(sync);
+  await vi.advanceTimersByTimeAsync(0);
+  const next = radioPage([radioRecord(3, { player_revision: 2 })]);
+  next.binding = radioSnapshot(2).binding;
+  sync.mockResolvedValueOnce(next);
+  live(context, radioRecord(3, { player_revision: 2 }));
+  await vi.advanceTimersByTimeAsync(250);
+  expect(selected(context).map((r) => r.capture_sequence)).toEqual([2]);
+  expect(context.prompt()).toContain("Pilot addressing unavailable");
+  expect(sync.mock.calls[1][0].binding.player_revision).toBe(1);
+  context.update(radioSnapshot());
+  expect(selected(context).map((r) => r.capture_sequence)).toEqual([2]);
+  context.update(radioSnapshot(2));
+  expect(selected(context).map((r) => r.capture_sequence)).toEqual([2, 3]);
+  expect(
+    (context as unknown as { records: Map<string, unknown> }).records.has(
+      "core:1",
+    ),
+  ).toBe(true);
+});
+
+it.each([
   "count",
   "bytes",
 ])("bounds pending live %s and aborts overflow handoff before cold recovery", async (bound) => {

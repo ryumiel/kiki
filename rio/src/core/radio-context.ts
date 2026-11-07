@@ -55,6 +55,8 @@ export class RadioContext {
   private resume: RadioResume | null = null;
   private sequence: number | null = null;
   private observedHigh = 0;
+  private missionSuperseded = false;
+  private minimumPlayerRevision = 0;
   private coverage = new Set<RadioPage["coverage"][number]>();
   private newer = true;
   private revision = 0;
@@ -86,6 +88,8 @@ export class RadioContext {
       this.pending.clear();
       this.resume = null;
       this.observedHigh = 0;
+      this.missionSuperseded = false;
+      this.minimumPlayerRevision = 0;
       this.coverage.clear();
       if (
         previous?.binding.core_instance_id !==
@@ -144,6 +148,8 @@ export class RadioContext {
 
   /** No await, provider request or synchronization on the turn-submission path. */
   prompt(): string {
+    if (this.missionSuperseded)
+      return "Captured radio text unavailable: waiting for synchronized mission binding. Withdraw all earlier compact radio records; Core history remains the lookup authority.";
     if (!this.active()) return "";
     const now = this.now();
     const candidates = [...this.records.values()]
@@ -171,6 +177,13 @@ export class RadioContext {
       "Observed-session association cannot prove opaque native callback origin. Text capture does not establish heard audio or acknowledgement; unknown audience is not pilot-directed. No match does not mean no transmission.",
       `Coverage: ${[...this.coverage].sort().join(", ") || "no known capture gap"}; latest transmission is not established. ${this.newer || this.pending.size || !this.connected ? "Newer traffic may be omitted (awaiting anchored synchronization)." : "Only already anchored captures are eligible."}`,
     ];
+    if (
+      this.snapshot &&
+      this.snapshot.binding.player_revision < this.minimumPlayerRevision
+    )
+      rows.push(
+        "Pilot addressing unavailable: waiting for a synchronized player binding; retained mission traffic is not readdressed.",
+      );
     const source = this.snapshot?.sources.find(
       (s) => s.source_id === "vaicom_events",
     );
@@ -203,7 +216,8 @@ export class RadioContext {
     if (
       record.addressed_to === "pilot" &&
       record.player_revision !== null &&
-      record.player_revision === this.snapshot?.binding.player_revision
+      record.player_revision === this.snapshot?.binding.player_revision &&
+      record.player_revision >= this.minimumPlayerRevision
     )
       return 0;
     if (record.addressed_to === "flight") return 1;
@@ -223,6 +237,7 @@ export class RadioContext {
   private active(): boolean {
     return (
       this.snapshot?.context_protocol === 1 &&
+      !this.missionSuperseded &&
       this.snapshot.lifecycle.status === "active" &&
       !!this.snapshot.binding.mission_id
     );
@@ -278,11 +293,28 @@ export class RadioContext {
           controller,
         );
         if (revision !== this.revision || !this.connected) return;
+        // HTTP may observe the next mission or seat before the stream snapshot.
+        // Use that evidence only to withdraw eligibility, never to adopt a binding.
+        if (!missionMatches(binding, result.binding)) {
+          this.missionSuperseded = true;
+          this.records.clear();
+          this.pending.clear();
+          this.resume = null;
+          this.invalidate();
+          return;
+        }
+        this.minimumPlayerRevision = Math.max(
+          this.minimumPlayerRevision,
+          result.binding.player_revision,
+        );
+        if (result.error === "binding_changed") {
+          this.records.clear();
+          this.pending.clear();
+        }
         const page = result.data;
         if (
           result.error ||
           !page ||
-          !missionMatches(binding, result.binding) ||
           page.core_instance_id !== binding.core_instance_id ||
           (high !== null && page.high_watermark !== high)
         )

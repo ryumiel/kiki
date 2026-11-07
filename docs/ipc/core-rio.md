@@ -383,6 +383,12 @@ handoff and starts cold recovery with a replay-gap qualification. It accounts
 for both snapshot and radio publications in the shared event sequence; a true
 gap forces state resnapshot and radio resynchronization. Mission/Core changes
 discard obsolete replay work and anchors; seat changes keep mission history.
+An HTTP response can reveal a replacement before its stream snapshot arrives.
+Rio uses that binding only as an invalidation barrier: a changed mission/Core
+withdraws compact records and suspends replay on the superseded binding until
+authoritative synchronization. A newer player revision withdraws old-pilot
+relevance while retaining flight traffic and mission history. Neither response
+adopts a current player or mission binding on behalf of the state stream.
 
 For each accepted page Rio records local monotonic request-start time T0. At T,
 selection age is `evaluated_mono_ms - captured_mono_ms + (T - T0)`, without
