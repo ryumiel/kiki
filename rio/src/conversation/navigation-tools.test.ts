@@ -224,7 +224,7 @@ it.each([
   ["references", ["unknown:1", "route:missing"], ["ownship_route"], "no_match"],
   ["references", ["unknown:1", "route:missing"], [], "unavailable"],
   ["references", [], ["ownship_route"], "unavailable"],
-  ["ownship", [], [], "ok"],
+  ["ownship", [], ["dcs_lua"], "ok"],
   [
     "relative_geometry",
     ["route:missing"],
@@ -254,6 +254,14 @@ it.each([
   if (result.data?.kind !== "navigation")
     throw new Error("Expected navigation");
   result.data.references = [];
+  if (select === "ownship") {
+    result.data.ownship = {
+      position: { latitude_deg: 36.2, longitude_deg: -115, altitude_m: null },
+      magnetic_heading_deg: 90,
+      position_quality: "available",
+      heading_quality: "available",
+    };
+  }
   if (select === "relative_geometry") {
     result.data.ownship = {
       position: { latitude_deg: 36.2, longitude_deg: -115, altitude_m: null },
