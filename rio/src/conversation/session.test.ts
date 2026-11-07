@@ -20,6 +20,71 @@ const success = {
 };
 const sessions: ConversationSession[] = [];
 
+it("fences HTTP-first history seat evidence before continuation and suppresses old compact context until SSE catches up", async () => {
+  const provider = new DeterministicProvider(false);
+  vi.spyOn(provider, "submitTurn").mockImplementation(() => {});
+  let snap = lifecycle();
+  let text = "OLD_PILOT_TRAFFIC";
+  const stateSource = vi.fn(() => text);
+  const query = vi.fn(
+    async (request: import("../contracts/generated-types").QueryRequest) => ({
+      version: 1 as const,
+      call_id: request.call_id,
+      binding: lifecycle(2).binding,
+      observation_id: "core:2",
+      status: "no_match" as const,
+      error: null,
+      data: {
+        kind: "radio" as const,
+        records: [],
+        core_instance_id: "core",
+        high_watermark: 0,
+        oldest_retained_sequence: null,
+        evaluated_mono_ms: 0,
+        coverage: [],
+      },
+      limitations: [],
+      omitted_count: 0,
+      next_cursor: null,
+    }),
+  );
+  const session = new ConversationSession(
+    { sendToolRequest: vi.fn() },
+    {},
+    10000,
+    "dcs",
+    stateSource,
+    () => snap.binding,
+    { transport: { query }, snapshot: () => snap },
+  );
+  sessions.push(session);
+  session.updateLifecycle(snap);
+  await session.replace(provider);
+  session.submitText("history?");
+  expect(stateSource).toHaveBeenCalledOnce();
+  expect(
+    await provider.propose({
+      callId: "history",
+      name: "query_radio_history",
+      arguments: {},
+    }),
+  ).toBeNull();
+  session.submitText("again before stream catches up");
+  expect(provider.context?.state).toContain("waiting for a fresh binding");
+  expect(provider.context?.state).not.toContain("OLD_PILOT_TRAFFIC");
+  session.updateLifecycle(snap); // old cached telemetry cannot release rejection
+  session.submitText("still waiting");
+  expect(stateSource).toHaveBeenCalledOnce();
+  expect(provider.context?.binding).toBeNull();
+  snap = lifecycle(2);
+  text = "FRESH_SEAT_2";
+  session.updateLifecycle(snap);
+  session.submitText("fresh question");
+  expect(provider.context?.binding).toEqual(snap.binding);
+  expect(provider.context?.state).toBe("FRESH_SEAT_2");
+  expect(stateSource).toHaveBeenCalledTimes(2);
+});
+
 it("radio history shares cockpit admission/cache, defaults current scope and preserves explicit filters", async () => {
   const provider = new DeterministicProvider(false);
   vi.spyOn(provider, "submitTurn").mockImplementation(() => {});

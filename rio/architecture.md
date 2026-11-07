@@ -88,6 +88,10 @@ HTTP-first binding changes withdraw obsolete compact eligibility before SSE
 catches up: mission/Core replacements suspend the old replay fence, and newer
 player revisions suppress old-pilot relevance without deleting mission history.
 The consumer does not adopt a response binding as the current state snapshot.
+The session also rejects history continuations whose HTTP response already
+reveals a different player. Its existing context-rejection gate prevents a
+later submission from reading the old compact section until the state stream
+supplies a new binding, without deleting the mission mirror.
 
 Each accepted page anchors capture age to Core's evaluation time and local
 request-start time. New live events schedule coalesced synchronization, outside
