@@ -134,7 +134,7 @@ local kiki = {
 -- Existing Core UUIDs seed a surviving owner; simple local ordinals distinguish
 -- sessions/registrations. Panel reconnect needs no persistent counter custody.
 local MAX_FRAME, MAX_QUEUE, MAX_PEERS = 65536, 262144, 66
-local peers, lifecycleSequence = {}, 0
+local peers, lifecycleSequence, peerOrdinal = {}, 0, 0
 local session = { starts = 0, ordinal = 0, control = 0, registrations = {} }
 local function nextOrdinal()
     if session.ordinal >= 9007199254740991 then
@@ -323,8 +323,20 @@ function kiki.send(msg)
 end
 
 local revokeRegistration
-local function closePeer(peer)
+local function peerTrace(peer, event, reason, wireBytes, cid)
+    local producer = peer.producer
+    if producer ~= 'kiki_panel_state' and producer ~= 'kiki_panel_radio' then
+        producer = peer.role == 'core' and 'core' or 'unknown'
+    end
+    producerTrace(event .. ' producer=' .. producer .. ' connection=' .. (peer.traceId or 0)
+        .. ' registration=' .. (peer.registration and peer.registration.registration_id or 'none')
+        .. ' stage=' .. (peer.stage or 'idle') .. ' reason=' .. reason
+        .. ' cid=' .. (cid or 0) .. ' wire_bytes=' .. (wireBytes or 0)
+        .. ' pending_bytes=' .. (peer.pending or 0))
+end
+local function closePeer(peer, reason, wireBytes, cid)
     if peer.closed then return end
+    peerTrace(peer, 'peer_close', reason or 'lifecycle', wireBytes, cid)
     peer.closed = true
     peer.queue, peer.pending, peer.partial = {}, 0, ''
     closeSocket(peer.socket, 'producer peer')
@@ -337,7 +349,8 @@ end
 function kiki.enqueue(peer, frame)
     if not peer or peer.closed then return false, 'Peer closed' end
     if #frame > MAX_FRAME or peer.pending + #frame > MAX_QUEUE then
-        closePeer(peer); return false, 'Producer frame/queue bound exceeded'
+        closePeer(peer, #frame > MAX_FRAME and 'frame_bound' or 'queue_bound', #frame)
+        return false, 'Producer frame/queue bound exceeded'
     end
     peer.queue[#peer.queue + 1] = frame
     peer.pending = peer.pending + #frame
@@ -415,6 +428,7 @@ local function exporterRegistration()
 end
 
 local function flushPeer(peer)
+    peer.stage = 'send'
     -- Coalesce bounded wire bytes so eleven state chunks need not wait eleven
     -- simulation frames. A partial write may cross any number of delimiters.
     local pieces, budget = {}, MAX_FRAME
@@ -428,14 +442,14 @@ local function flushPeer(peer)
     if #bytes == 0 then return end
     local sent, err, partial = peer.socket:send(bytes)
     local written = sent or partial or 0
-    if type(written) ~= 'number' or written < 0 or written > #bytes then closePeer(peer); return end
+    if type(written) ~= 'number' or written < 0 or written > #bytes then closePeer(peer, 'send_result', #bytes); return end
     peer.pending = peer.pending - written
     while written > 0 do
         local count = math.min(written, #peer.queue[1] - peer.offset + 1)
         peer.offset, written = peer.offset + count, written - count
         if peer.offset > #peer.queue[1] then table.remove(peer.queue, 1); peer.offset = 1 end
     end
-    if not sent and err ~= 'timeout' then closePeer(peer) end
+    if not sent and err ~= 'timeout' then closePeer(peer, 'send_error', #bytes) end
 end
 
 local function welcome(peer, hello)
@@ -478,6 +492,7 @@ local function welcome(peer, hello)
         if not peer.unsupported then peer.registration = registerProducer(hello.producer_id, hello.stream_id, player) end
     end
     local registration = peer.registration
+    peerTrace(peer, 'peer_registered', registration and 'issued' or 'unassociated')
     local epoch = not session.exhausted and session.epoch or nil
     if hello.role == 'radio_panel' and not registration then epoch = nil end
     kiki.enqueue(peer, JSON.encode({protocol = 1, challenge = hello.challenge,
@@ -488,7 +503,29 @@ local function welcome(peer, hello)
         owner_snapshot = hello.role == 'core' and snapshot() or JSON.null}) .. '\n')
 end
 
+local function parseRejection(err)
+    -- Only our fixed validation labels may leave the parser. Codec exceptions
+    -- can contain input text, so an unknown exception receives a generic code.
+    if type(err) == 'string' then
+        local labels = {
+            ['invalid JSON object'] = 'parse_object', ['control in string'] = 'parse_control',
+            ['unpaired surrogate'] = 'parse_surrogate', ['unknown/duplicate field'] = 'parse_field',
+            ['invalid whitespace'] = 'parse_whitespace', ['JSON nesting'] = 'parse_depth',
+            ['trailing JSON data'] = 'parse_trailing', ['incomplete JSON'] = 'parse_incomplete',
+            ['invalid compatibility command'] = 'parse_command', ['invalid command payload'] = 'parse_command_payload',
+            ['invalid hello'] = 'parse_hello', ['invalid role identity'] = 'parse_role',
+            ['invalid capture identity'] = 'parse_identity', ['invalid sequence'] = 'parse_sequence',
+            ['invalid payload object'] = 'parse_payload', ['invalid player epoch'] = 'parse_player',
+            ['invalid frame'] = 'parse_frame', ['missing field'] = 'parse_missing', ['unexpected field'] = 'parse_unexpected',
+        }
+        for label, reason in pairs(labels) do
+            if err:sub(-#label - 2) == ': ' .. label then return reason end
+        end
+    end
+    return 'parse_codec'
+end
 local function readPeer(peer)
+    peer.stage = 'receive'
     -- Fixed-size receive avoids LuaSocket's unbounded receive('*l') buffer.
     local body, err, partial = peer.socket:receive(4096)
     local bytes = body or partial or ''
@@ -496,19 +533,21 @@ local function readPeer(peer)
     while at <= #bytes and not peer.closed do
         local newline = bytes:find('\n', at, true)
         local piece = bytes:sub(at, newline and newline - 1 or #bytes)
-        if #peer.partial + #piece >= MAX_FRAME then closePeer(peer); return end
+        if #peer.partial + #piece >= MAX_FRAME then closePeer(peer, 'receive_bound', #peer.partial + #piece + 1); return end
         peer.partial = peer.partial .. piece
         if not newline then break end
         local raw = peer.partial
+        peer.stage = 'parse'
         local ok, message = pcall(parseFrame, raw)
         peer.partial = ''
-        if not ok then closePeer(peer); return end
+        if not ok then closePeer(peer, parseRejection(message), #raw + 1); return end
+        peer.stage = 'admission'
         if message.type then
             -- The legacy Export endpoint did not execute these commands. Keep
             -- its connection behavior without adding an action implementation.
-            if peer.role and peer.role ~= 'core' then closePeer(peer); return end
+            if peer.role and peer.role ~= 'core' then closePeer(peer, 'command_role', #raw + 1); return end
         elseif not peer.role then
-            if not message.role then closePeer(peer); return end
+            if not message.role then closePeer(peer, 'missing_hello', #raw + 1); return end
             welcome(peer, message)
         else
             local registration = peer.registration
@@ -519,15 +558,18 @@ local function readPeer(peer)
                 or message.producer_id ~= registration.producer_id or message.stream_id ~= registration.stream_id
                 or (peer.producer == 'kiki_panel_radio' and message.kind ~= 'radio')
                 or (peer.producer == 'kiki_panel_state' and message.kind ~= 'state') then
-                closePeer(peer); return
+                closePeer(peer, 'registration_mismatch', #raw + 1); return
             end
+            local cid = message.payload.cid
+            if type(cid) ~= 'number' or cid < 1 or cid > 11 or cid % 1 ~= 0 then cid = 0 end
+            peerTrace(peer, 'capture_admitted', 'accepted', #raw + 1, cid)
             -- Controls were enqueued before this capture on the same Core peer.
             -- Preserve raw payload bytes; Core performs kind-specific validation.
             if kiki.corePeer and kiki.corePeer.role == 'core' then kiki.enqueue(kiki.corePeer, raw .. '\n') end
         end
         at = newline + 1
     end
-    if not body and err ~= 'timeout' then closePeer(peer) end
+    if not body and err ~= 'timeout' then closePeer(peer, 'receive_error') end
 end
 
 function kiki.startServer()
@@ -816,7 +858,8 @@ local function afterNextFrame()
                 local ok = newclient:settimeout(0)
                 if not ok then closeSocket(newclient, 'peer setup')
                 else
-                    local peer = {socket = newclient, queue = {}, offset = 1, pending = 0, partial = ''}
+                    peerOrdinal = peerOrdinal + 1
+                    local peer = {socket = newclient, queue = {}, offset = 1, pending = 0, partial = '', traceId = peerOrdinal}
                     peers[#peers + 1] = peer
                     -- Compatibility preface is unassociated. A panel must skip
                     -- this greeting and require its challenged v1 welcome.
@@ -829,10 +872,10 @@ local function afterNextFrame()
     for _, peer in ipairs(peers) do
         if not peer.closed then
             local ok = pcall(readPeer, peer)
-            if not ok then closePeer(peer) end
+            if not ok then closePeer(peer, 'exception') end
             if not peer.closed then
                 local flushed = pcall(flushPeer, peer)
-                if not flushed then closePeer(peer) end
+                if not flushed then closePeer(peer, 'exception') end
             end
         end
     end
