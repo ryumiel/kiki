@@ -170,6 +170,10 @@ and cursor reads return unavailable/null during that gap. Same-player source
 recovery advances the reference revision even for unchanged content. A newly
 associated seat collection instead applies the authorization/content comparison
 above, preserving continuity only when both are unchanged.
+A mission response exposing a different player Binding retires the originating
+turn before provider delivery, even when mission/reference continuity still
+holds. Rio waits for a fresh synchronized binding rather than adopting that
+response as current cockpit authority.
 
 ## Purpose
 The Core-Rio IPC connects the local runtime WebSocket server in `kiki-runtime` to `rio`.

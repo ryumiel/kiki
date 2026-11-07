@@ -14,7 +14,7 @@ afterEach(async () => {
   for (const session of sessions.splice(0)) await session.close();
 });
 
-async function fixture(native: boolean) {
+async function fixture(native: boolean, stateSource?: () => string) {
   const binding = {
     core_instance_id: "core",
     mission_id: "mission",
@@ -63,7 +63,7 @@ async function fixture(native: boolean) {
     {},
     10000,
     "dcs",
-    undefined,
+    stateSource,
     () => snapshot.binding,
     { transport: { query }, snapshot: () => snapshot, qualify },
   );
@@ -94,6 +94,7 @@ async function fixture(native: boolean) {
   return {
     session,
     provider,
+    operationId,
     send,
     query,
     qualify,
@@ -105,6 +106,76 @@ async function fixture(native: boolean) {
     },
   };
 }
+
+it.each([
+  false,
+  true,
+])("retires HTTP-first newer-player mission results before old turn continuation (native=%s)", async (native) => {
+  const stateSource = vi.fn(() => "OLD_COCKPIT_FACTS");
+  const f = await fixture(native, stateSource);
+  const initial = structuredClone(f.snapshot());
+  const newer = structuredClone(initial);
+  newer.binding.player_revision++;
+  newer.lifecycle.player_revision++;
+  f.query.mockImplementation(async (request) => ({
+    version: 1,
+    call_id: request.call_id,
+    binding: newer.binding,
+    observation_id: "core:2",
+    status: "ok",
+    error: null,
+    data: {
+      kind: "mission",
+      mission_id: "mission",
+      reference_revision: 1,
+      section: "briefing",
+      excerpt: "Still valid mission reference",
+      byte_offset: 0,
+      excerpt_complete: true,
+      meaning: "planned_reference",
+    },
+    limitations: [],
+    omitted_count: 0,
+    next_cursor: null,
+  }));
+  const proposal = {
+    callId: "ahead",
+    name: "query_mission",
+    arguments: { section: "briefing", cursor: null },
+  };
+  // SSE still reports the original player, but HTTP has newer authoritative
+  // evidence. Mission continuity cannot keep the old cockpit-bearing turn alive.
+  expect(await f.propose(proposal)).toBeNull();
+  expect(await f.propose({ ...proposal, callId: "obsolete" })).toBeNull();
+  expect(f.query).toHaveBeenCalledTimes(1);
+  expect(f.send).not.toHaveBeenCalled();
+  if (native) {
+    expect(f.session.nativePress(f.operationId, 2)).toBe(false);
+    expect(
+      f.provider.emitNativeAudio(
+        f.operationId,
+        "response",
+        "old",
+        0,
+        0,
+        Buffer.alloc(960),
+      ),
+    ).toBe(false);
+  } else {
+    f.session.submitText("before SSE catches up");
+    expect(f.provider.context?.binding).toBeNull();
+    expect(f.provider.context?.state).not.toContain("OLD_COCKPIT_FACTS");
+    f.update(initial);
+    f.session.submitText("old SSE cannot restore authority");
+    expect(f.provider.context?.binding).toBeNull();
+    stateSource.mockReturnValue("NEW_COCKPIT_FACTS");
+    f.update(newer);
+    f.session.submitText("fresh turn after observed update");
+    expect(f.provider.context?.binding).toEqual(newer.binding);
+    expect(f.provider.context?.state).toBe("NEW_COCKPIT_FACTS");
+    expect(await f.propose({ ...proposal, callId: "fresh" })).not.toBeNull();
+  }
+});
 
 it.each([
   false,
