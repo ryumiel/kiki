@@ -420,8 +420,11 @@ export function qualifyRadioResult(
   if (result.data?.kind !== "radio") return result;
   const qualified = structuredClone(result);
   qualified.limitations = [
-    ...result.limitations.slice(0, 6),
-    "Last recorded text, never current clearance/world state or heard audio/acknowledgement. Observed-session association does not prove opaque native origin; earlier-seat/unknown audience is not current-pilot clearance. No match does not mean no transmission.",
+    // Reserve three qualifications and one whole-record omission notice.
+    ...result.limitations.slice(0, 4),
+    "Last recorded text, never current clearance/world state or heard audio/acknowledgement.",
+    "Observed-session association does not prove opaque native origin.",
+    "Earlier-seat/unknown audience is not current-pilot clearance. No match does not mean no transmission.",
   ];
   const page = qualified.data as RadioPage;
   const source = latest?.sources.find((s) => s.source_id === "vaicom_events");
@@ -440,7 +443,7 @@ export function qualifyRadioResult(
   }
   if (omitted) {
     qualified.limitations.push(
-      "Some whole records omitted to fit qualified result; narrow filters to retrieve them. Later cursor pages may skip these omissions.",
+      "Whole records omitted to fit qualified result; narrow filters to retrieve them. Later cursor pages may skip these omissions.",
     );
     while (size(qualified) > 8192 && page.records.length) {
       page.records.pop();
