@@ -230,6 +230,7 @@ export class ConversationSession {
   ): Promise<ProviderToolResult | null> {
     const turn = this.readOnlyTurn;
     if (!turn || this.mode !== "dcs" || !authorized()) return null;
+    const query = readOnlyQuery(proposal, turn.snapshot);
     const qualify = (result: QueryResult): QueryResult => {
       const latest = this.readOnlyQueries?.snapshot() ?? null;
       if (proposal.name === "query_cockpit") {
@@ -240,7 +241,10 @@ export class ConversationSession {
           result,
           turn.snapshot,
           latest,
-          (proposal.arguments as { select?: unknown })?.select,
+          query as Extract<
+            import("../contracts/generated-types").QueryRequest["query"],
+            { kind: "navigation" }
+          >,
         );
       }
       if (proposal.name === "query_radio_history")
@@ -249,7 +253,7 @@ export class ConversationSession {
     };
     const result = await turn.query(
       proposal.callId,
-      readOnlyQuery(proposal, turn.snapshot),
+      query,
       authorized,
       { name: proposal.name, arguments: proposal.arguments },
       qualify,

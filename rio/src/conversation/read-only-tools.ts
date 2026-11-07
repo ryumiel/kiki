@@ -1,5 +1,6 @@
 import type {
   ContextSnapshot,
+  QueryRequest,
   QueryResult,
 } from "../contracts/generated-types";
 import { missionMatches, playerMatches } from "../core/context";
@@ -126,7 +127,11 @@ export function readOnlyQuery(
     return {
       kind: "navigation",
       select: (args as { select?: unknown }).select,
-      reference_ids: (args as { reference_ids?: unknown }).reference_ids,
+      reference_ids: Array.isArray(
+        (args as { reference_ids?: unknown }).reference_ids,
+      )
+        ? [...(args as { reference_ids: unknown[] }).reference_ids]
+        : (args as { reference_ids?: unknown }).reference_ids,
     };
   }
   if (proposal.name !== "query_cockpit") return null;
@@ -144,9 +149,10 @@ export function qualifyNavigationResult(
   result: QueryResult,
   captured: ContextSnapshot,
   latest: ContextSnapshot | null,
-  select: unknown,
+  selection: Extract<QueryRequest["query"], { kind: "navigation" }>,
 ): QueryResult {
   if (result.data?.kind !== "navigation") return result;
+  const { select, reference_ids: ids } = selection;
   const data = result.data;
   const unavailable = (reason: string): QueryResult => ({
     ...result,
@@ -187,6 +193,26 @@ export function qualifyNavigationResult(
   ) {
     return unavailable(
       "Fixed navigation references changed; earlier results are historical.",
+    );
+  }
+  const families = [
+    ["route:", "ownship_route"],
+    ["bullseye:", "own_coalition_bullseye"],
+    ["airfield:", "terrain_airfield"],
+  ] as const;
+  if (
+    select !== "ownship" &&
+    result.status === "no_match" &&
+    data.references.length === 0 &&
+    data.geometry.length === 0 &&
+    families.some(
+      ([prefix, source]) =>
+        (ids.length === 0 || ids.some((id) => id.startsWith(prefix))) &&
+        !live(source),
+    )
+  ) {
+    return unavailable(
+      "Navigation source became unavailable; earlier results are historical.",
     );
   }
   if (

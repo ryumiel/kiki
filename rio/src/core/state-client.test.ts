@@ -1187,7 +1187,7 @@ describe("CoreStateClient fatal error classification", () => {
             result,
             context,
             h.client.getState().context ?? null,
-            "references",
+            { kind: "navigation", select: "references", reference_ids: [] },
           ),
       );
       await Promise.resolve();
