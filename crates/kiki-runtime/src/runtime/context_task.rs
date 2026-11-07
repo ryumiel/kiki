@@ -15,6 +15,7 @@ pub(super) fn apply_producer_event(
     let mut withdraw = false;
     let mut published = false;
     let mut accepted_radio = None;
+    let mut registrations = None;
     match event {
         ProducerEvent::Observed { revision, event } => {
             if revision < model.context.observation_revision {
@@ -28,6 +29,16 @@ pub(super) fn apply_producer_event(
             return changed;
         }
         ProducerEvent::Connected(welcome) => {
+            registrations = Some(welcome.owner_snapshot.as_ref().map_or_else(
+                Vec::new,
+                |snapshot| {
+                    snapshot
+                        .registrations
+                        .iter()
+                        .map(|row| row.registration_id.clone())
+                        .collect()
+                },
+            ));
             let first_association = !model.producer_context_enabled;
             model.producer_context_enabled = true;
             match (welcome.phase, welcome.epoch.as_deref()) {
@@ -54,13 +65,13 @@ pub(super) fn apply_producer_event(
                     withdraw = model.context.player_changed(player_epoch.as_deref());
                 }
             }
-            // A panel close/overflow can lose captures without disconnecting
-            // the healthy Core owner. Registrations do not advertise kinds;
-            // conservatively preserve this loss across any fresh issuance.
-            OwnerChange::RegistrationRevoked { .. } => {
+            OwnerChange::RegistrationRevoked { registration } => {
                 published = model.mark_radio_incomplete();
+                published |= model.revoke_navigation_registration(&registration.registration_id);
             }
-            OwnerChange::RegistrationIssued { .. } => {}
+            OwnerChange::RegistrationIssued { registration } => {
+                model.issue_navigation_registration(registration.registration_id);
+            }
         },
         ProducerEvent::Lifecycle(envelope) => {
             if let Some(epoch) = envelope.epoch.as_deref() {
@@ -111,20 +122,20 @@ pub(super) fn apply_producer_event(
                         .as_ref()
                         .is_some_and(|old| old.player.coalition != snapshot.player.coalition)
                     {
-                        model.context.lifecycle.reference_revision += 1;
                         model.withdraw_context(false);
-                    }
-                    if model.comms.as_ref().is_some_and(|old| {
-                        old.mission.title != snapshot.mission.title
-                            || old.mission.theatre != snapshot.mission.theatre
-                            || old.mission.briefing != snapshot.mission.briefing
-                            || old.mission.details != snapshot.mission.details
-                            || old.mission.multiplayer != snapshot.mission.multiplayer
-                    }) {
-                        model.context.lifecycle.reference_revision += 1;
                     }
                     model.update_from_associated_vaicom(&snapshot);
                     published = true;
+                }
+                CapturePayload::References(references)
+                    if model.context.accepts_capture(
+                        envelope.epoch.as_deref(),
+                        envelope.player_epoch.as_deref(),
+                    ) =>
+                {
+                    if let Some(registration) = envelope.registration_id.as_deref() {
+                        published |= model.update_navigation_references(*references, registration);
+                    }
                 }
                 CapturePayload::Radio(radio) if current_mission => {
                     model.restore_mission_transcripts();
@@ -196,6 +207,9 @@ pub(super) fn apply_producer_event(
     if withdraw {
         let next = model.context.lifecycle.binding();
         model.withdraw_context(!previous.mission_matches(&next));
+    }
+    if let Some(registrations) = registrations {
+        model.replace_navigation_registrations(registrations);
     }
     (published || withdraw, accepted_radio)
 }
@@ -270,6 +284,61 @@ mod tests {
         assert_eq!(original.generation, current.generation);
         assert!(!fence.lock().unwrap().permits(&original));
         assert!(fence.lock().unwrap().permits(&current));
+    }
+
+    #[test]
+    fn reference_publication_rechecks_registration_at_the_world_model_boundary() {
+        let mut handshake = OwnerHandshake::new();
+        let connected = welcome(&handshake, "E1", "pilot");
+        let mut source = ProducerSession::new(handshake.accept(&connected).unwrap());
+        let mut model = WorldModel::default();
+        apply_producer_event(&mut model, ProducerEvent::Connected(connected.clone()));
+        model.update_from_associated_vaicom(&kiki_core::comms::VaicomSnapshot {
+            player: kiki_core::comms::PlayerInfo {
+                unit_id: Some(42),
+                coalition: Some("BLUE".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let capture: ProducerEnvelope = serde_json::from_value(json!({
+            "protocol":1,"producer_id":"kiki_export","epoch":"E1","stream_id":"E1:export",
+            "sequence":1,"player_epoch":"pilot","frame_id":null,"kind":"references",
+            "registration_id":"export-registration","payload":{"source":"ownship_route",
+            "available":true,"omitted_count":0,"limitations":[],"references":[{
+                "id":"route:1","label":"WAY PT 1","kind":"waypoint","meaning":"planned_location",
+                "position":{"latitude_deg":36.2,"longitude_deg":-115.0,"altitude_m":null}
+            }]}
+        }))
+        .unwrap();
+        let admitted = source.accept(capture.clone()).unwrap().unwrap();
+        let delayed = admitted.clone();
+        assert!(apply_producer_event(&mut model, admitted).0);
+        let revision = model.context.lifecycle.reference_revision;
+        assert_eq!(
+            model
+                .navigation_query("references", &["route:1".into()], "q".into())
+                .status,
+            "ok"
+        );
+        let revoke = OwnerUpdate {
+            protocol: 1,
+            owner_control_sequence: 1,
+            update: OwnerChange::RegistrationRevoked {
+                registration: connected.owner_snapshot.unwrap().registrations.remove(0),
+            },
+        };
+        source.apply(&revoke).unwrap();
+        assert!(apply_producer_event(&mut model, ProducerEvent::Updated(revoke)).0);
+        assert!(!apply_producer_event(&mut model, delayed).0);
+        assert!(source.accept(capture).unwrap().is_none());
+        assert_eq!(
+            model
+                .navigation_query("references", &["route:1".into()], "q".into())
+                .status,
+            "unavailable"
+        );
+        assert_eq!(model.context.lifecycle.reference_revision, revision);
     }
 
     #[test]

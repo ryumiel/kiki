@@ -474,7 +474,18 @@
           "maxItems": 16
         }
       },
-      "required": ["kind", "select", "reference_ids"]
+      "required": ["kind", "select", "reference_ids"],
+      "not": {
+        "properties": {
+          "select": {
+            "const": "ownship"
+          },
+          "reference_ids": {
+            "minItems": 1
+          }
+        },
+        "required": ["select", "reference_ids"]
+      }
     },
     "queryRequest": {
       "type": "object",

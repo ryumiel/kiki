@@ -320,8 +320,24 @@ still fails Export/Core validation; this conversion grants no admission authorit
 is accepted once; duplicates/too-old values are rejected and gaps remain explicit.
 Eleven state chunks join only within identical registration/session/stream/player/
 frame identity and consistent capture sequence. Old/incomplete/mixed frames cannot
-complete a newer collection. Reference fields currently travel in these validated
-state chunks; a standalone reference payload requires its owning codec.
+complete a newer collection. Standalone fixed-reference publications use their
+[strict source-owned payload](../../contracts/dcs-producer.schema.json#/definitions/reference_publication)
+and typed codec. They require a current issued player registration and reject
+older committed per-source snapshots; an independent source cannot erase another
+source family. The [Core–Rio owner](core-rio.md#fixed-references-and-relative-geometry)
+defines subsequent reference revisions, source withdrawal and geometry.
+
+The panel publishes own-coalition mission bullseye and static terrain airfield
+reference points on its existing player-bound state registration, at most once
+per two seconds per source. Coordinates use the source's actual DCS converter;
+unknown altitude is explicitly null. Invalid coordinates are omitted, source
+failure is unavailable, and permission loss revokes cockpit publication. Terrain
+scanning and escaped publication bytes are bounded; omitted rows remain counted
+(a bounded scan explicitly qualifies its count as a lower bound). The exporter
+publishes `ownship_route` as unavailable: native F-14 samples did not supply the
+expected route table, and cockpit labels/edit synchronization are unqualified.
+It never invents WAY PT/FIX PT/IP/HB from raw indices or mission files. See the
+[source qualification limits](../knowledge/dcs-lua-api.md#fixed-navigation-source-qualification).
 
 `DcsEvent::Producer` exposes validated snapshots, controls, lifecycle, captures
 and coverage/loss events to downstream consumers. It cannot be injected as a

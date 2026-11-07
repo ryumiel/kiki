@@ -864,6 +864,42 @@ The older DCS hook and export docs do not cover the cockpit/UI APIs exposed to p
 
 These shapes are inferred from stock DCS UI scripts plus local VAICOM usage rather than from the older hook/export docs. Treat them as working integration knowledge, not a stability guarantee.
 
+## Fixed navigation source qualification
+
+Heatblur's [legacy mission-editor instructions](https://f14.manuals.heatblur.se/dcs/mission_editor.html)
+describe initial numbered waypoints, the landing waypoint as Home Base, and
+separately named navigation target points. These initialization rules do not
+establish exported route-index correspondence or CAP/Jester edit synchronization.
+The [radar interface manual](https://f14.manuals.heatblur.se/f14ab/systems/radar/interface.html)
+also distinguishes mission bullseye initialization from an edited cockpit YY point.
+
+The installed DCS 2.9.31.29434 `Scripts/Export.lua` describes local route
+`world_point` coordinates in meters and can include approach routes. It gives no
+F-14-specific live label guarantee. Installed `Scripts/Speech/common.lua` uses the
+own-coalition main reference accessor, while `Scripts/UI/BriefingDialog.lua` reads
+terrain airdrome reference points. `Scripts/UI/DTC_manager/DTC_manager_PanelCommon.lua`
+uses the terrain meter-to-latitude/longitude converter. These are source observations
+in their respective environments, not proof of Export/panel access in a running mission.
+
+A bounded legacy F-14 recording on DCS 2.9.31.29434 observed own-coalition
+bullseye access and terrain airfield/converter access in the panel environment.
+Its separate 120-second producer smoke passed telemetry and complete panel-state
+admission, with two gap/loss observations. The route probe repeatedly reported
+the expected route table unavailable while the API existed; no fixed-point
+candidates or coordinate edit were obtained. Diagnostics reached their finite
+2,000-event cap, so later coverage is incomplete. This does not establish the
+exact route failure cause or behavior of every variant/mission. WAY PT/FIX PT/IP/HB
+and CAP/Jester synchronization remain unqualified; production marks that source
+unavailable. Native codec/association fixtures validate normalized bullseye and
+airfield publications independently, without turning partial native source access
+into a claim that every output coordinate/label was compared in the cockpit.
+
+The [bounded recording procedure](../tools/vaicom-live-test.md#fixed-navigation-source-recording)
+separates raw candidates and actual source availability from verified cockpit labels.
+An unavailable API or unmatched special point stays unavailable. Terrain reference
+points do not imply thresholds or operational availability, and a planned carrier
+waypoint does not give the carrier's current position.
+
 ## Known Mismatches and Rules of Thumb
 
 - Use Lua 5.1 assumptions in tooling even though some ED/Hoggit pages link newer Lua manuals as generic language references.

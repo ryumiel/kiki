@@ -22,6 +22,13 @@ reset. Seat-only changes retain discussion; mission/generation changes reset it.
 These transitions are attached only in the DCS composition and introduce no Core
 resource or lifecycle dependency into General or Training.
 
+Fixed navigation uses the same [read-only query ownership](../ipc/core-rio.md#fixed-references-and-relative-geometry).
+Core admits source publications, normalizes fixed-reference meaning and computes
+horizontal true geometry from explicit inputs. Rio's navigation tool consumes the
+shared turn client and checks revision/source qualification before first result
+acceptance. It never derives missing positions, substitutes mission-editor data
+for live route correspondence or creates a separate query budget.
+
 ## Read-only context
 
 Detailed cockpit lookup follows the

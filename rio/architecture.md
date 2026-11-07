@@ -152,6 +152,17 @@ end and may be started again after synchronization. Retained sent outcomes remai
 observable, with no automatic action/request replay. Older Core peers lacking
 version-1 context retain the existing baseline/action path.
 
+### Fixed navigation queries
+
+Navigation read tools use the delivered `ReadOnlyTurn`/`ContextQueryClient` seam.
+`conversation/read-only-tools.ts` maps model selectors to the existing Core
+navigation query and qualifies the first result against the captured/current
+reference revision and source health. The shared turn retains that qualified
+outcome for duplicate call IDs and owns deadline/cancellation/budget behavior.
+Core alone supplies coordinate normalization and true-bearing geometry; Rio keeps
+unsupported source/point subsets and fixed planned-location meanings explicit.
+See the [protocol owner](../docs/ipc/core-rio.md#fixed-references-and-relative-geometry).
+
 ### Compact cockpit context
 
 `core/cockpit-context.ts` is a pure allowlist formatter over the existing unified

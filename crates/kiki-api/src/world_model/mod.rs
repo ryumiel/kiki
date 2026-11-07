@@ -1,4 +1,5 @@
 mod bios_mapping;
+mod navigation;
 mod recipients;
 mod types;
 
@@ -31,6 +32,8 @@ pub struct WorldModel {
     historical_transcripts: HashMap<String, TranscriptRecovery>,
     context_catalog: Option<std::sync::Arc<kiki_core::cockpit_metadata::CockpitCatalog>>,
     current_aircraft_id: Option<String>,
+    navigation: navigation::NavigationState,
+    ownship_observation_id: Option<String>,
     pub snapshot_v2: ContextSnapshotV2,
     pub comms: Option<CommsState>,
     pub(super) active_tx_rx: watch::Receiver<ActiveTx>,
@@ -72,6 +75,8 @@ impl Default for WorldModel {
             historical_transcripts: HashMap::new(),
             context_catalog: None,
             current_aircraft_id: None,
+            navigation: Default::default(),
+            ownship_observation_id: None,
             snapshot_v2: ContextSnapshotV2::default(),
             comms: None,
             active_tx_rx,
@@ -260,6 +265,12 @@ impl WorldModel {
         self.snapshot_v2.lua.magnetic_heading_deg = heading;
         self.touch_source(SOURCE_DCS_LUA);
         self.bump_revision();
+        self.ownship_observation_id = position.map(|_| {
+            format!(
+                "{}:{}",
+                self.context.lifecycle.core_instance_id, self.revision
+            )
+        });
     }
 
     fn ownship_source_current(&self) -> bool {
@@ -303,6 +314,8 @@ impl WorldModel {
 
     pub fn update_from_associated_vaicom(&mut self, snapshot: &VaicomSnapshot) {
         self.restore_mission_transcripts();
+        self.qualify_navigation_slot(&snapshot.player);
+        self.qualify_reference_mission_content(&snapshot.mission);
         self.apply_vaicom(snapshot);
     }
 
@@ -396,6 +409,8 @@ impl WorldModel {
     /// Called in the same write critical section as the reducer transition.
     /// Retain discussion/radio transcripts across player-only invalidation.
     pub fn withdraw_context(&mut self, mission_changed: bool) {
+        self.withdraw_navigation(mission_changed);
+        self.ownship_observation_id = None;
         self.snapshot_v2 = ContextSnapshotV2::default();
         self.latest_lua_has_finite_ias = false;
         self.aircraft_definition = None;
@@ -465,6 +480,7 @@ impl WorldModel {
                 stale: source.realtime_stale(),
             })
             .collect();
+        sources.extend(self.navigation_source_statuses());
         sources.sort_by(|a, b| a.source_id.cmp(&b.source_id));
         ContextSnapshot {
             version: 1,

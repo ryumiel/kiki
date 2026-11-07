@@ -1,5 +1,9 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import type { Binding, ContextSnapshot } from "../contracts/generated-types";
+import type {
+  Binding,
+  ContextSnapshot,
+  QueryResult,
+} from "../contracts/generated-types";
 import type { InternalToolResponse } from "../coordinator/coordinator";
 import { playerMatches } from "../core/context";
 import { ReadOnlyTurn } from "../core/context-query";
@@ -23,6 +27,7 @@ import type {
 import {
   isReadOnlyTool,
   qualifyCockpitResult,
+  qualifyNavigationResult,
   READ_ONLY_TOOLS,
   type ReadOnlyQueries,
   readOnlyQuery,
@@ -224,22 +229,27 @@ export class ConversationSession {
   ): Promise<ProviderToolResult | null> {
     const turn = this.readOnlyTurn;
     if (!turn || this.mode !== "dcs" || !authorized()) return null;
-    const qualify = this.readOnlyQueries?.qualify;
+    const qualify = (result: QueryResult): QueryResult => {
+      const latest = this.readOnlyQueries?.snapshot() ?? null;
+      if (proposal.name === "query_cockpit") {
+        return qualifyCockpitResult(result, turn.snapshot, latest);
+      }
+      if (proposal.name === "query_navigation") {
+        return qualifyNavigationResult(
+          result,
+          turn.snapshot,
+          latest,
+          (proposal.arguments as { select?: unknown })?.select,
+        );
+      }
+      return this.readOnlyQueries?.qualify?.(proposal, result) ?? result;
+    };
     const result = await turn.query(
       proposal.callId,
       readOnlyQuery(proposal, turn.snapshot),
       authorized,
       { name: proposal.name, arguments: proposal.arguments },
-      proposal.name === "query_cockpit"
-        ? (result) =>
-            qualifyCockpitResult(
-              result,
-              turn.snapshot,
-              this.readOnlyQueries?.snapshot() ?? null,
-            )
-        : qualify
-          ? (result) => qualify(proposal, result)
-          : undefined,
+      qualify,
     );
     if (!result || this.readOnlyTurn !== turn || !authorized()) return null;
     if (result.error === "binding_changed") {

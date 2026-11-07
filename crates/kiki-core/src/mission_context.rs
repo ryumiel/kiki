@@ -294,7 +294,8 @@ impl MissionContextReducer {
         }
         self.player_epoch = player_epoch.map(str::to_string);
         self.lifecycle.player_revision += 1;
-        self.lifecycle.reference_revision += 1;
+        // The associated panel slot/coalition observation determines reference
+        // invalidation. A player epoch alone may represent a same-slot seat change.
         self.lifecycle.reason = LifecycleReason::PlayerChanged;
         self.refresh_dispatch();
         true
@@ -347,6 +348,19 @@ impl MissionContextReducer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ownship_query_rejects_conflicting_reference_ids() {
+        let reducer = MissionContextReducer::default();
+        let mut request = serde_json::json!({"version":1,"call_id":"ownship",
+            "binding":reducer.lifecycle.binding(),"query":{"kind":"navigation",
+            "select":"ownship","reference_ids":["route:1"]}});
+        assert!(!validate_query_request(&request));
+        request["query"]["reference_ids"] = serde_json::json!([]);
+        assert!(validate_query_request(&request));
+        request["query"]["select"] = "references".into();
+        assert!(validate_query_request(&request));
+    }
 
     #[test]
     fn shared_query_schema_rejects_mixed_selectors_unknown_fields_and_utf8_overflow() {

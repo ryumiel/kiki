@@ -49,6 +49,12 @@ metadata and typed admission. This is not a guarantee of original opaque native
 callback provenance. See the
 [integration transition](../docs/ipc/vaicom-dcs-udp.md#producer-bridge-transition).
 
+Its reference-publication definition owns bounded source-family replacement and
+availability; row properties reference the context schema's fixed-reference
+semantics. Core adds the result provenance/revision and performs
+[source and geometry qualification](../docs/ipc/core-rio.md#fixed-references-and-relative-geometry).
+Schema/codec tests register the context schema when validating producer references.
+
 Authoritative artifact: the JSON Schema or data file in this directory. Members: every `*.schema.json` at this level, every schema under `schemas/`, the intent catalog and grammar data under `intents/` other than the `_example.json` template (see [intents/README.md](intents/README.md)), per-aircraft definitions under `aircraft/`, terrain data under `terrain/`, and the data files `checklists.json`, `blocked-reasons.json`, `intent-export-metadata.json`, `intent-ux.json`, `tool-contract.json`, and `rio-audio-output-v1.json`. Where a schema and a data file are paired (`checklists`, `intent-ux`, `fallback-audio`), the schema is authoritative for the shape and the data file for the content; Rio's `validate:contracts` checks each pair. Generated Rust and TypeScript enums and types come from `scripts/codegen/` and are build outputs. Where a Rust type also implements one of these shapes, the schema is the contract and the Rust type conforms to it.
 
 Generated control and state wire versions have four independent owners: [`tool-contract.json`](tool-contract.json)

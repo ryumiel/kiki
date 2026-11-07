@@ -255,7 +255,7 @@ local function parseFrame(text)
         assert(value.player_epoch == JSON.null or id(value.player_epoch), 'invalid player epoch')
         assert((value.kind == 'state' and id(value.frame_id))
             or (value.kind == 'radio' and value.frame_id == JSON.null)
-            or (value.kind == 'references' and (value.frame_id == JSON.null or id(value.frame_id))), 'invalid frame')
+            or (value.kind == 'references' and value.frame_id == JSON.null), 'invalid frame')
     end
     for key in pairs(required) do assert(value[key] ~= nil, 'missing field') end
     for key in pairs(value) do assert(required[key], 'unexpected field') end
@@ -557,7 +557,7 @@ local function readPeer(peer)
                 or message.epoch ~= registration.epoch or message.player_epoch ~= registration.player_epoch
                 or message.producer_id ~= registration.producer_id or message.stream_id ~= registration.stream_id
                 or (peer.producer == 'kiki_panel_radio' and message.kind ~= 'radio')
-                or (peer.producer == 'kiki_panel_state' and message.kind ~= 'state') then
+                or (peer.producer == 'kiki_panel_state' and message.kind ~= 'state' and message.kind ~= 'references') then
                 closePeer(peer, 'registration_mismatch', #raw + 1); return
             end
             local cid = message.payload.cid
@@ -654,6 +654,63 @@ local function captureOwnship(payload)
     end
 end
 
+local navigationPublicationTime, navigationPublicationRegistration = -math.huge, nil
+local function publishRouteAvailability(registration)
+    if type(registration.player_epoch) ~= 'string' then return end
+    local now = socket.gettime()
+    if navigationPublicationRegistration == registration and now - navigationPublicationTime < 2 then return end
+    navigationPublicationRegistration, navigationPublicationTime = registration, now
+    if session.exportSequence >= 9007199254740991 then return end
+    session.exportSequence = session.exportSequence + 1
+    -- Native F-14 samples did not supply a usable route table. Even an
+    -- initial mission route would not establish cockpit labels or edit sync.
+    kiki.send({protocol = 1, producer_id = registration.producer_id,
+        registration_id = registration.registration_id, epoch = registration.epoch,
+        stream_id = registration.stream_id, sequence = session.exportSequence,
+        player_epoch = registration.player_epoch, frame_id = JSON.null, kind = 'references',
+        payload = {source = 'ownship_route', available = false, references = {}, omitted_count = 0,
+            limitations = {'F-14 fixed-point mapping and cockpit edit synchronization are unqualified'}}})
+end
+
+local navigationProbeTime = -math.huge
+local function probeNavigation()
+    -- Qualification only. Raw route indices are not cockpit labels and are
+    -- never published as supported references until native correspondence and
+    -- CAP/Jester synchronization have been observed for the aircraft profile.
+    local now = socket.gettime()
+    if not traceEnabled or now - navigationProbeTime < 2 then return end
+    navigationProbeTime = now
+    local permitted, allowed = pcall(LoIsOwnshipExportAllowed)
+    if not permitted or allowed ~= true then
+        producerTrace('navigation_route status=restricted'); return
+    end
+    local ok, route = pcall(LoGetRoute)
+    if not ok or type(route) ~= 'table' or type(route.route) ~= 'table' then
+        producerTrace('navigation_route status=unavailable api=' .. tostring(type(LoGetRoute) == 'function'))
+        return
+    end
+    local convert = LoLoCoordinatesToGeoCoordinates or LoCoordinatesToGeoCoordinates
+    local rows, scanned = {}, 0
+    for _, row in pairs(route.route) do
+        scanned = scanned + 1
+        if scanned > 128 then break end
+        if type(row) == 'table' and finite(row.this_point_num) then rows[#rows + 1] = row end
+    end
+    table.sort(rows, function(a, b) return a.this_point_num < b.this_point_num end)
+    producerTrace('navigation_route status=observed count=' .. #rows .. ' goto_point=' .. tostring(route.goto_point))
+    for index = 1, math.min(#rows, 16) do
+        local row = rows[index]
+        local point = type(row.world_point) == 'table' and row.world_point or {}
+        local converted, geographic
+        if finite(point.x) and finite(point.z) then converted, geographic = pcall(convert, point.x, point.z) end
+        geographic = converted and type(geographic) == 'table' and geographic or {}
+        local action = type(row.point_action) == 'string' and row.point_action:sub(1, 32):gsub('[^%w _%-]', '') or 'unknown'
+        producerTrace('navigation_point number=' .. tostring(row.this_point_num) .. ' action=' .. action
+            .. ' x=' .. tostring(point.x) .. ' y=' .. tostring(point.y) .. ' z=' .. tostring(point.z)
+            .. ' latitude_deg=' .. tostring(geographic.latitude) .. ' longitude_deg=' .. tostring(geographic.longitude))
+    end
+end
+
 function kiki.sendTelemetry()
     local registration, captureSequence, frameId
     if kiki.corePeer and kiki.corePeer.role == 'core' and session.epoch then
@@ -676,6 +733,7 @@ function kiki.sendTelemetry()
     }
 
     captureOwnship(payload)
+    probeNavigation()
 
     if mp_caps.ownship then
         local ok, engine = pcall(LoGetEngineInfo)
@@ -779,6 +837,7 @@ function kiki.sendTelemetry()
             stream_id = registration.stream_id, sequence = captureSequence,
             player_epoch = registration.player_epoch, frame_id = frameId, kind = 'state', payload = payload})
         if not ok then return false, err end
+        publishRouteAvailability(registration)
         -- Explicit compatibility view for existing Core telemetry consumers.
         -- The tagged capture above remains separate for the mission reducer.
         return kiki.send({type = 'telemetry', payload = payload})

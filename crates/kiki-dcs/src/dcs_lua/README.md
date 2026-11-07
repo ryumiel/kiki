@@ -13,3 +13,11 @@ The `dcs_lua` adapter provides a bidirectional TCP bridge between the DCS World 
 
 ## Quickstart
 The adapter starts automatically with the `CoreRuntime`. Ensure `scripts/dcs/KikiExport.lua` is installed in your DCS `Scripts` directory.
+
+Versioned fixed-reference captures use the shared producer admission path and
+[reference publication contract](../../../../contracts/dcs-producer.schema.json#/definitions/reference_publication),
+independently of high-rate telemetry. The
+[source and query protocol](../../../../docs/ipc/core-rio.md#fixed-references-and-relative-geometry)
+owns normalization, revision and source qualification. Raw route diagnostics do
+not establish cockpit point labels or live synchronization; use the bounded
+[recording procedure](../../../../docs/tools/vaicom-live-test.md#fixed-navigation-source-recording).

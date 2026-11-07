@@ -544,6 +544,50 @@ DCS closed. Managed rollback follows the same data-root procedure above; it may
 restore the pre-Kiki baseline, so retain the previous installed source bundle when
 the desired rollback is the preceding Kiki version.
 
+## Fixed navigation source recording
+
+Use the existing managed preparation and producer trace procedure above. Confirm
+exclusive ownership of the installed source, marker and backup binding before a
+managed update; never replace another active diagnostic or repair build. Keep DCS
+closed during writes. The [exporter](../../scripts/dcs/KikiExport.lua) and
+[panel](../../scripts/vaicom-lua/Append.Core.RadioCommandDialogsPanel.lua) emit opt-in
+navigation diagnostics through the same bounded trace, with per-capture ownship
+export-permission checks. Raw route indices remain candidates, not cockpit labels.
+
+Record the actual DCS build, legacy F-14 variant, terrain, source hashes and export
+permissions. Connect the bounded [producer smoke](#producer-association-recording)
+so the export telemetry loop is active; retain its output separately from filtered
+navigation trace lines. The smoke validates transport, not coordinate semantics.
+
+At a stable cockpit state, compare the fixed-point coordinates present in that
+aircraft with the route candidates and DCS-converted geographic coordinates. Make
+one CAP/Jester coordinate edit to one point, then compare again. Initial
+mission-editor correspondence alone does not establish live synchronization.
+Record exactly which labels and variants matched, failed or could not be qualified;
+do not invent an absent FIX PT/IP/HB or silently relabel a generic route number.
+
+If that edit or coordinate display is unavailable to the operator, record it as
+unqualified and use a passive source/transport check; do not require an impossible
+cockpit action or infer synchronization. The currently delivered route adapter is
+explicitly unavailable; the [source guide](../knowledge/dcs-lua-api.md#fixed-navigation-source-qualification)
+records the observed native limits. Capture once per explicitly prepared case;
+preserve failures rather than automatically repeating a capped or interrupted run.
+The 2,000-event diagnostic cap can end coverage before the bounded smoke finishes.
+A passing smoke and a complete coordinate comparison are separate claims.
+
+The panel probe records actual own-coalition main-reference access and a bounded
+sample of terrain airdrome reference conversion. Verify the side against the
+current player and compare an available known reference. Export/panel API absence
+is a source-specific unavailable result; mission scripting documentation alone
+does not prove access. Airfield reference points establish neither runway
+thresholds, friendliness nor landing availability. Planned target/carrier points
+remain fixed planned locations. No moving-object lookup is part of this procedure.
+
+Choose only the native cases needed for the behavior under investigation. This is
+a fixed-point/edit/source-access check, with no maneuver or heading sweep. Preserve
+the observed limitations and disable only the marker owned by the capture, with
+DCS closed. Hand installed-source and managed-backup custody back explicitly.
+
 ## Related Documentation
 
 - [VAICOM Adapter](../../crates/kiki-dcs/src/vaicom/README.md)

@@ -1,0 +1,523 @@
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+use kiki_core::mission_context::QueryResult;
+use kiki_core::navigation::{relative_geometry, Reference, ReferencePublication, ReferenceSource};
+use serde_json::json;
+
+use super::{PlayerInfo, WorldModel};
+
+#[derive(Debug, Clone)]
+struct SourceSnapshot {
+    publication: ReferencePublication,
+    registration: String,
+    player_revision: u64,
+    active: bool,
+    observed: Instant,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct NavigationState {
+    sources: HashMap<ReferenceSource, SourceSnapshot>,
+    slot: Option<(u64, String)>,
+    slot_player_revision: Option<u64>,
+    mission_content: Option<String>,
+    registrations: HashSet<String>,
+}
+
+impl WorldModel {
+    fn current_navigation_source(&self, source: ReferenceSource) -> Option<&SourceSnapshot> {
+        self.navigation.sources.get(&source).filter(|entry| {
+            self.context.observation_is_current()
+                && entry.active
+                && entry.observed.elapsed() < Duration::from_secs(3)
+                && entry.player_revision == self.context.lifecycle.player_revision
+                && (source == ReferenceSource::TerrainAirfield
+                    || self.navigation.slot_player_revision
+                        == Some(self.context.lifecycle.player_revision))
+        })
+    }
+
+    pub(super) fn navigation_source_statuses(
+        &self,
+    ) -> Vec<kiki_core::mission_context::ContextSource> {
+        [
+            ReferenceSource::OwnshipRoute,
+            ReferenceSource::OwnCoalitionBullseye,
+            ReferenceSource::TerrainAirfield,
+        ]
+        .into_iter()
+        .map(|source| {
+            let current = self
+                .current_navigation_source(source)
+                .is_some_and(|entry| entry.publication.available);
+            kiki_core::mission_context::ContextSource {
+                source_id: source.id().into(),
+                connected: current,
+                stale: !current,
+            }
+        })
+        .collect()
+    }
+
+    pub fn replace_navigation_registrations(&mut self, registrations: Vec<String>) {
+        self.navigation.registrations = registrations.into_iter().collect();
+        for source in self.navigation.sources.values_mut() {
+            source.active &= self.navigation.registrations.contains(&source.registration);
+        }
+    }
+
+    pub fn issue_navigation_registration(&mut self, registration: String) {
+        self.navigation.registrations.insert(registration);
+    }
+    pub(super) fn qualify_reference_mission_content(&mut self, mission: &super::MissionContext) {
+        // Retain comparison identity across temporary projection withdrawal. A
+        // seat recovery must not treat cleared briefing text as a route edit.
+        let content = serde_json::to_string(mission).ok();
+        if self.navigation.mission_content.is_some() && self.navigation.mission_content != content {
+            self.context.lifecycle.reference_revision += 1;
+        }
+        self.navigation.mission_content = content;
+    }
+
+    pub(super) fn qualify_navigation_slot(&mut self, player: &PlayerInfo) {
+        let slot = player
+            .unit_id
+            .filter(|id| *id != 0)
+            .zip(player.coalition.clone().filter(|side| !side.is_empty()));
+        if self.navigation.slot.is_some() && self.navigation.slot != slot {
+            self.navigation
+                .sources
+                .retain(|source, _| *source == ReferenceSource::TerrainAirfield);
+            self.context.lifecycle.reference_revision += 1;
+        }
+        self.navigation.slot_player_revision = slot
+            .as_ref()
+            .map(|_| self.context.lifecycle.player_revision);
+        self.navigation.slot = slot;
+    }
+
+    pub(super) fn withdraw_navigation(&mut self, mission_changed: bool) {
+        if mission_changed {
+            self.navigation = Default::default();
+        } else {
+            self.navigation.slot_player_revision = None;
+            for source in self.navigation.sources.values_mut() {
+                source.active = false;
+            }
+        }
+    }
+
+    pub fn revoke_navigation_registration(&mut self, registration: &str) -> bool {
+        self.navigation.registrations.remove(registration);
+        let mut changed = false;
+        for source in self.navigation.sources.values_mut() {
+            if source.registration == registration && source.active {
+                source.active = false;
+                changed = true;
+            }
+        }
+        if changed {
+            self.bump_revision();
+        }
+        changed
+    }
+
+    /// Caller admits the issued producer tuple and current player capture under
+    /// the same publication lock. Each source is a complete independent snapshot.
+    pub fn update_navigation_references(
+        &mut self,
+        mut publication: ReferencePublication,
+        registration: &str,
+    ) -> bool {
+        if !self.producer_context_enabled
+            || !self.context.player_available()
+            || !publication.valid()
+            || !self.navigation.registrations.contains(registration)
+        {
+            return false;
+        }
+        publication.references.sort_by(|a, b| a.id.cmp(&b.id));
+        publication.limitations.sort();
+        publication.limitations.dedup();
+        if self
+            .navigation
+            .sources
+            .get(&publication.source)
+            .is_none_or(|old| old.publication != publication)
+        {
+            self.context.lifecycle.reference_revision += 1;
+        }
+        self.navigation.sources.insert(
+            publication.source,
+            SourceSnapshot {
+                publication,
+                registration: registration.into(),
+                player_revision: self.context.lifecycle.player_revision,
+                active: true,
+                observed: Instant::now(),
+            },
+        );
+        self.bump_revision();
+        true
+    }
+
+    /// Called only after the handler validates mission/player Binding while
+    /// holding the WorldModel read lock. No I/O or action dispatch occurs here.
+    pub fn navigation_query(&self, select: &str, ids: &[String], call_id: String) -> QueryResult {
+        let snapshot = self.context_snapshot();
+        let mut result = QueryResult {
+            version: 1,
+            call_id,
+            binding: snapshot.binding,
+            observation_id: snapshot.observation_id,
+            status: "ok".into(),
+            error: None,
+            data: Some(json!({"kind":"navigation", "ownship":null,"references":[],"geometry":[]})),
+            limitations: Vec::new(),
+            omitted_count: 0,
+            next_cursor: None,
+        };
+        let mut references = Vec::new();
+        let mut unavailable = false;
+        for source in [
+            ReferenceSource::OwnshipRoute,
+            ReferenceSource::OwnCoalitionBullseye,
+            ReferenceSource::TerrainAirfield,
+        ] {
+            let selected_family =
+                ids.is_empty() || ids.iter().any(|id| id.starts_with(source.prefix()));
+            if !selected_family {
+                continue;
+            }
+            let current = self.current_navigation_source(source);
+            let Some(entry) = current else {
+                unavailable = true;
+                result.limitations.push(format!(
+                    "{} source unavailable or awaiting current slot qualification",
+                    source.prefix()
+                ));
+                continue;
+            };
+            unavailable |= !entry.publication.available;
+            result
+                .limitations
+                .extend(entry.publication.limitations.iter().cloned());
+            if !entry.publication.available {
+                result
+                    .limitations
+                    .push(format!("{} source unavailable", source.prefix()));
+            }
+            result.omitted_count = result
+                .omitted_count
+                .saturating_add(entry.publication.omitted_count)
+                .min(9_007_199_254_740_991);
+            references.extend(
+                entry
+                    .publication
+                    .references
+                    .iter()
+                    .filter(|row| ids.is_empty() || ids.contains(&row.id))
+                    .cloned()
+                    .map(|point| Reference {
+                        point,
+                        provenance: source,
+                        reference_revision: self.context.lifecycle.reference_revision,
+                    }),
+            );
+        }
+        references.sort_by(|a, b| a.point.id.cmp(&b.point.id));
+        if !ids.is_empty()
+            && ids
+                .iter()
+                .any(|id| !references.iter().any(|row| row.point.id == *id))
+        {
+            result
+                .limitations
+                .push("Some requested references are missing or unavailable".into());
+        }
+        let ownship_data = self.ownship_context_data();
+        let ownship = self
+            .ownship_source_current()
+            .then_some(self.snapshot_v2.lua.ownship_position)
+            .flatten();
+        if select == "relative_geometry" {
+            if let Some(data) = &mut result.data {
+                data["ownship"] = ownship_data["ownship"].clone();
+            }
+            if ownship.is_none() {
+                result
+                    .limitations
+                    .push("Fresh ownship position required for relative geometry".into());
+            }
+        }
+        // Eight whole limitations fit even for escaped UTF-8/control characters.
+        // Reserve the last entry for an explicit limitation omission notice.
+        result.limitations.sort();
+        result.limitations.dedup();
+        if result.limitations.len() > 8 {
+            result.limitations.truncate(7);
+            result
+                .limitations
+                .push("Additional navigation limitations omitted".into());
+        }
+        let total = references.len();
+        for (index, reference) in references.iter().enumerate() {
+            if index >= 16 {
+                result.omitted_count += (total - index) as u64;
+                break;
+            }
+            let Some(data) = &mut result.data else {
+                break;
+            };
+            if let Some(rows) = data["references"].as_array_mut() {
+                rows.push(json!(reference));
+            }
+            if select == "relative_geometry" {
+                if let Some(geometry) = ownship.and_then(|position| {
+                    relative_geometry(position, reference, self.ownship_observation_id.as_deref()?)
+                }) {
+                    if let Some(rows) = data["geometry"].as_array_mut() {
+                        rows.push(json!(geometry));
+                    }
+                }
+            }
+            // Reserve enough digits for the final bounded omitted count. Check
+            // actual serialized bytes so multibyte and escaped text are covered.
+            if serde_json::to_vec(&result).map_or(true, |bytes| bytes.len() > 8170) {
+                if let Some(data) = &mut result.data {
+                    if let Some(rows) = data["references"].as_array_mut() {
+                        rows.pop();
+                    }
+                    if let Some(rows) = data["geometry"].as_array_mut() {
+                        rows.pop();
+                    }
+                }
+                result.omitted_count += (total - index) as u64;
+                break;
+            }
+        }
+        result.omitted_count = result.omitted_count.min(9_007_199_254_740_991);
+        let rows = result
+            .data
+            .as_ref()
+            .map_or(0, |data| data["references"].as_array().map_or(0, Vec::len));
+        result.status = if (select == "relative_geometry" && ownship.is_none())
+            || (rows == 0 && unavailable && result.omitted_count == 0)
+        {
+            "unavailable"
+        } else if rows == 0 && result.omitted_count == 0 {
+            "no_match"
+        } else if unavailable || result.omitted_count > 0 || !result.limitations.is_empty() {
+            "partial"
+        } else {
+            "ok"
+        }
+        .into();
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kiki_core::context_v2::{LuaSnapshot, OwnshipPosition};
+
+    fn publication(count: usize) -> ReferencePublication {
+        ReferencePublication::decode(json!({
+            "source":"ownship_route", "available":true, "omitted_count":0, "limitations":[],
+            "references":(0..count).map(|index| json!({
+                "id":format!("route:{index:03}"),"label":format!("WAY PT {index}"),
+                "kind":"waypoint","meaning":"planned_location",
+                "position":{"latitude_deg":0.0,"longitude_deg":1.0,"altitude_m":null}
+            })).collect::<Vec<_>>()
+        }))
+        .unwrap()
+    }
+
+    fn model() -> WorldModel {
+        let mut model = WorldModel {
+            producer_context_enabled: true,
+            ..Default::default()
+        };
+        model.replace_navigation_registrations(
+            [
+                "registration",
+                "pilot-registration",
+                "rio-registration",
+                "new-registration",
+                "replacement",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+        );
+        model.context.active("mission", Some("pilot"));
+        model.qualify_navigation_slot(&PlayerInfo {
+            unit_id: Some(42),
+            coalition: Some("BLUE".into()),
+            ..Default::default()
+        });
+        model
+    }
+
+    fn rows(result: &QueryResult) -> usize {
+        result.data.as_ref().unwrap()["references"]
+            .as_array()
+            .unwrap()
+            .len()
+    }
+
+    #[test]
+    fn seat_recovery_keeps_revision_but_slot_coalition_change_withdraws_route() {
+        let mut model = model();
+        let data = publication(1);
+        model.update_navigation_references(data.clone(), "pilot-registration");
+        let revision = model.context.lifecycle.reference_revision;
+        assert_eq!(
+            rows(&model.navigation_query("references", &[], "q".into())),
+            1
+        );
+        model.context.player_changed(Some("rio"));
+        model.withdraw_context(false);
+        assert_eq!(
+            rows(&model.navigation_query("references", &[], "q".into())),
+            0
+        );
+        model.qualify_navigation_slot(&PlayerInfo {
+            unit_id: Some(42),
+            coalition: Some("BLUE".into()),
+            ..Default::default()
+        });
+        model.update_navigation_references(data.clone(), "rio-registration");
+        assert_eq!(model.context.lifecycle.reference_revision, revision);
+        assert_eq!(
+            rows(&model.navigation_query("references", &[], "q".into())),
+            1
+        );
+        model.context.player_changed(Some("different-slot"));
+        model.withdraw_context(false);
+        // A new current route can race ahead of the panel slot evidence. It is
+        // hidden until qualification and discarded if the slot differs.
+        model.update_navigation_references(data, "new-registration");
+        assert_eq!(
+            rows(&model.navigation_query("references", &[], "q".into())),
+            0
+        );
+        model.qualify_navigation_slot(&PlayerInfo {
+            unit_id: Some(43),
+            coalition: Some("RED".into()),
+            ..Default::default()
+        });
+        assert!(model.context.lifecycle.reference_revision > revision);
+        assert_eq!(
+            rows(&model.navigation_query("references", &[], "q".into())),
+            0
+        );
+    }
+
+    #[test]
+    fn unavailable_source_revocation_expiry_and_recovery_never_restore_old_authority() {
+        let mut model = model();
+        let data = publication(1);
+        model.update_navigation_references(data.clone(), "registration");
+        model.revoke_navigation_registration("registration");
+        assert!(!model.update_navigation_references(data.clone(), "registration"));
+        assert_eq!(
+            rows(&model.navigation_query("references", &[], "q".into())),
+            0
+        );
+        model.update_navigation_references(data.clone(), "replacement");
+        model
+            .navigation
+            .sources
+            .get_mut(&ReferenceSource::OwnshipRoute)
+            .unwrap()
+            .observed -= Duration::from_secs(4);
+        assert_eq!(
+            rows(&model.navigation_query("references", &[], "q".into())),
+            0
+        );
+        model.update_navigation_references(data, "replacement");
+        assert_eq!(
+            rows(&model.navigation_query("references", &[], "q".into())),
+            1
+        );
+        model.context.end("mission");
+        model.withdraw_context(true);
+        assert_eq!(
+            rows(&model.navigation_query("references", &[], "q".into())),
+            0
+        );
+    }
+
+    #[test]
+    fn result_caps_count_whole_escaped_rows_and_geometry_uses_actual_ownship_observation() {
+        let mut model = model();
+        let mut data = publication(24);
+        for row in &mut data.references {
+            row.label = "\u{0001}".repeat(128);
+        }
+        model.update_navigation_references(data, "registration");
+        let result = model.navigation_query("references", &[], "q".into());
+        assert!(rows(&result) <= 16);
+        assert_eq!(rows(&result) as u64 + result.omitted_count, 24);
+        assert!(serde_json::to_vec(&result).unwrap().len() <= 8192);
+        let owner: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../contracts/context.schema.json"))
+                .unwrap();
+        let validator = jsonschema::JSONSchema::options()
+            .with_document(
+                "urn:kiki:cockpit-catalog:v1".into(),
+                serde_json::from_str(include_str!(
+                    "../../../../contracts/cockpit-catalog.schema.json"
+                ))
+                .unwrap(),
+            )
+            .compile(&json!({"$defs":owner["$defs"],"$ref":"#/$defs/queryResult"}))
+            .unwrap();
+        assert!(validator.is_valid(&serde_json::to_value(&result).unwrap()));
+        let no_position =
+            model.navigation_query("relative_geometry", &["route:000".into()], "q".into());
+        assert_eq!(no_position.status, "unavailable");
+        assert!(no_position.data.unwrap()["geometry"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        model.update_from_associated_lua(&LuaSnapshot {
+            ownship_position: Some(OwnshipPosition {
+                latitude_deg: 0.0,
+                longitude_deg: 0.0,
+                altitude_m: None,
+            }),
+            ..Default::default()
+        });
+        let ownship_observation = model.ownship_observation_id.clone().unwrap();
+        model.update_navigation_references(publication(1), "registration");
+        let result = model.navigation_query("relative_geometry", &["route:000".into()], "q".into());
+        assert_ne!(result.observation_id, ownship_observation);
+        let data = result.data.unwrap();
+        assert_eq!(
+            data["geometry"][0]["ownship_observation_id"],
+            ownship_observation
+        );
+        assert_eq!(data["geometry"][0]["initial_bearing_true_deg"], 90.0);
+    }
+
+    #[test]
+    fn byte_budget_omitting_every_match_is_partial_instead_of_no_match() {
+        let mut model = model();
+        let mut data = publication(1);
+        data.references[0].id = format!("route:{}", "\u{0001}".repeat(122));
+        data.references[0].label = "\u{0001}".repeat(128);
+        data.limitations = (0..8)
+            .map(|index| format!("{}{index}", "\u{0001}".repeat(127)))
+            .collect();
+        let id = data.references[0].id.clone();
+        assert!(model.update_navigation_references(data, "registration"));
+        let result = model.navigation_query("references", &[id], "\u{0001}".repeat(128));
+        assert_eq!(rows(&result), 0);
+        assert_eq!(result.status, "partial");
+        assert_eq!(result.omitted_count, 1);
+        assert!(serde_json::to_vec(&result).unwrap().len() <= 8192);
+    }
+}

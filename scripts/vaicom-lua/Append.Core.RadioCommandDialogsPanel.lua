@@ -1036,11 +1036,30 @@ local function stateJsonUtf8(text)
 	pieces[#pieces + 1] = text:sub(span)
 	return base.table.concat(pieces), replaced
 end
+local function referenceJson(payload)
+	-- The native codec omits nil object members. Write the required nullable
+	-- altitude explicitly instead of inventing a height for a 2D reference.
+	local rows = {}
+	for _, row in base.ipairs(payload.references) do
+		local p = row.position
+		rows[#rows + 1] = '{"id":' .. JSON:encode(row.id) .. ',"label":' .. JSON:encode(row.label)
+			.. ',"kind":' .. JSON:encode(row.kind) .. ',"meaning":' .. JSON:encode(row.meaning)
+			.. ',"position":{"latitude_deg":' .. JSON:encode(p.latitude_deg)
+			.. ',"longitude_deg":' .. JSON:encode(p.longitude_deg)
+			.. ',"altitude_m":' .. JSON:encode(p.altitude_m) .. '}}'
+	end
+	return '{"source":' .. JSON:encode(payload.source) .. ',"available":' .. JSON:encode(payload.available)
+		.. ',"references":[' .. base.table.concat(rows, ',') .. '],"omitted_count":'
+		.. base.string.format('%.0f', payload.omitted_count) .. ',"limitations":' .. JSON:encode(payload.limitations) .. '}'
+end
 local function envelope(channel, registration, sequence, kind, frameId, payload)
 	if not registration or not registration.alive or channel.registration ~= registration then return false end
 	channel.stage = 'encode_capture'
 	local function value(v) return v and JSON:encode(v) or 'null' end
-	local payloadJson, replaced = JSON:encode(payload), 0
+	local payloadJson, replaced
+	if kind == 'references' then payloadJson = referenceJson(payload)
+	else payloadJson = JSON:encode(payload) end
+	replaced = 0
 	if kind == 'state' then payloadJson, replaced = stateJsonUtf8(payloadJson) end
 	local frame = '{"protocol":1,"producer_id":' .. value(registration.producer)
 		.. ',"registration_id":' .. value(registration.id) .. ',"epoch":' .. value(registration.epoch)
@@ -1241,6 +1260,148 @@ local function openSockets()
 	return true
 end
 
+local navigationPublicationTime, navigationPublicationRegistration = -base.math.huge, nil
+local function publishNavigationSources()
+	local registration = bridges.state.registration
+	if not registration or not registration.alive or not registration.player then return end
+	local now = socket.gettime()
+	if navigationPublicationRegistration == registration and now - navigationPublicationTime < 2 then return end
+	navigationPublicationRegistration, navigationPublicationTime = registration, now
+	local function finite(v) return base.type(v) == 'number' and v == v and v ~= base.math.huge and v ~= -base.math.huge end
+	local function position(lat, lon)
+		if finite(lat) and finite(lon) and lat >= -90 and lat <= 90 and lon >= -180 and lon <= 180 then
+			return {latitude_deg = lat, longitude_deg = lon}
+		end
+	end
+	local function unavailable(source, reason)
+		return {source = source, available = false, references = {}, omitted_count = 0, limitations = {reason}}
+	end
+	local bullseye = unavailable('own_coalition_bullseye', 'Own-coalition bullseye coordinates unavailable')
+	local airfields = unavailable('terrain_airfield', 'Land-airfield source or coordinate converter unavailable')
+	local api = base.Export or {}
+	local permitted, allowed = base.pcall(api.LoIsOwnshipExportAllowed)
+	if permitted and allowed == true then
+		local gotSide, side = base.pcall(function() return data.pUnit:getCoalition() end)
+		if gotSide and (side == 1 or side == 2) and base.coalition then
+			local gotPoint, point = base.pcall(base.coalition.getMainRefPoint, side)
+			if gotPoint and base.type(point) == 'table' and finite(point.x) and finite(point.z) then
+				local converted, geo = base.pcall(api.LoLoCoordinatesToGeoCoordinates or api.LoCoordinatesToGeoCoordinates, point.x, point.z)
+				local p = converted and base.type(geo) == 'table' and position(geo.latitude, geo.longitude)
+				if p then
+					bullseye = {source = 'own_coalition_bullseye', available = true, omitted_count = 0,
+						references = {{id = 'bullseye:' .. side, label = 'Own-coalition bullseye', kind = 'bullseye',
+							meaning = 'fixed_reference', position = p}},
+						limitations = {'Mission bullseye; not an edited cockpit YY point'}}
+				end
+			end
+		end
+		local gotTerrain, terrain = base.pcall(base.require, 'terrain')
+		if gotTerrain and base.type(terrain) == 'table' and base.type(terrain.convertMetersToLatLon) == 'function' then
+			local gotFields, fields = base.pcall(terrain.GetTerrainConfig, 'Airdromes')
+			if gotFields and base.type(fields) == 'table' then
+				airfields = {source = 'terrain_airfield', available = true, references = {}, omitted_count = 0,
+					limitations = {'Land-airfield reference points; not runway thresholds, allegiance or landing availability'}}
+				local keys, scanned = {}, 0
+				for key in base.pairs(fields) do
+					scanned = scanned + 1
+					if scanned > 128 then
+						airfields.omitted_count = airfields.omitted_count + 1
+						airfields.limitations[#airfields.limitations + 1] = 'Airfield scan bounded; omitted count is a lower bound'
+						break
+					end
+					if finite(key) and key >= 0 and key <= 9007199254740991 and key % 1 == 0 then keys[#keys + 1] = key
+					else airfields.omitted_count = airfields.omitted_count + 1 end
+				end
+				base.table.sort(keys)
+				for _, key in base.ipairs(keys) do
+					local row = fields[key]
+					local ref = base.type(row) == 'table' and row.reference_point
+					local p
+					if base.type(ref) == 'table' and finite(ref.x) and finite(ref.y) then
+						local converted, lat, lon = base.pcall(terrain.convertMetersToLatLon, ref.x, ref.y)
+						if converted then p = position(lat, lon) end
+					end
+					if p then
+						local id = 'airfield:' .. base.string.format('%.0f', key)
+						local label = row.display_name or (base.type(row.names) == 'table' and row.names.en)
+						if base.type(label) == 'string' then label = stateJsonUtf8(label) end
+						if base.type(label) ~= 'string' or #label == 0 or #label > 128 or label:find('[%c]') then label = 'Airfield ' .. key end
+						airfields.references[#airfields.references + 1] = {id = id, label = label, kind = 'airfield',
+							meaning = 'fixed_reference', position = p}
+					else airfields.omitted_count = airfields.omitted_count + 1 end
+				end
+			end
+		end
+	else
+		bullseye.limitations, airfields.limitations = {'Ownship export permission unavailable'}, {'Ownship export permission unavailable'}
+	end
+	for _, payload in base.ipairs({bullseye, airfields}) do
+		-- Bound escaped wire bytes as well as rows before adding the envelope.
+		while #payload.references > 0 and #referenceJson(payload) > 48000 do
+			base.table.remove(payload.references)
+			payload.omitted_count = payload.omitted_count + 1
+		end
+		if registration.sequence >= 9007199254740991 then closeStateBridge(); return end
+		registration.sequence = registration.sequence + 1
+		envelope(bridges.state, registration, registration.sequence, 'references', nil, payload)
+	end
+end
+
+local navigationProbeTime = -base.math.huge
+local function probeNavigationSources()
+	local now = socket.gettime()
+	if not traceEnabled or now - navigationProbeTime < 2 then return end
+	navigationProbeTime = now
+	local api = base.Export or {}
+	local permitted, allowed = base.pcall(api.LoIsOwnshipExportAllowed)
+	if not permitted or allowed ~= true then producerTrace('navigation_sources status=restricted'); return end
+	local gotSide, side = base.pcall(function() return data.pUnit:getCoalition() end)
+	local point
+	if gotSide and (side == 1 or side == 2) and base.coalition then
+		local ok, value = base.pcall(base.coalition.getMainRefPoint, side)
+		if ok and base.type(value) == 'table' then point = value end
+	end
+	local convert = api.LoLoCoordinatesToGeoCoordinates or api.LoCoordinatesToGeoCoordinates
+	local geographic
+	if point then
+		local ok, value = base.pcall(convert, point.x, point.z)
+		if ok and base.type(value) == 'table' then geographic = value end
+	end
+	producerTrace('navigation_bullseye status=' .. (point and 'observed' or 'unavailable')
+		.. ' side=' .. base.tostring(gotSide and side or 'unknown')
+		.. ' x=' .. base.tostring(point and point.x) .. ' y=' .. base.tostring(point and point.y)
+		.. ' z=' .. base.tostring(point and point.z)
+		.. ' latitude_deg=' .. base.tostring(geographic and geographic.latitude)
+		.. ' longitude_deg=' .. base.tostring(geographic and geographic.longitude))
+	local gotTerrain, terrain = base.pcall(base.require, 'terrain')
+	local airdromes
+	if gotTerrain and base.type(terrain) == 'table' then
+		local ok, value = base.pcall(terrain.GetTerrainConfig, 'Airdromes')
+		if ok and base.type(value) == 'table' then airdromes = value end
+	end
+	local keys, scanned = {}, 0
+	for key in base.pairs(airdromes or {}) do
+		scanned = scanned + 1
+		if scanned > 128 then break end
+		if base.type(key) == 'number' then keys[#keys + 1] = key end
+	end
+	base.table.sort(keys)
+	producerTrace('navigation_airfields status=' .. (airdromes and 'observed' or 'unavailable') .. ' count=' .. #keys)
+	for index = 1, base.math.min(#keys, 3) do
+		local row = airdromes[keys[index]]
+		local ref = base.type(row) == 'table' and row.reference_point or nil
+		if base.type(ref) ~= 'table' then ref = nil end
+		local latitude, longitude
+		if base.type(ref) == 'table' then
+			local ok, lat, lon = base.pcall(terrain.convertMetersToLatLon, ref.x, ref.y)
+			if ok then latitude, longitude = lat, lon end
+		end
+		producerTrace('navigation_airfield id=' .. base.tostring(keys[index])
+			.. ' x=' .. base.tostring(ref and ref.x) .. ' y=' .. base.tostring(ref and ref.y)
+			.. ' latitude_deg=' .. base.tostring(latitude) .. ' longitude_deg=' .. base.tostring(longitude))
+	end
+end
+
 local function processVaicomFrame()
 	if not lifecycle.active then return end
 	-- Existing radio transport must drain even while cockpit/control sockets
@@ -1281,6 +1442,8 @@ local function processVaicomFrame()
 		if not openSockets() then return end
 	end
 	pumpBridges(hadRadio)
+	publishNavigationSources()
+	probeNavigationSources()
 	if base.vaicom and base.vaicom.devicecontrol and base.vaicom.devicecontrol.busy then
 		local now = base.Export.LoGetModelTime and base.Export.LoGetModelTime() or 0
 		while #base.vaicom.devicecontrol.queue > 0 and base.vaicom.devicecontrol.queue[1].executeAt <= now do

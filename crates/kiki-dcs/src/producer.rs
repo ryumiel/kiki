@@ -317,6 +317,15 @@ struct WireEnvelope {
     registration_id: Option<String>,
 }
 
+// Validate this newly introduced payload counter before generic JSON decoding
+// can round away an invalid fractional spell. Other fields retain their owning
+// source codec's validation; this is not another publication shape.
+#[derive(Deserialize)]
+struct ReferenceCounter {
+    #[serde(deserialize_with = "safe_integer")]
+    omitted_count: u64,
+}
+
 impl TryFrom<WireEnvelope> for ProducerEnvelope {
     type Error = serde_json::Error;
 
@@ -324,6 +333,11 @@ impl TryFrom<WireEnvelope> for ProducerEnvelope {
         let payload = if wire.kind == ProducerKind::Lifecycle {
             let lifecycle: LifecyclePayload = serde_json::from_str(wire.payload.get())?;
             serde_json::from_value(serde_json::to_value(lifecycle)?)?
+        } else if wire.kind == ProducerKind::References {
+            let counter: ReferenceCounter = serde_json::from_str(wire.payload.get())?;
+            let mut payload: Map<String, Value> = serde_json::from_str(wire.payload.get())?;
+            payload.insert("omitted_count".into(), counter.omitted_count.into());
+            payload
         } else {
             serde_json::from_str(wire.payload.get())?
         };
@@ -382,6 +396,20 @@ impl ProducerEnvelope {
                 serde_json::from_value(Value::Object(self.payload.clone()))?;
             let _phase = lifecycle.phase;
             sequence(lifecycle.lifecycle_sequence, "lifecycle_sequence")?;
+        }
+        if self.kind == ProducerKind::References {
+            use kiki_core::navigation::{ReferencePublication, ReferenceSource};
+            let publication = ReferencePublication::decode(Value::Object(self.payload.clone()))
+                .ok_or(DcsError::ProducerField {
+                    field: "reference publication",
+                })?;
+            let source_matches = match publication.source {
+                ReferenceSource::OwnshipRoute => self.producer_id == "kiki_export",
+                _ => self.producer_id == "kiki_panel_state",
+            };
+            if self.frame_id.is_some() || self.player_epoch.is_none() || !source_matches {
+                return field_error("reference source association");
+            }
         }
         // Kind-specific telemetry/radio/reference parsers must validate payload
         // contents before publication. An object is not a validated observation.
