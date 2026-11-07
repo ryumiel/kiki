@@ -14,7 +14,7 @@ pub use kiki_core::comms::{
     VaicomSnapshot,
 };
 use kiki_core::context_v2::{ContextSnapshotV2, ControlValue, LuaSnapshot};
-use kiki_core::transcript::TranscriptBuffer;
+use kiki_core::transcript::{TranscriptBuffer, TranscriptRecovery};
 
 pub use kiki_core::world_model_types::{
     ActiveTx, SourceStatus, SourceStatusMap, SOURCE_DCS_BIOS, SOURCE_DCS_LUA, SOURCE_VAICOM_EVENTS,
@@ -24,11 +24,12 @@ pub use kiki_core::world_model_types::{
 #[derive(Debug, Clone)]
 pub struct WorldModel {
     pub context: kiki_core::mission_context::MissionContextReducer,
+    pub radio_history: kiki_core::transcript::radio::RadioLedger,
     /// Once the observed bridge is present, compatibility packets cannot restore
     /// current projections after a player/mission fence.
     pub producer_context_enabled: bool,
     comms_mission_id: Option<String>,
-    historical_transcripts: HashMap<String, TranscriptBuffer>,
+    historical_transcripts: HashMap<String, TranscriptRecovery>,
     mission_reference: mission_reference::MissionReferenceState,
     context_catalog: Option<std::sync::Arc<kiki_core::cockpit_metadata::CockpitCatalog>>,
     current_aircraft_id: Option<String>,
@@ -67,6 +68,7 @@ impl Default for WorldModel {
 
         Self {
             context: Default::default(),
+            radio_history: Default::default(),
             producer_context_enabled: false,
             comms_mission_id: None,
             historical_transcripts: HashMap::new(),
@@ -87,6 +89,14 @@ impl Default for WorldModel {
 }
 
 impl WorldModel {
+    pub fn mark_radio_incomplete(&mut self) -> bool {
+        let changed = self.radio_history.mark_incomplete();
+        if changed {
+            self.bump_revision();
+        }
+        changed
+    }
+
     pub fn set_active_tx_receiver(&mut self, active_tx_rx: watch::Receiver<ActiveTx>) {
         self.active_tx_rx = active_tx_rx;
         self.active_tx = *self.active_tx_rx.borrow();
@@ -398,9 +408,14 @@ impl WorldModel {
         self.current_aircraft_id = None;
         if mission_changed {
             self.mission_reference = Default::default();
+            self.prune_radio_transcripts();
             if let (Some(id), Some(comms)) = (self.comms_mission_id.take(), self.comms.as_ref()) {
-                self.historical_transcripts
-                    .insert(id, comms.transcripts.clone());
+                let transcripts = comms
+                    .transcripts
+                    .recovery_snapshot(&self.radio_history, &id);
+                if !transcripts.is_empty() {
+                    self.historical_transcripts.insert(id, transcripts);
+                }
             }
             self.comms = None;
         } else if let Some(comms) = &mut self.comms {
@@ -420,12 +435,24 @@ impl WorldModel {
         self.bump_revision();
     }
 
+    /// Call after each capture, including unassociated legacy captures.
+    pub fn prune_radio_transcripts(&mut self) {
+        self.historical_transcripts.retain(|mission, transcripts| {
+            transcripts.prune_radio(&self.radio_history, mission);
+            !transcripts.is_empty()
+        });
+    }
+
     pub fn restore_mission_transcripts(&mut self) {
         let Some(id) = self.context.lifecycle.mission_id.clone() else {
             return;
         };
         if self.comms.is_none() {
-            let transcripts = self.historical_transcripts.remove(&id).unwrap_or_default();
+            let transcripts = self
+                .historical_transcripts
+                .remove(&id)
+                .map(|saved| saved.restore(&self.radio_history, &id))
+                .unwrap_or_default();
             self.comms = Some(CommsState {
                 transcripts,
                 ..Default::default()
@@ -505,6 +532,182 @@ mod tests {
     use super::*;
     use kiki_core::context::FlightPhase;
     use tokio::sync::mpsc;
+
+    #[test]
+    fn same_mission_recovery_preserves_newer_discussion_in_full_mixed_transcripts() {
+        check_full_mixed_transcript_recovery(false);
+    }
+
+    #[test]
+    fn retained_discussion_with_prelock_timestamp_survives_recovery() {
+        check_full_mixed_transcript_recovery(true);
+    }
+
+    #[test]
+    fn archived_radio_only_manifests_are_pruned_to_live_ledger_without_dropping_discussion() {
+        use kiki_core::transcript::{
+            radio::{Communicator, RadioCapture},
+            TranscriptCategory, TranscriptEntry,
+        };
+        let mut model = WorldModel::default();
+        let mut first_mission = String::new();
+        for i in 0..502 {
+            model.context.active(&format!("session-{i}"), Some("pilot"));
+            model.restore_mission_transcripts();
+            let mission = model.context.lifecycle.mission_id.clone().unwrap();
+            if i == 0 {
+                first_mission = mission.clone();
+            }
+            let sequence = model
+                .radio_history
+                .capture(
+                    "core",
+                    RadioCapture {
+                        mission_id: Some(mission),
+                        player_revision: None,
+                        sender: Communicator::vaicom(12),
+                        receiver: Communicator::vaicom(0),
+                        upstream_event_id: None,
+                        text: "radio".into(),
+                    },
+                )
+                .capture_sequence;
+            model.prune_radio_transcripts();
+            let entry = TranscriptEntry {
+                text: "radio".into(),
+                speaker: Some("12".into()),
+                category: TranscriptCategory::InGame,
+                timestamp: 1,
+                is_final: Some(true),
+                confidence: None,
+                recipient_class: None,
+                session_id: None,
+                intent_id: None,
+            };
+            let transcripts = &mut model.comms.as_mut().unwrap().transcripts;
+            transcripts.push_radio(entry.clone(), sequence);
+            if i == 0 {
+                transcripts.push(TranscriptEntry {
+                    text: "discussion".into(),
+                    category: TranscriptCategory::Rio,
+                    ..entry
+                });
+            }
+            model.withdraw_context(true);
+            assert!(model.historical_transcripts.len() <= 501);
+        }
+        // The first archive remains solely because of its nonradio discussion;
+        // the next radio-only archive was removed when its capture was evicted.
+        assert_eq!(model.historical_transcripts.len(), 501);
+        let first = model
+            .historical_transcripts
+            .remove(&first_mission)
+            .unwrap()
+            .restore(&model.radio_history, &first_mission);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first.entries()[0].text, "discussion");
+    }
+
+    fn check_full_mixed_transcript_recovery(prelock_timestamp: bool) {
+        use kiki_core::transcript::{
+            radio::{Communicator, RadioCapture},
+            TranscriptCategory, TranscriptEntry,
+        };
+        let mut model = WorldModel::default();
+        model.context.active("same-session", Some("pilot"));
+        model.restore_mission_transcripts();
+        let mission = model.context.lifecycle.mission_id.clone().unwrap();
+        let instance = model.context.lifecycle.core_instance_id.clone();
+        for i in 0..500 {
+            let sequence = model
+                .radio_history
+                .capture(
+                    &instance,
+                    RadioCapture {
+                        mission_id: Some(mission.clone()),
+                        player_revision: None,
+                        sender: Communicator::vaicom(12),
+                        receiver: Communicator::vaicom(0),
+                        upstream_event_id: Some("7".into()),
+                        text: format!("radio-{i}"),
+                    },
+                )
+                .capture_sequence;
+            model.comms.as_mut().unwrap().transcripts.push_radio(
+                TranscriptEntry {
+                    text: format!("radio-{i}"),
+                    speaker: Some("12".into()),
+                    category: TranscriptCategory::InGame,
+                    timestamp: 100 + i,
+                    is_final: Some(true),
+                    confidence: None,
+                    recipient_class: None,
+                    session_id: None,
+                    intent_id: None,
+                },
+                sequence,
+            );
+        }
+        // Rio ingress timestamps before taking the model lock, so an entry
+        // appended later can have an earlier timestamp than intervening radio.
+        let discussion_timestamp = if prelock_timestamp { 0 } else { 1000 };
+        let comms = model.comms.as_mut().unwrap();
+        comms.transcripts.push(TranscriptEntry {
+            text: "newer conversation must survive recovery".into(),
+            speaker: Some("Rio".into()),
+            category: TranscriptCategory::Rio,
+            timestamp: discussion_timestamp,
+            is_final: Some(true),
+            confidence: None,
+            recipient_class: None,
+            session_id: None,
+            intent_id: None,
+        });
+        let before: Vec<_> = comms
+            .transcripts
+            .entries()
+            .iter()
+            .map(|entry| entry.text.clone())
+            .collect();
+        assert_eq!(before.len(), 500);
+        assert_eq!(
+            before.last().unwrap(),
+            "newer conversation must survive recovery"
+        );
+        model
+            .context
+            .unknown(kiki_core::mission_context::LifecycleReason::SourceLost);
+        model.withdraw_context(true);
+        model.context.active("same-session", Some("pilot"));
+        assert_eq!(
+            model.context.lifecycle.mission_id.as_deref(),
+            Some(mission.as_str())
+        );
+        model.restore_mission_transcripts();
+        let after: Vec<_> = model
+            .comms
+            .as_ref()
+            .unwrap()
+            .transcripts
+            .entries()
+            .iter()
+            .map(|entry| entry.text.clone())
+            .collect();
+        assert_eq!(after.len(), before.len());
+        assert!(after
+            .iter()
+            .any(|text| text == "newer conversation must survive recovery"));
+        let radio_before: Vec<_> = before
+            .iter()
+            .filter(|text| text.starts_with("radio-"))
+            .collect();
+        let radio_after: Vec<_> = after
+            .iter()
+            .filter(|text| text.starts_with("radio-"))
+            .collect();
+        assert_eq!(radio_after, radio_before);
+        assert_eq!(after, before);
+    }
 
     fn ownship_sample() -> LuaSnapshot {
         LuaSnapshot {

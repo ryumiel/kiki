@@ -38,6 +38,11 @@ is reconciled with observed slot/coalition authorization in `world_model/`,
 independently of cockpit validity. The legacy briefing response remains a
 compatibility surface and supplies no version-1 freshness authority.
 
+Radio history and replay are implemented by `kiki-core::transcript::radio` and
+the authenticated Core HTTP/context-event paths. Their production tests validate
+records and responses against these existing definitions; no separate radio
+schema or reinterpretation of `transcripts-response.schema.json` is introduced.
+
 [`dcs-producer.schema.json`](dcs-producer.schema.json) owns the version-1
 Export bridge handshake, producer envelope and owner registration/control
 shapes. Its `kiki-dcs-identifier` format is a required assertion of the
