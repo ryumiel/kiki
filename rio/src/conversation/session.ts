@@ -3,6 +3,7 @@ import type { Binding, ContextSnapshot } from "../contracts/generated-types";
 import type { InternalToolResponse } from "../coordinator/coordinator";
 import { playerMatches } from "../core/context";
 import { ReadOnlyTurn } from "../core/context-query";
+import { qualifyRadioResult } from "../core/radio-context";
 import { encodeNativeClient } from "../transport/native-client";
 import type { ConversationMode } from "../transport/native-source";
 import {
@@ -225,21 +226,22 @@ export class ConversationSession {
     const turn = this.readOnlyTurn;
     if (!turn || this.mode !== "dcs" || !authorized()) return null;
     const qualify = this.readOnlyQueries?.qualify;
+    const qualifyResult = (
+      result: import("../contracts/generated-types").QueryResult,
+    ) => {
+      const latest = this.readOnlyQueries?.snapshot() ?? null;
+      if (proposal.name === "query_cockpit")
+        return qualifyCockpitResult(result, turn.snapshot, latest);
+      if (proposal.name === "query_radio_history")
+        return qualifyRadioResult(result, latest);
+      return qualify ? qualify(proposal, result) : result;
+    };
     const result = await turn.query(
       proposal.callId,
       readOnlyQuery(proposal, turn.snapshot),
       authorized,
       { name: proposal.name, arguments: proposal.arguments },
-      proposal.name === "query_cockpit"
-        ? (result) =>
-            qualifyCockpitResult(
-              result,
-              turn.snapshot,
-              this.readOnlyQueries?.snapshot() ?? null,
-            )
-        : qualify
-          ? (result) => qualify(proposal, result)
-          : undefined,
+      qualifyResult,
     );
     if (!result || this.readOnlyTurn !== turn || !authorized()) return null;
     if (result.error === "binding_changed") {

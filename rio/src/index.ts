@@ -4,6 +4,7 @@ import { PcmOutput, pcmPrebufferMs } from "./conversation/pcm-output";
 import { ConversationSession } from "./conversation/session";
 import { RioCoordinator } from "./coordinator/coordinator";
 import { ContextQueryClient } from "./core/context-query";
+import { RadioContext } from "./core/radio-context";
 import { buildStateContextPrompt, CoreStateClient } from "./core/state-client";
 import { createLogger } from "./logging";
 import { resolveAppPaths } from "./paths";
@@ -33,6 +34,10 @@ const stateClient =
   composition.mode === "dcs"
     ? new CoreStateClient(process.env.CORE_HTTP_URL ?? "http://127.0.0.1:7201")
     : null;
+const contextClient = stateClient
+  ? new ContextQueryClient(process.env.CORE_HTTP_URL ?? "http://127.0.0.1:7201")
+  : null;
+const radioContext = contextClient ? new RadioContext(contextClient) : null;
 let provider =
   cloudSource === "legacy" ? configuredProvider(composition) : null;
 let gateway: NativeGateway | null = null;
@@ -120,10 +125,15 @@ const conversation = new ConversationSession(
   composition.mode,
   () =>
     stateClient
-      ? buildStateContextPrompt(stateClient.getState(), {
-          synchronized: stateClient.isSynchronized(),
-          capabilities: coordinator?.getCapabilityHints(),
-        })
+      ? [
+          buildStateContextPrompt(stateClient.getState(), {
+            synchronized: stateClient.isSynchronized(),
+            capabilities: coordinator?.getCapabilityHints(),
+          }),
+          radioContext?.prompt(),
+        ]
+          .filter(Boolean)
+          .join("\n\n")
       : "",
   () => {
     const context = stateClient?.getState()?.context;
@@ -133,11 +143,9 @@ const conversation = new ConversationSession(
       ? context.binding
       : null;
   },
-  stateClient
+  stateClient && contextClient
     ? {
-        transport: new ContextQueryClient(
-          process.env.CORE_HTTP_URL ?? "http://127.0.0.1:7201",
-        ),
+        transport: contextClient,
         snapshot: () =>
           stateClient.isSynchronized()
             ? (stateClient.getState().context ?? null)
@@ -185,8 +193,23 @@ coordinator?.onFatalLatch((reason) => {
 });
 stateClient?.onStateChanged(() => {
   const context = stateClient.getState().context;
+  radioContext?.update(context ?? null);
   if (context) conversation.updateLifecycle(context);
   gateway?.refreshStatus("core_changed");
+});
+stateClient?.onConnectionChanged((connected) =>
+  radioContext?.setConnected(connected),
+);
+stateClient?.onFrame((frame) => {
+  if (frame.type === "event" && frame.payload.kind === "context_event") {
+    const { kind: _kind, observed_at: _observed, ...event } = frame.payload;
+    radioContext?.receive(event);
+  } else if (
+    frame.type === "status" &&
+    frame.payload.kind === "resync_required"
+  ) {
+    radioContext?.resynchronize();
+  }
 });
 
 let audioServer: ReturnType<typeof startAudioServer> | null = null;

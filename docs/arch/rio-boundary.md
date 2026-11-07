@@ -32,6 +32,17 @@ Rio query client and turn object serve both ordinary and native conversations,
 separately from action dispatch. Additional query families reuse those bounds
 and cancellation semantics instead of creating independent admission owners.
 
+Captured traffic uses that same client/turn path for model history queries.
+Rio's [radio consumer](../../rio/src/core/radio-context.ts) keeps only a bounded
+live mirror, synchronizes it using Core's replay/monotonic anchors and selects
+qualified relevant text for a submitted turn. Core remains the only history,
+mission association and cursor authority. Rio never resolves uncertain audience
+from newer cockpit data or treats captured text as heard audio, clearance or
+moving-world state. Sync work is independent of the model query budget and
+cannot cause speech. The [interaction model](../specs/interaction-model.md#relevant-captured-traffic)
+owns behavior and the [IPC protocol](../ipc/core-rio.md#captured-radio-history-and-replay)
+owns replay/coverage limits.
+
 ## Conversation and media providers
 
 The implemented [conversation provider boundary](../../rio/src/conversation/provider.ts)

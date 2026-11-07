@@ -74,6 +74,35 @@ scales raw telemetry or infers system operation from a selected switch. Protocol
 bounds and local IPC measurement procedure are owned by
 [Core–Rio IPC](../docs/ipc/core-rio.md#detailed-cockpit-reads).
 
+### Captured radio consumer
+
+[`core/radio-context.ts`](src/core/radio-context.ts) owns a disposable bounded
+mirror and replay handoff over Core's existing context stream and authenticated
+HTTP client. Core retains the only history ledger and cursor authority. The
+consumer subscribes before syncing, drains pinned ascending replay and merges
+live records above its watermark by record ID. Both snapshot and radio event
+positions participate in gap detection. Connection, mission and Core-instance
+changes revoke pending work; seat changes retain mission records and original
+addressing. Buffer overflow or expired pages recover with explicit gaps.
+
+Each accepted page anchors capture age to Core's evaluation time and local
+request-start time. New live events schedule coalesced synchronization, outside
+the model's shared query budget. Compact selection reads only already anchored
+records synchronously at submission, so it never waits for that transport.
+The production DCS state reader appends the radio section separately from the
+cockpit baseline, shared by ordinary and native conversations. General and
+Training construct neither the consumer nor its HTTP client.
+
+The [tool mapping](src/conversation/read-only-tools.ts) sends history lookups
+through the same `ReadOnlyTurn` as cockpit reads. Radio qualification runs before
+the original result is cached, preserving cancellation and sibling-domain
+qualifiers. Known source loss adds last-recorded coverage without turning old
+text into current clearance. There is no capture-triggered provider call,
+speech or interruption. The [behavior owner](../docs/specs/interaction-model.md#relevant-captured-traffic)
+defines relevance, audience and prompt bounds; the
+[IPC owner](../docs/ipc/core-rio.md#captured-radio-history-and-replay) defines
+sync timing, cursor and coverage semantics.
+
 ## Provider and media boundary
 
 General reuses `ConversationSession`, the native gateway and the OpenAI or

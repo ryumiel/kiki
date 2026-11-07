@@ -20,6 +20,145 @@ const success = {
 };
 const sessions: ConversationSession[] = [];
 
+it("radio history shares cockpit admission/cache, defaults current scope and preserves explicit filters", async () => {
+  const provider = new DeterministicProvider(false);
+  vi.spyOn(provider, "submitTurn").mockImplementation(() => {});
+  const snap = lifecycle();
+  const query = vi.fn(
+    async (request: import("../contracts/generated-types").QueryRequest) => ({
+      version: 1 as const,
+      call_id: request.call_id,
+      binding: snap.binding,
+      observation_id: "core:1",
+      status: "no_match" as const,
+      error: null,
+      data:
+        request.query.kind === "radio"
+          ? {
+              kind: "radio" as const,
+              core_instance_id: "core",
+              records: [],
+              high_watermark: 1,
+              oldest_retained_sequence: null,
+              evaluated_mono_ms: 10,
+              coverage: [],
+            }
+          : null,
+      limitations: [],
+      omitted_count: 0,
+      next_cursor: null,
+    }),
+  );
+  const session = new ConversationSession(
+    { sendToolRequest: vi.fn() },
+    {},
+    10000,
+    "dcs",
+    () => "captured state",
+    () => snap.binding,
+    { transport: { query }, snapshot: () => snap },
+  );
+  sessions.push(session);
+  session.updateLifecycle(snap);
+  await session.replace(provider);
+  session.submitText("last traffic?");
+  expect(
+    provider.configuration?.tools.some((t) => t.name === "query_radio_history"),
+  ).toBe(true);
+  const radio = { callId: "radio", name: "query_radio_history", arguments: {} };
+  const first = await provider.propose(radio);
+  expect(query.mock.calls[0][0].query).toEqual({
+    kind: "radio",
+    scope: { current: true },
+    sender_id: null,
+    receiver_id: null,
+    after_sequence: null,
+    before_sequence: null,
+    cursor: null,
+  });
+  expect(first?.output).toContain("No match does not mean no transmission");
+  expect(await provider.propose(radio)).toEqual(first);
+  const filters = {
+    scope: { mission_id: "earlier-mission" },
+    sender_id: "vaicom:10",
+    receiver_id: "vaicom:20",
+    after_sequence: 2,
+    before_sequence: 30,
+    cursor: "pinned",
+  };
+  await provider.propose({ ...radio, callId: "filtered", arguments: filters });
+  expect(query.mock.calls[1][0].query).toEqual({ kind: "radio", ...filters });
+  const invalid = await provider.propose({
+    ...radio,
+    callId: "invalid",
+    arguments: { order: "ascending" },
+  });
+  expect(JSON.parse(invalid!.output).error).toBe("invalid_request");
+  const fourth = await provider.propose({
+    callId: "cockpit",
+    name: "query_cockpit",
+    arguments: { select: { systems: ["radar"] } },
+  });
+  expect(JSON.parse(fourth!.output).error).toBe("budget_exceeded");
+  expect(query).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  "seat",
+  "mission",
+])("cancels radio history during observed %s changes without accepting late results", async (change) => {
+  const provider = new DeterministicProvider(false);
+  vi.spyOn(provider, "submitTurn").mockImplementation(() => {});
+  let snap = lifecycle();
+  let complete!: (
+    value: import("../contracts/generated-types").QueryResult,
+  ) => void;
+  const query = vi.fn(
+    () =>
+      new Promise<import("../contracts/generated-types").QueryResult>(
+        (resolve) => {
+          complete = resolve;
+        },
+      ),
+  );
+  const session = new ConversationSession(
+    { sendToolRequest: vi.fn() },
+    {},
+    10000,
+    "dcs",
+    undefined,
+    () => snap.binding,
+    { transport: { query }, snapshot: () => snap },
+  );
+  sessions.push(session);
+  session.updateLifecycle(snap);
+  await session.replace(provider);
+  session.submitText("traffic?");
+  const pending = provider.propose({
+    callId: "history",
+    name: "query_radio_history",
+    arguments: {},
+  });
+  await Promise.resolve();
+  const old = snap;
+  snap = lifecycle(2, change === "mission" ? 2 : 1);
+  session.updateLifecycle(snap);
+  expect(await pending).toBeNull();
+  complete({
+    version: 1,
+    call_id: "history",
+    binding: old.binding,
+    observation_id: "old",
+    status: "no_match",
+    error: null,
+    data: null,
+    limitations: [],
+    omitted_count: 0,
+    next_cursor: null,
+  });
+  expect(await pending).toBeNull();
+});
+
 it.each([
   "source",
   "profile",
