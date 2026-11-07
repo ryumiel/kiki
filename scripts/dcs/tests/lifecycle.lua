@@ -3,6 +3,7 @@
 local jsonPath = assert(os.getenv('KIKI_TEST_JSON_LIBRARY'), 'Set KIKI_TEST_JSON_LIBRARY to DCS Scripts/JSON.lua')
 local DcsJSON = assert(loadfile(jsonPath))()
 local failures, passed = 0, 0
+local navigationWire = {}
 local function test(name, fn)
     local ok, err = pcall(fn)
     if ok then passed = passed + 1; print('PASS ' .. name)
@@ -519,6 +520,38 @@ end
 local coreHello = '{"protocol":1,"role":"core","challenge":"core-nonce","producer_id":null,"stream_id":null}\n'
 local panelHello = '{"protocol":1,"role":"radio_panel","challenge":"panel-nonce","producer_id":"panel","stream_id":"stream"}\n'
 
+test('navigation route diagnostics are opt-in, permission-gated and do not invent cockpit labels', function()
+    for _, tracing in ipairs({false, true}) do
+        local h = exportBridge(nil, tracing)
+        local routeCalls = 0
+        h.env.LoIsOwnshipExportAllowed = function() return true end
+        h.env.LoGetRoute = function()
+            routeCalls = routeCalls + 1
+            return {goto_point = 2, route = {{this_point_num = 2, point_action = 'Turning Point',
+                world_point = {x = 123, y = 456, z = -789}}}}
+        end
+        h.env.LoLoCoordinatesToGeoCoordinates = function(x, z)
+            eq(x, 123); eq(z, -789)
+            return {latitude = 36.2, longitude = -115.0}
+        end
+        local peer = h:peer(coreHello)
+        h:frame()
+        eq(routeCalls, tracing and 1 or 0)
+        if tracing then
+            local logs = table.concat(h.logs, '\n')
+            assert(logs:find('navigation_point number=2', 1, true))
+            assert(logs:find('latitude_deg=36.2', 1, true))
+            assert(not logs:find('WAY PT', 1, true))
+            h.env.LoIsOwnshipExportAllowed = function() return false end
+            h.wall = h.wall + 3; h:frame()
+            eq(routeCalls, 1)
+            assert(table.concat(h.logs, '\n'):find('navigation_route status=restricted', 1, true))
+        end
+        assert(not table.concat(peer.writes):find('"kind":"references"', 1, true))
+        h.env.LuaExportStop(); h:closed()
+    end
+end)
+
 test('ownship capture uses DCS conversion and independently withdraws unavailable accessors', function()
     local h = exportBridge()
     local peer = h:peer(coreHello)
@@ -951,9 +984,11 @@ test('nonempty panel frames survive partial sends and actual Export admission', 
     local wire = table.concat(lines)
     local count = 0
     for line in wire:gmatch('[^\n]+') do
-        local payload = DcsJSON:decode(line).payload
-        count = count + 1
-        if payload.cid == 5 then eq(payload.availablerecipients.ATC[1].id_, 42) end
+        local frame = DcsJSON:decode(line)
+        if frame.kind == 'state' then
+            count = count + 1
+            if frame.payload.cid == 5 then eq(frame.payload.availablerecipients.ATC[1].id_, 42) end
+        end
     end
     eq(count, 11); assert(not state.closed)
     h.env.vaicom.init.stop(); h:closed()
@@ -965,6 +1000,7 @@ test('nonempty panel frames survive partial sends and actual Export admission', 
     local admitted = 0
     for line in wire:gmatch('[^\n]+') do
         local frame = DcsJSON:decode(line)
+        if frame.kind == 'state' then
         frame.registration_id = wireField(peer, 'registration_id')
         frame.epoch = wireField(peer, 'epoch'); frame.player_epoch = wireField(peer, 'player_epoch')
         frame.stream_id = 'stream'
@@ -973,6 +1009,7 @@ test('nonempty panel frames survive partial sends and actual Export admission', 
         while #peer.inputs > 0 and not peer.closed do owner:frame() end
         assert(not peer.closed, 'production panel frame rejected at cid ' .. frame.payload.cid)
         admitted = admitted + 1
+        end
     end
     eq(admitted, 11)
     local relayed = table.concat(core.writes)
@@ -1119,5 +1156,159 @@ test('Export still rejects malformed UTF8 arriving from an unsanitized peer', fu
     owner.env.LuaExportStop(); owner:closed()
 end)
 
+test('panel navigation probe uses own coalition and actual terrain conversion only while permitted', function()
+    local h = panelBridgeHarness()
+    h.trace = true
+    local bullseyeCalls, terrainCalls = 0, 0
+    h.env.data.pUnit.getCoalition = function() return 2 end
+    h.env.coalition.getMainRefPoint = function(side)
+        eq(side, 2); bullseyeCalls = bullseyeCalls + 1
+        return {x = 123, y = 0, z = -789}
+    end
+    h.env.Export.LoLoCoordinatesToGeoCoordinates = function(x, z)
+        eq(x, 123); eq(z, -789)
+        return {latitude = 36.2, longitude = -115.0}
+    end
+    local previousRequire = h.env.require
+    h.env.require = function(name)
+        if name == 'terrain' then return {
+            GetTerrainConfig = function(key)
+                eq(key, 'Airdromes'); terrainCalls = terrainCalls + 1
+                return {[1] = {reference_point = {x = 12, y = 34}}}
+            end,
+            convertMetersToLatLon = function(x, y) eq(x, 12); eq(y, 34); return 41.0, 44.0 end
+        } end
+        return previousRequire(name)
+    end
+    loadPanel(h); startPanel(h)
+    eq(bullseyeCalls, 1); eq(terrainCalls, 1)
+    local logs = table.concat(h.logs, '\n')
+    assert(logs:find('navigation_bullseye status=observed side=2', 1, true))
+    assert(logs:find('navigation_airfield id=1 x=12 y=34 latitude_deg=41', 1, true))
+    h.env.Export.LoIsOwnshipExportAllowed = function() return false end
+    h.wall = h.wall + 3; h:tick()
+    eq(bullseyeCalls, 1); eq(terrainCalls, 1)
+    h.env.vaicom.init.stop(); h:closed()
+end)
+
+local function referenceMessages(peer)
+    local messages = {}
+    for line in table.concat(peer.writes):gmatch('[^\n]+') do
+        if line:find('"kind":"references"', 1, true) then
+            assert(#line + 1 <= 65536)
+            messages[#messages + 1] = {frame = DcsJSON:decode(line), wire = line}
+        end
+    end
+    return messages
+end
+
+test('route publication is explicitly unavailable even when raw candidates exist', function()
+    local h = exportBridge()
+    h.env.LoGetRoute = function() return {route = {{this_point_num = 1}}} end
+    local core = h:peer(activeCoreHello); h:frame(); h:frame()
+    local rows = referenceMessages(core)
+    eq(#rows, 1)
+    local frame = rows[1].frame
+    eq(frame.payload.source, 'ownship_route'); eq(frame.payload.available, false)
+    eq(#frame.payload.references, 0); eq(frame.payload.omitted_count, 0)
+    assert(frame.player_epoch); assert(rows[1].wire:find('"frame_id":null', 1, true))
+    assert(frame.payload.limitations[1]:find('unqualified', 1, true))
+    navigationWire[#navigationWire + 1] = rows[1].wire
+    h.env.LuaExportStop(); h:closed()
+end)
+
+test('panel references use actual own-coalition and terrain coordinates with strict nullable altitude', function()
+    local h, state = registeredPanel(false)
+    h:tick()
+    state.writes = {}
+    local bullCalls, fieldCalls = 0, 0
+    h.env.data.pUnit.getCoalition = function() return 2 end
+    h.env.coalition.getMainRefPoint = function(side)
+        eq(side, 2); bullCalls = bullCalls + 1; return {x = 123, z = -789}
+    end
+    h.env.Export.LoLoCoordinatesToGeoCoordinates = function(x, z)
+        eq(x, 123); eq(z, -789); return {latitude = 36.2, longitude = -115.0}
+    end
+    local previousRequire = h.env.require
+    h.env.require = function(name)
+        if name == 'terrain' then return {
+            GetTerrainConfig = function(key)
+                eq(key, 'Airdromes'); fieldCalls = fieldCalls + 1
+                return {[12] = {names = {en = 'Field "A"'}, reference_point = {x = 12, y = 34}},
+                    [13] = {reference_point = {x = 13, y = 34}},
+                    [14] = {display_name = string.char(233), reference_point = {x = 14, y = 34}}}
+            end,
+            convertMetersToLatLon = function(x, y) eq(y, 34); return x == 13 and 91 or 36.25, -115.13 end,
+        } end
+        return previousRequire(name)
+    end
+    h.wall = h.wall + 3; h:tick(); h:tick()
+    local rows = referenceMessages(state); eq(#rows, 2)
+    local bull, fields = rows[1].frame.payload, rows[2].frame.payload
+    eq(bull.source, 'own_coalition_bullseye'); eq(bull.available, true)
+    eq(bull.references[1].id, 'bullseye:2'); eq(bull.references[1].position.latitude_deg, 36.2)
+    eq(fields.source, 'terrain_airfield'); eq(fields.available, true)
+    eq(#fields.references, 2); eq(fields.omitted_count, 1)
+    eq(fields.references[1].id, 'airfield:12'); eq(fields.references[1].label, 'Field "A"')
+    eq(fields.references[1].position.longitude_deg, -115.13)
+    eq(fields.references[2].label, string.char(239, 191, 189))
+    for _, row in ipairs(rows) do
+        assert(row.wire:find('"altitude_m":null', 1, true)); assert(row.wire:find('"frame_id":null', 1, true))
+        navigationWire[#navigationWire + 1] = row.wire
+    end
+    h:tick(); eq(bullCalls, 1); eq(fieldCalls, 1)
+    h.env.Export.LoIsOwnshipExportAllowed = function() return false end
+    state.writes = {}; h.wall = h.wall + 3; h:tick(); h:tick()
+    local restricted = referenceMessages(state); eq(#restricted, 0)
+    assert(state.closed, 'permission loss must revoke the cockpit producer before more references')
+    eq(bullCalls, 1); eq(fieldCalls, 1)
+    h.env.vaicom.init.stop(); h:closed()
+end)
+
+test('airfield publications bound scan and escaped wire bytes without inventing omitted coordinates', function()
+    local h, state = registeredPanel(false); h:tick(); state.writes = {}
+    local fields = {}
+    for i = 1, 140 do fields[i] = {display_name = string.rep('"', 128), reference_point = {x = i, y = 1}} end
+    local calls, previousRequire = 0, h.env.require
+    h.env.require = function(name)
+        if name == 'terrain' then return {GetTerrainConfig = function() return fields end,
+            convertMetersToLatLon = function() calls = calls + 1; return 36.2, -115.0 end} end
+        return previousRequire(name)
+    end
+    h.wall = h.wall + 3; h:tick(); h:tick()
+    local rows = referenceMessages(state); eq(#rows, 2)
+    local payload = rows[2].frame.payload
+    assert(payload.available); assert(calls <= 128); assert(#payload.references <= 128)
+    assert(payload.omitted_count > 1, 'escaped byte cap should omit additional complete rows')
+    assert(#rows[2].wire < 49000)
+    assert(payload.limitations[2]:find('lower bound', 1, true))
+    h.env.vaicom.init.stop(); h:closed()
+end)
+
+test('Export relays reference captures only on the exact issued state tuple and null frame', function()
+    for _, producer in ipairs({'kiki_panel_state', 'kiki_panel_radio'}) do
+        local h = exportBridge(); local core = h:peer(activeCoreHello)
+        local peer = h:peer(producer == 'kiki_panel_state' and stateHello or radioHello); h:frame()
+        local bytes = '{"protocol":1,"producer_id":"' .. producer .. '","registration_id":"' .. wireField(peer, 'registration_id')
+            .. '","epoch":"' .. wireField(peer, 'epoch') .. '","stream_id":"stream","sequence":1,"player_epoch":'
+            .. (producer == 'kiki_panel_state' and '"' .. wireField(peer, 'player_epoch') .. '"' or 'null')
+            .. ',"frame_id":null,"kind":"references","payload":{"source":"terrain_airfield","available":false,"references":[],"omitted_count":0,"limitations":[]}}\n'
+        peer.inputs = {bytes}; h:frame(); h:frame()
+        eq(not peer.closed, producer == 'kiki_panel_state')
+        if not peer.closed then
+            assert(table.concat(core.writes):find(bytes, 1, true))
+            peer.inputs = {bytes:gsub('"frame_id":null', '"frame_id":"bad"')}; h:frame(); assert(peer.closed)
+        end
+        h.env.LuaExportStop(); h:closed()
+    end
+end)
+
+-- Optional local interop evidence: these bytes come from production serializers
+-- using the actual native JSON codec, for independent Rust boundary replay.
+local navigationPath = os.getenv('KIKI_NAV_PUBLICATION_WIRE')
+if navigationPath and failures == 0 then
+    local file = assert(io.open(navigationPath, 'wb'))
+    file:write(table.concat(navigationWire, '\n') .. '\n'); file:close()
+end
 print(string.format('%d passed; %d failed', passed, failures))
 os.exit(failures == 0 and 0 or 1)

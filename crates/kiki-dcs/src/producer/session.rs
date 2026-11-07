@@ -16,6 +16,7 @@ pub enum CapturePayload {
     Telemetry(Box<TelemetryPayload>),
     Radio(Box<RadioEvent>),
     State(Box<VaicomState>),
+    References(Box<kiki_core::navigation::ReferencePublication>),
 }
 
 /// Internal adapter events for the downstream lifecycle reducer. They are not
@@ -104,6 +105,7 @@ struct Stream {
     window: Window,
     latest_frame: Option<u64>,
     frame: Option<Frame>,
+    latest_references: HashMap<kiki_core::navigation::ReferenceSource, u64>,
 }
 
 pub struct ProducerSession {
@@ -199,6 +201,23 @@ impl ProducerSession {
         }
         let payload = serde_json::Value::Object(envelope.payload.clone());
         let decoded = match envelope.kind {
+            ProducerKind::References => {
+                let publication = kiki_core::navigation::ReferencePublication::decode(payload)
+                    .ok_or(DcsError::ProducerField {
+                        field: "reference publication",
+                    })?;
+                if stream
+                    .latest_references
+                    .get(&publication.source)
+                    .is_some_and(|latest| envelope.sequence <= *latest)
+                {
+                    return Ok(None);
+                }
+                stream
+                    .latest_references
+                    .insert(publication.source, envelope.sequence);
+                CapturePayload::References(Box::new(publication))
+            }
             ProducerKind::Radio => {
                 let radio: RadioEvent = serde_json::from_value(payload)?;
                 if !radio.domsg {
@@ -253,8 +272,6 @@ impl ProducerSession {
                 stream.frame = None;
                 CapturePayload::State(Box::new(state))
             }
-            // References currently travel in the validated panel state chunks;
-            // a future standalone payload needs its owning kind-specific codec.
             _ => {
                 return Err(DcsError::ProducerField {
                     field: "capture payload kind",

@@ -366,6 +366,25 @@
               }
             }
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "references"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "frame_id": {
+                "type": "null"
+              },
+              "payload": {
+                "$ref": "#/definitions/reference_publication"
+              }
+            }
+          }
         }
       ]
     },
@@ -435,6 +454,86 @@
       },
       "required": ["protocol", "owner_control_sequence", "update"],
       "additionalProperties": false
+    },
+    "reference_input": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "urn:kiki:context#/$defs/reference/properties/id"
+        },
+        "label": {
+          "$ref": "urn:kiki:context#/$defs/reference/properties/label"
+        },
+        "kind": {
+          "$ref": "urn:kiki:context#/$defs/reference/properties/kind"
+        },
+        "position": {
+          "$ref": "urn:kiki:context#/$defs/reference/properties/position"
+        },
+        "meaning": {
+          "$ref": "urn:kiki:context#/$defs/reference/properties/meaning"
+        }
+      },
+      "required": ["id", "label", "kind", "position", "meaning"]
+    },
+    "reference_publication": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "One complete source-family replacement under the existing issued player registration. Source/kind/meaning compatibility, unique source-prefixed IDs and UTF-8 limits are also enforced by the codec. Core issues reference_revision.",
+      "properties": {
+        "source": {
+          "$ref": "urn:kiki:context#/$defs/reference/properties/provenance"
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "references": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "$ref": "#/definitions/reference_input"
+          }
+        },
+        "omitted_count": {
+          "$ref": "#/definitions/counter"
+        },
+        "limitations": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/definitions/identifier"
+          }
+        }
+      },
+      "required": [
+        "source",
+        "available",
+        "references",
+        "omitted_count",
+        "limitations"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "available": {
+                "const": false
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "references": {
+                "maxItems": 0
+              },
+              "omitted_count": {
+                "const": 0
+              }
+            }
+          }
+        }
+      ]
     }
   }
 }

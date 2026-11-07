@@ -100,6 +100,50 @@ restore them. The telemetry fields `lua.ownship_position` and
 `heading_rad` retains its unverified reference. Heading is not track, and this
 query does not calculate coordinate-derived or magnetic bearings.
 
+### Fixed references and relative geometry
+
+The navigation selectors in the [context schema](../../contracts/context.schema.json#/$defs/navigationQuery)
+share the existing bounded query envelope. Reference reads require the current
+mission Binding; relative geometry additionally requires the full current player
+Binding and fresh ownship position. Empty reference IDs select the first sixteen
+stable IDs. Explicit selections use only those IDs; missing rows and unsupported
+source/point subsets remain qualified. Whole rows fit within the shared result
+byte cap, with omitted counts; no navigation cursor is issued.
+
+The atomic context snapshot includes availability for the reference source families
+using their provenance identifiers. These source observations are independent of
+high-rate ownship telemetry: a missing ownship position does not hide a fresh fixed
+reference. Relative geometry still requires the separate fresh ownship input.
+
+The [producer reference publication](../../contracts/dcs-producer.schema.json#/definitions/reference_publication)
+is a complete replacement of one source family. Core validates shape, source/row
+semantics and issued capture association before storage, and rejects older committed
+source snapshots even within the sequence deduplication window. Core adds provenance
+and reference revision. Source revocation or three seconds without a fresh source
+publication hides that source. An inaccessible source is distinct from an available
+empty source. No legacy telemetry or mission-file fallback restores it.
+
+Selected route/bullseye data stays hidden after a player change until fresh
+associated slot/coalition evidence and source capture qualify it. Same-slot seat
+recovery preserves identical reference content/revision. A changed or unknown slot
+withdraws the old selected source content; mission replacement clears it. Terrain
+reference geography does not become runway, landing-availability or friendliness
+information. Fixed planned carrier/target points are never moving-object positions.
+
+Geometry is horizontal great-circle distance using spherical Earth radius
+6,371,008.8 m and 1,852 m per nautical mile. Initial bearing is explicitly true,
+normalized to `[0,360)`; coincident or exactly antipodal direction is null. Altitude
+and magnetic heading do not enter this calculation. Each geometry row retains its
+reference identity/revision and the actual admitted ownship observation identity,
+which can precede the enclosing query observation. Missing fresh position prevents
+geometry even when magnetic heading is available.
+
+Rio accepts navigation through the common read-only turn client. Before first
+completion is cached, its domain qualifier rejects changed reference revisions,
+withdrawn source health and obsolete mission/player scope. A duplicate call keeps
+that original qualified outcome. Rio does not recompute geometry, refresh an old
+result silently or introduce another per-domain call budget.
+
 Version-1 Rio actions use `context_id: "rio-context-v1"` and mandatory
 `expected_context`. Other clients keep their existing interfaces. Core compares
 the full expected Binding at admission and retains it through command and byte

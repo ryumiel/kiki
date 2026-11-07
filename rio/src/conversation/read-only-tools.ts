@@ -1,13 +1,16 @@
 import type {
   ContextSnapshot,
+  QueryRequest,
   QueryResult,
 } from "../contracts/generated-types";
+import { missionMatches, playerMatches } from "../core/context";
 import type { QueryTransport } from "../core/context-query";
 import { MISSION_QUERY_TOOL, parseMissionQuery } from "./mission-query";
 import type { ProviderSessionConfig, ProviderToolProposal } from "./provider";
 
 const { loadSchema } = require("../../scripts/load-schema");
 const cockpit = loadSchema("context.schema.json").$defs.cockpitQuery;
+const navigation = loadSchema("context.schema.json").$defs.navigationQuery;
 const radio = loadSchema("context.schema.json").$defs.radioQuery;
 
 export const READ_ONLY_TOOLS: ProviderSessionConfig["tools"] = [
@@ -22,6 +25,21 @@ export const READ_ONLY_TOOLS: ProviderSessionConfig["tools"] = [
       additionalProperties: false,
       properties: { select: cockpit.properties.select },
       required: ["select"],
+    } as ProviderSessionConfig["tools"][number]["parameters"],
+  },
+  {
+    type: "function",
+    name: "query_navigation",
+    description:
+      "Read qualified ownship facts, fixed navigation references, or Core-computed horizontal distance in nautical miles and initial TRUE bearing. Use exact reference IDs from a references result; empty IDs list up to 16 stable references. Missing sources or unsupported point labels stay unavailable. Planned points are not current carrier/target locations. Airfield references do not establish runway thresholds, friendliness or landing availability. At most three read-only calls across all domains per turn.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        select: navigation.properties.select,
+        reference_ids: navigation.properties.reference_ids,
+      },
+      required: ["select", "reference_ids"],
     } as ProviderSessionConfig["tools"][number]["parameters"],
   },
   {
@@ -52,6 +70,7 @@ export interface ReadOnlyQueries {
 export function isReadOnlyTool(name: string): boolean {
   return (
     name === "query_cockpit" ||
+    name === "query_navigation" ||
     name === "query_radio_history" ||
     name === MISSION_QUERY_TOOL.name
   );
@@ -65,6 +84,7 @@ export function readOnlyQuery(
   if (proposal.name === MISSION_QUERY_TOOL.name)
     return parseMissionQuery(proposal.arguments);
   const args = proposal.arguments;
+  const navigation = proposal.name === "query_navigation";
   if (proposal.name === "query_radio_history") {
     if (
       !args ||
@@ -98,15 +118,126 @@ export function readOnlyQuery(
     !args ||
     typeof args !== "object" ||
     Array.isArray(args) ||
-    Object.keys(args).some((k) => k !== "select")
+    Object.keys(args).some(
+      (k) => k !== "select" && !(navigation && k === "reference_ids"),
+    )
   )
     return null;
+  if (navigation) {
+    return {
+      kind: "navigation",
+      select: (args as { select?: unknown }).select,
+      reference_ids: Array.isArray(
+        (args as { reference_ids?: unknown }).reference_ids,
+      )
+        ? [...(args as { reference_ids: unknown[] }).reference_ids]
+        : (args as { reference_ids?: unknown }).reference_ids,
+    };
+  }
+  if (proposal.name !== "query_cockpit") return null;
   return {
     kind: "cockpit",
     aircraft_id: snapshot.aircraft?.id ?? "unknown",
     profile_revision: snapshot.aircraft?.profile_revision ?? "unknown",
     select: (args as { select?: unknown }).select,
   };
+}
+
+/** First-completion qualification uses the shared turn's captured observation;
+ * it never retries, recomputes geometry or refreshes a cached duplicate result. */
+export function qualifyNavigationResult(
+  result: QueryResult,
+  captured: ContextSnapshot,
+  latest: ContextSnapshot | null,
+  selection: Extract<QueryRequest["query"], { kind: "navigation" }>,
+): QueryResult {
+  if (result.data?.kind !== "navigation") return result;
+  const { select, reference_ids: ids } = selection;
+  const data = result.data;
+  const unavailable = (reason: string): QueryResult => ({
+    ...result,
+    status: "unavailable",
+    error: null,
+    data: null,
+    omitted_count: 0,
+    next_cursor: null,
+    limitations: [reason],
+  });
+  const matches = select === "references" ? missionMatches : playerMatches;
+  if (
+    latest?.lifecycle.status !== "active" ||
+    !matches(captured.binding, latest.binding)
+  ) {
+    return {
+      ...result,
+      status: "error",
+      error: "binding_changed",
+      data: null,
+      omitted_count: 0,
+      next_cursor: null,
+    };
+  }
+  const live = (id: string) =>
+    latest.sources.some(
+      (source) => source.source_id === id && source.connected && !source.stale,
+    );
+  if (
+    select !== "ownship" &&
+    (latest.reference_revision !== captured.reference_revision ||
+      result.data.references.some(
+        (row) => row.reference_revision !== captured.reference_revision,
+      ) ||
+      result.data.geometry.some(
+        (row) => row.reference_revision !== captured.reference_revision,
+      ))
+  ) {
+    return unavailable(
+      "Fixed navigation references changed; earlier results are historical.",
+    );
+  }
+  const families = [
+    ["route:", "ownship_route"],
+    ["bullseye:", "own_coalition_bullseye"],
+    ["airfield:", "terrain_airfield"],
+  ] as const;
+  if (
+    select !== "ownship" &&
+    result.status === "no_match" &&
+    data.references.length === 0 &&
+    data.geometry.length === 0 &&
+    families.some(
+      ([prefix, source]) =>
+        (ids.length === 0 || ids.some((id) => id.startsWith(prefix))) &&
+        !live(source),
+    )
+  ) {
+    return unavailable(
+      "Navigation source became unavailable; earlier results are historical.",
+    );
+  }
+  if (
+    result.data.references.some((row) => !live(row.provenance)) ||
+    (select !== "references" &&
+      result.data.ownship !== null &&
+      !live("dcs_lua"))
+  ) {
+    return unavailable(
+      "Navigation source became unavailable; earlier results are historical.",
+    );
+  }
+  if (
+    data.geometry.some(
+      (geometry) =>
+        !data.references.some(
+          (row) =>
+            row.id === geometry.reference_id &&
+            row.reference_revision === geometry.reference_revision,
+        ),
+    )
+  ) {
+    return unavailable("Navigation geometry inputs could not be qualified.");
+  }
+  return result;
 }
 
 /** A delayed cockpit observation cannot restore a profile or source withdrawn

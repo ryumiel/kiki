@@ -409,6 +409,30 @@ async fn context_query_handler(
             result.data = Some(data);
             return (StatusCode::OK, Json(result)).into_response();
         }
+        if matches
+            && request.query["kind"] == "navigation"
+            && matches!(
+                request.query["select"].as_str(),
+                Some("references" | "relative_geometry")
+            )
+        {
+            let ids: Vec<String> = request.query["reference_ids"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            return (
+                StatusCode::OK,
+                Json(model.navigation_query(
+                    request.query["select"].as_str().unwrap_or_default(),
+                    &ids,
+                    result.call_id,
+                )),
+            )
+                .into_response();
+        }
         result.error = Some(
             if !matches {
                 "binding_changed"
@@ -1575,6 +1599,87 @@ mod tests {
         eprintln!("Core cockpit loopback fixture: 20 sequential calls, median {:.3} ms, p95 {:.3} ms; no provider round trip",times[10],times[18]);
         shutdown.send(()).unwrap();
         task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn navigation_query_uses_mission_scope_for_references_and_player_scope_for_geometry() {
+        use tower::ServiceExt;
+        let harness = build_health_test_harness();
+        let world = harness.world_model.clone();
+        let old = {
+            let mut model = world.write().await;
+            model.context.active("mission", Some("pilot"));
+            model.producer_context_enabled = true;
+            model.issue_navigation_registration("references".into());
+            model.update_from_associated_vaicom(&kiki_core::comms::VaicomSnapshot {
+                player: kiki_core::comms::PlayerInfo {
+                    unit_id: Some(42),
+                    coalition: Some("BLUE".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            model.context.lifecycle.binding()
+        };
+        let publication = kiki_core::navigation::ReferencePublication::decode(serde_json::json!({
+            "source":"ownship_route","available":true,"omitted_count":0,"limitations":[],
+            "references":[{"id":"route:1","label":"WAY PT 1","kind":"waypoint",
+                "meaning":"planned_location","position":{"latitude_deg":0,"longitude_deg":1,"altitude_m":null}}]
+        })).unwrap();
+        let revision = {
+            let mut model = world.write().await;
+            model.update_navigation_references(publication.clone(), "references");
+            let revision = model.context.lifecycle.reference_revision;
+            model.context.player_changed(Some("rio"));
+            model.withdraw_context(false);
+            model.update_from_associated_vaicom(&kiki_core::comms::VaicomSnapshot {
+                player: kiki_core::comms::PlayerInfo {
+                    unit_id: Some(42),
+                    coalition: Some("BLUE".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            model.update_navigation_references(publication, "references");
+            assert_eq!(model.context.lifecycle.reference_revision, revision);
+            revision
+        };
+        for (select, expected) in [("references", "ok"), ("relative_geometry", "error")] {
+            let body = serde_json::json!({"version":1,"call_id":"nav","binding":old,
+                "query":{"kind":"navigation","select":select,"reference_ids":["route:1"]}});
+            let response = harness
+                .router
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method("POST")
+                        .uri("/v1/context/query")
+                        .header("content-type", "application/json")
+                        .body(axum::body::Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let bytes = axum::body::to_bytes(response.into_body(), 8192)
+                .await
+                .unwrap();
+            let result: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(result["status"], expected);
+            assert!(result["binding"]["player_revision"].as_u64().unwrap() > old.player_revision);
+            if select == "references" {
+                assert_eq!(
+                    result["data"]["references"][0]["reference_revision"],
+                    revision
+                );
+                assert_eq!(
+                    result["data"]["references"][0]["provenance"],
+                    "ownship_route"
+                );
+                assert!(result["data"]["ownship"].is_null());
+            } else {
+                assert_eq!(result["error"], "binding_changed");
+            }
+        }
     }
 
     #[tokio::test]

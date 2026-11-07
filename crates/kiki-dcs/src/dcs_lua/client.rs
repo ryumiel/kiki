@@ -479,8 +479,10 @@ impl DcsLuaClient {
                                             .as_mut()
                                             .ok_or(DcsError::ProducerPeerInvalid)
                                             .and_then(|owner| {
-                                                let player_changed = matches!(&update.update, crate::producer::OwnerChange::PlayerBindingChanged { player_epoch, .. } if owner.player_epoch() != player_epoch.as_deref());
-                                                let invalidates = player_changed || matches!(&update.update, crate::producer::OwnerChange::RegistrationRevoked { .. });
+                                                // Withdraw before queueing so older captures and
+                                                // readers cannot regain revoked source authority.
+                                                let invalidates = matches!(&update.update, crate::producer::OwnerChange::RegistrationRevoked { .. })
+                                                    || matches!(&update.update, crate::producer::OwnerChange::PlayerBindingChanged { player_epoch, .. } if owner.player_epoch() != player_epoch.as_deref());
                                                 owner.apply(&update)?;
                                                 self.event_tx.try_send(self.producer_observation(ProducerEvent::Updated(update), invalidates))
                                                     .map_err(|_| DcsError::ProducerPeerInvalid)
@@ -716,6 +718,67 @@ mod tests {
         })
         .await
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn admitted_registration_revocation_fences_queued_references_before_reduction() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (event_tx, mut events) = mpsc::channel(8);
+        let (shutdown_tx, shutdown) = broadcast::channel(1);
+        let (_commands_tx, commands) = mpsc::channel(1);
+        let mut context = kiki_core::mission_context::MissionContextReducer::default();
+        context.active("E1", Some("pilot"));
+        let mut client = DcsLuaClient::new(event_tx)
+            .with_port(listener.local_addr().unwrap().port())
+            .with_dispatch_fence(context.dispatch_fence.clone());
+        let task = tokio::spawn(async move { client.run(shutdown, commands).await });
+        let (mut server, _) = listener.accept().await.unwrap();
+        let hello = read_core_hello(&mut server).await;
+        let registration = serde_json::json!({"registration_id":"reference-source",
+            "producer_id":"kiki_panel_state","stream_id":"state-stream","epoch":"E1","player_epoch":"pilot"});
+        let welcome = serde_json::json!({"protocol":1,"challenge":hello.challenge,"registration_id":"core-peer",
+            "phase":"active","epoch":"E1","player_epoch":"pilot","lifecycle_sequence":1,
+            "owner_snapshot":{"owner_control_sequence":0,"epoch":"E1","player_epoch":"pilot","registrations":[registration.clone()]}});
+        let capture = serde_json::json!({"protocol":1,"producer_id":"kiki_panel_state","registration_id":"reference-source",
+            "epoch":"E1","stream_id":"state-stream","sequence":1,"player_epoch":"pilot","frame_id":null,
+            "kind":"references","payload":{"source":"own_coalition_bullseye","available":true,"omitted_count":0,
+                "limitations":[],"references":[{"id":"bullseye:2","label":"Own-coalition bullseye","kind":"bullseye",
+                    "meaning":"fixed_reference","position":{"latitude_deg":36.2,"longitude_deg":-115.0,"altitude_m":null}}]}});
+        let revoke = serde_json::json!({"protocol":1,"owner_control_sequence":1,
+            "update":{"kind":"registration_revoked","registration":registration}});
+        server
+            .write_all(format!("{welcome}\n{capture}\n{revoke}\n").as_bytes())
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while events.len() < 3 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        // The adapter has admitted revocation, but no downstream event has
+        // been reduced. A queued capture must not restore current read authority.
+        let _connected = events.recv().await.unwrap();
+        let DcsEvent::Producer(capture) = events.recv().await.unwrap() else {
+            panic!("expected associated reference observation");
+        };
+        let ProducerEvent::Observed { revision, event } = *capture else {
+            panic!("expected observation fence");
+        };
+        assert!(matches!(*event, ProducerEvent::Capture { .. }));
+        context.observation_revision = revision;
+        assert_eq!(events.len(), 1, "revocation has not been reduced yet");
+        assert!(
+            !context.accepts_capture(Some("E1"), Some("pilot")),
+            "queued references regained authority after adapter revocation"
+        );
+        assert!(
+            !context.observation_is_current(),
+            "HTTP reads must remain fenced before revocation reduction"
+        );
+        shutdown_tx.send(()).unwrap();
+        task.await.unwrap().unwrap();
     }
 
     #[tokio::test]

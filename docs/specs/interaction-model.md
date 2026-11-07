@@ -29,6 +29,34 @@ history. No hidden other-object position, guessed magnetic variation or previous
 seat's cached location may fill a gap. The compact cockpit baseline continues to
 withhold legacy unverified heading; this query does not add baseline rows.
 
+## Fixed navigation questions
+
+The DCS navigation tool reads qualified ownship facts, named fixed references and
+Core-computed relative geometry through the shared read-only turn path. It shares
+the cockpit query budget and cancellation rules. Reference labels must come from
+verified source/aircraft correspondence; ambiguous special points and inaccessible
+APIs stay unavailable rather than receiving guessed coordinates or labels.
+The current fixed sources are the own-coalition mission bullseye and static land
+airfield reference points when their native access and player association qualify.
+WAY PT/FIX PT/IP/HB remain unavailable until actual mapping and live edit
+synchronization are established; an initial route or API name alone cannot enable
+them. Mission bullseye is not an edited YY point, and an airfield reference does
+not imply runway threshold, friendliness or landing availability.
+
+Distance is horizontal nautical miles and coordinate-derived bearing is true.
+Magnetic ownship heading keeps its own reference; the model must not relabel a
+true bearing as magnetic. A reference result identifies its source and revision;
+geometry also identifies the ownship observation. Earlier accepted results remain
+historical after the source or reference changes, with no automatic retry.
+
+Seat-only recovery can preserve unchanged fixed references, while slot/coalition
+changes withdraw selected route/bullseye data until requalified. Planned
+carrier/target waypoints remain fixed planned locations. Land-airfield reference
+points establish neither runway thresholds nor friendliness or landing availability.
+No hidden moving-object position or radio-derived coordinate projection fills a
+missing source. The [IPC owner](../ipc/core-rio.md#fixed-references-and-relative-geometry)
+defines the exact Binding, source, revision and byte-limit behavior.
+
 ## Product Intent
 
 Kiki is meant to feel like a capable companion system in VR rather than a thin voice command layer. Depending on the moment, it should be able to act like a wingmate, a RIO, a coach, or a tool router while remaining operationally trustworthy.

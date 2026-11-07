@@ -66,6 +66,132 @@ fn radio_capture() -> ProducerEnvelope {
     value
 }
 
+fn reference_capture(sequence: u64) -> ProducerEnvelope {
+    let mut capture = envelope();
+    capture.producer_id = "kiki_export".into();
+    capture.kind = ProducerKind::References;
+    capture.sequence = sequence;
+    capture.payload = json!({"source":"ownship_route","available":true,"omitted_count":0,
+        "limitations":[],"references":[{"id":"route:1","label":"WAY PT 1","kind":"waypoint",
+        "meaning":"planned_location","position":{"latitude_deg":36.2,"longitude_deg":-115.0,"altitude_m":null}}]})
+        .as_object().unwrap().clone();
+    capture
+}
+
+#[test]
+fn native_json_reference_publications_pass_strict_wire_and_authority_admission() {
+    // Produced by lifecycle.lua's real Export/panel serializers with DCS JSON.lua.
+    // Synthetic coordinates; this is codec interoperability, not native mapping proof.
+    let lines = include_str!("fixtures/navigation-publications.jsonl");
+    let mut sources = Vec::new();
+    for line in lines.lines() {
+        let BridgeMessage::Envelope(capture) = parse_message(line.as_bytes()).unwrap() else {
+            panic!("expected reference envelope");
+        };
+        let registration = Registration {
+            registration_id: capture.registration_id.clone().unwrap(),
+            producer_id: capture.producer_id.clone(),
+            stream_id: capture.stream_id.clone(),
+            epoch: capture.epoch.clone().unwrap(),
+            player_epoch: capture.player_epoch.clone(),
+        };
+        let mut handshake = OwnerHandshake::new();
+        let mut owner = welcome(&handshake, vec![registration]);
+        owner.epoch.clone_from(&capture.epoch);
+        owner.player_epoch.clone_from(&capture.player_epoch);
+        let snapshot = owner.owner_snapshot.as_mut().unwrap();
+        snapshot.epoch.clone_from(&capture.epoch);
+        snapshot.player_epoch.clone_from(&capture.player_epoch);
+        let mut session = ProducerSession::new(handshake.accept(&owner).unwrap());
+        let Some(ProducerEvent::Capture {
+            payload: CapturePayload::References(publication),
+            ..
+        }) = session.accept(capture).unwrap()
+        else {
+            panic!("native reference publication was not admitted");
+        };
+        assert_eq!(publication.available, !publication.references.is_empty());
+        for row in &publication.references {
+            assert_eq!(row.position.altitude_m, None);
+        }
+        sources.push(publication.source.id());
+    }
+    assert_eq!(
+        sources,
+        [
+            "ownship_route",
+            "own_coalition_bullseye",
+            "terrain_airfield"
+        ]
+    );
+}
+
+#[test]
+fn references_reject_old_commits_revocation_and_invalid_source_coordinates() {
+    let mut issued = registration();
+    issued.producer_id = "kiki_export".into();
+    let mut session = session_for(issued.clone());
+    assert!(matches!(
+        session.accept(reference_capture(3)).unwrap(),
+        Some(ProducerEvent::Capture {
+            payload: CapturePayload::References(_),
+            ..
+        })
+    ));
+    assert!(session.accept(reference_capture(2)).unwrap().is_none());
+    let mut invalid = reference_capture(4);
+    invalid.payload["references"][0]["position"]["latitude_deg"] = 91.into();
+    assert!(session.accept(invalid).is_err());
+    let mut invalid = reference_capture(5);
+    invalid.payload["references"][0]["kind"] = "bullseye".into();
+    assert!(session.accept(invalid).is_err());
+    let mut invalid = reference_capture(6);
+    invalid.payload["references"][0]["position"]
+        .as_object_mut()
+        .unwrap()
+        .remove("altitude_m");
+    assert!(session.accept(invalid).is_err());
+    let mut invalid = reference_capture(7);
+    invalid.payload.insert("extra".into(), true.into());
+    assert!(session.accept(invalid).is_err());
+    session
+        .apply(&OwnerUpdate {
+            protocol: 1,
+            owner_control_sequence: 1,
+            update: OwnerChange::RegistrationRevoked {
+                registration: issued,
+            },
+        })
+        .unwrap();
+    assert!(session.accept(reference_capture(8)).unwrap().is_none());
+}
+
+#[test]
+fn reference_omission_counter_preserves_raw_json_integer_rules() {
+    let raw = serde_json::to_string(&reference_capture(1)).unwrap();
+    for counter in ["1.0", "1e0", "9007199254740991"] {
+        let input = raw.replace(
+            "\"omitted_count\":0",
+            &format!("\"omitted_count\":{counter}"),
+        );
+        assert!(parse_message(input.as_bytes()).is_ok(), "{counter}");
+    }
+    for counter in [
+        "1.00000000000000000000000000001",
+        "9007199254740991.1",
+        "1e-100",
+        "-1",
+        "true",
+        "\"1\"",
+    ] {
+        let input = raw.replace(
+            "\"omitted_count\":0",
+            &format!("\"omitted_count\":{counter}"),
+        );
+        assert!(parse_message(input.as_bytes()).is_err(), "{counter}");
+    }
+}
+
 fn chunk_capture(first: u64, cid: u32, frame: &str) -> ProducerEnvelope {
     let mut value = envelope();
     value.kind = ProducerKind::State;
@@ -398,6 +524,7 @@ async fn live_observed_producer_smoke() {
                                 }
                             },
                             CapturePayload::State(_) => state += 1,
+                            CapturePayload::References(_) => {},
                             CapturePayload::Radio(_) => {
                                 radio += 1;
                                 if radio == 1 {
@@ -439,6 +566,14 @@ fn schema() -> &'static jsonschema::JSONSchema {
             serde_json::from_str(include_str!("../../../contracts/dcs-producer.schema.json"))
                 .unwrap();
         jsonschema::JSONSchema::options()
+            .with_document(
+                "urn:kiki:context".into(),
+                serde_json::from_str(include_str!("../../../contracts/context.schema.json"))
+                    .unwrap(),
+            )
+            .with_format("kiki-context-identifier", |text| {
+                !text.is_empty() && text.len() <= 128
+            })
             .with_draft(jsonschema::Draft::Draft7)
             .with_format("kiki-dcs-identifier", |value: &str| {
                 !value.is_empty() && value.len() <= 128

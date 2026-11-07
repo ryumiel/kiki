@@ -22,6 +22,9 @@ not live here; those moved to `kiki-runtime` and `kiki-desktop`.
   cursor state in `transcript/radio.rs`, consumed under the WorldModel lock;
   [radio history IPC](../../../docs/ipc/core-rio.md#captured-radio-history-and-replay)
   owns the wire and qualification semantics.
+- Fixed-reference normalization and horizontal true geometry in `navigation.rs`;
+  [source/revision and query semantics](../../../docs/ipc/core-rio.md#fixed-references-and-relative-geometry)
+  remain with the IPC owner.
 - Checklist runner modules in `checklists/`
 - Rule evaluation in `rules.rs`
 - Contract helpers in `contracts/`
