@@ -397,6 +397,37 @@ that profile's `Logs/dcs.log`. Diagnostic contexts stop after2,000 events; a
 text, player names, unit identifiers and mission titles. Session/registration IDs
 are local correlation values, not proof of original native work-item provenance.
 
+For a state reconnect, retain the first `bridge_close` (panel) or `peer_close`
+(Export) event and its preceding `state_chunk_queued`, `legacy_state_send`,
+`peer_registered`, and `capture_admitted` events. `producer`, local `connection`,
+issued `registration` on Export, `stage`, `reason`, `cid`, `wire_bytes`, and
+`pending_bytes` locate the failure without dumping payloads. Panel
+`bridge_registered` links its connection to the issued registration. A zero
+`cid` means no validated chunk number was available. Byte counts describe the
+failing operation; `pending_bytes` is unsent queue occupancy at that point.
+`frame_bound` and `queue_bound` preserve the existing 65,536-byte wire and
+256 KiB queue limits. `parse_*` identifies a fixed validation category;
+`parse_codec` withholds the codec's potentially payload-bearing exception.
+`registration_mismatch` means issued-tuple admission failed. `exception` uses
+the recorded stage and never includes the thrown value in these bridge events.
+Legacy-send `returned_error` or `exception` precedes the existing throwing
+recovery path; it does not establish that the associated TCP lane failed first.
+
+`state_utf8_replaced` records the numeric malformed-byte count for native state
+text normalized at the producer. Valid UTF-8 and legacy UDP bytes are preserved;
+unrecoverable native bytes become U+FFFD in associated state only. Replacement
+can expand a frame, so the existing final wire/queue limits still apply. A
+`parse_object` close without a bound failure can indicate malformed UTF-8 from
+an unsanitized peer; keep the first event and correlation before assigning cause.
+Do not log the offending recipient or mission text to identify its encoding.
+
+When isolating the live probe, record whether a legacy state receiver owns
+`127.0.0.1:33492`. The probe's update-command client does not bind that output
+port. An absent UDP receiver can affect a connected sender on Windows; compare
+the first diagnostic reason before attributing a reconnect to payload size or
+normal production behavior. Do not bind a second receiver over an existing
+Core/VAICOM listener or raise bridge limits to make a capture pass.
+
 ### Native cases
 
 A versioned Core must connect to seed the observed session and receive typed

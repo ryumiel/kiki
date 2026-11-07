@@ -225,6 +225,57 @@ fn chunk_assembly_never_joins_old_and_new_or_conflicting_frames() {
 }
 
 #[test]
+fn normalized_recipient_text_completes_repeated_state_without_relaxing_utf8() {
+    let mut session = session_for(registration());
+    for first in [1, 12, 23] {
+        for cid in 1..=11 {
+            let mut capture = chunk_capture(first, cid, &format!("frame-{first}"));
+            if cid == 5 {
+                capture.payload.insert(
+                    "availablerecipients".into(),
+                    json!({"ATC": [{"id_": 42, "fullname": "Synthetic\u{fffd}"}]}),
+                );
+            }
+            let bytes = serde_json::to_vec(&capture).unwrap();
+            if cid == 5 {
+                let at = bytes
+                    .windows(3)
+                    .position(|w| w == [0xef, 0xbf, 0xbd])
+                    .unwrap();
+                let mut invalid = bytes.clone();
+                invalid.splice(at..at + 3, [0xe9]);
+                assert!(
+                    parse_message(&invalid).is_err(),
+                    "malformed native bytes admitted"
+                );
+            }
+            let BridgeMessage::Envelope(decoded) = parse_message(&bytes).unwrap() else {
+                panic!("state envelope expected")
+            };
+            let event = session.accept(decoded).unwrap();
+            if cid < 11 {
+                assert!(event.is_none(), "incomplete frame published");
+            } else {
+                let Some(ProducerEvent::Capture {
+                    payload: CapturePayload::State(state),
+                    ..
+                }) = event
+                else {
+                    panic!("recipient-bearing state not completed")
+                };
+                let recipients = state.chunk5.unwrap().availablerecipients.unwrap();
+                assert_eq!(recipients["ATC"][0].id, 42);
+                assert_eq!(
+                    recipients["ATC"][0].fullname.as_deref(),
+                    Some("Synthetic\u{fffd}")
+                );
+            }
+        }
+    }
+    assert!(!session.capture_incomplete());
+}
+
+#[test]
 fn malformed_chunk_does_not_complete_and_revocation_discards_partial_frames() {
     let mut session = session_for(registration());
     let mut invalid = chunk_capture(1, 2, "A");

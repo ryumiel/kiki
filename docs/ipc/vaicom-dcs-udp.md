@@ -307,6 +307,15 @@ registration, producer, stream and player tuples are admitted. Raw legacy UDP
 and the legacy telemetry view remain available for compatibility, with no new
 association inferred. Protocol-marked UDP is rejected by those legacy parsers.
 
+The associated state producer preserves valid UTF-8 text byte-for-byte. DCS's
+native JSON codec can pass malformed string bytes through unchanged; each such
+byte is replaced with U+FFFD only in the associated state JSON before applying
+the existing wire/queue bounds. This avoids losing an entire recipient-bearing
+frame without guessing a native code page. The original malformed display glyph
+cannot be recovered by this conversion. Numeric recipient identities and the
+original native table/legacy UDP bytes are unchanged. Incoming malformed UTF-8
+still fails Export/Core validation; this conversion grants no admission authority.
+
 `ProducerSession` uses a 1,024-sequence window per issued registration. Reordering
 is accepted once; duplicates/too-old values are rejected and gaps remain explicit.
 Eleven state chunks join only within identical registration/session/stream/player/
