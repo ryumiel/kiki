@@ -294,7 +294,9 @@ impl MissionContextReducer {
         }
         self.player_epoch = player_epoch.map(str::to_string);
         self.lifecycle.player_revision += 1;
-        self.lifecycle.reference_revision += 1;
+        // A player token alone cannot distinguish a seat move from a slot move.
+        // Withdraw the public projection now; the next associated reference
+        // collection decides whether its authorization/content revision changed.
         self.lifecycle.reason = LifecycleReason::PlayerChanged;
         self.refresh_dispatch();
         true

@@ -3,6 +3,7 @@ import type {
   QueryResult,
 } from "../contracts/generated-types";
 import type { QueryTransport } from "../core/context-query";
+import { MISSION_QUERY_TOOL, parseMissionQuery } from "./mission-query";
 import type { ProviderSessionConfig, ProviderToolProposal } from "./provider";
 
 const { loadSchema } = require("../../scripts/load-schema");
@@ -10,6 +11,7 @@ const cockpit = loadSchema("context.schema.json").$defs.cockpitQuery;
 const radio = loadSchema("context.schema.json").$defs.radioQuery;
 
 export const READ_ONLY_TOOLS: ProviderSessionConfig["tools"] = [
+  MISSION_QUERY_TOOL,
   {
     type: "function",
     name: "query_cockpit",
@@ -48,7 +50,11 @@ export interface ReadOnlyQueries {
 }
 
 export function isReadOnlyTool(name: string): boolean {
-  return name === "query_cockpit" || name === "query_radio_history";
+  return (
+    name === "query_cockpit" ||
+    name === "query_radio_history" ||
+    name === MISSION_QUERY_TOOL.name
+  );
 }
 
 /** Only the turn's captured identity enters the wire request, never model identity. */
@@ -56,6 +62,8 @@ export function readOnlyQuery(
   proposal: ProviderToolProposal,
   snapshot: ContextSnapshot,
 ): unknown {
+  if (proposal.name === MISSION_QUERY_TOOL.name)
+    return parseMissionQuery(proposal.arguments);
   const args = proposal.arguments;
   if (proposal.name === "query_radio_history") {
     if (

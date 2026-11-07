@@ -56,9 +56,11 @@ pub(super) fn apply_producer_event(
             }
             // A panel close/overflow can lose captures without disconnecting
             // the healthy Core owner. Registrations do not advertise kinds;
-            // conservatively preserve this loss across any fresh issuance.
+            // conservatively withdraw current projections. Recollection decides
+            // reference continuity after any accompanying player update.
             OwnerChange::RegistrationRevoked { .. } => {
                 published = model.mark_radio_incomplete();
+                withdraw = true;
             }
             OwnerChange::RegistrationIssued { .. } => {}
         },
@@ -104,24 +106,14 @@ pub(super) fn apply_producer_event(
                     ) =>
                 {
                     let snapshot = kiki_dcs::vaicom::vaicom_state_to_snapshot(&state);
-                    // Coalition/reference changes cannot leave previously authorized
-                    // briefing/addressing projections visible during replacement.
+                    // Reference authorization/content is reconciled atomically
+                    // by WorldModel before replacing the public projection.
                     if model
                         .comms
                         .as_ref()
                         .is_some_and(|old| old.player.coalition != snapshot.player.coalition)
                     {
-                        model.context.lifecycle.reference_revision += 1;
                         model.withdraw_context(false);
-                    }
-                    if model.comms.as_ref().is_some_and(|old| {
-                        old.mission.title != snapshot.mission.title
-                            || old.mission.theatre != snapshot.mission.theatre
-                            || old.mission.briefing != snapshot.mission.briefing
-                            || old.mission.details != snapshot.mission.details
-                            || old.mission.multiplayer != snapshot.mission.multiplayer
-                    }) {
-                        model.context.lifecycle.reference_revision += 1;
                     }
                     model.update_from_associated_vaicom(&snapshot);
                     published = true;
@@ -232,6 +224,235 @@ mod tests {
                 registrations: vec![registration],
             }),
         }
+    }
+
+    fn state(player: &str, unit: u64, coalition: &str, text: &str) -> ProducerEvent {
+        use kiki_dcs::vaicom::chunks::{Chunk2Payload, Chunk3Payload};
+        use kiki_dcs::vaicom::state::VaicomState;
+        let envelope = serde_json::from_value(json!({
+            "protocol":1,"producer_id":"kiki_panel_state","epoch":"E1","stream_id":"state",
+            "sequence":1,"player_epoch":player,"frame_id":"complete-frame","kind":"state",
+            "registration_id":"state-registration","payload":{}
+        }))
+        .unwrap();
+        ProducerEvent::Capture {
+            envelope: Box::new(envelope),
+            payload: CapturePayload::State(Box::new(VaicomState {
+                chunk2: Some(Chunk2Payload {
+                    id: Some("F-14B".into()),
+                    playerunitid: Some(unit),
+                    playercoalition: Some(coalition.into()),
+                    ..Default::default()
+                }),
+                chunk3: Some(Chunk3Payload {
+                    missiontitle: Some("Same title".into()),
+                    missionbriefing: Some(text.into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })),
+        }
+    }
+
+    #[test]
+    fn mission_references_survive_verified_seat_only_recollection_and_expire_on_slot_change() {
+        let mut model = WorldModel::default();
+        let mut handshake = OwnerHandshake::new();
+        let mut first = welcome(&handshake, "E1", "pilot");
+        first
+            .owner_snapshot
+            .as_mut()
+            .unwrap()
+            .registrations
+            .push(Registration {
+                registration_id: "state-registration".into(),
+                producer_id: "kiki_panel_state".into(),
+                stream_id: "state".into(),
+                epoch: "E1".into(),
+                player_epoch: Some("pilot".into()),
+            });
+        let mut source = ProducerSession::new(handshake.accept(&first).unwrap());
+        let registrations = first.owner_snapshot.as_ref().unwrap().registrations.clone();
+        apply_producer_event(&mut model, ProducerEvent::Connected(first));
+        apply_producer_event(&mut model, state("pilot", 42, "blue", "Original plan"));
+        let mission = model.context.lifecycle.binding();
+        let reference = model.context.lifecycle.reference_revision;
+        let delayed = state("pilot", 42, "blue", "Stale plan");
+        let player_update_sequence = registrations.len() as u64 + 1;
+        // Production renewPlayer must revoke player registrations before the
+        // owner can admit PlayerBindingChanged. Exercise that required order.
+        for (index, registration) in registrations.into_iter().enumerate() {
+            let update = OwnerUpdate {
+                protocol: 1,
+                owner_control_sequence: index as u64 + 1,
+                update: OwnerChange::RegistrationRevoked { registration },
+            };
+            source.apply(&update).unwrap();
+            apply_producer_event(&mut model, ProducerEvent::Updated(update));
+        }
+        let update = OwnerUpdate {
+            protocol: 1,
+            owner_control_sequence: player_update_sequence,
+            update: OwnerChange::PlayerBindingChanged {
+                epoch: "E1".into(),
+                player_epoch: Some("rio".into()),
+            },
+        };
+        source.apply(&update).unwrap();
+        apply_producer_event(&mut model, ProducerEvent::Updated(update));
+        assert!(model.comms.as_ref().unwrap().mission.briefing.is_none());
+        assert!(!model
+            .context
+            .dispatch_fence
+            .lock()
+            .unwrap()
+            .permits(&mission));
+        assert!(!apply_producer_event(&mut model, delayed).0);
+        assert_eq!(model.context.lifecycle.reference_revision, reference);
+        apply_producer_event(&mut model, state("rio", 42, "blue", "Original plan"));
+        assert_eq!(model.context.lifecycle.reference_revision, reference);
+        assert_eq!(
+            model.comms.as_ref().unwrap().mission.briefing.as_deref(),
+            Some("Original plan")
+        );
+        apply_producer_event(&mut model, state("rio", 42, "blue", "Edited plan"));
+        assert!(model.context.lifecycle.reference_revision > reference);
+        let edited = model.context.lifecycle.reference_revision;
+        apply_producer_event(&mut model, state("rio", 43, "red", "Other slot plan"));
+        assert!(model.context.lifecycle.reference_revision > edited);
+        assert_eq!(
+            model.comms.as_ref().unwrap().mission.briefing.as_deref(),
+            Some("Other slot plan")
+        );
+        assert!(mission.mission_matches(&model.context.lifecycle.binding()));
+    }
+
+    #[tokio::test]
+    async fn revoked_registration_withdraws_mission_reads_and_expires_cursors_on_recollection() {
+        use std::sync::{atomic::AtomicBool, Arc};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::{TcpListener, TcpStream};
+        use tokio::sync::{broadcast, mpsc, RwLock};
+
+        async fn query(addr: std::net::SocketAddr, body: serde_json::Value) -> serde_json::Value {
+            let body = body.to_string();
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            stream.write_all(format!("POST /v1/context/query HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer revocation-test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).await.unwrap();
+            serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap()
+        }
+
+        let mut model = WorldModel::default();
+        apply_producer_event(
+            &mut model,
+            ProducerEvent::Connected(welcome(&OwnerHandshake::new(), "E1", "pilot")),
+        );
+        let collection = state("pilot", 42, "blue", &"Planned text. ".repeat(800));
+        apply_producer_event(&mut model, collection.clone());
+        let binding = model.context.lifecycle.binding();
+        let reference = model.context.lifecycle.reference_revision;
+        let world = Arc::new(RwLock::new(model));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (shutdown, stop) = broadcast::channel(1);
+        let (commands, _receiver) = mpsc::channel(1);
+        let (overlay, _) = broadcast::channel(1);
+        let core = super::super::CoreRuntime::new(commands, false, overlay, None, None, None);
+        let server = tokio::spawn(kiki_api::server::serve_http_listener(
+            listener,
+            Arc::new(RwLock::new(core)),
+            world.clone(),
+            kiki_api::StreamBroadcaster::new(
+                Box::new(kiki_dcs::dcs_bios::DcsBiosParser::new()),
+                "F-14B".into(),
+                Box::new(kiki_dcs::dcs_bios::DcsControlCatalog::new(
+                    Default::default(),
+                )),
+            ),
+            Arc::new(AtomicBool::new(false)),
+            stop,
+            Some(Arc::from("revocation-test")),
+        ));
+        let mut request = json!({"version":1,"call_id":"mission", "binding":binding,
+            "query":{"kind":"mission","section":"briefing","cursor":null}});
+        let first = query(addr, request.clone()).await;
+        assert_eq!(first["status"], "partial");
+        let cursor = first["next_cursor"].as_str().unwrap().to_owned();
+        let untouched_cursor = query(addr, request.clone()).await["next_cursor"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let revoked = ProducerEvent::Updated(OwnerUpdate {
+            protocol: 1,
+            owner_control_sequence: 1,
+            update: OwnerChange::RegistrationRevoked {
+                registration: Registration {
+                    registration_id: "state-registration".into(),
+                    producer_id: "kiki_panel_state".into(),
+                    stream_id: "state".into(),
+                    epoch: "E1".into(),
+                    player_epoch: Some("pilot".into()),
+                },
+            },
+        });
+        {
+            let mut model = world.write().await;
+            apply_producer_event(&mut model, revoked.clone());
+        }
+        let withdrawn = query(addr, request.clone()).await;
+        assert_eq!(withdrawn["status"], "unavailable");
+        assert!(withdrawn["data"].is_null());
+        request["query"]["cursor"] = json!(cursor);
+        let cursor_during_loss = query(addr, request.clone()).await;
+        assert_eq!(cursor_during_loss["status"], "unavailable");
+        assert!(cursor_during_loss["data"].is_null());
+        assert!(cursor_during_loss["next_cursor"].is_null());
+        {
+            let mut model = world.write().await;
+            assert!(binding.mission_matches(&model.context.lifecycle.binding()));
+            apply_producer_event(&mut model, collection);
+            assert!(model.context.lifecycle.reference_revision > reference);
+        }
+        request["query"]["cursor"] = json!(untouched_cursor);
+        assert_eq!(
+            query(addr, request.clone()).await["error"],
+            "cursor_expired"
+        );
+        request["query"]["cursor"] = serde_json::Value::Null;
+        let recovered = query(addr, request.clone()).await;
+        assert_eq!(recovered["status"], "partial");
+        request["query"]["cursor"] = recovered["next_cursor"].clone();
+        let seat_reference = world.read().await.context.lifecycle.reference_revision;
+        {
+            let mut model = world.write().await;
+            apply_producer_event(&mut model, revoked);
+        }
+        assert_eq!(query(addr, request.clone()).await["status"], "unavailable");
+        {
+            let mut model = world.write().await;
+            apply_producer_event(
+                &mut model,
+                ProducerEvent::Updated(OwnerUpdate {
+                    protocol: 1,
+                    owner_control_sequence: 2,
+                    update: OwnerChange::PlayerBindingChanged {
+                        epoch: "E1".into(),
+                        player_epoch: Some("rio".into()),
+                    },
+                }),
+            );
+            apply_producer_event(
+                &mut model,
+                state("rio", 42, "blue", &"Planned text. ".repeat(800)),
+            );
+            assert_eq!(model.context.lifecycle.reference_revision, seat_reference);
+        }
+        let continued = query(addr, request).await;
+        assert_eq!(continued["status"], "partial");
+        assert!(continued["error"].is_null());
+        shutdown.send(()).unwrap();
+        server.await.unwrap();
     }
 
     #[test]

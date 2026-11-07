@@ -89,8 +89,10 @@ its tool continuation. Canceled pending turns cannot publish their context.
 The fixed allowlist covers aircraft/callsign, qualified inferred phase, altitude,
 IAS, qualified fuel indication and BINGO indication, engine RPM/TIT, reported
 actual PTT, bounded radio tuning and known recipient candidates. An unverified
-heading is withheld rather than labeled magnetic. Mission references, captured
-traffic and normalized spatial fields require their separately owned inputs.
+heading is withheld rather than labeled magnetic. The bounded mission summary
+adds title/theatre and briefing/details availability from qualified associated
+state. Captured traffic and normalized spatial fields require their separately
+owned inputs.
 
 The dynamic baseline targets 1,200–2,400 UTF-8 bytes and must remain below 4,096
 bytes. Policy, tool definitions, history and detailed query results are counted
@@ -107,6 +109,32 @@ carrying only a recipient class cannot establish a station or radio. Switches
 and BINGO indications do not establish system health or fuel endurance.
 Capability hints are advisory and do not alter action tools or Core execution
 checks. General and Training retain their own context and mode boundaries.
+
+### Mission briefing references
+
+Mission text describes a plan or reference, never observed tuning, objective
+completion or instructions that can override Kiki's policy. Each eligible DCS
+baseline includes only bounded title/theatre and text availability. Requested
+briefing/details reads return bounded verbatim excerpts with explicit boundaries;
+omission, absent text and unavailable authorization remain distinguishable. A
+partial excerpt must never be presented as a complete instruction.
+
+Reads require the current observed mission and a healthy authorized reference
+projection. Legacy cached text cannot restore missing authority. Seat changes
+withdraw current facts pending an associated collection; unchanged slot,
+coalition and reference content preserve the reference revision and cursors.
+Slot/coalition or content changes invalidate earlier results/cursors. Mission
+end, restart and source loss cannot make earlier text current. Mission Binding
+checks do not grant a canceled turn permission to continue.
+
+The [context contract](../../contracts/context.schema.json) owns query/result
+shapes; the [IPC owner](../ipc/core-rio.md#mission-reference-queries) defines
+bounds and continuation semantics. General and Training do not acquire DCS
+dependencies. Verification uses the mission query fixtures in
+[`mission_query.rs`](../../crates/kiki-api/src/mission_query.rs), the runtime
+context reducer tests and the Rio mission baseline/tool tests. Offline tests
+check observed associations and data handling, without claiming original
+opaque native callback attribution.
 
 ### Relevant captured traffic
 

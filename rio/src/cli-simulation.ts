@@ -1,6 +1,7 @@
 import { createInterface } from "node:readline";
 import { CONTRACT_VERSION } from "./contracts/index";
 import { DeterministicProvider } from "./conversation/deterministic";
+import { qualifyMissionResult } from "./conversation/mission-query";
 import type { ProviderToolProposal } from "./conversation/provider";
 import { ConversationSession } from "./conversation/session";
 import { RioCoordinator } from "./coordinator/coordinator";
@@ -60,6 +61,11 @@ const conversation = new ConversationSession(
     transport: new ContextQueryClient(stateUrl, token),
     snapshot: () =>
       state.isSynchronized() ? (state.getState().context ?? null) : null,
+    qualify: (_proposal, result) =>
+      qualifyMissionResult(
+        result,
+        state.isSynchronized() ? state.getState().context : null,
+      ),
   },
 );
 core.onConnectionChanged((ready) => {

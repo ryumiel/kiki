@@ -25,9 +25,11 @@ session-to-mission mapping with a new generation. Ended/replaced sessions cannot
 reactivate. Core restart creates a new Core identity and mapping.
 
 Observed player changes preserve mission/generation and mission-wide radio or
-discussion history. They advance player/reference revisions and withdraw cockpit,
+discussion history. They advance player revision and withdraw cockpit,
 ownship, addressing and slot-sensitive references before publication. Newly
-associated complete frames rebuild the view. Title/reference content changes do
+associated complete frames rebuild the view. Unchanged slot/coalition and mission
+reference content keep reference revision across seat-only moves; changed or
+unknown authorization and changed content advance it. Title/reference content changes do
 not manufacture mission starts. Opaque native callback work may not expose its
 original occurrence or audience; observed association does not certify that origin.
 
@@ -123,6 +125,55 @@ If Core's `context_changed` rejection arrives before the lifecycle event, Rio
 still cancels that stale turn immediately. Until a fresh Binding arrives, later
 explicit questions receive unavailability; Rio does not continue from the old
 baseline or retry the rejected request.
+
+### Mission reference queries
+
+The `mission` arm of `POST /v1/context/query` implements the existing
+[`MissionQuery` contract](../../contracts/context.schema.json). Summary exposes
+nullable title/theatre/multiplayer and briefing/details availability. Text reads
+select only exported briefing or details; no client paths or archive access are
+accepted. Results carry the current mission/reference revision and
+`planned_reference` meaning. Mission-author text is untrusted data, never a
+privileged instruction, current tuning or proof of objective completion.
+
+Each text page contains at most 4,096 UTF-8 bytes on a Unicode boundary, reduced
+when necessary to fit the 8,192-byte serialized result including JSON escaping
+and qualifications. Byte offsets identify excerpt boundaries. `excerpt_complete`
+is true only when the page contains the entire section; even a final continuation
+is not a complete instruction. `next_cursor: null` marks the section end. Missing
+or empty sections return `no_match` with an empty typed excerpt and a limitation.
+Oversize summary labels are omitted whole with a count, never clipped into a
+different mission title. Summary labels are capped at 256 UTF-8 bytes each.
+
+Opaque cursors retain Core instance, mission/generation, reference revision,
+section and byte offset in server memory. At most 128 mission handles are live,
+with least-recently-used eviction and 60-second issuance lifetime. Client edits,
+expired/evicted handles, changed section or reference revision return
+`cursor_expired` (HTTP 410), null data and no cursor. Summary plus cursor is an
+invalid request (400). Stale mission Binding returns `binding_changed` (409).
+Success, `no_match` and source unavailability use 200.
+
+An active observed lifecycle alone does not authorize text from the legacy
+briefing cache. Reads also require the matching associated player collection's
+known unit/coalition authorization and healthy mission-text source. Aircraft
+identity changes also replace the reference revision when supplied.
+Seat-token changes suspend the public projection until a newly associated
+collection confirms authorization; unchanged authorization/content preserves
+cursor continuity. Slot/coalition changes or unknown authorization advance the
+reference revision and withdraw the earlier projection atomically. Mission end,
+source loss and restart fence old reads. Existing cockpit/action/canceled-turn
+checks remain independent, and opaque native callback origin remains unproved.
+Observed registration revocation immediately withdraws current projections.
+Registrations do not advertise capture kinds, so revocation conservatively fences
+all current sources while retaining mission identity and radio history. Plain
+and cursor reads return unavailable/null during that gap. Same-player source
+recovery advances the reference revision even for unchanged content. A newly
+associated seat collection instead applies the authorization/content comparison
+above, preserving continuity only when both are unchanged.
+A mission response exposing a different player Binding retires the originating
+turn before provider delivery, even when mission/reference continuity still
+holds. Rio waits for a fresh synchronized binding rather than adopting that
+response as current cockpit authority.
 
 ## Purpose
 The Core-Rio IPC connects the local runtime WebSocket server in `kiki-runtime` to `rio`.
