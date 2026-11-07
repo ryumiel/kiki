@@ -208,6 +208,43 @@ it.each([
 it.each([
   false,
   true,
+])("admits mission, cockpit and radio through one turn budget (native=%s)", async (native) => {
+  const f = await fixture(native);
+  const proposals = [
+    {
+      callId: "mission",
+      name: "query_mission",
+      arguments: { section: "summary", cursor: null },
+    },
+    {
+      callId: "cockpit",
+      name: "query_cockpit",
+      arguments: { select: { systems: ["electrical"] } },
+    },
+    {
+      callId: "radio",
+      name: "query_radio_history",
+      arguments: {},
+    },
+  ];
+  for (const proposal of proposals) {
+    const result = await f.propose(proposal);
+    expect(JSON.parse(result!.output).error).toBeNull();
+  }
+  expect(f.query.mock.calls.map(([request]) => request.query.kind)).toEqual([
+    "mission",
+    "cockpit",
+    "radio",
+  ]);
+  const fourth = await f.propose({ ...proposals[0], callId: "fourth" });
+  expect(JSON.parse(fourth!.output).error).toBe("budget_exceeded");
+  expect(f.query).toHaveBeenCalledTimes(3);
+  expect(f.send).not.toHaveBeenCalled();
+});
+
+it.each([
+  false,
+  true,
 ])("withdraws source-lost mission text before first completion (native=%s)", async (native) => {
   const f = await fixture(native);
   let complete!: (result: QueryResult) => void;

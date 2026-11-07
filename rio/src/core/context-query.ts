@@ -6,6 +6,8 @@ import type {
   ContextSnapshot,
   QueryRequest,
   QueryResult,
+  RadioSyncRequest,
+  RadioSyncResponse,
 } from "../contracts/generated-types";
 import { reloadIpcToken } from "../transport/token";
 import { missionMatches, playerMatches } from "./context";
@@ -28,6 +30,11 @@ const validateResult = ajv.compile({
   $defs: schema.$defs,
   $ref: "#/$defs/queryResult",
 });
+const validateSyncResult = ajv.compile({
+  $schema: schema.$schema,
+  $defs: schema.$defs,
+  $ref: "#/$defs/radioSyncResponse",
+});
 
 export interface QueryTransport {
   query(request: QueryRequest, signal: AbortSignal): Promise<QueryResult>;
@@ -43,8 +50,89 @@ export class ContextQueryClient implements QueryTransport {
     private readonly token?: string | null,
   ) {}
 
-  query(payload: QueryRequest, signal: AbortSignal): Promise<QueryResult> {
-    const url = new URL("/v1/context/query", this.baseUrl);
+  async query(
+    payload: QueryRequest,
+    signal: AbortSignal,
+  ): Promise<QueryResult> {
+    const result = (await this.post(
+      "query",
+      payload,
+      signal,
+      validateResult,
+    )) as QueryResult;
+    if (
+      result.call_id !== payload.call_id ||
+      (result.data !== null && result.data.kind !== payload.query.kind)
+    )
+      throw new Error("Invalid context result");
+    if (
+      result.data?.kind === "cockpit" &&
+      payload.query.kind === "cockpit" &&
+      (result.data.aircraft_id !== payload.query.aircraft_id ||
+        result.data.profile_revision !== payload.query.profile_revision ||
+        result.data.readings.some(
+          (reading) =>
+            (reading.quality === "available") !== (reading.value !== null),
+        ))
+    )
+      throw new Error("Mismatched cockpit observation");
+    if (result.data?.kind === "radio" && payload.query.kind === "radio") {
+      const page = result.data;
+      const query = payload.query;
+      const mission =
+        "mission_id" in query.scope
+          ? query.scope.mission_id
+          : payload.binding.mission_id;
+      let previous = Number.POSITIVE_INFINITY;
+      const ids = new Set<string>();
+      if (
+        page.core_instance_id !== payload.binding.core_instance_id ||
+        page.records.some((record) => {
+          const invalid =
+            record.association !== "confirmed" ||
+            record.mission_id !== mission ||
+            record.capture_sequence > page.high_watermark ||
+            record.capture_sequence >= previous ||
+            record.captured_mono_ms > page.evaluated_mono_ms ||
+            ids.has(record.record_id) ||
+            Buffer.byteLength(JSON.stringify(record)) > 4096 ||
+            (query.sender_id !== null &&
+              record.sender.communicator_id !== query.sender_id) ||
+            (query.receiver_id !== null &&
+              record.receiver.communicator_id !== query.receiver_id) ||
+            (query.after_sequence !== null &&
+              record.capture_sequence <= query.after_sequence) ||
+            (query.before_sequence !== null &&
+              record.capture_sequence >= query.before_sequence);
+          previous = record.capture_sequence;
+          ids.add(record.record_id);
+          return invalid;
+        })
+      )
+        throw new Error("Mismatched radio history observation");
+    }
+    return result;
+  }
+
+  async sync(
+    payload: RadioSyncRequest,
+    signal: AbortSignal,
+  ): Promise<RadioSyncResponse> {
+    return (await this.post(
+      "radio-sync",
+      payload,
+      signal,
+      validateSyncResult,
+    )) as RadioSyncResponse;
+  }
+
+  private post(
+    path: "query" | "radio-sync",
+    payload: QueryRequest | RadioSyncRequest,
+    signal: AbortSignal,
+    validate: (value: unknown) => boolean,
+  ): Promise<unknown> {
+    const url = new URL(`/v1/context/${path}`, this.baseUrl);
     const token = this.token ?? reloadIpcToken();
     return new Promise((resolve, reject) => {
       const body = JSON.stringify(payload);
@@ -76,29 +164,8 @@ export class ContextQueryClient implements QueryTransport {
               const parsed: unknown = JSON.parse(
                 Buffer.concat(chunks).toString("utf8"),
               );
-              if (!validateResult(parsed))
-                throw new Error("Invalid context result");
-              const result = parsed as QueryResult;
-              if (
-                result.call_id !== payload.call_id ||
-                (result.data !== null &&
-                  result.data.kind !== payload.query.kind)
-              )
-                throw new Error("Invalid context result");
-              if (
-                result.data?.kind === "cockpit" &&
-                payload.query.kind === "cockpit" &&
-                (result.data.aircraft_id !== payload.query.aircraft_id ||
-                  result.data.profile_revision !==
-                    payload.query.profile_revision ||
-                  result.data.readings.some(
-                    (reading) =>
-                      (reading.quality === "available") !==
-                      (reading.value !== null),
-                  ))
-              )
-                throw new Error("Mismatched cockpit observation");
-              resolve(result);
+              if (!validate(parsed)) throw new Error("Invalid context result");
+              resolve(parsed);
             } catch (error) {
               reject(error);
             }

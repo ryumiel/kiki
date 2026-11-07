@@ -647,6 +647,27 @@ export class CoreStateClient {
     const payload = frame.payload;
     const { kind: _kind, observed_at: _observed, ...envelope } = payload;
     if (!validateContextEvent(envelope)) return;
+    // Radio and lifecycle publications share one context sequence. Advance it
+    // for both, so interleaved radio captures do not look like missing snapshots.
+    if ((payload.event as { kind?: string })?.kind === "radio") {
+      const sequence = payload.event_sequence as number;
+      if (
+        payload.core_instance_id !==
+          this.latestContext?.binding.core_instance_id ||
+        (this.contextEventSequence !== null &&
+          sequence <= this.contextEventSequence)
+      )
+        return;
+      if (
+        this.contextEventSequence !== null &&
+        sequence !== this.contextEventSequence + 1
+      ) {
+        this.synchronized = false;
+        void this.fetchFullState(frame.snapshot_seq ?? 0);
+      }
+      this.contextEventSequence = sequence;
+      return;
+    }
     const event = payload.event as
       | { kind?: unknown; snapshot?: unknown }
       | undefined;
