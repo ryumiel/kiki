@@ -1,5 +1,6 @@
 import { CONTRACT_VERSION } from "./contracts/index";
 import { configuredProvider } from "./conversation/config";
+import { qualifyMissionResult } from "./conversation/mission-query";
 import { PcmOutput, pcmPrebufferMs } from "./conversation/pcm-output";
 import { ConversationSession } from "./conversation/session";
 import { RioCoordinator } from "./coordinator/coordinator";
@@ -150,6 +151,13 @@ const conversation = new ConversationSession(
           stateClient.isSynchronized()
             ? (stateClient.getState().context ?? null)
             : null,
+        qualify: (_proposal, result) =>
+          qualifyMissionResult(
+            result,
+            stateClient.isSynchronized()
+              ? stateClient.getState().context
+              : null,
+          ),
       }
     : undefined,
 );

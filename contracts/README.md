@@ -31,6 +31,13 @@ queued-transport tests verify runtime admission and publication. Query-family
 implementations remain with their owning modules; a shared envelope does not
 advertise an implemented query. See [Core–Rio IPC](../docs/ipc/core-rio.md#observed-mission-context).
 
+The mission query/result variants are implemented by
+`crates/kiki-api/src/mission_query.rs`; its schema-checked fixtures cover bounded
+excerpts and mission/revision-scoped cursor continuity. The reference projection
+is reconciled with observed slot/coalition authorization in `world_model/`,
+independently of cockpit validity. The legacy briefing response remains a
+compatibility surface and supplies no version-1 freshness authority.
+
 Radio history and replay are implemented by `kiki-core::transcript::radio` and
 the authenticated Core HTTP/context-event paths. Their production tests validate
 records and responses against these existing definitions; no separate radio

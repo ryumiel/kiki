@@ -783,77 +783,91 @@ mod tests {
 
     #[tokio::test]
     async fn admitted_owner_changes_fence_sends_before_the_event_consumer_runs() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let (event_tx, events) = mpsc::channel(16);
-        let (shutdown_tx, shutdown) = broadcast::channel(1);
-        let (commands_tx, commands) = mpsc::channel(8);
-        let mut context = kiki_core::mission_context::MissionContextReducer::default();
-        context.active("E1", Some("pilot"));
-        let old = context.lifecycle.binding();
-        let fence = context.dispatch_fence.clone();
-        let mut client = DcsLuaClient::new(event_tx)
-            .with_port(listener.local_addr().unwrap().port())
-            .with_dispatch_fence(fence.clone());
-        let task = tokio::spawn(async move { client.run(shutdown, commands).await });
-        let (mut server, _) = listener.accept().await.unwrap();
-        let hello = read_core_hello(&mut server).await;
-        let welcome = serde_json::json!({"protocol":1,"challenge":hello.challenge,"registration_id":"core-peer",
+        for revoked in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (event_tx, events) = mpsc::channel(16);
+            let (shutdown_tx, shutdown) = broadcast::channel(1);
+            let (commands_tx, commands) = mpsc::channel(8);
+            let mut context = kiki_core::mission_context::MissionContextReducer::default();
+            context.active("E1", Some("pilot"));
+            let old = context.lifecycle.binding();
+            let fence = context.dispatch_fence.clone();
+            let mut client = DcsLuaClient::new(event_tx)
+                .with_port(listener.local_addr().unwrap().port())
+                .with_dispatch_fence(fence.clone());
+            let task = tokio::spawn(async move { client.run(shutdown, commands).await });
+            let (mut server, _) = listener.accept().await.unwrap();
+            let hello = read_core_hello(&mut server).await;
+            let registration = serde_json::json!({"registration_id":"state-registration", "producer_id":"kiki_panel_state",
+            "stream_id":"state", "epoch":"E1", "player_epoch":"pilot"});
+            let registrations = if revoked {
+                vec![registration.clone()]
+            } else {
+                vec![]
+            };
+            let welcome = serde_json::json!({"protocol":1,"challenge":hello.challenge,"registration_id":"core-peer",
             "phase":"active","epoch":"E1","player_epoch":"pilot","lifecycle_sequence":1,
-            "owner_snapshot":{"owner_control_sequence":0,"epoch":"E1","player_epoch":"pilot","registrations":[]}});
-        let change = serde_json::json!({"protocol":1,"owner_control_sequence":1,
-            "update":{"kind":"player_binding_changed","epoch":"E1","player_epoch":"rio"}});
-        server
-            .write_all(format!("{welcome}\n{change}\n").as_bytes())
+            "owner_snapshot":{"owner_control_sequence":0,"epoch":"E1","player_epoch":"pilot","registrations":registrations}});
+            let update = if revoked {
+                serde_json::json!({"kind":"registration_revoked","registration":registration})
+            } else {
+                serde_json::json!({"kind":"player_binding_changed","epoch":"E1","player_epoch":"rio"})
+            };
+            let change =
+                serde_json::json!({"protocol":1,"owner_control_sequence":1,"update":update});
+            server
+                .write_all(format!("{welcome}\n{change}\n").as_bytes())
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(1), async {
+                loop {
+                    let observed = { fence.lock().unwrap().observation_revision };
+                    if observed >= 2 {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
             .await
             .unwrap();
-        tokio::time::timeout(Duration::from_secs(1), async {
-            loop {
-                let observed = { fence.lock().unwrap().observation_revision };
-                if observed >= 2 {
-                    break;
+            assert_eq!(
+                events.len(),
+                2,
+                "no reducer/Rio consumer has drained either observation"
+            );
+            assert!(!fence.lock().unwrap().permits(&old));
+            commands_tx
+                .try_send(DcsCommand::Bound {
+                    expected_context: old,
+                    command: Box::new(DcsCommand::Ping {
+                        id: "obsolete".into(),
+                    }),
+                })
+                .unwrap();
+            commands_tx
+                .try_send(DcsCommand::Ping {
+                    id: "barrier".into(),
+                })
+                .unwrap();
+            let bytes = tokio::time::timeout(Duration::from_secs(1), async {
+                let mut bytes = Vec::new();
+                loop {
+                    let byte = server.read_u8().await.unwrap();
+                    if byte == b'\n' {
+                        break bytes;
+                    }
+                    bytes.push(byte);
                 }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(
-            events.len(),
-            2,
-            "no reducer/Rio consumer has drained either observation"
-        );
-        assert!(!fence.lock().unwrap().permits(&old));
-        commands_tx
-            .try_send(DcsCommand::Bound {
-                expected_context: old,
-                command: Box::new(DcsCommand::Ping {
-                    id: "obsolete".into(),
-                }),
             })
+            .await
             .unwrap();
-        commands_tx
-            .try_send(DcsCommand::Ping {
-                id: "barrier".into(),
-            })
-            .unwrap();
-        let bytes = tokio::time::timeout(Duration::from_secs(1), async {
-            let mut bytes = Vec::new();
-            loop {
-                let byte = server.read_u8().await.unwrap();
-                if byte == b'\n' {
-                    break bytes;
-                }
-                bytes.push(byte);
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["id"],
-            "barrier"
-        );
-        shutdown_tx.send(()).unwrap();
-        task.await.unwrap().unwrap();
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["id"],
+                "barrier"
+            );
+            shutdown_tx.send(()).unwrap();
+            task.await.unwrap().unwrap();
+        }
     }
 
     #[tokio::test]

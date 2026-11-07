@@ -44,6 +44,7 @@ static SCHEMA_VALIDATOR: LazyLock<ToolSchemaValidator> = LazyLock::new(ToolSchem
 
 #[derive(Clone)]
 struct HttpServerState {
+    mission_queries: Arc<std::sync::Mutex<crate::mission_query::MissionQueries>>,
     runtime: Arc<RwLock<dyn ApiRuntime>>,
     world_model: Arc<RwLock<WorldModel>>,
     stream_broadcaster: Arc<StreamBroadcaster>,
@@ -186,6 +187,7 @@ pub async fn serve_http_listener(
 ) {
     let addr = listener.local_addr().ok();
     let state = HttpServerState {
+        mission_queries: Default::default(),
         runtime,
         world_model,
         stream_broadcaster,
@@ -357,6 +359,20 @@ async fn context_query_handler(
     let snapshot = model.context_snapshot();
     let mut result = context_error(snapshot.clone(), "http".into(), "invalid_request");
     if let Some(request) = request {
+        if request.query["kind"] == "mission" {
+            let result = state
+                .mission_queries
+                .lock()
+                .expect("mission cursors")
+                .query(&model, &request);
+            let status = match result.error.as_deref() {
+                Some("binding_changed") => StatusCode::CONFLICT,
+                Some("cursor_expired") => StatusCode::GONE,
+                Some("invalid_request") => StatusCode::BAD_REQUEST,
+                _ => StatusCode::OK,
+            };
+            return (status, Json(result)).into_response();
+        }
         result.call_id = request.call_id;
         let player_scope = matches!(request.query["kind"].as_str(), Some("cockpit"))
             || (request.query["kind"] == "navigation" && request.query["select"] != "references");
@@ -1315,7 +1331,25 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let world = Arc::new(RwLock::new(WorldModel::default()));
-        world.write().await.context.active("E1", Some("pilot"));
+        {
+            let mut model = world.write().await;
+            model.producer_context_enabled = true;
+            model.context.active("E1", Some("pilot"));
+            model.update_from_associated_vaicom(&crate::world_model::VaicomSnapshot {
+                mission: crate::world_model::MissionContext {
+                    title: Some("Test mission".into()),
+                    briefing: Some("Planned reference only".into()),
+                    ..Default::default()
+                },
+                player: crate::world_model::PlayerInfo {
+                    unit_id: Some(42),
+                    coalition: Some("blue".into()),
+                    ..Default::default()
+                },
+                aircraft_id: Some("F-14B".into()),
+                ..Default::default()
+            });
+        }
         let before = world.read().await.context.lifecycle.binding();
         let (shutdown, stop) = broadcast::channel(1);
         let task = tokio::spawn(serve_http_listener(
@@ -1337,12 +1371,42 @@ mod tests {
             (
                 "POST",
                 "/v1/context/query",
+                false,
+                Some(
+                    serde_json::json!({"version":1,"call_id":"unauthorized","binding":before,"query":{"kind":"mission","section":"briefing","cursor":null}}),
+                ),
+                "401",
+                None,
+            ),
+            (
+                "POST",
+                "/v1/context/query",
                 true,
                 Some(
                     serde_json::json!({"version":1,"call_id":"mission","binding":before,"query":{"kind":"mission","section":"summary","cursor":null}}),
                 ),
-                "426",
-                Some("unsupported"),
+                "200",
+                None,
+            ),
+            (
+                "POST",
+                "/v1/context/query",
+                true,
+                Some(
+                    serde_json::json!({"version":1,"call_id":"expired","binding":before,"query":{"kind":"mission","section":"briefing","cursor":"forged"}}),
+                ),
+                "410",
+                Some("cursor_expired"),
+            ),
+            (
+                "POST",
+                "/v1/context/query",
+                true,
+                Some(
+                    serde_json::json!({"version":1,"call_id":"summary-cursor","binding":before,"query":{"kind":"mission","section":"summary","cursor":"forged"}}),
+                ),
+                "400",
+                Some("invalid_request"),
             ),
             (
                 "POST",
@@ -1391,6 +1455,11 @@ mod tests {
             if authorized {
                 let value: Value =
                     serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+                if value["call_id"] == "mission" {
+                    assert_eq!(value["data"]["meaning"], "planned_reference");
+                    assert_eq!(value["data"]["title"], "Test mission");
+                    assert!(value.to_string().find("Planned reference only").is_none());
+                }
                 assert_eq!(
                     value["binding"]["mission_id"],
                     serde_json::to_value(&before.mission_id).unwrap()
@@ -1839,6 +1908,7 @@ mod tests {
 
         let (world_model, _tx) = WorldModel::new_with_active_tx_sender();
         let state = HttpServerState {
+            mission_queries: Default::default(),
             runtime: Arc::new(RwLock::new(StubRuntime))
                 as Arc<RwLock<dyn crate::runtime_trait::ApiRuntime>>,
             world_model: Arc::new(RwLock::new(world_model)),
@@ -1952,6 +2022,7 @@ mod tests {
         let rio_connected = Arc::new(AtomicBool::new(false));
 
         let state = HttpServerState {
+            mission_queries: Default::default(),
             runtime: Arc::new(RwLock::new(StubRuntime))
                 as Arc<RwLock<dyn crate::runtime_trait::ApiRuntime>>,
             world_model: world_model.clone(),

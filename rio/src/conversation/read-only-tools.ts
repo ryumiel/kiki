@@ -4,6 +4,7 @@ import type {
 } from "../contracts/generated-types";
 import { missionMatches, playerMatches } from "../core/context";
 import type { QueryTransport } from "../core/context-query";
+import { MISSION_QUERY_TOOL, parseMissionQuery } from "./mission-query";
 import type { ProviderSessionConfig, ProviderToolProposal } from "./provider";
 
 const { loadSchema } = require("../../scripts/load-schema");
@@ -12,6 +13,7 @@ const navigation = loadSchema("context.schema.json").$defs.navigationQuery;
 const radio = loadSchema("context.schema.json").$defs.radioQuery;
 
 export const READ_ONLY_TOOLS: ProviderSessionConfig["tools"] = [
+  MISSION_QUERY_TOOL,
   {
     type: "function",
     name: "query_cockpit",
@@ -68,7 +70,8 @@ export function isReadOnlyTool(name: string): boolean {
   return (
     name === "query_cockpit" ||
     name === "query_navigation" ||
-    name === "query_radio_history"
+    name === "query_radio_history" ||
+    name === MISSION_QUERY_TOOL.name
   );
 }
 
@@ -77,6 +80,8 @@ export function readOnlyQuery(
   proposal: ProviderToolProposal,
   snapshot: ContextSnapshot,
 ): unknown {
+  if (proposal.name === MISSION_QUERY_TOOL.name)
+    return parseMissionQuery(proposal.arguments);
   const args = proposal.arguments;
   const navigation = proposal.name === "query_navigation";
   if (proposal.name === "query_radio_history") {

@@ -257,11 +257,10 @@ export class ConversationSession {
     if (!result || this.readOnlyTurn !== turn || !authorized()) return null;
     if (
       result.error === "binding_changed" ||
-      (proposal.name === "query_radio_history" &&
-        !playerMatches(turn.snapshot.binding, result.binding))
+      !playerMatches(turn.snapshot.binding, result.binding)
     ) {
-      // History is mission-scoped, but its response cannot continue a turn
-      // whose player is already known to be obsolete, even before SSE catches up.
+      // Mission-scoped data can survive a seat change, but its response cannot
+      // continue a known-obsolete turn, even before SSE catches up.
       this.rejectCurrentContext();
       return null;
     }
