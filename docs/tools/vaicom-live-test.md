@@ -397,8 +397,9 @@ that profile's `Logs/dcs.log`. Diagnostic contexts stop after2,000 events; a
 text, player names, unit identifiers and mission titles. Session/registration IDs
 are local correlation values, not proof of original native work-item provenance.
 
-For a state reconnect, retain the first `bridge_close` (panel) or `peer_close`
-(Export) event and its preceding `state_chunk_queued`, `legacy_state_send`,
+For a state reconnect, retain the first `bridge_close`
+([panel](../../scripts/vaicom-lua/Append.Core.RadioCommandDialogsPanel.lua)) or
+`peer_close` ([Export](../../scripts/dcs/KikiExport.lua)) event and its preceding `state_chunk_queued`, `legacy_state_send`,
 `peer_registered`, and `capture_admitted` events. `producer`, local `connection`,
 issued `registration` on Export, `stage`, `reason`, `cid`, `wire_bytes`, and
 `pending_bytes` locate the failure without dumping payloads. Panel
