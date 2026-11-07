@@ -127,6 +127,112 @@ function commit(session: ConversationSession, op: string, utterance = 1) {
   expect(session.nativeRelease(op, utterance, 480)).toBe(true);
 }
 
+it("native HTTP-first history seat evidence retires obsolete continuation without adopting the response binding", async () => {
+  const snap = missionContext();
+  const query = vi.fn(
+    async (request: import("../contracts/generated-types").QueryRequest) => ({
+      version: 1 as const,
+      call_id: request.call_id,
+      binding: missionContext(2).binding,
+      observation_id: "core:2",
+      status: "no_match" as const,
+      error: null,
+      data: {
+        kind: "radio" as const,
+        records: [],
+        core_instance_id: "core",
+        high_watermark: 0,
+        oldest_retained_sequence: null,
+        evaluated_mono_ms: 0,
+        coverage: [],
+      },
+      limitations: [],
+      omitted_count: 0,
+      next_cursor: null,
+    }),
+  );
+  const { provider, session, send } = fixture(undefined, {
+    transport: { query },
+    snapshot: () => snap,
+  });
+  session.updateLifecycle(snap);
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "obsolete-history")).toBe(true);
+  expect(
+    await provider.proposeNative({
+      operationId: op,
+      responseId: "obsolete-history",
+      callId: "history",
+      name: "query_radio_history",
+      arguments: {},
+    }),
+  ).toBeNull();
+  expect(session.nativePress(op, 2)).toBe(false);
+  expect(
+    provider.emitNativeAudio(
+      op,
+      "obsolete-history",
+      "old",
+      0,
+      0,
+      Buffer.alloc(960),
+    ),
+  ).toBe(false);
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("native radio history uses the same turn budget/cache and rejects a delayed lookup after mission change", async () => {
+  let snap = missionContext();
+  const query = vi.fn(
+    async (request: import("../contracts/generated-types").QueryRequest) => ({
+      version: 1 as const,
+      call_id: request.call_id,
+      binding: snap.binding,
+      observation_id: "core:2",
+      status: "no_match" as const,
+      error: null,
+      data: {
+        kind: "radio" as const,
+        records: [],
+        core_instance_id: "core",
+        high_watermark: 0,
+        oldest_retained_sequence: null,
+        evaluated_mono_ms: 0,
+        coverage: [],
+      },
+      limitations: [],
+      omitted_count: 0,
+      next_cursor: null,
+    }),
+  );
+  const { provider, session, send } = fixture(undefined, {
+    transport: { query },
+    snapshot: () => snap,
+  });
+  session.updateLifecycle(snap);
+  const op = await start(session, provider);
+  commit(session, op);
+  expect(provider.emitNativeResponse(op, "radio-response")).toBe(true);
+  const proposal = {
+    operationId: op,
+    responseId: "radio-response",
+    callId: "radio",
+    name: "query_radio_history",
+    arguments: {},
+  };
+  const first = await provider.proposeNative(proposal);
+  expect(first?.output).toContain("Last recorded text");
+  expect(await provider.proposeNative(proposal)).toEqual(first);
+  expect(query).toHaveBeenCalledOnce();
+  expect(send).not.toHaveBeenCalled();
+  query.mockImplementation(() => new Promise(() => {}));
+  const pending = provider.proposeNative({ ...proposal, callId: "pending" });
+  snap = missionContext(1, 2);
+  session.updateLifecycle(snap);
+  expect(await pending).toBeNull();
+});
+
 it("native seat changes cancel an obsolete response and queued proposal while retaining the operation", async () => {
   const { provider, session, send, output } = fixture();
   session.updateLifecycle(missionContext());

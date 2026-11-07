@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ContextSnapshot } from "../contracts/generated-types";
 import {
   createContextSnapshotValidator,
@@ -105,6 +105,57 @@ describe("context binding contract", () => {
         contextFixture(1, 0, null).binding,
       ),
     ).toBe(false);
+  });
+
+  it("counts radio and snapshot context events in one stream sequence, resnapshotting only real gaps", () => {
+    const client = new CoreStateClient("http://127.0.0.1:1");
+    const internal = client as unknown as {
+      processRawEvent(text: string): void;
+      fetchFullState(): Promise<void>;
+    };
+    const fetch = vi.spyOn(internal, "fetchFullState").mockResolvedValue();
+    const snapshot = contextFixture();
+    const receive = (sequence: number, event: unknown) =>
+      internal.processRawEvent(
+        `data: ${JSON.stringify({
+          type: "event",
+          snapshot_seq: sequence,
+          payload: {
+            kind: "context_event",
+            version: 1,
+            core_instance_id: "core-1",
+            event_sequence: sequence,
+            event,
+          },
+        })}`,
+      );
+    const radio = {
+      kind: "radio",
+      record: {
+        record_id: "core-1:1",
+        capture_sequence: 1,
+        captured_mono_ms: 0,
+        mission_id: "mission-1",
+        association: "confirmed",
+        sender: { communicator_id: null, label: null },
+        receiver: { communicator_id: null, label: null },
+        addressed_to: "unknown",
+        player_revision: null,
+        upstream_event_id: null,
+        text: "other traffic",
+        original_text_bytes: 13,
+        text_state: "captured_final",
+        audio_state: "not_observed",
+        provenance: "dcs_radio_text",
+      },
+    };
+    receive(0, { kind: "snapshot", snapshot });
+    receive(1, radio);
+    receive(2, { kind: "snapshot", snapshot: contextFixture(2) });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(client.getState().context?.binding.player_revision).toBe(2);
+    receive(4, radio);
+    expect(fetch).toHaveBeenCalledOnce();
   });
 
   it("validates strict snapshots and mandatory version-1 action binding", () => {

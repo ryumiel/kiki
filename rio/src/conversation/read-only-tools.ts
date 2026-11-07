@@ -7,6 +7,7 @@ import type { ProviderSessionConfig, ProviderToolProposal } from "./provider";
 
 const { loadSchema } = require("../../scripts/load-schema");
 const cockpit = loadSchema("context.schema.json").$defs.cockpitQuery;
+const radio = loadSchema("context.schema.json").$defs.radioQuery;
 
 export const READ_ONLY_TOOLS: ProviderSessionConfig["tools"] = [
   {
@@ -21,6 +22,20 @@ export const READ_ONLY_TOOLS: ProviderSessionConfig["tools"] = [
       required: ["select"],
     } as ProviderSessionConfig["tools"][number]["parameters"],
   },
+  {
+    type: "function",
+    name: "query_radio_history",
+    description:
+      "Read last recorded captured radio text, including other recipients. Defaults to current mission; optionally filter an explicit mission, namespaced sender/station or receiver/recipient ID, and capture sequence bounds. Newest first; cursor pins the original filters and watermark, so repeat the same filters when paging. At most ten whole records/8192 bytes, sharing three read-only calls across all domains per turn. Partial/gapped capture and no match never prove no transmission. Text does not establish current clearance/world state, heard audio or acknowledgement; uncertain audience and earlier-seat traffic are not current-pilot clearance.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: Object.fromEntries(
+        Object.entries(radio.properties).filter(([key]) => key !== "kind"),
+      ),
+      required: [],
+    } as ProviderSessionConfig["tools"][number]["parameters"],
+  },
 ];
 
 export interface ReadOnlyQueries {
@@ -33,7 +48,7 @@ export interface ReadOnlyQueries {
 }
 
 export function isReadOnlyTool(name: string): boolean {
-  return name === "query_cockpit";
+  return name === "query_cockpit" || name === "query_radio_history";
 }
 
 /** Only the turn's captured identity enters the wire request, never model identity. */
@@ -42,6 +57,35 @@ export function readOnlyQuery(
   snapshot: ContextSnapshot,
 ): unknown {
   const args = proposal.arguments;
+  if (proposal.name === "query_radio_history") {
+    if (
+      !args ||
+      typeof args !== "object" ||
+      Array.isArray(args) ||
+      Object.keys(args).some(
+        (key) =>
+          ![
+            "scope",
+            "sender_id",
+            "receiver_id",
+            "after_sequence",
+            "before_sequence",
+            "cursor",
+          ].includes(key),
+      )
+    )
+      return null;
+    return {
+      kind: "radio",
+      scope: { current: true },
+      sender_id: null,
+      receiver_id: null,
+      after_sequence: null,
+      before_sequence: null,
+      cursor: null,
+      ...args,
+    };
+  }
   if (
     !args ||
     typeof args !== "object" ||
