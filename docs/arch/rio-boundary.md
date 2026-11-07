@@ -22,6 +22,16 @@ reset. Seat-only changes retain discussion; mission/generation changes reset it.
 These transitions are attached only in the DCS composition and introduce no Core
 resource or lifecycle dependency into General or Training.
 
+## Read-only context
+
+Detailed cockpit lookup follows the
+[read-only context protocol](../ipc/core-rio.md#detailed-cockpit-reads). Core owns
+catalog interpretation, physical units, source qualification and atomic
+observation identity; Rio owns selectors and turn-scoped admission. The shared
+Rio query client and turn object serve both ordinary and native conversations,
+separately from action dispatch. Additional query families reuse those bounds
+and cancellation semantics instead of creating independent admission owners.
+
 ## Conversation and media providers
 
 The implemented [conversation provider boundary](../../rio/src/conversation/provider.ts)

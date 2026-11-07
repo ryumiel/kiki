@@ -108,6 +108,28 @@ and BINGO indications do not establish system health or fuel endurance.
 Capability hints are advisory and do not alter action tools or Core execution
 checks. General and Training retain their own context and mode boundaries.
 
+### Detailed cockpit questions
+
+When the compact baseline cannot answer a question, Rio may request a bounded
+read-only cockpit observation from Core. Queries do not execute actions or imply
+that a switch selection produced an operational effect. Search presents labeled
+candidates and requires clarification or explicit selection when ambiguous.
+Unreviewed controls remain uninterpreted; input-only controls and lost sources
+do not acquire invented readings. Broad requests retain whole rows, report
+omissions and advise narrowing rather than silently choosing or clipping data.
+
+Each turn shares one three-call budget across all read-only domains, including
+invalid attempts. Identical call-ID retransmissions retain their original
+observation and do not refresh it; changed arguments are rejected. A call times
+out after five seconds. Cancellation, supersession and binding changes prevent
+obsolete continuations. A later turn uses a new baseline and treats earlier
+readings as historical, querying again if a fresh detailed answer is needed.
+Source loss and aircraft/profile changes withdraw current readings. Seat/slot
+changes preserve mission discussion while withdrawing obsolete cockpit facts.
+The [context protocol](../ipc/core-rio.md#detailed-cockpit-reads) owns exact
+selectors, quality fields and result bounds. General and Training remain free of
+DCS query dependencies.
+
 ## Two-Lane Interaction Model
 
 Kiki uses two complementary lanes.

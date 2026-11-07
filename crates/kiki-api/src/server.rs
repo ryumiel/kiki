@@ -391,7 +391,7 @@ async fn context_query_handler(
                     .push("DCS magnetic heading unavailable".into());
             }
             result.data = Some(data);
-            return Json(result).into_response();
+            return (StatusCode::OK, Json(result)).into_response();
         }
         result.error = Some(
             if !matches {
@@ -401,8 +401,17 @@ async fn context_query_handler(
             }
             .into(),
         );
+        if matches && request.query["kind"] == "cockpit" {
+            model.query_cockpit(&mut result, &request.query);
+        }
     }
-    Json(result).into_response()
+    let status = match result.error.as_deref() {
+        Some("invalid_request") => StatusCode::BAD_REQUEST,
+        Some("binding_changed" | "profile_changed") => StatusCode::CONFLICT,
+        Some("unsupported") => StatusCode::UPGRADE_REQUIRED,
+        _ => StatusCode::OK,
+    };
+    (status, Json(result)).into_response()
 }
 
 async fn health_handler(State(state): State<HttpServerState>) -> Json<Value> {
@@ -1308,7 +1317,7 @@ mod tests {
                 Some(
                     serde_json::json!({"version":1,"call_id":"mission","binding":before,"query":{"kind":"mission","section":"summary","cursor":null}}),
                 ),
-                "200",
+                "426",
                 Some("unsupported"),
             ),
             (
@@ -1318,7 +1327,7 @@ mod tests {
                 Some(
                     serde_json::json!({"version":1,"call_id":"cockpit","binding":before,"query":{"kind":"cockpit","aircraft_id":"F-14B","profile_revision":"test","select":{"systems":["electrical"]}}}),
                 ),
-                "200",
+                "409",
                 Some("binding_changed"),
             ),
             (
@@ -1326,7 +1335,7 @@ mod tests {
                 "/v1/context/query",
                 true,
                 Some(serde_json::json!({"version":1,"binding":before,"query":{}})),
-                "200",
+                "400",
                 Some("invalid_request"),
             ),
         ] {
@@ -1369,6 +1378,132 @@ mod tests {
                 assert!(value.to_string().len() <= 8192);
             }
         }
+        shutdown.send(()).unwrap();
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn detailed_cockpit_http_uses_one_qualified_observation_and_withdraws_on_loss() {
+        use kiki_core::control_catalog::ControlCatalog;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../third_party/dcs-bios/Scripts/DCS-BIOS/doc/json");
+        let controls = kiki_dcs::dcs_bios::load_aircraft_controls("F-14B", &root).unwrap();
+        let catalog = DcsControlCatalog::for_aircraft("F-14B", controls);
+        let metadata = catalog.cockpit_metadata().unwrap();
+        let profile = metadata.identity().1.to_owned();
+        let mut model = WorldModel::default();
+        model.context.active("E1", Some("pilot"));
+        model.update_from_vaicom(&kiki_core::comms::VaicomSnapshot {
+            aircraft_id: Some("F-14B".into()),
+            ..Default::default()
+        });
+        model.set_context_catalog(Some(metadata));
+        let gauges = serde_json::from_value(serde_json::json!({
+            "source":{"profile_fingerprint":"test","expected_aircraft":"F-14B","expected_dcs_version":"test","expected_sources":{},"observed_fingerprints":{},"exporter_matches":true,"aircraft_matches":true},"unavailable_reason":null,"outputs":[{
+                "identifier":"PLT_WARN_LGEN","component_id":"test","output_index":0,"output_spec":{},"role":"lamp","role_status":"verified","raw":1,"export_fraction":null,"draw_argument":null,"argument_number":null,"reading":null,"categorical_state":"lamp_lit","units":null,"status":"source-derived-categorical","reason":"test"
+            }]
+        })).unwrap();
+        model.update_from_reconstructed_telemetry(&Default::default(), gauges);
+        let binding = model.context.lifecycle.binding();
+        let world = Arc::new(RwLock::new(model));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (shutdown, stop) = broadcast::channel(1);
+        let task = tokio::spawn(serve_http_listener(
+            listener,
+            Arc::new(RwLock::new(StubRuntime)),
+            world.clone(),
+            StreamBroadcaster::new(
+                Box::new(DcsBiosParser::new()),
+                "F-14B".into(),
+                Box::new(catalog),
+            ),
+            Arc::new(AtomicBool::new(false)),
+            stop,
+            Some(Arc::from("query-secret")),
+        ));
+        let mut times = Vec::new();
+        for attempt in 0..25 {
+            if attempt == 20 {
+                world
+                    .write()
+                    .await
+                    .sources
+                    .get_mut(crate::world_model::SOURCE_DCS_BIOS)
+                    .unwrap()
+                    .connected = false;
+            }
+            if attempt == 21 {
+                world.write().await.context.player_changed(Some("rio"));
+            }
+            if attempt == 22 {
+                world
+                    .write()
+                    .await
+                    .update_from_vaicom(&kiki_core::comms::VaicomSnapshot {
+                        aircraft_id: Some("F-14A-135-GR".into()),
+                        ..Default::default()
+                    });
+            }
+            let binding = if attempt >= 22 {
+                world.read().await.context.lifecycle.binding()
+            } else {
+                binding.clone()
+            };
+            let mut value = serde_json::json!({"version":1,"call_id":"read","binding":binding,"query":{"kind":"cockpit","aircraft_id":"F-14B","profile_revision":profile,"select":{"controls":[{"id":"PLT_WARN_LGEN","output_index":0}]}}});
+            if attempt == 24 {
+                value["query"]["select"] =
+                    serde_json::json!({"systems":["electrical","hydraulic","radar"]});
+            }
+            let body = value.to_string();
+            let auth = if attempt == 23 {
+                ""
+            } else {
+                "Authorization: Bearer query-secret\r\n"
+            };
+            let start = std::time::Instant::now();
+            let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+            socket.write_all(format!("POST /v1/context/query HTTP/1.1\r\nHost: localhost\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            let mut text = String::new();
+            socket.read_to_string(&mut text).await.unwrap();
+            times.push(start.elapsed().as_secs_f64() * 1000.0);
+            let (headers, body) = text.split_once("\r\n\r\n").unwrap();
+            assert!(body.len() <= 8192);
+            let result: serde_json::Value = serde_json::from_str(body).unwrap();
+            match attempt {
+                0..=19 => {
+                    assert!(headers.starts_with("HTTP/1.1 200"));
+                    assert_eq!(result["data"]["readings"][0]["value"], true);
+                    assert_eq!(result["binding"], serde_json::to_value(&binding).unwrap());
+                    assert_eq!(
+                        result["observation_id"],
+                        world.read().await.context_snapshot().observation_id
+                    );
+                }
+                20 => {
+                    assert_eq!(result["status"], "unavailable");
+                    assert!(result["data"].is_null());
+                }
+                21 => {
+                    assert!(headers.starts_with("HTTP/1.1 409"));
+                    assert_eq!(result["error"], "binding_changed");
+                }
+                22 => {
+                    assert!(headers.starts_with("HTTP/1.1 409"));
+                    assert_eq!(result["error"], "profile_changed");
+                }
+                23 => assert!(headers.starts_with("HTTP/1.1 401")),
+                24 => {
+                    assert!(headers.starts_with("HTTP/1.1 400"));
+                    assert_eq!(result["error"], "invalid_request");
+                }
+                _ => unreachable!(),
+            }
+        }
+        times.truncate(20);
+        times.sort_by(f64::total_cmp);
+        eprintln!("Core cockpit loopback fixture: 20 sequential calls, median {:.3} ms, p95 {:.3} ms; no provider round trip",times[10],times[18]);
         shutdown.send(()).unwrap();
         task.await.unwrap();
     }
@@ -1429,6 +1564,14 @@ mod tests {
                 )
                 .await
                 .unwrap();
+            assert_eq!(
+                response.status(),
+                if phase == 2 {
+                    StatusCode::CONFLICT
+                } else {
+                    StatusCode::OK
+                }
+            );
             let body = axum::body::to_bytes(response.into_body(), 8192)
                 .await
                 .unwrap();

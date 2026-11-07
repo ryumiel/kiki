@@ -56,7 +56,11 @@ export class GrokProvider implements ConversationProvider {
     return this.client.getIsResponding();
   }
   updateContext(context: ProviderContext) {
-    this.client.updateChannelContext(context.channel, context.state);
+    this.client.updateChannelContext(
+      context.channel,
+      context.state,
+      context.readOnlyTools,
+    );
   }
   submitTurn(text?: string) {
     if (text !== undefined) this.client.sendText(text);

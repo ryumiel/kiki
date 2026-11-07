@@ -34,6 +34,74 @@ vi.mock("../logging", () => ({
 const cleanup: Array<() => Promise<void>> = [];
 const onDarwin = it.skipIf(process.platform !== "darwin");
 
+it("withdraws transient query items on the next bound baseline without clearing discussion", () => {
+  const provider = new OpenAIProvider("unused-offline-fixture");
+  const sent: Array<{ type: string; item_id?: string }> = [];
+  Reflect.set(
+    provider,
+    "send",
+    (_connection: unknown, event: { type: string; item_id?: string }) =>
+      sent.push(event),
+  );
+  const connection = {
+    ready: true,
+    bound: "op",
+    queryItems: new Set(["query-call-item", "query-result-item"]),
+    contextUpdates: [],
+    alive: true,
+  };
+  Reflect.set(provider, "active", connection);
+  Reflect.set(provider, "config", {
+    instructions: "Current baseline only",
+    tools: [],
+    profile: INITIAL_AIRBRIDGE_PROFILE,
+  });
+  const binding = {
+    core_instance_id: "core",
+    mission_id: "mission",
+    generation: 1,
+    player_revision: 1,
+  };
+  provider.updateContext({
+    channel: null,
+    binding,
+    state: "new baseline",
+    readOnlyTools: [
+      {
+        type: "function",
+        name: "query_cockpit",
+        description: "read",
+        parameters: { type: "object", properties: {} },
+      },
+    ],
+  });
+  expect(sent.slice(0, 2)).toEqual([
+    { type: "conversation.item.delete", item_id: "query-call-item" },
+    { type: "conversation.item.delete", item_id: "query-result-item" },
+  ]);
+  expect(sent[2].type).toBe("session.update");
+  expect(Reflect.get(sent[2], "session").tools[0].name).toBe("query_cockpit");
+  const rejected = vi.fn();
+  Reflect.set(provider, "fail", rejected);
+  Reflect.get(provider, "receive").call(
+    provider,
+    connection,
+    Buffer.from(
+      JSON.stringify({
+        type: "session.updated",
+        session: Reflect.get(sent[2], "session"),
+      }),
+    ),
+  );
+  expect(rejected).not.toHaveBeenCalled();
+  expect(connection.contextUpdates).toHaveLength(0);
+  expect(connection.queryItems.size).toBe(0);
+  provider.updateContext({ channel: null, binding, state: "another baseline" });
+  expect(
+    sent.filter((e) => e.type === "conversation.item.delete"),
+  ).toHaveLength(2);
+});
+
 it("synthetic media deadlines bound lateness while preserving PCM", () => {
   // Exercise the production drain without sockets, credentials, or wall time.
   // Lateness is injected at every dispatch; it is not an observed device trace.
