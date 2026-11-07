@@ -85,6 +85,9 @@ async fn handle_producer_event(
             stream_broadcaster.emit_status(&model);
         }
         if let Some(event) = &radio {
+            if let Some(record) = model.radio_history.latest() {
+                stream_broadcaster.emit_radio(record, &model);
+            }
             stream_broadcaster.emit_event(
                 "radio_message",
                 serde_json::json!({
@@ -121,6 +124,162 @@ mod radio_delivery_tests {
     use serde_json::json;
     use std::{collections::HashMap, sync::Arc, time::Duration};
 
+    #[tokio::test]
+    async fn mission_wide_radio_ledger_and_live_records_survive_seat_change_without_readdressing() {
+        let (world, stream, _, mut welcome) = fixture();
+        let mut handshake = OwnerHandshake::new();
+        welcome.challenge = handshake.hello().challenge.clone();
+        welcome.owner_snapshot.as_mut().unwrap().registrations[0].player_epoch = None;
+        let mut session = ProducerSession::new(handshake.accept(&welcome).unwrap());
+        let (tx, mut rx) = mpsc::channel(8);
+        handle_producer_event(ProducerEvent::Connected(welcome), &world, &stream, &tx).await;
+        let binding = world.read().await.context.lifecycle.binding();
+        let mut frames = stream.subscribe();
+        for sequence in 1..=2 {
+            if sequence == 2 {
+                let mut model = world.write().await;
+                model.context.player_changed(Some("rio"));
+                model.withdraw_context(false);
+            }
+            let mut e = envelope(sequence);
+            e.player_epoch = None;
+            let event = session.accept(e.clone()).unwrap().unwrap();
+            assert!(session.accept(e).unwrap().is_none());
+            handle_producer_event(event, &world, &stream, &tx).await;
+            let record = loop {
+                let frame = frames.recv().await.unwrap();
+                if frame.payload["kind"] == "context_event"
+                    && frame.payload["event"]["kind"] == "radio"
+                {
+                    break frame.payload["event"]["record"].clone();
+                }
+            };
+            assert_eq!(record["capture_sequence"], sequence);
+            assert_eq!(
+                record["mission_id"],
+                serde_json::to_value(&binding.mission_id).unwrap()
+            );
+            assert_eq!(record["association"], "confirmed");
+            assert!(record["player_revision"].is_null());
+            assert_eq!(record["addressed_to"], "unknown");
+            assert_eq!(record["sender"]["communicator_id"], "vaicom:12");
+            assert_eq!(record["audio_state"], "not_observed");
+            assert!(rx.try_recv().is_ok());
+        }
+        let mut model = world.write().await;
+        let query = kiki_core::transcript::radio::RadioQuery {
+            kind: "radio".into(),
+            scope: kiki_core::transcript::radio::RadioScope::Current { current: true },
+            sender_id: None,
+            receiver_id: None,
+            after_sequence: None,
+            before_sequence: None,
+            cursor: None,
+        };
+        let current = model.context.lifecycle.binding();
+        let read = model
+            .radio_history
+            .history(&current, query.clone(), true, 1)
+            .unwrap();
+        assert_eq!(read.page.records.len(), 2);
+        assert_ne!(
+            read.page.records[0].record_id,
+            read.page.records[1].record_id
+        );
+        assert_eq!(
+            read.page.records[0].upstream_event_id,
+            read.page.records[1].upstream_event_id
+        );
+        apply_restart(&mut model);
+        let mut old = envelope(3);
+        old.player_epoch = None;
+        assert!(
+            !super::super::context_task::apply_producer_event(
+                &mut model,
+                session.accept(old).unwrap().unwrap()
+            )
+            .0
+        );
+        let next = model.context.lifecycle.binding();
+        assert!(model
+            .radio_history
+            .history(&next, query, true, 2)
+            .unwrap()
+            .page
+            .records
+            .is_empty());
+    }
+
+    fn apply_restart(model: &mut WorldModel) {
+        model.context.end("E1");
+        model.context.active("E2", Some("pilot"));
+        model.withdraw_context(true);
+    }
+
+    #[tokio::test]
+    async fn revoked_registration_coverage_survives_healthy_reissue_and_sequence_restart() {
+        use kiki_dcs::producer::{OwnerChange, OwnerUpdate};
+        let (world, stream, mut session, welcome) = fixture();
+        let registration = welcome.owner_snapshot.as_ref().unwrap().registrations[0].clone();
+        let (tx, mut rx) = mpsc::channel(8);
+        handle_producer_event(ProducerEvent::Connected(welcome), &world, &stream, &tx).await;
+        handle_producer_event(
+            session.accept(envelope(1)).unwrap().unwrap(),
+            &world,
+            &stream,
+            &tx,
+        )
+        .await;
+        let before = world.read().await.context.lifecycle.binding();
+        let revoke = OwnerUpdate {
+            protocol: 1,
+            owner_control_sequence: 1,
+            update: OwnerChange::RegistrationRevoked {
+                registration: registration.clone(),
+            },
+        };
+        session.apply(&revoke).unwrap();
+        handle_producer_event(ProducerEvent::Updated(revoke), &world, &stream, &tx).await;
+        assert!(session.accept(envelope(2)).unwrap().is_none());
+        let mut replacement = registration;
+        replacement.registration_id = "replacement-radio".into();
+        replacement.stream_id = "E1:replacement-radio".into();
+        let issued = OwnerUpdate {
+            protocol: 1,
+            owner_control_sequence: 2,
+            update: OwnerChange::RegistrationIssued {
+                registration: replacement.clone(),
+            },
+        };
+        session.apply(&issued).unwrap();
+        handle_producer_event(ProducerEvent::Updated(issued), &world, &stream, &tx).await;
+        let mut fresh = envelope(1);
+        fresh.registration_id = Some(replacement.registration_id);
+        fresh.stream_id = replacement.stream_id;
+        handle_producer_event(
+            session.accept(fresh).unwrap().unwrap(),
+            &world,
+            &stream,
+            &tx,
+        )
+        .await;
+        assert!(rx.try_recv().is_ok());
+        assert!(rx.try_recv().is_ok());
+        let mut model = world.write().await;
+        assert_eq!(model.context.lifecycle.binding(), before);
+        assert!(!model.sources[kiki_api::world_model::SOURCE_VAICOM_EVENTS].realtime_stale());
+        let read = model
+            .radio_history
+            .replay(&before, None, None, true, 1)
+            .unwrap();
+        assert_eq!(read.page.records.len(), 2);
+        assert!(read
+            .page
+            .coverage
+            .iter()
+            .any(|flag| flag == "capture_incomplete"));
+    }
+
     fn fixture() -> (
         Arc<tokio::sync::RwLock<WorldModel>>,
         Arc<StreamBroadcaster>,
@@ -140,6 +299,82 @@ mod radio_delivery_tests {
     }
     fn envelope(sequence: u64) -> ProducerEnvelope {
         serde_json::from_value(json!({"protocol":1,"producer_id":"vaicom","epoch":"E1","stream_id":"E1:radio","sequence":sequence,"player_epoch":"pilot","frame_id":null,"kind":"radio","registration_id":"radio-registration","payload":{"domsg":true,"text":"Test radio","pMsgSender":{"id_":12},"pMsgReceiver":{"id_":34},"eventid":7,"eventkey":"test","fsm":"start"}})).unwrap()
+    }
+
+    #[tokio::test]
+    async fn recovery_triggering_radio_preserves_uninterrupted_mixed_fifo() {
+        use kiki_core::transcript::{TranscriptCategory, TranscriptEntry};
+        let (world, _, mut session, welcome) = fixture();
+        let mut model = world.write().await;
+        super::super::context_task::apply_producer_event(
+            &mut model,
+            ProducerEvent::Connected(welcome.clone()),
+        );
+        for sequence in 1..=500 {
+            let mut input = envelope(sequence);
+            input.payload["text"] = json!(format!("radio-{sequence}"));
+            let event = session.accept(input).unwrap().unwrap();
+            super::super::context_task::apply_producer_event(&mut model, event);
+        }
+        model
+            .comms
+            .as_mut()
+            .unwrap()
+            .transcripts
+            .push(TranscriptEntry {
+                text: "later admitted Rio with a prelock timestamp".into(),
+                speaker: Some("Rio".into()),
+                category: TranscriptCategory::Rio,
+                timestamp: 0,
+                is_final: Some(true),
+                confidence: None,
+                recipient_class: None,
+                session_id: None,
+                intent_id: None,
+            });
+        let mut uninterrupted = model.clone();
+        for sequence in 501..=503 {
+            super::super::context_task::apply_producer_event(&mut model, ProducerEvent::Lost);
+            super::super::context_task::apply_producer_event(
+                &mut model,
+                ProducerEvent::Connected(welcome.clone()),
+            );
+            assert!(model.comms.is_none());
+            let event = session.accept(envelope(sequence)).unwrap().unwrap();
+            super::super::context_task::apply_producer_event(&mut uninterrupted, event.clone());
+            super::super::context_task::apply_producer_event(&mut model, event);
+            let entries = |model: &WorldModel| {
+                let mut entries =
+                    serde_json::to_value(model.comms.as_ref().unwrap().transcripts.entries())
+                        .unwrap();
+                // Each reducer samples its own clock only for the new append.
+                for entry in entries
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .rev()
+                    .take((sequence - 500) as usize)
+                {
+                    entry["timestamp"] = json!(0);
+                }
+                entries
+            };
+            let actual = entries(&model);
+            let expected = entries(&uninterrupted);
+            assert_eq!(
+                actual.as_array().unwrap().len(),
+                expected.as_array().unwrap().len()
+            );
+            for (index, (actual, expected)) in actual
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(expected.as_array().unwrap())
+                .enumerate()
+            {
+                assert_eq!(actual, expected, "FIFO slot {index}, capture {sequence}");
+            }
+        }
     }
     async fn radio_frame(
         frames: &mut tokio::sync::broadcast::Receiver<kiki_api::stream::StreamFrame>,

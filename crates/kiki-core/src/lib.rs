@@ -3,6 +3,7 @@ pub mod audio_health;
 pub mod bootstrap;
 pub mod checklists;
 pub mod cockpit_metadata;
+pub mod cockpit_query;
 pub mod comms;
 pub mod config_registry;
 pub mod context;

@@ -18,6 +18,10 @@ not live here; those moved to `kiki-runtime` and `kiki-desktop`.
   `mission_context.rs`; [wire and transition semantics](../../../docs/ipc/core-rio.md#observed-mission-context)
   remain with the IPC owner.
 - `ControlCatalog` and subscription `ControlValue` in `control_catalog.rs`
+- Bounded captured-radio ledger, monotonic capture IDs and opaque history/replay
+  cursor state in `transcript/radio.rs`, consumed under the WorldModel lock;
+  [radio history IPC](../../../docs/ipc/core-rio.md#captured-radio-history-and-replay)
+  owns the wire and qualification semantics.
 - Checklist runner modules in `checklists/`
 - Rule evaluation in `rules.rs`
 - Contract helpers in `contracts/`

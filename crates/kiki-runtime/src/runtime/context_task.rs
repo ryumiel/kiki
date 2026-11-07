@@ -45,17 +45,23 @@ pub(super) fn apply_producer_event(
             withdraw |= first_association;
             published = true;
         }
-        ProducerEvent::Updated(update) => {
-            if let OwnerChange::PlayerBindingChanged {
+        ProducerEvent::Updated(update) => match update.update {
+            OwnerChange::PlayerBindingChanged {
                 epoch,
                 player_epoch,
-            } = update.update
-            {
+            } => {
                 if model.context.lifecycle.producer_epoch.as_ref() == Some(&epoch) {
                     withdraw = model.context.player_changed(player_epoch.as_deref());
                 }
             }
-        }
+            // A panel close/overflow can lose captures without disconnecting
+            // the healthy Core owner. Registrations do not advertise kinds;
+            // conservatively preserve this loss across any fresh issuance.
+            OwnerChange::RegistrationRevoked { .. } => {
+                published = model.mark_radio_incomplete();
+            }
+            OwnerChange::RegistrationIssued { .. } => {}
+        },
         ProducerEvent::Lifecycle(envelope) => {
             if let Some(epoch) = envelope.epoch.as_deref() {
                 if envelope
@@ -70,7 +76,10 @@ pub(super) fn apply_producer_event(
                 // promoted from data. Duplicate active notifications are harmless.
             }
         }
-        ProducerEvent::Lost => withdraw = model.context.unknown(LifecycleReason::SourceLost),
+        ProducerEvent::Lost => {
+            model.mark_radio_incomplete();
+            withdraw = model.context.unknown(LifecycleReason::SourceLost);
+        }
         ProducerEvent::Capture { envelope, payload } => {
             let current_mission = model.context.lifecycle.status
                 == kiki_core::mission_context::LifecycleStatus::Active
@@ -119,6 +128,32 @@ pub(super) fn apply_producer_event(
                 }
                 CapturePayload::Radio(radio) if current_mission => {
                     model.restore_mission_transcripts();
+                    let instance = model.context.lifecycle.core_instance_id.clone();
+                    let mission_id = model.context.lifecycle.mission_id.clone();
+                    let player_revision = (envelope.player_epoch.is_some()
+                        && envelope.player_epoch.as_deref() == model.context.player_epoch())
+                    .then_some(model.context.lifecycle.player_revision);
+                    let capture_sequence = model
+                        .radio_history
+                        .capture(
+                            &instance,
+                            kiki_core::transcript::radio::RadioCapture {
+                                mission_id,
+                                player_revision,
+                                sender: kiki_core::transcript::radio::Communicator::from_producer(
+                                    &envelope.producer_id,
+                                    radio.sender.id,
+                                ),
+                                receiver: kiki_core::transcript::radio::Communicator::from_producer(
+                                    &envelope.producer_id,
+                                    radio.receiver.id,
+                                ),
+                                upstream_event_id: Some(radio.eventid.to_string()),
+                                text: radio.text.clone(),
+                            },
+                        )
+                        .capture_sequence;
+                    model.prune_radio_transcripts();
                     model.update_from_transmission(&kiki_core::comms::TransmissionEvent {
                         sender_id: radio.sender.id,
                         receiver_id: radio.receiver.id,
@@ -126,9 +161,8 @@ pub(super) fn apply_producer_event(
                         event_id: radio.eventid,
                     });
                     if let Some(comms) = &mut model.comms {
-                        comms
-                            .transcripts
-                            .push(kiki_core::transcript::TranscriptEntry {
+                        comms.transcripts.push_radio(
+                            kiki_core::transcript::TranscriptEntry {
                                 text: radio.text.clone(),
                                 speaker: Some(radio.sender.id.to_string()),
                                 category: kiki_core::transcript::TranscriptCategory::InGame,
@@ -141,14 +175,21 @@ pub(super) fn apply_producer_event(
                                 recipient_class: None,
                                 session_id: None,
                                 intent_id: None,
-                            });
+                            },
+                            capture_sequence,
+                        );
                     }
                     accepted_radio = Some(radio);
-                    // #498 owns the bounded ledger and captured-audience records.
                     published = true;
                 }
                 _ => {}
             }
+        }
+        ProducerEvent::CoverageIncomplete {
+            kind: kiki_dcs::producer::ProducerKind::Radio,
+            ..
+        } => {
+            published = model.mark_radio_incomplete();
         }
         ProducerEvent::CoverageIncomplete { .. } => {}
     }

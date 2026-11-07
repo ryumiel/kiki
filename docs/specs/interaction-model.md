@@ -72,6 +72,14 @@ The [IPC owner](../ipc/core-rio.md#observed-mission-context) defines the shared
 Binding and observed lifecycle limits; opaque native callback origin is not
 silently inferred from the newest seat or packet arrival.
 
+Captured radio history is bounded last-recorded text, never evidence of heard
+audio, pilot acknowledgement or an action authorization. Seat/slot changes keep
+mission history while preserving uncertain original audience. Observed restarts
+isolate current traffic; explicit historical lookup remains qualified by capture
+gaps, source loss, omissions and retention. The
+[radio history protocol](../ipc/core-rio.md#captured-radio-history-and-replay)
+defines the Core lookup/replay boundary. Captures do not automatically cause speech.
+
 Each submitted DCS conversation turn receives a deterministic compact baseline
 from the already synchronized state cache, without a query round trip. Text
 submission and nonempty PTT release capture that turn's baseline. A queued turn
@@ -99,6 +107,28 @@ carrying only a recipient class cannot establish a station or radio. Switches
 and BINGO indications do not establish system health or fuel endurance.
 Capability hints are advisory and do not alter action tools or Core execution
 checks. General and Training retain their own context and mode boundaries.
+
+### Detailed cockpit questions
+
+When the compact baseline cannot answer a question, Rio may request a bounded
+read-only cockpit observation from Core. Queries do not execute actions or imply
+that a switch selection produced an operational effect. Search presents labeled
+candidates and requires clarification or explicit selection when ambiguous.
+Unreviewed controls remain uninterpreted; input-only controls and lost sources
+do not acquire invented readings. Broad requests retain whole rows, report
+omissions and advise narrowing rather than silently choosing or clipping data.
+
+Each turn shares one three-call budget across all read-only domains, including
+invalid attempts. Identical call-ID retransmissions retain their original
+observation and do not refresh it; changed arguments are rejected. A call times
+out after five seconds. Cancellation, supersession and binding changes prevent
+obsolete continuations. A later turn uses a new baseline and treats earlier
+readings as historical, querying again if a fresh detailed answer is needed.
+Source loss and aircraft/profile changes withdraw current readings. Seat/slot
+changes preserve mission discussion while withdrawing obsolete cockpit facts.
+The [context protocol](../ipc/core-rio.md#detailed-cockpit-reads) owns exact
+selectors, quality fields and result bounds. General and Training remain free of
+DCS query dependencies.
 
 ## Two-Lane Interaction Model
 

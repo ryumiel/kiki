@@ -50,6 +50,30 @@ produces an **unknown** outcome. No command is automatically replayed. Core resp
 remain governed by [the contracts](../contracts/); simulation completion specifically means
 an action recorded by the in-memory executor, not a DCS effect.
 
+## Read-only query ownership
+
+Detailed cockpit questions use `conversation/read-only-tools.ts` and
+`core/context-query.ts`, independently of `RioCoordinator` action dispatch.
+`ContextQueryClient` sends only to the configured authenticated Core endpoint and
+validates bounded results against the canonical context schema. `ReadOnlyTurn`
+captures one snapshot and owns the budget, deadlines and original-result cache
+for all read-only families. Domain integrations extend the small tool mapping;
+they share this turn object rather than adding another budget or continuation
+owner. `ConversationSession` binds it to ordinary and native turn cancellation.
+The snapshot callback must expose only synchronized version-1 context.
+An optional synchronous domain qualifier runs before the first result settles in
+the turn cache; duplicates return that qualified result without reevaluating
+freshness. Transport, deadline and binding failures retain their original errors.
+Turn context also replaces the advertised read-only tool list after discovery,
+so a provider started before Core synchronization can acquire the tools on its
+next submitted turn without treating a legacy peer as version 1.
+
+Core interprets readings and retains observation/source qualification. Rio
+chooses selectors and asks for clarification when search is ambiguous; it never
+scales raw telemetry or infers system operation from a selected switch. Protocol,
+bounds and local IPC measurement procedure are owned by
+[Core–Rio IPC](../docs/ipc/core-rio.md#detailed-cockpit-reads).
+
 ## Provider and media boundary
 
 General reuses `ConversationSession`, the native gateway and the OpenAI or
