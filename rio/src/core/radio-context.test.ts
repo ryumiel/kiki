@@ -1,4 +1,5 @@
 import http from "node:http";
+import Ajv2020 from "ajv/dist/2020";
 import { afterEach, expect, it, vi } from "vitest";
 import type {
   ContextSnapshot,
@@ -13,6 +14,30 @@ import {
   RADIO_CONTEXT_MAX_BYTES,
   RadioContext,
 } from "./radio-context";
+
+const { loadSchema } = require("../../scripts/load-schema");
+const schema = loadSchema("context.schema.json");
+const ajv = new Ajv2020({ allErrors: true });
+ajv.addFormat(
+  "kiki-context-identifier",
+  (text: string) => text.length > 0 && Buffer.byteLength(text, "utf8") <= 128,
+);
+ajv.addSchema(loadSchema("cockpit-catalog.schema.json"));
+const validateQueryResult = ajv.compile({
+  $schema: schema.$schema,
+  $defs: schema.$defs,
+  $ref: "#/$defs/queryResult",
+});
+
+function expectCanonicalResult(result: QueryResult): void {
+  expect(
+    validateQueryResult(result),
+    JSON.stringify(validateQueryResult.errors),
+  ).toBe(true);
+  expect(Buffer.byteLength(JSON.stringify(result), "utf8")).toBeLessThanOrEqual(
+    8192,
+  );
+}
 
 function radioSnapshot(
   player = 1,
@@ -479,31 +504,84 @@ it("qualifies model history once while preserving filters/data/coverage, no-matc
     observation_id: "core:1",
     status: "ok",
     error: null,
-    data: radioPage(
-      [
-        radioRecord(2, { text: "é".repeat(1700) }),
-        radioRecord(1, { text: "é".repeat(1700) }),
-      ],
-      2,
-    ).data,
-    limitations: [],
+    data: radioPage([radioRecord(2), radioRecord(1)], 2).data,
+    limitations: Array.from({ length: 8 }, (_, i) => `Core limitation ${i}`),
     omitted_count: 0,
     next_cursor: "pinned",
   };
+  const original = structuredClone(response);
   const qualified = qualifyRadioResult(response, radioSnapshot());
-  expect(Buffer.byteLength(JSON.stringify(qualified))).toBeLessThanOrEqual(
-    8192,
+  expectCanonicalResult(qualified);
+  expect(qualified.data).toEqual(response.data);
+  expect(qualified.status).toBe("ok");
+  expect(qualified.limitations.slice(0, 4)).toEqual(
+    response.limitations.slice(0, 4),
   );
   expect(qualified.limitations.join()).toContain(
     "No match does not mean no transmission",
   );
-  expect(response.limitations).toEqual([]);
+  expect(response).toEqual(original);
   expect(qualified.next_cursor).toBe("pinned");
   const empty = qualifyRadioResult(
     { ...response, status: "no_match", data: radioPage().data },
     radioSnapshot(),
   );
+  expectCanonicalResult(empty);
   expect(empty.status).toBe("no_match");
+  const unavailable = qualifyRadioResult(response);
+  expectCanonicalResult(unavailable);
+  expect(unavailable.status).toBe("partial");
+  expect(
+    unavailable.data?.kind === "radio" && unavailable.data.coverage,
+  ).toContain("source_unavailable");
+});
+
+it.each([
+  "é",
+  '"',
+  "\\",
+])("keeps qualified omissions within canonical limits for %j text", (character) => {
+  const text = character.repeat(1700);
+  const records = [
+    radioRecord(2, { text, original_text_bytes: Buffer.byteLength(text) }),
+    radioRecord(1, { text, original_text_bytes: Buffer.byteLength(text) }),
+  ];
+  const response: QueryResult = {
+    version: 1,
+    call_id: "history",
+    binding: radioSnapshot().binding,
+    observation_id: "core:1",
+    status: "ok",
+    error: null,
+    data: radioPage(records, 2).data,
+    limitations: Array.from({ length: 8 }, () =>
+      "Core limitation ".padEnd(128, "x"),
+    ),
+    omitted_count: 3,
+    next_cursor: "pinned",
+  };
+  const original = structuredClone(response);
+  const qualified = qualifyRadioResult(response, radioSnapshot());
+  expectCanonicalResult(qualified);
+  expect(qualified.status).toBe("partial");
+  expect(qualified.limitations).toHaveLength(8);
+  expect(qualified.limitations.at(-1)).toContain("Whole records omitted");
+  expect(qualified.limitations.at(-1)).toContain("Later cursor pages may skip");
+  expect(qualified.limitations.join()).toContain(
+    "never current clearance/world state or heard audio/acknowledgement",
+  );
+  expect(qualified.limitations.join()).toContain(
+    "does not prove opaque native origin",
+  );
+  expect(qualified.limitations.join()).toContain(
+    "Earlier-seat/unknown audience is not current-pilot clearance",
+  );
+  expect(qualified.data?.kind === "radio" && qualified.data.records).toEqual(
+    records.slice(0, 1),
+  );
+  expect(qualified.omitted_count).toBe(4);
+  expect(qualified.next_cursor).toBe("pinned");
+  expect(response).toEqual(original);
 });
 
 it("uses the same configured authenticated HTTP client for schema-validated capped replay and history", async () => {
