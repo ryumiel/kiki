@@ -144,6 +144,8 @@ vi.mock("../../src/core/state-client", () => ({
   buildStateContextPrompt: () => "fixture state",
   CoreStateClient: class {
     onStateChanged = vi.fn();
+    onConnectionChanged = vi.fn();
+    onFrame = vi.fn();
     getState = () => null;
     disconnect = vi.fn();
     isSynchronized = () => false;

@@ -133,7 +133,7 @@ it.each([
   expect(send).not.toHaveBeenCalled();
 });
 
-it("shares the three-call budget between navigation and cockpit without dispatching actions", async () => {
+it("shares the three-call budget across navigation, cockpit and radio without dispatching actions", async () => {
   const current = snapshot();
   const query = vi.fn(
     async (request: QueryRequest): Promise<QueryResult> => ({
@@ -163,12 +163,23 @@ it("shares the three-call budget between navigation and cockpit without dispatch
     name: "query_cockpit",
     arguments: { select: { systems: ["electrical"] } },
   });
-  for (const callId of ["nav-1", "nav-2"])
-    await provider.propose({
-      callId,
-      name: "query_navigation",
-      arguments: { select: "ownship", reference_ids: [] },
-    });
+  expect(provider.context?.readOnlyTools?.map((tool) => tool.name)).toEqual(
+    expect.arrayContaining([
+      "query_cockpit",
+      "query_navigation",
+      "query_radio_history",
+    ]),
+  );
+  await provider.propose({
+    callId: "nav-1",
+    name: "query_navigation",
+    arguments: { select: "ownship", reference_ids: [] },
+  });
+  await provider.propose({
+    callId: "radio",
+    name: "query_radio_history",
+    arguments: {},
+  });
   const fourth = await provider.propose({
     callId: "nav-3",
     name: "query_navigation",
@@ -177,5 +188,10 @@ it("shares the three-call budget between navigation and cockpit without dispatch
   if (!fourth) throw new Error("Expected a shared-budget rejection");
   expect(JSON.parse(fourth.output).error).toBe("budget_exceeded");
   expect(query).toHaveBeenCalledTimes(3);
+  expect(query.mock.calls.map(([request]) => request.query.kind)).toEqual([
+    "cockpit",
+    "navigation",
+    "radio",
+  ]);
   expect(send).not.toHaveBeenCalled();
 });

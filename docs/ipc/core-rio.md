@@ -422,7 +422,45 @@ qualifies omitted earlier history. A different Core instance forces cold attach
 with restart and replay-gap coverage. Deduplicate replay/live overlap by record
 ID; after draining replay, apply buffered captures above H. Consumer buffering
 is bounded to 100 records/256 KiB; overflow requires a new handoff with a gap.
-This protocol does not itself cause speech or implement Rio's selection policy.
+Rio implements this handoff in its
+[bounded radio consumer](../../rio/src/core/radio-context.ts), with separate
+100-record/256-KiB mirror and pending-live bounds. Overflow aborts the in-flight
+handoff and starts cold recovery with a replay-gap qualification. It accounts
+for both snapshot and radio publications in the shared event sequence; a true
+gap forces state resnapshot and radio resynchronization. Mission/Core changes
+discard obsolete replay work and anchors; seat changes keep mission history.
+An HTTP replay response can reveal a replacement before its stream snapshot arrives.
+Rio uses that binding only as an invalidation barrier: a changed mission/Core
+withdraws compact records and suspends replay on the superseded binding until
+authoritative synchronization. A newer player revision withdraws old-pilot
+relevance while retaining flight traffic and mission history. Neither response
+adopts a current player or mission binding on behalf of the state stream.
+For model history reads, a response with a different player also fences the
+obsolete conversation continuation through the session's existing rejected-context
+barrier. Later submissions cannot consume old compact context while waiting for
+the synchronized binding; cached old state cannot release that barrier. The
+mission mirror and Core ledger remain retained across a seat-only change.
+
+For each accepted page Rio records local monotonic request-start time T0. At T,
+selection age is `evaluated_mono_ms - captured_mono_ms + (T - T0)`, without
+comparing host clocks. This conservatively includes response transit time.
+Unanchored live records cannot enter compact context. Every received live
+capture coalesces a sync within 250 ms while connected, with one request chain
+in flight. Captures above its pinned watermark schedule another sync; failures
+retain newer-omission/gap qualifications and retry no faster than once per
+second. Neither synchronization nor turn submission spends a model query.
+
+The [radio tool mapping](../../rio/src/conversation/read-only-tools.ts) exposes
+only the existing query filters and newest-first cursor order. It defaults
+omitted filters to current mission and null selectors; callers repeat their
+filters when following a cursor. It uses the shared turn's three-call budget,
+five-second deadline, cancellation and first-result cache. Rio adds historical,
+audience and native-origin qualifications before caching. If those qualifications
+would exceed the envelope bound, whole records are omitted with an explicit
+count and narrowing advice; the cursor still belongs to Core's original page.
+The [interaction model](../specs/interaction-model.md#relevant-captured-traffic)
+owns compact selection and user-visible meaning. This protocol never causes
+speech on capture.
 
 Malformed radio reads return HTTP 400, changed binding 409, expired/evicted
 cursor 410, and unsupported protocol 426. Error envelopes have null data and no

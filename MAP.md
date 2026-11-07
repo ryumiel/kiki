@@ -112,6 +112,7 @@
 - Where is the VR compositor documented? → [crates/kiki-vr-compositor/README.md](crates/kiki-vr-compositor/README.md)
 - Where are Rust ops tools documented? → [crates/kiki-tools/README.md](crates/kiki-tools/README.md)
 - Where is Rio documented? → [rio/README.md](rio/README.md)
+- Where does Rio select captured traffic and synchronize radio history? → [radio consumer architecture](rio/architecture.md#captured-radio-consumer) and [radio behavior](docs/specs/interaction-model.md#relevant-captured-traffic)
 - Where is intended Kiki desktop client-mode voice behavior documented? → [docs/specs/native-client-voice-session.md](docs/specs/native-client-voice-session.md)
 - Where is the local Fallon Training runtime? → [Training adapter](rio/src/conversation/training-directed.ts), [Scenario Director](rio/src/conversation/scenario-director.ts), [Role Voice Provider](rio/src/conversation/role-voice.ts), [advisory evaluator](rio/src/conversation/training-drill.ts), and [drill lifecycle](rio/src/conversation/training-scene.ts)
 - Where is DCS-free general voice chat specified? → [docs/specs/general-voice-chat.md](docs/specs/general-voice-chat.md)

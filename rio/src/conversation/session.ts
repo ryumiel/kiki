@@ -7,6 +7,7 @@ import type {
 import type { InternalToolResponse } from "../coordinator/coordinator";
 import { playerMatches } from "../core/context";
 import { ReadOnlyTurn } from "../core/context-query";
+import { qualifyRadioResult } from "../core/radio-context";
 import { encodeNativeClient } from "../transport/native-client";
 import type { ConversationMode } from "../transport/native-source";
 import {
@@ -242,6 +243,8 @@ export class ConversationSession {
           (proposal.arguments as { select?: unknown })?.select,
         );
       }
+      if (proposal.name === "query_radio_history")
+        return qualifyRadioResult(result, latest);
       return this.readOnlyQueries?.qualify?.(proposal, result) ?? result;
     };
     const result = await turn.query(
@@ -252,7 +255,13 @@ export class ConversationSession {
       qualify,
     );
     if (!result || this.readOnlyTurn !== turn || !authorized()) return null;
-    if (result.error === "binding_changed") {
+    if (
+      result.error === "binding_changed" ||
+      (proposal.name === "query_radio_history" &&
+        !playerMatches(turn.snapshot.binding, result.binding))
+    ) {
+      // History is mission-scoped, but its response cannot continue a turn
+      // whose player is already known to be obsolete, even before SSE catches up.
       this.rejectCurrentContext();
       return null;
     }

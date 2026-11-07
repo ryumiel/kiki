@@ -136,6 +136,42 @@ and BINGO indications do not establish system health or fuel endurance.
 Capability hints are advisory and do not alter action tools or Core execution
 checks. General and Training retain their own context and mode boundaries.
 
+### Relevant captured traffic
+
+Each eligible DCS turn also captures a separate radio section from Rio's bounded
+live mirror. It includes at most three whole text records within 120 seconds,
+using Core's monotonic evaluation time plus elapsed local time since the sync
+request started. Replay receipt never makes an old capture young. The section
+fits 2,048 UTF-8 bytes including qualifications; it omits whole records rather
+than shortening clearances. This budget is separate from the cockpit baseline.
+
+Selection requires confirmed active-mission association and established
+relevance. Current-pilot addressing also requires the matching capture-time
+player revision. Confirmed flight traffic follows pilot traffic; newest capture
+sequence wins within each priority, and selected records appear in capture order.
+Earlier-seat and unknown-seat records remain in mission history without being
+readdressed to the current pilot. Station labels and recipient candidates cannot
+prove an actual PTT counterpart: the current PTT input lacks the namespaced
+communicator identity needed for that match. Unknown audience or absent relevance
+can therefore yield no compact records while history lookup remains available.
+
+The section states partial selection, whole-record omissions, capture gaps and
+any newer traffic awaiting a time anchor. It describes last recorded text, never
+current clearance or world state. Capture cannot prove heard audio,
+acknowledgement or opaque native callback origin. A new capture schedules
+background synchronization without blocking turn submission, interrupting or
+speaking. General and Training acquire no radio source or synchronization work.
+
+The read-only history tool defaults to the current mission and can explicitly
+select a historical mission, namespaced sender/station or receiver/recipient,
+capture sequence bounds and a pinned cursor. Results are newest first, at most
+ten whole records and 8,192 serialized UTF-8 bytes including qualifications. The
+tool shares the existing three-call turn budget, deadline and original-result
+cache with other read-only domains. An empty result never proves no
+transmission. Source-loss results stay qualified as last recorded. Observed
+mission changes fence lookup/replay; seat changes preserve the mirror and Core
+history while canceling the obsolete turn and its continuation.
+
 ### Detailed cockpit questions
 
 When the compact baseline cannot answer a question, Rio may request a bounded
