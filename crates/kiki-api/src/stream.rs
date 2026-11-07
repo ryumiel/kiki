@@ -225,6 +225,24 @@ impl StreamBroadcaster {
         );
     }
 
+    /// Called under the same model lock as ledger capture and replay snapshots.
+    pub fn emit_radio(
+        &self,
+        record: &kiki_core::transcript::radio::RadioRecord,
+        model: &WorldModel,
+    ) {
+        self.emit_event(
+            "context_event",
+            json!({
+                "version": 1,
+                "core_instance_id": model.context.lifecycle.core_instance_id,
+                "event_sequence": self.context_event_sequence.fetch_add(1, Ordering::SeqCst),
+                "event": { "kind": "radio", "record": record },
+            }),
+            model,
+        );
+    }
+
     pub fn subscribe(&self) -> broadcast::Receiver<StreamFrame> {
         self.tx.subscribe()
     }
