@@ -826,9 +826,44 @@ export class CoreStateClient {
                 return;
               }
               const newest = this.latestContext;
+              // Context-only sources have no generic health status frame. A
+              // snapshot must cover their latest accepted health observation,
+              // without making ordinary telemetry progress a resync barrier.
+              const uncoveredContextHealth = this.bufferedFrames.some(
+                ({ frame }) => {
+                  if (
+                    !newest ||
+                    frame.type !== "event" ||
+                    frame.payload.kind !== "context_event" ||
+                    coveredBarrierFrames.has(frame) ||
+                    (frame.snapshot_seq != null &&
+                      frame.snapshot_seq < snapshotRevision)
+                  )
+                    return false;
+                  const event = frame.payload.event as
+                    | { snapshot?: unknown }
+                    | undefined;
+                  if (event?.snapshot !== newest) return false;
+                  const sources = snapshot.context?.sources;
+                  return (
+                    !sources ||
+                    sources.length !== newest.sources.length ||
+                    newest.sources.some(
+                      (source) =>
+                        !sources.some(
+                          (candidate) =>
+                            candidate.source_id === source.source_id &&
+                            candidate.connected === source.connected &&
+                            candidate.stale === source.stale,
+                        ),
+                    )
+                  );
+                },
+              );
               if (
                 newest &&
-                (!snapshot.context ||
+                (uncoveredContextHealth ||
+                  !snapshot.context ||
                   snapshot.context.binding.core_instance_id !==
                     newest.binding.core_instance_id ||
                   snapshot.context.binding.generation <

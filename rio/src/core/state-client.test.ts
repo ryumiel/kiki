@@ -1,8 +1,13 @@
 import http from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ContextSnapshot } from "../contracts/generated-types";
+import type {
+  ContextSnapshot,
+  QueryResult,
+} from "../contracts/generated-types";
 import { UNIFIED_STATE_VERSION } from "../contracts/index";
+import { qualifyNavigationResult } from "../conversation/read-only-tools";
 import type { ReconnectBackoff } from "../transport/reconnect-backoff";
+import { ReadOnlyTurn } from "./context-query";
 
 const mockLogger = vi.hoisted(() => ({
   info: vi.fn(),
@@ -1128,6 +1133,128 @@ describe("CoreStateClient fatal error classification", () => {
       snapshot(h, fresh);
       expect(h.client.isSynchronized()).toBe(true);
       expect(h.client.getState().context?.reference_revision).toBe(2);
+      h.client.disconnect();
+    });
+
+    it.each([
+      10,
+      11,
+      null,
+    ])("rejects a delayed first navigation result after withdrawal at revision %s and an older baseline", async (withdrawalRevision) => {
+      const h = installHttpHarness();
+      const binding = {
+        core_instance_id: "core",
+        generation: 1,
+        mission_id: "mission",
+        player_revision: 1,
+      };
+      const context: ContextSnapshot = {
+        version: 1,
+        context_protocol: 1,
+        binding,
+        lifecycle: {
+          ...binding,
+          status: "active",
+          producer_epoch: "epoch",
+          reason: "confirmed",
+          reference_revision: 1,
+        },
+        observation_id: "core:1",
+        aircraft: null,
+        sources: [
+          { source_id: "ownship_route", connected: true, stale: false },
+        ],
+        reference_revision: 1,
+      };
+      const baseline = { ...current(10), context };
+      h.client.connect();
+      const stream = h.fireResponse(200);
+      snapshot(h, baseline);
+      let complete!: (result: QueryResult) => void;
+      const turn = new ReadOnlyTurn(context, {
+        query: () =>
+          new Promise<QueryResult>((resolve) => {
+            complete = resolve;
+          }),
+      });
+      const pending = turn.query(
+        "navigation",
+        { kind: "navigation", select: "references", reference_ids: [] },
+        () => h.client.isSynchronized(),
+        undefined,
+        (result) =>
+          qualifyNavigationResult(
+            result,
+            context,
+            h.client.getState().context ?? null,
+            "references",
+          ),
+      );
+      await Promise.resolve();
+      send(stream, lifecycle(1, 10, "resync_required"));
+      const withdrawn: ContextSnapshot = {
+        ...context,
+        observation_id: "core:2",
+        sources: [
+          { source_id: "ownship_route", connected: false, stale: true },
+        ],
+      };
+      send(stream, {
+        ...lifecycle(2, withdrawalRevision),
+        type: "event",
+        binding,
+        payload: {
+          kind: "context_event",
+          version: 1,
+          core_instance_id: "core",
+          event_sequence: 1,
+          event: { kind: "snapshot", snapshot: withdrawn },
+        },
+      });
+      expect(h.client.getState().context?.sources[0].connected).toBe(false);
+      snapshot(h, baseline);
+      // A replacement request covers the withdrawal's receipt, including
+      // wall-clock health changes without newer revision metadata.
+      if (!h.client.isSynchronized())
+        snapshot(h, { ...current(11), context: withdrawn });
+      expect(h.client.isSynchronized()).toBe(true);
+      complete({
+        version: 1,
+        call_id: "navigation",
+        binding,
+        observation_id: "core:1",
+        status: "ok",
+        error: null,
+        data: {
+          kind: "navigation",
+          ownship: null,
+          geometry: [],
+          references: [
+            {
+              id: "route:1",
+              label: "WAY PT 1",
+              kind: "waypoint",
+              meaning: "planned_location",
+              provenance: "ownship_route",
+              reference_revision: 1,
+              position: {
+                latitude_deg: 36,
+                longitude_deg: -115,
+                altitude_m: null,
+              },
+            },
+          ],
+        },
+        limitations: [],
+        omitted_count: 0,
+        next_cursor: null,
+      });
+      const first = await pending;
+      expect(first?.status).toBe("unavailable");
+      expect(first?.data).toBeNull();
+      expect(fetchCount()).toBe(3);
+      expect(h.client.getState().context?.sources[0].connected).toBe(false);
+      turn.cancel();
       h.client.disconnect();
     });
 
