@@ -152,7 +152,7 @@ describe("shared settings hosts", () => {
     const oldQueries: ((value: ConfigurationCommit[]) => void)[] = [];
     f.adapter.applicationState = vi.fn(
       () =>
-        new Promise((resolve) => {
+        new Promise<ConfigurationCommit[]>((resolve) => {
           oldQueries.push(resolve);
         }),
     );
