@@ -1,3 +1,4 @@
+pub mod integration_admin;
 mod mission_query;
 pub mod runtime_trait;
 pub mod server;

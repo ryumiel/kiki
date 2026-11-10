@@ -2,12 +2,13 @@
 
 ## Purpose
 
-`kiki-api` owns the reusable HTTP and SSE surface around the unified world model. It exposes typed state shaping, stream broadcasting, subscription-delta handling, and the `ApiRuntime` trait that the runtime layer implements.
+`kiki-api` owns the reusable HTTP/SSE surface around the unified world model and the separate local Integration administration adapter. It exposes typed state shaping, stream broadcasting, subscription-delta handling, and the `ApiRuntime` trait that the runtime layer implements.
 
 This crate exists so the host runtime can offer a stable API boundary without mixing HTTP/SSE code into the desktop shell.
 
 ## Public API And Entry Points
 
+- `integration_admin/` — schema/profile-driven common local administration, domain owner injection, serialized projections, macOS private endpoints and the client subscription coordinator. See the [administration protocol](../../docs/ipc/integration-admin.md#common-adapter-and-reproducible-macos-proof) for owner obligations, supported scope and actual subprocess verification.
 - `server.rs` — `run_http_server()`, `build_unified_state()`, and `build_unified_state_typed()`.
 - `stream.rs` — `StreamBroadcaster`, `sse_response()`, `ReplayPlan`, and `StreamFrame`.
 - `subscriptions.rs` — per-client DCS-BIOS delta subscriptions and payload shaping via typed `SubscriptionError` failures.
@@ -24,6 +25,14 @@ This crate exists so the host runtime can offer a stable API boundary without mi
 - SSE delivery is intentionally bounded: up to 8 active clients, a 1024-frame replay ring buffer, and telemetry coalescing at 250 ms.
 - DCS-BIOS delta subscriptions are validated against the runtime-supplied Core catalog and capped per client by [the subscription manager](src/subscriptions.rs). The DCS adapter supplies fixed F-14B controls, or an empty catalog if loading is unavailable; dynamic aircraft selection remains [existing debt](../../docs/tech-debt/hardcoded-aircraft-and-json-path.md).
 - Public API failures in this crate use typed errors rather than `Result<_, String>`; the HTTP and SSE layers convert those errors to wire or presentation responses only at the boundary.
+
+The administration domain owner is a typed composition boundary: it receives only
+schema-admitted `Request` values and returns `DomainReply` payloads that the
+transport validates again. It retains resource validation, persistence,
+application and lease cleanup custody. Credential values stay native. This
+library does not choose product roles, expose arbitrary invokes, or automatically
+replay unconfirmed effects. The development peer uses a typed `ExitCode` process
+boundary; it has no reusable error-erasure API.
 
 ## Quickstart
 

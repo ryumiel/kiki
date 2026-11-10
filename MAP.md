@@ -101,6 +101,7 @@
 - Where is the iOS client and native-media module documented? → [crates/kiki-desktop/src/README.md](crates/kiki-desktop/src/README.md#ios-client-and-native-media)
 - Where is the private desktop Rio attachment worker? → [crates/kiki-desktop/src/client_transport.rs](crates/kiki-desktop/src/client_transport.rs)
 - Where is the runtime services crate documented? → [crates/kiki-runtime/README.md](crates/kiki-runtime/README.md)
+- Where is the common local Integration adapter and macOS process proof? → [local administration](docs/ipc/integration-admin.md#common-adapter-and-reproducible-macos-proof) and [kiki-api](crates/kiki-api/README.md).
 - Where is the HTTP API layer documented? → [crates/kiki-api/README.md](crates/kiki-api/README.md)
 - Where are the offline macOS simulation and provider lifecycle? → [rio/README.md](rio/README.md), [rio/architecture.md](rio/architecture.md), [rio/src/conversation/](rio/src/conversation/), and [crates/kiki-runtime/src/runtime/simulation.rs](crates/kiki-runtime/src/runtime/simulation.rs)
 - Where is the headless runtime wrapper documented? → [crates/kiki-headless/README.md](crates/kiki-headless/README.md)

@@ -14,8 +14,15 @@ uuid = { workspace = true }
 log = { workspace = true }
 thiserror = { workspace = true }
 tower-http = { version = "0.6", features = ["cors"] }
+jsonschema = { workspace = true, features = ["draft202012"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 kiki-dcs = { path = "../kiki-dcs" }
-jsonschema = { workspace = true }
 tower = { version = "0.5", features = ["util"] }
+
+[[bin]]
+name = "kiki-integration-peer"
+path = "src/bin/integration_peer.rs"
