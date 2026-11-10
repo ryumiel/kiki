@@ -625,7 +625,7 @@ mod tests {
         let owner = Arc::new(Owner::default());
         let callback: Arc<dyn AdminOwner> = owner.clone();
         let expected = test_identity();
-        let (tx, rx) = tokio::sync::oneshot::channel();
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
         let mut writer = ObservedWriter {
             observed: Some(tx),
             fail: false,
@@ -644,7 +644,7 @@ mod tests {
             expected.clone(),
         )
         .await;
-        rx.await.unwrap();
+        rx.try_recv().expect("readiness writer was polled");
         assert!(matches!(result, Err(AdminError::Timeout)));
         assert_eq!(*owner.retired.lock().unwrap(), vec![expected]);
 
