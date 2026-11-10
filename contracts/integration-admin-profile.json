@@ -21,6 +21,7 @@
     "min_refresh_interval_ms": 250,
     "temporary_lease_ms": 30000,
     "max_lease_acquisition_ms": 300000,
-    "cleanup_timeout_ms": 5000
+    "cleanup_timeout_ms": 5000,
+    "max_retained_operations": 32
   }
 }

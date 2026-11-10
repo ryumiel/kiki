@@ -117,7 +117,26 @@
         "revision",
         "state"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "domain": {
+                "const": "operations"
+              }
+            },
+            "required": ["domain"]
+          },
+          "then": {
+            "properties": {
+              "state": {
+                "$ref": "#/$defs/operation_projection"
+              }
+            }
+          }
+        }
+      ]
     },
     "history": {
       "type": "object",
@@ -1232,8 +1251,87 @@
             "operation"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "operation_admitted"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "target_id": {
+              "$ref": "#/$defs/id"
+            },
+            "instance_id": {
+              "$ref": "#/$defs/id"
+            },
+            "connection_id": {
+              "$ref": "#/$defs/id"
+            },
+            "operation_id": {
+              "$ref": "#/$defs/id"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "target_id",
+            "instance_id",
+            "connection_id",
+            "operation_id"
+          ],
+          "additionalProperties": false
         }
       ]
+    },
+    "operation_state": {
+      "type": "object",
+      "properties": {
+        "operation_id": {
+          "$ref": "#/$defs/id"
+        },
+        "status": {
+          "enum": ["admitted", "running", "completed", "failed"]
+        },
+        "results": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/commit"
+          },
+          "maxItems": 16
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/error_code"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["operation_id", "status", "results", "error"],
+      "additionalProperties": false
+    },
+    "operation_projection": {
+      "type": "object",
+      "properties": {
+        "operations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/operation_state"
+          },
+          "maxItems": 32
+        },
+        "availability": {
+          "enum": ["retained", "unavailable", "unknown"]
+        }
+      },
+      "required": ["operations", "availability"],
+      "additionalProperties": false
     }
   }
 }

@@ -55,6 +55,17 @@ profile. Overflow retires the attachment and requires resynchronization; it cann
 back-pressure flight execution. Long work returns admission and observable state,
 not an indefinitely pending request. No durable request deduplication is implied.
 
+`operation_admitted` correlates the initiating request and returns an operation ID
+bound to the admitted target/process/connection. The `operations` state domain
+uses the schema's operation projection for snapshots and ordered complete change
+notifications, with admitted/running/completed/failed state and per-resource
+results. Retention uses the profile's per-attachment operation cap; reject admission
+as busy rather than evicting unfinished work. Completed results may expire within
+that volatile bound; loss/restart or unavailable observation makes absent outcomes
+unknown. Operation IDs do not become replay keys. A lost admission reply is still
+unknown and cannot cause automatic retry. After connection replacement, re-read
+current state; no cross-attachment operation recovery guarantee is introduced.
+
 Hello validates protocol/version, Frontend role, expected target and independent
 authorization before state or mutation. Success binds fresh connection/process
 identities, runtime readiness and supported capabilities. No downgrade decoder.

@@ -28,6 +28,10 @@ function validateIntegrationAdminContract() {
       profile.limits.max_lease_acquisition_ms,
   );
   assert(profile.limits.cleanup_timeout_ms < profile.limits.temporary_lease_ms);
+  assert.equal(
+    schema.$defs.operation_projection.properties.operations.maxItems,
+    profile.limits.max_retained_operations,
+  );
   const identity = {
     target_id: "target-a",
     instance_id: "process-a",
@@ -77,6 +81,15 @@ function validateIntegrationAdminContract() {
   assert(!client(missingRevision));
   assert(!client({ ...update, resource: "/arbitrary/file" }));
   assert(!client({ ...base, type: "invoke", command: "start_runtime" }));
+  const admitted = {
+    type: "operation_admitted",
+    ...base,
+    operation_id: "operation-a",
+  };
+  assert(server(admitted), JSON.stringify(server.errors));
+  const missingOperation = { ...admitted };
+  delete missingOperation.operation_id;
+  assert(!server(missingOperation));
   const changed = {
     type: "state_changed",
     projection: {
@@ -88,6 +101,34 @@ function validateIntegrationAdminContract() {
     },
   };
   assert(server(changed), JSON.stringify(server.errors));
+  const operationState = {
+    ...changed,
+    projection: {
+      ...changed.projection,
+      domain: "operations",
+      state: {
+        operations: [
+          {
+            operation_id: "operation-a",
+            status: "running",
+            results: [],
+            error: null,
+          },
+        ],
+        availability: "retained",
+      },
+    },
+  };
+  assert(server(operationState), JSON.stringify(server.errors));
+  const invalidOperation = structuredClone(operationState);
+  invalidOperation.projection.state.operations[0].status = "success_maybe";
+  assert(!server(invalidOperation));
+  assert(
+    !server({
+      ...operationState,
+      projection: { ...operationState.projection, state: {} },
+    }),
+  );
   const noSubscription = structuredClone(changed);
   delete noSubscription.projection.identity.subscription_id;
   assert(!server(noSubscription));
