@@ -372,6 +372,31 @@ mod tests {
     use std::sync::Mutex;
     use tokio::io::BufReader;
 
+    async fn bounded<T, U>(
+        future: impl std::future::Future<Output = T>,
+        task: &mut tokio::task::JoinHandle<U>,
+    ) -> T {
+        match tokio::time::timeout(Duration::from_secs(5), future).await {
+            Ok(value) => value,
+            Err(_) => {
+                task.abort();
+                let _ = task.await;
+                panic!("test interaction timed out; owned task aborted and awaited");
+            }
+        }
+    }
+
+    async fn finish<T>(task: &mut tokio::task::JoinHandle<T>) -> Result<T, tokio::task::JoinError> {
+        match tokio::time::timeout(Duration::from_secs(5), &mut *task).await {
+            Ok(result) => result,
+            Err(_) => {
+                task.abort();
+                let _ = task.await;
+                panic!("owned test task timed out; aborted and awaited");
+            }
+        }
+    }
+
     #[derive(Default)]
     struct Owner {
         admissions: Mutex<usize>,
@@ -453,12 +478,14 @@ mod tests {
         )
         .unwrap();
         let (client, stream) = UnixStream::pair().unwrap();
-        let task = tokio::spawn(async move { server.attach(stream, "instance".into()).await });
+        let mut task = tokio::spawn(async move { server.attach(stream, "instance".into()).await });
         let (reader, mut writer) = client.into_split();
         let mut reader = BufReader::new(reader);
         let limits = Limits::default();
         write_frame(&mut writer, &json!({"type":"hello","request_id":"hello","protocol":"integration-admin","version":1,"role":"frontend","target_id":"target","credential":"credential"}), &limits, true).await.unwrap();
-        let hello = read_frame(&mut reader, &limits, false).await.unwrap();
+        let hello = bounded(read_frame(&mut reader, &limits, false), &mut task)
+            .await
+            .unwrap();
         let identity = Identity {
             target_id: "target".into(),
             instance_id: "instance".into(),
@@ -467,10 +494,7 @@ mod tests {
         };
         write_frame(&mut writer, &json!({"type":"subscribe","request_id":"request","target_id":identity.target_id,"instance_id":identity.instance_id,"connection_id":identity.connection_id,"subscription_id":identity.subscription_id}), &limits, true).await.unwrap();
         assert!(matches!(
-            tokio::time::timeout(Duration::from_secs(5), task)
-                .await
-                .unwrap()
-                .unwrap(),
+            finish(&mut task).await.unwrap(),
             Err(AdminError::Unavailable)
         ));
         assert_eq!(*owner.admissions.lock().unwrap(), 1);
@@ -524,23 +548,23 @@ mod tests {
             let identity = test_identity();
             let expected = identity.clone();
             let (tx, rx) = tokio::sync::oneshot::channel();
-            let task = tokio::spawn(async move {
+            let mut task = tokio::spawn(async move {
                 let mut writer = ObservedWriter {
                     observed: Some(tx),
                     fail,
                 };
                 start_subscription(&callback, &ProjectionOwner::new(), &mut writer, &Limits::default(), &json!({"target_id":"target","instance_id":"instance","connection_id":"connection"}), "request", identity).await
             });
-            tokio::time::timeout(Duration::from_secs(5), rx)
-                .await
-                .unwrap()
-                .unwrap();
+            bounded(rx, &mut task).await.unwrap();
             if fail {
-                assert!(matches!(task.await.unwrap(), Err(AdminError::Io(_))));
+                assert!(matches!(
+                    finish(&mut task).await.unwrap(),
+                    Err(AdminError::Io(_))
+                ));
             } else {
                 assert!(owner.retired.lock().unwrap().is_empty());
                 task.abort();
-                assert!(matches!(task.await, Err(e) if e.is_cancelled()));
+                assert!(matches!(finish(&mut task).await, Err(e) if e.is_cancelled()));
             }
             assert_eq!(*owner.admissions.lock().unwrap(), 1);
             assert_eq!(*owner.retired.lock().unwrap(), vec![expected]);
@@ -556,11 +580,11 @@ mod tests {
         let (started, observed) = tokio::sync::oneshot::channel();
         let producer = projections.clone();
         let expected = identity.clone();
-        let task = tokio::spawn(async move {
+        let mut task = tokio::spawn(async move {
             let _ = started.send(());
             start_subscription(&callback, &producer, &mut writer, &Limits::default(), &json!({"target_id":"target","instance_id":"instance","connection_id":"connection"}), "request", identity).await
         });
-        observed.await.unwrap();
+        bounded(observed, &mut task).await.unwrap();
         // The one-byte pipe keeps the readiness frame pending until the reader drains it.
         tokio::task::yield_now().await;
         assert!(!task.is_finished());
@@ -573,12 +597,15 @@ mod tests {
             )
             .unwrap();
         let mut reader = BufReader::new(reader);
-        let ready = read_frame(&mut reader, &Limits::default(), false)
-            .await
-            .unwrap();
+        let ready = bounded(
+            read_frame(&mut reader, &Limits::default(), false),
+            &mut task,
+        )
+        .await
+        .unwrap();
         assert_eq!(ready["type"], "subscription_ready");
         assert_eq!(ready["identity"], serde_json::to_value(&expected).unwrap());
-        let subscription = task.await.unwrap().unwrap().unwrap();
+        let subscription = finish(&mut task).await.unwrap().unwrap().unwrap();
         assert!(owner.retired.lock().unwrap().is_empty());
         let event = tokio::time::timeout(Duration::from_secs(5), subscription.queue.next())
             .await
@@ -664,12 +691,15 @@ mod tests {
             )
             .unwrap();
             let (client, stream) = UnixStream::pair().unwrap();
-            let task = tokio::spawn(async move { server.attach(stream, "instance".into()).await });
+            let mut task =
+                tokio::spawn(async move { server.attach(stream, "instance".into()).await });
             let (reader, mut writer) = client.into_split();
             let mut reader = BufReader::new(reader);
             let limits = Limits::default();
             write_frame(&mut writer, &json!({"type":"hello","request_id":"hello","protocol":"integration-admin","version":1,"role":"frontend","target_id":"target","credential":"credential"}), &limits, true).await.unwrap();
-            let hello = read_frame(&mut reader, &limits, false).await.unwrap();
+            let hello = bounded(read_frame(&mut reader, &limits, false), &mut task)
+                .await
+                .unwrap();
             let identity = Identity {
                 target_id: "target".into(),
                 instance_id: "instance".into(),
@@ -678,31 +708,41 @@ mod tests {
             };
             write_frame(&mut writer, &json!({"type":"subscribe","request_id":"subscribe","target_id":identity.target_id,"instance_id":identity.instance_id,"connection_id":identity.connection_id,"subscription_id":identity.subscription_id}), &limits, true).await.unwrap();
             assert_eq!(
-                read_frame(&mut reader, &limits, false).await.unwrap()["type"],
+                bounded(read_frame(&mut reader, &limits, false), &mut task)
+                    .await
+                    .unwrap()["type"],
                 "subscription_ready"
             );
             assert!(owner.retired.lock().unwrap().is_empty());
             if mode == "unsubscribe" {
                 write_frame(&mut writer, &json!({"type":"subscribe","request_id":"busy","target_id":identity.target_id,"instance_id":identity.instance_id,"connection_id":identity.connection_id,"subscription_id":"other"}), &limits, true).await.unwrap();
                 assert_eq!(
-                    read_frame(&mut reader, &limits, false).await.unwrap()["code"],
+                    bounded(read_frame(&mut reader, &limits, false), &mut task)
+                        .await
+                        .unwrap()["code"],
                     "busy"
                 );
                 write_frame(&mut writer, &json!({"type":"unsubscribe","request_id":"wrong","target_id":identity.target_id,"instance_id":identity.instance_id,"connection_id":identity.connection_id,"subscription_id":"other"}), &limits, true).await.unwrap();
                 assert_eq!(
-                    read_frame(&mut reader, &limits, false).await.unwrap()["code"],
+                    bounded(read_frame(&mut reader, &limits, false), &mut task)
+                        .await
+                        .unwrap()["code"],
                     "instance_changed"
                 );
                 assert!(owner.retired.lock().unwrap().is_empty());
                 write_frame(&mut writer, &json!({"type":"unsubscribe","request_id":"unsubscribe","target_id":identity.target_id,"instance_id":identity.instance_id,"connection_id":identity.connection_id,"subscription_id":identity.subscription_id}), &limits, true).await.unwrap();
                 assert_eq!(
-                    read_frame(&mut reader, &limits, false).await.unwrap()["type"],
+                    bounded(read_frame(&mut reader, &limits, false), &mut task)
+                        .await
+                        .unwrap()["type"],
                     "ack"
                 );
                 assert_eq!(*owner.retired.lock().unwrap(), vec![identity.clone()]);
                 write_frame(&mut writer, &json!({"type":"subscribe","request_id":"second","target_id":identity.target_id,"instance_id":identity.instance_id,"connection_id":identity.connection_id,"subscription_id":"second"}), &limits, true).await.unwrap();
                 assert_eq!(
-                    read_frame(&mut reader, &limits, false).await.unwrap()["type"],
+                    bounded(read_frame(&mut reader, &limits, false), &mut task)
+                        .await
+                        .unwrap()["type"],
                     "subscription_ready"
                 );
             }
@@ -712,9 +752,12 @@ mod tests {
                 drop(writer);
                 drop(reader);
             }
-            let _ = tokio::time::timeout(Duration::from_secs(5), task)
-                .await
-                .unwrap();
+            let result = finish(&mut task).await;
+            if mode == "shutdown" {
+                assert!(matches!(result, Err(e) if e.is_cancelled()));
+            } else {
+                assert!(matches!(result.unwrap(), Err(AdminError::Unavailable)));
+            }
             let mut expected = vec![identity.clone()];
             let mut order = vec!["subscription:sub", "connection"];
             if mode == "unsubscribe" {
@@ -749,22 +792,26 @@ mod tests {
         )
         .unwrap();
         let (shutdown, receiver) = watch::channel(false);
-        let task = tokio::spawn(server.serve(receiver));
-        let client = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if let Ok(client) = endpoint.connect().await {
-                    break client;
+        let mut task = tokio::spawn(server.serve(receiver));
+        let client = bounded(
+            async {
+                loop {
+                    if let Ok(client) = endpoint.connect().await {
+                        break client;
+                    }
+                    tokio::task::yield_now().await;
                 }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
+            },
+            &mut task,
+        )
+        .await;
         let (reader, mut writer) = client.into_split();
         let mut reader = BufReader::new(reader);
         let limits = Limits::default();
         write_frame(&mut writer, &json!({"type":"hello","request_id":"hello","protocol":"integration-admin","version":1,"role":"frontend","target_id":"target","credential":"credential"}), &limits, true).await.unwrap();
-        let hello = read_frame(&mut reader, &limits, false).await.unwrap();
+        let hello = bounded(read_frame(&mut reader, &limits, false), &mut task)
+            .await
+            .unwrap();
         let identity = Identity {
             target_id: "target".into(),
             instance_id: hello["instance_id"].as_str().unwrap().into(),
@@ -773,16 +820,14 @@ mod tests {
         };
         write_frame(&mut writer, &json!({"type":"subscribe","request_id":"subscribe","target_id":identity.target_id,"instance_id":identity.instance_id,"connection_id":identity.connection_id,"subscription_id":identity.subscription_id}), &limits, true).await.unwrap();
         assert_eq!(
-            read_frame(&mut reader, &limits, false).await.unwrap()["type"],
+            bounded(read_frame(&mut reader, &limits, false), &mut task)
+                .await
+                .unwrap()["type"],
             "subscription_ready"
         );
         assert!(owner.retired.lock().unwrap().is_empty());
         shutdown.send(true).unwrap();
-        tokio::time::timeout(Duration::from_secs(5), task)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
+        finish(&mut task).await.unwrap().unwrap();
         assert_eq!(*owner.retired.lock().unwrap(), vec![identity]);
         assert_eq!(
             *owner.order.lock().unwrap(),
