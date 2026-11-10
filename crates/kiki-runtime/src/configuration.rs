@@ -1072,7 +1072,11 @@ fn changed_fields(old: &ConfigurationDocument, new: &ConfigurationDocument) -> V
     visit(
         &document_value(old),
         &document_value(new),
-        String::new(),
+        if matches!(new, ConfigurationDocument::AircraftBindings(_)) {
+            "bindings".into()
+        } else {
+            String::new()
+        },
         &mut keys,
     );
     keys
@@ -1081,6 +1085,72 @@ fn changed_fields(old: &ConfigurationDocument, new: &ConfigurationDocument) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn aircraft_activation_replaces_obsolete_failed_field_results() {
+        use crate::ptt::{ptt_config_to_bindings, PttHandler, PttTxSlot};
+        let owner = ConfigurationOwner::fixture();
+        let ptt = Arc::new(PttHandler::new());
+        let applied = ptt.clone();
+        owner.set_application_handler(Arc::new(move |_, document, keys| {
+            let ConfigurationDocument::AircraftBindings(bindings) = document else {
+                unreachable!()
+            };
+            let ok = applied.try_apply_bindings(ptt_config_to_bindings(bindings));
+            keys.iter()
+                .map(|key| FieldApplication {
+                    key: key.clone(),
+                    applied_revision: None,
+                    application: if ok {
+                        ConfigurationApplication::Applied
+                    } else {
+                        ConfigurationApplication::ApplyFailed
+                    },
+                })
+                .collect()
+        }));
+        let resource = ConfigurationResource::AircraftBindings {
+            resource_key: "F-14".into(),
+        };
+        let initial = owner.read(resource.clone()).unwrap();
+        let mut bindings = std::collections::HashMap::from([(
+            PttTxSlot::TX1,
+            crate::settings::PttBindingConfig {
+                device_uuid: None,
+                device_name: "HOTAS".into(),
+                button_code: 1,
+                display_name: "PTT".into(),
+            },
+        )]);
+        let seed = owner.update(ConfigurationUpdate {
+            resource: resource.clone(),
+            expected_revision: initial.revision,
+            document: ConfigurationDocument::AircraftBindings(bindings.clone()),
+        });
+        assert_eq!(seed.application, ConfigurationApplication::Applied);
+        ptt.simulate_press(PttTxSlot::TX1).unwrap();
+        bindings.get_mut(&PttTxSlot::TX1).unwrap().button_code = 2;
+        let pending = owner.update(ConfigurationUpdate {
+            resource: resource.clone(),
+            expected_revision: seed.revision.unwrap(),
+            document: ConfigurationDocument::AircraftBindings(bindings),
+        });
+        assert_eq!(pending.status, "committed");
+        assert_eq!(pending.application, ConfigurationApplication::ApplyFailed);
+        assert_eq!(
+            ptt.get_binding(PttTxSlot::TX1).unwrap().button.button_code,
+            1
+        );
+        ptt.simulate_release(PttTxSlot::TX1);
+        let activated = owner.activate_ptt(resource).unwrap();
+        assert_eq!(
+            ptt.get_binding(PttTxSlot::TX1).unwrap().button.button_code,
+            2
+        );
+        assert_eq!(activated.application, ConfigurationApplication::Applied);
+        assert!(activated.fields.iter().all(|field| field.application
+            == ConfigurationApplication::Applied
+            && field.applied_revision == pending.revision));
+    }
     #[test]
     fn delayed_automatic_application_cannot_undo_newer_commit() {
         use crate::ptt::{ptt_config_to_bindings, PttHandler, PttTxSlot};
