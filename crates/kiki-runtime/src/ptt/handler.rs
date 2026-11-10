@@ -7,6 +7,7 @@ use tokio::sync::{broadcast, mpsc, Mutex as TokioMutex};
 
 /// Identifies which TX slot a PTT binding controls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 pub enum PttTxSlot {
     TX1,
     TX2,
@@ -71,6 +72,7 @@ pub struct CapturedBinding {
 /// Consolidated PTT state behind a single mutex for atomic snapshots.
 struct PttInnerState {
     active_channel: Option<PttTxSlot>,
+    active_button: Option<JoystickButton>,
     bindings: HashMap<PttTxSlot, PttBinding>,
     listening_channel: Option<PttTxSlot>,
 }
@@ -83,6 +85,8 @@ pub struct PttHandler {
     captured_binding_rx: Arc<Mutex<mpsc::Receiver<CapturedBinding>>>,
     state_notify_tx: broadcast::Sender<PttState>,
     captured_notify_tx: broadcast::Sender<CapturedBinding>,
+    #[cfg(test)]
+    activation_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 #[allow(clippy::new_without_default)]
@@ -95,6 +99,7 @@ impl PttHandler {
         Self {
             state: Arc::new(Mutex::new(PttInnerState {
                 active_channel: None,
+                active_button: None,
                 bindings: HashMap::new(),
                 listening_channel: None,
             })),
@@ -104,6 +109,8 @@ impl PttHandler {
             captured_binding_rx: Arc::new(Mutex::new(cap_rx)),
             state_notify_tx: state_tx,
             captured_notify_tx,
+            #[cfg(test)]
+            activation_hook: Mutex::new(None),
         }
     }
 
@@ -133,6 +140,19 @@ impl PttHandler {
             }
         }
         self.notify_state_change();
+    }
+
+    /// Configuration application must never replace an actively transmitting binding.
+    pub fn try_apply_bindings(&self, bindings: HashMap<PttTxSlot, PttBinding>) -> bool {
+        {
+            let mut state = self.state.lock();
+            if state.active_channel.is_some() {
+                return false;
+            }
+            state.bindings = bindings;
+        }
+        self.notify_state_change();
+        true
     }
 
     /// Get the binding for a specific channel.
@@ -234,21 +254,24 @@ impl PttHandler {
         }
 
         // Normal mode: find which channel this button is bound to
-        let channel = {
-            let state = self.state.lock();
-            state
-                .bindings
-                .iter()
-                .find(|(_, b)| b.button == *button)
-                .map(|(ch, _)| *ch)
-        };
+        // Binding lookup and activation share admission with replacement.
+        let mut state = self.state.lock();
+        let channel = state
+            .bindings
+            .iter()
+            .find(|(_, b)| b.button == *button)
+            .map(|(ch, _)| *ch);
 
         let Some(channel) = channel else {
             return Ok(None);
         };
 
+        #[cfg(test)]
+        if let Some(hook) = self.activation_hook.lock().take() {
+            hook();
+        }
+
         // First-press-wins policy
-        let mut state = self.state.lock();
         if let Some(existing) = state.active_channel {
             if existing != channel {
                 return Err(existing);
@@ -257,6 +280,7 @@ impl PttHandler {
         }
 
         state.active_channel = Some(channel);
+        state.active_button = Some(button.clone());
         drop(state);
         if let Err(e) = self.event_tx.try_send(PttEvent::Pressed(channel)) {
             match e {
@@ -276,22 +300,13 @@ impl PttHandler {
     /// Only clears the active channel if it matches the released button's
     /// binding.
     pub fn on_joystick_button_up(&self, button: &JoystickButton) {
-        let channel = {
-            let state = self.state.lock();
-            state
-                .bindings
-                .iter()
-                .find(|(_, b)| b.button == *button)
-                .map(|(ch, _)| *ch)
-        };
-
-        let Some(channel) = channel else {
-            return;
-        };
-
         let mut state = self.state.lock();
-        if state.active_channel == Some(channel) {
+        if state.active_button.as_ref() != Some(button) {
+            return;
+        }
+        if let Some(channel) = state.active_channel.take() {
             state.active_channel = None;
+            state.active_button = None;
             drop(state);
             if let Err(e) = self.event_tx.try_send(PttEvent::Released(channel)) {
                 match e {
@@ -316,6 +331,7 @@ impl PttHandler {
             return Ok(());
         }
         state.active_channel = Some(channel);
+        state.active_button = None;
         drop(state);
         if let Err(e) = self.event_tx.try_send(PttEvent::Pressed(channel)) {
             match e {
@@ -334,6 +350,7 @@ impl PttHandler {
     pub fn simulate_release(&self, channel: PttTxSlot) {
         let mut state = self.state.lock();
         state.active_channel = None;
+        state.active_button = None;
         drop(state);
         if let Err(e) = self.event_tx.try_send(PttEvent::Released(channel)) {
             match e {
@@ -352,6 +369,7 @@ impl PttHandler {
     pub fn release_all(&self) {
         let mut state = self.state.lock();
         if let Some(channel) = state.active_channel.take() {
+            state.active_button = None;
             drop(state);
             if let Err(e) = self.event_tx.try_send(PttEvent::Released(channel)) {
                 match e {
@@ -420,6 +438,78 @@ mod tests {
     }
 
     // ── PttTxSlot enum ──
+
+    #[test]
+    fn physical_press_rebind_interleaving_preserves_release() {
+        let handler = Arc::new(PttHandler::new());
+        let button = make_button("Original", 1);
+        handler.set_binding(PttTxSlot::TX1, Some(make_binding("Original", 1)));
+        let weak = Arc::downgrade(&handler);
+        *handler.activation_hook.lock() = Some(Box::new(move || {
+            let handler = weak.upgrade().unwrap();
+            // Attempt replacement at the exact lookup/activation boundary.
+            // A held admission lock means replacement must wait until the
+            // press becomes active, when the public operation rejects it.
+            if handler.state.try_lock().is_some() {
+                assert!(handler.try_apply_bindings(HashMap::from([(
+                    PttTxSlot::TX1,
+                    make_binding("Replacement", 2),
+                )])));
+            }
+        }));
+        assert_eq!(
+            handler.on_joystick_button_down(&button),
+            Ok(Some(PttTxSlot::TX1))
+        );
+        handler.on_joystick_button_up(&button);
+        assert_eq!(handler.get_state().active_channel, None);
+        let mut events = handler.event_rx.try_lock().unwrap();
+        assert!(matches!(
+            events.try_recv(),
+            Ok(PttEvent::Pressed(PttTxSlot::TX1))
+        ));
+        assert!(matches!(
+            events.try_recv(),
+            Ok(PttEvent::Released(PttTxSlot::TX1))
+        ));
+        drop(events);
+        // Release is tied to the admitted physical source even if a legacy
+        // setup caller subsequently removes its mapping.
+        assert_eq!(
+            handler.on_joystick_button_down(&button),
+            Ok(Some(PttTxSlot::TX1))
+        );
+        handler.set_binding(PttTxSlot::TX1, None);
+        handler.on_joystick_button_up(&button);
+        assert_eq!(handler.get_state().active_channel, None);
+    }
+
+    #[test]
+    fn configuration_cannot_rebind_an_active_transmission() {
+        let handler = PttHandler::new();
+        handler.set_binding(PttTxSlot::TX1, Some(make_binding("Original", 1)));
+        handler.simulate_press(PttTxSlot::TX1).unwrap();
+        let proposed = HashMap::from([(PttTxSlot::TX1, make_binding("Replacement", 2))]);
+        assert!(!handler.try_apply_bindings(proposed.clone()));
+        assert_eq!(
+            handler
+                .get_binding(PttTxSlot::TX1)
+                .unwrap()
+                .button
+                .device_name,
+            "Original"
+        );
+        handler.simulate_release(PttTxSlot::TX1);
+        assert!(handler.try_apply_bindings(proposed));
+        assert_eq!(
+            handler
+                .get_binding(PttTxSlot::TX1)
+                .unwrap()
+                .button
+                .device_name,
+            "Replacement"
+        );
+    }
 
     #[test]
     fn test_ptt_tx_slot_has_4_variants() {

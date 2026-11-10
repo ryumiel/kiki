@@ -17,6 +17,11 @@ macro_rules! roots {
         $action!(crate::client::NativeStateInvalidation);
         #[cfg(not(target_os = "ios"))]
         {
+            $action!(kiki_runtime::configuration::ConfigurationSnapshot);
+            $action!(kiki_runtime::configuration::ConfigurationUpdate);
+            $action!(kiki_runtime::configuration::ConfigurationCommit);
+            $action!(kiki_runtime::configuration::ConfigurationProjection);
+            $action!(kiki_runtime::configuration::CredentialStatus);
             $action!(crate::bootstrap::DeploymentMode);
             $action!(crate::bootstrap::BootstrapSnapshot);
             $action!(crate::events::ConnectivityChangedPayload);

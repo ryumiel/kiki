@@ -100,6 +100,7 @@
 - Where is the desktop backend documented? → [crates/kiki-desktop/src/README.md](crates/kiki-desktop/src/README.md)
 - Where is the iOS client and native-media module documented? → [crates/kiki-desktop/src/README.md](crates/kiki-desktop/src/README.md#ios-client-and-native-media)
 - Where is the private desktop Rio attachment worker? → [crates/kiki-desktop/src/client_transport.rs](crates/kiki-desktop/src/client_transport.rs)
+- Where is serialized settings ownership and revision admission implemented? → [configuration authority](crates/kiki-runtime/README.md#configuration-authority)
 - Where is the runtime services crate documented? → [crates/kiki-runtime/README.md](crates/kiki-runtime/README.md)
 - Where is the common local Integration adapter and macOS process proof? → [local administration](docs/ipc/integration-admin.md#common-adapter-and-reproducible-macos-proof) and [kiki-api](crates/kiki-api/README.md).
 - Where is the HTTP API layer documented? → [crates/kiki-api/README.md](crates/kiki-api/README.md)

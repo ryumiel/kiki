@@ -1,10 +1,10 @@
 import type React from "react";
 import { useEffect, useRef } from "react";
 import type { BootstrapSnapshot } from "../../core/deploymentApi";
+import { directSettingsHost } from "../../core/settingsHost";
 import { useUiStore } from "../../stores/uiStore";
-import { AudioPttTab } from "../audio/AudioPttTab";
 import { DeploymentSettings } from "../DeploymentSettings";
-import { SettingsTab } from "../settings/SettingsTab";
+import { SettingsModule } from "../settings/SettingsModule";
 
 interface SettingsViewProps {
   onRioRestart: () => Promise<void>;
@@ -13,7 +13,6 @@ interface SettingsViewProps {
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
-  onRioRestart,
   bootstrap,
   onBootstrap,
 }) => {
@@ -35,16 +34,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {bootstrap && onBootstrap && (
         <DeploymentSettings bootstrap={bootstrap} onChange={onBootstrap} />
       )}
-      <div id="settings-rio">
-        <SettingsTab onRioRestart={onRioRestart} />
-      </div>
-
-      <div id="settings-audio" style={{ marginTop: "2rem" }}>
-        <AudioPttTab />
-      </div>
-
-      {/* PTT section anchor — AudioPttTab renders both audio and PTT controls */}
-      <div id="settings-ptt" style={{ marginTop: 0 }} />
+      <SettingsModule adapter={directSettingsHost} />
     </div>
   );
 };

@@ -20,6 +20,34 @@ This crate exists so `kiki-desktop` and `kiki-headless` can share one runtime la
 
 `kiki-runtime` re-exports `CommsResponseData` and `SourceStatusResponse` from `kiki-api` so `kiki-desktop` references them as `kiki_runtime::…` rather than depending directly on `kiki-api`. This keeps the Tauri layer off a `kiki-api` direct dep per [ADR-020](../../docs/adr/contract-source-of-truth.md).
 
+## Configuration authority
+
+[`configuration::ConfigurationOwner`](src/configuration.rs) owns runtime settings,
+per-aircraft bindings and registered environment/legacy-secret changes. Runtime
+wiring retains one shared owner acquired before subsystem allocation; headless
+and CLI runtime use the same custody. Native settings commands access the active
+owner rather than constructing one on observation. Explicit offline tools acquire
+the same root lock without starting DCS; contention never falls back to direct
+writes. Domain validation and revision admission precede atomic replacement;
+application is fenced separately after commit. `observe()` registers a bounded
+change receiver and application-state snapshot under owner serialization; source
+incarnation/revision fence callbacks, and lag requires a fresh observation.
+Settings/PTT/env helpers are not
+alternative production mutation APIs.
+
+Automatic PTT context activation reobserves the resource inside owner admission
+and shares commit application ordering; a detached load never overwrites a newer
+applied revision. Aircraft initialization must commit before activation. Activating
+missing global defaults does not write them and reports persistence as unattempted.
+Physical press admission and binding replacement share the PTT lock; release uses
+the admitted button identity.
+
+The optional `typegen` feature derives actual Settings/PTT/configuration DTOs for
+the existing desktop ts-rs pipeline. [`APP-02`](../../docs/specs/application-roles-and-lifecycle.md#app-02--one-configuration-authority)
+owns observable semantics, formats, credential custody and unsafe downgrade;
+[local administration](../../docs/ipc/integration-admin.md) owns wire mapping.
+Focused owner tests run with `cargo test -p kiki-runtime --no-default-features configuration`.
+
 ## Key Subsystems
 
 - `audio/` — capture, mixer, codecs, sound effects, and null audio implementations.

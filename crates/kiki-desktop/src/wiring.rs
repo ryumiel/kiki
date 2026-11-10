@@ -169,6 +169,7 @@ pub(crate) fn wire_tauri(wiring: RuntimeWiring, app: &mut tauri::App) {
 
     // Register AppState
     app.manage(AppState {
+        configuration_owner: wiring.configuration_owner.clone(),
         process_manager: wiring.process_manager.clone(),
         shutdown_tx: wiring.shutdown_tx.clone(),
         audio_capture: wiring.audio_capture.clone(),

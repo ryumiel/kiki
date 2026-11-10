@@ -1424,6 +1424,7 @@ impl CoreRuntime {
 ///   process edge. Other env-driven subsystems (IPC token, DCS-BIOS
 ///   dir, …) still read their own env vars legitimately.
 pub async fn run(network: NetworkConfig) -> Result<(), Box<dyn std::error::Error>> {
+    let _configuration_owner = crate::configuration::ConfigurationOwner::current()?;
     info!("Starting Naval Aviation Core...");
     let (shutdown_tx, shutdown_rx) = broadcast::channel::<()>(1);
     let settings = crate::settings::get_settings().ok();

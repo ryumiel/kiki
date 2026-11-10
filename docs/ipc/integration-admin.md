@@ -86,11 +86,29 @@ resource revision. Owner serialization covers both validation and commit, includ
 automatic changes and CLI/headless writers. Admission cannot bypass the same
 resource owner through a second settings presentation.
 
+Aircraft settings requests and replies carry an explicit `resource_key` matching
+`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`. It is required only for
+`aircraft_bindings`, including each commit result, and forbidden for the other
+resources. The domain owner also requires a canonical catalog ID. It never
+resolves the request to whichever aircraft becomes active later; each aircraft
+has an independent revision and commit. Unknown/missing keys reject before effects.
+
+The [configuration owner](../../crates/kiki-runtime/src/configuration.rs) supplies
+the direct host boundary and independent resource admission. Its native
+`ConfigurationDocument` tagged wrapper is an in-process/Tauri DTO; a local
+administration adapter maps its value to the schema's plain `document`, retaining
+resource identity and revision. It must not send native wrappers or private
+storage metadata as a second wire protocol. Native commits include field-level
+application results; the wire summary prioritizes apply-failed, restart-required,
+applied, then not-applicable. Detailed application state uses the existing generic
+snapshot/change projection, bound to committed resource revisions. Both hosts
+must retain simultaneous failures and restart requirements.
+
 The schema's resource documents are typed by existing domain owners:
 [runtime Settings](../../crates/kiki-runtime/src/settings.rs),
 [aircraft bindings](../../crates/kiki-runtime/src/ptt/aircraft_store.rs) and
 [configuration registry](../../crates/kiki-core/src/config_registry.rs).
-Environment documents contain only nonsecret registered configuration; secret
+Environment documents contain the complete registered nonsecret key set (nullable values remove overrides); partial mutation documents reject instead of filling omitted fields. Secret
 status/replacement/removal uses separate operations. Reject unknown fields, masked
 placeholders and out-of-domain values with no partial commit to that resource.
 Do not expose Rio's provider credential source through an Integration resource.

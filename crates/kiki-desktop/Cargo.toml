@@ -44,7 +44,7 @@ rubato = "0.14"
 opusic-c = "1.5"
 ogg = "0.9"
 kiki-core = { path = "../kiki-core" }
-kiki-runtime = { path = "../kiki-runtime" }
+kiki-runtime = { path = "../kiki-runtime", features = ["typegen"] }
 kiki-tools = { path = "../kiki-tools" }
 kiki-vr = { path = "../kiki-vr" }
 

@@ -1,7 +1,5 @@
 use crate::error::{DesktopCommandError, DesktopErrorCode};
-use kiki_runtime::config_registry::{
-    all_keys, dot_key_to_env_var, find_key, mask_secret, validate_value, ConfigFile,
-};
+use kiki_runtime::config_registry::{all_keys, dot_key_to_env_var, find_key, ConfigFile};
 use kiki_runtime::dotenv;
 use kiki_runtime::AppPaths;
 use serde::Serialize;
@@ -69,15 +67,7 @@ pub fn get_env_value(key: String) -> Result<Option<String>, DesktopCommandError>
     })?;
 
     match value {
-        Some(v) if config_key.secret => {
-            let masked = mask_secret(&key, &v).map_err(|e| {
-                DesktopCommandError::io(
-                    DesktopErrorCode::MaskSecret,
-                    format!("Failed to mask secret: {}", e),
-                )
-            })?;
-            Ok(Some(masked))
-        }
+        Some(_) if config_key.secret => Ok(None),
         other => Ok(other),
     }
 }
@@ -91,55 +81,37 @@ pub fn set_env_value(
     app: AppHandle,
     key: String,
     value: String,
+    expected_revision: String,
 ) -> Result<(), DesktopCommandError> {
-    let config_key = find_key(&key).ok_or_else(|| {
+    use kiki_runtime::configuration::*;
+    let owner =
+        ConfigurationOwner::active().map_err(|e| DesktopCommandError::from(e.settings()))?;
+    let spec = find_key(&key).ok_or_else(|| {
         DesktopCommandError::validation(
             DesktopErrorCode::UnknownConfigurationKey,
-            format!("Unknown configuration key: {}", key),
+            "Unknown configuration key",
         )
     })?;
-
-    if config_key.file != ConfigFile::Env {
-        return Err(DesktopCommandError::validation(
-            DesktopErrorCode::NotEnvironmentKey,
-            format!("Key '{}' is not an environment variable", key),
-        ));
+    let result = if spec.secret {
+        owner.credential(&key, expected_revision, Some(&value))
+    } else {
+        let snapshot = owner
+            .read(ConfigurationResource::RuntimeEnvironment)
+            .map_err(|e| DesktopCommandError::from(e.settings()))?;
+        let ConfigurationDocument::RuntimeEnvironment(mut values) = snapshot.document else {
+            unreachable!()
+        };
+        values.insert(key.clone(), Some(value));
+        owner.update(ConfigurationUpdate {
+            resource: snapshot.resource,
+            expected_revision,
+            document: ConfigurationDocument::RuntimeEnvironment(values),
+        })
+    };
+    if let Some(error) = result.error {
+        return Err(error.settings().into());
     }
-
-    validate_value(&key, &value).map_err(|e| {
-        DesktopCommandError::validation(DesktopErrorCode::InvalidEnvValue, e.to_string())
-    })?;
-
-    let env_var = dot_key_to_env_var(&key).ok_or_else(|| {
-        DesktopCommandError::validation(
-            DesktopErrorCode::MissingEnvMapping,
-            format!("No env var mapping for key: {}", key),
-        )
-    })?;
-
-    let paths = AppPaths::resolve().map_err(|e| {
-        DesktopCommandError::io(
-            DesktopErrorCode::ResolveAppPaths,
-            format!("Failed to resolve app paths: {}", e),
-        )
-    })?;
-    paths.ensure_dirs().map_err(|e| {
-        DesktopCommandError::io(
-            DesktopErrorCode::CreateAppDirectories,
-            format!("Failed to create app directories: {}", e),
-        )
-    })?;
-    let env_path = paths.env_file();
-
-    dotenv::set_env_value(&env_path, env_var, &value).map_err(|e| {
-        DesktopCommandError::io(
-            DesktopErrorCode::WriteEnvFile,
-            format!("Failed to write .env file: {}", e),
-        )
-    })?;
-
-    let _ = app.emit("env-changed", serde_json::json!({ "key": key }));
-
+    let _ = app.emit("env-changed", serde_json::json!({"key":key}));
     Ok(())
 }
 
@@ -170,9 +142,7 @@ pub fn get_all_env_values() -> Result<Vec<(String, Option<String>)>, DesktopComm
         })?;
 
         let display_value = match raw_value {
-            Some(v) if config_key.secret => {
-                Some(mask_secret(config_key.key, &v).unwrap_or_else(|_| "***".to_string()))
-            }
+            Some(_) if config_key.secret => None,
             other => other,
         };
 
@@ -207,9 +177,7 @@ pub fn get_all_config_keys() -> Result<Vec<ConfigKeyInfo>, DesktopCommandError> 
                         )
                     })?;
                     match raw {
-                        Some(v) if config_key.secret => Some(
-                            mask_secret(config_key.key, &v).unwrap_or_else(|_| "***".to_string()),
-                        ),
+                        Some(_) if config_key.secret => None,
                         other => other,
                     }
                 }

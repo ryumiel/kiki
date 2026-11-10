@@ -275,10 +275,7 @@ describe("flightStore", () => {
       "Failed to persist captured PTT binding:",
       error,
     );
-    expect(mockedShowToast).toHaveBeenCalledWith(
-      "error",
-      "Failed to persist captured PTT binding",
-    );
+    expect(mockedShowToast).toHaveBeenCalledWith("error", "write failed");
   });
 
   it("does not expose Core lifecycle fields or actions", () => {

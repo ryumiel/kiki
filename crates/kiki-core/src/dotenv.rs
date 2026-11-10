@@ -56,7 +56,8 @@ pub fn read_env_entries(path: &Path) -> io::Result<Vec<EnvEntry>> {
     Ok(parse_env_entries(&content))
 }
 
-pub fn write_env_entries(path: &Path, entries: &[EnvEntry]) -> io::Result<()> {
+#[cfg(test)]
+fn write_env_entries(path: &Path, entries: &[EnvEntry]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -94,7 +95,8 @@ pub fn get_env_value(path: &Path, key: &str) -> io::Result<Option<String>> {
     Ok(None)
 }
 
-pub fn set_env_value(path: &Path, key: &str, value: &str) -> io::Result<()> {
+#[cfg(test)]
+fn set_env_value(path: &Path, key: &str, value: &str) -> io::Result<()> {
     let mut entries = read_env_entries(path)?;
     let mut found = false;
 

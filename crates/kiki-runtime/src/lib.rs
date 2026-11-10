@@ -8,6 +8,7 @@
 pub mod audio;
 pub mod bridge;
 pub mod capabilities;
+pub mod configuration;
 pub mod error;
 pub mod event_bus;
 pub mod events;
