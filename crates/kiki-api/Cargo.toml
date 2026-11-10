@@ -26,3 +26,4 @@ tower = { version = "0.5", features = ["util"] }
 [[bin]]
 name = "kiki-integration-peer"
 path = "src/bin/integration_peer.rs"
+test = false
