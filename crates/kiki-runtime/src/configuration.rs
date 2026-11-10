@@ -566,7 +566,7 @@ impl ConfigurationOwner {
         let result = (|| {
             credential_variable(key)?;
             if value.is_some_and(|v| {
-                v.is_empty() || v.contains(['\r', '\n']) || v.contains('*') || v.contains('•')
+                v.is_empty() || !valid_environment_value(v) || v.contains('*') || v.contains('•')
             }) {
                 return Err(ConfigurationError::new("invalid_request"));
             }
@@ -658,7 +658,11 @@ fn decode(
             };
             let generation = generation(&value)?;
             let bindings = if let Some(version) = value.get("format_version") {
-                if version != 1 || value.as_object().is_none_or(|o| o.len() != 3) {
+                if version != 1
+                    || value
+                        .as_object()
+                        .is_none_or(|o| o.len() != 3 || !o.contains_key("_kiki_configuration"))
+                {
                     return Err(invalid());
                 }
                 value.get("bindings").ok_or_else(invalid)?.clone()
@@ -694,8 +698,15 @@ fn decode(
                 .unwrap_or("");
             let generations: Vec<_> = text
                 .lines()
-                .filter_map(|line| line.strip_prefix("# kiki-configuration-generation: "))
-                .collect();
+                .filter(|line| {
+                    line.trim_start()
+                        .starts_with("# kiki-configuration-generation")
+                })
+                .map(|line| {
+                    line.strip_prefix("# kiki-configuration-generation: ")
+                        .ok_or_else(invalid)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
             if generations.len() > 1 {
                 return Err(invalid());
             }
@@ -729,6 +740,12 @@ fn environment_entries(bytes: Option<&[u8]>) -> Result<Vec<dotenv::EnvEntry>, Co
         }
     }
     Ok(entries)
+}
+fn valid_environment_value(value: &str) -> bool {
+    if value.contains(['\r', '\n']) {
+        return false;
+    }
+    matches!(dotenv::parse_env_entries(&format!("KIKI_VALUE={value}")).as_slice(),[dotenv::EnvEntry::KeyValue{value:parsed,..}] if parsed==value)
 }
 fn credential_variable(key: &str) -> Result<&'static str, ConfigurationError> {
     let spec =
@@ -873,7 +890,7 @@ fn validate(
                     return Err(invalid());
                 }
                 if let Some(value) = value {
-                    if value.contains(['\n', '\r']) {
+                    if !valid_environment_value(value) {
                         return Err(invalid());
                     }
                     config_registry::validate_value(key, value).map_err(|_| invalid())?;
@@ -1329,6 +1346,54 @@ mod tests {
             std::fs::read(root.path().join("config/settings.json")).unwrap(),
             bytes
         );
+    }
+
+    #[test]
+    fn malformed_private_metadata_never_becomes_legacy_defaults() {
+        let root = tempfile::tempdir().unwrap();
+        let owner = ConfigurationOwner::open(root.path()).unwrap();
+        let aircraft = br#"{"format_version":1,"bindings":{},"unknown_metadata":"retain"}"#;
+        owner
+            .storage
+            .replace(Path::new("aircraft/F-14/ptt-bindings.json"), aircraft)
+            .unwrap();
+        assert!(owner
+            .read(ConfigurationResource::AircraftBindings {
+                resource_key: "F-14".into()
+            })
+            .is_err());
+        assert_eq!(
+            owner
+                .storage
+                .read(Path::new("aircraft/F-14/ptt-bindings.json"))
+                .unwrap()
+                .unwrap(),
+            aircraft
+        );
+        for malformed in [
+            "# kiki-configuration-generation:not-a-uuid\n",
+            " # kiki-configuration-generation: invalid\n",
+            "# kiki-configuration-generation: \n",
+        ] {
+            owner
+                .storage
+                .replace(Path::new("config/.env"), malformed.as_bytes())
+                .unwrap();
+            assert!(owner
+                .read(ConfigurationResource::RuntimeEnvironment)
+                .is_err());
+            assert_eq!(
+                owner
+                    .storage
+                    .read(Path::new("config/.env"))
+                    .unwrap()
+                    .unwrap(),
+                malformed.as_bytes()
+            );
+        }
+        assert!(!valid_environment_value(" quoted "));
+        assert!(!valid_environment_value("'quoted'"));
+        assert!(valid_environment_value("plain-fixture"));
     }
 
     #[test]
