@@ -150,6 +150,106 @@ describe("shared settings hosts", () => {
   it.each([
     FrontendSettingsHost,
     IntegrationSettingsHost,
+  ])("preserves empty required text and clears populated optional text in %s", async (Host) => {
+    const f = fixture();
+    const binding = {
+      device_uuid: "fixture-uuid",
+      device_name: "HOTAS",
+      button_code: 1,
+      display_name: "Push to talk",
+    };
+    f.current().ptt.bindings.TX1 = structuredClone(binding);
+    f.current().audio.input_device = "Headset";
+    const read = f.adapter.read;
+    f.adapter.read = vi.fn(async (resource) =>
+      resource.resource === "aircraft_bindings"
+        ? ({
+            resource,
+            revision: "aircraft",
+            defaults: false,
+            document: {
+              kind: "aircraft_bindings",
+              value: { TX1: structuredClone(binding) },
+            },
+          } satisfies ConfigurationSnapshot)
+        : read(resource),
+    );
+    const update = f.adapter.update;
+    f.adapter.update = vi.fn(async (request) =>
+      request.document.kind === "aircraft_bindings"
+        ? ({
+            resource: request.resource,
+            revision: "aircraft-saved",
+            status: "committed",
+            application: "applied",
+            error: null,
+            fields: [],
+          } satisfies ConfigurationCommit)
+        : update(request),
+    );
+    render(<Host adapter={f.adapter} />);
+    await waitFor(() =>
+      expect(
+        screen.getByLabelText("ptt.bindings.TX1.display_name"),
+      ).toBeTruthy(),
+    );
+    for (const path of [
+      "ptt.bindings.TX1.display_name",
+      "ptt.bindings.TX1.device_uuid",
+      "audio.input_device",
+    ])
+      fireEvent.change(screen.getByLabelText(path), { target: { value: "" } });
+    fireEvent.click(screen.getByText("Save Runtime settings"));
+    await waitFor(() => expect(f.adapter.update).toHaveBeenCalledOnce());
+    const runtime = vi.mocked(f.adapter.update).mock.calls[0][0].document;
+    if (runtime.kind !== "runtime_settings") throw new Error("wrong document");
+    expect(runtime.value.ptt.bindings.TX1?.display_name).toBe("");
+    expect(runtime.value.ptt.bindings.TX1?.device_uuid).toBeNull();
+    expect(runtime.value.audio.input_device).toBeNull();
+    await waitFor(() =>
+      expect(screen.getByText(/Saved\. restart required/)).toBeTruthy(),
+    );
+    for (const path of [
+      "bindings.TX1.display_name",
+      "bindings.TX1.device_uuid",
+    ])
+      fireEvent.change(screen.getByLabelText(path), { target: { value: "" } });
+    fireEvent.click(screen.getByText("Save Aircraft PTT bindings"));
+    await waitFor(() => expect(f.adapter.update).toHaveBeenCalledTimes(2));
+    const aircraft = vi.mocked(f.adapter.update).mock.calls[1][0].document;
+    if (aircraft.kind !== "aircraft_bindings")
+      throw new Error("wrong document");
+    expect(aircraft.value.TX1?.display_name).toBe("");
+    expect(aircraft.value.TX1?.device_uuid).toBeNull();
+    await waitFor(() =>
+      expect(screen.getByText(/Saved\. applied/)).toBeTruthy(),
+    );
+    f.adapter.update = vi.fn(
+      async (request) =>
+        ({
+          resource: request.resource,
+          revision: request.expected_revision,
+          status: "rejected",
+          application: "not_applicable",
+          error: { code: "invalid_request" },
+          fields: [],
+        }) satisfies ConfigurationCommit,
+    );
+    fireEvent.change(screen.getByLabelText("vr.theme_preset"), {
+      target: { value: "" },
+    });
+    fireEvent.click(screen.getByText("Save Runtime settings"));
+    await waitFor(() =>
+      expect(screen.getByText("invalid_request")).toBeTruthy(),
+    );
+    const rejected = vi.mocked(f.adapter.update).mock.calls[0][0].document;
+    if (rejected.kind !== "runtime_settings") throw new Error("wrong document");
+    expect(rejected.value.vr.theme_preset).toBe("");
+    expect(screen.queryByText(/Save outcome unknown/)).toBeNull();
+  });
+  it.each([
+    FrontendSettingsHost,
+    IntegrationSettingsHost,
   ])("keeps numeric fields typed after clearing and replacing their values in %s", async (Host) => {
     const f = fixture();
     render(<Host adapter={f.adapter} />);

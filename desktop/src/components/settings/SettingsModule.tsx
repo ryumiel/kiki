@@ -52,6 +52,18 @@ function FieldEditor({
         path.includes("style_overrides.") &&
         !path.endsWith("_color")),
   ).current;
+  // These rendered DTO fields are String, while other text fields are nullable.
+  // Use the owning type's nullability even when an optional value is populated.
+  const nullableText =
+    !/(?:^|\.)bindings\.TX[1-4]\.(?:device_name|display_name)$/.test(path) &&
+    ![
+      "xai.reasoning_effort",
+      "vr.theme_preset",
+      "vr.accessibility.font_size_preset",
+      "vr.subtitle.anchor",
+      "vr.comms_card.anchor",
+      "vr.checklist.anchor",
+    ].includes(path);
   if (
     path.endsWith("bindings") &&
     value !== null &&
@@ -182,7 +194,9 @@ function FieldEditor({
                 ? e.target.value === ""
                   ? null
                   : Number(e.target.value)
-                : e.target.value || null,
+                : e.target.value === "" && nullableText
+                  ? null
+                  : e.target.value,
             )
           }
         />
