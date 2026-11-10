@@ -373,6 +373,10 @@ function LegacyCredential({ adapter }: { adapter: SettingsHostAdapter }) {
     }
   }, [adapter]);
   useEffect(() => {
+    setBusy(false);
+    setStatus(null);
+    setValue("");
+    setResult(null);
     void load();
     return () => {
       ++generation.current;

@@ -105,7 +105,7 @@ The schema's resource documents are typed by existing domain owners:
 [runtime Settings](../../crates/kiki-runtime/src/settings.rs),
 [aircraft bindings](../../crates/kiki-runtime/src/ptt/aircraft_store.rs) and
 [configuration registry](../../crates/kiki-core/src/config_registry.rs).
-Environment documents contain only nonsecret registered configuration; secret
+Environment documents contain the complete registered nonsecret key set (nullable values remove overrides); partial mutation documents reject instead of filling omitted fields. Secret
 status/replacement/removal uses separate operations. Reject unknown fields, masked
 placeholders and out-of-domain values with no partial commit to that resource.
 Do not expose Rio's provider credential source through an Integration resource.

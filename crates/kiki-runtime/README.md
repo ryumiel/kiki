@@ -29,7 +29,10 @@ and CLI runtime use the same custody. Native settings commands access the active
 owner rather than constructing one on observation. Explicit offline tools acquire
 the same root lock without starting DCS; contention never falls back to direct
 writes. Domain validation and revision admission precede atomic replacement;
-application is fenced separately after commit. Settings/PTT/env helpers are not
+application is fenced separately after commit. `observe()` registers a bounded
+change receiver and application-state snapshot under owner serialization; source
+incarnation/revision fence callbacks, and lag requires a fresh observation.
+Settings/PTT/env helpers are not
 alternative production mutation APIs.
 
 The optional `typegen` feature derives actual Settings/PTT/configuration DTOs for

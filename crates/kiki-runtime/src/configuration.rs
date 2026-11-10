@@ -52,7 +52,7 @@ impl<'de> Deserialize<'de> for ConfigurationDocument {
             ),
             _ => return Err(serde::de::Error::custom("invalid configuration document")),
         };
-        reject_unknown(&input.value, &document_value(&document))
+        require_complete(&input.value, &document_value(&document))
             .map_err(|_| serde::de::Error::custom("unknown configuration field"))?;
         Ok(document)
     }
@@ -747,6 +747,22 @@ fn document_value(document: &ConfigurationDocument) -> Value {
     }
     .expect("serializable configuration document")
 }
+fn require_complete(input: &Value, shape: &Value) -> Result<(), ConfigurationError> {
+    if let (Some(input), Some(shape)) = (input.as_object(), shape.as_object()) {
+        if input.len() != shape.len() {
+            return Err(ConfigurationError::new("invalid_request"));
+        }
+        for (key, value) in shape {
+            require_complete(
+                input
+                    .get(key)
+                    .ok_or_else(|| ConfigurationError::new("invalid_request"))?,
+                value,
+            )?;
+        }
+    }
+    Ok(())
+}
 fn reject_unknown(input: &Value, shape: &Value) -> Result<(), ConfigurationError> {
     if let (Some(input), Some(shape)) = (input.as_object(), shape.as_object()) {
         for (key, value) in input {
@@ -844,6 +860,13 @@ fn validate(
             ConfigurationResource::RuntimeEnvironment,
             ConfigurationDocument::RuntimeEnvironment(e),
         ) => {
+            let expected = config_registry::all_keys()
+                .iter()
+                .filter(|k| k.file == config_registry::ConfigFile::Env && !k.secret)
+                .count();
+            if e.len() != expected {
+                return Err(invalid());
+            }
             for (key, value) in e {
                 let spec = config_registry::find_key(key).ok_or_else(invalid)?;
                 if spec.secret || spec.file != config_registry::ConfigFile::Env {
@@ -1286,6 +1309,12 @@ mod tests {
         value["unregistered"] = serde_json::json!("untrusted");
         assert!(serde_json::from_value::<ConfigurationDocument>(
             serde_json::json!({"kind":"runtime_settings","value":value})
+        )
+        .is_err());
+        let mut partial = document_value(&snapshot.document);
+        partial.as_object_mut().unwrap().remove("vr");
+        assert!(serde_json::from_value::<ConfigurationDocument>(
+            serde_json::json!({"kind":"runtime_settings","value":partial})
         )
         .is_err());
         let mut value = document_value(&snapshot.document);

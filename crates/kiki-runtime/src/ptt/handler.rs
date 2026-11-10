@@ -436,6 +436,33 @@ mod tests {
     // ── PttTxSlot enum ──
 
     #[test]
+    fn configuration_cannot_rebind_an_active_transmission() {
+        let handler = PttHandler::new();
+        handler.set_binding(PttTxSlot::TX1, Some(make_binding("Original", 1)));
+        handler.simulate_press(PttTxSlot::TX1).unwrap();
+        let proposed = HashMap::from([(PttTxSlot::TX1, make_binding("Replacement", 2))]);
+        assert!(!handler.try_apply_bindings(proposed.clone()));
+        assert_eq!(
+            handler
+                .get_binding(PttTxSlot::TX1)
+                .unwrap()
+                .button
+                .device_name,
+            "Original"
+        );
+        handler.simulate_release(PttTxSlot::TX1);
+        assert!(handler.try_apply_bindings(proposed));
+        assert_eq!(
+            handler
+                .get_binding(PttTxSlot::TX1)
+                .unwrap()
+                .button
+                .device_name,
+            "Replacement"
+        );
+    }
+
+    #[test]
     fn test_ptt_tx_slot_has_4_variants() {
         assert_eq!(PttTxSlot::ALL.len(), 4);
         let expected = [
