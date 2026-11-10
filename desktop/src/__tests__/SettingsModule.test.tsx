@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -146,6 +147,29 @@ function fixture() {
 }
 afterEach(cleanup);
 describe("shared settings hosts", () => {
+  it("keeps the new save result when an older application query arrives late", async () => {
+    const f = fixture();
+    const oldQueries: ((value: ConfigurationCommit[]) => void)[] = [];
+    f.adapter.applicationState = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          oldQueries.push(resolve);
+        }),
+    );
+    render(<FrontendSettingsHost adapter={f.adapter} />);
+    await waitFor(() =>
+      expect(screen.getByLabelText("dcs.auto_detect")).toBeTruthy(),
+    );
+    fireEvent.click(screen.getByLabelText("dcs.auto_detect"));
+    fireEvent.click(screen.getByText("Save Runtime settings"));
+    await waitFor(() =>
+      expect(screen.getByText("Saved. restart required")).toBeTruthy(),
+    );
+    await act(async () => {
+      for (const resolve of oldQueries) resolve([]);
+    });
+    expect(screen.getByText("Saved. restart required")).toBeTruthy();
+  });
   it("renders the same module in two hosts and rejects a stale editor plus non-UI change", async () => {
     const f = fixture();
     render(

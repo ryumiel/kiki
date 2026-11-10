@@ -254,9 +254,10 @@ function ResourceEditor({
   }, [load]);
   const save = async () => {
     if (!snapshot || !draft || busy || reloadRequired) return;
+    // Retire reads started before this mutation, including application queries.
+    const request = ++generation.current;
     setBusy(true);
     setError(null);
-    const request = generation.current;
     const source = adapter;
     try {
       const next = await source.update({

@@ -35,6 +35,13 @@ incarnation/revision fence callbacks, and lag requires a fresh observation.
 Settings/PTT/env helpers are not
 alternative production mutation APIs.
 
+Automatic PTT context activation reobserves the resource inside owner admission
+and shares commit application ordering; a detached load never overwrites a newer
+applied revision. Aircraft initialization must commit before activation. Activating
+missing global defaults does not write them and reports persistence as unattempted.
+Physical press admission and binding replacement share the PTT lock; release uses
+the admitted button identity.
+
 The optional `typegen` feature derives actual Settings/PTT/configuration DTOs for
 the existing desktop ts-rs pipeline. [`APP-02`](../../docs/specs/application-roles-and-lifecycle.md#app-02--one-configuration-authority)
 owns observable semantics, formats, credential custody and unsafe downgrade;

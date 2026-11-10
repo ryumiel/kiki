@@ -1148,6 +1148,7 @@ impl RuntimeWiring {
             let world_model = self.world_model.clone();
             let ptt_handler = self.ptt_handler.clone();
             let store = self.aircraft_ptt_store.clone();
+            let owner = self.configuration_owner.clone();
             self.rt.spawn(async move {
                 let mut last_aircraft_id: Option<String> = None;
                 loop {
@@ -1170,21 +1171,20 @@ impl RuntimeWiring {
                     match &aircraft_id {
                         Some(id) => {
                             let current = ptt_bindings_to_config(&ptt_handler.get_bindings());
-                            let loaded = store.load_or_seed(id, &current).await;
-                            let wm = world_model.read().await;
-                            if wm.aircraft_definition.as_ref().is_some_and(|d| d.id == *id) {
-                                ptt_handler.try_apply_bindings(ptt_config_to_bindings(&loaded));
+                            store.load_or_seed(id, &current).await;
+                            if let Err(error) = owner.activate_ptt(
+                                crate::configuration::ConfigurationResource::AircraftBindings {
+                                    resource_key: id.clone(),
+                                },
+                            ) {
+                                log::warn!("[PTT] Aircraft configuration unavailable: {error}");
                             }
-                            log::info!("[PTT] Loaded per-aircraft bindings for {id}");
                         }
                         None => {
-                            if let Ok(settings) = crate::settings::get_settings() {
-                                let global = ptt_config_to_bindings(&settings.ptt.bindings);
-                                let wm = world_model.read().await;
-                                if wm.aircraft_definition.is_none() {
-                                    ptt_handler.try_apply_bindings(global);
-                                }
-                                log::info!("[PTT] Restored global PTT bindings");
+                            if let Err(error) = owner.activate_ptt(
+                                crate::configuration::ConfigurationResource::RuntimeSettings,
+                            ) {
+                                log::warn!("[PTT] Global configuration unavailable: {error}");
                             }
                         }
                     }

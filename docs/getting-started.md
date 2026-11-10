@@ -385,6 +385,13 @@ KIKI_DEV=1 cargo run --bin kiki-cli
 KIKI_DATA_DIR=/mnt/data/kiki cargo run --bin kiki-cli
 ```
 
+Custom configuration locations must provide a protected ownership namespace.
+The [storage guard](../crates/kiki-core/src/README.md#configuration-storage-primitive)
+checks the root and its ancestors and refuses unsafe or unverifiable protection;
+it does not silently weaken permissions or fall back to another location. Prefer
+a directory within the current user's protected profile. A shared writable parent
+can invalidate an otherwise private child directory.
+
 ---
 
 ## Running the System

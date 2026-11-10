@@ -4,6 +4,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
+mod protection;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StorageError {
@@ -45,6 +46,7 @@ impl ExclusiveConfigurationRoot {
             return Err(StorageError::UnsafePath);
         }
         let root = root.canonicalize().map_err(StorageError::Io)?;
+        protection::validate_namespace(&root)?;
         let path = root.join(".configuration.lock");
         if fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file() || m.file_type().is_symlink()) {
             return Err(StorageError::UnsafePath);
@@ -52,8 +54,9 @@ impl ExclusiveConfigurationRoot {
         let lock = private_options()
             .create(true)
             .truncate(false)
-            .open(path)
+            .open(&path)
             .map_err(StorageError::Io)?;
+        protection::validate_existing(&path)?;
         lock.try_lock().map_err(|e| match e {
             fs::TryLockError::WouldBlock => StorageError::Busy,
             fs::TryLockError::Error(e) => StorageError::Io(e),
@@ -78,7 +81,7 @@ impl ExclusiveConfigurationRoot {
             path.push(part.as_os_str());
             match fs::symlink_metadata(&path) {
                 Ok(m) if m.file_type().is_symlink() => return Err(StorageError::UnsafePath),
-                Ok(_) => (),
+                Ok(_) => protection::validate_existing(&path)?,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => (),
                 Err(e) => return Err(StorageError::Io(e)),
             }
@@ -139,6 +142,7 @@ impl ExclusiveConfigurationRoot {
                     .map_err(StorageError::Io)?;
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                protection::validate_existing(&recovery)?;
                 if fs::symlink_metadata(&recovery)
                     .map_err(StorageError::Io)?
                     .file_type()
@@ -157,6 +161,78 @@ impl ExclusiveConfigurationRoot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn rejects_extended_acl_mutation_grants() {
+        for grant in [
+            "everyone allow add_file,delete_child",
+            "everyone allow read,file_inherit,directory_inherit",
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let result = std::process::Command::new("/bin/chmod")
+                .args(["+a", grant])
+                .arg(root.path())
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert!(matches!(
+                ExclusiveConfigurationRoot::try_acquire(root.path()),
+                Err(StorageError::UnsafePath)
+            ));
+            assert!(!root.path().join(".configuration.lock").exists());
+        }
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn permits_current_user_extended_acl() {
+        let root = tempfile::tempdir().unwrap();
+        let identity = std::process::Command::new("/usr/bin/id")
+            .arg("-un")
+            .output()
+            .unwrap();
+        assert!(identity.status.success());
+        let user = String::from_utf8(identity.stdout).unwrap();
+        let grant = format!("user:{} allow add_file,delete_child", user.trim());
+        let result = std::process::Command::new("/bin/chmod")
+            .args(["+a", &grant])
+            .arg(root.path())
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(ExclusiveConfigurationRoot::try_acquire(root.path()).is_ok());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn rejects_replaceable_lock_namespaces() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("unsafe");
+        fs::create_dir(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(matches!(
+            ExclusiveConfigurationRoot::try_acquire(&root),
+            Err(StorageError::UnsafePath)
+        ));
+        assert!(!root.join(".configuration.lock").exists());
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        let child = root.join("protected-child");
+        fs::create_dir(&child).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(matches!(
+            ExclusiveConfigurationRoot::try_acquire(&child),
+            Err(StorageError::UnsafePath)
+        ));
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o1777)).unwrap();
+        assert!(ExclusiveConfigurationRoot::try_acquire(&child).is_ok());
+    }
     #[test]
     fn custody_replacement_and_failure() {
         let tmp = tempfile::tempdir().unwrap();

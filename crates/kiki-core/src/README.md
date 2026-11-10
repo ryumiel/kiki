@@ -14,7 +14,13 @@ not live here; those moved to `kiki-runtime` and `kiki-desktop`.
 [`configuration_storage.rs`](configuration_storage.rs) supplies the stable-root
 OS lock and protected same-directory atomic replacement used by the runtime
 configuration authority. It selects no resource/domain behavior. The lock file
-is never replaced or removed on release. Precommit errors preserve authoritative
+is never replaced or removed on release. Native
+[namespace protection checks](configuration_storage/protection.rs) reject unsafe
+owners, other-user mutation grants and replaceable ancestors before acquisition;
+unavailable protection evidence fails closed. Unix sticky temporary ancestors
+are supported. Windows DACL checks also protect inherited secret temporaries.
+This excludes hostile actions by the same user or privileged administrators.
+Precommit errors preserve authoritative
 bytes; postreplacement directory durability diagnostics remain committed. Domain
 validation, revision tokens and application results belong to
 [`kiki-runtime`](../../kiki-runtime/README.md#configuration-authority).

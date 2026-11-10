@@ -447,6 +447,57 @@ impl ConfigurationOwner {
             format!("{}:{}:{}", self.incarnation, Uuid::new_v4(), Uuid::new_v4())
         });
         drop(state);
+        Ok(self.apply_snapshot(update, revision, changed, "committed"))
+    }
+
+    /// Context activation observes the resource inside the same admission gate
+    /// as editor commits. Detached prefetch values never become application input.
+    pub(crate) fn activate_ptt(
+        &self,
+        resource: ConfigurationResource,
+    ) -> Result<ConfigurationCommit, ConfigurationError> {
+        let _admission = self.admission.lock();
+        let key = match resource {
+            ConfigurationResource::RuntimeSettings => "ptt.bindings",
+            ConfigurationResource::AircraftBindings { .. } => "bindings",
+            _ => return Err(ConfigurationError::new("invalid_request")),
+        };
+        let mut state = self.state.lock();
+        if state.projection_revision == u32::MAX {
+            return Err(ConfigurationError::new("unavailable"));
+        }
+        let snapshot = self.read_locked(&resource, &mut state)?;
+        if snapshot.defaults && matches!(resource, ConfigurationResource::AircraftBindings { .. }) {
+            // The aircraft seed must commit before it can replace flight bindings.
+            // A failed seed must not turn an absent resource into an empty map.
+            return Err(ConfigurationError::new("unavailable"));
+        }
+        drop(state);
+        let status = if snapshot.defaults {
+            "unattempted"
+        } else {
+            "committed"
+        };
+        let revision = snapshot.revision;
+        Ok(self.apply_snapshot(
+            &ConfigurationUpdate {
+                resource,
+                expected_revision: revision.clone(),
+                document: snapshot.document,
+            },
+            revision,
+            vec![key.into()],
+            status,
+        ))
+    }
+
+    fn apply_snapshot(
+        &self,
+        update: &ConfigurationUpdate,
+        revision: String,
+        changed: Vec<String>,
+        status: &str,
+    ) -> ConfigurationCommit {
         let _application_order = self.application_order.lock();
         let current = self
             .state
@@ -490,6 +541,18 @@ impl ConfigurationOwner {
                     if current.applied_revision.is_none() {
                         current.applied_revision = field.applied_revision.clone();
                     }
+                } else if let Some(parent) = fields
+                    .iter()
+                    .find(|current| field.key.starts_with(&format!("{}.", current.key)))
+                {
+                    fields.push(FieldApplication {
+                        key: field.key.clone(),
+                        application: parent.application,
+                        applied_revision: parent
+                            .applied_revision
+                            .clone()
+                            .or_else(|| field.applied_revision.clone()),
+                    });
                 } else {
                     fields.push(field.clone());
                 }
@@ -498,7 +561,7 @@ impl ConfigurationOwner {
         let application = summarize(&fields);
         let result = ConfigurationCommit {
             resource: update.resource.clone(),
-            status: "committed".into(),
+            status: status.into(),
             revision: Some(revision),
             application,
             error: (application == ConfigurationApplication::ApplyFailed)
@@ -512,7 +575,7 @@ impl ConfigurationOwner {
         state.projection_revision += 1; // admission checked exhaustion before effects
         let _ = self.changes.send(self.projection(&state));
 
-        Ok(result)
+        result
     }
     /// A shortcut reads and changes one field within the same owner transaction.
     /// The outer gate serializes shortcuts with full-document editor commits.
@@ -1018,6 +1081,74 @@ fn changed_fields(old: &ConfigurationDocument, new: &ConfigurationDocument) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn delayed_automatic_application_cannot_undo_newer_commit() {
+        use crate::ptt::{ptt_config_to_bindings, PttHandler, PttTxSlot};
+        let owner = ConfigurationOwner::fixture();
+        let ptt = Arc::new(PttHandler::new());
+        let applied = ptt.clone();
+        owner.set_application_handler(Arc::new(move |_, document, keys| {
+            let ConfigurationDocument::RuntimeSettings(settings) = document else {
+                unreachable!()
+            };
+            let ok = applied.try_apply_bindings(ptt_config_to_bindings(&settings.ptt.bindings));
+            keys.iter()
+                .map(|key| FieldApplication {
+                    key: key.clone(),
+                    application: if ok {
+                        ConfigurationApplication::Applied
+                    } else {
+                        ConfigurationApplication::ApplyFailed
+                    },
+                    applied_revision: None,
+                })
+                .collect()
+        }));
+        let initial = owner.read(ConfigurationResource::RuntimeSettings).unwrap();
+        let binding = |button_code| crate::settings::PttBindingConfig {
+            device_uuid: None,
+            device_name: "HOTAS".into(),
+            button_code,
+            display_name: "PTT".into(),
+        };
+        assert_eq!(
+            edit(&owner, &initial, |s| {
+                s.ptt.bindings.insert(PttTxSlot::TX1, binding(1));
+            })
+            .status,
+            "committed"
+        );
+        let delayed = owner.read(ConfigurationResource::RuntimeSettings).unwrap();
+        let newer = edit(&owner, &delayed, |s| {
+            s.ptt.bindings.insert(PttTxSlot::TX1, binding(2));
+        });
+        assert_eq!(newer.application, ConfigurationApplication::Applied);
+        // A delayed watcher activation must reobserve under owner admission.
+        let activated = owner
+            .activate_ptt(ConfigurationResource::RuntimeSettings)
+            .unwrap();
+        assert_eq!(activated.revision, newer.revision);
+        assert_eq!(
+            ptt.get_binding(PttTxSlot::TX1).unwrap().button.button_code,
+            2
+        );
+        assert_eq!(
+            owner
+                .read(ConfigurationResource::RuntimeSettings)
+                .unwrap()
+                .revision,
+            newer.revision.unwrap()
+        );
+        assert!(owner
+            .activate_ptt(ConfigurationResource::AircraftBindings {
+                resource_key: "F-14".into()
+            })
+            .is_err());
+        assert_eq!(
+            ptt.get_binding(PttTxSlot::TX1).unwrap().button.button_code,
+            2
+        );
+    }
     fn settings(snapshot: &ConfigurationSnapshot) -> Settings {
         match &snapshot.document {
             ConfigurationDocument::RuntimeSettings(s) => (**s).clone(),
