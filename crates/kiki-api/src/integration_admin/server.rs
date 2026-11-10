@@ -1,0 +1,838 @@
+use super::{
+    endpoint::{check_peer, Credential, Endpoint},
+    projection::Queue,
+    wire::{read_frame, validate, write_frame},
+    AdminError, DomainReply, Identity, Limits, Projection, ProjectionOwner, Request,
+};
+use futures_util::{future::BoxFuture, stream::FuturesUnordered, StreamExt};
+use serde_json::{json, Value};
+use std::{collections::HashSet, sync::Arc, time::Duration};
+use tokio::{
+    io::BufReader,
+    net::UnixStream,
+    sync::{watch, Semaphore},
+    task::JoinSet,
+};
+
+/// Domain validators and side effects remain in the owning configuration/runtime layer.
+/// Implementations return promptly or admit long work with operation_admitted.
+pub trait AdminOwner: Send + Sync + 'static {
+    fn capabilities(&self) -> Vec<String>;
+    fn runtime(&self) -> (Option<String>, bool);
+    /// Fence attachment-bound resources synchronously; any cleanup remains owner bounded.
+    fn connection_retired(&self, _connection_id: &str) {}
+    fn subscription_retired(&self, _identity: &Identity) {}
+    fn admit_subscription(&self) -> Result<(), AdminError> {
+        Ok(())
+    }
+    fn snapshot<'a>(
+        &'a self,
+        projections: &'a ProjectionOwner,
+        domains: Vec<String>,
+        identity: Identity,
+    ) -> BoxFuture<'a, Result<Vec<Projection>, AdminError>> {
+        let result = projections.snapshot(&domains, &identity);
+        Box::pin(async move { result })
+    }
+    fn handle(&self, request: Request) -> BoxFuture<'_, Result<DomainReply, AdminError>>;
+}
+struct ConnectionGuard {
+    owner: Arc<dyn AdminOwner>,
+    id: String,
+}
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        self.owner.connection_retired(&self.id);
+    }
+}
+struct SubscriptionRetirement {
+    identity: Identity,
+    owner: Arc<dyn AdminOwner>,
+}
+impl Drop for SubscriptionRetirement {
+    fn drop(&mut self) {
+        self.owner.subscription_retired(&self.identity);
+    }
+}
+struct Subscription {
+    // Fields drop in declaration order: fence the owner before releasing the queue.
+    retirement: SubscriptionRetirement,
+    queue: Arc<Queue>,
+}
+pub struct AdminServer {
+    endpoint: Endpoint,
+    target: String,
+    credential: Credential,
+    owner: Arc<dyn AdminOwner>,
+    projections: ProjectionOwner,
+}
+impl AdminServer {
+    pub fn new(
+        endpoint: Endpoint,
+        target: String,
+        credential: Credential,
+        owner: Arc<dyn AdminOwner>,
+        projections: ProjectionOwner,
+    ) -> Result<Self, AdminError> {
+        if target.is_empty() || target.len() > 128 {
+            return Err(AdminError::InvalidFrame);
+        }
+        Ok(Self {
+            endpoint,
+            target,
+            credential,
+            owner,
+            projections,
+        })
+    }
+    pub async fn serve(self, mut shutdown: watch::Receiver<bool>) -> Result<(), AdminError> {
+        let bound = self.endpoint.bind()?;
+        let server = Arc::new(self);
+        let instance = uuid::Uuid::new_v4().to_string();
+        // This is a host resource guard, not a new negotiated protocol setting.
+        let permits = Arc::new(Semaphore::new(8));
+        let mut attachments = JoinSet::new();
+        loop {
+            if *shutdown.borrow() {
+                break;
+            }
+            tokio::select! {
+                result=bound.listener.accept()=>{
+                    let (stream, _) = result?;
+                    if check_peer(&stream).is_err() {
+                        continue;
+                    }
+                    if let Ok(permit) = permits.clone().try_acquire_owned() {
+                        let server = server.clone();
+                        let instance = instance.clone();
+                        attachments.spawn(async move {
+                            let _permit = permit;
+                            let _ = server.attach(stream, instance).await;
+                        });
+                    }
+                }
+                _=shutdown.changed()=>break,
+                Some(_)=attachments.join_next()=>{}
+            }
+        }
+        attachments.abort_all();
+        while attachments.join_next().await.is_some() {}
+        drop(bound);
+        Ok(())
+    }
+    async fn attach(&self, stream: UnixStream, instance: String) -> Result<(), AdminError> {
+        let limits = Limits::default();
+        let (reader, mut writer) = stream.into_split();
+        let mut reader = BufReader::new(reader);
+        let hello = tokio::time::timeout(
+            Duration::from_millis(limits.attachment_timeout_ms),
+            read_frame(&mut reader, &limits, true),
+        )
+        .await
+        .map_err(|_| AdminError::Timeout)??;
+        let code = if hello["type"] != "hello" {
+            Some("invalid_request")
+        } else if hello["version"] != 1 {
+            Some("version_mismatch")
+        } else if hello["target_id"] != self.target {
+            Some("target_mismatch")
+        } else if !self
+            .credential
+            .matches(hello["credential"].as_str().unwrap_or_default())
+        {
+            Some("unauthorized")
+        } else {
+            None
+        };
+        if let Some(code) = code {
+            write_frame(&mut writer,&json!({"type":"error","request_id":hello["request_id"],"code":code,"message":"attachment rejected","target_id":null,"instance_id":null,"connection_id":null}),&limits,false).await?;
+            return Err(AdminError::Rejected(code.into()));
+        }
+        let connection = uuid::Uuid::new_v4().to_string();
+        let _connection = ConnectionGuard {
+            owner: self.owner.clone(),
+            id: connection.clone(),
+        };
+        let mut capabilities = self.owner.capabilities();
+        capabilities.extend(
+            ["subscribe", "unsubscribe", "snapshot"]
+                .into_iter()
+                .map(str::to_owned),
+        );
+        capabilities.sort();
+        capabilities.dedup();
+        let (runtime, ready) = self.owner.runtime();
+        write_frame(&mut writer,&json!({"type":"hello_reply","request_id":hello["request_id"],"protocol":"integration-admin","version":1,"target_id":self.target,"instance_id":instance,"connection_id":connection,"runtime_instance_id":runtime,"runtime_ready":ready,"capabilities":capabilities}),&limits,false).await?;
+        let base =
+            json!({"target_id":self.target,"instance_id":instance,"connection_id":connection});
+        let mut subscription: Option<Subscription> = None;
+        let mut pending: FuturesUnordered<BoxFuture<'static, (String, Value)>> =
+            FuturesUnordered::new();
+        let mut ids = HashSet::new();
+        let mut reading = super::wire::Reader::start(reader, true);
+        loop {
+            tokio::select! {
+                frame=reading.next()=>{
+                    let value = frame?;
+                    let request = Request::new(value)?;
+                    let v = request.value();
+                    let id = v["request_id"]
+                        .as_str()
+                        .ok_or(AdminError::InvalidFrame)?
+                        .to_owned();
+                    if v["target_id"] != base["target_id"]
+                        || v["instance_id"] != base["instance_id"]
+                        || v["connection_id"] != base["connection_id"]
+                    {
+                        write_frame(
+                            &mut writer,
+                            &error(&base, &id, "instance_changed"),
+                            &limits,
+                            false,
+                        )
+                        .await?;
+                        return Err(AdminError::Unavailable);
+                    }
+                    if ids.contains(&id) {
+                        return Err(AdminError::InvalidFrame);
+                    }
+                    match request.operation() {
+                        "subscribe" => {
+                            if subscription.is_some() {
+                                write_frame(&mut writer, &error(&base, &id, "busy"), &limits, false).await?;
+                                continue;
+                            }
+                            let identity = Identity {
+                                target_id: self.target.clone(),
+                                instance_id: instance.clone(),
+                                connection_id: connection.clone(),
+                                subscription_id: v["subscription_id"]
+                                    .as_str()
+                                    .ok_or(AdminError::InvalidFrame)?
+                                    .into(),
+                            };
+                            subscription = start_subscription(
+                                &self.owner, &self.projections, &mut writer, &limits,
+                                &base, &id, identity,
+                            ).await?;
+                        }
+                        "unsubscribe" => {
+                            if subscription
+                                .as_ref()
+                                .is_none_or(|s| v["subscription_id"] != s.retirement.identity.subscription_id)
+                            {
+                                write_frame(
+                                    &mut writer,
+                                    &error(&base, &id, "instance_changed"),
+                                    &limits,
+                                    false,
+                                )
+                                .await?;
+                                continue;
+                            }
+                            subscription = None;
+                            write_frame(
+                                &mut writer,
+                                &reply(&base, &id, "ack", json!({"operation":"unsubscribe"})),
+                                &limits,
+                                false,
+                            )
+                            .await?;
+                        }
+                        "snapshot" => {
+                            let Some(subscribed) = &subscription else {
+                                write_frame(
+                                    &mut writer,
+                                    &error(&base, &id, "unavailable"),
+                                    &limits,
+                                    false,
+                                )
+                                .await?;
+                                continue;
+                            };
+                            let identity = &subscribed.retirement.identity;
+                            if v["subscription_id"] != identity.subscription_id {
+                                return Err(AdminError::InvalidFrame);
+                            }
+                            let domains: Vec<String> = serde_json::from_value(v["domains"].clone())
+                                .map_err(|_| AdminError::InvalidFrame)?;
+                            if pending.len() >= limits.max_pending_requests {
+                                write_frame(&mut writer, &error(&base, &id, "busy"), &limits, false).await?;
+                                continue;
+                            }
+                            let owner = self.owner.clone();
+                            let projections = self.projections.clone();
+                            let identity = identity.clone();
+                            let base = base.clone();
+                            let timeout = limits.request_timeout();
+                            ids.insert(id.clone());
+                            pending.push(Box::pin(async move {
+                                let result = tokio::time::timeout(
+                                    timeout,
+                                    owner.snapshot(&projections, domains, identity),
+                                )
+                                .await;
+                                let response = match result {
+                                    Ok(Ok(values)) => {
+                                        reply(&base, &id, "snapshot_reply", json!({"projections":values}))
+                                    }
+                                    _ => error(&base, &id, "unavailable"),
+                                };
+                                (id, response)
+                            }));
+                        }
+                        op if capabilities.iter().any(|c| c == op) => {
+                            if pending.len() >= limits.max_pending_requests {
+                                write_frame(&mut writer, &error(&base, &id, "busy"), &limits, false).await?;
+                                continue;
+                            }
+                            ids.insert(id.clone());
+                            let owner = self.owner.clone();
+                            let base = base.clone();
+                            let timeout = limits.request_timeout();
+                            pending.push(Box::pin(async move {
+                                let result = tokio::time::timeout(timeout, owner.handle(request)).await;
+                                let value = match result {
+                                    Ok(Ok(response)) => {
+                                        reply(&base, &id, &response.kind, Value::Object(response.payload))
+                                    }
+                                    Ok(Err(AdminError::Rejected(code))) => error(&base, &id, &code),
+                                    _ => error(&base, &id, "unavailable"),
+                                };
+                                (id, value)
+                            }));
+                        }
+                        _ => {
+                            write_frame(
+                                &mut writer,
+                                &error(&base, &id, "unsupported"),
+                                &limits,
+                                false,
+                            )
+                            .await?
+                        }
+                    }
+                }
+                Some((id,response))=pending.next()=>{
+                    ids.remove(&id);
+                    validate(&response, false)?;
+                    write_frame(&mut writer, &response, &limits, false).await?;
+                }
+                event=async {match &subscription {Some(s)=>s.queue.next().await,None=>std::future::pending().await}}=>{
+                    write_frame(&mut writer,&event?,&limits,false).await?;
+                }
+            }
+        }
+    }
+}
+async fn start_subscription<W: tokio::io::AsyncWrite + Unpin>(
+    owner: &Arc<dyn AdminOwner>,
+    projections: &ProjectionOwner,
+    writer: &mut W,
+    limits: &Limits,
+    base: &Value,
+    id: &str,
+    identity: Identity,
+) -> Result<Option<Subscription>, AdminError> {
+    let retirement_owner = owner.clone();
+    if owner.admit_subscription().is_err() {
+        write_frame(writer, &error(base, id, "unavailable"), limits, false).await?;
+        return Ok(None);
+    }
+    let retirement = SubscriptionRetirement {
+        identity,
+        owner: retirement_owner,
+    };
+    let queue = projections.subscribe(retirement.identity.clone())?;
+    let subscription = Subscription { retirement, queue };
+    write_frame(writer, &json!({"type":"subscription_ready","request_id":id,"identity":subscription.retirement.identity}), limits, false).await?;
+    Ok(Some(subscription))
+}
+pub(crate) fn reply(base: &Value, id: &str, kind: &str, payload: Value) -> Value {
+    let mut result = payload.as_object().cloned().unwrap_or_default();
+    result.insert("type".into(), kind.into());
+    result.insert("request_id".into(), id.into());
+    for key in ["target_id", "instance_id", "connection_id"] {
+        result.insert(key.into(), base[key].clone());
+    }
+    Value::Object(result)
+}
+fn error(base: &Value, id: &str, code: &str) -> Value {
+    reply(
+        base,
+        id,
+        "error",
+        json!({"code":code,"message":"administration request rejected"}),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+    use tokio::io::BufReader;
+
+    async fn bounded<T, U>(
+        future: impl std::future::Future<Output = T>,
+        task: &mut tokio::task::JoinHandle<U>,
+    ) -> T {
+        match tokio::time::timeout(Duration::from_secs(5), future).await {
+            Ok(value) => value,
+            Err(_) => {
+                task.abort();
+                let _ = task.await;
+                panic!("test interaction timed out; owned task aborted and awaited");
+            }
+        }
+    }
+
+    async fn finish<T>(task: &mut tokio::task::JoinHandle<T>) -> Result<T, tokio::task::JoinError> {
+        match tokio::time::timeout(Duration::from_secs(5), &mut *task).await {
+            Ok(result) => result,
+            Err(_) => {
+                task.abort();
+                let _ = task.await;
+                panic!("owned test task timed out; aborted and awaited");
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct Owner {
+        admissions: Mutex<usize>,
+        retired: Mutex<Vec<Identity>>,
+        reject: bool,
+        order: Mutex<Vec<String>>,
+        queue: Mutex<Option<std::sync::Weak<Queue>>>,
+        queue_alive_at_retirement: Mutex<bool>,
+    }
+    impl AdminOwner for Owner {
+        fn capabilities(&self) -> Vec<String> {
+            vec![]
+        }
+        fn runtime(&self) -> (Option<String>, bool) {
+            (None, false)
+        }
+        fn admit_subscription(&self) -> Result<(), AdminError> {
+            *self.admissions.lock().unwrap() += 1;
+            if self.reject {
+                Err(AdminError::Unavailable)
+            } else {
+                Ok(())
+            }
+        }
+        fn subscription_retired(&self, identity: &Identity) {
+            self.retired.lock().unwrap().push(identity.clone());
+            if let Some(queue) = self.queue.lock().unwrap().as_ref() {
+                *self.queue_alive_at_retirement.lock().unwrap() = queue.upgrade().is_some();
+            }
+            self.order
+                .lock()
+                .unwrap()
+                .push(format!("subscription:{}", identity.subscription_id));
+        }
+        fn connection_retired(&self, _: &str) {
+            self.order.lock().unwrap().push("connection".into());
+        }
+        fn handle(&self, _: Request) -> BoxFuture<'_, Result<DomainReply, AdminError>> {
+            Box::pin(async { Err(AdminError::Unavailable) })
+        }
+    }
+
+    #[tokio::test]
+    async fn registration_failure_retires_admitted_subscription() {
+        use std::os::unix::fs::DirBuilderExt;
+        let root = std::path::PathBuf::from(std::env::var("HOME").unwrap())
+            .join(format!(".kiki-retirement-{}", uuid::Uuid::new_v4()));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&root)
+            .unwrap();
+        let endpoint = Endpoint::new(&root).unwrap();
+        std::fs::remove_dir(&root).unwrap();
+        let projections = ProjectionOwner::new();
+        for n in 0..=256 {
+            projections
+                .publish(
+                    "devices",
+                    Some(format!("runtime-{n}")),
+                    json!({"count":n}).as_object().unwrap().clone(),
+                )
+                .unwrap();
+        }
+        assert!(matches!(
+            projections.publish(
+                "devices",
+                Some("last".into()),
+                json!({"count":0}).as_object().unwrap().clone()
+            ),
+            Err(AdminError::Unavailable)
+        ));
+        let owner = Arc::new(Owner::default());
+        let server = AdminServer::new(
+            endpoint,
+            "target".into(),
+            Credential::from_native("credential".into()).unwrap(),
+            owner.clone(),
+            projections,
+        )
+        .unwrap();
+        let (client, stream) = UnixStream::pair().unwrap();
+        let mut task = tokio::spawn(async move { server.attach(stream, "instance".into()).await });
+        let (reader, mut writer) = client.into_split();
+        let mut reader = BufReader::new(reader);
+        let limits = Limits::default();
+        write_frame(&mut writer, &json!({"type":"hello","request_id":"hello","protocol":"integration-admin","version":1,"role":"frontend","target_id":"target","credential":"credential"}), &limits, true).await.unwrap();
+        let hello = bounded(read_frame(&mut reader, &limits, false), &mut task)
+            .await
+            .unwrap();
+        let identity = Identity {
+            target_id: "target".into(),
+            instance_id: "instance".into(),
+            connection_id: hello["connection_id"].as_str().unwrap().into(),
+            subscription_id: "sub".into(),
+        };
+        write_frame(&mut writer, &json!({"type":"subscribe","request_id":"request","target_id":identity.target_id,"instance_id":identity.instance_id,"connection_id":identity.connection_id,"subscription_id":identity.subscription_id}), &limits, true).await.unwrap();
+        assert!(matches!(
+            finish(&mut task).await.unwrap(),
+            Err(AdminError::Unavailable)
+        ));
+        assert_eq!(*owner.admissions.lock().unwrap(), 1);
+        assert_eq!(*owner.retired.lock().unwrap(), vec![identity]);
+    }
+    struct ObservedWriter {
+        observed: Option<tokio::sync::oneshot::Sender<()>>,
+        fail: bool,
+    }
+    impl tokio::io::AsyncWrite for ObservedWriter {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            _: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            if let Some(tx) = self.observed.take() {
+                let _ = tx.send(());
+            }
+            if self.fail {
+                std::task::Poll::Ready(Err(std::io::Error::other("writer failure")))
+            } else {
+                std::task::Poll::Pending
+            }
+        }
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+    fn test_identity() -> Identity {
+        Identity {
+            target_id: "target".into(),
+            instance_id: "instance".into(),
+            connection_id: "connection".into(),
+            subscription_id: "sub".into(),
+        }
+    }
+    #[tokio::test]
+    async fn readiness_failure_and_cancellation_retire_admission() {
+        for fail in [false, true] {
+            let owner = Arc::new(Owner::default());
+            let callback: Arc<dyn AdminOwner> = owner.clone();
+            let identity = test_identity();
+            let expected = identity.clone();
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let mut task = tokio::spawn(async move {
+                let mut writer = ObservedWriter {
+                    observed: Some(tx),
+                    fail,
+                };
+                start_subscription(&callback, &ProjectionOwner::new(), &mut writer, &Limits::default(), &json!({"target_id":"target","instance_id":"instance","connection_id":"connection"}), "request", identity).await
+            });
+            bounded(rx, &mut task).await.unwrap();
+            if fail {
+                assert!(matches!(
+                    finish(&mut task).await.unwrap(),
+                    Err(AdminError::Io(_))
+                ));
+            } else {
+                assert!(owner.retired.lock().unwrap().is_empty());
+                task.abort();
+                assert!(matches!(finish(&mut task).await, Err(e) if e.is_cancelled()));
+            }
+            assert_eq!(*owner.admissions.lock().unwrap(), 1);
+            assert_eq!(*owner.retired.lock().unwrap(), vec![expected]);
+        }
+    }
+    #[tokio::test]
+    async fn readiness_promotes_only_after_write_and_preserves_queued_events() {
+        let owner = Arc::new(Owner::default());
+        let callback: Arc<dyn AdminOwner> = owner.clone();
+        let projections = ProjectionOwner::new();
+        let identity = test_identity();
+        let (mut writer, reader) = tokio::io::duplex(1);
+        let (started, observed) = tokio::sync::oneshot::channel();
+        let producer = projections.clone();
+        let expected = identity.clone();
+        let mut task = tokio::spawn(async move {
+            let _ = started.send(());
+            start_subscription(&callback, &producer, &mut writer, &Limits::default(), &json!({"target_id":"target","instance_id":"instance","connection_id":"connection"}), "request", identity).await
+        });
+        bounded(observed, &mut task).await.unwrap();
+        // The one-byte pipe keeps the readiness frame pending until the reader drains it.
+        tokio::task::yield_now().await;
+        assert!(!task.is_finished());
+        assert!(owner.retired.lock().unwrap().is_empty());
+        projections
+            .publish(
+                "devices",
+                None,
+                json!({"count":1}).as_object().unwrap().clone(),
+            )
+            .unwrap();
+        let mut reader = BufReader::new(reader);
+        let ready = bounded(
+            read_frame(&mut reader, &Limits::default(), false),
+            &mut task,
+        )
+        .await
+        .unwrap();
+        assert_eq!(ready["type"], "subscription_ready");
+        assert_eq!(ready["identity"], serde_json::to_value(&expected).unwrap());
+        let subscription = finish(&mut task).await.unwrap().unwrap().unwrap();
+        assert!(owner.retired.lock().unwrap().is_empty());
+        let event = tokio::time::timeout(Duration::from_secs(5), subscription.queue.next())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            event["projection"]["identity"],
+            serde_json::to_value(&expected).unwrap()
+        );
+        *owner.queue.lock().unwrap() = Some(Arc::downgrade(&subscription.queue));
+        drop(subscription);
+        assert!(*owner.queue_alive_at_retirement.lock().unwrap());
+        assert_eq!(*owner.retired.lock().unwrap(), vec![expected]);
+    }
+    #[tokio::test]
+    async fn readiness_timeout_retires_and_rejection_does_not() {
+        let owner = Arc::new(Owner::default());
+        let callback: Arc<dyn AdminOwner> = owner.clone();
+        let expected = test_identity();
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let mut writer = ObservedWriter {
+            observed: Some(tx),
+            fail: false,
+        };
+        let limits = Limits {
+            request_timeout_ms: 10,
+            ..Limits::default()
+        };
+        let result = start_subscription(
+            &callback,
+            &ProjectionOwner::new(),
+            &mut writer,
+            &limits,
+            &json!({"target_id":"target","instance_id":"instance","connection_id":"connection"}),
+            "request",
+            expected.clone(),
+        )
+        .await;
+        rx.try_recv().expect("readiness writer was polled");
+        assert!(matches!(result, Err(AdminError::Timeout)));
+        assert_eq!(*owner.retired.lock().unwrap(), vec![expected]);
+
+        let rejected = Arc::new(Owner {
+            reject: true,
+            ..Owner::default()
+        });
+        let callback: Arc<dyn AdminOwner> = rejected.clone();
+        let (mut writer, _reader) = tokio::io::duplex(4096);
+        let result = start_subscription(
+            &callback,
+            &ProjectionOwner::new(),
+            &mut writer,
+            &Limits::default(),
+            &json!({"target_id":"target","instance_id":"instance","connection_id":"connection"}),
+            "request",
+            test_identity(),
+        )
+        .await
+        .unwrap();
+        assert!(result.is_none());
+        assert_eq!(*rejected.admissions.lock().unwrap(), 1);
+        assert!(rejected.retired.lock().unwrap().is_empty());
+    }
+    #[tokio::test]
+    async fn attachment_terminal_paths_retire_once_before_connection() {
+        use std::os::unix::fs::DirBuilderExt;
+        for mode in ["unsubscribe", "disconnect", "shutdown"] {
+            let root = std::path::PathBuf::from(std::env::var("HOME").unwrap())
+                .join(format!(".kiki-retirement-{}", uuid::Uuid::new_v4()));
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&root)
+                .unwrap();
+            let endpoint = Endpoint::new(&root).unwrap();
+            std::fs::remove_dir(&root).unwrap();
+            let owner = Arc::new(Owner::default());
+            let server = AdminServer::new(
+                endpoint,
+                "target".into(),
+                Credential::from_native("credential".into()).unwrap(),
+                owner.clone(),
+                ProjectionOwner::new(),
+            )
+            .unwrap();
+            let (client, stream) = UnixStream::pair().unwrap();
+            let mut task =
+                tokio::spawn(async move { server.attach(stream, "instance".into()).await });
+            let (reader, mut writer) = client.into_split();
+            let mut reader = BufReader::new(reader);
+            let limits = Limits::default();
+            write_frame(&mut writer, &json!({"type":"hello","request_id":"hello","protocol":"integration-admin","version":1,"role":"frontend","target_id":"target","credential":"credential"}), &limits, true).await.unwrap();
+            let hello = bounded(read_frame(&mut reader, &limits, false), &mut task)
+                .await
+                .unwrap();
+            let identity = Identity {
+                target_id: "target".into(),
+                instance_id: "instance".into(),
+                connection_id: hello["connection_id"].as_str().unwrap().into(),
+                subscription_id: "sub".into(),
+            };
+            write_frame(&mut writer, &json!({"type":"subscribe","request_id":"subscribe","target_id":identity.target_id,"instance_id":identity.instance_id,"connection_id":identity.connection_id,"subscription_id":identity.subscription_id}), &limits, true).await.unwrap();
+            assert_eq!(
+                bounded(read_frame(&mut reader, &limits, false), &mut task)
+                    .await
+                    .unwrap()["type"],
+                "subscription_ready"
+            );
+            assert!(owner.retired.lock().unwrap().is_empty());
+            if mode == "unsubscribe" {
+                write_frame(&mut writer, &json!({"type":"subscribe","request_id":"busy","target_id":identity.target_id,"instance_id":identity.instance_id,"connection_id":identity.connection_id,"subscription_id":"other"}), &limits, true).await.unwrap();
+                assert_eq!(
+                    bounded(read_frame(&mut reader, &limits, false), &mut task)
+                        .await
+                        .unwrap()["code"],
+                    "busy"
+                );
+                write_frame(&mut writer, &json!({"type":"unsubscribe","request_id":"wrong","target_id":identity.target_id,"instance_id":identity.instance_id,"connection_id":identity.connection_id,"subscription_id":"other"}), &limits, true).await.unwrap();
+                assert_eq!(
+                    bounded(read_frame(&mut reader, &limits, false), &mut task)
+                        .await
+                        .unwrap()["code"],
+                    "instance_changed"
+                );
+                assert!(owner.retired.lock().unwrap().is_empty());
+                write_frame(&mut writer, &json!({"type":"unsubscribe","request_id":"unsubscribe","target_id":identity.target_id,"instance_id":identity.instance_id,"connection_id":identity.connection_id,"subscription_id":identity.subscription_id}), &limits, true).await.unwrap();
+                assert_eq!(
+                    bounded(read_frame(&mut reader, &limits, false), &mut task)
+                        .await
+                        .unwrap()["type"],
+                    "ack"
+                );
+                assert_eq!(*owner.retired.lock().unwrap(), vec![identity.clone()]);
+                write_frame(&mut writer, &json!({"type":"subscribe","request_id":"second","target_id":identity.target_id,"instance_id":identity.instance_id,"connection_id":identity.connection_id,"subscription_id":"second"}), &limits, true).await.unwrap();
+                assert_eq!(
+                    bounded(read_frame(&mut reader, &limits, false), &mut task)
+                        .await
+                        .unwrap()["type"],
+                    "subscription_ready"
+                );
+            }
+            if mode == "shutdown" {
+                task.abort();
+            } else {
+                drop(writer);
+                drop(reader);
+            }
+            let result = finish(&mut task).await;
+            if mode == "shutdown" {
+                assert!(matches!(result, Err(e) if e.is_cancelled()));
+            } else {
+                assert!(matches!(result.unwrap(), Err(AdminError::Unavailable)));
+            }
+            let mut expected = vec![identity.clone()];
+            let mut order = vec!["subscription:sub", "connection"];
+            if mode == "unsubscribe" {
+                expected.push(Identity {
+                    subscription_id: "second".into(),
+                    ..identity
+                });
+                order = vec!["subscription:sub", "subscription:second", "connection"];
+            }
+            assert_eq!(*owner.admissions.lock().unwrap(), expected.len());
+            assert_eq!(*owner.retired.lock().unwrap(), expected);
+            assert_eq!(*owner.order.lock().unwrap(), order);
+        }
+    }
+    #[tokio::test]
+    async fn server_shutdown_retires_subscription_before_connection() {
+        use std::os::unix::fs::DirBuilderExt;
+        let root = std::path::PathBuf::from(std::env::var("HOME").unwrap())
+            .join(format!(".kiki-retirement-{}", uuid::Uuid::new_v4()));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&root)
+            .unwrap();
+        let endpoint = Endpoint::new(&root).unwrap();
+        let owner = Arc::new(Owner::default());
+        let server = AdminServer::new(
+            endpoint.clone(),
+            "target".into(),
+            Credential::from_native("credential".into()).unwrap(),
+            owner.clone(),
+            ProjectionOwner::new(),
+        )
+        .unwrap();
+        let (shutdown, receiver) = watch::channel(false);
+        let mut task = tokio::spawn(server.serve(receiver));
+        let client = bounded(
+            async {
+                loop {
+                    if let Ok(client) = endpoint.connect().await {
+                        break client;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            },
+            &mut task,
+        )
+        .await;
+        let (reader, mut writer) = client.into_split();
+        let mut reader = BufReader::new(reader);
+        let limits = Limits::default();
+        write_frame(&mut writer, &json!({"type":"hello","request_id":"hello","protocol":"integration-admin","version":1,"role":"frontend","target_id":"target","credential":"credential"}), &limits, true).await.unwrap();
+        let hello = bounded(read_frame(&mut reader, &limits, false), &mut task)
+            .await
+            .unwrap();
+        let identity = Identity {
+            target_id: "target".into(),
+            instance_id: hello["instance_id"].as_str().unwrap().into(),
+            connection_id: hello["connection_id"].as_str().unwrap().into(),
+            subscription_id: "sub".into(),
+        };
+        write_frame(&mut writer, &json!({"type":"subscribe","request_id":"subscribe","target_id":identity.target_id,"instance_id":identity.instance_id,"connection_id":identity.connection_id,"subscription_id":identity.subscription_id}), &limits, true).await.unwrap();
+        assert_eq!(
+            bounded(read_frame(&mut reader, &limits, false), &mut task)
+                .await
+                .unwrap()["type"],
+            "subscription_ready"
+        );
+        assert!(owner.retired.lock().unwrap().is_empty());
+        shutdown.send(true).unwrap();
+        finish(&mut task).await.unwrap().unwrap();
+        assert_eq!(*owner.retired.lock().unwrap(), vec![identity]);
+        assert_eq!(
+            *owner.order.lock().unwrap(),
+            vec!["subscription:sub", "connection"]
+        );
+        std::fs::remove_dir(root).unwrap();
+    }
+}

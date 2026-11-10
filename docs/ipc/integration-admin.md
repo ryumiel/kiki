@@ -2,9 +2,12 @@
 
 ## Scope and authority
 
-This is the approved target boundary, not an implemented endpoint. Frontend and
-Integration share UI code through direct/local adapters; Integration embeds the
-runtime and remains its authority. The
+The common adapter is implemented in
+[kiki-api](../../crates/kiki-api/src/integration_admin/mod.rs). Product role
+bootstrap, settings-domain binding and resource lifecycle remain the implementing
+hosts' responsibility; the adapter alone does not start an Integration service.
+Frontend and Integration share UI code through direct/local adapters; Integration
+embeds the runtime and remains its authority. The
 [application spec](../specs/application-roles-and-lifecycle.md) owns observable
 settings/lifecycle/support; the
 [decision](../adr/application-roles-and-local-administration.md) owns rationale.
@@ -187,3 +190,91 @@ audit all writers/native mutation sites and prove observation opens no media.
 Windows/physical-device behavior requires separate platform evidence. The
 [desktop roadmap](../roadmap/desktop-ui-and-api-surface-reorganization.md) remains
 separate; this contract does not complete its UI redesign or retire legacy events.
+
+## Common adapter and reproducible macOS proof
+
+`kiki_api::integration_admin` supplies schema-validated requests/replies, a
+`ProjectionOwner`, `AdminOwner` domain injection, `AdminServer`, and `AdminClient`.
+The registered schema/profile remain the wire authority; domain owners still
+validate resource documents and execute effects. A server supports only declared
+domain capabilities plus its subscription/snapshot operations. Unsupported
+settings, credential, device or lifecycle operations return `unsupported`.
+Observation calls no domain mutation and starts no media/runtime resources.
+
+The native host supplies a stable target ID and an independent `Credential` from
+its protected storage. `Endpoint::new` requires an existing absolute owner-only
+directory with protected root/owner ancestors; it does not choose or create a
+configuration root. Directory traversal uses no-follow descriptors, checks UID
+and write permissions, and inspects Darwin extended ACLs. The conservative ACL
+policy accepts absent or deny-only ACLs and rejects every allow entry. Failed
+security lookups fail closed. Both ends check OS peer credentials. Bind refuses
+any existing endpoint; automatic stale-socket deletion is deliberately absent.
+Cleanup uses the captured directory and socket identity. This supports macOS
+only; `supported_host()` is false elsewhere and the development peer refuses to
+run. No Windows/security success follows from portable schema tests.
+
+The transport reads bounded UTF-8 NDJSON before parsing, validates direction and
+unknown members, and bounds pending work plus frame/byte queues. Each attachment
+has one client coordinator. `AdminClient::connect` returns after authorization;
+its observation starts `Hydrating` and becomes `Current` only after subscription
+readiness and complete requested-domain hydration. `attachment()` exposes the
+validated hello reply as attachment-time facts, not a live runtime guarantee.
+The coordinator buffers owner revisions, rejects retired identities, coalesces
+invalidations and preserves a dirty signal during refresh. Failed or exhausted
+recovery stays stale; overflow/disconnect retires the attachment. A new explicit
+connection performs observation only. No command retry/reconnect is implicit.
+Mutation timeouts, partial writes and lost responses return `OutcomeUnknown`.
+A delayed command reply never becomes projection state. History replies retain
+their IDs/range/availability; the observation's history gap stays conservative.
+
+Hosts publish every complete domain change through the same `ProjectionOwner`
+used for snapshot capture. Runtime IDs must be fresh: a retired runtime cannot
+publish a delayed callback. Revision or bounded epoch-bookkeeping exhaustion
+retires the owner; construct a fresh owner with a new administration incarnation
+rather than wrapping a revision. Domain admission/application and snapshot
+acquisition may be asynchronous, but publication ordering stays with this owner.
+Connection/subscription retirement callbacks let domain owners fence leases
+before their bounded cleanup; they must not stop unrelated flight resources.
+The server has an implementation guard of eight concurrent attachments, separate
+from the profile's per-attachment budgets.
+
+Run the actual process proof on macOS:
+
+```sh
+cargo test --locked -p kiki-api --test integration_admin_process -- --nocapture
+```
+
+The tests spawn `kiki-integration-peer`, print distinct parent/child process IDs,
+and use the same production client, server, schema, framing, authorization and
+projection owner. The injected peer substitutes device effects only. Scenarios
+cover events before/during/after snapshot capture, delayed snapshots/command
+responses, retired runtime callbacks, source restart, subscription failure,
+dirty-during-query refresh, bounded failed recovery/churn, hydration/outbound
+overflow, malformed/oversize frames, wrong target/auth/version, permissive
+permissions/ACLs, symlink roots, stale endpoint refusal, unknown capability,
+unavailable target, request timeout, peer exit and interrupted response after
+request effects, no replay on reconnect, and explicitly unknown history coverage.
+Focused library tests additionally exercise inode-checked cleanup, revision
+exhaustion, fragmented framing and conditional schema admission.
+
+For a manual device-free peer, create a private directory under a protected
+account path, store a separate owner-only `credential` file there, then run:
+
+```sh
+cargo run --locked -p kiki-api --bin kiki-integration-peer -- /absolute/private/root normal
+```
+
+This development executable uses target `test-target`, publishes a `devices`
+domain, and advertises substitute `show`/`history` operations. It is not a
+production runtime host or a second protocol. Its test fault modes are internal
+command-line fixture selection, never wire operations. Product settings and
+lease owners must supply their own admitted implementations.
+
+This proof exercises same-user macOS processes. It does not launch a second OS
+account, attest a Frontend executable, qualify Windows, or prove physical-device
+behavior. The UID gate is implemented with Tokio's
+[peer credential API](https://docs.rs/tokio/1.49.0/tokio/net/struct.UnixStream.html#method.peer_cred);
+Darwin ACL handling follows the SDK and Apple's
+[ACL retrieval](https://github.com/apple-oss-distributions/Libc/blob/main/posix1e/acl_file.c)
+and [entry iteration](https://github.com/apple-oss-distributions/Libc/blob/main/posix1e/acl_entry.c)
+implementations. A second-user execution test remains a platform coverage gap.
