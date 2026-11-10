@@ -3,6 +3,9 @@ const path = require("node:path");
 const Ajv2020 = require("ajv/dist/2020");
 const addFormats = require("ajv-formats");
 const {
+  validateIntegrationAdminContract,
+} = require("./validate-integration-admin-contract.cjs");
+const {
   prepareUnifiedStateFixture,
 } = require("./prepare-unified-state-fixture.cjs");
 
@@ -176,6 +179,7 @@ const run = () => {
     throw new Error("Audio output schema examples failed");
   }
   validateNativeClientContract();
+  validateIntegrationAdminContract();
   validateRemoteClientContract();
   validateFile("checklists.schema.json", "checklists.json");
   validateFile("fallback-audio.schema.json", "fallback-audio-example.json");

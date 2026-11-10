@@ -11,6 +11,8 @@ Use these docs for behavior, sequencing, and integration guidance.
 
 ## Sub-modules
 
+- [Local Integration administration](integration-admin.md) — approved intended administration and shared native/Integration state handoff; endpoint/bridge implementation pending.
+
 - [Remote client](remote-client.md) — TCP binding/access, Mac/iOS build/run/test procedure and qualification boundaries using shared native v2.
 - [Local native client](native-client.md) — implemented same-Mac desktop–Rio v2 protocol and contract ownership.
 - [Core <-> Rio](core-rio.md): WebSocket command/control IPC with optional capability snapshots, plus related HTTP/SSE state-stream guidance.

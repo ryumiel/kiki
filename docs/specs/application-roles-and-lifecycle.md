@@ -1,0 +1,160 @@
+# Application roles, settings and lifecycle
+
+> **Status:** Approved intended behavior; implementation pending.
+
+## Purpose and scope
+
+Separate the common Frontend, DCS Integration and Rio lifetimes without changing
+Core rules, DCS adapter behavior or supported native conversations. This spec
+owns observable roles, settings and lifecycle. The
+[decision](../adr/application-roles-and-local-administration.md) owns rationale;
+[local administration](../ipc/integration-admin.md) owns protocol semantics.
+Component decomposition, migration algorithms, error-screen design, fixtures and
+the full Setup/Flying/Review redesign are outside this baseline.
+
+## Requirements
+
+### APP-01 — Explicit roles and activation
+
+The intended development entrypoints are
+`cargo run -p kiki-desktop --bin kiki-frontend` and
+`cargo run -p kiki-desktop --bin kiki-integration`. They are target commands,
+not commands currently shipped by this baseline. Frontend retains application
+identity `com.kiki.desktop`; Integration uses `com.kiki.integration`. Rio retains
+its existing service entrypoint in [Rio's runbook](../../rio/README.md).
+
+Frontend fixes its role before loading configuration or allocating services.
+Missing, old, corrupt or unsupported Frontend settings cannot select LocalRuntime
+or start DCS services. Frontend owns presentation and explicitly selected native
+sessions; Integration embeds the runtime and owns its configuration UI. Both
+presentations of Integration settings use the same module and owner behavior.
+
+Application identity, configuration target, process incarnation and runtime
+readiness/incarnation are distinct. A second Integration launch for the same
+target activates the existing window, never another runtime or writer. A second
+Frontend launch activates Frontend. Unproven ownership fails visibly before
+allocation. Existing headless operation retains its established uses; this is
+not a headless product-host migration or new daemon.
+
+### APP-02 — One configuration authority
+
+The existing [AppPaths](../../crates/kiki-core/src/paths.rs) resolves storage.
+Integration owns runtime settings, DCS/audio/PTT/applied VR configuration,
+per-aircraft bindings including automatic updates, and the existing runtime
+environment/legacy xAI credential store. Frontend owns its distinct
+`config/frontend.json` presentation, selected-target and native-device preferences.
+Rio's [native provider credential source](../../rio/src/conversation/openai-credentials.ts)
+retains its custody; neither app copies or receives those secrets. Core tokens
+and Integration administration credentials retain separate purposes.
+
+All writers obey the owning authority: both settings presentations, audio/PTT
+shortcuts, aircraft persistence, environment updates, migration, headless and CLI.
+Live CLI mutations go through the owner. Explicit offline CLI mutation uses the
+same validation/commit boundary only after exclusive ownership, without starting
+DCS. Contention cannot fall back to direct whole-file writes.
+
+Each independently committed resource has an opaque revision that cannot collide
+after replacement, migration or restart. Mutations require the revision read;
+the owner serializes admission and commit. Stale edits change nothing and require
+reload plus explicit resubmission. No implicit last-writer merge. Cross-resource
+atomic transactions are excluded: batch results identify committed, rejected and
+unattempted resources. A failed commit preserves committed bytes and revision.
+
+Report persisted, applied, restart-required and apply-failed separately. Saved
+configuration does not imply successful runtime application or automatic rollback.
+Secret reads/events expose presence/status only. Explicit replacement/removal
+does not accept a masked placeholder as a secret value.
+
+### APP-03 — Safe defaults and recoverability
+
+Absent settings show labelled role-safe defaults. Supported older settings have
+one migration owner and recoverable retained input. Corrupt/newer unsupported
+settings remain intact and block affected writes rather than being overwritten
+with defaults. Recovery identifies the authoritative copy and handles superseded
+sensitive copies without intentional credential duplication or silent reader
+redirection. The implementing owner supplies the migration algorithm and detailed
+field inventory. A copied configuration root cannot silently impersonate another
+target; identity recovery is explicit.
+
+### APP-04 — Independent lifetime
+
+Closing or hiding Integration hides its window while preserving runtime,
+administration and flight resources. Show activates that window without restarting
+runtime or acquiring media. Frontend exit releases its own native operation and
+temporary leases but leaves Integration and externally owned Rio running.
+
+Explicit user-initiated authorized Quit, including through the local adapter,
+stops new Integration work, revokes temporary leases, stops its runtime and owned
+children, then exits. It does not kill externally launched Rio or undo already
+dispatched Core actions. There is one explicit Rio supervisor; neither app adopts
+another owner's service implicitly.
+
+Partial startup publishes failed/unavailable services and releases allocations
+from failed initialization. A safe degraded settings shell may remain while
+runtime is unavailable. Unsafe storage/endpoint ownership aborts before dependent
+startup. Shutdown failure is visible and cannot be reported as graceful success.
+
+### APP-05 — Temporary settings actions
+
+Explicit capture tests, binding listen, sample playback and VR preview acquire
+session/instance-bound temporary leases under the
+[administration profile](../../contracts/integration-admin-profile.json).
+Cancel, settings dismissal/hide, disconnect, expiry and Quit initiate immediate
+cleanup. If cleanup cannot be confirmed within its bound, quarantine the resource,
+prevent reacquisition and expose failure. Owner failure retires lease identities;
+unconfirmed shutdown never supplies cleanup success.
+
+Conflicting flight media returns busy. Temporary actions cannot suspend flight,
+start normal flight capture, synthesize flight PTT, or stop native Rio sessions.
+Cleanup releases only the lease's resources and never reverts applied VR settings.
+A preview is not an applied/persisted VR change. Observation, Show and state
+recovery cannot acquire devices, media, PTT or provider authority.
+
+### APP-06 — Capabilities and support
+
+| Combination | Required ownership / limit |
+|---|---|
+| Passive observation | State/history only; no native media or device preparation |
+| Native DCS with OpenAI or deterministic provider | Explicit client session; client media, Rio provider and Core cockpit authority remain separate |
+| Native General/Training | Integration/Core absent is not a fault; connectivity grants no DCS authority |
+| Existing Windows local speech/legacy provider | Integration retains runtime-owned DCS PC media/PTT path |
+| DCS actuation, HOTAS and VR | Windows capability and separate native qualification; unsupported hosts cannot simulate success |
+
+Common portable behavior does not establish Windows endpoint security, DCS effects,
+physical audio or VR correctness. Existing native/provider qualification limits
+remain under [native behavior](native-client-voice-session.md),
+[General](general-voice-chat.md) and [Training](radio-training.md). Shared iOS UI
+does not grant local Integration administration. No remote administration or new
+Windows independent native audio support is implied.
+
+## Acceptance criteria and verification
+
+| Requirement | Implementing-owner evidence |
+|---|---|
+| APP-01 | Missing/old/malformed Frontend configuration allocates no DCS runtime; duplicate launches activate the right app/target |
+| APP-02 | Complete writer audit; concurrent UI/CLI/automatic stale edits reject; failed commit retains data; persisted/apply failure distinguished; secrets never copied/leaked |
+| APP-03 | Supported migration and corrupt/newer input recovery preserve authoritative data and credential custody |
+| APP-04 | Hide/Show, Frontend exit, explicit Quit, partial startup and shutdown failure preserve ownership |
+| APP-05 | Lease expiry/disconnect/hide and cleanup failure remain bounded; conflicting tests cannot affect flight or applied VR |
+| APP-06 | Existing native combinations remain admitted; observation/reconnect opens no media; platform evidence is separate |
+
+The [IPC guide](../ipc/integration-admin.md#state-handoff-and-recovery) owns
+snapshot/event/command-return races, bounded hydration and history recovery proof.
+Documentation and contract checks establish definitions, not implementation or
+physical qualification. Run the repository's declared documentation and local
+validation commands before publication; implementing owners supply behavioral
+and actual-peer evidence.
+
+## Evidence and agent context
+
+[GitHub #520](https://github.com/ryumiel/kiki/issues/520) records the baseline and
+approval context. Source inspection of
+[bootstrap](../../crates/kiki-desktop/src/bootstrap.rs),
+[current settings](../../crates/kiki-runtime/src/settings.rs), and
+[desktop composition](../../crates/kiki-desktop/src/main.rs) establishes the
+single-host gap, not completion of this transition. Implementation evidence is
+pending with the desktop/runtime owners. Preserve the
+[Activity boundary](../adr/activity-capability-and-client-boundaries.md) and
+[provider boundary](../adr/conversation-provider-and-core-simulation.md).
+The [contract registry](../../contracts/README.md) names unique field authorities;
+this spec must not become a second schema or live delivery ledger.

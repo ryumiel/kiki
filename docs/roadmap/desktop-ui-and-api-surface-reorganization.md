@@ -143,6 +143,23 @@ IntentTestingTab, DashboardView, and dev PTT controls from TranscriptView.
   readiness-and-settings screen provides
 - changing the WebSocket IPC between Core and Rio
 
+## Application separation and scope
+
+The [application-role decision](../adr/application-roles-and-local-administration.md)
+and [state handoff](../ipc/integration-admin.md) establish a separate transition:
+common Frontend/settings and portable two-process behavior on macOS, then actual
+Windows Integration, then final Windows/Apple verification. Completing common
+preparation does not establish native platform behavior; each stage is accepted
+before the next starts. Original shell work can start independently of detailed
+adapter implementation.
+
+Application separation does not include or complete this item's Setup/Flying/Review
+composition, dev gating or compatibility retirement. Keep those outcomes and
+estimates separate. Re-estimate the transition after auditing native mutation
+coverage and bridge scope; do not absorb this full redesign into its estimate.
+The approved baseline defines contracts only; each implementation updates current
+architecture/navigation when its behavior lands.
+
 ## Phased Delivery
 
 This work can be delivered incrementally without breaking the existing UI at any step.

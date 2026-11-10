@@ -65,6 +65,47 @@ pub struct ClientSnapshot {
     pub restart_required: bool,
 }
 
+/// Intended native UI handoff identity; existing client commands do not emit it
+/// yet. The native bridge must retire callbacks when any identity changes.
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
+pub struct NativeStateIdentity {
+    pub target_id: String,
+    pub worker_instance_id: String,
+    /// None means no authenticated Rio attachment, not General or Training.
+    pub rio_attachment_id: Option<String>,
+    pub connection_id: String,
+    pub subscription_id: String,
+}
+
+/// Acknowledges source registration after the UI listener is installed. This
+/// observation-only acknowledgement grants no device or conversation authority.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Serialize, TS)]
+pub struct NativeStateSubscription {
+    pub identity: NativeStateIdentity,
+}
+
+/// Complete current native UI state at one serialized owner revision. Snapshot,
+/// change-triggered notification and command-return projections share this shape.
+/// Revisions compare only under identical identity; exhaustion retires identity
+/// before another publication. Existing ClientSnapshot remains unchanged.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Serialize, TS)]
+pub struct NativeStateEnvelope {
+    pub identity: NativeStateIdentity,
+    pub revision: u32,
+    pub snapshot: ClientSnapshot,
+}
+
+/// Unordered notifications carry no replacement state. Consumers coalesce a
+/// fresh query and retain dirty invalidations arriving during that query.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Serialize, TS)]
+pub struct NativeStateInvalidation {
+    pub identity: NativeStateIdentity,
+}
+
 pub struct ClientState {
     inner: Arc<Mutex<ClientSnapshot>>,
     #[cfg(any(target_os = "macos", target_os = "ios"))]

@@ -1,0 +1,27 @@
+{
+  "protocol": "integration-admin",
+  "version": 1,
+  "schema": "integration-admin.schema.json",
+  "transport": {
+    "macos": "private_unix_stream_ndjson",
+    "windows": "private_local_named_pipe_ndjson",
+    "network_fallback": false,
+    "trust": "same_user_account_not_executable_attestation"
+  },
+  "limits": {
+    "max_frame_bytes_including_lf": 1048576,
+    "max_pending_requests": 32,
+    "max_queued_frames": 256,
+    "max_queued_bytes": 4194304,
+    "attachment_timeout_ms": 5000,
+    "request_timeout_ms": 10000,
+    "max_hydration_frames": 256,
+    "max_hydration_bytes": 4194304,
+    "max_consecutive_refreshes": 3,
+    "min_refresh_interval_ms": 250,
+    "temporary_lease_ms": 30000,
+    "max_lease_acquisition_ms": 300000,
+    "cleanup_timeout_ms": 5000,
+    "max_retained_operations": 32
+  }
+}

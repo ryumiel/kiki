@@ -12,6 +12,9 @@ macro_rules! roots {
         $action!(crate::error::DesktopErrorCode);
         $action!(crate::audio_status::AudioStatusSnapshot);
         $action!(crate::client::ClientSnapshot);
+        $action!(crate::client::NativeStateSubscription);
+        $action!(crate::client::NativeStateEnvelope);
+        $action!(crate::client::NativeStateInvalidation);
         #[cfg(not(target_os = "ios"))]
         {
             $action!(crate::bootstrap::DeploymentMode);

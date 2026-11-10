@@ -32,6 +32,19 @@ The current desktop view layout and ownership boundaries are documented in
 
 ## State Ownership Model
 
+### Intended common Frontend ownership
+
+The approved [application-role decision](../adr/application-roles-and-local-administration.md)
+assigns presentation and explicitly selected native sessions to Frontend, runtime
+and runtime settings to Integration, and conversations/providers to Rio. Shared
+Zustand stores project authoritative source state; independent app processes do
+not share store memory. One subscription owner per source supplies all views.
+The [state handoff](../ipc/integration-admin.md#state-handoff-and-recovery)
+defines snapshot/event/command-return order and bounded recovery. Native DTOs and
+administration envelopes are definitions; the bridge and two-process transport
+are not implemented by this baseline. Current stores/transports below retain
+their existing behavior until implementing changes update them.
+
 UI state is intentionally split by transport ownership, domain ownership, and local UI concerns:
 
 | Category | Examples | Ownership |
