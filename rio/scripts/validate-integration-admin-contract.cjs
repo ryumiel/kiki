@@ -1,0 +1,153 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const Ajv2020 = require("ajv/dist/2020");
+
+// Definition-level proof only. Actual peer admission/order belongs to adapters.
+function validateIntegrationAdminContract() {
+  const root = path.resolve(__dirname, "../../contracts");
+  const read = (name) =>
+    JSON.parse(fs.readFileSync(path.join(root, name), "utf8"));
+  const schema = read("integration-admin.schema.json");
+  const profile = read("integration-admin-profile.json");
+  const ajv = new Ajv2020({ strict: true, allErrors: true });
+  ajv.addSchema(schema);
+  const client = ajv.getSchema(`${schema.$id}#/$defs/client`);
+  const server = ajv.getSchema(`${schema.$id}#/$defs/server`);
+  assert.equal(profile.protocol, "integration-admin");
+  assert.equal(
+    profile.version,
+    schema.$defs.server.oneOf[0].properties.version.const,
+  );
+  assert.equal(profile.transport.network_fallback, false);
+  for (const limit of Object.values(profile.limits)) {
+    assert(Number.isSafeInteger(limit) && limit > 0);
+  }
+  assert(
+    profile.limits.temporary_lease_ms <=
+      profile.limits.max_lease_acquisition_ms,
+  );
+  assert(profile.limits.cleanup_timeout_ms < profile.limits.temporary_lease_ms);
+  const identity = {
+    target_id: "target-a",
+    instance_id: "process-a",
+    connection_id: "connection-a",
+    subscription_id: "subscription-a",
+  };
+  const base = { request_id: "request-a", ...identity };
+  delete base.subscription_id;
+  const hello = {
+    type: "hello",
+    request_id: "hello-a",
+    protocol: profile.protocol,
+    version: profile.version,
+    role: "frontend",
+    target_id: identity.target_id,
+    credential: "fixture-only-not-a-secret",
+  };
+  assert(client(hello), JSON.stringify(client.errors));
+  assert(!server(hello), "wrong direction must reject");
+  assert(!client({ ...hello, protocol: "native-client" }));
+  assert(!client({ ...hello, role: "integration" }));
+  assert(!client({ ...hello, unexpected: true }));
+  // A hello can name an unknown version so admission can reject with a typed error.
+  assert(client({ ...hello, version: profile.version + 1 }));
+  const ready = {
+    type: "hello_reply",
+    request_id: "hello-a",
+    protocol: profile.protocol,
+    version: profile.version,
+    ...base,
+    runtime_instance_id: null,
+    capabilities: ["snapshot"],
+    runtime_ready: false,
+  };
+  assert(server(ready), JSON.stringify(server.errors));
+  assert(!server({ ...ready, version: profile.version + 1 }));
+  const update = {
+    type: "settings_update",
+    ...base,
+    resource: "runtime_settings",
+    expected_revision: "opaque-generation-and-revision",
+    document: { version: 3 },
+  };
+  assert(client(update), JSON.stringify(client.errors));
+  const missingRevision = { ...update };
+  delete missingRevision.expected_revision;
+  assert(!client(missingRevision));
+  assert(!client({ ...update, resource: "/arbitrary/file" }));
+  assert(!client({ ...base, type: "invoke", command: "start_runtime" }));
+  const changed = {
+    type: "state_changed",
+    projection: {
+      identity,
+      domain: "connectivity",
+      runtime_instance_id: "runtime-a",
+      revision: 1,
+      state: { ready: true },
+    },
+  };
+  assert(server(changed), JSON.stringify(server.errors));
+  const noSubscription = structuredClone(changed);
+  delete noSubscription.projection.identity.subscription_id;
+  assert(!server(noSubscription));
+  assert(
+    !server({
+      ...changed,
+      projection: { ...changed.projection, revision: -1 },
+    }),
+  );
+  assert(
+    !server({
+      ...changed,
+      projection: { ...changed.projection, revision: 2 ** 32 },
+    }),
+  );
+  assert(server({ type: "invalidated", identity, domain: "connectivity" }));
+  assert(
+    !server({
+      type: "invalidated",
+      identity,
+      domain: "connectivity",
+      state: {},
+    }),
+  );
+  const history = {
+    type: "history_reply",
+    ...base,
+    history: {
+      entries: [],
+      availability: "unknown",
+      retained_from: null,
+      retained_to: null,
+    },
+    next_cursor: null,
+  };
+  assert(server(history), JSON.stringify(server.errors));
+  assert(
+    !server({
+      ...history,
+      history: { ...history.history, availability: "complete" },
+    }),
+  );
+  const credential = {
+    type: "credential_reply",
+    ...base,
+    status: { key: "xai.api-key", configured: true, available: true },
+    revision: "credential-generation-a",
+  };
+  assert(server(credential), JSON.stringify(server.errors));
+  assert(!server({ ...credential, value: "must-not-be-returned" }));
+  for (const sample of [hello, ready, update, changed, history, credential]) {
+    assert(
+      Buffer.byteLength(JSON.stringify(sample), "utf8") + 1 <=
+        profile.limits.max_frame_bytes_including_lf,
+    );
+  }
+  console.log(
+    "Integration administration definition checks passed (no peer qualification).",
+  );
+}
+
+module.exports = { validateIntegrationAdminContract };
+if (require.main === module) validateIntegrationAdminContract();

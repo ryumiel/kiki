@@ -27,6 +27,13 @@ startup/cleanup proof, and neither route establishes physical audio behavior.
 All `#[tauri::command]` functions are exported to the frontend via IPC:
 
 ### Deployment and Rio client presentation
+
+The approved [application behavior](../../../docs/specs/application-roles-and-lifecycle.md)
+and [state handoff](../../../docs/ipc/integration-admin.md) define the intended
+Frontend/Integration transition. `client.rs` carries native state identity,
+subscription, envelope and invalidation DTOs with generated ts-rs mirrors. These
+do not yet replace the existing getter/commands or implement a native event
+publisher. Existing deployment composition remains current below.
 Deployment commands expose the running composition, configuration errors and
 restart state; client commands exchange bounded requests with the Rust socket
 worker and return its observed snapshot or a typed error. See

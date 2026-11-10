@@ -1,0 +1,1239 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:kiki:integration-admin:v1",
+  "title": "Integration administration v1",
+  "description": "Approved envelope baseline, not an implemented endpoint. Domain payloads require their owning typed validators; framing, admission and ordering are runtime obligations.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/client"
+    },
+    {
+      "$ref": "#/$defs/server"
+    }
+  ],
+  "$defs": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "revision": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "domain": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "state": {
+      "type": "object",
+      "maxProperties": 256
+    },
+    "identity": {
+      "type": "object",
+      "properties": {
+        "target_id": {
+          "$ref": "#/$defs/id"
+        },
+        "instance_id": {
+          "$ref": "#/$defs/id"
+        },
+        "connection_id": {
+          "$ref": "#/$defs/id"
+        },
+        "subscription_id": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "target_id",
+        "instance_id",
+        "connection_id",
+        "subscription_id"
+      ],
+      "additionalProperties": false
+    },
+    "error_code": {
+      "enum": [
+        "unauthorized",
+        "version_mismatch",
+        "target_mismatch",
+        "instance_changed",
+        "unsupported",
+        "invalid_request",
+        "stale_revision",
+        "busy",
+        "unavailable",
+        "persistence_failed",
+        "apply_failed",
+        "shutting_down"
+      ]
+    },
+    "resource": {
+      "enum": ["runtime_settings", "aircraft_bindings", "runtime_environment"]
+    },
+    "lease_kind": {
+      "enum": [
+        "capture_test",
+        "binding_listen",
+        "sample_playback",
+        "vr_preview"
+      ]
+    },
+    "projection": {
+      "type": "object",
+      "properties": {
+        "identity": {
+          "$ref": "#/$defs/identity"
+        },
+        "domain": {
+          "$ref": "#/$defs/domain"
+        },
+        "runtime_instance_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "state": {
+          "$ref": "#/$defs/state"
+        }
+      },
+      "required": [
+        "identity",
+        "domain",
+        "runtime_instance_id",
+        "revision",
+        "state"
+      ],
+      "additionalProperties": false
+    },
+    "history": {
+      "type": "object",
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "$ref": "#/$defs/id"
+              },
+              "source": {
+                "$ref": "#/$defs/id"
+              },
+              "data": {
+                "$ref": "#/$defs/state"
+              }
+            },
+            "required": ["id", "source", "data"],
+            "additionalProperties": false
+          },
+          "maxItems": 500
+        },
+        "availability": {
+          "enum": [
+            "complete_for_request",
+            "truncated",
+            "unavailable",
+            "unknown"
+          ]
+        },
+        "retained_from": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "retained_to": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["entries", "availability", "retained_from", "retained_to"],
+      "additionalProperties": false
+    },
+    "commit": {
+      "type": "object",
+      "properties": {
+        "resource": {
+          "$ref": "#/$defs/resource"
+        },
+        "status": {
+          "enum": ["committed", "rejected", "unattempted"]
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/revision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "application": {
+          "enum": [
+            "applied",
+            "restart_required",
+            "apply_failed",
+            "not_applicable"
+          ]
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/error_code"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["resource", "status", "revision", "application", "error"],
+      "additionalProperties": false
+    },
+    "credential_status": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "configured": {
+          "type": "boolean"
+        },
+        "available": {
+          "type": "boolean"
+        }
+      },
+      "required": ["key", "configured", "available"],
+      "additionalProperties": false
+    },
+    "client": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "hello"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "protocol": {
+              "const": "integration-admin"
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            },
+            "role": {
+              "const": "frontend"
+            },
+            "target_id": {
+              "$ref": "#/$defs/id"
+            },
+            "credential": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "protocol",
+            "version",
+            "role",
+            "target_id",
+            "credential"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "subscribe"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "target_id": {
+              "$ref": "#/$defs/id"
+            },
+            "instance_id": {
+              "$ref": "#/$defs/id"
+            },
+            "connection_id": {
+              "$ref": "#/$defs/id"
+            },
+            "subscription_id": {
+              "$ref": "#/$defs/id"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "target_id",
+            "instance_id",
+            "connection_id",
+            "subscription_id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "unsubscribe"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "target_id": {
+              "$ref": "#/$defs/id"
+            },
+            "instance_id": {
+              "$ref": "#/$defs/id"
+            },
+            "connection_id": {
+              "$ref": "#/$defs/id"
+            },
+            "subscription_id": {
+              "$ref": "#/$defs/id"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "target_id",
+            "instance_id",
+            "connection_id",
+            "subscription_id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "snapshot"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "target_id": {
+              "$ref": "#/$defs/id"
+            },
+            "instance_id": {
+              "$ref": "#/$defs/id"
+            },
+            "connection_id": {
+              "$ref": "#/$defs/id"
+            },
+            "subscription_id": {
+              "$ref": "#/$defs/id"
+            },
+            "domains": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/domain"
+              },
+              "maxItems": 32
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "target_id",
+            "instance_id",
+            "connection_id",
+            "subscription_id",
+            "domains"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "history"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "target_id": {
+              "$ref": "#/$defs/id"
+            },
+            "instance_id": {
+              "$ref": "#/$defs/id"
+            },
+            "connection_id": {
+              "$ref": "#/$defs/id"
+            },
+            "source": {
+              "$ref": "#/$defs/id"
+            },
+            "cursor": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "target_id",
+            "instance_id",
+            "connection_id",
+            "source",
+            "cursor",
+            "limit"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "settings_read"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "target_id": {
+              "$ref": "#/$defs/id"
+            },
+            "instance_id": {
+              "$ref": "#/$defs/id"
+            },
+            "connection_id": {
+              "$ref": "#/$defs/id"
+            },
+            "resource": {
+              "$ref": "#/$defs/resource"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "target_id",
+            "instance_id",
+            "connection_id",
+            "resource"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "settings_update"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "target_id": {
+              "$ref": "#/$defs/id"
+            },
+            "instance_id": {
+              "$ref": "#/$defs/id"
+            },
+            "connection_id": {
+              "$ref": "#/$defs/id"
+            },
+            "resource": {
+              "$ref": "#/$defs/resource"
+            },
+            "expected_revision": {
+              "$ref": "#/$defs/revision"
+            },
+            "document": {
+              "$ref": "#/$defs/state"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "target_id",
+            "instance_id",
+            "connection_id",
+            "resource",
+            "expected_revision",
+            "document"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "credential_status"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "target_id": {
+              "$ref": "#/$defs/id"
+            },
+            "instance_id": {
+              "$ref": "#/$defs/id"
+            },
+            "connection_id": {
+              "$ref": "#/$defs/id"
+            },
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "target_id",
+            "instance_id",
+            "connection_id",
+            "key"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "credential_replace"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "target_id": {
+              "$ref": "#/$defs/id"
+            },
+            "instance_id": {
+              "$ref": "#/$defs/id"
+            },
+            "connection_id": {
+              "$ref": "#/$defs/id"
+            },
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "expected_revision": {
+              "$ref": "#/$defs/revision"
+            },
+            "value": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 16384
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "target_id",
+            "instance_id",
+            "connection_id",
+            "key",
+            "expected_revision",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "credential_remove"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "target_id": {
+              "$ref": "#/$defs/id"
+            },
+            "instance_id": {
+              "$ref": "#/$defs/id"
+            },
+            "connection_id": {
+              "$ref": "#/$defs/id"
+            },
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "expected_revision": {
+              "$ref": "#/$defs/revision"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "target_id",
+            "instance_id",
+            "connection_id",
+            "key",
+            "expected_revision"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "lease_acquire"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "target_id": {
+              "$ref": "#/$defs/id"
+            },
+            "instance_id": {
+              "$ref": "#/$defs/id"
+            },
+            "connection_id": {
+              "$ref": "#/$defs/id"
+            },
+            "kind": {
+              "$ref": "#/$defs/lease_kind"
+            },
+            "subscription_id": {
+              "$ref": "#/$defs/id"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "target_id",
+            "instance_id",
+            "connection_id",
+            "kind",
+            "subscription_id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "lease_renew"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "target_id": {
+              "$ref": "#/$defs/id"
+            },
+            "instance_id": {
+              "$ref": "#/$defs/id"
+            },
+            "connection_id": {
+              "$ref": "#/$defs/id"
+            },
+            "lease_id": {
+              "$ref": "#/$defs/id"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "target_id",
+            "instance_id",
+            "connection_id",
+            "lease_id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "lease_release"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "target_id": {
+              "$ref": "#/$defs/id"
+            },
+            "instance_id": {
+              "$ref": "#/$defs/id"
+            },
+            "connection_id": {
+              "$ref": "#/$defs/id"
+            },
+            "lease_id": {
+              "$ref": "#/$defs/id"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "target_id",
+            "instance_id",
+            "connection_id",
+            "lease_id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "show"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "target_id": {
+              "$ref": "#/$defs/id"
+            },
+            "instance_id": {
+              "$ref": "#/$defs/id"
+            },
+            "connection_id": {
+              "$ref": "#/$defs/id"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "target_id",
+            "instance_id",
+            "connection_id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "quit"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "target_id": {
+              "$ref": "#/$defs/id"
+            },
+            "instance_id": {
+              "$ref": "#/$defs/id"
+            },
+            "connection_id": {
+              "$ref": "#/$defs/id"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "target_id",
+            "instance_id",
+            "connection_id"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "server": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "hello_reply"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "protocol": {
+              "const": "integration-admin"
+            },
+            "version": {
+              "const": 1
+            },
+            "target_id": {
+              "$ref": "#/$defs/id"
+            },
+            "instance_id": {
+              "$ref": "#/$defs/id"
+            },
+            "connection_id": {
+              "$ref": "#/$defs/id"
+            },
+            "runtime_instance_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/id"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "capabilities": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "subscribe",
+                  "unsubscribe",
+                  "snapshot",
+                  "history",
+                  "settings_read",
+                  "settings_update",
+                  "credential_status",
+                  "credential_replace",
+                  "credential_remove",
+                  "lease_acquire",
+                  "lease_renew",
+                  "lease_release",
+                  "show",
+                  "quit"
+                ]
+              },
+              "maxItems": 32
+            },
+            "runtime_ready": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "protocol",
+            "version",
+            "target_id",
+            "instance_id",
+            "connection_id",
+            "runtime_instance_id",
+            "capabilities",
+            "runtime_ready"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "error"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "code": {
+              "$ref": "#/$defs/error_code"
+            },
+            "message": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "target_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/id"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "instance_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/id"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "connection_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/id"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "code",
+            "message",
+            "target_id",
+            "instance_id",
+            "connection_id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "subscription_ready"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "identity": {
+              "$ref": "#/$defs/identity"
+            }
+          },
+          "required": ["type", "request_id", "identity"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "snapshot_reply"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "projections": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/projection"
+              },
+              "maxItems": 32
+            },
+            "target_id": {
+              "$ref": "#/$defs/id"
+            },
+            "instance_id": {
+              "$ref": "#/$defs/id"
+            },
+            "connection_id": {
+              "$ref": "#/$defs/id"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "projections",
+            "target_id",
+            "instance_id",
+            "connection_id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "state_changed"
+            },
+            "projection": {
+              "$ref": "#/$defs/projection"
+            }
+          },
+          "required": ["type", "projection"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "invalidated"
+            },
+            "identity": {
+              "$ref": "#/$defs/identity"
+            },
+            "domain": {
+              "$ref": "#/$defs/domain"
+            }
+          },
+          "required": ["type", "identity", "domain"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "history_reply"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "target_id": {
+              "$ref": "#/$defs/id"
+            },
+            "instance_id": {
+              "$ref": "#/$defs/id"
+            },
+            "connection_id": {
+              "$ref": "#/$defs/id"
+            },
+            "history": {
+              "$ref": "#/$defs/history"
+            },
+            "next_cursor": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "target_id",
+            "instance_id",
+            "connection_id",
+            "history",
+            "next_cursor"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "settings_reply"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "target_id": {
+              "$ref": "#/$defs/id"
+            },
+            "instance_id": {
+              "$ref": "#/$defs/id"
+            },
+            "connection_id": {
+              "$ref": "#/$defs/id"
+            },
+            "resource": {
+              "$ref": "#/$defs/resource"
+            },
+            "revision": {
+              "$ref": "#/$defs/revision"
+            },
+            "document": {
+              "$ref": "#/$defs/state"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "target_id",
+            "instance_id",
+            "connection_id",
+            "resource",
+            "revision",
+            "document"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "mutation_reply"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "target_id": {
+              "$ref": "#/$defs/id"
+            },
+            "instance_id": {
+              "$ref": "#/$defs/id"
+            },
+            "connection_id": {
+              "$ref": "#/$defs/id"
+            },
+            "results": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/commit"
+              },
+              "maxItems": 16
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "target_id",
+            "instance_id",
+            "connection_id",
+            "results"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "credential_reply"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "target_id": {
+              "$ref": "#/$defs/id"
+            },
+            "instance_id": {
+              "$ref": "#/$defs/id"
+            },
+            "connection_id": {
+              "$ref": "#/$defs/id"
+            },
+            "status": {
+              "$ref": "#/$defs/credential_status"
+            },
+            "revision": {
+              "$ref": "#/$defs/revision"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "target_id",
+            "instance_id",
+            "connection_id",
+            "status",
+            "revision"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "lease_reply"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "target_id": {
+              "$ref": "#/$defs/id"
+            },
+            "instance_id": {
+              "$ref": "#/$defs/id"
+            },
+            "connection_id": {
+              "$ref": "#/$defs/id"
+            },
+            "lease_id": {
+              "$ref": "#/$defs/id"
+            },
+            "kind": {
+              "$ref": "#/$defs/lease_kind"
+            },
+            "remaining_ms": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 30000
+            },
+            "maximum_remaining_ms": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 300000
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "target_id",
+            "instance_id",
+            "connection_id",
+            "lease_id",
+            "kind",
+            "remaining_ms",
+            "maximum_remaining_ms"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "ack"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "target_id": {
+              "$ref": "#/$defs/id"
+            },
+            "instance_id": {
+              "$ref": "#/$defs/id"
+            },
+            "connection_id": {
+              "$ref": "#/$defs/id"
+            },
+            "operation": {
+              "enum": ["unsubscribe", "lease_release", "show", "quit"]
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "target_id",
+            "instance_id",
+            "connection_id",
+            "operation"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+}

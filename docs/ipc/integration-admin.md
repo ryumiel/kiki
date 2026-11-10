@@ -1,0 +1,178 @@
+# Local Integration administration
+
+## Scope and authority
+
+This is the approved target boundary, not an implemented endpoint. Frontend and
+Integration share UI code through direct/local adapters; Integration embeds the
+runtime and remains its authority. The
+[application spec](../specs/application-roles-and-lifecycle.md) owns observable
+settings/lifecycle/support; the
+[decision](../adr/application-roles-and-local-administration.md) owns rationale.
+
+[Administration schema](../../contracts/integration-admin.schema.json) owns JSON
+envelopes and [profile](../../contracts/integration-admin-profile.json) owns exact
+version, transport selection and finite budgets. The schema defines envelope
+admission, not domain validation: resource documents must pass existing owning
+settings/PTT/environment validators. Source-derived allowed fields and operations
+must be reconciled with the detailed settings/operational map before admission.
+No caller-selected path, arbitrary invocation, shell, Core action or provider
+media is part of administration. Secret fields are never returned in documents.
+
+The code-originated native UI handoff DTOs in
+[client.rs](../../crates/kiki-desktop/src/client.rs) are a separate source authority
+registered in [contracts](../../contracts/README.md). They carry the existing
+ClientSnapshot without changing its legacy getter or command wire. Their
+definitions do not implement a worker bridge, subscription command or publisher.
+Core–Rio and Rio native wire protocols remain unchanged.
+
+## Identity, trust and framing
+
+Application identity, stable configuration target, administration process instance
+and runtime instance/readiness are distinct. Persist a stable target identity per
+resolved configuration root; copying/recovering a root requires explicit identity
+reconciliation. Every process incarnation is fresh. Revisions never wrap: owner
+revision exhaustion retires the affected identity before another publication.
+
+Use the profile's private per-user macOS Unix stream or Windows local named pipe.
+Implementation must verify protected ancestors/ACLs and owner identity, local-only
+admission, exclusive endpoint creation, safe stale-endpoint refusal/recovery and
+identity-checked cleanup before claiming security. Do not delete an unproven stale
+endpoint or fall back to TCP. Platform primary evidence and actual-peer security
+tests are implementing-owner prerequisites, not established by schema tests.
+
+This isolates other users and unintended browser clients; malicious same-user
+processes and compromised accounts are excluded. Endpoint discovery is not trust;
+private endpoint admission plus a separate Integration credential authorizes the
+account, not an attested Frontend executable. Core tokens, Rio voice attachments
+and provider credentials grant no administration. The credential remains in the
+native adapter and protected owner storage, never web UI, history or diagnostics.
+
+UTF-8 NDJSON contains one schema-valid object per LF-terminated frame. Enforce the
+profile's byte cap including LF while receiving, before unbounded allocation;
+reject malformed UTF-8/JSON, wrong direction, unknown members/operations and
+oversize frames. Bound pending requests, frame/byte queues and timeouts using the
+profile. Overflow retires the attachment and requires resynchronization; it cannot
+back-pressure flight execution. Long work returns admission and observable state,
+not an indefinitely pending request. No durable request deduplication is implied.
+
+Hello validates protocol/version, Frontend role, expected target and independent
+authorization before state or mutation. Success binds fresh connection/process
+identities, runtime readiness and supported capabilities. No downgrade decoder.
+Reject mismatch before effects. Authentication success is not runtime readiness,
+and a connected capability is not Activity permission. Errors are bounded and
+sanitized; unsupported operation, unsupported host and temporary unavailability
+remain distinguishable. Post-admission messages must match the bound identities;
+pre-admission errors have no established connection identity.
+
+## Mutation and configuration semantics
+
+The [spec](../specs/application-roles-and-lifecycle.md#app-02--one-configuration-authority)
+owns writer custody and revision admission. Each mutation supplies its current
+resource revision. Owner serialization covers both validation and commit, including
+automatic changes and CLI/headless writers. Admission cannot bypass the same
+resource owner through a second settings presentation.
+
+The schema's resource documents are typed by existing domain owners:
+[runtime Settings](../../crates/kiki-runtime/src/settings.rs),
+[aircraft bindings](../../crates/kiki-runtime/src/ptt/aircraft_store.rs) and
+[configuration registry](../../crates/kiki-core/src/config_registry.rs).
+Environment documents contain only nonsecret registered configuration; secret
+status/replacement/removal uses separate operations. Reject unknown fields, masked
+placeholders and out-of-domain values with no partial commit to that resource.
+Do not expose Rio's provider credential source through an Integration resource.
+
+Results distinguish persisted revision from applied/restart-required/apply-failed
+runtime state. A multi-resource result identifies committed, rejected and
+unattempted resources; no cross-resource atomic transaction is promised. Failed
+commit leaves prior committed bytes/revision intact. Read permission does not
+confer arbitrary file access.
+
+Request IDs correlate replies only. Timeout/disconnect after a mutation can mean
+unknown outcome, not failure to execute. Never automatically replay settings,
+Quit, restart or lease acquisition after reconnect. A fresh read may reconcile
+current state but cannot attribute a commit merely because values match.
+Explicit user action is required to retry an unresolved effect.
+
+## State handoff and recovery
+
+Backend owners remain authoritative; Zustand stores are shared UI projections.
+Each application has one subscription coordinator per source, independent of view
+mounts. Separate processes do not share store memory. Native and Integration
+sources never share authority or lifetime. The native identity distinguishes
+worker instance from Rio attachment; an attachment replacement retires old Rio
+callbacks even when the worker survives. Runtime replacement retires corresponding
+Integration domain state without pretending the administration process restarted.
+
+1. Retire previous subscriptions and mark projections stale. Install the new
+   local listener before requesting source subscription admission.
+2. Source registers delivery and acknowledges subscription-ready bound to the
+   source/target, instance, connection and subscription. Only then fetch snapshots.
+   Acknowledgement is observation, never Connect/Start or device preparation.
+3. Snapshot/change publication shares a serialized owner revision per state domain.
+   The snapshot is current at revision R; complete change notifications have
+   higher revisions. Existing independent getters are not a global atomic snapshot.
+   Local callback generation is not comparable source ordering.
+4. Buffer within the profile's hydration frame/byte caps. Apply the snapshot then
+   only compatible revisions newer than R. Reject retired identity, wrong domain,
+   old/equal revisions and old-source command-return state. Command acknowledgement
+   and state application are independent; delayed successful commands cannot
+   overwrite newer state merely because their reply arrived last.
+5. Native worker bridges every UI-relevant accepted async mutation at this owner
+   boundary. Change-triggered full-state notifications suffice; field diffs are
+   not required. Unversioned events or returned state are invalidation only and
+   must trigger a query rather than replace state.
+6. Coalesce invalidations with one query pending. An invalidation during the query
+   marks dirty and causes a subsequent refresh. The profile bounds consecutive
+   refreshes and minimum interval. Continued churn or failure becomes visibly
+   stale/unavailable until explicit Retry or a fresh connection, never an endless
+   query loop. Gaps/overflow/unexpected epochs retire hydration and require fresh
+   snapshots. Remove normal native full-state polling only after bridge coverage
+   and race/recovery tests establish correctness.
+
+Reconnect/resume reauthorizes the current target and hydrates observation only.
+It cannot replay commands, start native media, select another Activity, or restart
+the runtime. Existing native Connect/Start/PTT admission remains separate under
+[native behavior](../specs/native-client-voice-session.md). iOS shared state does
+not imply local Integration administration.
+
+### History is not current state
+
+Preserve existing transcript/action IDs and query owners; deduplicate repeated
+entries by those IDs, not latest-value coalescing. Bounded live buffers and
+available persisted history identify retained range and completeness for the
+requested range, truncation, unavailability or unknown coverage. Empty results do
+not prove no activity. A state snapshot cannot restore expired history or prove
+unobserved mutation outcomes. No durable replay service, event-sourcing system,
+cross-restart request ledger or distributed coordination is required.
+
+## Temporary resources and lifecycle
+
+Lease operations are explicit, connection/subscription/instance-bound and subject
+to the profile's renewal, acquisition and cleanup bounds. Runtime admission checks
+conflicting normal flight/native media and returns busy rather than suspending it.
+Dismissal/hide, cancel, disconnect, expiry or Quit revokes the lease. Cleanup
+releases only leased resources; unconfirmed cleanup quarantines them. Applied VR
+settings and ordinary flight resources are independent. Current live-handle VR
+commands must not be assumed to implement isolated temporary preview.
+
+Show observes/activates; window close hides; explicit user-initiated authorized
+Quit stops only Integration-owned resources. The
+[lifecycle requirements](../specs/application-roles-and-lifecycle.md#app-04--independent-lifetime)
+govern partial startup and shutdown errors. Transport loss never implies Quit.
+
+## Verification and implementation boundary
+
+The schema/profile tests in
+[validate-integration-admin-contract.cjs](../../rio/scripts/validate-integration-admin-contract.cjs)
+run through Rio's existing contract validator. Native type exports use the
+existing ts-rs pipeline; generated bindings are definitions, not emitted events.
+These checks establish envelope structure and bounds, not runtime admission.
+
+Implementing owners must exercise wrong user/auth/target/version, old-source
+snapshot/event/command-return races, subscription startup gaps, runtime/Rio
+replacement, hydration overflow, dirty-during-query invalidation, bounded churn,
+unknown mutation outcomes and visible history gaps through actual peers. They must
+audit all writers/native mutation sites and prove observation opens no media.
+Windows/physical-device behavior requires separate platform evidence. The
+[desktop roadmap](../roadmap/desktop-ui-and-api-surface-reorganization.md) remains
+separate; this contract does not complete its UI redesign or retire legacy events.

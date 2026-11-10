@@ -19,7 +19,27 @@ audio metadata; it is not a Rio wire message or media authorization.
 Their generated TypeScript mirrors live in `desktop/src/contracts/`. These are
 Tauri UI DTOs, separate from native-client protocol messages.
 
+`client.rs` also owns `NativeStateIdentity`, `NativeStateSubscription`,
+`NativeStateEnvelope` and `NativeStateInvalidation`, registered through the same
+ts-rs roots. These define the intended native UI handoff and preserve the existing
+ClientSnapshot shape. The worker does not yet publish them. The
+[administration/state guide](../docs/ipc/integration-admin.md#state-handoff-and-recovery)
+owns ordering, source replacement and invalidation semantics; these DTOs do not
+change the Rio protocol or authorize media.
+
 ### Consumer-facing data contracts
+
+[`integration-admin.schema.json`](integration-admin.schema.json) owns the intended
+v1 administration envelope; [`integration-admin-profile.json`](integration-admin-profile.json)
+owns transport selection, version and finite operational budgets. This is an
+approved baseline, not an implemented endpoint. Domain resource payloads remain
+subject to their existing typed owners; the schema owns envelopes only. There
+is no administration TypeScript mirror until its implementation supplies a
+consumer; do not hand-maintain one. Definition checks in
+`rio/scripts/validate-integration-admin-contract.cjs` run through the existing
+`validate:contracts` command and compile both directions with positive/negative
+admission cases. Actual peer, authorization, state ordering and platform security
+proof remain with implementing owners. See [local administration](../docs/ipc/integration-admin.md).
 
 [`context.schema.json`](context.schema.json) owns version-1 observed mission
 lifecycle, mission/player Binding, atomic snapshot, context-event and shared

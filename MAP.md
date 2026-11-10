@@ -55,6 +55,7 @@
 - Where is the aircraft definition schema? → [contracts/schemas/aircraft-definition.schema.json](contracts/schemas/aircraft-definition.schema.json)
 - Where is the aircraft commands schema? → [contracts/schemas/aircraft-commands.schema.json](contracts/schemas/aircraft-commands.schema.json)
 - Where are protocol narratives indexed? → [docs/ipc/README.md](docs/ipc/README.md)
+- Where are the intended application roles and local administration boundary? → [application behavior](docs/specs/application-roles-and-lifecycle.md) and [administration/state handoff](docs/ipc/integration-admin.md)
 - How do the Core and Rio communicate? → [docs/ipc/core-rio.md](docs/ipc/core-rio.md)
 - How does desktop-to-Rio audio streaming work? → [docs/ipc/desktop-rio-audio.md](docs/ipc/desktop-rio-audio.md)
 - How do I configure and verify the Rio TCP client? → [docs/ipc/remote-client.md](docs/ipc/remote-client.md)

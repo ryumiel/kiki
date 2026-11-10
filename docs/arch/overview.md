@@ -13,6 +13,17 @@ Kiki-authored external-system integration notes are indexed from
 
 ## System Overview
 
+### Intended application-role transition
+
+The approved [application-role decision](../adr/application-roles-and-local-administration.md)
+separates common Frontend presentation, runtime-owning DCS Integration and Rio.
+The [behavior spec](../specs/application-roles-and-lifecycle.md) owns target
+settings/lifecycle/support behavior; [local administration](../ipc/integration-admin.md)
+owns the future adapter and state handoff. The current composition below remains
+implemented: this baseline adds definitions, not new app binaries or a transport.
+Implementing changes update current topology when they land. Core domain/DCS
+adapter ownership and existing headless uses remain intact.
+
 The system follows a **domain crates + runtime wrappers** architecture with a separate AI orchestration service:
 
 1. **Domain and API crates** (`kiki-core`, `kiki-dcs`, `kiki-speech`, `kiki-api`) - Authoritative local logic, telemetry/domain adapters, speech grammars, unified state shaping, and contract-bound HTTP/SSE surfaces.

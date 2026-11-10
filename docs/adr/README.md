@@ -14,6 +14,7 @@ current registry so that `git log --follow` can recover prior history (AFDS §8.
 
 | Record | Summary |
 |-----|---------|
+| [application-roles-and-local-administration.md](application-roles-and-local-administration.md) | Explicit Frontend/Integration/Rio authority, private local administration, single configuration writer and bounded state recovery. |
 | [activity-capability-and-client-boundaries.md](activity-capability-and-client-boundaries.md) | Activities grant domain permissions; capabilities own domain truth; General and Training exclude DCS actions without requiring a registry. |
 | [aircraft-data-architecture.md](aircraft-data-architecture.md) | Introduce per-aircraft JSON definition files and device-ID-based TX mapping to replace scattered hardcoded F-14 data. |
 | [bios-telemetry-state-ownership.md](bios-telemetry-state-ownership.md) | Eliminate `CoreRuntime.snapshot` and consolidate to a single authoritative write path through `WorldModel.snapshot_v2`. |
