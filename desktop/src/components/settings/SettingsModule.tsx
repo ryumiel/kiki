@@ -300,7 +300,17 @@ function ResourceEditor({
   };
   const value = draft?.value as Json | undefined;
   return (
-    <section className="panel" aria-label={title}>
+    <section
+      className="panel"
+      aria-label={title}
+      id={
+        resource.resource === "runtime_settings"
+          ? "settings-audio"
+          : resource.resource === "aircraft_bindings"
+            ? "settings-ptt"
+            : undefined
+      }
+    >
       <h3>{title}</h3>
       {snapshot?.defaults && (
         <p>Defaults — no saved configuration exists yet.</p>
@@ -411,7 +421,11 @@ function LegacyCredential({ adapter }: { adapter: SettingsHostAdapter }) {
     }
   };
   return (
-    <section className="panel" aria-label="Legacy runtime credential">
+    <section
+      className="panel"
+      aria-label="Legacy runtime credential"
+      id="settings-rio"
+    >
       <h3>Legacy runtime credential</h3>
       <p>Rio native provider credentials remain managed by Rio.</p>
       <p>

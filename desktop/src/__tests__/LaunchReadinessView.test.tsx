@@ -351,5 +351,8 @@ describe("SettingsView — scroll-to behavior", () => {
     expect(getSpy).toHaveBeenCalledWith("settings-audio");
     expect(mockEl.scrollIntoView).toHaveBeenCalled();
     getSpy.mockRestore();
+    expect(document.getElementById("settings-audio")).not.toBeNull();
+    expect(document.getElementById("settings-ptt")).not.toBeNull();
+    expect(document.getElementById("settings-rio")).not.toBeNull();
   });
 });
