@@ -147,6 +147,43 @@ function fixture() {
 }
 afterEach(cleanup);
 describe("shared settings hosts", () => {
+  it.each([
+    FrontendSettingsHost,
+    IntegrationSettingsHost,
+  ])("keeps numeric fields typed after clearing and replacing their values in %s", async (Host) => {
+    const f = fixture();
+    render(<Host adapter={f.adapter} />);
+    await waitFor(() =>
+      expect(screen.getByLabelText("audio.rio_volume")).toBeTruthy(),
+    );
+    fireEvent.click(screen.getByLabelText("ptt.bindings.TX1.enabled"));
+    fireEvent.change(screen.getByLabelText("ptt.bindings.TX1.device_name"), {
+      target: { value: "HOTAS" },
+    });
+    for (const [path, replacement] of [
+      ["audio.rio_volume", "0.6"],
+      ["vr.style_overrides.opacity", "0.5"],
+      ["ptt.bindings.TX1.button_code", "3"],
+    ]) {
+      fireEvent.change(screen.getByLabelText(path), { target: { value: "" } });
+      expect(screen.getByLabelText(path).getAttribute("type")).toBe("number");
+      fireEvent.change(screen.getByLabelText(path), {
+        target: { value: replacement },
+      });
+    }
+    fireEvent.click(screen.getByText("Save Runtime settings"));
+    await waitFor(() => expect(f.adapter.update).toHaveBeenCalledOnce());
+    const update = vi.mocked(f.adapter.update).mock.calls[0][0];
+    expect(update.document.kind).toBe("runtime_settings");
+    if (update.document.kind !== "runtime_settings")
+      throw new Error("wrong document");
+    expect(update.document.value.audio.rio_volume).toBe(0.6);
+    expect(update.document.value.vr.style_overrides.opacity).toBe(0.5);
+    expect(update.document.value.ptt.bindings.TX1?.button_code).toBe(3);
+    await waitFor(() =>
+      expect(screen.getByText(/Saved\. restart required/)).toBeTruthy(),
+    );
+  });
   it("keeps the new save result when an older application query arrives late", async () => {
     const f = fixture();
     const oldQueries: ((value: ConfigurationCommit[]) => void)[] = [];

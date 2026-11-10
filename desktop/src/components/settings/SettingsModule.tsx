@@ -45,6 +45,13 @@ function FieldEditor({
   disabled: boolean;
 }) {
   const id = useId();
+  // A cleared numeric draft is null; its mounted field remains numeric.
+  const numeric = useRef(
+    typeof value === "number" ||
+      (value === null &&
+        path.includes("style_overrides.") &&
+        !path.endsWith("_color")),
+  ).current;
   if (
     path.endsWith("bindings") &&
     value !== null &&
@@ -146,11 +153,6 @@ function FieldEditor({
         ))}
       </fieldset>
     );
-  const numeric =
-    typeof value === "number" ||
-    (value === null &&
-      path.includes("style_overrides.") &&
-      !path.endsWith("_color"));
   return (
     <label
       htmlFor={id}

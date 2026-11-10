@@ -386,7 +386,7 @@ impl ConfigurationOwner {
         if previous.revision != update.expected_revision {
             return Err(ConfigurationError::new("stale_revision"));
         }
-        validate(&update.resource, &update.document)?;
+        validate(&update.resource, &update.document, Some(&previous.document))?;
         if let (
             ConfigurationDocument::RuntimeSettings(old),
             ConfigurationDocument::RuntimeSettings(new),
@@ -709,7 +709,7 @@ fn decode(
                 return Err(invalid());
             }
             let doc = ConfigurationDocument::RuntimeSettings(Box::new(settings));
-            validate(resource, &doc)?;
+            validate(resource, &doc, None)?;
             // Unknown stored fields must not disappear during a subsequent edit.
             reject_unknown(&value, &document_value(&doc))?;
             Ok((doc, generation))
@@ -735,7 +735,7 @@ fn decode(
             let map = serde_json::from_value(bindings.clone()).map_err(|_| invalid())?;
             let doc = ConfigurationDocument::AircraftBindings(map);
             reject_unknown(&bindings, &document_value(&doc))?;
-            validate(resource, &doc)?;
+            validate(resource, &doc, None)?;
             Ok((doc, generation))
         }
         ConfigurationResource::RuntimeEnvironment => {
@@ -857,6 +857,7 @@ fn reject_unknown(input: &Value, shape: &Value) -> Result<(), ConfigurationError
 fn validate(
     resource: &ConfigurationResource,
     document: &ConfigurationDocument,
+    previous: Option<&ConfigurationDocument>,
 ) -> Result<(), ConfigurationError> {
     let invalid = || ConfigurationError::new("invalid_request");
     match (resource, document) {
@@ -956,7 +957,15 @@ fn validate(
                     if !valid_environment_value(value) {
                         return Err(invalid());
                     }
-                    config_registry::validate_value(key, value).map_err(|_| invalid())?;
+                    // Stored-reader compatibility is broader than new-write admission.
+                    // Unrelated edits (including credential removal) preserve retained
+                    // values; every newly changed value still uses the strict registry.
+                    let retained = matches!(previous,
+                        Some(ConfigurationDocument::RuntimeEnvironment(old))
+                            if old.get(key) == Some(&Some(value.clone())));
+                    if !retained {
+                        config_registry::validate_value(key, value).map_err(|_| invalid())?;
+                    }
                 }
             }
             Ok(())
@@ -1381,6 +1390,79 @@ mod tests {
                 .revision
         );
     }
+    #[test]
+    fn retained_environment_values_do_not_block_unrelated_or_secret_updates() {
+        for spelling in ["1", "yes", "on", "YES"] {
+            let root = tempfile::tempdir().unwrap();
+            std::fs::create_dir(root.path().join("config")).unwrap();
+            let path = root.path().join("config/.env");
+            std::fs::write(&path, format!("CORE_ENABLE_CAPABILITY_STREAM={spelling}\nXAI_API_KEY=private-fixture\nCUSTOM_RAW=preserve\n")).unwrap();
+            let owner = ConfigurationOwner::open(root.path()).unwrap();
+            let read = owner
+                .read(ConfigurationResource::RuntimeEnvironment)
+                .unwrap();
+            let ConfigurationDocument::RuntimeEnvironment(mut values) = read.document else {
+                unreachable!()
+            };
+            values.insert("core.http-port".into(), Some("7301".into()));
+            let unrelated = owner.update(ConfigurationUpdate {
+                resource: read.resource.clone(),
+                expected_revision: read.revision,
+                document: ConfigurationDocument::RuntimeEnvironment(values),
+            });
+            assert_eq!(unrelated.status, "committed");
+            let replaced = owner.credential(
+                "xai.api-key",
+                unrelated.revision.unwrap(),
+                Some("replacement-fixture"),
+            );
+            assert_eq!(replaced.status, "committed");
+            assert!(owner.credential_status("xai.api-key").unwrap().configured);
+            let removed = owner.credential("xai.api-key", replaced.revision.unwrap(), None);
+            assert_eq!(removed.status, "committed");
+            assert!(!owner.credential_status("xai.api-key").unwrap().configured);
+            let stored = std::fs::read_to_string(&path).unwrap();
+            assert!(stored.contains(&format!("CORE_ENABLE_CAPABILITY_STREAM={spelling}\n")));
+            assert!(stored.contains("CUSTOM_RAW=preserve\n"));
+            assert!(!stored.contains("private-fixture"));
+            assert!(!stored.contains("replacement-fixture"));
+            let read = owner
+                .read(ConfigurationResource::RuntimeEnvironment)
+                .unwrap();
+            assert!(!serde_json::to_string(&read).unwrap().contains("fixture"));
+            let ConfigurationDocument::RuntimeEnvironment(mut values) = read.document else {
+                unreachable!()
+            };
+            values.insert("core.enable-capability-stream".into(), Some("true".into()));
+            let canonical = owner.update(ConfigurationUpdate {
+                resource: read.resource.clone(),
+                expected_revision: read.revision,
+                document: ConfigurationDocument::RuntimeEnvironment(values.clone()),
+            });
+            assert_eq!(canonical.status, "committed");
+            let before = std::fs::read(&path).unwrap();
+            values.insert(
+                "core.enable-capability-stream".into(),
+                Some(spelling.into()),
+            );
+            let rejected = owner.update(ConfigurationUpdate {
+                resource: read.resource,
+                expected_revision: canonical.revision.clone().unwrap(),
+                document: ConfigurationDocument::RuntimeEnvironment(values),
+            });
+            assert_eq!(rejected.status, "rejected");
+            assert_eq!(rejected.error.unwrap().code, "invalid_request");
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+            assert_eq!(
+                owner
+                    .read(ConfigurationResource::RuntimeEnvironment)
+                    .unwrap()
+                    .revision,
+                canonical.revision.unwrap()
+            );
+        }
+    }
+
     #[test]
     fn secret_status_environment_preservation_and_corrupt_input() {
         let root = tempfile::tempdir().unwrap();
