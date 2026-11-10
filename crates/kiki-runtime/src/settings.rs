@@ -1,8 +1,11 @@
+#[cfg(test)]
 use kiki_core::paths::AppPaths;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 
 use crate::ptt::{JoystickButton, PttBinding, PttHandler, PttTxSlot};
 use crate::SettingsError;
@@ -27,6 +30,7 @@ const DEFAULT_SPEECH_CONFIDENCE_THRESHOLD: f32 =
 /// `kiki-vr` is in scope (Windows only).  Unknown fields — including
 /// `accessibility` — are preserved on round-trip via `#[serde(flatten)]`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 #[serde(default)]
 pub struct VrSettingsCompat {
     /// Horizontal "safe zone" span in degrees (0.0–20.0).
@@ -49,9 +53,28 @@ pub struct VrSettingsCompat {
     pub dnd_phases: Vec<String>,
     /// Audio earcon configuration for overlay event feedback.
     pub earcons: EarconConfigCompat,
+    /// Cross-platform accessibility fields; unknown storage fields remain retained.
+    pub accessibility: AccessibilitySettingsCompat,
     /// Catch-all for forward compatibility — preserves unknown fields on round-trip.
     #[serde(flatten)]
+    #[cfg_attr(feature = "typegen", ts(skip))]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
+#[serde(default, deny_unknown_fields)]
+pub struct AccessibilitySettingsCompat {
+    pub shape_coding: bool,
+    pub font_size_preset: String,
+}
+impl Default for AccessibilitySettingsCompat {
+    fn default() -> Self {
+        Self {
+            shape_coding: false,
+            font_size_preset: "readable".into(),
+        }
+    }
 }
 
 impl VrSettingsCompat {
@@ -74,6 +97,7 @@ impl Default for VrSettingsCompat {
             checklist: ZoneConfigCompat::default_checklist(),
             dnd_phases: vec!["Approach".to_string(), "Landing".to_string()],
             earcons: EarconConfigCompat::default(),
+            accessibility: AccessibilitySettingsCompat::default(),
             extra: serde_json::Map::new(),
         }
     }
@@ -82,12 +106,7 @@ impl Default for VrSettingsCompat {
 #[cfg(windows)]
 impl From<kiki_vr::VrSettings> for VrSettingsCompat {
     fn from(v: kiki_vr::VrSettings) -> Self {
-        // Preserve `accessibility` (and any other non-mirrored fields) in `extra`
-        // so they survive the round-trip through VrSettingsCompat.
-        let mut extra = serde_json::Map::new();
-        if let Ok(val) = serde_json::to_value(&v.accessibility) {
-            extra.insert("accessibility".to_string(), val);
-        }
+        let extra = serde_json::Map::new();
         Self {
             safe_zone_deg: v.safe_zone_deg,
             cylinder_radius_m: v.cylinder_radius_m,
@@ -99,6 +118,10 @@ impl From<kiki_vr::VrSettings> for VrSettingsCompat {
             checklist: ZoneConfigCompat::from(v.checklist),
             dnd_phases: v.dnd_phases,
             earcons: EarconConfigCompat::from(v.earcons),
+            accessibility: AccessibilitySettingsCompat {
+                shape_coding: v.accessibility.shape_coding,
+                font_size_preset: v.accessibility.font_size_preset,
+            },
             extra,
         }
     }
@@ -107,14 +130,9 @@ impl From<kiki_vr::VrSettings> for VrSettingsCompat {
 #[cfg(windows)]
 impl From<VrSettingsCompat> for kiki_vr::VrSettings {
     fn from(v: VrSettingsCompat) -> Self {
-        // Recover `accessibility` from the `extra` map where it was preserved
-        // during From<VrSettings> for VrSettingsCompat, or deserialized from
-        // settings.json via #[serde(flatten)].
-        let accessibility = v
-            .extra
-            .get("accessibility")
-            .and_then(|val| serde_json::from_value(val.clone()).ok())
-            .unwrap_or_default();
+        let mut accessibility = kiki_vr::VrSettings::default().accessibility;
+        accessibility.shape_coding = v.accessibility.shape_coding;
+        accessibility.font_size_preset = v.accessibility.font_size_preset;
         kiki_vr::VrSettings {
             safe_zone_deg: v.safe_zone_deg,
             cylinder_radius_m: v.cylinder_radius_m,
@@ -135,6 +153,7 @@ impl From<VrSettingsCompat> for kiki_vr::VrSettings {
 
 /// Cross-platform mirror of `kiki_vr::vr_settings::EarconConfig`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 #[serde(default)]
 pub struct EarconConfigCompat {
     /// Whether earcon sounds are played on overlay events.
@@ -183,6 +202,7 @@ impl From<EarconConfigCompat> for kiki_vr::vr_settings::EarconConfig {
 
 /// Cross-platform mirror of `kiki_vr::vr_settings::ZoneConfig`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 #[serde(default)]
 pub struct ZoneConfigCompat {
     /// Whether this widget type is rendered at all.
@@ -282,6 +302,7 @@ impl From<ZoneConfigCompat> for kiki_vr::vr_settings::ZoneConfig {
 
 /// Cross-platform mirror of `kiki_vr::vr_settings::StyleOverridesConfig`.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 #[serde(default)]
 pub struct StyleOverridesCompat {
     pub subtitle_font_size: Option<f32>,
@@ -329,6 +350,7 @@ impl From<StyleOverridesCompat> for kiki_vr::vr_settings::StyleOverridesConfig {
 // ── Settings ────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 pub struct Settings {
     pub version: u32,
     pub settings_folder: Option<String>,
@@ -341,6 +363,7 @@ pub struct Settings {
     #[serde(default)]
     pub vr: VrSettingsCompat,
     #[serde(default = "default_speech_session_timeout_secs")]
+    #[cfg_attr(feature = "typegen", ts(type = "number"))]
     pub speech_session_timeout_secs: u64,
     #[serde(default = "default_speech_confidence_threshold")]
     pub speech_recognition_confidence_threshold: f32,
@@ -500,6 +523,7 @@ pub(crate) fn clamp_settings_to_spec(settings: &mut Settings) {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 pub struct XaiSettings {
     #[serde(default = "default_xai_reasoning_effort")]
     pub reasoning_effort: String,
@@ -522,6 +546,7 @@ impl Default for XaiSettings {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 pub struct AudioSettings {
     pub input_device: Option<String>,
     pub output_device: Option<String>,
@@ -555,6 +580,7 @@ impl Default for AudioSettings {
 
 /// PTT binding configuration for a single TX slot.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 pub struct PttBindingConfig {
     pub device_uuid: Option<String>,
     pub device_name: String,
@@ -564,6 +590,7 @@ pub struct PttBindingConfig {
 
 /// v3 PTT settings with multi-binding support (HashMap<PttTxSlot, PttBindingConfig>).
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 pub struct PttSettings {
     pub enabled: bool,
     #[serde(default)]
@@ -580,6 +607,7 @@ impl Default for PttSettings {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 pub struct DcsSettings {
     pub install_path: Option<String>,
     pub saved_games_path: Option<String>,
@@ -597,6 +625,7 @@ impl Default for DcsSettings {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 pub struct ServiceSettings {
     pub auto_start: bool,
     pub start_on_boot: bool,
@@ -611,6 +640,7 @@ impl Default for ServiceSettings {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn get_settings_path() -> PathBuf {
     match AppPaths::resolve() {
         Ok(paths) => paths.settings_file(),
@@ -637,24 +667,6 @@ pub(crate) fn get_settings_path() -> PathBuf {
                     .join("settings.json")
             }
         }
-    }
-}
-
-/// Returns the legacy settings path for backward compatibility migration.
-fn get_legacy_settings_path() -> PathBuf {
-    #[cfg(windows)]
-    {
-        let app_data = std::env::var("APPDATA").unwrap_or_else(|_| ".".to_string());
-        PathBuf::from(app_data).join("kiki").join("settings.json")
-    }
-
-    #[cfg(unix)]
-    {
-        let config_dir = std::env::var("XDG_CONFIG_HOME").unwrap_or_else(|_| {
-            let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-            format!("{}/.config", home)
-        });
-        PathBuf::from(config_dir).join("kiki").join("settings.json")
     }
 }
 
@@ -699,11 +711,15 @@ pub fn get_settings_from(path: &Path) -> Result<Settings, SettingsError> {
         }
     };
 
-    let json_value: serde_json::Value =
+    let mut json_value: serde_json::Value =
         serde_json::from_str(&content).map_err(|source| SettingsError::Parse {
             path: path.to_path_buf(),
             source,
         })?;
+
+    if let Some(object) = json_value.as_object_mut() {
+        object.remove("_kiki_configuration");
+    }
 
     let version = json_value
         .get("version")
@@ -761,80 +777,36 @@ pub fn get_settings_from(path: &Path) -> Result<Settings, SettingsError> {
 }
 
 pub fn get_settings() -> Result<Settings, SettingsError> {
-    let path = get_settings_path();
-
-    // Handle legacy migration (only in the parameterless version).
-    // Use metadata() instead of exists() so permission errors propagate
-    // rather than being silently treated as "file missing."
-    match fs::metadata(&path) {
-        Ok(_) => {} // file exists, skip migration
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let legacy_path = get_legacy_settings_path();
-            match fs::metadata(&legacy_path) {
-                Ok(_) if legacy_path != path => {
-                    if let Some(parent) = path.parent() {
-                        fs::create_dir_all(parent).map_err(|source| SettingsError::Io {
-                            path: parent.to_path_buf(),
-                            source,
-                        })?;
-                    }
-                    fs::copy(&legacy_path, &path).map_err(|source| SettingsError::Io {
-                        path: path.clone(),
-                        source,
-                    })?;
-                }
-                _ => {} // no legacy file or same path — fall through to defaults
-            }
-        }
-        Err(source) => {
-            return Err(SettingsError::Io {
-                path: path.clone(),
-                source,
-            });
-        }
+    let owner = crate::configuration::ConfigurationOwner::current().map_err(|e| e.settings())?;
+    let snapshot = owner
+        .read(crate::configuration::ConfigurationResource::RuntimeSettings)
+        .map_err(|e| e.settings())?;
+    match snapshot.document {
+        crate::configuration::ConfigurationDocument::RuntimeSettings(s) => Ok(*s),
+        _ => unreachable!(),
     }
-
-    get_settings_from(&path)
 }
 
-/// Saves settings to an explicit file path.
-///
-/// Parent directories are created if necessary. The version is always
-/// set to 3 and all ranged fields are clamped to their FieldSpec bounds.
-pub fn save_settings_to(mut settings: Settings, path: &Path) -> Result<(), SettingsError> {
+/// Explicit-path fixture helper. Production writers must use ConfigurationOwner.
+#[cfg(test)]
+fn save_settings_to(mut settings: Settings, path: &Path) -> Result<(), SettingsError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|source| SettingsError::Io {
-            path: parent.to_path_buf(),
+            path: parent.into(),
             source,
         })?;
     }
-
     settings.version = 3;
-
-    // Clamp all ranged fields to their FieldSpec bounds before serialization.
     clamp_settings_to_spec(&mut settings);
-
-    let content = serde_json::to_string_pretty(&settings)
-        .map_err(|source| SettingsError::Serialize { source })?;
-
-    fs::write(path, content).map_err(|source| SettingsError::Io {
-        path: path.to_path_buf(),
+    fs::write(
+        path,
+        serde_json::to_vec_pretty(&settings)
+            .map_err(|source| SettingsError::Serialize { source })?,
+    )
+    .map_err(|source| SettingsError::Io {
+        path: path.into(),
         source,
-    })?;
-
-    Ok(())
-}
-
-pub fn save_settings(settings: Settings) -> Result<(), SettingsError> {
-    if let Ok(paths) = AppPaths::resolve() {
-        paths.ensure_dirs().map_err(|source| SettingsError::Io {
-            path: paths.root.clone(),
-            source,
-        })?;
-    }
-
-    let path = get_settings_path();
-    save_settings_to(settings, &path)
+    })
 }
 
 /// Restores saved PTT bindings from `settings` into the given `ptt_handler`.
@@ -1382,8 +1354,8 @@ mod tests {
         assert_eq!(vr.safe_zone_deg, 5.0);
         assert_eq!(vr.theme_preset, "dark");
 
-        // Unknown fields are captured in extra
-        assert!(vr.extra.contains_key("accessibility"));
+        // Accessibility is typed; unknown fields remain captured in extra
+        assert!(vr.accessibility.shape_coding);
         assert!(vr.extra.contains_key("future_unknown_field"));
         assert_eq!(
             vr.extra

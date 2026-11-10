@@ -1,4 +1,6 @@
+import type { ConfigurationCommit } from "../contracts/ConfigurationCommit";
 import { invokeCommand as invoke } from "./invoke";
+import { requireConfigurationCommit } from "./settingsHost";
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -90,11 +92,13 @@ export async function setPttBinding(
   binding: PttBinding | null,
   aircraftId?: string,
 ): Promise<void> {
-  await invoke("set_ptt_binding", {
-    channel,
-    binding,
-    aircraftId: aircraftId ?? null,
-  });
+  requireConfigurationCommit(
+    await invoke<ConfigurationCommit>("set_ptt_binding", {
+      channel,
+      binding,
+      aircraftId: aircraftId ?? null,
+    }),
+  );
 }
 
 export async function startPttListening(channel: PttTxSlot): Promise<void> {

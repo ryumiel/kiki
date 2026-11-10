@@ -65,6 +65,42 @@ configuration does not imply successful runtime application or automatic rollbac
 Secret reads/events expose presence/status only. Explicit replacement/removal
 does not accept a masked placeholder as a secret value.
 
+#### Settings implementation and recovery
+
+The runtime [configuration owner](../../crates/kiki-runtime/src/configuration.rs)
+and core [storage guard](../../crates/kiki-core/src/configuration_storage.rs)
+provide one process-lifetime root lock and serialized resource admission for both
+settings hosts, desktop shortcuts, automatic aircraft persistence, headless and
+explicit offline CLI. Reads do not migrate/copy files. UI adapters use an already
+active owner; observing a disconnected shell never creates a runtime owner.
+Actual local transport binding and general lifecycle/migration remain separate
+implementation obligations.
+
+A commit replaces values and a fresh generation together. Settings retain v3
+fields plus private `_kiki_configuration.generation`; aircraft files use a
+`format_version: 1` envelope with generation and `bindings`; environment files
+carry a reserved generation comment. External revisions also bind the owner
+incarnation and resource observation epoch, so restored bytes do not revive old
+editor tokens. Missing files have stable owner-issued default revisions until
+first commit. Corrupt/newer/malformed input remains intact and blocks that
+resource's writes. Failed precommit leaves bytes/revision unchanged; diagnostics
+or application failure after replacement retain committed status.
+
+Legacy flat aircraft maps are recognized explicitly, and their original
+nonsecret bytes are retained in an exclusive `.legacy-recovery.json` sibling
+before conversion. **Downgrade is unsafe:** older binaries do not honor the root
+lock, cannot decode the envelope and may overwrite it as though it were absent.
+No environment/credential backup copy is retained. Broader migration and identity
+reconciliation must reuse this guard/codec rather than introduce another writer.
+
+Lane volume saves apply through the owned mixer. Bindings apply only to the
+matching active aircraft/global context while no transmission is active. Device,
+speech, DCS, xAI, environment and VR edits initially report the relevant restart
+requirement; saving never restarts Rio/devices. Unsupported service/PTT-enable
+effects remain not-applicable. Per-field state retains mixed restart/apply-failed
+outcomes. The shared settings module disables temporary capture/listen/sample/VR
+preview until an isolated lease owner is supplied, preserving normal flight.
+
 ### APP-03 — Safe defaults and recoverability
 
 Absent settings show labelled role-safe defaults. Supported older settings have

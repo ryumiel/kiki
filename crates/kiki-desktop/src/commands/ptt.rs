@@ -2,12 +2,9 @@ use crate::error::{DesktopCommandError, DesktopErrorCode};
 use crate::ptt::{CapturedBinding, PttBinding, PttState, PttTxSlot};
 use crate::AppState;
 use kiki_runtime::ptt::ptt_bindings_to_config;
-use kiki_runtime::settings;
 use kiki_runtime::AircraftDefinition;
 use std::time::{Duration, Instant};
 use tauri::State;
-
-use log::warn;
 
 #[derive(serde::Serialize, Clone)]
 pub struct SlotRecipient {
@@ -206,48 +203,49 @@ pub async fn set_ptt_binding(
     channel: PttTxSlot,
     binding: Option<PttBinding>,
     aircraft_id: Option<String>,
-) -> Result<(), DesktopCommandError> {
-    let binding_for_settings = binding.clone();
-    state.ptt_handler.set_binding(channel, binding);
-
-    // Use explicit aircraft_id if provided, otherwise check world model
-    let resolved_aircraft_id = match aircraft_id {
-        Some(id) => Some(id),
-        None => {
-            let wm = state.world_model.read().await;
-            wm.aircraft_definition.as_ref().map(|d| d.id.clone())
-        }
+) -> Result<kiki_runtime::configuration::ConfigurationCommit, DesktopCommandError> {
+    use kiki_runtime::configuration::{
+        ConfigurationDocument as D, ConfigurationResource as R, ConfigurationUpdate,
     };
-
-    if let Some(id) = resolved_aircraft_id {
-        // Aircraft known: save full binding snapshot to per-aircraft file
-        let all_bindings = ptt_bindings_to_config(&state.ptt_handler.get_bindings());
-        state
-            .aircraft_ptt_store
-            .save_bindings(&id, &all_bindings)
+    let resolved = match aircraft_id {
+        Some(id) => Some(id),
+        None => state
+            .world_model
+            .read()
             .await
-            .map_err(|e| {
-                warn!("Failed to persist per-aircraft PTT binding: {e}");
-                DesktopCommandError::from(e)
-            })?;
-    } else {
-        // No aircraft: save to global settings.json (existing behavior)
-        if let Err(error) = (|| -> Result<(), DesktopCommandError> {
-            let mut current_settings = settings::get_settings()?;
-            crate::apply_ptt_binding_to_settings(
-                &mut current_settings,
-                channel,
-                binding_for_settings,
-            );
-            settings::save_settings(current_settings)?;
-            Ok(())
-        })() {
-            warn!("Failed to persist PTT binding: {}", error);
-            return Err(error);
+            .aircraft_definition
+            .as_ref()
+            .map(|d| d.id.clone()),
+    };
+    let resource = resolved.map_or(R::RuntimeSettings, |resource_key| R::AircraftBindings {
+        resource_key,
+    });
+    let snapshot = state
+        .configuration_owner
+        .read(resource)
+        .map_err(|e| DesktopCommandError::from(e.settings()))?;
+    let mut document = snapshot.document;
+    match &mut document {
+        D::RuntimeSettings(settings) => {
+            crate::apply_ptt_binding_to_settings(settings, channel, binding)
         }
+        D::AircraftBindings(bindings) => {
+            if let Some(binding) = binding {
+                let mut map = std::collections::HashMap::new();
+                map.insert(channel, binding);
+                bindings.extend(ptt_bindings_to_config(&map));
+            } else {
+                bindings.remove(&channel);
+            }
+        }
+        _ => unreachable!(),
     }
-
-    Ok(())
+    let result = state.configuration_owner.update(ConfigurationUpdate {
+        resource: snapshot.resource,
+        expected_revision: snapshot.revision,
+        document,
+    });
+    Ok(result)
 }
 
 #[tauri::command]

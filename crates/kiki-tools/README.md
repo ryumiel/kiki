@@ -17,6 +17,17 @@ The crate is intentionally a toolbox rather than a single runtime subsystem. Cra
 
 `kiki-cli` is slightly unusual: when run with no subcommand it falls back to `kiki_runtime::runtime::run(network)` rather than behaving like a pure admin tool. The `network` argument is the single `NetworkConfig` snapshot produced by `kiki_core::bootstrap::resolve_network_config()` at the process edge — see [ADR-016](../../docs/adr/network-configuration-resolution.md) for the single-resolve discipline.
 
+## Configuration CLI custody
+
+`kiki-cli config set --offline <key> <value>` explicitly acquires exclusive
+configuration-root ownership and uses the runtime owner without starting DCS.
+It rejects a live owner, stale/invalid resource or failed persistence. A plain
+`config set` requires the live Integration adapter; until that binding is present
+it reports unavailable and never falls back to direct writes. `config get/list`
+show secret presence only, not values or masked fragments. See
+[configuration semantics](../../docs/specs/application-roles-and-lifecycle.md#app-02--one-configuration-authority)
+for application/restart results and aircraft-format downgrade limits.
+
 ## Library Modules
 
 - `backup/` — versioned DCS script backup and restore. See the local README and architecture doc.

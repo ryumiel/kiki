@@ -1,4 +1,6 @@
+import type { ConfigurationCommit } from "../contracts/ConfigurationCommit";
 import { invokeCommand as invoke } from "./invoke";
+import { requireConfigurationCommit } from "./settingsHost";
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -57,5 +59,7 @@ export async function setLaneVolume(
   lane: "rio" | "sfx" | "system",
   volume: number,
 ): Promise<void> {
-  await invoke("set_lane_volume", { lane, volume });
+  requireConfigurationCommit(
+    await invoke<ConfigurationCommit>("set_lane_volume", { lane, volume }),
+  );
 }

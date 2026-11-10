@@ -1,0 +1,265 @@
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  FrontendSettingsHost,
+  IntegrationSettingsHost,
+} from "../components/settings/SettingsModule";
+import type { ConfigurationCommit } from "../contracts/ConfigurationCommit";
+import type { ConfigurationSnapshot } from "../contracts/ConfigurationSnapshot";
+import type { Settings } from "../contracts/Settings";
+import type { SettingsHostAdapter } from "../core/settingsHost";
+
+const zone = {
+  enabled: true,
+  anchor: "bottom-center",
+  max_stack: 1,
+  dismiss_ms: 5000,
+  width_m: 1,
+  depth_m: 0.2,
+  slice_count: 8,
+};
+const defaults: Settings = {
+  version: 3,
+  settings_folder: null,
+  audio: {
+    input_device: null,
+    output_device: null,
+    input_volume: 1,
+    output_volume: 1,
+    rio_volume: 1,
+    sfx_volume: 1,
+    system_volume: 1,
+  },
+  ptt: { enabled: true, bindings: {} },
+  dcs: { install_path: null, saved_games_path: null, auto_detect: true },
+  services: { auto_start: true, start_on_boot: false },
+  xai: { voice: null, model: null, reasoning_effort: "high" },
+  vr: {
+    safe_zone_deg: 5,
+    cylinder_radius_m: 1.5,
+    cylinder_vertical_offset_m: 0,
+    theme_preset: "dark",
+    style_overrides: {
+      subtitle_font_size: null,
+      comms_font_size: null,
+      checklist_font_size: null,
+      padding_px: null,
+      bg_color: null,
+      text_color: null,
+      border_color: null,
+      opacity: null,
+    },
+    subtitle: zone,
+    comms_card: zone,
+    checklist: zone,
+    dnd_phases: ["Approach"],
+    earcons: { enabled: true, volume: 1 },
+    accessibility: { shape_coding: false, font_size_preset: "readable" },
+  },
+  speech_session_timeout_secs: 20,
+  speech_recognition_confidence_threshold: 0.3,
+};
+function fixture() {
+  let settings = structuredClone(defaults),
+    revision = 1;
+  const adapter: SettingsHostAdapter = {
+    read: vi.fn(async (resource) => {
+      if (resource.resource === "runtime_settings")
+        return {
+          resource,
+          revision: String(revision),
+          defaults: false,
+          document: {
+            kind: "runtime_settings",
+            value: structuredClone(settings),
+          },
+        } satisfies ConfigurationSnapshot;
+      if (resource.resource === "runtime_environment")
+        throw new Error("environment unavailable");
+      return {
+        resource,
+        revision: "aircraft",
+        defaults: true,
+        document: { kind: "aircraft_bindings", value: {} },
+      } satisfies ConfigurationSnapshot;
+    }),
+    update: vi.fn(async (update) => {
+      if (update.expected_revision !== String(revision))
+        return {
+          resource: update.resource,
+          status: "rejected",
+          revision: String(revision),
+          application: "not_applicable",
+          error: { code: "stale_revision" },
+          fields: [],
+        } satisfies ConfigurationCommit;
+      if (update.document.kind !== "runtime_settings")
+        throw new Error("unsupported fixture resource");
+      if (update.document.value.audio.rio_volume > 1)
+        return {
+          resource: update.resource,
+          status: "rejected",
+          revision: String(revision),
+          application: "not_applicable",
+          error: { code: "invalid_request" },
+          fields: [],
+        } satisfies ConfigurationCommit;
+      settings = structuredClone(update.document.value);
+      ++revision;
+      return {
+        resource: update.resource,
+        status: "committed",
+        revision: String(revision),
+        application: "restart_required",
+        error: null,
+        fields: [
+          {
+            applied_revision: null,
+            key: "dcs.auto_detect",
+            application: "restart_required",
+          },
+        ],
+      } satisfies ConfigurationCommit;
+    }),
+    applicationState: vi.fn(async () => []),
+    credentialStatus: vi.fn(async () => {
+      throw new Error("credentials unavailable");
+    }),
+    replaceCredential: vi.fn(),
+    removeCredential: vi.fn(),
+  };
+  return {
+    adapter,
+    nonUi: () => {
+      settings.audio.system_volume = 0.4;
+      ++revision;
+    },
+    current: () => settings,
+  };
+}
+afterEach(cleanup);
+describe("shared settings hosts", () => {
+  it("renders the same module in two hosts and rejects a stale editor plus non-UI change", async () => {
+    const f = fixture();
+    render(
+      <>
+        <div data-testid="frontend">
+          <FrontendSettingsHost adapter={f.adapter} />
+        </div>
+        <div data-testid="integration">
+          <IntegrationSettingsHost adapter={f.adapter} />
+        </div>
+      </>,
+    );
+    const a = within(screen.getByTestId("frontend")),
+      b = within(screen.getByTestId("integration"));
+    await waitFor(() =>
+      expect(a.getByLabelText("dcs.auto_detect")).toBeTruthy(),
+    );
+    expect(a.getByText("environment unavailable")).toBeTruthy();
+    expect(b.getByText("environment unavailable")).toBeTruthy();
+    fireEvent.click(a.getByLabelText("dcs.auto_detect"));
+    fireEvent.click(a.getByText("Save Runtime settings"));
+    await waitFor(() =>
+      expect(a.getByText("Saved. restart required")).toBeTruthy(),
+    );
+    f.nonUi();
+    fireEvent.click(b.getByText("Save Runtime settings"));
+    await waitFor(() => expect(b.getByText("stale_revision")).toBeTruthy());
+    expect(
+      (b.getByText("Save Runtime settings") as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(f.current().audio.system_volume).toBe(0.4);
+    expect(f.current().dcs.auto_detect).toBe(false);
+    const calls = vi.mocked(f.adapter.update).mock.calls.length;
+    fireEvent.click(b.getByText("Reload Runtime settings"));
+    await waitFor(() =>
+      expect(
+        (b.getByText("Save Runtime settings") as HTMLButtonElement).disabled,
+      ).toBe(false),
+    );
+    expect(vi.mocked(f.adapter.update).mock.calls.length).toBe(calls);
+    expect((a.getByText("Play sample") as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+  });
+  it.each([
+    FrontendSettingsHost,
+    IntegrationSettingsHost,
+  ])("keeps unavailable shell and reports failed application after persistence", async (Host) => {
+    const f = fixture();
+    f.adapter.read = vi.fn().mockRejectedValue(new Error("owner unavailable"));
+    render(<Host adapter={f.adapter} />);
+    await waitFor(() =>
+      expect(screen.getAllByText("owner unavailable")).toHaveLength(3),
+    );
+    expect(
+      screen.getAllByText(
+        "Configuration unavailable. Dependent actions are disabled.",
+      ),
+    ).toHaveLength(3);
+    cleanup();
+    const next = fixture();
+    next.adapter.update = vi.fn(
+      async (update): Promise<ConfigurationCommit> => ({
+        resource: update.resource,
+        status: "committed",
+        revision: "new",
+        application: "apply_failed",
+        error: { code: "apply_failed" },
+        fields: [
+          {
+            applied_revision: null,
+            key: "audio.rio_volume",
+            application: "apply_failed",
+          },
+          {
+            applied_revision: null,
+            key: "dcs.auto_detect",
+            application: "restart_required",
+          },
+        ],
+      }),
+    );
+    render(<Host adapter={next.adapter} />);
+    await waitFor(() =>
+      expect(screen.getByLabelText("dcs.auto_detect")).toBeTruthy(),
+    );
+    fireEvent.click(screen.getByText("Save Runtime settings"));
+    await waitFor(() =>
+      expect(screen.getByText("Saved. apply failed")).toBeTruthy(),
+    );
+    expect(screen.getByText("dcs.auto_detect: restart required")).toBeTruthy();
+  });
+  it("retains invalid draft and treats a lost save reply as unknown without replay", async () => {
+    const f = fixture();
+    render(<FrontendSettingsHost adapter={f.adapter} />);
+    await waitFor(() =>
+      expect(screen.getByLabelText("audio.rio_volume")).toBeTruthy(),
+    );
+    fireEvent.change(screen.getByLabelText("audio.rio_volume"), {
+      target: { value: "2" },
+    });
+    fireEvent.click(screen.getByText("Save Runtime settings"));
+    await waitFor(() =>
+      expect(screen.getByText("invalid_request")).toBeTruthy(),
+    );
+    expect(f.current().audio.rio_volume).toBe(1);
+    expect(
+      (screen.getByLabelText("audio.rio_volume") as HTMLInputElement).value,
+    ).toBe("2");
+    f.adapter.update = vi.fn().mockRejectedValue(new Error("disconnected"));
+    fireEvent.click(screen.getByText("Save Runtime settings"));
+    await waitFor(() =>
+      expect(screen.getByText(/Save outcome unknown/)).toBeTruthy(),
+    );
+    expect(vi.mocked(f.adapter.update)).toHaveBeenCalledTimes(1);
+  });
+});

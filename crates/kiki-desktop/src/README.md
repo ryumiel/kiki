@@ -277,7 +277,7 @@ requires operator coordination.
 - `get_app_mode()` → "dev" | "installed" | "custom"
 
 ### Settings & Config
-- `get_settings()` / `save_settings()` — JSON persistence
+- `configuration_read/update` and credential commands — revision-checked runtime-owner adapter; `get_settings()` remains a read-only compatibility getter
 - `get_env_value(key)` / `set_env_value(key, value)` — Environment variable access
 - `get_all_env_values()` → Map of env vars
 - `get_all_config_keys()` → Array of config key names

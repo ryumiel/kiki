@@ -69,6 +69,7 @@ use tokio::sync::{broadcast, Mutex as TokioMutex, RwLock};
 pub(crate) use kiki_runtime::SessionOwner;
 
 pub(crate) struct AppState {
+    pub(crate) configuration_owner: Arc<kiki_runtime::configuration::ConfigurationOwner>,
     pub(crate) process_manager: Arc<ProcessManager>,
     pub(crate) shutdown_tx: broadcast::Sender<()>,
     pub(crate) audio_capture: Arc<AudioCapture>,
@@ -749,7 +750,12 @@ fn main() {
                 client::client_ptt,
                 client::client_select_device,
                 settings::get_settings,
-                settings::save_settings,
+                settings::configuration_read,
+                settings::configuration_update,
+                settings::configuration_application_state,
+                settings::configuration_credential_status,
+                settings::configuration_credential_replace,
+                settings::configuration_credential_remove,
                 commands::vr::launch_preview,
                 commands::vr::stop_preview,
                 commands::vr::update_vr_preview,

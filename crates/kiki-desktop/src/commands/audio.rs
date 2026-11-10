@@ -9,7 +9,7 @@ use std::fs::File;
 use std::path::PathBuf;
 use tauri::State;
 
-use log::{info, warn};
+use log::info;
 
 const VOICE_SAMPLE_RATE: u32 = 48_000;
 
@@ -176,7 +176,7 @@ pub fn set_lane_volume(
     state: State<AppState>,
     lane: String,
     volume: f32,
-) -> Result<(), DesktopCommandError> {
+) -> Result<kiki_runtime::configuration::ConfigurationCommit, DesktopCommandError> {
     let audio_lane = match lane.as_str() {
         "rio" => AudioLane::Rio,
         "sfx" => AudioLane::Sfx,
@@ -189,21 +189,18 @@ pub fn set_lane_volume(
         }
     };
 
-    state.audio_mixer.lock().set_volume(audio_lane, volume);
-
-    if let Err(e) = (|| -> Result<(), DesktopCommandError> {
-        let mut settings = crate::settings::get_settings()?;
-        match audio_lane {
-            AudioLane::Rio => settings.audio.rio_volume = volume,
-            AudioLane::Sfx => settings.audio.sfx_volume = volume,
-            AudioLane::System => settings.audio.system_volume = volume,
-        }
-        crate::settings::save_settings(settings)
-    })() {
-        warn!("Failed to persist lane volume: {}", e);
-    }
-
-    Ok(())
+    let result = state
+        .configuration_owner
+        .change_settings(|settings| {
+            match audio_lane {
+                AudioLane::Rio => settings.audio.rio_volume = volume,
+                AudioLane::Sfx => settings.audio.sfx_volume = volume,
+                AudioLane::System => settings.audio.system_volume = volume,
+            }
+            Ok(())
+        })
+        .map_err(|e| DesktopCommandError::from(e.settings()))?;
+    Ok(result)
 }
 
 #[cfg(test)]

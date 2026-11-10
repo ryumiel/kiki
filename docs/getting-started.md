@@ -253,10 +253,8 @@ Kiki stores configuration in `<app-data>/config/`:
 
 ```bash
 # Using the CLI (recommended)
-cargo run --bin kiki-cli -- config set xai.api-key sk-your-key-here
+cargo run --bin kiki-cli -- config set --offline xai.api-key sk-your-key-here
 
-# Or manually edit <app-data>/config/.env
-XAI_API_KEY=sk-your-key-here
 ```
 
 **View all configuration keys**:
@@ -265,7 +263,9 @@ XAI_API_KEY=sk-your-key-here
 cargo run --bin kiki-cli -- config list
 ```
 
-This shows every configurable key with its current value (secrets are masked).
+This shows every configurable key; secrets expose presence only. Offline mutations
+require the runtime owner to be stopped. A plain `config set` requires the live
+Integration adapter and never falls back to direct writes.
 See the CLI output (or `CONFIG_KEYS` in `crates/kiki-core/src/config_registry.rs`)
 for the authoritative set — it is the single source of truth the desktop
 settings panel and `.env` resolution share.
@@ -274,24 +274,33 @@ settings panel and `.env` resolution share.
 
 ```bash
 # Set audio volume (0.0 to 1.0)
-cargo run --bin kiki-cli -- config set audio.input-volume 0.75
+cargo run --bin kiki-cli -- config set --offline audio.input-volume 0.75
 
 # Get current value
 cargo run --bin kiki-cli -- config get xai.api-key
-# Output: sk-***key (masked)
+# Output: (configured)
 ```
 
 **Set xAI voice/model preferences** (stored in `settings.json`):
 
-- Edit `<app-data>/config/settings.json` and set:
-  - `xai.voice` (example: `"Ara"`)
-  - `xai.model` (optional — if set, sent via `session.update`; if omitted, the API uses its default)
+Use the shared settings screen or, while the owner is stopped:
+
+```bash
+cargo run --bin kiki-cli -- config set --offline xai.voice Ara
+cargo run --bin kiki-cli -- config set --offline xai.model grok-3
+```
+
+Saving preferences reports persistence separately from the required Rio restart;
+it does not restart a service or override an effective process environment value.
 
 **Configure PTT speech timeout** (stored in `settings.json`):
 
-- Edit `<app-data>/config/settings.json` and set:
-  - `speech_session_timeout_secs` (default `20`, min `5`, max `120`)
-- Out-of-range values are clamped to bounds; malformed values fall back to default.
+Use the shared settings screen or `config set --offline speech.session-timeout 20`
+with the registry's actual key shown by `config list`. The owning field defaults
+to 20 seconds with bounds 5–120. Invalid mutations reject without clamping or
+replacing the saved document. See the
+[settings owner](specs/application-roles-and-lifecycle.md#app-02--one-configuration-authority)
+for format/recovery and unsafe-downgrade behavior.
 
 See [App Data Directories](#app-data-directories) for config file locations.
 

@@ -278,6 +278,7 @@ struct SpeechPipelineStageOutputs {
 /// optionally `wire_vr()`, then `start_services()` to connect the
 /// remaining UI-dependent pieces.
 pub struct RuntimeWiring {
+    pub configuration_owner: Arc<crate::configuration::ConfigurationOwner>,
     pub(crate) rt: tokio::runtime::Handle,
     pub process_manager: Arc<ProcessManager>,
     pub shutdown_tx: broadcast::Sender<()>,
@@ -385,6 +386,8 @@ impl RuntimeWiring {
     ///   below — speech model path, IPC token, DCS-BIOS dir — still read
     ///   their own env vars legitimately.
     pub fn new(rt: tokio::runtime::Handle, network: NetworkConfig) -> Result<Self, WiringError> {
+        let configuration_owner = crate::configuration::ConfigurationOwner::current()
+            .map_err(|e| crate::RuntimeError::from(e.settings()))?;
         // ── Stage BOOTSTRAP — Runtime Bootstrap ─────────────────────
         // `AppPaths::resolve` here is scoped to the speech pipeline's
         // `env_file` input; `NetworkConfig` has already been threaded
@@ -462,7 +465,100 @@ impl RuntimeWiring {
             })?;
         let aircraft_ptt_store = Arc::new(AircraftPttStore::new(aircraft_ptt_root));
 
+        {
+            use crate::configuration::{
+                ConfigurationApplication as A, ConfigurationDocument as D,
+                ConfigurationResource as R, FieldApplication,
+            };
+            let mixer = services.audio_mixer.clone();
+            let ptt = services.ptt_handler.clone();
+            let world = bootstrap.world_model.clone();
+            configuration_owner.set_application_handler(Arc::new(
+                move |resource, document, keys| {
+                    keys.iter()
+                        .map(|key| {
+                            let mut application = A::RestartRequired;
+                            match (resource, document) {
+                                (R::RuntimeSettings, D::RuntimeSettings(s)) => match key.as_str() {
+                                    "audio.rio_volume" => {
+                                        mixer.lock().set_volume(
+                                            crate::audio::AudioLane::Rio,
+                                            s.audio.rio_volume,
+                                        );
+                                        application = A::Applied;
+                                    }
+                                    "audio.sfx_volume" => {
+                                        mixer.lock().set_volume(
+                                            crate::audio::AudioLane::Sfx,
+                                            s.audio.sfx_volume,
+                                        );
+                                        application = A::Applied;
+                                    }
+                                    "audio.system_volume" => {
+                                        mixer.lock().set_volume(
+                                            crate::audio::AudioLane::System,
+                                            s.audio.system_volume,
+                                        );
+                                        application = A::Applied;
+                                    }
+                                    k if k.starts_with("ptt.bindings") => {
+                                        application = match world.try_read() {
+                                            Ok(wm) if wm.aircraft_definition.is_none() => {
+                                                if ptt.try_apply_bindings(ptt_config_to_bindings(
+                                                    &s.ptt.bindings,
+                                                )) {
+                                                    A::Applied
+                                                } else {
+                                                    A::ApplyFailed
+                                                }
+                                            }
+                                            Ok(_) => A::NotApplicable,
+                                            Err(_) => A::ApplyFailed,
+                                        };
+                                    }
+                                    "services.auto_start"
+                                    | "services.start_on_boot"
+                                    | "ptt.enabled" => application = A::NotApplicable,
+                                    _ => (),
+                                },
+                                (
+                                    R::AircraftBindings { resource_key },
+                                    D::AircraftBindings(bindings),
+                                ) => {
+                                    application = match world.try_read() {
+                                        Ok(wm)
+                                            if wm
+                                                .aircraft_definition
+                                                .as_ref()
+                                                .is_some_and(|d| d.id == *resource_key) =>
+                                        {
+                                            if ptt.try_apply_bindings(ptt_config_to_bindings(
+                                                bindings,
+                                            )) {
+                                                A::Applied
+                                            } else {
+                                                A::ApplyFailed
+                                            }
+                                        }
+                                        Ok(_) => A::NotApplicable,
+                                        Err(_) => A::ApplyFailed,
+                                    };
+                                }
+                                _ => (),
+                            }
+                            FieldApplication {
+                                applied_revision: None,
+                                key: key.clone(),
+                                application,
+                            }
+                        })
+                        .collect()
+                },
+            ));
+        }
+
         Ok(RuntimeWiring {
+            configuration_owner,
             rt,
             process_manager: services.process_manager,
             shutdown_tx: bootstrap.shutdown_tx,
@@ -1075,13 +1171,19 @@ impl RuntimeWiring {
                         Some(id) => {
                             let current = ptt_bindings_to_config(&ptt_handler.get_bindings());
                             let loaded = store.load_or_seed(id, &current).await;
-                            ptt_handler.replace_all_bindings(ptt_config_to_bindings(&loaded));
+                            let wm = world_model.read().await;
+                            if wm.aircraft_definition.as_ref().is_some_and(|d| d.id == *id) {
+                                ptt_handler.try_apply_bindings(ptt_config_to_bindings(&loaded));
+                            }
                             log::info!("[PTT] Loaded per-aircraft bindings for {id}");
                         }
                         None => {
                             if let Ok(settings) = crate::settings::get_settings() {
                                 let global = ptt_config_to_bindings(&settings.ptt.bindings);
-                                ptt_handler.replace_all_bindings(global);
+                                let wm = world_model.read().await;
+                                if wm.aircraft_definition.is_none() {
+                                    ptt_handler.try_apply_bindings(global);
+                                }
                                 log::info!("[PTT] Restored global PTT bindings");
                             }
                         }
@@ -1471,6 +1573,7 @@ mod tests {
             broadcast::channel::<kiki_api::UnifiedStateResponse>(TEST_WORLD_STATE_CAPACITY);
 
         RuntimeWiring {
+            configuration_owner: Arc::new(crate::configuration::ConfigurationOwner::fixture()),
             rt: rt.handle().clone(),
             process_manager: Arc::new(
                 ProcessManager::new(workspace_path.clone(), network)

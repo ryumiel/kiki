@@ -80,6 +80,51 @@ function validateIntegrationAdminContract() {
   delete missingRevision.expected_revision;
   assert(!client(missingRevision));
   assert(!client({ ...update, resource: "/arbitrary/file" }));
+  const aircraft = {
+    ...update,
+    resource: "aircraft_bindings",
+    resource_key: "F-14",
+  };
+  assert(client(aircraft), JSON.stringify(client.errors));
+  const missingAircraftKey = { ...aircraft };
+  delete missingAircraftKey.resource_key;
+  assert(!client(missingAircraftKey));
+  assert(!client({ ...aircraft, resource_key: "../F-14" }));
+  assert(!client({ ...aircraft, resource_key: "" }));
+  assert(!client({ ...update, resource_key: "F-14" }));
+  const readAircraft = {
+    ...base,
+    type: "settings_read",
+    resource: "aircraft_bindings",
+    resource_key: "F-14",
+  };
+  assert(client(readAircraft));
+  const replyAircraft = {
+    ...base,
+    type: "settings_reply",
+    resource: "aircraft_bindings",
+    resource_key: "F-14",
+    revision: "a",
+    document: {},
+  };
+  assert(server(replyAircraft));
+  const missingReplyKey = { ...replyAircraft };
+  delete missingReplyKey.resource_key;
+  assert(!server(missingReplyKey));
+  const commitValidator = ajv.getSchema(`${schema.$id}#/$defs/commit`);
+  const commit = {
+    resource: "aircraft_bindings",
+    resource_key: "F-14",
+    status: "committed",
+    revision: "a",
+    application: "restart_required",
+    error: null,
+  };
+  assert(commitValidator(commit));
+  const missingCommitKey = { ...commit };
+  delete missingCommitKey.resource_key;
+  assert(!commitValidator(missingCommitKey));
+
   assert(!client({ ...base, type: "invoke", command: "start_runtime" }));
   const admitted = {
     type: "operation_admitted",

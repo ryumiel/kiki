@@ -74,6 +74,11 @@
     "resource": {
       "enum": ["runtime_settings", "aircraft_bindings", "runtime_environment"]
     },
+    "resource_key": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+      "maxLength": 64
+    },
     "lease_kind": {
       "enum": [
         "capture_test",
@@ -203,6 +208,7 @@
         "resource": {
           "$ref": "#/$defs/resource"
         },
+        "resource_key": { "$ref": "#/$defs/resource_key" },
         "status": {
           "enum": ["committed", "rejected", "unattempted"]
         },
@@ -236,6 +242,26 @@
         }
       },
       "required": ["resource", "status", "revision", "application", "error"],
+      "allOf": [
+        {
+          "if": {
+            "properties": { "resource": { "const": "aircraft_bindings" } },
+            "required": ["resource"]
+          },
+          "then": {
+            "properties": {
+              "resource_key": { "$ref": "#/$defs/resource_key" }
+            },
+            "required": ["resource_key"]
+          },
+          "else": {
+            "not": {
+              "properties": { "resource_key": {} },
+              "required": ["resource_key"]
+            }
+          }
+        }
+      ],
       "additionalProperties": false
     },
     "credential_status": {
@@ -473,7 +499,8 @@
             },
             "resource": {
               "$ref": "#/$defs/resource"
-            }
+            },
+            "resource_key": { "$ref": "#/$defs/resource_key" }
           },
           "required": [
             "type",
@@ -482,6 +509,26 @@
             "instance_id",
             "connection_id",
             "resource"
+          ],
+          "allOf": [
+            {
+              "if": {
+                "properties": { "resource": { "const": "aircraft_bindings" } },
+                "required": ["resource"]
+              },
+              "then": {
+                "properties": {
+                  "resource_key": { "$ref": "#/$defs/resource_key" }
+                },
+                "required": ["resource_key"]
+              },
+              "else": {
+                "not": {
+                  "properties": { "resource_key": {} },
+                  "required": ["resource_key"]
+                }
+              }
+            }
           ],
           "additionalProperties": false
         },
@@ -506,6 +553,7 @@
             "resource": {
               "$ref": "#/$defs/resource"
             },
+            "resource_key": { "$ref": "#/$defs/resource_key" },
             "expected_revision": {
               "$ref": "#/$defs/revision"
             },
@@ -522,6 +570,26 @@
             "resource",
             "expected_revision",
             "document"
+          ],
+          "allOf": [
+            {
+              "if": {
+                "properties": { "resource": { "const": "aircraft_bindings" } },
+                "required": ["resource"]
+              },
+              "then": {
+                "properties": {
+                  "resource_key": { "$ref": "#/$defs/resource_key" }
+                },
+                "required": ["resource_key"]
+              },
+              "else": {
+                "not": {
+                  "properties": { "resource_key": {} },
+                  "required": ["resource_key"]
+                }
+              }
+            }
           ],
           "additionalProperties": false
         },
@@ -1081,6 +1149,7 @@
             "resource": {
               "$ref": "#/$defs/resource"
             },
+            "resource_key": { "$ref": "#/$defs/resource_key" },
             "revision": {
               "$ref": "#/$defs/revision"
             },
@@ -1097,6 +1166,26 @@
             "resource",
             "revision",
             "document"
+          ],
+          "allOf": [
+            {
+              "if": {
+                "properties": { "resource": { "const": "aircraft_bindings" } },
+                "required": ["resource"]
+              },
+              "then": {
+                "properties": {
+                  "resource_key": { "$ref": "#/$defs/resource_key" }
+                },
+                "required": ["resource_key"]
+              },
+              "else": {
+                "not": {
+                  "properties": { "resource_key": {} },
+                  "required": ["resource_key"]
+                }
+              }
+            }
           ],
           "additionalProperties": false
         },

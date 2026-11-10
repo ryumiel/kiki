@@ -5,7 +5,8 @@ use tokio::sync::Mutex;
 
 use crate::ptt::{JoystickButton, PttBinding, PttTxSlot};
 use crate::settings::PttBindingConfig;
-use crate::{RuntimeError, SettingsError};
+#[cfg(test)]
+use crate::RuntimeError;
 
 /// Manages per-aircraft PTT binding persistence.
 ///
@@ -28,6 +29,7 @@ impl AircraftPttStore {
 
     /// Returns the path to the per-aircraft PTT bindings file.
     /// Returns `Err` if the aircraft_id contains path traversal characters.
+    #[cfg(test)]
     fn bindings_path(&self, aircraft_id: &str) -> Result<PathBuf, RuntimeError> {
         if aircraft_id.contains("..") || aircraft_id.contains('/') || aircraft_id.contains('\\') {
             log::error!(
@@ -49,82 +51,92 @@ impl AircraftPttStore {
         &self,
         aircraft_id: &str,
     ) -> Option<HashMap<PttTxSlot, PttBindingConfig>> {
-        let _guard = self.io_guard.lock().await;
-        let path = match self.bindings_path(aircraft_id) {
-            Ok(p) => p,
-            Err(e) => {
-                log::warn!("[AircraftPttStore] {e}");
-                return None;
-            }
-        };
-        if !tokio::fs::try_exists(&path).await.unwrap_or(false) {
+        let owner = crate::configuration::ConfigurationOwner::shared(&self.root).ok()?;
+        let snapshot = owner
+            .read(
+                crate::configuration::ConfigurationResource::AircraftBindings {
+                    resource_key: aircraft_id.into(),
+                },
+            )
+            .ok()?;
+        if snapshot.defaults {
             return None;
         }
-        match tokio::fs::read_to_string(&path).await {
-            Ok(content) => match serde_json::from_str(&content) {
-                Ok(bindings) => Some(bindings),
-                Err(e) => {
-                    log::warn!(
-                        "[AircraftPttStore] Failed to parse bindings for {aircraft_id} at {}: {e}",
-                        path.display()
-                    );
-                    None
-                }
-            },
-            Err(e) => {
-                log::warn!(
-                    "[AircraftPttStore] Failed to read bindings for {aircraft_id} at {}: {e}",
-                    path.display()
-                );
-                None
-            }
+        match snapshot.document {
+            crate::configuration::ConfigurationDocument::AircraftBindings(b) => Some(b),
+            _ => None,
         }
     }
 
-    /// Save bindings for the given aircraft to disk.
-    ///
-    /// Creates parent directories as needed.
-    pub async fn save_bindings(
+    #[cfg(test)]
+    async fn save_bindings(
         &self,
         aircraft_id: &str,
         bindings: &HashMap<PttTxSlot, PttBindingConfig>,
     ) -> Result<(), RuntimeError> {
-        let _guard = self.io_guard.lock().await;
-        let path = self.bindings_path(aircraft_id)?;
-        if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent)
-                .await
-                .map_err(|source| SettingsError::Io {
-                    path: parent.to_path_buf(),
-                    source,
-                })?;
+        let owner = crate::configuration::ConfigurationOwner::shared(&self.root)
+            .map_err(|e| e.settings())?;
+        let snapshot = owner
+            .read(
+                crate::configuration::ConfigurationResource::AircraftBindings {
+                    resource_key: aircraft_id.into(),
+                },
+            )
+            .map_err(|e| e.settings())?;
+        let result = owner.update(crate::configuration::ConfigurationUpdate {
+            resource: snapshot.resource,
+            expected_revision: snapshot.revision,
+            document: crate::configuration::ConfigurationDocument::AircraftBindings(
+                bindings.clone(),
+            ),
+        });
+        if let Some(e) = result.error {
+            return Err(e.settings().into());
         }
-        let content = serde_json::to_string_pretty(bindings)
-            .map_err(|source| SettingsError::Serialize { source })?;
-        tokio::fs::write(&path, content)
-            .await
-            .map_err(|source| SettingsError::Io { path, source })?;
         Ok(())
     }
 
-    /// Load bindings for the given aircraft. If no file exists, seeds from
-    /// `current_bindings` (one-time migration) and returns them.
+    /// Absence alone permits initialization. Unreadable or corrupt data is never
+    /// treated as an empty store, and revision admission protects a racing editor.
     pub async fn load_or_seed(
         &self,
         aircraft_id: &str,
         current_bindings: &HashMap<PttTxSlot, PttBindingConfig>,
     ) -> HashMap<PttTxSlot, PttBindingConfig> {
-        // load_bindings acquires the io_guard internally; call it without holding it
-        if let Some(loaded) = self.load_bindings(aircraft_id).await {
-            return loaded;
+        let _guard = self.io_guard.lock().await;
+        let result = (|| {
+            let owner = crate::configuration::ConfigurationOwner::shared(&self.root)?;
+            let snapshot = owner.read(
+                crate::configuration::ConfigurationResource::AircraftBindings {
+                    resource_key: aircraft_id.into(),
+                },
+            )?;
+            if !snapshot.defaults {
+                if let crate::configuration::ConfigurationDocument::AircraftBindings(b) =
+                    snapshot.document
+                {
+                    return Ok(b);
+                }
+            }
+            let result = owner.update(crate::configuration::ConfigurationUpdate {
+                resource: snapshot.resource,
+                expected_revision: snapshot.revision,
+                document: crate::configuration::ConfigurationDocument::AircraftBindings(
+                    current_bindings.clone(),
+                ),
+            });
+            if let Some(e) = result.error {
+                return Err(e);
+            }
+            Ok(current_bindings.clone())
+        })();
+        match result {
+            Ok(b) => b,
+            Err(e) => {
+                log::warn!("aircraft configuration unavailable: {e}");
+                current_bindings.clone()
+            }
         }
-        log::info!(
-            "[AircraftPttStore] Seeding per-aircraft bindings for {aircraft_id} from global settings"
-        );
-        if let Err(e) = self.save_bindings(aircraft_id, current_bindings).await {
-            log::warn!("[AircraftPttStore] Failed to seed bindings for {aircraft_id}: {e}");
-        }
-        current_bindings.clone()
     }
 }
 
@@ -310,9 +322,9 @@ mod tests {
         let mut bindings = HashMap::new();
         bindings.insert(PttTxSlot::TX3, make_config("Warthog", 9));
 
-        store.save_bindings("FA-18C", &bindings).await.unwrap();
+        store.save_bindings("F-14", &bindings).await.unwrap();
 
-        let aircraft_dir = root.join("aircraft").join("FA-18C");
+        let aircraft_dir = root.join("aircraft").join("F-14");
         assert!(aircraft_dir.exists());
         assert!(aircraft_dir.join("ptt-bindings.json").exists());
     }

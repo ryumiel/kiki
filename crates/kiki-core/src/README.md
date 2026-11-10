@@ -9,6 +9,16 @@ logic, and the pure data-model pieces that other wrappers build on.
 Runtime services such as audio, PTT, bridge wiring, and desktop integration do
 not live here; those moved to `kiki-runtime` and `kiki-desktop`.
 
+## Configuration storage primitive
+
+[`configuration_storage.rs`](configuration_storage.rs) supplies the stable-root
+OS lock and protected same-directory atomic replacement used by the runtime
+configuration authority. It selects no resource/domain behavior. The lock file
+is never replaced or removed on release. Precommit errors preserve authoritative
+bytes; postreplacement directory durability diagnostics remain committed. Domain
+validation, revision tokens and application results belong to
+[`kiki-runtime`](../../kiki-runtime/README.md#configuration-authority).
+
 ## Public API / entry points
 
 - `IntentCatalog`, `RecipientClass`, and `RoutingCategory` in `intents/`

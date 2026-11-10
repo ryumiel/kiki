@@ -7,6 +7,7 @@ use tokio::sync::{broadcast, mpsc, Mutex as TokioMutex};
 
 /// Identifies which TX slot a PTT binding controls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 pub enum PttTxSlot {
     TX1,
     TX2,
@@ -133,6 +134,19 @@ impl PttHandler {
             }
         }
         self.notify_state_change();
+    }
+
+    /// Configuration application must never replace an actively transmitting binding.
+    pub fn try_apply_bindings(&self, bindings: HashMap<PttTxSlot, PttBinding>) -> bool {
+        {
+            let mut state = self.state.lock();
+            if state.active_channel.is_some() {
+                return false;
+            }
+            state.bindings = bindings;
+        }
+        self.notify_state_change();
+        true
     }
 
     /// Get the binding for a specific channel.

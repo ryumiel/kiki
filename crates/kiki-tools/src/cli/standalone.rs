@@ -1,11 +1,12 @@
 use clap::Subcommand;
 use kiki_core::config_registry::{
-    all_keys, dot_key_to_env_var, find_key, mask_secret, validate_value, ConfigFile, NetworkConfig,
+    all_keys, dot_key_to_env_var, find_key, validate_value, ConfigFile, NetworkConfig,
 };
 use kiki_core::dotenv;
 use kiki_core::paths::AppPaths;
 use kiki_dcs::dcs_bios::replay::{CapturedMessage, ReplayHarness};
-use kiki_runtime::settings::{get_settings_from, save_settings_to};
+use kiki_runtime::configuration::*;
+use kiki_runtime::settings::get_settings_from;
 use kiki_runtime::settings_accessor::{get_field, set_field};
 use std::fs;
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
@@ -25,6 +26,9 @@ pub enum ConfigAction {
     },
     /// Set a config value
     Set {
+        /// Mutate only with exclusive offline ownership; never starts DCS.
+        #[arg(long)]
+        offline: bool,
         /// Config key in dot notation (e.g., xai.api-key)
         key: String,
         /// Value to set
@@ -84,7 +88,11 @@ pub fn run_config(action: ConfigAction) -> Result<(), CliError> {
 
     match action {
         ConfigAction::Get { key } => config_get(&paths, &key),
-        ConfigAction::Set { key, value } => config_set(&paths, &key, &value),
+        ConfigAction::Set {
+            key,
+            value,
+            offline,
+        } => config_set(&paths, &key, &value, offline),
         ConfigAction::List => config_list(&paths),
     }
 }
@@ -113,7 +121,11 @@ fn config_get(paths: &AppPaths, key: &str) -> Result<(), CliError> {
 
     match value {
         Some(v) => {
-            let display = mask_secret(key, &v).unwrap_or(v);
+            let display = if config_key.secret {
+                "(configured)".to_string()
+            } else {
+                v
+            };
             println!("{}", display);
         }
         None => println!("(not set)"),
@@ -121,31 +133,41 @@ fn config_get(paths: &AppPaths, key: &str) -> Result<(), CliError> {
     Ok(())
 }
 
-fn config_set(paths: &AppPaths, key: &str, value: &str) -> Result<(), CliError> {
+fn config_set(paths: &AppPaths, key: &str, value: &str, offline: bool) -> Result<(), CliError> {
     let config_key = find_key(key).ok_or_else(|| CliError::UnknownConfigKey {
         key: key.to_string(),
     })?;
     validate_value(key, value)?;
 
-    match config_key.file {
-        ConfigFile::Env => {
-            let env_var = dot_key_to_env_var(key).ok_or_else(|| CliError::MissingEnvMapping {
-                key: key.to_string(),
-            })?;
-            let env_path = paths.env_file();
-            dotenv::set_env_value(&env_path, env_var, value).map_err(|source| {
-                CliError::EnvWrite {
-                    path: env_path,
-                    source,
-                }
-            })?;
+    if !offline {
+        return Err(ConfigurationError{code:"unavailable: live configuration requires the Integration owner adapter; select --offline only when stopped".into()}.settings().into());
+    }
+    let owner = ConfigurationOwner::open(&paths.root).map_err(|e| e.settings())?;
+    let resource = if config_key.file == ConfigFile::Settings {
+        ConfigurationResource::RuntimeSettings
+    } else {
+        ConfigurationResource::RuntimeEnvironment
+    };
+    let snapshot = owner.read(resource).map_err(|e| e.settings())?;
+    let result = if config_key.secret {
+        owner.credential(key, snapshot.revision, Some(value))
+    } else {
+        let mut document = snapshot.document;
+        match &mut document {
+            ConfigurationDocument::RuntimeSettings(settings) => set_field(settings, key, value)?,
+            ConfigurationDocument::RuntimeEnvironment(values) => {
+                values.insert(key.into(), Some(value.into()));
+            }
+            _ => unreachable!(),
         }
-        ConfigFile::Settings => {
-            let settings_path = paths.settings_file();
-            let mut settings = get_settings_from(&settings_path)?;
-            set_field(&mut settings, key, value)?;
-            save_settings_to(settings, &settings_path)?;
-        }
+        owner.update(ConfigurationUpdate {
+            resource: snapshot.resource,
+            expected_revision: snapshot.revision,
+            document,
+        })
+    };
+    if let Some(error) = result.error {
+        return Err(error.settings().into());
     }
 
     println!("Set {} successfully", key);
@@ -191,7 +213,8 @@ fn config_list(paths: &AppPaths) -> Result<(), CliError> {
         };
 
         let display_value = match value {
-            Some(v) => mask_secret(config_key.key, &v).unwrap_or(v),
+            Some(_) if config_key.secret => "(configured)".into(),
+            Some(v) => v,
             None => "(not set)".to_string(),
         };
 
@@ -402,6 +425,26 @@ fn probe_dcs_bios() -> String {
         }
         Err(err) => format!("probe not available ({})", err),
     }
+}
+
+#[cfg(test)]
+fn save_settings_to(
+    settings: kiki_runtime::settings::Settings,
+    path: &std::path::Path,
+) -> Result<(), kiki_runtime::SettingsError> {
+    let root = path.parent().unwrap().parent().unwrap();
+    let owner = ConfigurationOwner::shared(root).map_err(|e| e.settings())?;
+    let snapshot = owner
+        .read(ConfigurationResource::RuntimeSettings)
+        .map_err(|e| e.settings())?;
+    let mut settings = settings;
+    settings.version = 3;
+    let result = owner.update(ConfigurationUpdate {
+        resource: snapshot.resource,
+        expected_revision: snapshot.revision,
+        document: ConfigurationDocument::RuntimeSettings(Box::new(settings)),
+    });
+    result.error.map_or(Ok(()), |e| Err(e.settings()))
 }
 
 #[cfg(test)]

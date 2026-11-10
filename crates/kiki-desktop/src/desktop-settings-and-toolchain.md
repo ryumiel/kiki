@@ -28,16 +28,17 @@ environment explicitly.
    3. Platform fallback: `%APPDATA%/Kiki/` on Windows, `~/.local/share/kiki` on Linux
    4. Errors fall back gracefully with a descriptive message
 
-   Legacy path (`%APPDATA%/kiki/settings.json`) is auto-migrated to the new canonical path
-   (`%APPDATA%/Kiki/config/settings.json`) on first read. `AppMode` variants: `Dev`, `Installed`,
-   `Custom(PathBuf)`.
+   Reads do not migrate legacy paths. General migration/recovery uses the
+   [application configuration authority](../../../docs/specs/application-roles-and-lifecycle.md#app-02--one-configuration-authority).
+   `AppMode` variants are `Dev`, `Installed`, and `Custom(PathBuf)`.
 
-4. **Settings are split: `.env` for API keys, `settings.json` for preferences.**
-   `crates/kiki-core/src/dotenv.rs` handles `.env` read/write with comment preservation. The
-   desktop `save_settings` command in `crates/kiki-desktop/src/settings.rs` calls
-   `AppPaths::resolve().ensure_dirs()` before writing to guarantee all directories exist. The
-   Rust `Settings` struct uses manual `Default` impls for non-zero defaults (e.g., `volume: 1.0`,
-   `enabled: true`).
+4. **All settings writers use one runtime owner.**
+   `configuration_read/update` and credential commands delegate to
+   `kiki-runtime::configuration::ConfigurationOwner`; audio/PTT shortcuts,
+   automatic aircraft persistence and explicit offline CLI share its revision
+   admission and atomic commit. A save is not application success. The static
+   settings module uses generated types and injected host adapters; unsupported
+   temporary actions remain disabled until isolated leases are bound.
 
 5. **Tauri commands follow the `State<'_, T>` access pattern.**
    All Tauri commands that access shared state use `State<'_, T>` parameters. Commands are

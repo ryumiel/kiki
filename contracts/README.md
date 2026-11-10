@@ -27,10 +27,20 @@ ClientSnapshot shape. The worker does not yet publish them. The
 owns ordering, source replacement and invalidation semantics; these DTOs do not
 change the Rio protocol or authorize media.
 
+`crates/kiki-runtime/src/configuration.rs` owns configuration resource, snapshot,
+update, commit, per-field application and credential-status DTOs. Its Settings
+and PTT dependencies remain owned by runtime settings/PTT types. The optional
+runtime `typegen` feature exports these actual types through the desktop ts-rs
+roots into `desktop/src/contracts/`; UI adapters do not maintain parallel field
+interfaces. Storage generation metadata is private to the runtime codec and is
+excluded from domain documents. Configuration commit fields carry detailed native
+application state; the administration envelope's commit is its conservative
+summary, with detail carried in the configuration state projection.
+
 ### Consumer-facing data contracts
 
 [`integration-admin.schema.json`](integration-admin.schema.json) owns the intended
-v1 administration envelope; [`integration-admin-profile.json`](integration-admin-profile.json)
+v1 administration envelope, including conditionally required aircraft `resource_key`; [`integration-admin-profile.json`](integration-admin-profile.json)
 owns transport selection, version and finite operational budgets. This is an
 approved baseline, not an implemented endpoint. Domain resource payloads remain
 subject to their existing typed owners; the schema owns envelopes only. There

@@ -87,7 +87,12 @@ export const useFlightStore = create<FlightState>((set) => ({
       await pttApi.setPttBinding(channel, binding);
     } catch (e) {
       console.error("Failed to persist captured PTT binding:", e);
-      showToast("error", "Failed to persist captured PTT binding");
+      showToast(
+        "error",
+        e instanceof Error
+          ? e.message
+          : "PTT configuration outcome unavailable",
+      );
     }
   },
 

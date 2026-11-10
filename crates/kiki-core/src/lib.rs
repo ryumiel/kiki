@@ -6,6 +6,7 @@ pub mod cockpit_metadata;
 pub mod cockpit_query;
 pub mod comms;
 pub mod config_registry;
+pub mod configuration_storage;
 pub mod context;
 pub mod context_v2;
 pub mod contracts;
