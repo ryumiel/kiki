@@ -166,11 +166,18 @@ fn config_set(paths: &AppPaths, key: &str, value: &str, offline: bool) -> Result
             document,
         })
     };
+    if result.status == "committed" {
+        let application = match result.application {
+            ConfigurationApplication::Applied => "applied",
+            ConfigurationApplication::RestartRequired => "restart_required",
+            ConfigurationApplication::ApplyFailed => "apply_failed",
+            ConfigurationApplication::NotApplicable => "not_applicable",
+        };
+        println!("Saved {key}; application: {application}");
+    }
     if let Some(error) = result.error {
         return Err(error.settings().into());
     }
-
-    println!("Set {} successfully", key);
     Ok(())
 }
 

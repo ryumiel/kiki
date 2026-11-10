@@ -26,7 +26,10 @@ It rejects a live owner, stale/invalid resource or failed persistence. A plain
 it reports unavailable and never falls back to direct writes. `config get/list`
 show secret presence only, not values or masked fragments. See
 [configuration semantics](../../docs/specs/application-roles-and-lifecycle.md#app-02--one-configuration-authority)
-for application/restart results and aircraft-format downgrade limits.
+for application/restart results and aircraft-format downgrade limits. The CLI
+prints saved status separately from application/restart state.
+`cargo test -p kiki-tools --test configuration_owner` exercises the actual CLI
+process, exclusive offline admission and refusal to bypass a live owner.
 
 ## Library Modules
 
