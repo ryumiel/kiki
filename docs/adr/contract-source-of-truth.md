@@ -32,10 +32,16 @@ enums (`FlightPhase`, `PowerState`) and JSON-Schema types
 2. JSON Schema in `contracts/` remains authoritative for data- or
    config-originated types — intents, checklists, capability streams,
    SSE telemetry frames, unified state.
-3. ts-rs derives live only in `kiki-desktop`. Not in `kiki-core`,
-   `kiki-api`, or `kiki-runtime`. Other crates that need to reference
-   a type that crosses the IPC boundary expose it via re-export from
-   a facade (e.g., `kiki-runtime` re-exports `kiki-api` types).
+3. ts-rs derives normally live in `kiki-desktop`, with one bounded
+   exception for the runtime-owned settings, PTT configuration and
+   configuration-owner DTOs used by the shared settings module.
+   Those types derive behind `kiki-runtime`'s optional `typegen`
+   feature; desktop owns their export-root registration and generation.
+   The native Rust domain types remain authoritative for those settings
+   documents. The registered administration JSON Schema remains
+   authoritative for its wire envelopes. This exception does not allow
+   ts-rs derives in `kiki-core` or `kiki-api`, or duplicate domain types
+   in a desktop facade.
 4. Cross-pipeline references use `#[ts(type = "…")]` with strings
    that match the TypeScript identifier produced by the JSON-Schema
    pipeline exactly. Renames in `contracts/*.schema.json` require
