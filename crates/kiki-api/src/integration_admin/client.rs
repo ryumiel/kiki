@@ -283,13 +283,13 @@ impl Coordinator {
                             }
                             let id = frame["request_id"]
                                 .as_str()
-                                .ok_or(AdminError::InvalidFrame)?;
+                                .ok_or(AdminError::InvalidFrame)?.to_owned();
                             if id == "subscribe" && frame["type"] == "error" {
                                 return Err(AdminError::Rejected(
                                     frame["code"].as_str().unwrap_or("unavailable").into(),
                                 ));
                             }
-                            if self.snapshot_id.as_deref() == Some(id) {
+                            if self.snapshot_id.as_deref() == Some(id.as_str()) {
                                 self.snapshot_id = None;
                                 self.refresh_at = None;
                                 if frame["type"] != "snapshot_reply" {
@@ -328,7 +328,7 @@ impl Coordinator {
                                         .send_modify(|s| s.status = ObservationStatus::Current);
                                     self.refreshes = 0;
                                 }
-                            } else if let Some(pending) = self.pending.remove(id) {
+                            } else if let Some(pending) = self.pending.get(&id) {
                                 if frame["type"]=="ack" && frame["operation"]!=pending.kind {return Err(AdminError::InvalidFrame);}
                             let result = if frame["type"] == "error" {
                                     if pending.mutation && frame["code"] == "unavailable" {
@@ -346,6 +346,10 @@ impl Coordinator {
                                 } else {
                                     return Err(AdminError::InvalidFrame);
                                 };
+                                // Only release correlation after all semantic checks.
+                                // Rejection above leaves it for attachment retirement,
+                                // which must classify an admitted mutation as unknown.
+                                let pending=self.pending.remove(&id).ok_or(AdminError::InvalidFrame)?;
                                 let _ = pending.reply.send(result);
                             }
                             // Timed-out correlation IDs are retired. Replies cannot update state.

@@ -106,9 +106,14 @@ mod peer {
                         if self.mode=="outbound_overflow" {
                             for n in 0..300 {self.projections.publish("devices",Some("substitute-runtime".into()),json!({"count":n}).as_object().unwrap().clone())?;}
                         } else {
-                            let runtime=if self.mode=="runtime_replacement"||self.mode=="old_callback" {"replacement-runtime"}else{"substitute-runtime"};
+                            let runtime=if self.mode=="runtime_replacement"||self.mode=="old_callback"||self.mode=="multi_domain_restart" {"replacement-runtime"}else{"substitute-runtime"};
                             self.projections.publish("devices",Some(runtime.into()),json!({"count":count}).as_object().unwrap().clone())?;
                         }
+                        if self.mode=="multi_domain_restart" && count>1 {
+                            self.projections.publish("other",Some("replacement-runtime".into()),json!({"count":count}).as_object().unwrap().clone())?;
+                        }
+                        if self.mode=="wrong_ack" {return Ok(DomainReply::new("ack",json!({"operation":"quit"}).as_object().unwrap().clone()));}
+                        if self.mode=="wrong_family" {return Ok(DomainReply::new("history_reply",json!({"history":{"entries":[],"availability":"unknown","retained_from":null,"retained_to":null},"next_cursor":null}).as_object().unwrap().clone()));}
                         if self.mode=="old_callback" {
                             let owner=self.projections.clone();let root=self.root.clone();
                             tokio::spawn(async move {
@@ -143,6 +148,13 @@ mod peer {
             Some("substitute-runtime".into()),
             json!({"count":0}).as_object().unwrap().clone(),
         )?;
+        if mode == "multi_domain_restart" {
+            projections.publish(
+                "other",
+                Some("substitute-runtime".into()),
+                json!({"count":0}).as_object().unwrap().clone(),
+            )?;
+        }
         let owner = Arc::new(Devices {
             projections: projections.clone(),
             root: root.into(),

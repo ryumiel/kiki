@@ -451,3 +451,58 @@ async fn event_before_snapshot_capture_is_covered_by_owner_revision() {
         "true"
     );
 }
+
+#[tokio::test]
+async fn review_regression_runtime_retirement_invalidates_all_dependent_domains() {
+    let peer = Peer::new("multi_domain_restart").await;
+    let all = AdminClient::connect(
+        &peer.endpoint(),
+        "test-target",
+        &peer.credential(),
+        vec!["devices".into(), "other".into()],
+    )
+    .await
+    .unwrap();
+    let only = AdminClient::connect(
+        &peer.endpoint(),
+        "test-target",
+        &peer.credential(),
+        vec!["other".into()],
+    )
+    .await
+    .unwrap();
+    status(&all, ObservationStatus::Current).await;
+    status(&only, ObservationStatus::Current).await;
+    all.request("show", json!({})).await.unwrap();
+    sleep(Duration::from_millis(350)).await;
+    assert_eq!((all.observation().borrow().status==ObservationStatus::Current,only.observation().borrow().status==ObservationStatus::Current),(false,false),"neither complete hydration nor a subset subscription may claim retired runtime data is current");
+    all.request("show", json!({})).await.unwrap();
+    for client in [&all, &only] {
+        let fresh = status(client, ObservationStatus::Current).await;
+        assert_eq!(
+            fresh.projections["other"].runtime_instance_id.as_deref(),
+            Some("replacement-runtime")
+        );
+        assert_eq!(fresh.projections["other"].state["count"], 2);
+    }
+}
+async fn rejected_mutation_response(mode: &str) {
+    let peer = Peer::new(mode).await;
+    let client = peer.client().await;
+    status(&client, ObservationStatus::Current).await;
+    let result = client.request("show", json!({})).await;
+    assert!(
+        matches!(result, Err(AdminError::OutcomeUnknown)),
+        "effect must remain unknown after semantically invalid response: {result:?}"
+    );
+    assert_eq!(fs::read_to_string(peer.root.join("effects")).unwrap(), "1");
+    status(&client, ObservationStatus::Unavailable).await;
+}
+#[tokio::test]
+async fn review_regression_wrong_ack_preserves_unknown_mutation() {
+    rejected_mutation_response("wrong_ack").await;
+}
+#[tokio::test]
+async fn review_regression_wrong_reply_family_preserves_unknown_mutation() {
+    rejected_mutation_response("wrong_family").await;
+}

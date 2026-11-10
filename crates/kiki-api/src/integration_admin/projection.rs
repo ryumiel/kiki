@@ -29,6 +29,7 @@ struct Domain {
     runtime: Option<String>,
     revision: u32,
     state: serde_json::Map<String, Value>,
+    available: bool,
 }
 struct State {
     domains: BTreeMap<String, Domain>,
@@ -89,6 +90,7 @@ impl ProjectionOwner {
             runtime,
             revision,
             state,
+            available: true,
         };
         let probe = projection(
             domain,
@@ -116,14 +118,35 @@ impl ProjectionOwner {
             .filter(|r| Some(r) != next.runtime.as_ref())
         {
             // Bound epoch bookkeeping: exhaustion retires this owner instead of allowing forgotten callbacks.
-            if owner.retired_runtimes.len() >= 256 {
+            if !owner.retired_runtimes.contains(&previous) && owner.retired_runtimes.len() >= 256 {
                 owner.retired = true;
                 for subscriber in owner.subscribers.iter().filter_map(Weak::upgrade) {
                     subscriber.retire();
                 }
                 return Err(AdminError::Unavailable);
             }
-            owner.retired_runtimes.insert(previous);
+            if owner.retired_runtimes.insert(previous.clone()) {
+                // Retire the whole runtime epoch atomically, including domains not
+                // subscribed by the publisher that first observed replacement.
+                let retired: Vec<String> = owner
+                    .domains
+                    .iter_mut()
+                    .filter_map(|(name, domain)| {
+                        if domain.runtime.as_ref() == Some(&previous) {
+                            domain.available = false;
+                            Some(name.clone())
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                owner.subscribers.retain(|weak| {
+                    if let Some(queue)=weak.upgrade() {
+                        for name in &retired {queue.push(json!({"type":"invalidated","identity":queue.identity,"domain":name}));}
+                        true
+                    }else {false}
+                });
+            }
         }
         owner.domains.insert(domain.into(), next.clone());
         owner.subscribers.retain(|weak| {
@@ -180,6 +203,7 @@ impl ProjectionOwner {
                 owner
                     .domains
                     .get(name)
+                    .filter(|d| d.available)
                     .map(|d| projection(name, d, identity))
                     .ok_or(AdminError::Unavailable)
             })
