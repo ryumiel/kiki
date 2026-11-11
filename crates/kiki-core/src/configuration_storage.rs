@@ -22,6 +22,22 @@ pub enum RecoveryResource<'a> {
     Aircraft(&'a str),
 }
 
+impl RecoveryResource<'_> {
+    fn relative_path(self) -> Result<PathBuf, StorageError> {
+        Ok(match self {
+            Self::Settings => PathBuf::from("config/settings.legacy-recovery.json"),
+            Self::Aircraft(id) => {
+                if crate::aircraft::AircraftDefinition::load_by_id(id).is_none_or(|d| d.id != id) {
+                    return Err(StorageError::UnsafePath);
+                }
+                PathBuf::from("aircraft")
+                    .join(id)
+                    .join("ptt-bindings.legacy-recovery.json")
+            }
+        })
+    }
+}
+
 /// The lock file is stable, independent of replaced resource inodes, and never
 /// removed on release. Holding this value, not a PID or path, proves custody.
 #[derive(Debug)]
@@ -89,8 +105,13 @@ fn guarded_path(root: &Path, relative: &Path) -> Result<PathBuf, StorageError> {
 }
 
 fn read_regular(root: &Path, relative: &Path) -> Result<Option<Vec<u8>>, StorageError> {
-    let path = guarded_path(root, relative)?;
-    match fs::symlink_metadata(&path) {
+    open_regular(&guarded_path(root, relative)?)?
+        .map(read_bytes)
+        .transpose()
+}
+
+fn open_regular(path: &Path) -> Result<Option<File>, StorageError> {
+    match fs::symlink_metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(StorageError::Io(e)),
         Ok(m) if !m.is_file() || m.file_type().is_symlink() => {
@@ -98,13 +119,38 @@ fn read_regular(root: &Path, relative: &Path) -> Result<Option<Vec<u8>>, Storage
         }
         Ok(_) => (),
     }
-    let mut file = File::open(&path).map_err(StorageError::Io)?;
+    let file = File::open(path).map_err(StorageError::Io)?;
     if !file.metadata().map_err(StorageError::Io)?.is_file() {
         return Err(StorageError::UnsafePath);
     }
+    Ok(Some(file))
+}
+
+fn read_bytes(mut file: File) -> Result<Vec<u8>, StorageError> {
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).map_err(StorageError::Io)?;
-    Ok(Some(bytes))
+    Ok(bytes)
+}
+
+fn open_private_recovery(path: &Path) -> Result<Option<File>, StorageError> {
+    let Some(file) = open_regular(path)? else {
+        return Ok(None);
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if file
+            .metadata()
+            .map_err(StorageError::Io)?
+            .permissions()
+            .mode()
+            & 0o077
+            != 0
+        {
+            return Err(StorageError::UnsafePath);
+        }
+    }
+    Ok(Some(file))
 }
 
 impl ExclusiveConfigurationRoot {
@@ -245,43 +291,29 @@ impl ExclusiveConfigurationRoot {
         Ok(())
     }
 
+    /// Read an existing recovery file through the same guards as a retention retry.
+    pub fn read_legacy_recovery(
+        &self,
+        resource: RecoveryResource<'_>,
+    ) -> Result<Option<Vec<u8>>, StorageError> {
+        open_private_recovery(&self.path(&resource.relative_path()?)?)?
+            .map(read_bytes)
+            .transpose()
+    }
+
     /// Publish classified nonsecret bytes without replacing any existing evidence.
     pub fn retain_legacy(
         &self,
         resource: RecoveryResource<'_>,
         bytes: &[u8],
     ) -> Result<(), StorageError> {
-        let relative = match resource {
-            RecoveryResource::Settings => PathBuf::from("config/settings.legacy-recovery.json"),
-            RecoveryResource::Aircraft(id) => {
-                if crate::aircraft::AircraftDefinition::load_by_id(id).is_none_or(|d| d.id != id) {
-                    return Err(StorageError::UnsafePath);
-                }
-                PathBuf::from("aircraft")
-                    .join(id)
-                    .join("ptt-bindings.legacy-recovery.json")
-            }
-        };
+        let relative = resource.relative_path()?;
         let path = self.path(&relative)?;
         let parent = path.parent().ok_or(StorageError::UnsafePath)?;
         // The authoritative legacy input already exists, so its parent must exist.
         let check_existing = || -> Result<(), StorageError> {
-            protection::validate_existing(&path)?;
-            let meta = fs::symlink_metadata(&path).map_err(StorageError::Io)?;
-            if !meta.is_file() || meta.file_type().is_symlink() {
-                return Err(StorageError::UnsafePath);
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if meta.permissions().mode() & 0o077 != 0 {
-                    return Err(StorageError::UnsafePath);
-                }
-            }
-            let mut file = File::open(&path).map_err(StorageError::Io)?;
-            if !file.metadata().map_err(StorageError::Io)?.is_file() {
-                return Err(StorageError::UnsafePath);
-            }
+            let mut file =
+                open_private_recovery(&self.path(&relative)?)?.ok_or(StorageError::UnsafePath)?;
             let mut retained = Vec::new();
             file.read_to_end(&mut retained).map_err(StorageError::Io)?;
             if retained != bytes {

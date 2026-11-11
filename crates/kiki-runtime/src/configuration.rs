@@ -261,7 +261,7 @@ struct LegacyBinding {
     key: String,
 }
 
-fn validate_raw_settings_numbers(value: &Value) -> Result<(), ConfigurationError> {
+fn validate_raw_settings_numbers(value: &Value, current: bool) -> Result<(), ConfigurationError> {
     let invalid = || ConfigurationError::new("invalid_request");
     for (path, key) in [
         ("/audio/input_volume", "audio.input-volume"),
@@ -289,7 +289,21 @@ fn validate_raw_settings_numbers(value: &Value) -> Result<(), ConfigurationError
     ] {
         if let Some(v) = value.pointer(path) {
             let n = v.as_number().ok_or_else(invalid)?;
-            config_registry::validate_value(key, &n.to_string()).map_err(|_| invalid())?;
+            // The current writer widens the DTO's f32 offset to f64 when it
+            // builds JSON. Preserve the exact canonical representation at each bound.
+            let canonical_offset = current
+                && key == "vr.cylinder-vertical-offset"
+                && config_registry::find_key(key).is_some_and(|field| {
+                    let config_registry::FieldSpec::Float { min, max } = field.spec else {
+                        return false;
+                    };
+                    [min, max]
+                        .into_iter()
+                        .any(|bound| n.as_f64() == Some(f64::from(bound as f32)))
+                });
+            if !canonical_offset {
+                config_registry::validate_value(key, &n.to_string()).map_err(|_| invalid())?;
+            }
         }
     }
     for (path, max, exclusive) in [
@@ -335,10 +349,6 @@ fn classify_settings(
             .filter(|n| (1..=3).contains(n))
             .ok_or_else(invalid)?,
     };
-    if version == 3 {
-        let (doc, _) = decode(&ConfigurationResource::RuntimeSettings, Some(bytes))?;
-        return Ok((doc, false, false));
-    }
     let audio = object
         .get_mut("audio")
         .and_then(Value::as_object_mut)
@@ -348,6 +358,11 @@ fn classify_settings(
     }
     if let Some(v) = audio.remove("agent_volume") {
         audio.insert("rio_volume".into(), v);
+    }
+    if version == 3 {
+        validate_raw_settings_numbers(&value, true)?;
+        let (doc, _) = decode(&ConfigurationResource::RuntimeSettings, Some(bytes))?;
+        return Ok((doc, false, false));
     }
     let ptt = object
         .get_mut("ptt")
@@ -420,7 +435,7 @@ fn classify_settings(
     }
     ptt.insert("bindings".into(), serde_json::json!({}));
     object.insert("version".into(), 3.into());
-    validate_raw_settings_numbers(&value)?;
+    validate_raw_settings_numbers(&value, false)?;
     let settings: Settings = serde_json::from_value(value.clone()).map_err(|_| invalid())?;
     let doc = ConfigurationDocument::RuntimeSettings(Box::new(settings));
     reject_unknown(&value, &document_value(&doc))?;
@@ -531,6 +546,53 @@ impl ConfigurationOwner {
             .map_err(|_| ConfigurationError::new("unavailable"))?;
         Self::shared(&paths.root)
     }
+    fn migration_recovery(
+        resource: &ConfigurationResource,
+    ) -> Option<(RecoveryResource<'_>, String)> {
+        match resource {
+            ConfigurationResource::RuntimeSettings => Some((
+                RecoveryResource::Settings,
+                "config/settings.legacy-recovery.json".into(),
+            )),
+            ConfigurationResource::AircraftBindings { resource_key } => Some((
+                RecoveryResource::Aircraft(resource_key),
+                format!("aircraft/{resource_key}/ptt-bindings.legacy-recovery.json"),
+            )),
+            ConfigurationResource::RuntimeEnvironment => None,
+        }
+    }
+
+    fn validate_consumed_recovery(
+        &self,
+        report: &mut MigrationResourceReport,
+    ) -> Result<(), ConfigurationError> {
+        let Some((selector, location)) = Self::migration_recovery(&report.resource) else {
+            return Ok(());
+        };
+        let recovery = self.storage.read_legacy_recovery(selector);
+        if matches!(recovery, Ok(None)) {
+            return Ok(());
+        }
+        report.recovery_location = Some(location);
+        let required = || ConfigurationError::new("recovery_required");
+        let bytes = recovery.map_err(|_| required())?.ok_or_else(required)?;
+        let valid_older = match &report.resource {
+            ConfigurationResource::RuntimeSettings => {
+                classify_settings(&bytes).is_ok_and(|(_, legacy, _)| legacy)
+            }
+            ConfigurationResource::AircraftBindings { .. } => {
+                strict_json(&bytes).is_ok_and(|value| value.get("format_version").is_none())
+                    && decode(&report.resource, Some(&bytes)).is_ok()
+            }
+            ConfigurationResource::RuntimeEnvironment => unreachable!(),
+        };
+        if valid_older {
+            Ok(())
+        } else {
+            Err(required())
+        }
+    }
+
     /// Validate the fixed inventory first, then independently commit recognized legacy resources.
     pub fn prepare_migration(&self) -> MigrationReport {
         let _admission = self.admission.lock();
@@ -583,13 +645,20 @@ impl ConfigurationOwner {
                             return Ok(None);
                         }
                     };
+                    if !migrate {
+                        self.validate_consumed_recovery(&mut report)?;
+                    }
                     Ok(migrate.then_some((bytes, document, rebind)))
                 });
             match parsed {
                 Ok(candidate) => candidates.push((report, candidate)),
-                Err(_) => {
+                Err(error) => {
                     report.status = "blocked".into();
-                    report.code = Some("invalid_resource".into());
+                    report.code = Some(if error.code == "recovery_required" {
+                        error.code
+                    } else {
+                        "invalid_resource".into()
+                    });
                     candidates.push((report, None));
                 }
             }
@@ -599,19 +668,9 @@ impl ConfigurationOwner {
                 continue;
             };
             let relative = Self::relative(&report.resource).expect("validated resource");
-            let selector = match &report.resource {
-                ConfigurationResource::RuntimeSettings => {
-                    report.recovery_location = Some("config/settings.legacy-recovery.json".into());
-                    RecoveryResource::Settings
-                }
-                ConfigurationResource::AircraftBindings { resource_key } => {
-                    report.recovery_location = Some(format!(
-                        "aircraft/{resource_key}/ptt-bindings.legacy-recovery.json"
-                    ));
-                    RecoveryResource::Aircraft(resource_key)
-                }
-                ConfigurationResource::RuntimeEnvironment => unreachable!(),
-            };
+            let (selector, location) =
+                Self::migration_recovery(&report.resource).expect("migration resource");
+            report.recovery_location = Some(location);
             let mut state = self.state.lock();
             let prepared = encode(&report.resource, document, Some(original), None);
             let result = prepared.and_then(|bytes| {
@@ -1351,13 +1410,6 @@ fn validate(
             if s.version != 3 {
                 return Err(invalid());
             }
-            validate(
-                &ConfigurationResource::AircraftBindings {
-                    resource_key: String::new(),
-                },
-                &ConfigurationDocument::AircraftBindings(s.ptt.bindings.clone()),
-                None,
-            )?;
             for key in config_registry::all_keys()
                 .iter()
                 .filter(|k| k.file == config_registry::ConfigFile::Settings)
@@ -1584,6 +1636,103 @@ fn changed_fields(old: &ConfigurationDocument, new: &ConfigurationDocument) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn v3_inspection_rejects_raw_out_of_range_value() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let config = root.join("config");
+        std::fs::create_dir(&config).unwrap();
+        let mut value = serde_json::to_value(Settings {
+            version: 3,
+            ..Settings::default()
+        })
+        .unwrap();
+        value["audio"]["input_volume"] = serde_json::json!(1.00000001);
+        let bytes = serde_json::to_vec(&value).unwrap();
+        let path = config.join("settings.json");
+        std::fs::write(&path, &bytes).unwrap();
+
+        assert!(read_persisted_settings(&root).is_err());
+        let owner = ConfigurationOwner::open(&root).unwrap();
+        assert_eq!(owner.prepare_migration().resources[0].status, "blocked");
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+        assert!(!config.join("settings.legacy-recovery.json").exists());
+    }
+
+    #[test]
+    fn current_global_bindings_keep_existing_admission() {
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("config");
+        std::fs::create_dir(&config).unwrap();
+        let mut settings = Settings {
+            version: 3,
+            ..Settings::default()
+        };
+        settings.ptt.bindings.insert(
+            PttTxSlot::TX1,
+            PttBindingConfig {
+                device_uuid: None,
+                device_name: "joystick".into(),
+                button_code: 1,
+                display_name: "a".repeat(257),
+            },
+        );
+        std::fs::write(
+            config.join("settings.json"),
+            serde_json::to_vec(&settings).unwrap(),
+        )
+        .unwrap();
+        let owner = ConfigurationOwner::open(root.path()).unwrap();
+        assert_eq!(owner.prepare_migration().resources[0].status, "unchanged");
+        let snapshot = owner.read(ConfigurationResource::RuntimeSettings).unwrap();
+        assert_eq!(
+            edit(&owner, &snapshot, |s| s.audio.rio_volume = 0.5).status,
+            "committed"
+        );
+        let snapshot = owner.read(ConfigurationResource::RuntimeSettings).unwrap();
+        assert_eq!(
+            self::settings(&snapshot).ptt.bindings[&PttTxSlot::TX1].display_name,
+            settings.ptt.bindings[&PttTxSlot::TX1].display_name
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn current_authority_reports_malformed_recovery() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("config");
+        std::fs::create_dir(&config).unwrap();
+        let path = config.join("settings.json");
+        let recovery = config.join("settings.legacy-recovery.json");
+        let bytes = serde_json::to_vec(&Settings {
+            version: 3,
+            ..Settings::default()
+        })
+        .unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        std::fs::write(&recovery, b"{broken").unwrap();
+        std::fs::set_permissions(&recovery, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let owner = ConfigurationOwner::open(root.path()).unwrap();
+
+        let report = owner.prepare_migration();
+        let resource = &report.resources[0];
+        assert_eq!(resource.status, "blocked");
+        assert_eq!(resource.code.as_deref(), Some("recovery_required"));
+        assert_eq!(
+            resource.recovery_location.as_deref(),
+            Some("config/settings.legacy-recovery.json")
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(std::fs::read(&recovery).unwrap(), b"{broken");
+
+        let older = serde_json::to_vec(&legacy_fixture()).unwrap();
+        std::fs::write(&recovery, &older).unwrap();
+        assert_eq!(owner.prepare_migration().resources[0].status, "unchanged");
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+        assert_eq!(std::fs::read(recovery).unwrap(), older);
+    }
+
     #[cfg(unix)]
     #[test]
     fn mismatching_migration_readback_has_no_revision() {
@@ -2385,8 +2534,8 @@ mod tests {
             expected_revision: before.revision.clone(),
             document: before.document,
         });
-        assert_eq!(result.status, "rejected");
-        assert_eq!(
+        assert_eq!(result.status, "committed");
+        assert_ne!(
             owner
                 .read(ConfigurationResource::AircraftBindings {
                     resource_key: "F-14".into()
@@ -2395,7 +2544,12 @@ mod tests {
                 .revision,
             before.revision
         );
-        assert_eq!(std::fs::read(aircraft_path).unwrap(), aircraft_bytes);
+        let committed = strict_json(&std::fs::read(&aircraft_path).unwrap()).unwrap();
+        assert_eq!(committed["format_version"], 1);
+        assert_eq!(
+            std::fs::read(aircraft_path.with_extension("legacy-recovery.json")).unwrap(),
+            aircraft_bytes
+        );
     }
     fn legacy_fixture() -> serde_json::Value {
         serde_json::json!({"version":2,"settings_folder":null,"audio":{"input_device":"mic","output_device":"headset","input_volume":0.6,"output_volume":0.8},"ptt":{"enabled":true,"bindings":{"Radio1":{"device_uuid":"id","device_name":"stick","button_code":4,"display_name":"trigger"}}},"dcs":{"install_path":"dcs","saved_games_path":"saved","auto_detect":false},"services":{"auto_start":false,"start_on_boot":true}})
@@ -2870,21 +3024,13 @@ mod tests {
             expected_revision: read.revision,
             document: read.document,
         });
-        #[cfg(unix)]
-        {
-            assert_eq!(result.status, "committed");
-            assert_eq!(
-                std::fs::read(path.with_extension("legacy-recovery.json")).unwrap(),
-                b"{}"
-            );
-            let json: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-            assert_eq!(json["format_version"], 1);
-        }
-        #[cfg(not(unix))]
-        {
-            assert_eq!(result.status, "rejected");
-            assert_eq!(std::fs::read(&path).unwrap(), b"{}");
-        }
+        assert_eq!(result.status, "committed");
+        assert_eq!(
+            std::fs::read(path.with_extension("legacy-recovery.json")).unwrap(),
+            b"{}"
+        );
+        let json: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(json["format_version"], 1);
         for key in ["../F-14", "", "Unknown", "f-14"] {
             assert!(owner
                 .read(ConfigurationResource::AircraftBindings {

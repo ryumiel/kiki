@@ -71,10 +71,17 @@ The runtime [configuration owner](../../crates/kiki-runtime/src/configuration.rs
 and core [storage guard](../../crates/kiki-core/src/configuration_storage.rs)
 provide one process-lifetime root lock and serialized resource admission for both
 settings hosts, desktop shortcuts, automatic aircraft persistence, headless and
-explicit offline CLI. Reads do not migrate/copy files. UI adapters use an already
-active owner; observing a disconnected shell never creates a runtime owner.
-Actual local transport binding and general lifecycle/migration remain separate
-implementation obligations.
+explicit offline CLI. UI adapters use an already active owner. Observing a
+disconnected shell never creates a runtime owner. CLI settings inspection reads
+the guarded persisted file without acquiring writer custody. It can display
+recognized legacy settings in memory and labels defaults for an absent file.
+Invalid or unsafe persisted settings are unavailable.
+
+Reads never convert or copy files. The explicit owner preparation operation
+classifies the fixed settings, environment and catalog-recognized aircraft
+resources before making independent conversions. It reports each resource
+outcome. Product startup and local transport binding have separate admission
+requirements.
 
 A commit replaces values and a fresh generation together. Settings retain v3
 fields plus private `_kiki_configuration.generation`; aircraft files use a
@@ -86,12 +93,20 @@ first commit. Corrupt/newer/malformed input remains intact and blocks that
 resource's writes. Failed precommit leaves bytes/revision unchanged; diagnostics
 or application failure after replacement retain committed status.
 
-Legacy flat aircraft maps are recognized explicitly, and their original
-nonsecret bytes are retained in an exclusive `.legacy-recovery.json` sibling
-before conversion. **Downgrade is unsafe:** older binaries do not honor the root
-lock, cannot decode the envelope and may overwrite it as though it were absent.
-No environment/credential backup copy is retained. Broader migration and identity
-reconciliation must reuse this guard/codec rather than introduce another writer.
+Preparation keeps classified nonsecret settings and aircraft originals in
+`config/settings.legacy-recovery.json` and
+`aircraft/<id>/ptt-bindings.legacy-recovery.json` before replacing either
+authority file. Matching recovery permits retry once its durability is confirmed.
+Unsafe or invalid recovery requires explicit repair. Valid older recovery
+beside converted authority is retained without replay. The environment file
+stays in its existing custody without a backup copy.
+
+A committed migration reports its installed generation even if durability or
+readback could not be confirmed. A missing migration revision means a later
+successful read is needed to obtain an editor token. Incompatible old PTT
+bindings are retained in recovery and require rebinding. **Downgrade is
+unsafe.** Older binaries do not honor the root lock or decode the aircraft
+envelope and may overwrite it as though it were absent.
 
 Lane volume saves apply through the owned mixer. Bindings apply only to the
 matching active aircraft/global context while no transmission is active. Device,
@@ -108,9 +123,10 @@ one migration owner and recoverable retained input. Corrupt/newer unsupported
 settings remain intact and block affected writes rather than being overwritten
 with defaults. Recovery identifies the authoritative copy and handles superseded
 sensitive copies without intentional credential duplication or silent reader
-redirection. The implementing owner supplies the migration algorithm and detailed
-field inventory. A copied configuration root cannot silently impersonate another
-target; identity recovery is explicit.
+redirection. The configuration owner supplies the
+[supported field classifier](../../crates/kiki-runtime/src/configuration.rs).
+A copied configuration root cannot silently impersonate another target.
+Identity recovery is explicit.
 
 ### APP-04 — Independent lifetime
 
