@@ -122,6 +122,7 @@ pub enum NativeOwnedEffectRequest {
     Cleanup { token: String },
 }
 
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
 #[derive(Serialize, TS)]
 pub struct NativeOwnedEffectReservation {
     pub token: String,
