@@ -7,6 +7,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
+import type { NativeStateIdentity } from "../contracts/NativeStateIdentity";
 import type { ClientSnapshot } from "../core/deploymentApi";
 
 vi.mock("@ionic/react", () => import("./ionicMock"));
@@ -19,10 +20,60 @@ vi.stubGlobal(
 );
 
 const invoke = vi.hoisted(() => vi.fn());
-vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+let listener:
+  | ((event: { payload: { identity: NativeStateIdentity } }) => void)
+  | undefined;
+let identity: NativeStateIdentity | undefined;
+let generation = 0;
+let revision = 0;
 
-afterEach(() => {
+function invalidate() {
+  if (identity) listener?.({ payload: { identity } });
+}
+
+vi.mock("@tauri-apps/api/webviewWindow", () => ({
+  getCurrentWebviewWindow: () => ({ label: "main" }),
+}));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: async (event: string, handler: typeof listener) => {
+    if (event !== "native-state-dirty") throw new Error("unexpected event");
+    listener = handler;
+    return async () => {
+      listener = undefined;
+    };
+  },
+}));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: async (command: string, args?: Record<string, unknown>) => {
+    if (command === "subscribe_native_state") {
+      const id = String(++generation);
+      identity = {
+        target_id: "target",
+        worker_instance_id: "worker",
+        rio_attachment_id: "attachment",
+        connection_id: id,
+        subscription_id: id,
+      };
+      return { identity };
+    }
+    if (command === "unsubscribe_native_state") {
+      identity = undefined;
+      return;
+    }
+    if (command === "read_native_state") {
+      const source = identity;
+      const snapshot = await invoke(command, args);
+      return { identity: source, revision: ++revision, snapshot };
+    }
+    const result = await invoke(command, args);
+    if (command.startsWith("client_")) invalidate();
+    return result;
+  },
+}));
+
+afterEach(async () => {
   cleanup();
+  await new Promise((resolve) => setTimeout(resolve, 0));
   invoke.mockReset();
 });
 
@@ -77,7 +128,7 @@ describe("deployment composition", () => {
           ...bootstrap,
           config_path: "ios-client-only",
         });
-      if (command === "get_client_snapshot") return Promise.resolve(snapshot);
+      if (command === "read_native_state") return Promise.resolve(snapshot);
       if (command === "client_connect") {
         snapshot = idle;
         return Promise.resolve(snapshot);
@@ -85,7 +136,8 @@ describe("deployment composition", () => {
       throw new Error(`unexpected command: ${command}`);
     });
     render(<App />);
-    const endpoint = await screen.findByLabelText("Rio Host");
+    await screen.findByText(client.recovery);
+    const endpoint = screen.getByLabelText("Rio Host");
     fireEvent.change(endpoint, { target: { value: idle.endpoint } });
     fireEvent.click(screen.getByRole("button", { name: "Connect / Recover" }));
     await waitFor(() =>
@@ -98,16 +150,9 @@ describe("deployment composition", () => {
         screen.getByRole("button", { name: "Start" }).hasAttribute("disabled"),
       ).toBe(false),
     );
-    // The worker retains the new attachment for subsequent status polls.
-    const pollsAfterConnect = invoke.mock.calls.filter(
-      ([name]) => name === "get_client_snapshot",
-    ).length;
-    await waitFor(() =>
-      expect(
-        invoke.mock.calls.filter(([name]) => name === "get_client_snapshot")
-          .length,
-      ).toBeGreaterThan(pollsAfterConnect),
-    );
+    expect(
+      invoke.mock.calls.filter(([name]) => name === "read_native_state"),
+    ).toHaveLength(2);
     expect(
       screen.getByRole("button", { name: "Start" }).hasAttribute("disabled"),
     ).toBe(false);
@@ -140,7 +185,7 @@ describe("deployment composition", () => {
     invoke.mockImplementation(
       (command: string, args?: { pressed?: boolean }) => {
         if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-        if (command === "get_client_snapshot") return Promise.resolve(active);
+        if (command === "read_native_state") return Promise.resolve(active);
         if (command === "client_ptt") {
           active = { ...active, ptt_pressed: args?.pressed ?? false };
           return Promise.resolve(active);
@@ -178,7 +223,7 @@ describe("deployment composition", () => {
   it("presents endpoint admission/storage errors and leaves Start unavailable", async () => {
     invoke.mockImplementation((command: string) => {
       if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-      if (command === "get_client_snapshot") return Promise.resolve(client);
+      if (command === "read_native_state") return Promise.resolve(client);
       if (command === "client_connect")
         return Promise.reject({
           message: "Cannot save endpoint configuration",
@@ -220,7 +265,7 @@ describe("deployment composition", () => {
   ])("shows actionable recovery without resuming or launching services", async (service, media, recovery) => {
     invoke.mockImplementation((command: string) => {
       if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-      if (command === "get_client_snapshot")
+      if (command === "read_native_state")
         return Promise.resolve({
           ...client,
           service_ready: service,
@@ -243,7 +288,7 @@ describe("deployment composition", () => {
     ).toBe(!(service && media));
     expect(invoke.mock.calls.map(([name]) => name)).toEqual([
       "get_bootstrap",
-      "get_client_snapshot",
+      "read_native_state",
     ]);
   });
 
@@ -265,7 +310,7 @@ describe("deployment composition", () => {
     };
     invoke.mockImplementation((command: string) => {
       if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-      if (command === "get_client_snapshot") return Promise.resolve(ready);
+      if (command === "read_native_state") return Promise.resolve(ready);
       throw new Error(`unexpected command: ${command}`);
     });
     render(<App />);
@@ -288,7 +333,7 @@ describe("deployment composition", () => {
     expect(screen.getByRole("heading", { name: "Transcript" })).toBeDefined();
     expect(invoke.mock.calls.map(([name]) => name)).toEqual([
       "get_bootstrap",
-      "get_client_snapshot",
+      "read_native_state",
     ]);
   });
 
@@ -305,7 +350,7 @@ describe("deployment composition", () => {
   ])("never infers usable General from unknown or invalid attachment %j", async (projection) => {
     invoke.mockImplementation((command: string) => {
       if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-      if (command === "get_client_snapshot")
+      if (command === "read_native_state")
         return Promise.resolve({
           ...client,
           service_ready: true,
@@ -345,7 +390,7 @@ describe("deployment composition", () => {
     invoke.mockImplementation(
       (command: string, args?: { pressed: boolean }) => {
         if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-        if (command === "get_client_snapshot")
+        if (command === "read_native_state")
           return Promise.resolve({ ...current });
         if (command === "client_start")
           current = {
@@ -392,6 +437,7 @@ describe("deployment composition", () => {
       recovery:
         "Rio is unavailable; start the separately configured native Rio service",
     };
+    invalidate();
     expect(await screen.findByText(/Rio is unavailable/)).toBeDefined();
     current = {
       ...current,
@@ -401,6 +447,7 @@ describe("deployment composition", () => {
       core_applicable: false,
       recovery: "Rio media ready; Start is available",
     };
+    invalidate();
     expect(await screen.findByText(/Rio media ready/)).toBeDefined();
     expect(
       invoke.mock.calls.filter(([name]) => name === "client_start"),
@@ -413,7 +460,7 @@ describe("deployment composition", () => {
       invoke.mock.calls.every(([name]) =>
         [
           "get_bootstrap",
-          "get_client_snapshot",
+          "read_native_state",
           "client_start",
           "client_end",
           "client_ptt",
@@ -429,7 +476,7 @@ describe("deployment composition", () => {
   ] as const)("gates General controls on %s", async (field) => {
     invoke.mockImplementation((command: string) => {
       if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-      if (command === "get_client_snapshot")
+      if (command === "read_native_state")
         return Promise.resolve({
           ...client,
           service_ready: true,
@@ -458,7 +505,7 @@ describe("deployment composition", () => {
   it("routes client mode without invoking Core hydration and shows denial reasons", async () => {
     invoke.mockImplementation((command: string) => {
       if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-      if (command === "get_client_snapshot") return Promise.resolve(client);
+      if (command === "read_native_state") return Promise.resolve(client);
       throw new Error(`unexpected command: ${command}`);
     });
     render(<App />);
@@ -473,7 +520,7 @@ describe("deployment composition", () => {
     expect(screen.getByText(/Core and Rio runtime controls/)).toBeDefined();
     expect(invoke.mock.calls.map(([name]) => name)).toEqual([
       "get_bootstrap",
-      "get_client_snapshot",
+      "read_native_state",
     ]);
   });
 
@@ -491,7 +538,7 @@ describe("deployment composition", () => {
   it("retains running mode and restart notice after mode save", async () => {
     invoke.mockImplementation((command: string) => {
       if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-      if (command === "get_client_snapshot") return Promise.resolve(client);
+      if (command === "read_native_state") return Promise.resolve(client);
       if (command === "save_deployment_mode")
         return Promise.resolve({
           ...bootstrap,
@@ -513,7 +560,7 @@ describe("deployment composition", () => {
     expect(screen.getByRole("heading", { name: "Rio client" })).toBeDefined();
     expect(invoke.mock.calls.map(([name]) => name)).toEqual([
       "get_bootstrap",
-      "get_client_snapshot",
+      "read_native_state",
       "save_deployment_mode",
     ]);
   });
@@ -536,7 +583,7 @@ describe("deployment composition", () => {
     };
     invoke.mockImplementation((command: string) => {
       if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-      if (command === "get_client_snapshot") return Promise.resolve(ready);
+      if (command === "read_native_state") return Promise.resolve(ready);
       if (command === "client_start")
         return new Promise((_resolve, reject) => {
           rejectStart = reject;
@@ -569,7 +616,7 @@ describe("deployment composition", () => {
     };
     invoke.mockImplementation((command: string) => {
       if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-      if (command === "get_client_snapshot") return Promise.resolve(active);
+      if (command === "read_native_state") return Promise.resolve(active);
       if (command === "client_ptt") return Promise.resolve(active);
       throw new Error(`unexpected command: ${command}`);
     });
@@ -601,7 +648,7 @@ describe("deployment composition", () => {
     };
     invoke.mockImplementation((command: string) => {
       if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-      if (command === "get_client_snapshot") return Promise.resolve(active);
+      if (command === "read_native_state") return Promise.resolve(active);
       if (command === "client_ptt") return Promise.resolve(active);
       throw new Error(`unexpected command: ${command}`);
     });
@@ -639,7 +686,7 @@ describe("deployment composition", () => {
     };
     invoke.mockImplementation((command: string) => {
       if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-      if (command === "get_client_snapshot") return Promise.resolve(active);
+      if (command === "read_native_state") return Promise.resolve(active);
       if (command === "client_ptt")
         return new Promise((_resolve, reject) => {
           rejectPress = reject;
@@ -664,7 +711,7 @@ describe("deployment composition", () => {
     let healthy = true;
     invoke.mockImplementation((command: string) => {
       if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-      if (command === "get_client_snapshot")
+      if (command === "read_native_state")
         return Promise.resolve(
           healthy
             ? {
@@ -684,10 +731,11 @@ describe("deployment composition", () => {
     render(<App />);
     expect(await screen.findByText(/Rio media ready/)).toBeDefined();
     healthy = false;
+    invalidate();
     expect(await screen.findByText(/Rio heartbeat timed out/)).toBeDefined();
     expect(
       invoke.mock.calls.every(([name]) =>
-        ["get_bootstrap", "get_client_snapshot"].includes(name),
+        ["get_bootstrap", "read_native_state"].includes(name),
       ),
     ).toBe(true);
   });
@@ -705,7 +753,7 @@ it.each([
   invoke.mockImplementation(async (command: string) => {
     if (command === "get_bootstrap")
       return { ...bootstrap, restart_required: restart };
-    if (command === "get_client_snapshot")
+    if (command === "read_native_state")
       return {
         ...client,
         operation_active: active,

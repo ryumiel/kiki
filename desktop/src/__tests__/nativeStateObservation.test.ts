@@ -1,0 +1,204 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ClientSnapshot } from "../contracts/ClientSnapshot";
+import type { NativeStateIdentity } from "../contracts/NativeStateIdentity";
+import { createNativeStateObservation } from "../core/nativeStateObservation";
+import { createNativeClientStore } from "../stores/nativeClientStore";
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((ok, fail) => {
+    resolve = ok;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
+const identity: NativeStateIdentity = {
+  target_id: "target",
+  worker_instance_id: "worker",
+  rio_attachment_id: "attachment",
+  connection_id: "sub",
+  subscription_id: "sub",
+};
+
+const envelope = (revision: number, source = identity) => ({
+  identity: source,
+  revision,
+  snapshot: {} as ClientSnapshot,
+});
+
+function fixture() {
+  let receive: (identity: NativeStateIdentity) => void;
+  const remove = vi.fn(async () => {});
+  const transport = {
+    listen: vi.fn(async (notify: (identity: NativeStateIdentity) => void) => {
+      receive = notify;
+      return remove;
+    }),
+    subscribe: vi.fn(async () => ({ identity })),
+    read: vi.fn(async () => envelope(1)),
+    unsubscribe: vi.fn(async (_id: string) => {}),
+  };
+  const store = createNativeClientStore();
+  const observation = createNativeStateObservation(transport, store);
+  return {
+    observation,
+    store,
+    transport,
+    remove,
+    hint: (value = identity) => receive(value),
+  };
+}
+
+describe("native state observation", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("registers before reading and coalesces invalidations during a read", async () => {
+    const f = fixture();
+    const admission = deferred<{ identity: NativeStateIdentity }>();
+    const read = deferred<ReturnType<typeof envelope>>();
+    f.transport.subscribe.mockReturnValueOnce(admission.promise);
+    f.transport.read
+      .mockReturnValueOnce(read.promise)
+      .mockResolvedValue(envelope(2));
+    f.observation.setEligible(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.transport.listen).toHaveBeenCalledBefore(f.transport.subscribe);
+    expect(f.transport.read).not.toHaveBeenCalled();
+    f.hint();
+    admission.resolve({ identity });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.transport.read).toHaveBeenCalledTimes(1);
+    f.hint();
+    f.hint();
+    read.resolve(envelope(1));
+    await vi.advanceTimersByTimeAsync(250);
+    expect(f.transport.read).toHaveBeenCalledTimes(2);
+    expect(f.store.getState().envelope).toEqual(envelope(2));
+    f.observation.setEligible(false);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it("discards a retired read and requires fresh admission", async () => {
+    const f = fixture();
+    const late = deferred<ReturnType<typeof envelope>>();
+    const successor = {
+      ...identity,
+      worker_instance_id: "next",
+      subscription_id: "next",
+    };
+    f.transport.read
+      .mockReturnValueOnce(late.promise)
+      .mockResolvedValue(envelope(0, successor));
+    f.transport.subscribe
+      .mockResolvedValueOnce({ identity })
+      .mockResolvedValue({ identity: successor });
+    f.observation.setEligible(true);
+    await vi.advanceTimersByTimeAsync(0);
+    f.hint({ ...identity, worker_instance_id: "next" });
+    late.resolve(envelope(99));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.transport.unsubscribe).toHaveBeenCalledWith("sub");
+    expect(f.store.getState().envelope).toEqual(envelope(0, successor));
+    f.observation.setEligible(false);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it("waits for both cleanup operations and Connect before remount", async () => {
+    const f = fixture();
+    const native = deferred<void>();
+    const webview = deferred<void>();
+    f.transport.unsubscribe.mockReturnValueOnce(native.promise);
+    f.remove.mockReturnValueOnce(webview.promise);
+    f.observation.setEligible(true);
+    await vi.advanceTimersByTimeAsync(0);
+    f.observation.setEligible(false);
+    f.observation.setEligible(true);
+    const connectSettled = f.observation.beginConnect();
+    expect(f.observation.beginConnect()).toBeNull();
+    await vi.advanceTimersByTimeAsync(0);
+    native.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.transport.listen).toHaveBeenCalledTimes(1);
+    webview.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.transport.listen).toHaveBeenCalledTimes(1);
+    connectSettled?.();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.transport.listen).toHaveBeenCalledTimes(2);
+    f.observation.setEligible(false);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it("surfaces subscription failure and retries without overlapping setup", async () => {
+    const f = fixture();
+    const admission = deferred<{ identity: NativeStateIdentity }>();
+    f.transport.subscribe.mockReturnValueOnce(admission.promise);
+    f.observation.setEligible(true);
+    f.observation.retry();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.transport.listen).toHaveBeenCalledTimes(1);
+    admission.reject(new Error("subscription denied"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.store.getState().unavailable).toContain("subscription denied");
+    expect(f.remove).toHaveBeenCalledTimes(1);
+    f.observation.retry();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.store.getState().envelope).toEqual(envelope(1));
+    f.observation.setEligible(false);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it("keeps the start deadline when Retry arrives and cleans up late admission", async () => {
+    const f = fixture();
+    const admission = deferred<{ identity: NativeStateIdentity }>();
+    f.transport.subscribe.mockReturnValueOnce(admission.promise);
+    f.observation.setEligible(true);
+    await vi.advanceTimersByTimeAsync(4_900);
+    f.observation.retry();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(f.store.getState().unavailable).toContain("timed out");
+    expect(f.transport.subscribe).toHaveBeenCalledTimes(1);
+    admission.resolve({ identity });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.transport.read).not.toHaveBeenCalled();
+    expect(f.transport.unsubscribe).toHaveBeenCalledWith("sub");
+    expect(f.remove).toHaveBeenCalledTimes(1);
+  });
+
+  it("bounds continuous dirty reads and stops querying when idle", async () => {
+    const f = fixture();
+    f.observation.setEligible(true);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(f.transport.read).toHaveBeenCalledTimes(1);
+    f.transport.read.mockImplementation(async () => {
+      f.hint();
+      return envelope(2);
+    });
+    f.hint();
+    await vi.advanceTimersByTimeAsync(1_250);
+    expect(f.transport.read).toHaveBeenCalledTimes(4);
+    expect(f.store.getState().unavailable).toContain("keeps changing");
+    expect(f.transport.unsubscribe).toHaveBeenCalledTimes(1);
+    expect(f.remove).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    "native",
+    "webview",
+  ])("quarantines failed %s removal", async (kind) => {
+    const f = fixture();
+    const removal = kind === "native" ? f.transport.unsubscribe : f.remove;
+    removal.mockRejectedValueOnce(new Error("failed removal"));
+    f.observation.setEligible(true);
+    await vi.advanceTimersByTimeAsync(0);
+    f.observation.setEligible(false);
+    f.observation.setEligible(true);
+    await vi.advanceTimersByTimeAsync(0);
+    f.observation.retry();
+    expect(f.store.getState().unavailable).toContain("Restart Kiki");
+    expect(f.transport.listen).toHaveBeenCalledTimes(1);
+  });
+});

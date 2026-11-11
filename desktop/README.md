@@ -83,6 +83,9 @@ Session controls stay on the conversation screen. Device labels use system-provi
 names while selections retain stable IDs; unavailable names fall back to IDs.
 Device selection is
 disabled during an operation or pending deployment restart.
+ClientView reads native readiness, devices and conversation state through the
+[window observation bridge](../docs/ipc/integration-admin.md#native-desktop-and-mobile-observation).
+
 
 Pilot messages align right; Rio/Tower messages align left. Instructor messages
 use a quieter inset treatment. Labels come from admitted transcript metadata,

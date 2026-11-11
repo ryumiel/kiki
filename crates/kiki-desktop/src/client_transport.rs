@@ -1,6 +1,7 @@
 //! One attachment and its device owner. The UI only exchanges bounded commands
 //! and snapshots with this worker; no provider or service process lives here.
 use crate::client::{ClientSnapshot, ConversationMode, TranscriptEntry, TranscriptRole};
+use crate::client_state::SnapshotSource;
 use crate::error::{DesktopCommandError, DesktopErrorCode};
 use crate::native_client::{self, Decoder, Direction};
 use crate::native_media::{DeviceMedia, FinalAudio};
@@ -66,11 +67,11 @@ pub(crate) struct ClientTransport {
     pub(crate) urgent_end: Arc<AtomicBool>,
     pub(crate) stopped: Arc<AtomicBool>,
     join: Mutex<Option<thread::JoinHandle<()>>>,
-    snapshot: Arc<Mutex<ClientSnapshot>>,
+    snapshot: Arc<SnapshotSource>,
 }
 
 impl ClientTransport {
-    pub(crate) fn spawn(path: impl Into<Endpoint>, snapshot: Arc<Mutex<ClientSnapshot>>) -> Self {
+    pub(crate) fn spawn(path: impl Into<Endpoint>, snapshot: Arc<SnapshotSource>) -> Self {
         let path = path.into();
         let (tx, rx) = mpsc::sync_channel(32);
         let (end_tx, end_rx) = mpsc::sync_channel(1);
@@ -93,7 +94,7 @@ impl ClientTransport {
         }
     }
     #[cfg(test)]
-    pub(crate) fn finished_for_test(snapshot: Arc<Mutex<ClientSnapshot>>) -> Self {
+    pub(crate) fn finished_for_test(snapshot: Arc<SnapshotSource>) -> Self {
         // Run the actual worker shutdown path without connecting or creating media.
         let (tx, rx) = mpsc::sync_channel(32);
         let (end_tx, end_rx) = mpsc::sync_channel(1);
@@ -129,6 +130,10 @@ impl ClientTransport {
     pub(crate) fn test_set_endpoint(&self, endpoint: &str) {
         self.snapshot.lock().endpoint = endpoint.into();
     }
+    pub(crate) fn snapshot_source(&self) -> &SnapshotSource {
+        &self.snapshot
+    }
+
     pub(crate) fn snapshot(&self) -> ClientSnapshot {
         self.snapshot.lock().clone()
     }
@@ -266,7 +271,7 @@ struct Upload {
 
 struct Worker {
     endpoint: Endpoint,
-    snapshot: Arc<Mutex<ClientSnapshot>>,
+    snapshot: Arc<SnapshotSource>,
     rx: mpsc::Receiver<Command>,
     end_rx: mpsc::Receiver<Command>,
     urgent_end: Arc<AtomicBool>,
@@ -329,7 +334,7 @@ struct LiveMetrics {
 impl Worker {
     fn new(
         path: impl Into<Endpoint>,
-        snapshot: Arc<Mutex<ClientSnapshot>>,
+        snapshot: Arc<SnapshotSource>,
         rx: mpsc::Receiver<Command>,
         end_rx: mpsc::Receiver<Command>,
         urgent_end: Arc<AtomicBool>,
@@ -1986,8 +1991,8 @@ mod tests {
 
     const OP: &str = "0123456789abcdef0123456789abcdef";
 
-    fn snapshot(path: &Path) -> Arc<Mutex<ClientSnapshot>> {
-        Arc::new(Mutex::new(ClientSnapshot {
+    fn snapshot(path: &Path) -> Arc<SnapshotSource> {
+        Arc::new(SnapshotSource::new(ClientSnapshot {
             endpoint: path.display().to_string(),
             service_ready: false,
             authorized: false,
@@ -2120,7 +2125,7 @@ mod tests {
             .write_all(&native_client::encode(Direction::Server, &value).unwrap())
             .unwrap();
     }
-    fn wait_ready(state: &Arc<Mutex<ClientSnapshot>>) {
+    fn wait_ready(state: &Arc<SnapshotSource>) {
         let until = Instant::now() + Duration::from_secs(2);
         while Instant::now() < until {
             if state.lock().recovery.contains("Start is available") {

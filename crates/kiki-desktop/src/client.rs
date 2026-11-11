@@ -1,7 +1,9 @@
 //! Desktop projection of the bounded native Rio attachment.
+use crate::client_state::{Observation, SnapshotSource};
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 use crate::client_transport::{ClientTransport, Command, Endpoint};
 use crate::error::{DesktopCommandError, DesktopErrorCode};
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 use parking_lot::Mutex;
 use serde::Serialize;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -38,7 +40,7 @@ pub struct TranscriptEntry {
     pub text: String,
 }
 
-#[derive(Clone, Debug, Serialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 pub struct ClientSnapshot {
     pub endpoint: String,
     pub service_ready: bool,
@@ -65,9 +67,7 @@ pub struct ClientSnapshot {
     pub restart_required: bool,
 }
 
-/// Intended native UI handoff identity; existing client commands do not emit it
-/// yet. The native bridge must retire callbacks when any identity changes.
-#[allow(dead_code)]
+/// Identity of a native state observation. A change retires old callbacks.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, TS)]
 pub struct NativeStateIdentity {
     pub target_id: String,
@@ -80,17 +80,14 @@ pub struct NativeStateIdentity {
 
 /// Acknowledges source registration after the UI listener is installed. This
 /// observation-only acknowledgement grants no device or conversation authority.
-#[allow(dead_code)]
 #[derive(Clone, Debug, Serialize, TS)]
 pub struct NativeStateSubscription {
     pub identity: NativeStateIdentity,
 }
 
-/// Complete current native UI state at one serialized owner revision. Snapshot,
-/// change-triggered notification and command-return projections share this shape.
-/// Revisions compare only under identical identity; exhaustion retires identity
-/// before another publication. Existing ClientSnapshot remains unchanged.
-#[allow(dead_code)]
+/// Current native UI state at one serialized owner revision. Subscription
+/// reads use this shape. Revisions compare only under identical
+/// identity. Exhaustion retires the identity before another publication.
 #[derive(Clone, Debug, Serialize, TS)]
 pub struct NativeStateEnvelope {
     pub identity: NativeStateIdentity,
@@ -100,25 +97,35 @@ pub struct NativeStateEnvelope {
 
 /// Unordered notifications carry no replacement state. Consumers coalesce a
 /// fresh query and retain dirty invalidations arriving during that query.
-#[allow(dead_code)]
 #[derive(Clone, Debug, Serialize, TS)]
 pub struct NativeStateInvalidation {
     pub identity: NativeStateIdentity,
 }
 
 pub struct ClientState {
-    inner: Arc<Mutex<ClientSnapshot>>,
+    inner: Arc<SnapshotSource>,
+    observation: Observation,
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    targets: Mutex<std::collections::HashMap<Endpoint, String>>,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     transport: Mutex<Option<Arc<ClientTransport>>>,
 }
 
 impl ClientState {
     pub fn unavailable(endpoint: String) -> Self {
-        Self::with_inventory(
+        #[cfg(target_os = "ios")]
+        let configured =
+            Endpoint::select(PathBuf::new(), Some(std::ffi::OsStr::new(&endpoint))).ok();
+        let state = Self::with_inventory(
             endpoint,
             crate::native_media::available_devices(true),
             crate::native_media::available_devices(false),
-        )
+        );
+        #[cfg(target_os = "ios")]
+        if let Some(configured) = configured {
+            state.inner.set_target(state.target_id(&configured));
+        }
+        state
     }
     #[cfg(target_os = "macos")]
     pub fn attached(endpoint: String) -> Self {
@@ -147,6 +154,7 @@ impl ClientState {
             snapshot.input_ready = false;
             snapshot.output_ready = false;
         }
+        state.inner.set_target(state.target_id(&selected));
         *state.transport.lock() = Some(Arc::new(ClientTransport::spawn(
             selected,
             Arc::clone(&state.inner),
@@ -164,30 +172,34 @@ impl ClientState {
         } else {
             "Native client device media is unsupported on this platform. Use local-runtime mode."
         };
+        let inner = Arc::new(SnapshotSource::new(ClientSnapshot {
+            endpoint,
+            service_ready: false,
+            authorized: false,
+            provider_ready: false,
+            input_ready: !cfg!(target_os = "ios") && selected_input.is_some(),
+            output_ready: !cfg!(target_os = "ios") && selected_output.is_some(),
+            core_ready: false,
+            conversation_mode: None,
+            core_applicable: None,
+            operation_active: false,
+            operation_generation: 0,
+            ptt_pressed: false,
+            selected_input,
+            selected_output,
+            available_inputs: inputs,
+            available_outputs: outputs,
+            device_names,
+            transcript: vec![],
+            observed_actions: vec![],
+            recovery: recovery.into(),
+            restart_required: false,
+        }));
         Self {
-            inner: Arc::new(Mutex::new(ClientSnapshot {
-                endpoint,
-                service_ready: false,
-                authorized: false,
-                provider_ready: false,
-                input_ready: !cfg!(target_os = "ios") && selected_input.is_some(),
-                output_ready: !cfg!(target_os = "ios") && selected_output.is_some(),
-                core_ready: false,
-                conversation_mode: None,
-                core_applicable: None,
-                operation_active: false,
-                operation_generation: 0,
-                ptt_pressed: false,
-                selected_input,
-                selected_output,
-                available_inputs: inputs,
-                available_outputs: outputs,
-                device_names,
-                transcript: vec![],
-                observed_actions: vec![],
-                recovery: recovery.into(),
-                restart_required: false,
-            })),
+            observation: Observation::new(&inner),
+            inner,
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            targets: Default::default(),
             #[cfg(any(target_os = "macos", target_os = "ios"))]
             transport: Mutex::new(None),
         }
@@ -199,6 +211,15 @@ impl ClientState {
         }
         self.inner.lock().clone()
     }
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    fn target_id(&self, endpoint: &Endpoint) -> String {
+        self.targets
+            .lock()
+            .entry(endpoint.clone())
+            .or_insert_with(crate::client_state::fresh_id)
+            .clone()
+    }
+
     /// Validate before configuration or attachment changes. A replacement owns a
     /// separate snapshot so an old worker can never publish into its successor.
     #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -229,16 +250,21 @@ impl ClientState {
         std::fs::write(&pending, selected.label())
             .and_then(|()| std::fs::rename(&pending, path))
             .map_err(|_| denied("Cannot save endpoint configuration; check application storage"))?;
-        if let Some(old) = owner.take() {
+        let retired = owner.take();
+        if let Some(old) = &retired {
             old.retire();
             if !old.cleanup_complete() {
-                *owner = Some(old);
+                *owner = retired;
                 return Err(denied(
                     "Previous client is still retiring; wait and Connect / Recover again",
                 ));
             }
         }
-        let fresh = Self::unavailable(selected.label());
+        let fresh = Self::with_inventory(
+            selected.label(),
+            crate::native_media::available_devices(true),
+            crate::native_media::available_devices(false),
+        );
         {
             let mut snapshot = fresh.inner.lock();
             snapshot.input_ready = false;
@@ -247,6 +273,11 @@ impl ClientState {
                 "Connecting; grant microphone and local network access if requested".into();
         }
         let snapshot = Arc::clone(&fresh.inner);
+        snapshot.set_target(self.target_id(&selected));
+        let previous = retired
+            .as_ref()
+            .map_or(self.inner.as_ref(), |old| old.snapshot_source());
+        self.observation.select(previous, &snapshot);
         *owner = Some(Arc::new(ClientTransport::spawn(selected, snapshot)));
         Ok(owner.as_ref().unwrap().snapshot())
     }
@@ -488,6 +519,39 @@ pub fn endpoint(root: &std::path::Path) -> String {
 pub fn get_client_snapshot(state: State<'_, ClientState>) -> ClientSnapshot {
     state.snapshot()
 }
+#[tauri::command]
+pub async fn subscribe_native_state(
+    window: tauri::WebviewWindow,
+    state: State<'_, ClientState>,
+) -> Result<NativeStateSubscription, DesktopCommandError> {
+    state.observation.subscribe(window).await
+}
+
+#[tauri::command]
+pub async fn read_native_state(
+    window: tauri::WebviewWindow,
+    state: State<'_, ClientState>,
+    subscription_id: String,
+) -> Result<NativeStateEnvelope, DesktopCommandError> {
+    state
+        .observation
+        .read(window.label(), &subscription_id)
+        .await
+}
+
+#[tauri::command]
+pub async fn unsubscribe_native_state(
+    window: tauri::WebviewWindow,
+    state: State<'_, ClientState>,
+    subscription_id: String,
+) -> Result<(), DesktopCommandError> {
+    state
+        .observation
+        .unsubscribe(window.label(), &subscription_id)
+        .await;
+    Ok(())
+}
+
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 #[tauri::command]
 pub async fn client_connect(
@@ -553,6 +617,9 @@ pub fn command_allowed(command: &str, has_client: bool) -> bool {
         | "hide_window"
         | "log_frontend_error" => true,
         "get_client_snapshot"
+        | "subscribe_native_state"
+        | "read_native_state"
+        | "unsubscribe_native_state"
         | "get_audio_status"
         | "client_connect"
         | "client_start"
@@ -565,6 +632,17 @@ pub fn command_allowed(command: &str, has_client: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[test]
+    fn client_state_target_identity_is_reused_when_returning_to_a_destination() {
+        let state = ClientState::unavailable(String::new());
+        let a = Endpoint::Tcp("127.0.0.1:7202".parse().unwrap());
+        let b = Endpoint::Tcp("127.0.0.1:7203".parse().unwrap());
+        let first_a = state.target_id(&a);
+        assert_ne!(first_a, state.target_id(&b));
+        assert_eq!(first_a, state.target_id(&a));
+    }
+
     use super::*;
     #[cfg(target_os = "macos")]
     #[test]

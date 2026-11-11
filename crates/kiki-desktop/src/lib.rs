@@ -4,6 +4,8 @@ mod audio_status;
 #[cfg(target_os = "ios")]
 mod client;
 #[cfg(target_os = "ios")]
+mod client_state;
+#[cfg(target_os = "ios")]
 mod client_transport;
 #[cfg(all(test, target_os = "ios"))]
 mod contract_exports;
@@ -34,6 +36,9 @@ pub fn run() {
             get_bootstrap,
             audio_status::get_audio_status,
             client::get_client_snapshot,
+            client::subscribe_native_state,
+            client::read_native_state,
+            client::unsubscribe_native_state,
             client::client_connect,
             client::client_start,
             client::client_ptt,

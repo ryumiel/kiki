@@ -167,6 +167,38 @@ the runtime. Existing native Connect/Start/PTT admission remains separate under
 [native behavior](../specs/native-client-voice-session.md). iOS shared state does
 not imply local Integration administration.
 
+### Native desktop and mobile observation
+
+The native snapshot owner publishes an atomic view of the selected client
+worker. ClientView installs one window listener for `native-state-dirty`,
+then calls `subscribe_native_state`. The acknowledgement binds the selected
+target, worker, Rio attachment (if authorized), connection and subscription.
+`read_native_state(subscriptionId)` returns a snapshot and revision under
+that identity. The listener receives unordered hints. An identity change
+retires the current observation, including any delayed reads. A hint can
+name the replacement source with the old subscription ID to tell the
+coordinator to retire it and subscribe again. Commands keep their existing
+return values, which ClientView treats as acknowledgements.
+
+The target ID is opaque and process-local to the native configuration owner.
+It identifies a validated configured destination, with a separate ID for
+the unconfigured state. Selecting A, then B, then A reuses A's target ID
+within the same process. The worker, accepted Rio attachment, connection
+and subscription identities are fresh, so callbacks from the first A
+cannot update the second A. Process restart retires all native identities.
+Integration administration has its own persisted target identity.
+
+Native publication coalesces state writes and permits one outstanding hint
+between reads. The coordinator keeps one read pending and remembers an
+invalidation during that read. It uses the refresh count and interval in the
+profile. Hiding or blurring the view pauses observation. Returning to a
+visible view can resume observation without a separate focus event. Retry
+and focus share a pending start. A successor waits for in-flight Connect,
+`unsubscribe_native_state(subscriptionId)` completion and actual WebView
+listener removal. If removal fails, the view reports unavailability and
+blocks another listener until the app restarts. These operations neither
+connect to Rio nor acquire media.
+
 ### History is not current state
 
 Preserve existing transcript/action IDs and query owners; deduplicate repeated

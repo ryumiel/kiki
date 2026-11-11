@@ -2,7 +2,7 @@
 use super::*;
 use std::io::{self, BufRead};
 
-fn report(event: &str, snapshot: &Arc<Mutex<ClientSnapshot>>) {
+fn report(event: &str, snapshot: &Arc<SnapshotSource>) {
     println!(
         "\n{}",
         json!({"event": event, "snapshot": snapshot.lock().clone()})
@@ -38,7 +38,7 @@ fn offline_native_peer_driver() {
         std::env::var_os("KIKI_RIO_CLIENT_ENDPOINT").as_deref(),
     )
     .expect("valid explicit test endpoint");
-    let snapshot = Arc::new(Mutex::new(ClientSnapshot {
+    let snapshot = Arc::new(SnapshotSource::new(ClientSnapshot {
         endpoint: selected.label(),
         service_ready: false,
         authorized: false,

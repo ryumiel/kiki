@@ -7,6 +7,7 @@ mod bootstrap;
 mod bootstrap_file;
 mod bridge;
 mod client;
+mod client_state;
 #[cfg(target_os = "macos")]
 mod client_transport;
 mod commands;
@@ -743,6 +744,9 @@ fn main() {
                 bootstrap::get_bootstrap,
                 bootstrap::save_deployment_mode,
                 client::get_client_snapshot,
+                client::subscribe_native_state,
+                client::read_native_state,
+                client::unsubscribe_native_state,
                 audio_status::get_audio_status,
                 client::client_connect,
                 client::client_start,
@@ -823,6 +827,9 @@ fn main() {
                 let client_only = matches!(
                     command,
                     "get_client_snapshot"
+                        | "subscribe_native_state"
+                        | "read_native_state"
+                        | "unsubscribe_native_state"
                         | "get_audio_status"
                         | "client_connect"
                         | "client_start"
