@@ -7,6 +7,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
+import type { NativeOwnedEffectRequest } from "../contracts/NativeOwnedEffectRequest";
 import type { ClientSnapshot } from "../core/deploymentApi";
 
 vi.mock("@ionic/react", () => import("./ionicMock"));
@@ -115,9 +116,7 @@ describe("deployment composition", () => {
       screen.getByRole("button", { name: "PTT" }).hasAttribute("disabled"),
     ).toBe(true);
     expect(
-      invoke.mock.calls.some(
-        ([name]) => name === "client_start" || name === "client_ptt",
-      ),
+      invoke.mock.calls.some(([name]) => name === "client_owned_effect"),
     ).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     expect(
@@ -138,12 +137,15 @@ describe("deployment composition", () => {
       operation_active: true,
     };
     invoke.mockImplementation(
-      (command: string, args?: { pressed?: boolean }) => {
+      (command: string, args?: { request: NativeOwnedEffectRequest }) => {
         if (command === "get_bootstrap") return Promise.resolve(bootstrap);
         if (command === "get_client_snapshot") return Promise.resolve(active);
-        if (command === "client_ptt") {
-          active = { ...active, ptt_pressed: args?.pressed ?? false };
-          return Promise.resolve(active);
+        if (command === "client_owned_effect") {
+          const request = args?.request;
+          if (request?.action === "reserve")
+            return Promise.resolve({ token: "press-1" });
+          active = { ...active, ptt_pressed: request?.action === "begin" };
+          return Promise.resolve(null);
         }
         if (command === "client_connect")
           return Promise.reject({ message: "Invalid Rio Host" });
@@ -168,9 +170,13 @@ describe("deployment composition", () => {
     await waitFor(() =>
       expect(
         invoke.mock.calls
-          .filter(([name]) => name === "client_ptt")
-          .map(([, args]) => args?.pressed),
-      ).toEqual([true, false]),
+          .filter(([name]) => name === "client_owned_effect")
+          .map(([, args]) => args?.request),
+      ).toEqual([
+        { action: "reserve", effect: "press" },
+        { action: "begin", token: "press-1" },
+        { action: "cleanup", token: "press-1" },
+      ]),
     );
     expect(active.ptt_pressed).toBe(false);
   });
@@ -196,9 +202,9 @@ describe("deployment composition", () => {
     expect(
       screen.getByRole("button", { name: "Start" }).hasAttribute("disabled"),
     ).toBe(true);
-    expect(invoke.mock.calls.some(([name]) => name === "client_start")).toBe(
-      false,
-    );
+    expect(
+      invoke.mock.calls.some(([name]) => name === "client_owned_effect"),
+    ).toBe(false);
   });
 
   it.each([
@@ -343,21 +349,27 @@ describe("deployment composition", () => {
       recovery: "Rio media ready; Start is available",
     };
     invoke.mockImplementation(
-      (command: string, args?: { pressed: boolean }) => {
+      (command: string, args?: { request: NativeOwnedEffectRequest }) => {
         if (command === "get_bootstrap") return Promise.resolve(bootstrap);
         if (command === "get_client_snapshot")
           return Promise.resolve({ ...current });
-        if (command === "client_start")
-          current = {
-            ...current,
-            operation_active: true,
-            operation_generation: current.operation_generation + 1,
-            provider_ready: true,
-            recovery: "Voice operation ready",
-          };
-        else if (command === "client_ptt")
-          current = { ...current, ptt_pressed: args?.pressed ?? false };
-        else if (command === "client_end")
+        if (command === "client_owned_effect") {
+          const request = args?.request;
+          if (request?.action === "reserve")
+            return Promise.resolve({ token: request.effect });
+          if (request?.action === "begin" && request.token === "start") {
+            current = {
+              ...current,
+              operation_active: true,
+              operation_generation: current.operation_generation + 1,
+              provider_ready: true,
+              recovery: "Voice operation ready",
+            };
+          } else if (request?.token === "press") {
+            current = { ...current, ptt_pressed: request.action === "begin" };
+          }
+          return Promise.resolve(null);
+        } else if (command === "client_end")
           current = {
             ...current,
             operation_active: false,
@@ -378,7 +390,12 @@ describe("deployment composition", () => {
     fireEvent.pointerUp(ptt);
     await waitFor(() =>
       expect(
-        invoke.mock.calls.filter(([name]) => name === "client_ptt"),
+        invoke.mock.calls.filter(
+          ([name, args]) =>
+            name === "client_owned_effect" &&
+            (args?.request?.effect === "press" ||
+              args?.request?.token === "press"),
+        ),
       ).toHaveLength(2),
     );
     fireEvent.click(screen.getByRole("button", { name: "End" }));
@@ -403,7 +420,12 @@ describe("deployment composition", () => {
     };
     expect(await screen.findByText(/Rio media ready/)).toBeDefined();
     expect(
-      invoke.mock.calls.filter(([name]) => name === "client_start"),
+      invoke.mock.calls.filter(
+        ([name, args]) =>
+          name === "client_owned_effect" &&
+          args?.request?.action === "begin" &&
+          args?.request?.token === "start",
+      ),
     ).toHaveLength(1);
     expect(ptt.hasAttribute("disabled")).toBe(true);
     fireEvent.click(start);
@@ -414,9 +436,8 @@ describe("deployment composition", () => {
         [
           "get_bootstrap",
           "get_client_snapshot",
-          "client_start",
+          "client_owned_effect",
           "client_end",
-          "client_ptt",
         ].includes(name),
       ),
     ).toBe(true);
@@ -534,15 +555,21 @@ describe("deployment composition", () => {
       available_outputs: ["speaker"],
       recovery: "Rio media ready; Start is available",
     };
-    invoke.mockImplementation((command: string) => {
-      if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-      if (command === "get_client_snapshot") return Promise.resolve(ready);
-      if (command === "client_start")
-        return new Promise((_resolve, reject) => {
-          rejectStart = reject;
-        });
-      throw new Error(`unexpected command: ${command}`);
-    });
+    invoke.mockImplementation(
+      (command: string, args?: { request: NativeOwnedEffectRequest }) => {
+        if (command === "get_bootstrap") return Promise.resolve(bootstrap);
+        if (command === "get_client_snapshot") return Promise.resolve(ready);
+        if (command === "client_owned_effect") {
+          if (args?.request.action === "reserve")
+            return Promise.resolve({ token: "start-1" });
+          if (args?.request.action === "cleanup") return Promise.resolve(null);
+          return new Promise((_resolve, reject) => {
+            rejectStart = reject;
+          });
+        }
+        throw new Error(`unexpected command: ${command}`);
+      },
+    );
     render(<App />);
     const start = await screen.findByRole("button", { name: "Start" });
     await waitFor(() => expect(start.hasAttribute("disabled")).toBe(false));
@@ -567,12 +594,18 @@ describe("deployment composition", () => {
       output_ready: true,
       operation_active: true,
     };
-    invoke.mockImplementation((command: string) => {
-      if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-      if (command === "get_client_snapshot") return Promise.resolve(active);
-      if (command === "client_ptt") return Promise.resolve(active);
-      throw new Error(`unexpected command: ${command}`);
-    });
+    invoke.mockImplementation(
+      (command: string, args?: { request: NativeOwnedEffectRequest }) => {
+        if (command === "get_bootstrap") return Promise.resolve(bootstrap);
+        if (command === "get_client_snapshot") return Promise.resolve(active);
+        if (command === "client_owned_effect") {
+          return Promise.resolve(
+            args?.request.action === "reserve" ? { token: "press-1" } : null,
+          );
+        }
+        throw new Error(`unexpected command: ${command}`);
+      },
+    );
     render(<App />);
     const ptt = await screen.findByRole("button", { name: "PTT" });
     await waitFor(() => expect(ptt.hasAttribute("disabled")).toBe(false));
@@ -581,9 +614,12 @@ describe("deployment composition", () => {
     await waitFor(() =>
       expect(
         invoke.mock.calls
-          .filter(([name]) => name === "client_ptt")
-          .map(([, args]) => args),
-      ).toEqual([{ pressed: true }, { pressed: false }]),
+          .filter(([name]) => name === "client_owned_effect")
+          .map(([, args]) => args?.request),
+      ).toEqual([
+        { action: "reserve", effect: "press" },
+        { action: "cleanup", token: "press-1" },
+      ]),
     );
   });
 
@@ -599,12 +635,18 @@ describe("deployment composition", () => {
       output_ready: true,
       operation_active: true,
     };
-    invoke.mockImplementation((command: string) => {
-      if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-      if (command === "get_client_snapshot") return Promise.resolve(active);
-      if (command === "client_ptt") return Promise.resolve(active);
-      throw new Error(`unexpected command: ${command}`);
-    });
+    invoke.mockImplementation(
+      (command: string, args?: { request: NativeOwnedEffectRequest }) => {
+        if (command === "get_bootstrap") return Promise.resolve(bootstrap);
+        if (command === "get_client_snapshot") return Promise.resolve(active);
+        if (command === "client_owned_effect") {
+          return Promise.resolve(
+            args?.request.action === "reserve" ? { token: "press-1" } : null,
+          );
+        }
+        throw new Error(`unexpected command: ${command}`);
+      },
+    );
     render(<App />);
     const ptt = await screen.findByRole("button", { name: "PTT" });
     await waitFor(() => expect(ptt.hasAttribute("disabled")).toBe(false));
@@ -614,13 +656,17 @@ describe("deployment composition", () => {
     const selector = screen.getByRole("button", { name: "Settings" });
     selector.focus();
     expect(document.activeElement).toBe(selector);
+    fireEvent.keyDown(ptt, { key: " ", repeat: true });
     fireEvent.keyUp(selector, { key: " " });
     await waitFor(() =>
       expect(
         invoke.mock.calls
-          .filter(([name]) => name === "client_ptt")
-          .map(([, args]) => args),
-      ).toEqual([{ pressed: true }, { pressed: false }]),
+          .filter(([name]) => name === "client_owned_effect")
+          .map(([, args]) => args?.request),
+      ).toEqual([
+        { action: "reserve", effect: "press" },
+        { action: "cleanup", token: "press-1" },
+      ]),
     );
   });
 
@@ -637,21 +683,32 @@ describe("deployment composition", () => {
       conversation_mode: "training",
       core_applicable: false,
     };
-    invoke.mockImplementation((command: string) => {
-      if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-      if (command === "get_client_snapshot") return Promise.resolve(active);
-      if (command === "client_ptt")
-        return new Promise((_resolve, reject) => {
-          rejectPress = reject;
-        });
-      throw new Error(`unexpected command: ${command}`);
-    });
+    invoke.mockImplementation(
+      (command: string, args?: { request: NativeOwnedEffectRequest }) => {
+        if (command === "get_bootstrap") return Promise.resolve(bootstrap);
+        if (command === "get_client_snapshot") return Promise.resolve(active);
+        if (command === "client_owned_effect") {
+          if (args?.request.action === "reserve")
+            return Promise.resolve({ token: "press-1" });
+          if (args?.request.action === "cleanup") return Promise.resolve(null);
+          return new Promise((_resolve, reject) => {
+            rejectPress = reject;
+          });
+        }
+        throw new Error(`unexpected command: ${command}`);
+      },
+    );
     render(<App />);
     const ptt = await screen.findByRole("button", { name: "PTT" });
     await waitFor(() => expect(ptt.hasAttribute("disabled")).toBe(false));
     fireEvent.pointerDown(ptt);
     expect(screen.getByText("Requesting…")).toBeDefined();
     expect(ptt.getAttribute("aria-pressed")).toBe("false");
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("client_owned_effect", {
+        request: { action: "begin", token: "press-1" },
+      }),
+    );
     rejectPress(new Error("PTT admission rejected"));
     expect(await screen.findByRole("alert")).toHaveProperty(
       "textContent",

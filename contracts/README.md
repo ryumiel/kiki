@@ -19,6 +19,10 @@ audio metadata; it is not a Rio wire message or media authorization.
 Their generated TypeScript mirrors live in `desktop/src/contracts/`. These are
 Tauri UI DTOs, separate from native-client protocol messages.
 
+The Rust `NativeOwnedEffectRequest` and `NativeOwnedEffectReservation` types
+own the scoped WebView voice command. The [native client IPC guide](../docs/ipc/native-client.md#webview-voice-effects)
+describes admission and cleanup.
+
 `client.rs` also owns `NativeStateIdentity`, `NativeStateSubscription`,
 `NativeStateEnvelope` and `NativeStateInvalidation`, registered through the same
 ts-rs roots. These define the intended native UI handoff and preserve the existing
