@@ -5,6 +5,7 @@
 //! settings, and the event bus. It compiles without any Tauri dependency so it
 //! can be used by both the desktop launcher (Tauri GUI) and headless binary.
 
+pub mod application;
 pub mod audio;
 pub mod bridge;
 pub mod capabilities;

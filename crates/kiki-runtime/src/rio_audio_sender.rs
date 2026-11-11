@@ -12,6 +12,7 @@ use futures_util::{SinkExt, StreamExt};
 use kiki_dcs::transport::binary_audio::{encode, BinaryAudioFrame, MSG_TYPE_AUDIO_CAPTURE};
 use kiki_speech::FallbackContext;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::runtime::Handle;
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
@@ -20,6 +21,12 @@ use crate::RuntimeError;
 
 /// Default Rio WebSocket URL for audio fallback.
 pub const DEFAULT_RIO_URL: &str = "ws://127.0.0.1:8080/";
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+/// Use the existing connection and close budgets as the total headless
+/// fallback budget, so backpressure cannot retain a send slot indefinitely.
+pub(crate) const TRACKED_SEND_TIMEOUT: Duration = CONNECT_TIMEOUT.saturating_add(CLOSE_TIMEOUT);
 
 /// Fire-and-forget sender that forwards audio to Rio
 /// when local Vosk recognition fails or is unavailable.
@@ -79,6 +86,22 @@ impl RioAudioSender {
 
         Ok(())
     }
+
+    /// The caller owns this socket future and can cancel it by dropping it.
+    pub(crate) async fn send_tracked(
+        &self,
+        audio_24k: Vec<i16>,
+        context: &FallbackContext,
+    ) -> Result<(), RuntimeError> {
+        let connect_url =
+            kiki_core::ipc_token::append_token_query(&self.rio_url, self.token.as_deref());
+        log::info!(
+            "[RioAudio] Queuing audio for Rio: {} samples, {}",
+            audio_24k.len(),
+            context
+        );
+        send_audio_task(&connect_url, &self.rio_url, audio_24k, context).await
+    }
 }
 
 fn pcm16_to_bytes(samples: &[i16]) -> Vec<u8> {
@@ -98,12 +121,11 @@ async fn send_audio_task(
     audio_24k: Vec<i16>,
     context: &FallbackContext,
 ) -> Result<(), RuntimeError> {
-    let connect_result = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        connect_async(connect_url),
-    )
-    .await
-    .map_err(|_| RuntimeError::RioAudio(format!("connection timeout after 5s to {base_url}")))?;
+    let connect_result = tokio::time::timeout(CONNECT_TIMEOUT, connect_async(connect_url))
+        .await
+        .map_err(|_| {
+            RuntimeError::RioAudio(format!("connection timeout after 5s to {base_url}"))
+        })?;
 
     let (ws_stream, _) = connect_result
         .map_err(|_| RuntimeError::RioAudio(format!("WebSocket connect to {base_url} failed")))?;
@@ -141,7 +163,7 @@ async fn send_audio_task(
             RuntimeError::RioAudio(format!("failed to send sentinel frame: {error}"))
         })?;
 
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), sink.close()).await;
+    let _ = tokio::time::timeout(CLOSE_TIMEOUT, sink.close()).await;
 
     log::info!(
         "[RioAudio] Audio sent successfully: {} samples to {} ({})",

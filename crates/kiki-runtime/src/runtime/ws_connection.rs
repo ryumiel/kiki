@@ -169,12 +169,15 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
         network,
     } = deps;
 
-    let ws_stream = match tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        tokio_tungstenite::accept_async(stream),
-    )
-    .await
-    {
+    let upgrade = tokio::select! {
+        biased;
+        _ = shutdown.recv() => return,
+        result = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            tokio_tungstenite::accept_async(stream),
+        ) => result,
+    };
+    let ws_stream = match upgrade {
         Ok(Ok(ws)) => ws,
         e => {
             error!("Handshake failed: {:?}", e);
@@ -196,8 +199,14 @@ pub(super) async fn handle_rio_connection(stream: TcpStream, deps: WsConnectionD
         },
     };
     let handshake_json = serde_json::to_string(&handshake).unwrap();
-    if write.send(Message::Text(handshake_json)).await.is_err() {
-        return;
+    tokio::select! {
+        biased;
+        _ = shutdown.recv() => return,
+        result = write.send(Message::Text(handshake_json)) => {
+            if result.is_err() {
+                return;
+            }
+        }
     }
 
     let (response_tx, mut response_rx) = mpsc::channel::<String>(64);
