@@ -59,9 +59,9 @@ preserve honest recovery claims.
 
 ## Consequences
 
-This is an approved target baseline; the application split, administration server,
-native state bridge, exclusive writer admission and lease cleanup are not yet
-implemented by these definitions. The current desktop bootstrap remains in place
+This is an approved target baseline. The application split, administration server,
+exclusive writer admission and lease cleanup are not yet implemented by these
+definitions. The current desktop bootstrap remains in place
 until its implementation changes. New definitions do not change the existing
 native-client or Core–Rio wire protocol.
 

@@ -118,6 +118,24 @@ pub(crate) struct SnapshotGuard<'a> {
     before: Option<ClientSnapshot>,
 }
 
+impl SnapshotGuard<'_> {
+    #[cfg(any(test, target_os = "macos", target_os = "ios"))]
+    pub(crate) fn revoke_attachment(&mut self) {
+        self.service_ready = false;
+        self.authorized = false;
+        self.provider_ready = false;
+        self.core_ready = false;
+        self.conversation_mode = None;
+        self.core_applicable = None;
+        self.input_ready = false;
+        self.output_ready = false;
+        self.operation_active = false;
+        self.ptt_pressed = false;
+        self.transcript.clear();
+        self.observed_actions.clear();
+    }
+}
+
 impl Deref for SnapshotGuard<'_> {
     type Target = ClientSnapshot;
 
@@ -306,6 +324,34 @@ mod tests {
         assert_eq!(latest.revision, 2);
         assert_eq!(latest.snapshot.recovery, "ready");
         assert!(latest.snapshot.ptt_pressed);
+    }
+
+    #[test]
+    fn revocation_publishes_an_empty_attachment_before_worker_cleanup() {
+        let source = SnapshotSource::new(ClientState::unavailable("A".into()).snapshot());
+        let observation = Observation::new(&source);
+        {
+            let mut snapshot = source.lock();
+            *snapshot = ClientState::ready_fixture("A".into(), true).snapshot();
+            snapshot.operation_active = true;
+            snapshot.ptt_pressed = true;
+        }
+        {
+            let attached = observation.selected.borrow();
+            assert!(attached.source.attachment.is_some());
+            assert!(!attached.snapshot.transcript.is_empty());
+            assert!(!attached.snapshot.observed_actions.is_empty());
+        }
+
+        // Sample the first public state after revocation, before any worker
+        // media or connection cleanup can run.
+        source.lock().revoke_attachment();
+        let retired = observation.selected.borrow();
+        assert!(retired.source.attachment.is_none());
+        assert!(retired.snapshot.transcript.is_empty());
+        assert!(retired.snapshot.observed_actions.is_empty());
+        assert!(!retired.snapshot.operation_active);
+        assert!(!retired.snapshot.ptt_pressed);
     }
 
     #[test]

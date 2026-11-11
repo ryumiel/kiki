@@ -163,14 +163,7 @@ impl ClientTransport {
         }
         self.stop();
         let mut snapshot = self.snapshot.lock();
-        snapshot.operation_active = false;
-        snapshot.ptt_pressed = false;
-        snapshot.service_ready = false;
-        snapshot.authorized = false;
-        snapshot.provider_ready = false;
-        snapshot.core_ready = false;
-        snapshot.input_ready = false;
-        snapshot.output_ready = false;
+        snapshot.revoke_attachment();
         Some(snapshot.clone())
     }
     pub(crate) fn end_now(&self) {
@@ -1781,14 +1774,7 @@ impl Worker {
         // Revoke the public attachment projection before cleanup or socket loss.
         {
             let mut s = self.snapshot.lock();
-            s.service_ready = false;
-            s.authorized = false;
-            s.provider_ready = false;
-            s.core_ready = false;
-            s.conversation_mode = None;
-            s.core_applicable = None;
-            s.input_ready = false;
-            s.output_ready = false;
+            s.revoke_attachment();
             s.recovery = reason.into();
         }
         self.hello = false;
@@ -1822,10 +1808,7 @@ impl Worker {
                 let _ = reply.send(Err(unavailable(reason)));
             }
         }
-        let mut s = self.snapshot.lock();
-        s.recovery = reason.into();
-        s.transcript.clear();
-        s.observed_actions.clear();
+        self.snapshot.lock().recovery = reason.into();
         self.next_attach = Instant::now() + Duration::from_secs(1);
     }
 }

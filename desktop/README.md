@@ -123,9 +123,9 @@ is replayed and no recovery action launches Core, Rio or a provider session in
 the client. General and Training never ask the user to start Core.
 
 Rust owns the connection and calls the bounded device component only after
-utterance/output admission; React polls the existing client snapshot without
-Core-store hydration. Readiness opens no input stream. The device stage checks conservative CoreAudio
-timing every 50 ms for output progress, watches the system default-output route
+utterance/output admission. Readiness opens no input stream. The device stage
+checks conservative CoreAudio timing every 50 ms for output progress, watches
+the system default-output route
 during playback, and watches selected input properties during admitted capture.
 Callback handoffs use preallocated bounded rings;
 the worker consumes that progress for wire reporting. No continuous pre-roll
