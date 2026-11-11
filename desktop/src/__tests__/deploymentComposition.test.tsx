@@ -582,6 +582,49 @@ describe("deployment composition", () => {
     );
   });
 
+  it("allows another Start when the admitted operation retires between polls", async () => {
+    let generation = 0;
+    invoke.mockImplementation(
+      (command: string, args?: { request: NativeOwnedEffectRequest }) => {
+        if (command === "get_bootstrap") return Promise.resolve(bootstrap);
+        if (command === "get_client_snapshot") {
+          return Promise.resolve({
+            ...client,
+            service_ready: true,
+            authorized: true,
+            conversation_mode: "general",
+            core_applicable: false,
+            input_ready: true,
+            output_ready: true,
+            operation_generation: generation,
+            operation_active: false,
+          });
+        }
+        if (command === "client_owned_effect") {
+          if (args?.request.action === "reserve") {
+            return Promise.resolve({ token: `start-${generation + 1}` });
+          }
+          if (args?.request.action === "begin") generation++;
+          return Promise.resolve(null);
+        }
+        throw new Error(`unexpected command: ${command}`);
+      },
+    );
+    render(<App />);
+    const start = await screen.findByRole("button", { name: "Start" });
+    await waitFor(() => expect(start.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(start);
+    await waitFor(() => expect(generation).toBe(1));
+    await waitFor(() => expect(start.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(start);
+    await waitFor(() => expect(generation).toBe(2));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("client_owned_effect", {
+        request: { action: "cleanup", token: "start-2" },
+      }),
+    );
+  });
+
   it("releases a pending press on pointer cancel", async () => {
     const active = {
       ...client,

@@ -39,6 +39,7 @@ setupIonicReact();
 type VoiceIntent = {
   reservation: Promise<string>;
   feedbackId: number;
+  firstRefreshAfterAdmission?: number;
 };
 
 export function ClientView({
@@ -83,7 +84,7 @@ export function ClientView({
     const slot = kind === "start" ? startIntent : pressIntent;
     if (slot.current) return;
     const current = ++commandId.current;
-    const intent = {
+    const intent: VoiceIntent = {
       feedbackId: current,
       reservation: reserveOwnedEffect(kind).then(({ token }) => token),
     };
@@ -96,8 +97,9 @@ export function ClientView({
         if (slot.current === intent) await beginOwnedEffect(token);
       })
       .then(() => {
-        if (kind === "start" && mounted.current && slot.current === intent) {
-          setStarting(false);
+        if (kind === "start" && slot.current === intent) {
+          // A read already in flight may describe the state before admission.
+          intent.firstRefreshAfterAdmission = refreshId.current + 1;
         }
       })
       .catch((cause) => {
@@ -123,6 +125,12 @@ export function ClientView({
             current === refreshId.current &&
             epoch === stateEpoch.current
           ) {
+            const firstRefresh =
+              startIntent.current?.firstRefreshAfterAdmission;
+            if (firstRefresh !== undefined && current >= firstRefresh) {
+              if (snapshot.operation_active) setStarting(false);
+              else cancelIntent("start");
+            }
             setClient(snapshot);
           }
         })
@@ -197,11 +205,6 @@ export function ClientView({
   useEffect(() => {
     if (!canTalk) cancelIntent("press");
   }, [canTalk, cancelIntent]);
-  const wasActive = useRef(false);
-  useEffect(() => {
-    if (wasActive.current && !client?.operation_active) cancelIntent("start");
-    wasActive.current = !!client?.operation_active;
-  }, [client?.operation_active, cancelIntent]);
   const status = restartRequired
     ? "Restart required"
     : !client?.service_ready

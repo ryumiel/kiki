@@ -1193,7 +1193,9 @@ impl Worker {
         let mut records = self.owned.lock();
         let slot = records.slot(kind);
         if let Some(mut record) = slot.take() {
-            let physically_failed = matches!(record.phase, OwnedPhase::Failed { physical: true });
+            let released_ios_owner = cfg!(target_os = "ios") && self.media.is_none() && confirmed;
+            let physically_failed = matches!(record.phase, OwnedPhase::Failed { physical: true })
+                && !released_ios_owner;
             let confirmed = !physically_failed
                 && (confirmed
                     || (record.request.is_none()
@@ -1715,14 +1717,26 @@ impl Worker {
                 }
             }
             "input_aborted" => {
-                let exact_owned = self.owned.lock().press.as_ref().is_some_and(|record| {
-                    record.operation.as_deref() == value["operation_id"].as_str()
-                        && record
-                            .utterance
-                            .is_some_and(|id| value["utterance_id"] == id)
-                });
-                if value["operation_id"].as_str() == self.operation.as_deref() && exact_owned {
-                    self.peer_aborted_input(value["utterance_id"].as_i64().unwrap() as i32);
+                let owned_abort = self
+                    .owned
+                    .lock()
+                    .press
+                    .as_ref()
+                    .filter(|record| {
+                        record.operation.as_deref() == value["operation_id"].as_str()
+                            && record
+                                .utterance
+                                .is_some_and(|id| value["utterance_id"] == id)
+                    })
+                    .map(|record| record.abort_request.is_some());
+                if value["operation_id"].as_str() == self.operation.as_deref()
+                    && owned_abort.is_some()
+                {
+                    // Rio emits this event inside the local abort handler, before its reply.
+                    // Local media was already fenced; keep the exact request and its deadline.
+                    if owned_abort != Some(true) || value["reason"] != "INPUT_ABORTED" {
+                        self.peer_aborted_input(value["utterance_id"].as_i64().unwrap() as i32);
+                    }
                 } else if value["operation_id"].as_str() == self.operation.as_deref()
                     && (self.pressed.is_some_and(|id| value["utterance_id"] == id)
                         || self
@@ -2820,7 +2834,7 @@ impl Worker {
         }
         self.hello = false;
         self.mode = None;
-        let available = self.local_end_inner();
+        let locally_ready = self.local_end_inner();
         #[cfg(all(test, unix))]
         let retirement_gate = { self.owned.lock().retirement_gate.take() };
         #[cfg(all(test, unix))]
@@ -2836,6 +2850,14 @@ impl Worker {
             let _had_partial_line = decoder.buffered_bytes() != 0;
             let _ = decoder.finish();
         }
+        // iOS End synchronously stops the Swift owner. A backgrounded or
+        // interrupted owner stays unavailable even after that stop, so drop
+        // the handle before confirming transport retirement. macOS retains
+        // the existing quarantine when local cleanup cannot be established.
+        if cfg!(target_os = "ios") || self.media.as_ref().is_some_and(DeviceMedia::is_ready) {
+            self.media = None;
+        }
+        let available = locally_ready || cfg!(target_os = "ios");
         self.finish_owned(OwnedEffectKind::Start, available, deadline_expired);
         self.finish_owned(OwnedEffectKind::Press, available, deadline_expired);
         self.ready_sent = false;
@@ -2846,9 +2868,6 @@ impl Worker {
         self.retired_requests.clear();
         self.next_request = 0;
         self.next_utterance = 0;
-        if self.media.as_ref().is_some_and(DeviceMedia::is_ready) {
-            self.media = None;
-        }
         self.writer.clear();
         self.end_writer_since = None;
         self.media_bytes = 0;
@@ -5110,6 +5129,50 @@ mod tests {
         worker.receive(json!({"type":"status","mode":"training","core":"not_applicable","provider":"unavailable","operation_id":null,"input_active":false,"output_active":false,"reason":"connected"}));
         assert!(matches!(result.try_recv(), Ok(Ok(()))));
         assert!(worker.socket.is_some());
+    }
+
+    #[test]
+    fn local_abort_event_before_reply_keeps_exact_cleanup_pending() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (mut worker, mut peer) = transcript_worker();
+        worker.write();
+        read(&mut peer, "start");
+        let (cleanup, mut result) = oneshot::channel();
+        worker.pressed = Some(1);
+        worker.owned.lock().press = Some(OwnedEffect {
+            token: "owned".into(),
+            attempt: worker.attempt_id.clone(),
+            request: Some(1),
+            operation: Some(OP.into()),
+            utterance: Some(1),
+            cleanup: Some(cleanup),
+            begin_wait: None,
+            phase: OwnedPhase::Active,
+            abort_request: None,
+        });
+        worker.abort_input("held PTT expired");
+        worker.write();
+        let abort = read(&mut peer, "input_abort");
+        let id = abort["request_id"].as_i64().unwrap() as i32;
+        send(
+            &mut peer,
+            json!({"type":"input_aborted","operation_id":OP,"utterance_id":1,"reason":"INPUT_ABORTED"}),
+        );
+        worker.read();
+        assert!(
+            worker.pending.contains_key(&id),
+            "exact reply must remain live"
+        );
+        assert!(matches!(
+            result.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":id,"result":"ok","operation_id":OP,"reason":"input_aborted"}),
+        );
+        worker.read();
+        assert!(matches!(result.try_recv(), Ok(Ok(()))));
     }
 
     #[test]

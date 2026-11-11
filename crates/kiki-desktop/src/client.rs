@@ -552,7 +552,7 @@ pub async fn client_connect(endpoint: String) -> Result<ClientSnapshot, DesktopC
 
 #[tauri::command]
 pub async fn client_owned_effect(
-    request: NativeOwnedEffectRequest,
+    invocation: tauri::ipc::Request<'_>,
     window: tauri::WebviewWindow,
     state: State<'_, ClientState>,
 ) -> Result<serde_json::Value, DesktopCommandError> {
@@ -561,6 +561,7 @@ pub async fn client_owned_effect(
             "Native voice controls are unavailable to this webview",
         ));
     }
+    let request = parse_owned_effect_request(invocation.body())?;
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
         let transport = state.transport.lock().clone();
@@ -610,6 +611,24 @@ pub async fn client_owned_effect(
     }
 }
 
+fn parse_owned_effect_request(
+    body: &tauri::ipc::InvokeBody,
+) -> Result<NativeOwnedEffectRequest, DesktopCommandError> {
+    use tauri::ipc::InvokeBody;
+
+    let request = match body {
+        InvokeBody::Json(args) => args.get("request"),
+        InvokeBody::Raw(_) => None,
+    };
+    request
+        .and_then(|value| NativeOwnedEffectRequest::deserialize(value).ok())
+        .ok_or_else(|| invalid_effect_request("Invalid owned effect request"))
+}
+
+fn invalid_effect_request(message: &str) -> DesktopCommandError {
+    DesktopCommandError::validation(DesktopErrorCode::ClientUnavailable, message)
+}
+
 #[cfg(any(target_os = "macos", target_os = "ios", test))]
 fn validate_effect_token(token: &str) -> Result<(), DesktopCommandError> {
     if token.strip_prefix("native-").is_some_and(|id| {
@@ -620,7 +639,7 @@ fn validate_effect_token(token: &str) -> Result<(), DesktopCommandError> {
     }) {
         Ok(())
     } else {
-        Err(denied("Invalid owned effect token"))
+        Err(invalid_effect_request("Invalid owned effect token"))
     }
 }
 
@@ -675,6 +694,27 @@ pub fn command_allowed(command: &str, has_client: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn malformed_owned_effect_invocations_return_structured_validation_errors() {
+        use serde_json::json;
+        use tauri::ipc::InvokeBody;
+
+        for body in [
+            InvokeBody::Json(json!({})),
+            InvokeBody::Json(json!({"request": {"action": "begin", "token": 1}})),
+            InvokeBody::Json(
+                json!({"request": {"action": "reserve", "effect": "press", "extra": true}}),
+            ),
+            InvokeBody::Raw(vec![1]),
+        ] {
+            let error = parse_owned_effect_request(&body).unwrap_err();
+            assert_eq!(
+                serde_json::to_value(error).unwrap(),
+                json!({"kind":"validation","code":"client_unavailable","message":"Invalid owned effect request"})
+            );
+        }
+    }
+
     #[test]
     fn owned_effect_request_shapes_and_tokens_are_exact() {
         assert_eq!(serde_json::to_value(()).unwrap(), serde_json::Value::Null);
