@@ -268,6 +268,11 @@ pub trait AudioPlaybackSink: Send + Sync {
     fn has_output(&self, owner: u64) -> bool;
 }
 
+pub(crate) struct CriticalListeners {
+    pub control: tokio::net::TcpListener,
+    pub http: tokio::net::TcpListener,
+}
+
 pub struct RuntimeHandles {
     pub core_runtime: Arc<RwLock<CoreRuntime>>,
     pub world_model: Arc<RwLock<WorldModel>>,
@@ -1096,6 +1101,16 @@ impl CoreRuntime {
         config: CoreRuntimeConfig,
         shutdown_rx: broadcast::Receiver<()>,
     ) -> RuntimeHandles {
+        Self::start_with_listeners(config, shutdown_rx, None)
+            .await
+            .0
+    }
+
+    pub(crate) async fn start_with_listeners(
+        config: CoreRuntimeConfig,
+        shutdown_rx: broadcast::Receiver<()>,
+        listeners: Option<CriticalListeners>,
+    ) -> (RuntimeHandles, [tokio::task::AbortHandle; 2]) {
         // Generate IPC auth token before spawning any server tasks.
         // Only enforce auth when the token can actually be distributed.
         let ipc_token: Option<Arc<str>> = if std::env::var(kiki_core::ipc_token::ENV_VAR_NAME)
@@ -1197,8 +1212,13 @@ impl CoreRuntime {
         // Spawn radio message processing task
         // Independent Overlay — only needs the broadcast sender, not CoreRuntime state
         let radio_overlay = Overlay::with_sender(overlay_tx.clone());
+        let mut radio_shutdown = shutdown_rx.resubscribe();
         handles.push(tokio::spawn(async move {
-            while let Some(msg) = radio_message_rx.recv().await {
+            while let Some(msg) = tokio::select! {
+                biased;
+                _ = radio_shutdown.recv() => None,
+                msg = radio_message_rx.recv() => msg,
+            } {
                 radio_overlay.render_subtitle(
                     &format!("[{}] {}", msg.sender, msg.text),
                     OverlaySeverity::Info,
@@ -1227,14 +1247,26 @@ impl CoreRuntime {
                     let event_listener =
                         VaicomEventListener::new(kiki_dcs::vaicom::VAICOM_EVENTS_PORT, event_tx);
 
+                    let mut state_shutdown = shutdown_rx.resubscribe();
                     handles.push(tokio::spawn(async move {
-                        if let Err(e) = state_listener.run().await {
-                            log::error!("VAICOM state listener error: {}", e);
+                        tokio::select! {
+                            _ = state_shutdown.recv() => {}
+                            result = state_listener.run() => {
+                                if let Err(error) = result {
+                                    log::error!("VAICOM state listener error: {error}");
+                                }
+                            }
                         }
                     }));
+                    let mut event_shutdown = shutdown_rx.resubscribe();
                     handles.push(tokio::spawn(async move {
-                        if let Err(e) = event_listener.run().await {
-                            log::error!("VAICOM event listener error: {}", e);
+                        tokio::select! {
+                            _ = event_shutdown.recv() => {}
+                            result = event_listener.run() => {
+                                if let Err(error) = result {
+                                    log::error!("VAICOM event listener error: {error}");
+                                }
+                            }
                         }
                     }));
 
@@ -1332,34 +1364,80 @@ impl CoreRuntime {
         let ws_transcript_tx = transcript_tx.clone();
         let ws_rio_status_tx = rio_status_tx.clone();
         let ws_rio_connected = rio_connected.clone();
-        handles.push(tokio::spawn(run_ws_server(
-            ws_runtime,
-            ws_world_model,
-            ws_shutdown,
-            ws_overlay_tx,
-            ws_transcript_tx,
-            ws_rio_status_tx,
-            ws_rio_connected,
-            ipc_token.clone(),
-            audio_ws_bound.clone(),
-            audio_bind_resolved_rx,
-            network.clone(),
-        )));
+        let (control_listener, http_listener) = match listeners {
+            Some(listeners) => (Some(listeners.control), Some(listeners.http)),
+            None => (None, None),
+        };
+        let ws_token = ipc_token.clone();
+        let ws_network = network.clone();
+        let control = tokio::spawn(async move {
+            if let Some(listener) = control_listener {
+                ws_task::serve_ws_listener(
+                    listener,
+                    ws_runtime,
+                    ws_world_model,
+                    ws_shutdown,
+                    ws_overlay_tx,
+                    ws_transcript_tx,
+                    ws_rio_status_tx,
+                    ws_rio_connected,
+                    ws_token,
+                    audio_ws_bound,
+                    audio_bind_resolved_rx,
+                    ws_network,
+                )
+                .await;
+            } else {
+                run_ws_server(
+                    ws_runtime,
+                    ws_world_model,
+                    ws_shutdown,
+                    ws_overlay_tx,
+                    ws_transcript_tx,
+                    ws_rio_status_tx,
+                    ws_rio_connected,
+                    ws_token,
+                    audio_ws_bound,
+                    audio_bind_resolved_rx,
+                    ws_network,
+                )
+                .await;
+            }
+        });
 
         let http_runtime: Arc<RwLock<dyn ApiRuntime>> = runtime.clone();
         let http_world_model = world_model.clone();
         let http_stream = stream_broadcaster.clone();
         let http_rio_connected = rio_connected.clone();
         let http_shutdown = shutdown_rx.resubscribe();
-        handles.push(tokio::spawn(run_http_server(
-            http_runtime,
-            http_world_model,
-            http_stream,
-            http_rio_connected,
-            http_shutdown,
-            ipc_token.clone(),
-            network.clone(),
-        )));
+        let http_token = ipc_token.clone();
+        let http = tokio::spawn(async move {
+            if let Some(listener) = http_listener {
+                kiki_api::server::serve_http_listener(
+                    listener,
+                    http_runtime,
+                    http_world_model,
+                    http_stream,
+                    http_rio_connected,
+                    http_shutdown,
+                    http_token,
+                )
+                .await;
+            } else {
+                run_http_server(
+                    http_runtime,
+                    http_world_model,
+                    http_stream,
+                    http_rio_connected,
+                    http_shutdown,
+                    http_token,
+                    network,
+                )
+                .await;
+            }
+        });
+        let critical = [control.abort_handle(), http.abort_handle()];
+        handles.extend([control, http]);
 
         let (lua_telemetry_tx, lua_telemetry_rx) = mpsc::channel::<TelemetryPayload>(32);
         let dcs_lua_shutdown = shutdown_rx.resubscribe();
@@ -1383,18 +1461,21 @@ impl CoreRuntime {
             lua_shutdown,
         )));
 
-        RuntimeHandles {
-            core_runtime: runtime,
-            world_model,
-            task_handles: handles,
-            rio_connected,
-            rio_audio_connected,
-            overlay_tx,
-            transcript_tx,
-            rio_status_tx,
-            ipc_token_dir: config.data_dir.clone(),
-            ipc_token,
-        }
+        (
+            RuntimeHandles {
+                core_runtime: runtime,
+                world_model,
+                task_handles: handles,
+                rio_connected,
+                rio_audio_connected,
+                overlay_tx,
+                transcript_tx,
+                rio_status_tx,
+                ipc_token_dir: config.data_dir.clone(),
+                ipc_token,
+            },
+            critical,
+        )
     }
 
     pub async fn start(

@@ -29,7 +29,7 @@ use crate::error::ProcessError;
 use crate::event_bus::{RuntimeEvent, RuntimeEventBus};
 use crate::ptt::{ptt_bindings_to_config, ptt_config_to_bindings, AircraftPttStore, PttHandler};
 use crate::rio_audio_sender::{RioAudioSender, DEFAULT_RIO_URL};
-use crate::runtime::{CoreRuntime, CoreRuntimeConfig};
+use crate::runtime::{CoreRuntime, CoreRuntimeConfig, CriticalListeners};
 use crate::session_events::SessionEventCoordinator;
 use crate::supervisor::ProcessManager;
 use crate::ux_events::UxEventSink;
@@ -49,6 +49,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, watch, Mutex as TokioMutex, RwLock};
+use tokio::task::{AbortHandle, JoinHandle};
 
 /// Apply configuration through the owned runtime consumers.
 fn apply_configuration(
@@ -411,6 +412,109 @@ struct SpeechPipelineStageOutputs {
     grammar_manager: Arc<GrammarManager>,
 }
 
+#[derive(Default)]
+pub(crate) struct HeadlessResources {
+    core: Option<CoreResources>,
+    services: Vec<JoinHandle<()>>,
+    joystick: Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>,
+    wiring: Option<RuntimeWiring>,
+    #[cfg(windows)]
+    vr: Option<Arc<kiki_vr::VrOverlayHandle>>,
+}
+
+struct CoreResources {
+    stop: broadcast::Sender<()>,
+    tasks: Vec<JoinHandle<()>>,
+    critical: [AbortHandle; 2],
+    token_dir: Option<PathBuf>,
+}
+
+impl HeadlessResources {
+    pub(crate) fn start(
+        &mut self,
+        rt: tokio::runtime::Handle,
+        network: NetworkConfig,
+        configuration: Arc<crate::configuration::ConfigurationOwner>,
+        listeners: CriticalListeners,
+    ) -> Result<(), WiringError> {
+        let wiring = RuntimeWiring::build(rt, network, configuration, Some(listeners), self)?;
+        self.wiring = Some(wiring);
+        let wiring = self.wiring.as_ref().expect("wiring just acquired");
+        wiring.restore_settings();
+        #[cfg(windows)]
+        {
+            self.vr = Some(wiring.wire_vr_tracked(&mut self.services));
+        }
+        wiring.start_services_tracked(
+            Arc::new(crate::headless::NullUxEventSink),
+            Arc::new(crate::event_bus::LoggingEventBus),
+            &mut self.services,
+            &mut self.joystick,
+        );
+        if let Some(message) = wiring.startup_speech_error_for_ui() {
+            log::warn!("Speech pipeline warning: {message}");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn critical_tasks(&self) -> Option<[AbortHandle; 2]> {
+        self.core.as_ref().map(|core| core.critical.clone())
+    }
+
+    pub(crate) async fn retire(self) -> bool {
+        let Self {
+            core,
+            services,
+            joystick,
+            wiring,
+            #[cfg(windows)]
+            vr,
+        } = self;
+        if let Some(wiring) = &wiring {
+            wiring.configuration_owner.clear_application_handler();
+        }
+        if let Some(core) = &core {
+            let _ = core.stop.send(());
+        }
+        for task in &services {
+            task.abort();
+        }
+        if let Some((stop, _)) = &joystick {
+            stop.store(true, std::sync::atomic::Ordering::Release);
+        }
+
+        let mut complete = true;
+        for task in services {
+            if let Err(error) = task.await {
+                complete &= error.is_cancelled();
+            }
+        }
+        if let Some(wiring) = &wiring {
+            wiring.bridge_client.lock().await.shutdown();
+            wiring.speech_handle.shutdown().await;
+        }
+        if let Some(core) = core {
+            for task in core.tasks {
+                complete &= task.await.is_ok();
+            }
+            if let Some(path) = core.token_dir {
+                if let Err(error) = kiki_core::ipc_token::remove_token_file(&path) {
+                    log::warn!("Failed to remove IPC token file: {error}");
+                    complete = false;
+                }
+            }
+        }
+        let released = tokio::task::spawn_blocking(move || {
+            #[cfg(windows)]
+            drop(vr);
+            drop(wiring);
+            joystick.is_none_or(|(_, thread)| thread.join().is_ok())
+        })
+        .await;
+        complete && matches!(released, Ok(true))
+    }
+}
+
 // ── RuntimeWiring ────────────────────────────────────────────────────────────
 
 /// Holds every subsystem handle that can be constructed without Tauri.
@@ -531,6 +635,22 @@ impl RuntimeWiring {
     pub fn new(rt: tokio::runtime::Handle, network: NetworkConfig) -> Result<Self, WiringError> {
         let configuration_owner = crate::configuration::ConfigurationOwner::current()
             .map_err(|e| crate::RuntimeError::from(e.settings()))?;
+        Self::build(
+            rt,
+            network,
+            configuration_owner,
+            None,
+            &mut HeadlessResources::default(),
+        )
+    }
+
+    fn build(
+        rt: tokio::runtime::Handle,
+        network: NetworkConfig,
+        configuration_owner: Arc<crate::configuration::ConfigurationOwner>,
+        listeners: Option<CriticalListeners>,
+        resources: &mut HeadlessResources,
+    ) -> Result<Self, WiringError> {
         // ── Stage BOOTSTRAP — Runtime Bootstrap ─────────────────────
         // `AppPaths::resolve` here is scoped to the speech pipeline's
         // `env_file` input; `NetworkConfig` has already been threaded
@@ -550,7 +670,14 @@ impl RuntimeWiring {
             .unwrap_or_else(|| std::path::PathBuf::from(".env"));
         let session_dir = app_paths.as_ref().map(|p| p.sessions.clone());
         let data_dir = app_paths.as_ref().map(|p| p.root.clone());
-        let bootstrap = Self::build_stage_bootstrap(&rt, session_dir.clone(), data_dir, network);
+        let bootstrap = Self::build_stage_bootstrap(
+            &rt,
+            session_dir.clone(),
+            data_dir,
+            network,
+            listeners,
+            &mut resources.core,
+        );
 
         // ── Stage CONTEXT — Workspace and Model Context ─────────────
         let context = Self::build_stage_context(&rt, &bootstrap.world_model);
@@ -566,6 +693,7 @@ impl RuntimeWiring {
             &services.audio_capture,
             bootstrap.ipc_token.clone(),
             &env_file,
+            &mut resources.services,
         )?;
 
         // ── Stage SPEECH_HEALTH — Speech Health Gate ────────────────
@@ -657,6 +785,8 @@ impl RuntimeWiring {
         session_dir: Option<PathBuf>,
         data_dir: Option<PathBuf>,
         network: NetworkConfig,
+        listeners: Option<CriticalListeners>,
+        resources: &mut Option<CoreResources>,
     ) -> BootstrapStageOutputs {
         let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
         let (dcs_bios_dir, dcs_install_dir) = {
@@ -675,8 +805,8 @@ impl RuntimeWiring {
             let install = settings.and_then(|s| s.dcs.install_path).map(Into::into);
             (bios, install)
         };
-        let runtime_handles = rt.block_on(async {
-            CoreRuntime::start_with_runtime(
+        let (runtime_handles, critical) = rt.block_on(async {
+            CoreRuntime::start_with_listeners(
                 CoreRuntimeConfig {
                     vaicom_mode: true,
                     session_dir,
@@ -686,8 +816,15 @@ impl RuntimeWiring {
                     network: network.clone(),
                 },
                 shutdown_rx,
+                listeners,
             )
             .await
+        });
+        *resources = Some(CoreResources {
+            stop: shutdown_tx.clone(),
+            tasks: runtime_handles.task_handles,
+            critical,
+            token_dir: runtime_handles.ipc_token_dir.clone(),
         });
 
         BootstrapStageOutputs {
@@ -787,6 +924,7 @@ impl RuntimeWiring {
         audio_capture: &Arc<AudioCapture>,
         ipc_token: Option<Arc<str>>,
         env_file: &Path,
+        tasks: &mut Vec<JoinHandle<()>>,
     ) -> Result<SpeechPipelineStageOutputs, WiringError> {
         let catalog = Arc::new(IntentCatalog::load(intent_dir)?);
         let intent_catalog = Arc::clone(&catalog);
@@ -796,7 +934,7 @@ impl RuntimeWiring {
         let (fallback_tx, mut fallback_rx) = mpsc::channel::<FallbackRequest>(32);
         let fallback_sender = RioAudioSender::new(DEFAULT_RIO_URL.to_string(), ipc_token);
 
-        rt.spawn(async move {
+        spawn_service(rt, tasks, async move {
             while let Some(request) = fallback_rx.recv().await {
                 if let Err(error) = fallback_sender
                     .send_audio_for_recognition(request.audio_samples, request.context)
@@ -981,6 +1119,11 @@ impl RuntimeWiring {
     /// caller can store it in Tauri managed state.
     #[cfg(windows)]
     pub fn wire_vr(&self) -> Arc<kiki_vr::VrOverlayHandle> {
+        self.wire_vr_tracked(&mut Vec::new())
+    }
+
+    #[cfg(windows)]
+    fn wire_vr_tracked(&self, tasks: &mut Vec<JoinHandle<()>>) -> Arc<kiki_vr::VrOverlayHandle> {
         let vr_settings = crate::settings::get_settings()
             .map(|s| kiki_vr::VrSettings::from(s.vr))
             .unwrap_or_default();
@@ -997,7 +1140,7 @@ impl RuntimeWiring {
 
         // Spawn a task to feed phase changes from the world model into the watch channel.
         let world_model_for_phase = self.world_model.clone();
-        self.rt.spawn(async move {
+        spawn_service(&self.rt, tasks, async move {
             let mut last_phase = initial_phase;
             loop {
                 tokio::time::sleep(Duration::from_millis(200)).await;
@@ -1020,7 +1163,7 @@ impl RuntimeWiring {
         let earcon_sfx = self.sfx_bank.clone();
         let mut overlay_rx = self.overlay_tx.subscribe();
         let vr_handle_for_task = vr_handle.clone();
-        self.rt.spawn(async move {
+        spawn_service(&self.rt, tasks, async move {
             loop {
                 match overlay_rx.recv().await {
                     Ok(payload) => {
@@ -1073,7 +1216,7 @@ impl RuntimeWiring {
         let earcon_proj_mixer = self.audio_mixer.clone();
         let earcon_proj_sfx = self.sfx_bank.clone();
         let mut feedback_rx = self.feedback_tx.subscribe();
-        self.rt.spawn(async move {
+        spawn_service(&self.rt, tasks, async move {
             loop {
                 match feedback_rx.recv().await {
                     Ok(event) => {
@@ -1114,6 +1257,16 @@ impl RuntimeWiring {
         event_sink: Arc<dyn UxEventSink>,
         event_bus: Arc<dyn RuntimeEventBus>,
     ) {
+        self.start_services_tracked(event_sink, event_bus, &mut Vec::new(), &mut None);
+    }
+
+    fn start_services_tracked(
+        &self,
+        event_sink: Arc<dyn UxEventSink>,
+        event_bus: Arc<dyn RuntimeEventBus>,
+        tasks: &mut Vec<JoinHandle<()>>,
+        joystick: &mut Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>,
+    ) {
         // 1. PTT event loop — take active_tx_tx from Option (panics if called twice)
         let active_tx_tx = self
             .active_tx_tx
@@ -1144,20 +1297,27 @@ impl RuntimeWiring {
             overlay_tx: self.overlay_tx.clone(),
             feedback_tx: self.feedback_tx.clone(),
         };
-        self.rt
-            .spawn(crate::ptt::event_loop::run_ptt_event_loop(ptt_ctx));
+        spawn_service(
+            &self.rt,
+            tasks,
+            crate::ptt::event_loop::run_ptt_event_loop(ptt_ctx),
+        );
 
         // 2. Joystick listener
         if std::env::var("KIKI_DISABLE_JOYSTICK_LISTENER").is_err() {
             let joystick_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            crate::ptt::start_joystick_listener(self.ptt_handler.clone(), joystick_stop);
+            let thread = crate::ptt::start_joystick_listener(
+                self.ptt_handler.clone(),
+                joystick_stop.clone(),
+            );
+            *joystick = Some((joystick_stop, thread));
         } else {
             log::info!("KIKI_DISABLE_JOYSTICK_LISTENER set — joystick listener skipped");
         }
 
         // 3. Background WS connect
         let bridge_connect = self.bridge_client.clone();
-        self.rt.spawn(async move {
+        spawn_service(&self.rt, tasks, async move {
             let connect_url = {
                 let client = bridge_connect.lock().await;
                 client.connect_url().to_owned()
@@ -1180,7 +1340,7 @@ impl RuntimeWiring {
         // 4. Periodic speech health check
         {
             let speech = self.speech_handle.clone();
-            self.rt.spawn(async move {
+            spawn_service(&self.rt, tasks, async move {
                 loop {
                     tokio::time::sleep(Duration::from_secs(30)).await;
                     match tokio::time::timeout(Duration::from_secs(5), speech.health_check()).await
@@ -1202,7 +1362,7 @@ impl RuntimeWiring {
         }
 
         // 5. Spawn event bus consumers
-        self.spawn_event_bus_consumers(event_bus);
+        self.spawn_event_bus_consumers(event_bus, tasks);
 
         // 6. Aircraft PTT watcher
         {
@@ -1211,7 +1371,7 @@ impl RuntimeWiring {
             let ptt_handler = self.ptt_handler.clone();
             let store = self.aircraft_ptt_store.clone();
             let owner = self.configuration_owner.clone();
-            self.rt.spawn(async move {
+            spawn_service(&self.rt, tasks, async move {
                 let mut last_aircraft_id: Option<String> = None;
                 loop {
                     match world_rx.recv().await {
@@ -1256,7 +1416,11 @@ impl RuntimeWiring {
         }
     }
 
-    fn spawn_event_bus_consumers(&self, event_bus: Arc<dyn RuntimeEventBus>) {
+    fn spawn_event_bus_consumers(
+        &self,
+        event_bus: Arc<dyn RuntimeEventBus>,
+        tasks: &mut Vec<JoinHandle<()>>,
+    ) {
         // ── World model ──────────────────────────────────────────────
         {
             let world_tx = self.world_state_tx.clone();
@@ -1266,14 +1430,14 @@ impl RuntimeWiring {
             let audio_capture = self.audio_capture.clone();
             let audio_mixer = self.audio_mixer.clone();
             let mut shutdown_rx = self.shutdown_tx.subscribe();
-            self.rt.spawn(async move {
+            spawn_service(&self.rt, tasks, async move {
                 tokio::select! {
                     _ = watch_world_model(world_model, rio_connected, audio_capture, audio_mixer, world_tx) => {}
                     _ = shutdown_rx.recv() => {}
                 }
             });
             let bus = event_bus.clone();
-            self.rt.spawn(async move {
+            spawn_service(&self.rt, tasks, async move {
                 loop {
                     match world_rx.recv().await {
                         Ok(state) => bus.on_event(RuntimeEvent::WorldModelChanged(&state)),
@@ -1292,14 +1456,14 @@ impl RuntimeWiring {
                 broadcast::channel::<Vec<crate::supervisor::process::ProcessStatus>>(16);
             let process_manager = self.process_manager.clone();
             let mut shutdown_rx = self.shutdown_tx.subscribe();
-            self.rt.spawn(async move {
+            spawn_service(&self.rt, tasks, async move {
                 tokio::select! {
                     _ = watch_process_status(process_manager, process_tx) => {}
                     _ = shutdown_rx.recv() => {}
                 }
             });
             let bus = event_bus.clone();
-            self.rt.spawn(async move {
+            spawn_service(&self.rt, tasks, async move {
                 loop {
                     match process_rx.recv().await {
                         Ok(status) => bus.on_event(RuntimeEvent::ProcessStatusChanged(&status)),
@@ -1320,14 +1484,14 @@ impl RuntimeWiring {
             let audio_mixer = self.audio_mixer.clone();
             let ptt_handler = self.ptt_handler.clone();
             let mut shutdown_rx = self.shutdown_tx.subscribe();
-            self.rt.spawn(async move {
+            spawn_service(&self.rt, tasks, async move {
                 tokio::select! {
                     _ = watch_audio_health(audio_capture, audio_mixer, ptt_handler, audio_health_tx) => {}
                     _ = shutdown_rx.recv() => {}
                 }
             });
             let bus = event_bus.clone();
-            self.rt.spawn(async move {
+            spawn_service(&self.rt, tasks, async move {
                 loop {
                     match audio_health_rx.recv().await {
                         Ok(payload) => bus.on_event(RuntimeEvent::AudioHealth(&payload)),
@@ -1344,7 +1508,7 @@ impl RuntimeWiring {
         {
             let mut transcript_rx = self.transcript_tx.subscribe();
             let bus = event_bus.clone();
-            self.rt.spawn(async move {
+            spawn_service(&self.rt, tasks, async move {
                 loop {
                     match transcript_rx.recv().await {
                         Ok(event) => bus.on_event(RuntimeEvent::TranscriptEvent(&event)),
@@ -1361,7 +1525,7 @@ impl RuntimeWiring {
         {
             let mut rio_status_rx = self.rio_status_tx.subscribe();
             let bus = event_bus.clone();
-            self.rt.spawn(async move {
+            spawn_service(&self.rt, tasks, async move {
                 loop {
                     match rio_status_rx.recv().await {
                         Ok(state) => bus.on_event(RuntimeEvent::RioStatus(&state)),
@@ -1378,7 +1542,7 @@ impl RuntimeWiring {
         {
             let mut ptt_state_rx = self.ptt_handler.subscribe_state();
             let bus = event_bus.clone();
-            self.rt.spawn(async move {
+            spawn_service(&self.rt, tasks, async move {
                 loop {
                     match ptt_state_rx.recv().await {
                         Ok(state) => bus.on_event(RuntimeEvent::PttStateChanged(&state)),
@@ -1398,14 +1562,14 @@ impl RuntimeWiring {
             let world_model = self.world_model.clone();
             let rio_connected = self.rio_connected.clone();
             let mut shutdown_rx = self.shutdown_tx.subscribe();
-            self.rt.spawn(async move {
+            spawn_service(&self.rt, tasks, async move {
                 tokio::select! {
                     _ = watch_connectivity(world_model, rio_connected, connectivity_tx) => {}
                     _ = shutdown_rx.recv() => {}
                 }
             });
             let bus = event_bus.clone();
-            self.rt.spawn(async move {
+            spawn_service(&self.rt, tasks, async move {
                 loop {
                     match connectivity_rx.recv().await {
                         Ok(snap) => bus.on_event(RuntimeEvent::ConnectivityChanged(&snap)),
@@ -1423,14 +1587,14 @@ impl RuntimeWiring {
             let (comms_tx, mut comms_rx) = broadcast::channel::<kiki_api::CommsResponseData>(16);
             let world_model = self.world_model.clone();
             let mut shutdown_rx = self.shutdown_tx.subscribe();
-            self.rt.spawn(async move {
+            spawn_service(&self.rt, tasks, async move {
                 tokio::select! {
                     _ = watch_comms(world_model, comms_tx) => {}
                     _ = shutdown_rx.recv() => {}
                 }
             });
             let bus = event_bus.clone();
-            self.rt.spawn(async move {
+            spawn_service(&self.rt, tasks, async move {
                 loop {
                     match comms_rx.recv().await {
                         Ok(data) => bus.on_event(RuntimeEvent::CommsChanged(&data)),
@@ -1449,14 +1613,14 @@ impl RuntimeWiring {
                 broadcast::channel::<crate::events::FlightContextSnapshot>(16);
             let world_model = self.world_model.clone();
             let mut shutdown_rx = self.shutdown_tx.subscribe();
-            self.rt.spawn(async move {
+            spawn_service(&self.rt, tasks, async move {
                 tokio::select! {
                     _ = watch_flight_context(world_model, flight_tx) => {}
                     _ = shutdown_rx.recv() => {}
                 }
             });
             let bus = event_bus.clone();
-            self.rt.spawn(async move {
+            spawn_service(&self.rt, tasks, async move {
                 loop {
                     match flight_rx.recv().await {
                         Ok(snap) => bus.on_event(RuntimeEvent::FlightContextChanged(&snap)),
@@ -1481,6 +1645,14 @@ impl RuntimeWiring {
             }
         }
     }
+}
+
+fn spawn_service(
+    rt: &tokio::runtime::Handle,
+    tasks: &mut Vec<JoinHandle<()>>,
+    future: impl std::future::Future<Output = ()> + Send + 'static,
+) {
+    tasks.push(rt.spawn(future));
 }
 
 #[cfg(test)]
@@ -2004,6 +2176,7 @@ mod tests {
             &capture,
             None,
             &env_file,
+            &mut Vec::new(),
         )
         .expect("disabled local capture must not prevent runtime startup");
         assert!(!pipeline.speech_handle.is_session_active());
@@ -2378,7 +2551,7 @@ mod tests {
             target_revision: POST_RELEASE_REVISION,
         });
 
-        wiring.spawn_event_bus_consumers(event_bus);
+        wiring.spawn_event_bus_consumers(event_bus, &mut Vec::new());
         wiring
             .world_state_tx
             .send(unified_state_with_revision(BLOCKING_REVISION))
@@ -2447,8 +2620,14 @@ mod tests {
         };
 
         let rt = test_runtime();
-        let bootstrap =
-            RuntimeWiring::build_stage_bootstrap(rt.handle(), None, None, threaded.clone());
+        let bootstrap = RuntimeWiring::build_stage_bootstrap(
+            rt.handle(),
+            None,
+            None,
+            threaded.clone(),
+            None,
+            &mut None,
+        );
 
         assert_eq!(
             bootstrap.network.http_port, DISTINCTIVE_HTTP_PORT,

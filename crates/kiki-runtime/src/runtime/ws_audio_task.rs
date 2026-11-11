@@ -91,8 +91,17 @@ pub async fn run_audio_ws_server(
     info!("Audio WS server listening on ws://{}", addr);
     signal_resolved(&mut bind_resolved);
 
+    let mut connections = tokio::task::JoinSet::new();
     loop {
+        let connection_shutdown = shutdown.resubscribe();
         tokio::select! {
+            biased;
+            _ = shutdown.recv() => break,
+            Some(result) = connections.join_next() => {
+                if let Err(error) = result {
+                    log::warn!("Audio WS connection task failed: {error}");
+                }
+            }
             result = listener.accept() => {
                 match result {
                     Ok((stream, peer)) => {
@@ -107,14 +116,13 @@ pub async fn run_audio_ws_server(
                         let rt = runtime.clone();
                         let audio_flag = rio_audio_connected.clone();
                         let token = expected_token.clone();
-                        let conn_shutdown = shutdown.resubscribe();
-                        tokio::spawn(async move {
+                        connections.spawn(async move {
                             handle_audio_connection(
                                 stream,
                                 rt,
                                 audio_flag,
                                 token,
-                                conn_shutdown,
+                                connection_shutdown,
                             )
                             .await;
                         });
@@ -124,10 +132,13 @@ pub async fn run_audio_ws_server(
                     }
                 }
             }
-            _ = shutdown.recv() => {
-                info!("Shutting down audio WS server.");
-                break;
-            }
+        }
+    }
+    info!("Shutting down Audio WS server.");
+    drop(listener);
+    while let Some(result) = connections.join_next().await {
+        if let Err(error) = result {
+            log::warn!("Audio WS connection task failed: {error}");
         }
     }
 
