@@ -659,13 +659,25 @@ impl ConfigurationOwner {
                 });
             match parsed {
                 Ok(candidate) => candidates.push((report, candidate)),
-                Err(error) => {
+                Err(_) => {
                     report.status = "blocked".into();
-                    report.code = Some(if error.code == "recovery_required" {
-                        error.code
-                    } else {
-                        "invalid_resource".into()
-                    });
+                    if report.recovery_location.is_none() {
+                        report.recovery_location = Self::migration_recovery(&report.resource)
+                            .and_then(|(selector, location)| {
+                                self.storage
+                                    .has_legacy_recovery(selector)
+                                    .unwrap_or(false)
+                                    .then_some(location)
+                            });
+                    }
+                    report.code = Some(
+                        if report.recovery_location.is_some() {
+                            "recovery_required"
+                        } else {
+                            "invalid_resource"
+                        }
+                        .into(),
+                    );
                     candidates.push((report, None));
                 }
             }
@@ -1701,6 +1713,58 @@ mod tests {
             self::settings(&snapshot).ptt.bindings[&PttTxSlot::TX1].display_name,
             settings.ptt.bindings[&PttTxSlot::TX1].display_name
         );
+    }
+
+    #[test]
+    fn invalid_authority_reports_existing_recovery_without_replay() {
+        let root = tempfile::tempdir().unwrap();
+        let owner = ConfigurationOwner::open(root.path()).unwrap();
+        let resource_paths = [
+            (
+                ConfigurationResource::RuntimeSettings,
+                "config/settings.json",
+                "config/settings.legacy-recovery.json",
+                serde_json::to_vec(&legacy_fixture()).unwrap(),
+            ),
+            (
+                ConfigurationResource::AircraftBindings {
+                    resource_key: "F-14".into(),
+                },
+                "aircraft/F-14/ptt-bindings.json",
+                "aircraft/F-14/ptt-bindings.legacy-recovery.json",
+                b"{}".to_vec(),
+            ),
+        ];
+        for (resource, authority_path, recovery_path, original) in resource_paths {
+            let authority = root.path().join(authority_path);
+            let recovery = root.path().join(recovery_path);
+            std::fs::create_dir_all(authority.parent().unwrap()).unwrap();
+            std::fs::write(&authority, b"{broken").unwrap();
+            let find = |report: MigrationReport| {
+                report
+                    .resources
+                    .into_iter()
+                    .find(|item| item.resource == resource)
+                    .unwrap()
+            };
+
+            let without_copy = find(owner.prepare_migration());
+            assert_eq!(without_copy.status, "blocked");
+            assert_eq!(without_copy.code.as_deref(), Some("invalid_resource"));
+            assert!(without_copy.recovery_location.is_none());
+            assert!(!recovery.exists());
+            assert_eq!(std::fs::read(&authority).unwrap(), b"{broken");
+
+            std::fs::write(&recovery, &original).unwrap();
+            let with_copy = find(owner.prepare_migration());
+            assert_eq!(with_copy.status, "blocked");
+            assert_eq!(with_copy.code.as_deref(), Some("recovery_required"));
+            assert_eq!(with_copy.recovery_location.as_deref(), Some(recovery_path));
+            assert!(with_copy.revision.is_none());
+            assert!(with_copy.generation.is_none());
+            assert_eq!(std::fs::read(authority).unwrap(), b"{broken");
+            assert_eq!(std::fs::read(recovery).unwrap(), original);
+        }
     }
 
     #[cfg(unix)]

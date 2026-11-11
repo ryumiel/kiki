@@ -97,9 +97,11 @@ Preparation keeps classified nonsecret settings and aircraft originals in
 `config/settings.legacy-recovery.json` and
 `aircraft/<id>/ptt-bindings.legacy-recovery.json` before replacing either
 authority file. Matching recovery permits retry once its durability is confirmed.
-Unsafe or invalid recovery requires explicit repair. Valid older recovery
-beside converted authority is retained without replay. The environment file
-stays in its existing custody without a backup copy.
+Unsafe or invalid recovery requires explicit repair. When authority is invalid
+and a recovery copy exists, preparation reports the recovery location for
+manual repair and leaves both files intact. Valid older recovery beside
+converted authority is retained without replay. The environment file stays
+in its existing custody without a backup copy.
 
 A committed migration reports its installed generation even if durability or
 readback could not be confirmed. A missing migration revision means a later

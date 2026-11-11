@@ -287,6 +287,21 @@ impl ExclusiveConfigurationRoot {
         Ok(())
     }
 
+    /// Observe a fixed recovery name for a repair report without opening the leaf.
+    pub fn has_legacy_recovery(
+        &self,
+        resource: RecoveryResource<'_>,
+    ) -> Result<bool, StorageError> {
+        let relative = resource.relative_path()?;
+        let parent = self.path(relative.parent().ok_or(StorageError::UnsafePath)?)?;
+        let name = relative.file_name().ok_or(StorageError::UnsafePath)?;
+        match fs::symlink_metadata(parent.join(name)) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(StorageError::Io(error)),
+        }
+    }
+
     /// Read an existing recovery file through the same guards as a retention retry.
     pub fn read_legacy_recovery(
         &self,
