@@ -39,6 +39,7 @@ setupIonicReact();
 type VoiceIntent = {
   reservation: Promise<string>;
   feedbackId: number;
+  beginSubmitted: boolean;
   firstRefreshAfterAdmission?: number;
 };
 
@@ -86,6 +87,7 @@ export function ClientView({
     const current = ++commandId.current;
     const intent: VoiceIntent = {
       feedbackId: current,
+      beginSubmitted: false,
       reservation: reserveOwnedEffect(kind).then(({ token }) => token),
     };
     slot.current = intent;
@@ -94,7 +96,9 @@ export function ClientView({
     else setStarting(true);
     void intent.reservation
       .then(async (token) => {
-        if (slot.current === intent) await beginOwnedEffect(token);
+        if (slot.current !== intent) return;
+        intent.beginSubmitted = true;
+        await beginOwnedEffect(token);
       })
       .then(() => {
         if (kind === "start" && slot.current === intent) {
@@ -238,7 +242,9 @@ export function ClientView({
   );
   const end = () => {
     ptt(false);
-    cancelIntent("start");
+    // Once Begin is submitted, the legacy End owns this click's acknowledgement.
+    // Cancel an earlier reservation so a late token cannot dispatch Begin.
+    if (!startIntent.current?.beginSubmitted) cancelIntent("start");
     void run(endClient);
   };
   return (

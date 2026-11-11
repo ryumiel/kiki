@@ -100,6 +100,8 @@ struct OwnedEffects {
     #[cfg(test)]
     ending_gate: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
     #[cfg(test)]
+    stopped_but_unavailable: bool,
+    #[cfg(test)]
     dispatch_gate: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
     #[cfg(test)]
     begin_gate: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
@@ -2668,11 +2670,21 @@ impl Worker {
     }
     fn local_end_inner(&mut self) -> bool {
         self.readiness_request = None;
-        let mut media_available = true;
+        let mut cleanup_confirmed = true;
         if let Some(media) = self.media.as_mut() {
             media.end();
-            media_available = media.is_ready();
-            if !media_available {
+            let reusable = media.is_ready();
+            let synchronously_stopped = cfg!(target_os = "ios");
+            #[cfg(test)]
+            let (reusable, synchronously_stopped) = if self.owned.lock().stopped_but_unavailable {
+                (false, true)
+            } else {
+                (reusable, synchronously_stopped)
+            };
+            // Swift End has joined the native stop even when the old handle
+            // remains unavailable. Readiness still controls new admission.
+            cleanup_confirmed = synchronously_stopped || reusable;
+            if !reusable {
                 self.ready_sent = false;
                 update_snapshot(&self.snapshot, |snapshot| {
                     snapshot.input_ready = false;
@@ -2728,9 +2740,7 @@ impl Worker {
             s.ptt_pressed = false;
             s.provider_ready = false;
         });
-        // Readiness loss includes intentional lifecycle retirement. It does not
-        // diagnose failed cleanup or replace the caller's causal disconnect.
-        media_available
+        cleanup_confirmed
     }
     fn revoke_readiness(&mut self) {
         self.ready_sent = false;
@@ -2834,7 +2844,7 @@ impl Worker {
         }
         self.hello = false;
         self.mode = None;
-        let locally_ready = self.local_end_inner();
+        let cleanup_confirmed = self.local_end_inner();
         #[cfg(all(test, unix))]
         let retirement_gate = { self.owned.lock().retirement_gate.take() };
         #[cfg(all(test, unix))]
@@ -2854,12 +2864,11 @@ impl Worker {
         // interrupted owner stays unavailable even after that stop, so drop
         // the handle before confirming transport retirement. macOS retains
         // the existing quarantine when local cleanup cannot be established.
-        if cfg!(target_os = "ios") || self.media.as_ref().is_some_and(DeviceMedia::is_ready) {
+        if cleanup_confirmed {
             self.media = None;
         }
-        let available = locally_ready || cfg!(target_os = "ios");
-        self.finish_owned(OwnedEffectKind::Start, available, deadline_expired);
-        self.finish_owned(OwnedEffectKind::Press, available, deadline_expired);
+        self.finish_owned(OwnedEffectKind::Start, cleanup_confirmed, deadline_expired);
+        self.finish_owned(OwnedEffectKind::Press, cleanup_confirmed, deadline_expired);
         self.ready_sent = false;
         self.readiness_request = None;
         self.end_in_flight = false;
@@ -5027,6 +5036,36 @@ mod tests {
         peer_abort_retires_owned_press_without_echo(false, false);
         peer_abort_retires_owned_press_without_echo(false, true);
         peer_abort_retires_owned_press_without_echo(true, false);
+    }
+
+    #[test]
+    fn stopped_unavailable_media_keeps_cleanup_pending_until_socket_retirement() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (mut worker, _peer) = transcript_worker();
+        let (cleanup, mut result) = oneshot::channel();
+        worker.owned.lock().press = Some(OwnedEffect {
+            token: "owned-press".into(),
+            attempt: worker.attempt_id.clone(),
+            request: Some(1),
+            operation: Some(OP.into()),
+            utterance: Some(1),
+            cleanup: Some(cleanup),
+            begin_wait: None,
+            phase: OwnedPhase::Active,
+            abort_request: None,
+        });
+        // Exercise the iOS disposition with an idle, synchronously stopped
+        // fixture that stays unavailable for reuse.
+        worker.owned.lock().stopped_but_unavailable = true;
+        worker.command(Command::End(None));
+        assert!(matches!(
+            result.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        assert!(!worker.snapshot.lock().input_ready);
+        worker.disconnect("foreground retired");
+        assert!(matches!(result.try_recv(), Ok(Ok(()))));
+        assert!(worker.media.is_none());
     }
 
     #[test]

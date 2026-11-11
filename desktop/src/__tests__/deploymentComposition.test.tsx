@@ -582,6 +582,66 @@ describe("deployment composition", () => {
     );
   });
 
+  it("waits for the explicit End reply without racing a scoped Start cleanup", async () => {
+    let active = false;
+    let rejectEnd: (reason: Error) => void = () => {};
+    invoke.mockImplementation(
+      (command: string, args?: { request: NativeOwnedEffectRequest }) => {
+        if (command === "get_bootstrap") return Promise.resolve(bootstrap);
+        if (command === "get_client_snapshot") {
+          return Promise.resolve({
+            ...client,
+            service_ready: true,
+            authorized: true,
+            provider_ready: active,
+            conversation_mode: "general",
+            core_applicable: false,
+            input_ready: true,
+            output_ready: true,
+            operation_generation: Number(active),
+            operation_active: active,
+          });
+        }
+        if (command === "client_owned_effect") {
+          if (args?.request.action === "reserve") {
+            return Promise.resolve({ token: "admitted-start" });
+          }
+          if (args?.request.action === "begin") active = true;
+          return Promise.resolve(null);
+        }
+        if (command === "client_end") {
+          return new Promise((_resolve, reject) => {
+            rejectEnd = reject;
+          });
+        }
+        throw new Error(`unexpected command: ${command}`);
+      },
+    );
+    render(<App />);
+    const start = await screen.findByRole("button", { name: "Start" });
+    await waitFor(() => expect(start.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(start);
+    await screen.findByText("Session active");
+    fireEvent.click(screen.getByRole("button", { name: "End" }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("client_end", undefined),
+    );
+    expect(invoke).not.toHaveBeenCalledWith("client_owned_effect", {
+      request: { action: "cleanup", token: "admitted-start" },
+    });
+    rejectEnd(new Error("Rio cleanup unconfirmed"));
+    expect(await screen.findByRole("alert")).toHaveProperty(
+      "textContent",
+      "Rio cleanup unconfirmed",
+    );
+    active = false;
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("client_owned_effect", {
+        request: { action: "cleanup", token: "admitted-start" },
+      }),
+    );
+  });
+
   it("allows another Start when the admitted operation retires between polls", async () => {
     let generation = 0;
     invoke.mockImplementation(
