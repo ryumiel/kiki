@@ -23,8 +23,13 @@ The crate is intentionally a toolbox rather than a single runtime subsystem. Cra
 configuration-root ownership and uses the runtime owner without starting DCS.
 It rejects a live owner, stale/invalid resource or failed persistence. A plain
 `config set` requires the live Integration adapter; until that binding is present
-it reports unavailable and never falls back to direct writes. `config get/list`
-show secret presence only, not values or masked fragments. See
+it reports unavailable and never falls back to direct writes.
+
+`config get` and `config list` inspect persisted settings while the writer is
+running. They can read supported older settings without converting them and
+label defaults when the settings file is absent. Invalid or unsafe settings
+are unavailable. The list can still show readable environment entries, with
+secrets shown by presence only. See
 [configuration semantics](../../docs/specs/application-roles-and-lifecycle.md#app-02--one-configuration-authority)
 for application/restart results and aircraft-format downgrade limits. The CLI
 prints saved status separately from application/restart state.

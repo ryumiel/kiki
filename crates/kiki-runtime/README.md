@@ -42,6 +42,13 @@ missing global defaults does not write them and reports persistence as unattempt
 Physical press admission and binding replacement share the PTT lock; release uses
 the admitted button identity.
 
+`prepare_migration()` is the explicit conversion operation. The owner classifies
+the fixed resources before making changes and commits each independently. It
+requires a durable copy of classified nonsecret originals before replacement.
+Migration keeps `.env` in place. The report distinguishes a committed
+replacement from its durability and readback, and flags bindings that need
+rebinding. A reader needs a successful observation to obtain a revision.
+
 The optional `typegen` feature derives actual Settings/PTT/configuration DTOs for
 the existing desktop ts-rs pipeline. [`APP-02`](../../docs/specs/application-roles-and-lifecycle.md#app-02--one-configuration-authority)
 owns observable semantics, formats, credential custody and unsafe downgrade;

@@ -1,7 +1,7 @@
 //! Exclusive configuration custody and single-file commit mechanics.
 //! Resource selection, validation and revisions belong to kiki-runtime.
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
 mod protection;
@@ -16,12 +16,20 @@ pub enum StorageError {
     Io(#[source] io::Error),
 }
 
+/// Closed set of resources whose already-classified nonsecret bytes may be retained.
+pub enum RecoveryResource<'a> {
+    Settings,
+    Aircraft(&'a str),
+}
+
 /// The lock file is stable, independent of replaced resource inodes, and never
 /// removed on release. Holding this value, not a PID or path, proves custody.
 #[derive(Debug)]
 pub struct ExclusiveConfigurationRoot {
     root: PathBuf,
     _lock: File,
+    #[cfg(test)]
+    interruption: std::sync::atomic::AtomicU8,
 }
 
 fn private_options() -> OpenOptions {
@@ -33,6 +41,70 @@ fn private_options() -> OpenOptions {
         options.mode(0o600);
     }
     options
+}
+
+// Fixed persisted inspection does not acquire custody or create the root.
+pub fn read_persisted_settings(root: &Path) -> Result<Option<Vec<u8>>, StorageError> {
+    let root = if root.is_absolute() {
+        root.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(StorageError::Io)?
+            .join(root)
+    };
+    protection::validate_inspection_ancestry(&root)?;
+    match fs::symlink_metadata(&root) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(StorageError::Io(e)),
+        Ok(m) if !m.is_dir() || m.file_type().is_symlink() => return Err(StorageError::UnsafePath),
+        Ok(_) => (),
+    }
+    let root = root.canonicalize().map_err(StorageError::Io)?;
+    protection::validate_namespace(&root)?;
+    read_regular(&root, Path::new("config/settings.json"))
+}
+
+fn guarded_path(root: &Path, relative: &Path) -> Result<PathBuf, StorageError> {
+    if relative.as_os_str().is_empty()
+        || !relative
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
+    {
+        return Err(StorageError::UnsafePath);
+    }
+    let mut path = root.to_path_buf();
+    let count = relative.components().count();
+    for (index, part) in relative.components().enumerate() {
+        path.push(part.as_os_str());
+        match fs::symlink_metadata(&path) {
+            Ok(m) if m.file_type().is_symlink() || (index + 1 < count && !m.is_dir()) => {
+                return Err(StorageError::UnsafePath)
+            }
+            Ok(_) => protection::validate_existing(&path)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(StorageError::Io(e)),
+        }
+    }
+    Ok(path)
+}
+
+fn read_regular(root: &Path, relative: &Path) -> Result<Option<Vec<u8>>, StorageError> {
+    let path = guarded_path(root, relative)?;
+    match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(StorageError::Io(e)),
+        Ok(m) if !m.is_file() || m.file_type().is_symlink() => {
+            return Err(StorageError::UnsafePath)
+        }
+        Ok(_) => (),
+    }
+    let mut file = File::open(&path).map_err(StorageError::Io)?;
+    if !file.metadata().map_err(StorageError::Io)?.is_file() {
+        return Err(StorageError::UnsafePath);
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(StorageError::Io)?;
+    Ok(Some(bytes))
 }
 
 impl ExclusiveConfigurationRoot {
@@ -61,7 +133,12 @@ impl ExclusiveConfigurationRoot {
             fs::TryLockError::WouldBlock => StorageError::Busy,
             fs::TryLockError::Error(e) => StorageError::Io(e),
         })?;
-        Ok(Self { root, _lock: lock })
+        Ok(Self {
+            root,
+            _lock: lock,
+            #[cfg(test)]
+            interruption: std::sync::atomic::AtomicU8::new(0),
+        })
     }
 
     pub fn root(&self) -> &Path {
@@ -69,37 +146,25 @@ impl ExclusiveConfigurationRoot {
     }
 
     pub fn path(&self, relative: &Path) -> Result<PathBuf, StorageError> {
-        if relative.as_os_str().is_empty()
-            || !relative
-                .components()
-                .all(|c| matches!(c, Component::Normal(_)))
-        {
-            return Err(StorageError::UnsafePath);
-        }
-        let mut path = self.root.clone();
-        for part in relative.components() {
-            path.push(part.as_os_str());
-            match fs::symlink_metadata(&path) {
-                Ok(m) if m.file_type().is_symlink() => return Err(StorageError::UnsafePath),
-                Ok(_) => protection::validate_existing(&path)?,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-                Err(e) => return Err(StorageError::Io(e)),
-            }
-        }
-        Ok(path)
+        guarded_path(&self.root, relative)
     }
 
     pub fn read(&self, relative: &Path) -> Result<Option<Vec<u8>>, StorageError> {
-        match fs::read(self.path(relative)?) {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(StorageError::Io(e)),
-        }
+        read_regular(&self.root, relative)
     }
 
     /// All errors are before replacement. Directory durability diagnostics after
     /// the commit point cannot turn committed bytes into an uncommitted result.
     pub fn replace(&self, relative: &Path, bytes: &[u8]) -> Result<(), StorageError> {
+        self.replace_with_durability(relative, bytes).map(|_| ())
+    }
+
+    /// Returns whether parent durability was confirmed after the commit point.
+    pub fn replace_with_durability(
+        &self,
+        relative: &Path,
+        bytes: &[u8],
+    ) -> Result<bool, StorageError> {
         let path = self.path(relative)?;
         let parent = path.parent().ok_or(StorageError::UnsafePath)?;
         fs::create_dir_all(parent).map_err(StorageError::Io)?;
@@ -113,17 +178,38 @@ impl ExclusiveConfigurationRoot {
             file.write_all(bytes)?;
             file.sync_all()?;
             drop(file);
+            #[cfg(test)]
+            if self.interrupt(3) {
+                return Err(io::Error::other("injected before replace"));
+            }
             fs::rename(&temporary, &path)
         })();
         if let Err(e) = result {
             let _ = fs::remove_file(&temporary);
             return Err(StorageError::Io(e));
         }
+        #[cfg(test)]
+        let interrupted = self.interrupt(4);
+        #[cfg(not(test))]
+        let interrupted = false;
+        let durable = !interrupted && sync_directory(parent).is_ok();
         #[cfg(unix)]
-        if File::open(parent).and_then(|f| f.sync_all()).is_err() {
+        if !durable {
             log::warn!("configuration committed; directory durability not confirmed");
         }
-        Ok(())
+        Ok(durable)
+    }
+
+    #[cfg(test)]
+    fn interrupt(&self, point: u8) -> bool {
+        self.interruption
+            .compare_exchange(
+                point,
+                0,
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+            )
+            .is_ok()
     }
 
     /// Recovery is for nonsecret legacy aircraft data only. Exclusive create
@@ -147,7 +233,9 @@ impl ExclusiveConfigurationRoot {
                     .map_err(StorageError::Io)?
                     .file_type()
                     .is_symlink()
-                    || fs::read(recovery).map_err(StorageError::Io)? != bytes
+                    || read_regular(&self.root, &relative.with_extension("legacy-recovery.json"))?
+                        .as_deref()
+                        != Some(bytes)
                 {
                     return Err(StorageError::UnsafePath);
                 }
@@ -156,11 +244,149 @@ impl ExclusiveConfigurationRoot {
         }
         Ok(())
     }
+
+    /// Publish classified nonsecret bytes without replacing any existing evidence.
+    pub fn retain_legacy(
+        &self,
+        resource: RecoveryResource<'_>,
+        bytes: &[u8],
+    ) -> Result<(), StorageError> {
+        let relative = match resource {
+            RecoveryResource::Settings => PathBuf::from("config/settings.legacy-recovery.json"),
+            RecoveryResource::Aircraft(id) => {
+                if crate::aircraft::AircraftDefinition::load_by_id(id).is_none_or(|d| d.id != id) {
+                    return Err(StorageError::UnsafePath);
+                }
+                PathBuf::from("aircraft")
+                    .join(id)
+                    .join("ptt-bindings.legacy-recovery.json")
+            }
+        };
+        let path = self.path(&relative)?;
+        let parent = path.parent().ok_or(StorageError::UnsafePath)?;
+        // The authoritative legacy input already exists, so its parent must exist.
+        let check_existing = || -> Result<(), StorageError> {
+            protection::validate_existing(&path)?;
+            let meta = fs::symlink_metadata(&path).map_err(StorageError::Io)?;
+            if !meta.is_file() || meta.file_type().is_symlink() {
+                return Err(StorageError::UnsafePath);
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if meta.permissions().mode() & 0o077 != 0 {
+                    return Err(StorageError::UnsafePath);
+                }
+            }
+            let mut file = File::open(&path).map_err(StorageError::Io)?;
+            if !file.metadata().map_err(StorageError::Io)?.is_file() {
+                return Err(StorageError::UnsafePath);
+            }
+            let mut retained = Vec::new();
+            file.read_to_end(&mut retained).map_err(StorageError::Io)?;
+            if retained != bytes {
+                return Err(StorageError::UnsafePath);
+            }
+            #[cfg(test)]
+            if self.interrupt(5) {
+                return Err(StorageError::Io(io::Error::other(
+                    "injected recovery sync failure",
+                )));
+            }
+            file.sync_all().map_err(StorageError::Io)?;
+            sync_directory(parent)
+        };
+        if path.exists() {
+            return check_existing();
+        }
+        let temporary = parent.join(format!(".configuration-recovery-{}.tmp", Uuid::new_v4()));
+        let mut file = private_options()
+            .create_new(true)
+            .open(&temporary)
+            .map_err(StorageError::Io)?;
+        file.write_all(bytes)
+            .and_then(|()| file.sync_all())
+            .map_err(StorageError::Io)?;
+        drop(file);
+        #[cfg(test)]
+        if self.interrupt(1) {
+            return Err(StorageError::Io(io::Error::other(
+                "injected before publication",
+            )));
+        }
+        match fs::hard_link(&temporary, &path) {
+            Ok(()) => {
+                #[cfg(test)]
+                if self.interrupt(2) {
+                    return Err(StorageError::Io(io::Error::other(
+                        "injected after publication",
+                    )));
+                }
+                sync_directory(parent)?;
+                // Debris removal is optional; never delete a published recovery.
+                let _ = fs::remove_file(&temporary);
+                Ok(())
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => check_existing(),
+            Err(e) => Err(StorageError::Io(e)),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn sync_directory(path: &Path) -> Result<(), StorageError> {
+    File::open(path)
+        .and_then(|f| f.sync_all())
+        .map_err(StorageError::Io)
+}
+#[cfg(not(unix))]
+fn sync_directory(_: &Path) -> Result<(), StorageError> {
+    Err(StorageError::UnsafePath)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn persisted_inspection_rejects_symlink_ancestors_even_with_missing_tail() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let actual = base.join("actual");
+        fs::create_dir(&actual).unwrap();
+        fs::create_dir(actual.join("child")).unwrap();
+        let link = base.join("link");
+        symlink(&actual, &link).unwrap();
+        assert!(matches!(
+            read_persisted_settings(&link),
+            Err(StorageError::UnsafePath)
+        ));
+        for suffix in ["/", "/.", "/../actual"] {
+            let path = PathBuf::from(format!("{}{}", link.display(), suffix));
+            assert!(
+                matches!(
+                    read_persisted_settings(&path),
+                    Err(StorageError::UnsafePath)
+                ),
+                "{}",
+                path.display()
+            );
+        }
+        assert!(matches!(
+            read_persisted_settings(&link.join("child")),
+            Err(StorageError::UnsafePath)
+        ));
+        assert!(matches!(
+            read_persisted_settings(&link.join("missing")),
+            Err(StorageError::UnsafePath)
+        ));
+        assert!(read_persisted_settings(&actual).unwrap().is_none());
+        assert!(read_persisted_settings(&base.join("missing/tail"))
+            .unwrap()
+            .is_none());
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn rejects_extended_acl_mutation_grants() {
@@ -185,6 +411,29 @@ mod tests {
             ));
             assert!(!root.path().join(".configuration.lock").exists());
         }
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn rejects_recovery_with_other_user_read_acl() {
+        let root = tempfile::tempdir().unwrap();
+        let owner = ExclusiveConfigurationRoot::try_acquire(root.path()).unwrap();
+        owner
+            .replace(Path::new("config/settings.json"), b"old")
+            .unwrap();
+        let recovery = root.path().join("config/settings.legacy-recovery.json");
+        fs::write(&recovery, b"old").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&recovery, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(std::process::Command::new("/bin/chmod")
+            .args(["+a", "everyone allow read"])
+            .arg(&recovery)
+            .status()
+            .unwrap()
+            .success());
+        assert!(owner
+            .retain_legacy(RecoveryResource::Settings, b"old")
+            .is_err());
+        assert_eq!(fs::read(recovery).unwrap(), b"old");
     }
     #[cfg(target_os = "macos")]
     #[test]
@@ -232,6 +481,146 @@ mod tests {
         ));
         fs::set_permissions(&root, fs::Permissions::from_mode(0o1777)).unwrap();
         assert!(ExclusiveConfigurationRoot::try_acquire(&child).is_ok());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn recovery_is_private_non_overwriting_and_retryable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let owner = ExclusiveConfigurationRoot::try_acquire(tmp.path()).unwrap();
+        owner
+            .replace(Path::new("config/settings.json"), b"original")
+            .unwrap();
+        owner
+            .retain_legacy(RecoveryResource::Settings, b"original")
+            .unwrap();
+        owner
+            .retain_legacy(RecoveryResource::Settings, b"original")
+            .unwrap();
+        assert!(owner
+            .retain_legacy(RecoveryResource::Settings, b"different")
+            .is_err());
+        assert_eq!(
+            fs::read(tmp.path().join("config/settings.legacy-recovery.json")).unwrap(),
+            b"original"
+        );
+        assert_eq!(
+            fs::read(tmp.path().join("config/settings.json")).unwrap(),
+            b"original"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(tmp.path().join("config/settings.legacy-recovery.json"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+        }
+    }
+    #[cfg(unix)]
+    #[test]
+    fn matching_read_only_recovery_can_be_retried() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let owner = ExclusiveConfigurationRoot::try_acquire(tmp.path()).unwrap();
+        let authority = Path::new("config/settings.json");
+        owner.replace(authority, b"old").unwrap();
+        let recovery = tmp.path().join("config/settings.legacy-recovery.json");
+        fs::write(&recovery, b"old").unwrap();
+        fs::set_permissions(&recovery, fs::Permissions::from_mode(0o400)).unwrap();
+        owner
+            .retain_legacy(RecoveryResource::Settings, b"old")
+            .unwrap();
+        assert_eq!(owner.read(authority).unwrap().unwrap(), b"old");
+        assert_eq!(
+            fs::metadata(&recovery).unwrap().permissions().mode() & 0o777,
+            0o400
+        );
+        assert_eq!(fs::read(recovery).unwrap(), b"old");
+    }
+    #[cfg(unix)]
+    #[test]
+    fn matching_recovery_sync_failure_blocks_retry() {
+        use std::sync::atomic::Ordering;
+        let tmp = tempfile::tempdir().unwrap();
+        let owner = ExclusiveConfigurationRoot::try_acquire(tmp.path()).unwrap();
+        let authority = Path::new("config/settings.json");
+        owner.replace(authority, b"old").unwrap();
+        owner
+            .retain_legacy(RecoveryResource::Settings, b"old")
+            .unwrap();
+        owner.interruption.store(5, Ordering::SeqCst);
+        assert!(owner
+            .retain_legacy(RecoveryResource::Settings, b"old")
+            .is_err());
+        assert_eq!(owner.read(authority).unwrap().unwrap(), b"old");
+        assert_eq!(
+            fs::read(tmp.path().join("config/settings.legacy-recovery.json")).unwrap(),
+            b"old"
+        );
+        owner
+            .retain_legacy(RecoveryResource::Settings, b"old")
+            .unwrap();
+    }
+    #[cfg(unix)]
+    #[test]
+    fn interruption_reports_publication_and_replacement_boundaries() {
+        use std::sync::atomic::Ordering;
+        for point in 1..=4 {
+            let tmp = tempfile::tempdir().unwrap();
+            let owner = ExclusiveConfigurationRoot::try_acquire(tmp.path()).unwrap();
+            let authority = Path::new("config/settings.json");
+            owner.replace(authority, b"old").unwrap();
+            owner.interruption.store(point, Ordering::SeqCst);
+            if point <= 2 {
+                assert!(owner
+                    .retain_legacy(RecoveryResource::Settings, b"old")
+                    .is_err());
+                assert_eq!(owner.read(authority).unwrap().unwrap(), b"old");
+                owner
+                    .retain_legacy(RecoveryResource::Settings, b"old")
+                    .unwrap();
+            } else {
+                owner
+                    .retain_legacy(RecoveryResource::Settings, b"old")
+                    .unwrap();
+                let result = owner.replace_with_durability(authority, b"new");
+                if point == 3 {
+                    assert!(result.is_err());
+                    assert_eq!(owner.read(authority).unwrap().unwrap(), b"old");
+                } else {
+                    assert!(!result.unwrap());
+                    assert_eq!(owner.read(authority).unwrap().unwrap(), b"new");
+                }
+            }
+            assert_eq!(
+                fs::read(tmp.path().join("config/settings.legacy-recovery.json")).unwrap(),
+                b"old"
+            );
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn unsupported_directory_durability_blocks_recovery() {
+        let tmp = tempfile::tempdir().unwrap();
+        let owner = ExclusiveConfigurationRoot::try_acquire(tmp.path()).unwrap();
+        let authority = Path::new("config/settings.json");
+        owner.replace(authority, b"old").unwrap();
+        assert!(owner
+            .retain_legacy(RecoveryResource::Settings, b"old")
+            .is_err());
+        assert_eq!(owner.read(authority).unwrap().unwrap(), b"old");
+        let recovery = tmp.path().join("config/settings.legacy-recovery.json");
+        if recovery.exists() {
+            assert_eq!(fs::read(recovery).unwrap(), b"old");
+        }
+        assert!(owner
+            .retain_legacy(RecoveryResource::Settings, b"old")
+            .is_err());
+        assert_eq!(owner.read(authority).unwrap().unwrap(), b"old");
     }
     #[test]
     fn custody_replacement_and_failure() {
