@@ -184,11 +184,14 @@ struct Record {
     unavailable: bool,
 }
 
+const AUDIO_ADMISSION_CLOSED: &str = "headless audio admission closed";
+
 struct Registry {
     records: BTreeMap<u64, Record>,
     last: u64,
     retired: u64,
     sink: Option<Arc<dyn AudioPlaybackSink>>,
+    admission: Option<crate::application::HeadlessAdmission>,
 }
 
 impl Registry {
@@ -198,6 +201,7 @@ impl Registry {
             last: 0,
             retired: 0,
             sink,
+            admission: None,
         }
     }
     fn abort_record(
@@ -251,6 +255,13 @@ impl Registry {
             }
             if self.records.len() >= 1024 {
                 return Err("owner capacity exhausted");
+            }
+            if self
+                .admission
+                .as_ref()
+                .is_some_and(|gate| !gate.allows_work())
+            {
+                return Err(AUDIO_ADMISSION_CLOSED);
             }
             let owner = match &self.sink {
                 Some(sink) => Some(sink.begin().map_err(|error| {
@@ -464,21 +475,24 @@ async fn handle_audio_connection(
             _ => return Err(()),
         };
         validate_audio_handshake(&text, &expected_token).map_err(|_| ())?;
-        let sink = runtime.read().await.audio_playback();
+        let (sink, admission) = {
+            let runtime = runtime.read().await;
+            (runtime.audio_playback(), runtime.headless_admission.clone())
+        };
         let connection_id = uuid::Uuid::new_v4().to_string();
         let ready =
             serde_json::json!({"type":"audio_ready","version":1,"connection_id":connection_id});
         ws.send(Message::Text(ready.to_string()))
             .await
             .map_err(|_| ())?;
-        Ok::<_, ()>((ws, connection_id, sink))
+        Ok::<_, ()>((ws, connection_id, sink, admission))
     };
     let setup = tokio::select! {
         biased;
         _ = shutdown.recv() => None,
         result = tokio::time::timeout(Duration::from_secs(10), setup) => result.ok(),
     };
-    let (ws, connection_id, sink) = match setup {
+    let (ws, connection_id, sink, admission) = match setup {
         Some(Ok(value)) => value,
         _ => {
             rio_audio_connected.store(false, Ordering::SeqCst);
@@ -486,6 +500,7 @@ async fn handle_audio_connection(
         }
     };
     let mut registry = Registry::new(sink);
+    registry.admission = admission;
     let (write, mut read) = ws.split();
     let (normal_tx, normal_rx) = mpsc::channel::<Outbound>(8);
     let (pong_tx, pong_rx) = mpsc::channel::<Outbound>(1);
@@ -505,8 +520,19 @@ async fn handle_audio_connection(
         tokio::select! {
             msg = read.next() => match msg {
                 Some(Ok(Message::Binary(bytes))) => {
-                    if decode_owned(&bytes).map_err(|_| ()).and_then(|frame| registry.apply(frame).map_err(|_| ())).is_err() {
-                        close_reason = AudioAbortReason::ProtocolError; break;
+                    match decode_owned(&bytes)
+                        .map_err(|_| "invalid audio frame")
+                        .and_then(|frame| registry.apply(frame))
+                    {
+                        Ok(()) => {}
+                        Err(AUDIO_ADMISSION_CLOSED) => {
+                            close_reason = AudioAbortReason::Shutdown;
+                            break;
+                        }
+                        Err(_) => {
+                            close_reason = AudioAbortReason::ProtocolError;
+                            break;
+                        }
                     }
                 }
                 Some(Ok(Message::Text(text))) => {
@@ -651,6 +677,20 @@ mod tests {
         assert_eq!(pending, Some(2));
         acknowledge_pong(&mut pending, 2);
         assert_eq!(pending, None);
+    }
+
+    #[cfg(feature = "audio-hardware")]
+    #[test]
+    fn application_retiring_audio_refuses_a_new_owner() {
+        let admission = crate::application::HeadlessAdmission::retiring_for_test();
+        assert!(!admission.allows_work());
+        let (mut registry, _mixer) = registry_with_mixer();
+        registry.admission = Some(admission);
+        assert_eq!(
+            registry.apply(frame(1, 1, 0, vec![])),
+            Err(AUDIO_ADMISSION_CLOSED)
+        );
+        assert!(registry.records.is_empty());
     }
 
     #[test]

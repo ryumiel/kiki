@@ -252,26 +252,7 @@ pub(crate) async fn handle_pressed(
     };
 
     if should_connect {
-        let url = {
-            let client = ctx.bridge_client.lock().await;
-            client.connect_url().to_owned()
-        };
-        let safe_url = kiki_core::ipc_token::redact_url_query(&url);
-        log::info!("[Bridge] Not connected — initiating background connection to {safe_url}");
-        let bridge_for_ws = ctx.bridge_client.clone();
-        tokio::spawn(async move {
-            match BridgeClient::connect_ws(&url).await {
-                Ok((control_tx, audio_tx, writer_handle)) => {
-                    let mut client = bridge_for_ws.lock().await;
-                    if client.is_connected_and_alive() {
-                        writer_handle.abort();
-                    } else {
-                        client.install_writer(control_tx, audio_tx, writer_handle);
-                    }
-                }
-                Err(e) => log::warn!("[Bridge] Background WS connect failed: {e}"),
-            }
-        });
+        BridgeClient::connect_in_background(&ctx.bridge_client).await;
     }
 
     {

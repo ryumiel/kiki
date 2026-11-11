@@ -437,9 +437,17 @@ impl HeadlessResources {
         configuration: Arc<crate::configuration::ConfigurationOwner>,
         listeners: CriticalListeners,
     ) -> Result<(), WiringError> {
+        let admission = listeners.admission.clone();
         let wiring = RuntimeWiring::build(rt, network, configuration, Some(listeners), self)?;
         self.wiring = Some(wiring);
         let wiring = self.wiring.as_ref().expect("wiring just acquired");
+        wiring.rt.block_on(async {
+            wiring
+                .bridge_client
+                .lock()
+                .await
+                .set_headless_admission(admission);
+        });
         wiring.restore_settings();
         #[cfg(windows)]
         {
@@ -490,9 +498,9 @@ impl HeadlessResources {
             }
         }
         if let Some(wiring) = &wiring {
-            let bridge_writer = wiring.bridge_client.lock().await.begin_shutdown();
-            if let Some(writer) = bridge_writer {
-                if let Err(error) = writer.await {
+            let bridge_tasks = wiring.bridge_client.lock().await.begin_shutdown();
+            for task in bridge_tasks {
+                if let Err(error) = task.await {
                     complete &= error.is_cancelled();
                 }
             }
@@ -1323,23 +1331,7 @@ impl RuntimeWiring {
         // 3. Background WS connect
         let bridge_connect = self.bridge_client.clone();
         spawn_service(&self.rt, tasks, async move {
-            let connect_url = {
-                let client = bridge_connect.lock().await;
-                client.connect_url().to_owned()
-            };
-            match BridgeClient::connect_ws(&connect_url).await {
-                Ok((control_tx, audio_tx, writer_handle)) => {
-                    let mut client = bridge_connect.lock().await;
-                    if client.is_connected_and_alive() {
-                        writer_handle.abort();
-                    } else {
-                        client.install_writer(control_tx, audio_tx, writer_handle);
-                    }
-                }
-                Err(_) => {
-                    log::info!("[Bridge] Rio not running; audio bridge will connect on PTT press");
-                }
-            }
+            BridgeClient::connect_in_background(&bridge_connect).await;
         });
 
         // 4. Periodic speech health check

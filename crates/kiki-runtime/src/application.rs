@@ -65,6 +65,17 @@ struct Owner {
 pub(crate) struct HeadlessAdmission(watch::Receiver<State>);
 
 impl HeadlessAdmission {
+    #[cfg(all(test, feature = "audio-hardware"))]
+    pub(crate) fn retiring_for_test() -> Self {
+        Self(
+            watch::channel(State {
+                quit_at: Some(Instant::now()),
+                ..State::default()
+            })
+            .1,
+        )
+    }
+
     pub(crate) async fn wait_until_ready(&mut self) -> bool {
         self.0
             .wait_for(|state| state.quit_at.is_some() || state.startup.is_some())
