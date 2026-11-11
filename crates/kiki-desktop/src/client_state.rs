@@ -26,6 +26,7 @@ struct SourceIdentity {
     target: String,
     worker: String,
     attachment: Option<String>,
+    attachment_epoch: String,
 }
 
 impl SourceIdentity {
@@ -34,7 +35,7 @@ impl SourceIdentity {
             target_id: self.target.clone(),
             worker_instance_id: self.worker.clone(),
             rio_attachment_id: self.attachment.clone(),
-            connection_id: connection.to_owned(),
+            connection_id: format!("{connection}:{}", self.attachment_epoch),
             subscription_id: subscription.to_owned(),
         }
     }
@@ -80,6 +81,7 @@ impl SnapshotSource {
                 target: fresh_id(),
                 worker: fresh_id(),
                 attachment: None,
+                attachment_epoch: fresh_id(),
             },
             revision: 0,
             snapshot,
@@ -164,6 +166,9 @@ impl Drop for SnapshotGuard<'_> {
         }
         if before.authorized != source.snapshot.authorized {
             source.identity.attachment = source.snapshot.authorized.then(fresh_id);
+            // A watch can coalesce an attach and detach into a single update.
+            // Keep their lifetime distinct even if both endpoints have no attachment.
+            source.identity.attachment_epoch = fresh_id();
         }
         if let Some(next) = source.revision.checked_add(1) {
             source.revision = next;
@@ -352,6 +357,32 @@ mod tests {
         assert!(retired.snapshot.observed_actions.is_empty());
         assert!(!retired.snapshot.operation_active);
         assert!(!retired.snapshot.ptt_pressed);
+    }
+
+    #[test]
+    fn coalesced_attachment_changes_retire_an_unattached_subscription() {
+        let source = SnapshotSource::new(ClientState::unavailable("A".into()).snapshot());
+        let observation = Observation::new(&source);
+        let mut updates = observation.selected.subscribe();
+        let admitted = updates.borrow_and_update().source.clone();
+
+        // The receiver can miss the accepted attachment and see only the
+        // following disconnect. Neither state has a Rio attachment ID.
+        source.lock().authorized = true;
+        source.lock().revoke_attachment();
+        let current = updates.borrow_and_update().source.clone();
+        assert!(admitted.attachment.is_none() && current.attachment.is_none());
+        assert_eq!(admitted.worker, current.worker);
+        assert_eq!(admitted.target, current.target);
+        assert!(
+            admitted != current,
+            "native reads must reject the retired admission"
+        );
+
+        let previous_hint = admitted.bind("connection", "subscription");
+        let next_hint = current.bind("connection", "subscription");
+        assert_eq!(previous_hint.subscription_id, next_hint.subscription_id);
+        assert_ne!(previous_hint.connection_id, next_hint.connection_id);
     }
 
     #[test]

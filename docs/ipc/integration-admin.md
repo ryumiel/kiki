@@ -177,8 +177,10 @@ target, worker, Rio attachment (if authorized), connection and subscription.
 that identity. The listener receives unordered hints. An identity change
 retires the current observation, including any delayed reads. A hint can
 name the replacement source with the old subscription ID to tell the
-coordinator to retire it and subscribe again. Commands keep their existing
-return values, which ClientView treats as acknowledgements.
+coordinator to retire it and subscribe again. The connection ID also changes
+when a watch coalesces an attach and detach and the attachment ID returns to
+null. Commands keep their existing return values, which ClientView treats as
+acknowledgements.
 
 The target ID is opaque and process-local to the native configuration owner.
 It identifies a validated configured destination, with a separate ID for
