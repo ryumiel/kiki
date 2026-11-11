@@ -490,7 +490,12 @@ impl HeadlessResources {
             }
         }
         if let Some(wiring) = &wiring {
-            wiring.bridge_client.lock().await.shutdown();
+            let bridge_writer = wiring.bridge_client.lock().await.begin_shutdown();
+            if let Some(writer) = bridge_writer {
+                if let Err(error) = writer.await {
+                    complete &= error.is_cancelled();
+                }
+            }
             wiring.speech_handle.shutdown().await;
         }
         if let Some(core) = core {
@@ -1933,6 +1938,45 @@ mod tests {
                 None => return cwd,
             }
         }
+    }
+
+    #[test]
+    fn application_retirement_waits_for_installed_bridge_writer() {
+        let rt = test_runtime();
+        let wiring = event_bus_test_wiring(&rt);
+        rt.block_on(async {
+            let (control, _control_rx) = mpsc::channel(1);
+            let (audio, _audio_rx) = mpsc::channel(1);
+            let (entered, running) = tokio::sync::oneshot::channel();
+            let (release, released) = std_mpsc::channel();
+            let writer = tokio::spawn(async move {
+                entered.send(()).unwrap();
+                // Hold one poll open so abort cannot finish until the test
+                // releases the simulated socket writer.
+                let _ = released.recv_timeout(Duration::from_secs(4));
+            });
+            running.await.unwrap();
+            wiring
+                .bridge_client
+                .lock()
+                .await
+                .install_writer(control, audio, writer);
+            let resources = HeadlessResources {
+                wiring: Some(wiring),
+                ..Default::default()
+            };
+            let mut retirement = tokio::spawn(resources.retire());
+            let early = tokio::time::timeout(Duration::from_secs(1), &mut retirement).await;
+            let _ = release.send(());
+            assert!(
+                early.is_err(),
+                "retirement reported before writer exit: {early:?}"
+            );
+            assert!(tokio::time::timeout(Duration::from_secs(2), retirement)
+                .await
+                .unwrap()
+                .unwrap());
+        });
     }
 
     fn event_bus_test_wiring(rt: &tokio::runtime::Runtime) -> RuntimeWiring {

@@ -455,7 +455,7 @@ async fn handle_audio_connection(
         max_frame_size: Some(256 * 1024),
         ..Default::default()
     };
-    let setup = tokio::time::timeout(Duration::from_secs(10), async {
+    let setup = async {
         let mut ws = tokio_tungstenite::accept_async_with_config(stream, Some(ws_config))
             .await
             .map_err(|_| ())?;
@@ -472,10 +472,14 @@ async fn handle_audio_connection(
             .await
             .map_err(|_| ())?;
         Ok::<_, ()>((ws, connection_id, sink))
-    })
-    .await;
+    };
+    let setup = tokio::select! {
+        biased;
+        _ = shutdown.recv() => None,
+        result = tokio::time::timeout(Duration::from_secs(10), setup) => result.ok(),
+    };
     let (ws, connection_id, sink) = match setup {
-        Ok(Ok(value)) => value,
+        Some(Ok(value)) => value,
         _ => {
             rio_audio_connected.store(false, Ordering::SeqCst);
             return;

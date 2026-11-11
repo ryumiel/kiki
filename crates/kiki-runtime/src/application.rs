@@ -60,6 +60,23 @@ struct Owner {
     quit: Notify,
 }
 
+/// Internal view of the owner's admission decision for Core.
+#[derive(Clone)]
+pub(crate) struct HeadlessAdmission(watch::Receiver<State>);
+
+impl HeadlessAdmission {
+    pub(crate) async fn wait_until_ready(&mut self) -> bool {
+        self.0
+            .wait_for(|state| state.quit_at.is_some() || state.startup.is_some())
+            .await
+            .is_ok_and(|state| ready(&state))
+    }
+
+    pub(crate) fn allows_work(&self) -> bool {
+        ready(&self.0.borrow())
+    }
+}
+
 /// Owns configuration custody and observes one headless runtime's lifecycle.
 pub struct HeadlessApplication {
     owner: Arc<Owner>,
@@ -74,7 +91,7 @@ impl HeadlessApplication {
         let retirement_configuration = configuration.clone();
         Self {
             owner: supervise(
-                async move { acquire(startup_configuration, network).await },
+                move |admission| acquire(startup_configuration, network, admission),
                 move |resources| async move {
                     let result = resources.retire().await;
                     drop(retirement_configuration);
@@ -174,12 +191,13 @@ struct Acquired<R> {
     result: Result<(), HeadlessStartupError>,
 }
 
-fn supervise<R, Retire>(
-    acquire: impl Future<Output = Acquired<R>> + Send + 'static,
+fn supervise<R, Acquire, Retire>(
+    acquire: impl FnOnce(HeadlessAdmission) -> Acquire + Send + 'static,
     retire: impl FnOnce(R) -> Retire + Send + 'static,
 ) -> Arc<Owner>
 where
     R: Send + 'static,
+    Acquire: Future<Output = Acquired<R>> + Send,
     Retire: Future<Output = bool> + Send,
 {
     let owner = Arc::new(Owner {
@@ -188,7 +206,7 @@ where
     });
     let worker = owner.clone();
     tokio::spawn(async move {
-        let acquired = acquire.await;
+        let acquired = acquire(HeadlessAdmission(worker.state.subscribe())).await;
         let mut wait_for_quit = false;
         worker.state.send_modify(|state| {
             let result = acquired.result.and_then(|()| {
@@ -224,8 +242,12 @@ where
 async fn acquire(
     configuration: Arc<ConfigurationOwner>,
     network: NetworkConfig,
+    admission: HeadlessAdmission,
 ) -> Acquired<HeadlessResources> {
-    async fn bind(network: &NetworkConfig) -> Result<CriticalListeners, HeadlessStartupError> {
+    async fn bind(
+        network: &NetworkConfig,
+        admission: HeadlessAdmission,
+    ) -> Result<CriticalListeners, HeadlessStartupError> {
         let listener = |port| TcpListener::bind((network.bind_host.as_str(), port));
         let control =
             listener(network.ws_port)
@@ -246,10 +268,14 @@ async fn acquire(
                 log::warn!("Headless Core listeners are accessible at {}", address.ip());
             }
         }
-        Ok(CriticalListeners { control, http })
+        Ok(CriticalListeners {
+            control,
+            http,
+            admission,
+        })
     }
 
-    let listeners = match bind(&network).await {
+    let listeners = match bind(&network, admission).await {
         Ok(listeners) => listeners,
         Err(error) => {
             return Acquired {
@@ -283,6 +309,81 @@ mod tests {
     use tokio::sync::oneshot;
 
     #[tokio::test]
+    async fn application_pending_core_http_does_not_serve_after_quit() {
+        use crate::runtime::{CoreRuntime, CoreRuntimeConfig};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::sync::broadcast;
+
+        let network = NetworkConfig {
+            bind_host: "127.0.0.1".into(),
+            audio_ws_port: 0,
+            ..NetworkConfig::default()
+        };
+        let control = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = http.local_addr().unwrap();
+        let (core_started, started) = oneshot::channel();
+        let (handback, release) = oneshot::channel();
+        let owner = supervise(
+            |admission| async move {
+                let (stop, shutdown) = broadcast::channel(1);
+                let (handles, critical) = CoreRuntime::start_with_listeners(
+                    CoreRuntimeConfig {
+                        vaicom_mode: false,
+                        session_dir: None,
+                        data_dir: None,
+                        dcs_bios_dir: None,
+                        dcs_install_dir: None,
+                        network,
+                    },
+                    shutdown,
+                    Some(CriticalListeners {
+                        control,
+                        http,
+                        admission,
+                    }),
+                )
+                .await;
+                core_started.send(()).unwrap();
+                release.await.unwrap();
+                Acquired {
+                    resources: (stop, handles.task_handles),
+                    critical: Some(critical),
+                    result: Ok(()),
+                }
+            },
+            |(stop, tasks)| async move {
+                let _ = stop.send(());
+                for task in tasks {
+                    if task.await.is_err() {
+                        return false;
+                    }
+                }
+                true
+            },
+        );
+        tokio::time::timeout(Duration::from_secs(3), started)
+            .await
+            .unwrap()
+            .unwrap();
+        let quit = request_quit(&owner, QUIT_WAIT);
+        let response = tokio::time::timeout(Duration::from_millis(250), async {
+            let mut stream = tokio::net::TcpStream::connect(addr).await?;
+            stream
+                .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                .await?;
+            stream.read_u8().await
+        })
+        .await;
+        handback.send(()).unwrap();
+        assert_eq!(quit.wait().await, HeadlessRetirement::Complete);
+        assert!(
+            !matches!(response, Ok(Ok(_))),
+            "pending Core served after Quit"
+        );
+    }
+
+    #[tokio::test]
     async fn application_quit_fences_late_acquisition_and_outlives_observer() {
         let (acquired_tx, acquired_rx) = oneshot::channel();
         let (retiring_tx, retiring_rx) = oneshot::channel();
@@ -290,7 +391,7 @@ mod tests {
         let core = tokio::spawn(std::future::pending::<()>());
         let critical = core.abort_handle();
         let owner = supervise(
-            async move {
+            |_| async move {
                 Acquired {
                     resources: acquired_rx.await.unwrap(),
                     critical: Some([critical.clone(), critical]),
@@ -339,7 +440,7 @@ mod tests {
         let critical = core.abort_handle();
         let (retire_tx, retire_rx) = oneshot::channel();
         let owner = supervise(
-            async move {
+            |_| async move {
                 Acquired {
                     resources: core,
                     critical: Some([critical.clone(), critical]),
@@ -367,7 +468,7 @@ mod tests {
     async fn application_retires_partial_startup_without_a_quit_request() {
         let (retire_tx, retire_rx) = oneshot::channel();
         let owner = supervise(
-            async {
+            |_| async {
                 Acquired {
                     resources: "partial aggregate",
                     critical: None,

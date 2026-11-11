@@ -542,19 +542,19 @@ impl BridgeClient {
         }
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn shutdown(&mut self) {
+    /// Request stop and transfer the installed writer's join obligation.
+    pub(crate) fn begin_shutdown(&mut self) -> Option<JoinHandle<()>> {
         self.control_tx = None;
         *self.ws_audio_tx.lock().unwrap() = None;
-        if let Some(writer_handle) = self.writer_handle.take() {
-            writer_handle.abort();
+        let writer = self.writer_handle.take();
+        if let Some(writer) = &writer {
+            writer.abort();
         }
         self.streaming.store(false, Ordering::SeqCst);
         self.cancel_producer.notify_one();
-        if let Some(handle) = self.producer_handle.take() {
-            drop(handle);
-        }
+        drop(self.producer_handle.take());
         self.channel_context = None;
+        writer
     }
 }
 
@@ -974,7 +974,9 @@ mod tests {
         .await
         .expect("100 rapid start/stop cycles should finish within 5 seconds");
 
-        client.shutdown();
+        if let Some(writer) = client.begin_shutdown() {
+            let _ = writer.await;
+        }
     }
 
     #[tokio::test]

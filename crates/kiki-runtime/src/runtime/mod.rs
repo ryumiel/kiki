@@ -20,6 +20,7 @@ use tokio::task::JoinHandle;
 
 use log::{info, warn};
 
+use crate::application::HeadlessAdmission;
 use crate::session_events::SessionEventCoordinator;
 use crate::tool_bridge::ToolBridge;
 use kiki_api::world_model::{ToolValidationContext, WorldModel};
@@ -271,6 +272,7 @@ pub trait AudioPlaybackSink: Send + Sync {
 pub(crate) struct CriticalListeners {
     pub control: tokio::net::TcpListener,
     pub http: tokio::net::TcpListener,
+    pub admission: HeadlessAdmission,
 }
 
 pub struct RuntimeHandles {
@@ -298,6 +300,7 @@ pub struct CoreRuntime {
     last_rule_eval: Instant,
     command_tx: mpsc::Sender<DcsCommand>,
     pub context_fence: Option<kiki_core::mission_context::DispatchFence>,
+    headless_admission: Option<HeadlessAdmission>,
     vaicom_mode: bool,
     vaicom_client: Option<Arc<VaicomClient>>,
     catalog: Arc<IntentCatalog>,
@@ -394,6 +397,7 @@ impl CoreRuntime {
             last_rule_eval: Instant::now(),
             command_tx,
             context_fence: None,
+            headless_admission: None,
             vaicom_mode,
             vaicom_client: None,
             revision: 0,
@@ -522,6 +526,21 @@ impl CoreRuntime {
         validation_ctx: &ToolValidationContext,
         request: ToolRequest,
     ) -> ToolResponse {
+        if self
+            .headless_admission
+            .as_ref()
+            .is_some_and(|admission| !admission.allows_work())
+        {
+            return ToolResponse {
+                outcome: Some(kiki_core::contracts::ToolOutcome::Blocked),
+                version: request.version,
+                executed: false,
+                blocked_reason: Some("COMMAND_QUEUE_CLOSED".into()),
+                suggestions: None,
+                trace_id: request.trace_id,
+                timestamp: request.timestamp,
+            };
+        }
         let context_fence = self.context_fence.clone();
         let expected_context = request.expected_context.clone();
         let admission = context_fence
@@ -1178,6 +1197,9 @@ impl CoreRuntime {
             config.dcs_bios_dir.as_deref(),
             config.data_dir.as_deref(),
         )));
+        if let Some(listeners) = &listeners {
+            runtime.write().await.headless_admission = Some(listeners.admission.clone());
+        }
         if let (Some(json_dir), Some(dcs_root)) = (&config.dcs_bios_dir, &config.dcs_install_dir) {
             if let Some(bios_root) = json_dir.parent().and_then(std::path::Path::parent) {
                 runtime
@@ -1344,18 +1366,38 @@ impl CoreRuntime {
         let (audio_bind_resolved_tx, audio_bind_resolved_rx) =
             tokio::sync::oneshot::channel::<()>();
 
+        let (control_listener, http_listener, admission) = match listeners {
+            Some(listeners) => (
+                Some(listeners.control),
+                Some(listeners.http),
+                Some(listeners.admission),
+            ),
+            None => (None, None, None),
+        };
         let audio_ws_runtime = runtime.clone();
         let audio_ws_shutdown = shutdown_rx.resubscribe();
         let audio_ws_rio_audio_connected = rio_audio_connected.clone();
-        handles.push(tokio::spawn(ws_audio_task::run_audio_ws_server(
-            audio_ws_runtime,
-            audio_ws_shutdown,
-            audio_ws_rio_audio_connected,
-            ipc_token.clone(),
-            audio_ws_bound.clone(),
-            audio_bind_resolved_tx,
-            network.clone(),
-        )));
+        let audio_admission = admission.clone();
+        let audio_token = ipc_token.clone();
+        let audio_bound = audio_ws_bound.clone();
+        let audio_network = network.clone();
+        handles.push(tokio::spawn(async move {
+            if let Some(mut admission) = audio_admission {
+                if !admission.wait_until_ready().await {
+                    return;
+                }
+            }
+            ws_audio_task::run_audio_ws_server(
+                audio_ws_runtime,
+                audio_ws_shutdown,
+                audio_ws_rio_audio_connected,
+                audio_token,
+                audio_bound,
+                audio_bind_resolved_tx,
+                audio_network,
+            )
+            .await;
+        }));
 
         let ws_runtime = runtime.clone();
         let ws_world_model = world_model.clone();
@@ -1364,14 +1406,16 @@ impl CoreRuntime {
         let ws_transcript_tx = transcript_tx.clone();
         let ws_rio_status_tx = rio_status_tx.clone();
         let ws_rio_connected = rio_connected.clone();
-        let (control_listener, http_listener) = match listeners {
-            Some(listeners) => (Some(listeners.control), Some(listeners.http)),
-            None => (None, None),
-        };
+        let control_admission = admission.clone();
         let ws_token = ipc_token.clone();
         let ws_network = network.clone();
         let control = tokio::spawn(async move {
             if let Some(listener) = control_listener {
+                if let Some(mut admission) = control_admission {
+                    if !admission.wait_until_ready().await {
+                        return;
+                    }
+                }
                 ws_task::serve_ws_listener(
                     listener,
                     ws_runtime,
@@ -1413,6 +1457,11 @@ impl CoreRuntime {
         let http_token = ipc_token.clone();
         let http = tokio::spawn(async move {
             if let Some(listener) = http_listener {
+                if let Some(mut admission) = admission {
+                    if !admission.wait_until_ready().await {
+                        return;
+                    }
+                }
                 kiki_api::server::serve_http_listener(
                     listener,
                     http_runtime,
