@@ -9,9 +9,7 @@ use kiki_speech::PttPressOutcome;
 
 use super::context::{active_tx_for_slot, resolve_press_context};
 use super::feedback::emit_press_error_feedback_with_cooldown;
-use super::session::{
-    abort_all_session_tasks, PttMutableState, PttSession, PttSessionTerminalState,
-};
+use super::session::{PttMutableState, PttSession, PttSessionTerminalState};
 use super::tasks::{spawn_backpressure_task, spawn_partials_task, spawn_timeout_feedback_task};
 use super::{utc_timestamp_epoch_ms, utc_timestamp_ms, PttEventLoopContext, PttTxSlot};
 
@@ -21,7 +19,7 @@ pub(crate) async fn handle_pressed(
     state: &mut PttMutableState,
 ) {
     if let Some(stale) = state.active_session.take() {
-        abort_all_session_tasks(&stale);
+        state.retire_session(stale);
     }
 
     {

@@ -270,6 +270,20 @@ impl Registry {
                 })?),
                 None => None,
             };
+            // A successful Begin is still in this handler's custody.
+            // Acknowledge handback against the same owner gate before
+            // exposing the lease to later PCM frames.
+            if self
+                .admission
+                .as_ref()
+                .is_some_and(|gate| !gate.allows_work())
+            {
+                if let (Some(sink), Some(owner)) = (&self.sink, owner) {
+                    sink.abort(owner, AudioAbortReason::Shutdown);
+                    sink.release(owner);
+                }
+                return Err(AUDIO_ADMISSION_CLOSED);
+            }
             self.last = seq;
             self.records.insert(
                 seq,
@@ -677,6 +691,63 @@ mod tests {
         assert_eq!(pending, Some(2));
         acknowledge_pong(&mut pending, 2);
         assert_eq!(pending, None);
+    }
+
+    #[tokio::test]
+    async fn application_audio_retires_owner_when_quit_wins_during_begin() {
+        type Quit = Box<dyn FnOnce() + Send>;
+        #[derive(Default)]
+        struct Sink {
+            quit: std::sync::Mutex<Option<Quit>>,
+            outcomes: std::sync::Mutex<Vec<(&'static str, u64)>>,
+        }
+        impl AudioPlaybackSink for Sink {
+            fn begin(&self) -> Result<u64, crate::error::PlaybackError> {
+                // Run the owner's Quit between the precheck and the return
+                // of the newly acquired playback lease.
+                self.quit.lock().unwrap().take().unwrap()();
+                Ok(7)
+            }
+            fn abort(&self, owner: u64, reason: AudioAbortReason) {
+                assert_eq!(reason, AudioAbortReason::Shutdown);
+                self.outcomes.lock().unwrap().push(("abort", owner));
+            }
+            fn release(&self, owner: u64) {
+                self.outcomes.lock().unwrap().push(("release", owner));
+            }
+            fn write_samples(&self, _: u64, _: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+                Ok(())
+            }
+            fn finish(&self, _: u64) -> Result<(), crate::error::PlaybackError> {
+                Ok(())
+            }
+            fn terminal(&self, _: u64) -> Option<AudioTerminal> {
+                None
+            }
+            fn progress(&self) -> u64 {
+                0
+            }
+            fn pending(&self) -> u64 {
+                0
+            }
+            fn has_output(&self, _: u64) -> bool {
+                false
+            }
+        }
+        let (admission, quit) = crate::application::HeadlessAdmission::ready_for_test();
+        let sink = Arc::new(Sink::default());
+        *sink.quit.lock().unwrap() = Some(Box::new(quit));
+        let mut registry = Registry::new(Some(sink.clone()));
+        registry.admission = Some(admission);
+        assert_eq!(
+            registry.apply(frame(1, 1, 0, vec![])),
+            Err(AUDIO_ADMISSION_CLOSED)
+        );
+        assert!(registry.records.is_empty());
+        assert_eq!(
+            *sink.outcomes.lock().unwrap(),
+            [("abort", 7), ("release", 7)]
+        );
     }
 
     #[cfg(feature = "audio-hardware")]

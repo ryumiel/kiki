@@ -79,6 +79,22 @@ impl RioAudioSender {
 
         Ok(())
     }
+
+    /// The caller owns this socket future and can cancel it by dropping it.
+    pub(crate) async fn send_tracked(
+        &self,
+        audio_24k: Vec<i16>,
+        context: &FallbackContext,
+    ) -> Result<(), RuntimeError> {
+        let connect_url =
+            kiki_core::ipc_token::append_token_query(&self.rio_url, self.token.as_deref());
+        log::info!(
+            "[RioAudio] Queuing audio for Rio: {} samples, {}",
+            audio_24k.len(),
+            context
+        );
+        send_audio_task(&connect_url, &self.rio_url, audio_24k, context).await
+    }
 }
 
 fn pcm16_to_bytes(samples: &[i16]) -> Vec<u8> {

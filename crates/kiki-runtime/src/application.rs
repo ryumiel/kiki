@@ -65,7 +65,7 @@ struct Owner {
 pub(crate) struct HeadlessAdmission(watch::Receiver<State>);
 
 impl HeadlessAdmission {
-    #[cfg(all(test, feature = "audio-hardware"))]
+    #[cfg(test)]
     pub(crate) fn retiring_for_test() -> Self {
         Self(
             watch::channel(State {
@@ -74,6 +74,22 @@ impl HeadlessAdmission {
             })
             .1,
         )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ready_for_test() -> (Self, impl FnOnce()) {
+        let task = tokio::spawn(std::future::pending::<()>());
+        let critical = task.abort_handle();
+        let (state, admission) = watch::channel(State {
+            startup: Some(HeadlessStartup::Ready),
+            critical: Some([critical.clone(), critical]),
+            ..State::default()
+        });
+        let quit = move || {
+            state.send_modify(|current| current.quit_at = Some(Instant::now()));
+            task.abort();
+        };
+        (Self(admission), quit)
     }
 
     pub(crate) async fn wait_until_ready(&mut self) -> bool {

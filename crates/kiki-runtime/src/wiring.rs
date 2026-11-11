@@ -416,6 +416,8 @@ struct SpeechPipelineStageOutputs {
 pub(crate) struct HeadlessResources {
     core: Option<CoreResources>,
     services: Vec<JoinHandle<()>>,
+    headless: bool,
+    ptt: Option<JoinHandle<bool>>,
     joystick: Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>,
     wiring: Option<RuntimeWiring>,
     #[cfg(windows)]
@@ -437,6 +439,7 @@ impl HeadlessResources {
         configuration: Arc<crate::configuration::ConfigurationOwner>,
         listeners: CriticalListeners,
     ) -> Result<(), WiringError> {
+        self.headless = true;
         let admission = listeners.admission.clone();
         let wiring = RuntimeWiring::build(rt, network, configuration, Some(listeners), self)?;
         self.wiring = Some(wiring);
@@ -446,7 +449,7 @@ impl HeadlessResources {
                 .bridge_client
                 .lock()
                 .await
-                .set_headless_admission(admission);
+                .set_headless_admission(admission.clone());
         });
         wiring.restore_settings();
         #[cfg(windows)]
@@ -458,6 +461,7 @@ impl HeadlessResources {
             Arc::new(crate::event_bus::LoggingEventBus),
             &mut self.services,
             &mut self.joystick,
+            Some((admission, &mut self.ptt)),
         );
         if let Some(message) = wiring.startup_speech_error_for_ui() {
             log::warn!("Speech pipeline warning: {message}");
@@ -473,16 +477,20 @@ impl HeadlessResources {
         let Self {
             core,
             services,
+            ptt,
             joystick,
             wiring,
             #[cfg(windows)]
             vr,
+            ..
         } = self;
         if let Some(wiring) = &wiring {
             wiring.configuration_owner.clear_application_handler();
         }
         if let Some(core) = &core {
             let _ = core.stop.send(());
+        } else if let Some(wiring) = &wiring {
+            let _ = wiring.shutdown_tx.send(());
         }
         for task in &services {
             task.abort();
@@ -491,7 +499,10 @@ impl HeadlessResources {
             stop.store(true, std::sync::atomic::Ordering::Release);
         }
 
-        let mut complete = true;
+        let mut complete = match ptt {
+            Some(task) => matches!(task.await, Ok(true)),
+            None => true,
+        };
         for task in services {
             if let Err(error) = task.await {
                 complete &= error.is_cancelled();
@@ -706,7 +717,7 @@ impl RuntimeWiring {
             &services.audio_capture,
             bootstrap.ipc_token.clone(),
             &env_file,
-            &mut resources.services,
+            resources,
         )?;
 
         // ── Stage SPEECH_HEALTH — Speech Health Gate ────────────────
@@ -937,25 +948,21 @@ impl RuntimeWiring {
         audio_capture: &Arc<AudioCapture>,
         ipc_token: Option<Arc<str>>,
         env_file: &Path,
-        tasks: &mut Vec<JoinHandle<()>>,
+        resources: &mut HeadlessResources,
     ) -> Result<SpeechPipelineStageOutputs, WiringError> {
         let catalog = Arc::new(IntentCatalog::load(intent_dir)?);
         let intent_catalog = Arc::clone(&catalog);
         let tokens = GrammarTokens::load(intent_dir)?;
         let recipient_resolver = RecipientResolver::load(intent_dir)?;
         let grammar_manager = Arc::new(GrammarManager::from_catalog_with_tokens(&catalog, tokens));
-        let (fallback_tx, mut fallback_rx) = mpsc::channel::<FallbackRequest>(32);
+        let (fallback_tx, fallback_rx) = mpsc::channel::<FallbackRequest>(32);
         let fallback_sender = RioAudioSender::new(DEFAULT_RIO_URL.to_string(), ipc_token);
 
-        spawn_service(rt, tasks, async move {
-            while let Some(request) = fallback_rx.recv().await {
-                if let Err(error) = fallback_sender
-                    .send_audio_for_recognition(request.audio_samples, request.context)
-                {
-                    log::warn!("[speech] fallback send failed: {error}");
-                }
-            }
-        });
+        spawn_service(
+            rt,
+            &mut resources.services,
+            run_fallback_requests(fallback_rx, fallback_sender, resources.headless),
+        );
 
         let saved_settings = crate::settings::get_settings().unwrap_or_else(|error| {
             log::warn!(
@@ -1270,7 +1277,7 @@ impl RuntimeWiring {
         event_sink: Arc<dyn UxEventSink>,
         event_bus: Arc<dyn RuntimeEventBus>,
     ) {
-        self.start_services_tracked(event_sink, event_bus, &mut Vec::new(), &mut None);
+        self.start_services_tracked(event_sink, event_bus, &mut Vec::new(), &mut None, None);
     }
 
     fn start_services_tracked(
@@ -1279,6 +1286,10 @@ impl RuntimeWiring {
         event_bus: Arc<dyn RuntimeEventBus>,
         tasks: &mut Vec<JoinHandle<()>>,
         joystick: &mut Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>,
+        headless_ptt: Option<(
+            crate::application::HeadlessAdmission,
+            &mut Option<JoinHandle<bool>>,
+        )>,
     ) {
         // 1. PTT event loop — take active_tx_tx from Option (panics if called twice)
         let active_tx_tx = self
@@ -1310,11 +1321,22 @@ impl RuntimeWiring {
             overlay_tx: self.overlay_tx.clone(),
             feedback_tx: self.feedback_tx.clone(),
         };
-        spawn_service(
-            &self.rt,
-            tasks,
-            crate::ptt::event_loop::run_ptt_event_loop(ptt_ctx),
-        );
+        if let Some((admission, task)) = headless_ptt {
+            *task = Some(
+                self.rt
+                    .spawn(crate::ptt::event_loop::run_headless_ptt_event_loop(
+                        ptt_ctx,
+                        admission,
+                        self.shutdown_tx.subscribe(),
+                    )),
+            );
+        } else {
+            spawn_service(
+                &self.rt,
+                tasks,
+                crate::ptt::event_loop::run_ptt_event_loop(ptt_ctx),
+            );
+        }
 
         // 2. Joystick listener
         if std::env::var("KIKI_DISABLE_JOYSTICK_LISTENER").is_err() {
@@ -1644,6 +1666,25 @@ impl RuntimeWiring {
     }
 }
 
+async fn run_fallback_requests(
+    mut requests: mpsc::Receiver<FallbackRequest>,
+    sender: RioAudioSender,
+    headless: bool,
+) {
+    while let Some(request) = requests.recv().await {
+        let result = if headless {
+            sender
+                .send_tracked(request.audio_samples, &request.context)
+                .await
+        } else {
+            sender.send_audio_for_recognition(request.audio_samples, request.context)
+        };
+        if let Err(error) = result {
+            log::warn!("[speech] fallback send failed: {error}");
+        }
+    }
+}
+
 fn spawn_service(
     rt: &tokio::runtime::Handle,
     tasks: &mut Vec<JoinHandle<()>>,
@@ -1932,6 +1973,46 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn application_fallback_socket_retires_with_its_service() {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let sender = RioAudioSender::new(format!("ws://{}", listener.local_addr().unwrap()), None);
+        let (requests, receiver) = mpsc::channel(1);
+        let service = tokio::spawn(run_fallback_requests(receiver, sender, true));
+        requests
+            .send(FallbackRequest {
+                audio_samples: vec![0; 12],
+                context: kiki_speech::FallbackContext {
+                    session_id: "held-fallback".into(),
+                    recipient_class: kiki_speech::RecipientClass::Carrier,
+                },
+            })
+            .await
+            .unwrap();
+        let (mut socket, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        // Read through the upgrade request before holding the server side.
+        let mut request = Vec::new();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(socket.read_u8().await.unwrap());
+            }
+        })
+        .await
+        .unwrap();
+        service.abort();
+        assert!(service.await.unwrap_err().is_cancelled());
+        let mut byte = [0];
+        let eof = tokio::time::timeout(Duration::from_millis(250), socket.read(&mut byte)).await;
+        assert!(
+            matches!(eof, Ok(Ok(0))),
+            "socket outlived its tracked service: {eof:?}"
+        );
+    }
+
     #[test]
     fn application_retirement_waits_for_installed_bridge_writer() {
         let rt = test_runtime();
@@ -2212,7 +2293,7 @@ mod tests {
             &capture,
             None,
             &env_file,
-            &mut Vec::new(),
+            &mut HeadlessResources::default(),
         )
         .expect("disabled local capture must not prevent runtime startup");
         assert!(!pipeline.speech_handle.is_session_active());

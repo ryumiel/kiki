@@ -76,6 +76,7 @@ pub struct BridgeClient {
     headless_admission: Option<HeadlessAdmission>,
     retiring: bool,
     producer_handle: Option<JoinHandle<()>>,
+    retiring_producers: Vec<JoinHandle<()>>,
     pub audio_capture: Arc<dyn AudioSource>,
     pub streaming: Arc<AtomicBool>,
     chunk_observer: ChunkObserver,
@@ -328,6 +329,7 @@ impl BridgeClient {
             headless_admission: None,
             retiring: false,
             producer_handle: None,
+            retiring_producers: Vec::new(),
             audio_capture,
             streaming: Arc::new(AtomicBool::new(false)),
             chunk_observer: None,
@@ -543,14 +545,21 @@ impl BridgeClient {
         })
     }
 
+    fn retain_stopping_producer(&mut self) {
+        if let Some(task) = self.producer_handle.take() {
+            if self.headless_admission.is_some() {
+                self.retiring_producers.retain(|task| !task.is_finished());
+                self.retiring_producers.push(task);
+            }
+        }
+    }
+
     #[allow(dead_code)]
     pub(crate) fn start_capture(&mut self) {
         // Signal any existing producer to stop cooperatively
         self.streaming.store(false, Ordering::SeqCst);
         self.cancel_producer.notify_one();
-        if let Some(handle) = self.producer_handle.take() {
-            drop(handle);
-        }
+        self.retain_stopping_producer();
         // Create a fresh cancel signal for the new producer
         self.cancel_producer = Arc::new(Notify::new());
         self.streaming.store(true, Ordering::SeqCst);
@@ -596,12 +605,7 @@ impl BridgeClient {
     pub(crate) fn stop_capture(&mut self) -> Vec<i16> {
         self.streaming.store(false, Ordering::SeqCst);
         self.cancel_producer.notify_one();
-        if let Some(handle) = self.producer_handle.take() {
-            // The producer exits cooperatively via Notify + streaming=false.
-            // Dropping the handle detaches the task; it will return the
-            // chunk_rx on its own.
-            drop(handle);
-        }
+        self.retain_stopping_producer();
         self.channel_context = None;
 
         self.audio_capture.on_ptt_release()
@@ -649,7 +653,8 @@ impl BridgeClient {
         }
         self.streaming.store(false, Ordering::SeqCst);
         self.cancel_producer.notify_one();
-        drop(self.producer_handle.take());
+        tasks.extend(self.producer_handle.take());
+        tasks.append(&mut self.retiring_producers);
         self.channel_context = None;
         tasks
     }
@@ -1042,6 +1047,22 @@ mod tests {
         })
         .await
         .expect("stop_audio_streaming should not block");
+    }
+
+    #[tokio::test]
+    async fn application_bridge_retirement_retains_capture_producer() {
+        let audio = Arc::new(AudioCapture::new()) as Arc<dyn AudioSource>;
+        let mut client = BridgeClient::new(audio, None);
+        let (stopped, wait_for_stop) = tokio::sync::oneshot::channel();
+        client.producer_handle = Some(tokio::spawn(async move {
+            wait_for_stop.await.unwrap();
+        }));
+        let tasks = client.begin_shutdown();
+        let _ = stopped.send(());
+        assert_eq!(tasks.len(), 1, "retirement dropped the producer join");
+        for task in tasks {
+            task.await.unwrap();
+        }
     }
 
     #[tokio::test]
