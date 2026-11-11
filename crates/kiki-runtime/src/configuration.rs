@@ -1605,7 +1605,11 @@ mod tests {
         assert_eq!(item.code.as_deref(), Some("readback_failed"));
         assert!(item.generation.is_some());
         assert!(item.revision.is_none());
-        assert!(owner.read(ConfigurationResource::RuntimeSettings).is_ok());
+        let snapshot = owner.read(ConfigurationResource::RuntimeSettings).unwrap();
+        let update = edit(&owner, &snapshot, |settings| {
+            settings.audio.rio_volume = 0.5
+        });
+        assert_eq!(update.status, "committed");
     }
 
     #[cfg(unix)]
@@ -1660,7 +1664,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir(root.path().join("config")).unwrap();
         let bytes = serde_json::to_vec(&legacy_fixture()).unwrap();
-        std::fs::write(root.path().join("config/settings.json"), bytes).unwrap();
+        let path = root.path().join("config/settings.json");
+        std::fs::write(&path, bytes).unwrap();
         let owner = ConfigurationOwner::open(root.path()).unwrap();
         owner
             .fail_migration_readback
@@ -1669,11 +1674,16 @@ mod tests {
         let item = &report.resources[0];
         assert_eq!(item.status, "migrated");
         assert_eq!(item.code.as_deref(), Some("readback_failed"));
-        assert!(item.generation.is_some());
+        let installed = strict_json(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(item.generation, Some(generation(&installed).unwrap()));
         assert!(item.revision.is_none());
         assert_eq!(item.durability_confirmed, Some(true));
         assert!(item.ptt_rebind_required);
-        assert!(owner.read(ConfigurationResource::RuntimeSettings).is_ok());
+        let snapshot = owner.read(ConfigurationResource::RuntimeSettings).unwrap();
+        let update = edit(&owner, &snapshot, |settings| {
+            settings.audio.rio_volume = 0.5
+        });
+        assert_eq!(update.status, "committed");
     }
 
     #[cfg(unix)]
