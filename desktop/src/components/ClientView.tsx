@@ -58,7 +58,7 @@ export function ClientView({
   const held = useRef(false);
   useEffect(() => {
     mounted.current = true;
-    nativeStateObservation.setEligible(!document.hidden);
+    nativeStateObservation.setEligible(!document.hidden && document.hasFocus());
     const release = () => {
       if (held.current) {
         held.current = false;

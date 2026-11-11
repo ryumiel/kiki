@@ -1,11 +1,12 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import type { NativeStateIdentity } from "../contracts/NativeStateIdentity";
 import type { ClientSnapshot } from "../core/deploymentApi";
@@ -71,10 +72,15 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 
+beforeEach(() => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+});
+
 afterEach(async () => {
   cleanup();
   await new Promise((resolve) => setTimeout(resolve, 0));
   invoke.mockReset();
+  vi.restoreAllMocks();
 });
 
 const bootstrap = {
@@ -110,6 +116,33 @@ const client = {
 };
 
 describe("deployment composition", () => {
+  it("starts only when foregrounded and resumes after visibility without focus", async () => {
+    vi.mocked(document.hasFocus).mockReturnValue(false);
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "get_bootstrap") return bootstrap;
+      if (command === "read_native_state") return client;
+      throw new Error(`unexpected command: ${command}`);
+    });
+    render(<App />);
+    await screen.findByRole("heading", { name: "Rio client" });
+    expect(invoke.mock.calls.map(([name]) => name)).toEqual(["get_bootstrap"]);
+    fireEvent.focus(window);
+    await screen.findByText(client.recovery);
+
+    hidden.mockReturnValue(true);
+    fireEvent(document, new Event("visibilitychange"));
+    expect(screen.queryByText(client.recovery)).toBeNull();
+    hidden.mockReturnValue(false);
+    await act(async () => {
+      fireEvent(document, new Event("visibilitychange"));
+    });
+    expect(await screen.findByText(client.recovery)).toBeDefined();
+    expect(
+      invoke.mock.calls.filter(([name]) => name === "read_native_state"),
+    ).toHaveLength(2);
+  });
+
   it("connects a configured mobile Host idle and never starts on permission or recovery", async () => {
     const idle: ClientSnapshot = {
       ...client,
