@@ -28,7 +28,7 @@ use crate::bridge::stream::BridgeClient;
 use crate::error::ProcessError;
 use crate::event_bus::{RuntimeEvent, RuntimeEventBus};
 use crate::ptt::{ptt_bindings_to_config, ptt_config_to_bindings, AircraftPttStore, PttHandler};
-use crate::rio_audio_sender::{RioAudioSender, DEFAULT_RIO_URL};
+use crate::rio_audio_sender::{RioAudioSender, DEFAULT_RIO_URL, TRACKED_SEND_TIMEOUT};
 use crate::runtime::{CoreRuntime, CoreRuntimeConfig, CriticalListeners};
 use crate::session_events::SessionEventCoordinator;
 use crate::supervisor::ProcessManager;
@@ -1671,18 +1671,51 @@ async fn run_fallback_requests(
     sender: RioAudioSender,
     headless: bool,
 ) {
+    if headless {
+        return run_tracked_fallback_requests(requests, |request| {
+            let sender = &sender;
+            async move {
+                sender
+                    .send_tracked(request.audio_samples, &request.context)
+                    .await
+            }
+        })
+        .await;
+    }
     while let Some(request) = requests.recv().await {
-        let result = if headless {
-            sender
-                .send_tracked(request.audio_samples, &request.context)
-                .await
-        } else {
+        if let Err(error) =
             sender.send_audio_for_recognition(request.audio_samples, request.context)
-        };
-        if let Err(error) = result {
+        {
             log::warn!("[speech] fallback send failed: {error}");
         }
     }
+}
+
+async fn run_tracked_fallback_requests<F>(
+    requests: mpsc::Receiver<FallbackRequest>,
+    send: impl Fn(FallbackRequest) -> F,
+) where
+    F: std::future::Future<Output = Result<(), crate::RuntimeError>>,
+{
+    use futures_util::{stream, StreamExt};
+
+    let limit = requests.max_capacity();
+    // Keep all sends as futures of this service. Its cancellation drops
+    // the receiver and every in-flight socket, without detaching children.
+    stream::unfold(requests, |mut requests| async {
+        requests.recv().await.map(|request| (request, requests))
+    })
+    .for_each_concurrent(limit, |request| {
+        let send = send(request);
+        async move {
+            match tokio::time::timeout(TRACKED_SEND_TIMEOUT, send).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => log::warn!("[speech] fallback send failed: {error}"),
+                Err(_) => log::warn!("[speech] fallback send exceeded its time budget"),
+            }
+        }
+    })
+    .await;
 }
 
 fn spawn_service(
@@ -1973,6 +2006,58 @@ mod tests {
         }
     }
 
+    fn fallback_fixture(session_id: &str) -> FallbackRequest {
+        FallbackRequest {
+            audio_samples: vec![0; 12],
+            context: kiki_speech::FallbackContext {
+                session_id: session_id.into(),
+                recipient_class: kiki_speech::RecipientClass::Carrier,
+            },
+        }
+    }
+
+    async fn observe_followup_to_held_fallback(
+        capacity: usize,
+        wait: Duration,
+    ) -> Result<(), tokio::time::error::Elapsed> {
+        let (requests, receiver) = mpsc::channel(capacity);
+        let (started_tx, mut started_rx) = mpsc::channel(2);
+        let task = tokio::spawn(run_tracked_fallback_requests(receiver, move |request| {
+            let started = started_tx.clone();
+            async move {
+                let first = request.context.session_id == "held";
+                started.send(first).await.unwrap();
+                if first {
+                    std::future::pending::<()>().await;
+                }
+                Ok(())
+            }
+        }));
+        requests.send(fallback_fixture("held")).await.unwrap();
+        assert_eq!(started_rx.recv().await, Some(true));
+        requests.send(fallback_fixture("next")).await.unwrap();
+        let observed = tokio::time::timeout(wait, started_rx.recv()).await;
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        observed.map(|event| assert_eq!(event, Some(false)))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn application_fallback_followup_advances_while_first_send_is_held() {
+        assert!(
+            observe_followup_to_held_fallback(2, Duration::from_millis(100))
+                .await
+                .is_ok()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn application_fallback_stalled_send_releases_its_slot() {
+        assert!(observe_followup_to_held_fallback(1, Duration::from_secs(8))
+            .await
+            .is_ok());
+    }
+
     #[tokio::test]
     async fn application_fallback_socket_retires_with_its_service() {
         use tokio::io::AsyncReadExt;
@@ -1981,13 +2066,7 @@ mod tests {
         let (requests, receiver) = mpsc::channel(1);
         let service = tokio::spawn(run_fallback_requests(receiver, sender, true));
         requests
-            .send(FallbackRequest {
-                audio_samples: vec![0; 12],
-                context: kiki_speech::FallbackContext {
-                    session_id: "held-fallback".into(),
-                    recipient_class: kiki_speech::RecipientClass::Carrier,
-                },
-            })
+            .send(fallback_fixture("held-fallback"))
             .await
             .unwrap();
         let (mut socket, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
