@@ -126,6 +126,7 @@ describe("deployment composition", () => {
     });
     render(<App />);
     await screen.findByRole("heading", { name: "Rio client" });
+    await waitFor(() => expect(document.hasFocus).toHaveBeenCalled());
     expect(invoke.mock.calls.map(([name]) => name)).toEqual(["get_bootstrap"]);
     fireEvent.focus(window);
     await screen.findByText(client.recovery);
