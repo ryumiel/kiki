@@ -15,6 +15,8 @@ macro_rules! roots {
         $action!(crate::client::NativeStateSubscription);
         $action!(crate::client::NativeStateEnvelope);
         $action!(crate::client::NativeStateInvalidation);
+        $action!(crate::client::NativeOwnedEffectRequest);
+        $action!(crate::client::NativeOwnedEffectReservation);
         #[cfg(not(target_os = "ios"))]
         {
             $action!(kiki_runtime::configuration::ConfigurationSnapshot);

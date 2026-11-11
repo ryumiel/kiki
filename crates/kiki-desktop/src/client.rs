@@ -1,9 +1,9 @@
 //! Desktop projection of the bounded native Rio attachment.
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-use crate::client_transport::{ClientTransport, Command, Endpoint};
+use crate::client_transport::{ClientTransport, Command, Endpoint, OwnedEffectKind};
 use crate::error::{DesktopCommandError, DesktopErrorCode};
 use parking_lot::Mutex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -106,10 +106,34 @@ pub struct NativeStateInvalidation {
     pub identity: NativeStateIdentity,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum NativeOwnedEffectKind {
+    Start,
+    Press,
+}
+
+#[derive(Debug, Deserialize, Serialize, TS)]
+#[serde(tag = "action", rename_all = "lowercase")]
+#[serde(deny_unknown_fields)]
+pub enum NativeOwnedEffectRequest {
+    Reserve { effect: NativeOwnedEffectKind },
+    Begin { token: String },
+    Cleanup { token: String },
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
+#[derive(Serialize, TS)]
+pub struct NativeOwnedEffectReservation {
+    pub token: String,
+}
+
 pub struct ClientState {
     inner: Arc<Mutex<ClientSnapshot>>,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     transport: Mutex<Option<Arc<ClientTransport>>>,
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    connection_change: Mutex<()>,
 }
 
 impl ClientState {
@@ -190,6 +214,8 @@ impl ClientState {
             })),
             #[cfg(any(target_os = "macos", target_os = "ios"))]
             transport: Mutex::new(None),
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            connection_change: Mutex::new(()),
         }
     }
     pub fn snapshot(&self) -> ClientSnapshot {
@@ -209,7 +235,9 @@ impl ClientState {
     ) -> Result<ClientSnapshot, DesktopCommandError> {
         let selected = Endpoint::select(PathBuf::new(), Some(std::ffi::OsStr::new(endpoint)))
             .map_err(|_| denied("Invalid Rio Host: use tcp://192.168.1.20:7202 or tcp://[::1]:7202 with a numeric address and nonzero port"))?;
-        let mut owner = self.transport.lock();
+        let _change = self.connection_change.lock();
+        // Keep the old worker reachable for exact Cleanup while Connect joins it.
+        let owner = self.transport.lock().clone();
         let restart_required = owner.as_ref().map_or_else(
             || self.inner.lock().restart_required,
             |transport| transport.snapshot().restart_required,
@@ -229,10 +257,9 @@ impl ClientState {
         std::fs::write(&pending, selected.label())
             .and_then(|()| std::fs::rename(&pending, path))
             .map_err(|_| denied("Cannot save endpoint configuration; check application storage"))?;
-        if let Some(old) = owner.take() {
+        if let Some(old) = owner {
             old.retire();
             if !old.cleanup_complete() {
-                *owner = Some(old);
                 return Err(denied(
                     "Previous client is still retiring; wait and Connect / Recover again",
                 ));
@@ -247,8 +274,11 @@ impl ClientState {
                 "Connecting; grant microphone and local network access if requested".into();
         }
         let snapshot = Arc::clone(&fresh.inner);
-        *owner = Some(Arc::new(ClientTransport::spawn(selected, snapshot)));
-        Ok(owner.as_ref().unwrap().snapshot())
+        let successor = ClientTransport::try_spawn(selected, snapshot)
+            .map_err(|_| denied("Cannot start the native client worker"))?;
+        let snapshot = successor.snapshot();
+        *self.transport.lock() = Some(Arc::new(successor));
+        Ok(snapshot)
     }
 
     pub fn start(&self) -> Result<ClientSnapshot, DesktopCommandError> {
@@ -285,9 +315,14 @@ impl ClientState {
     }
     #[cfg(not(target_os = "ios"))]
     pub fn close_for_restart(&self) {
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
-        if let Some(transport) = self.transport.lock().as_ref() {
-            transport.close_for_restart();
+        #[cfg(target_os = "macos")]
+        let _change = self.connection_change.lock();
+        #[cfg(target_os = "macos")]
+        {
+            let transport = self.transport.lock().clone();
+            if let Some(transport) = transport {
+                transport.close_for_restart();
+            }
         }
         let mut s = self.inner.lock();
         s.operation_active = false;
@@ -517,6 +552,99 @@ pub async fn client_connect(endpoint: String) -> Result<ClientSnapshot, DesktopC
 }
 
 #[tauri::command]
+pub async fn client_owned_effect(
+    invocation: tauri::ipc::Request<'_>,
+    window: tauri::WebviewWindow,
+    state: State<'_, ClientState>,
+) -> Result<serde_json::Value, DesktopCommandError> {
+    if window.label() != "main" {
+        return Err(denied(
+            "Native voice controls are unavailable to this webview",
+        ));
+    }
+    let request = parse_owned_effect_request(invocation.body())?;
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    {
+        let transport = state.transport.lock().clone();
+        match request {
+            NativeOwnedEffectRequest::Reserve { effect } => {
+                let transport = transport.ok_or_else(|| denied("Native worker unavailable"))?;
+                let (send, receive) = tokio::sync::oneshot::channel();
+                let kind = match effect {
+                    NativeOwnedEffectKind::Start => OwnedEffectKind::Start,
+                    NativeOwnedEffectKind::Press => OwnedEffectKind::Press,
+                };
+                transport.send(Command::OwnedReserve(kind, send))?;
+                let token = receive
+                    .await
+                    .map_err(|_| denied("Native worker stopped"))??;
+                Ok(serde_json::json!(NativeOwnedEffectReservation { token }))
+            }
+            NativeOwnedEffectRequest::Begin { token } => {
+                validate_effect_token(&token)?;
+                let transport = transport.ok_or_else(|| denied("Native worker unavailable"))?;
+                let (send, receive) = tokio::sync::oneshot::channel();
+                transport.send(Command::OwnedBegin(token, send))?;
+                receive
+                    .await
+                    .map_err(|_| denied("Native worker stopped"))??;
+                Ok(serde_json::Value::Null)
+            }
+            NativeOwnedEffectRequest::Cleanup { token } => {
+                validate_effect_token(&token)?;
+                if let Some(transport) = transport {
+                    let (send, receive) = tokio::sync::oneshot::channel();
+                    transport.cleanup_owned(&token, send);
+                    receive
+                        .await
+                        .map_err(|_| denied("Native worker stopped"))??;
+                }
+                Ok(serde_json::Value::Null)
+            }
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    {
+        let _ = (request, state);
+        Err(denied(
+            "Native client transport is unavailable on this platform",
+        ))
+    }
+}
+
+fn parse_owned_effect_request(
+    body: &tauri::ipc::InvokeBody,
+) -> Result<NativeOwnedEffectRequest, DesktopCommandError> {
+    use tauri::ipc::InvokeBody;
+
+    let request = match body {
+        InvokeBody::Json(args) => args.get("request"),
+        InvokeBody::Raw(_) => None,
+    };
+    request
+        .and_then(|value| NativeOwnedEffectRequest::deserialize(value).ok())
+        .ok_or_else(|| invalid_effect_request("Invalid owned effect request"))
+}
+
+fn invalid_effect_request(message: &str) -> DesktopCommandError {
+    DesktopCommandError::validation(DesktopErrorCode::ClientUnavailable, message)
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
+fn validate_effect_token(token: &str) -> Result<(), DesktopCommandError> {
+    if token.strip_prefix("native-").is_some_and(|id| {
+        !id.is_empty()
+            && !id.starts_with('0')
+            && id.bytes().all(|byte| byte.is_ascii_digit())
+            && id.parse::<u64>().is_ok()
+    }) {
+        Ok(())
+    } else {
+        Err(invalid_effect_request("Invalid owned effect token"))
+    }
+}
+
+#[tauri::command]
 pub async fn client_start(
     state: State<'_, ClientState>,
 ) -> Result<ClientSnapshot, DesktopCommandError> {
@@ -547,6 +675,7 @@ pub async fn client_select_device(
 #[cfg(not(target_os = "ios"))]
 pub fn command_allowed(command: &str, has_client: bool) -> bool {
     match command {
+        "client_owned_effect" => has_client && cfg!(target_os = "macos"),
         "get_bootstrap"
         | "save_deployment_mode"
         | "show_window"
@@ -566,6 +695,65 @@ pub fn command_allowed(command: &str, has_client: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn malformed_owned_effect_invocations_return_structured_validation_errors() {
+        use serde_json::json;
+        use tauri::ipc::InvokeBody;
+
+        for body in [
+            InvokeBody::Json(json!({})),
+            InvokeBody::Json(json!({"request": {"action": "begin", "token": 1}})),
+            InvokeBody::Json(
+                json!({"request": {"action": "reserve", "effect": "press", "extra": true}}),
+            ),
+            InvokeBody::Raw(vec![1]),
+        ] {
+            let error = parse_owned_effect_request(&body).unwrap_err();
+            assert_eq!(
+                serde_json::to_value(error).unwrap(),
+                json!({"kind":"validation","code":"client_unavailable","message":"Invalid owned effect request"})
+            );
+        }
+    }
+
+    #[test]
+    fn owned_effect_request_shapes_and_tokens_are_exact() {
+        assert_eq!(serde_json::to_value(()).unwrap(), serde_json::Value::Null);
+        assert!(serde_json::from_value::<NativeOwnedEffectRequest>(
+            serde_json::json!({"action":"reserve","effect":"start"})
+        )
+        .is_ok());
+        assert!(serde_json::from_value::<NativeOwnedEffectRequest>(
+            serde_json::json!({"action":"reserve","effect":"press","token":"native-1"})
+        )
+        .is_err());
+        assert!(serde_json::from_value::<NativeOwnedEffectRequest>(
+            serde_json::json!({"action":"begin","token":1})
+        )
+        .is_err());
+        assert!(serde_json::from_value::<NativeOwnedEffectRequest>(
+            serde_json::json!({"action":"cleanup","token":"native-1"})
+        )
+        .is_ok());
+        for invalid in [
+            "",
+            "native-0",
+            "native-01",
+            "native-x",
+            "native-18446744073709551616",
+        ] {
+            assert!(validate_effect_token(invalid).is_err());
+        }
+        assert!(validate_effect_token("native-1").is_ok());
+        assert_eq!(
+            serde_json::to_value(NativeOwnedEffectReservation {
+                token: "native-1".into()
+            })
+            .unwrap(),
+            serde_json::json!({"token":"native-1"})
+        );
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn malformed_endpoint_has_no_worker_device_inventory_or_socket_traffic() {

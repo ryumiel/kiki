@@ -746,6 +746,7 @@ fn main() {
                 audio_status::get_audio_status,
                 client::client_connect,
                 client::client_start,
+                client::client_owned_effect,
                 client::client_end,
                 client::client_ptt,
                 client::client_select_device,
@@ -826,6 +827,7 @@ fn main() {
                         | "get_audio_status"
                         | "client_connect"
                         | "client_start"
+                        | "client_owned_effect"
                         | "client_end"
                         | "client_ptt"
                         | "client_select_device"

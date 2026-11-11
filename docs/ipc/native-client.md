@@ -41,6 +41,33 @@ clear/cancel/truncate acknowledgement deadlines. The gateway's scheduling and
 queue budgets are below; live provider and physical media paths must qualify against
 these budgets. Do not add a separate lifecycle model or policy-validation service.
 
+## WebView voice effects
+
+The managed main WebView on macOS Rio Client and iOS invokes
+`client_owned_effect({ request })`. The [desktop Rust DTOs](../../crates/kiki-desktop/src/client.rs)
+own the command shapes.
+
+| Request | Success |
+| --- | --- |
+| `{ "action": "reserve", "effect": "start" }` or `{ "action": "reserve", "effect": "press" }` | `{ "token": "..." }` |
+| `{ "action": "begin", "token": "..." }` | JSON null after admission |
+| `{ "action": "cleanup", "token": "..." }` | JSON null after confirmed retirement |
+
+Reserve requires the current authenticated worker and acquires no media. Begin
+uses that worker's live reservation. Cleanup before Begin retires the
+reservation. A token cannot affect a later reservation or worker. Cleanup is
+idempotent for retired tokens. During stopping, the first exact Cleanup waits
+for the existing retirement outcome and concurrent duplicates report that
+cleanup is pending, including during shutdown. Failure to confirm physical
+cleanup prevents new capture until recovery.
+
+The worker confirms local media release as well as any required peer
+retirement. An exact peer-originated `input_aborted` supplies the peer
+retirement fact. A locally initiated abort uses the matching peer
+acknowledgment. Connect waits for transport retirement before replacing the
+worker. Explicit End still uses the legacy command and the same physical owner.
+The Rio wire format and timing budgets are unchanged.
+
 ## Conversation mode reporting
 
 The [native transport decision](../adr/native-client-transport.md) requires one
