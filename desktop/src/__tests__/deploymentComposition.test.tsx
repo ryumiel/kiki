@@ -143,6 +143,47 @@ describe("deployment composition", () => {
     ).toHaveLength(2);
   });
 
+  it("keeps the transcript reading position while the same source is paused", async () => {
+    const snapshot: ClientSnapshot = {
+      ...client,
+      transcript: [{ id: "retained", role: "rio", text: "Retained message" }],
+    };
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "get_bootstrap") return bootstrap;
+      if (command === "read_native_state") return snapshot;
+      throw new Error(`unexpected command: ${command}`);
+    });
+    render(<App />);
+    await screen.findByText("Retained message");
+    const scroll = await screen.findByRole("region", {
+      name: "Conversation transcript",
+    });
+    Object.defineProperties(scroll, {
+      scrollHeight: { value: 1_000 },
+      clientHeight: { value: 100 },
+    });
+    scroll.scrollTop = 100;
+    fireEvent.scroll(scroll);
+    expect(
+      screen.getByRole("button", { name: "Jump to latest" }),
+    ).toBeDefined();
+
+    fireEvent.blur(window);
+    expect(screen.getByText("Retained message")).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "Jump to latest" }),
+    ).toBeDefined();
+    fireEvent.focus(window);
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([name]) => name === "read_native_state"),
+      ).toHaveLength(2),
+    );
+    expect(
+      screen.getByRole("button", { name: "Jump to latest" }),
+    ).toBeDefined();
+  });
+
   it("connects a configured mobile Host idle and never starts on permission or recovery", async () => {
     const idle: ClientSnapshot = {
       ...client,

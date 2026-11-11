@@ -18,12 +18,14 @@ export function sameNativeSource(
 interface NativeClientProjection {
   envelope: NativeStateEnvelope | null;
   unavailable: string | null;
+  paused: boolean;
 }
 
 export function createNativeClientStore() {
   const store = createStore<NativeClientProjection>()(() => ({
     envelope: null,
     unavailable: null,
+    paused: false,
   }));
   return {
     subscribe: store.subscribe,
@@ -36,10 +38,13 @@ export function createNativeClientStore() {
         current.revision >= envelope.revision
       )
         return;
-      store.setState({ envelope, unavailable: null });
+      store.setState({ envelope, unavailable: null, paused: false });
+    },
+    pause() {
+      store.setState({ paused: true });
     },
     clear(unavailable: string | null = null) {
-      store.setState({ envelope: null, unavailable });
+      store.setState({ envelope: null, unavailable, paused: false });
     },
   };
 }

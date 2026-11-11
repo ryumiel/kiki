@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClientSnapshot } from "../contracts/ClientSnapshot";
 import type { NativeStateIdentity } from "../contracts/NativeStateIdentity";
+import { normalizeCommandError } from "../core/invoke";
 import { createNativeStateObservation } from "../core/nativeStateObservation";
 import { createNativeClientStore } from "../stores/nativeClientStore";
 
@@ -98,10 +99,48 @@ describe("native state observation", () => {
     f.observation.setEligible(true);
     await vi.advanceTimersByTimeAsync(0);
     f.hint({ ...identity, worker_instance_id: "next" });
-    late.resolve(envelope(99));
     await vi.advanceTimersByTimeAsync(0);
     expect(f.transport.unsubscribe).toHaveBeenCalledWith("sub");
     expect(f.store.getState().envelope).toEqual(envelope(0, successor));
+    late.resolve(envelope(99));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.store.getState().envelope).toEqual(envelope(0, successor));
+    f.observation.setEligible(false);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it("retires an unanswered read and lets Retry recover after its deadline", async () => {
+    const f = fixture();
+    const lost = deferred<ReturnType<typeof envelope>>();
+    f.transport.read.mockReturnValueOnce(lost.promise);
+    f.observation.setEligible(true);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(f.store.getState().unavailable).toContain("timed out");
+    expect(f.transport.unsubscribe).toHaveBeenCalledWith("sub");
+    expect(f.remove).toHaveBeenCalledOnce();
+    f.observation.retry();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.store.getState().envelope).toEqual(envelope(1));
+    lost.reject(new Error("reply arrives after retirement"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.store.getState().envelope).toEqual(envelope(1));
+    f.observation.setEligible(false);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it("readmits an unavailable native subscription using its typed rejection", async () => {
+    const f = fixture();
+    f.transport.read.mockRejectedValueOnce(
+      normalizeCommandError({
+        kind: "state",
+        code: "client_unavailable",
+        message: "Please readmit observation with the current source.",
+      }),
+    );
+    f.observation.setEligible(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.transport.subscribe).toHaveBeenCalledTimes(2);
+    expect(f.store.getState().envelope).toEqual(envelope(1));
     f.observation.setEligible(false);
     await vi.advanceTimersByTimeAsync(0);
   });

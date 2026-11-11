@@ -22,6 +22,7 @@ it("keeps the newest revision for an identity and clears stale projections", () 
   expect(store.getState()).toEqual({
     envelope: null,
     unavailable: "Unavailable",
+    paused: false,
   });
   store.publish({ ...envelope, revision: 0 });
   expect(store.getState().envelope?.revision).toBe(0);

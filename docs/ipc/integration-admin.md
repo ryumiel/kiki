@@ -24,9 +24,9 @@ media is part of administration. Secret fields are never returned in documents.
 The code-originated native UI handoff DTOs in
 [client.rs](../../crates/kiki-desktop/src/client.rs) are a separate source authority
 registered in [contracts](../../contracts/README.md). They carry the existing
-ClientSnapshot without changing its legacy getter or command wire. Their
-definitions do not implement a worker bridge, subscription command or publisher.
-Core–Rio and Rio native wire protocols remain unchanged.
+ClientSnapshot through the [native observation bridge](#native-desktop-and-mobile-observation).
+The legacy getter, client command responses, Core–Rio protocol and Rio native
+wire protocol retain their existing shapes.
 
 ## Identity, trust and framing
 
@@ -191,7 +191,8 @@ Integration administration has its own persisted target identity.
 Native publication coalesces state writes and permits one outstanding hint
 between reads. The coordinator keeps one read pending and remembers an
 invalidation during that read. It uses the refresh count and interval in the
-profile. Hiding or blurring the view pauses observation. Returning to a
+profile. Hiding or blurring the view pauses observation. The view keeps its
+transcript reading position while controls await fresh state. Returning to a
 visible view can resume observation without a separate focus event. Retry
 and focus share a pending start. A successor waits for in-flight Connect,
 `unsubscribe_native_state(subscriptionId)` completion and actual WebView

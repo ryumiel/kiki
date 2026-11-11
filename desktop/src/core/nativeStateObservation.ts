@@ -8,7 +8,7 @@ import {
   nativeClientStore,
   sameNativeSource,
 } from "../stores/nativeClientStore";
-import { invokeCommand } from "./invoke";
+import { CommandError, invokeCommand } from "./invoke";
 
 type RemoveListener = () => void | Promise<void>;
 export interface NativeObservationTransport {
@@ -24,7 +24,6 @@ const START_TIMEOUT = 5_000;
 const READ_TIMEOUT = 10_000;
 const REFRESH_INTERVAL = 250;
 const MAX_REFRESHES = 3;
-const SOURCE_REPLACED = "Native state source was replaced";
 
 function delay(ms: number, signal: AbortSignal) {
   if (signal.aborted) return Promise.resolve();
@@ -39,9 +38,23 @@ function delay(ms: number, signal: AbortSignal) {
   });
 }
 
+function readUntilRetired<T>(read: Promise<T>, signal: AbortSignal) {
+  let retire: (() => void) | undefined;
+  const retired = new Promise<undefined>((resolve) => {
+    retire = () => resolve(undefined);
+    if (signal.aborted) retire();
+    else signal.addEventListener("abort", retire, { once: true });
+  });
+  // Unsubscribe serializes with native reads. This retires only the UI's wait
+  // for an IPC reply, which may arrive after its subscription has been removed.
+  return Promise.race([read, retired]).finally(() => {
+    if (retire) signal.removeEventListener("abort", retire);
+  });
+}
+
 export function createNativeStateObservation(
   transport: NativeObservationTransport,
-  store: Pick<typeof nativeClientStore, "clear" | "publish">,
+  store: Pick<typeof nativeClientStore, "clear" | "pause" | "publish">,
 ) {
   let eligible = false;
   let connecting = false;
@@ -147,8 +160,26 @@ export function createNativeStateObservation(
             READ_TIMEOUT,
           );
         }
-        const envelope = await transport.read(identity.subscription_id);
-        if (signal.aborted) break;
+        let envelope: NativeStateEnvelope | undefined;
+        try {
+          envelope = await readUntilRetired(
+            transport.read(identity.subscription_id),
+            signal,
+          );
+        } catch (error) {
+          // For this command, client_unavailable means the subscription can
+          // no longer be read. Readmit it under the replacement bound.
+          if (
+            !signal.aborted &&
+            error instanceof CommandError &&
+            error.code === "client_unavailable"
+          ) {
+            replaced();
+            break;
+          }
+          throw error;
+        }
+        if (!envelope || signal.aborted) break;
         clearTimeout(deadline);
         if (!sameNativeSource(envelope.identity, identity)) {
           replaced();
@@ -160,8 +191,7 @@ export function createNativeStateObservation(
     } catch (error) {
       if (!signal.aborted) {
         const message = error instanceof Error ? error.message : String(error);
-        if (message === SOURCE_REPLACED) replaced();
-        else fail(`Native state observation unavailable: ${message}`);
+        fail(`Native state observation unavailable: ${message}`);
       }
     } finally {
       clearTimeout(deadline);
@@ -200,7 +230,7 @@ export function createNativeStateObservation(
         retry();
       } else {
         stop();
-        if (!cleanupFailed) store.clear();
+        if (!cleanupFailed) store.pause();
       }
     },
     retry,
@@ -208,7 +238,7 @@ export function createNativeStateObservation(
       if (connecting) return null;
       connecting = true;
       stop();
-      if (!cleanupFailed) store.clear();
+      if (!cleanupFailed) store.pause();
       return () => {
         connecting = false;
         retry();

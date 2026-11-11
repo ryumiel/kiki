@@ -43,11 +43,18 @@ export function ClientView({
   bootstrap: BootstrapSnapshot;
   onBootstrap: (next: BootstrapSnapshot) => void;
 }) {
-  const { envelope, unavailable } = useSyncExternalStore(
+  const { envelope, paused, unavailable } = useSyncExternalStore(
     nativeClientStore.subscribe,
     nativeClientStore.getState,
   );
-  const client = envelope?.snapshot ?? null;
+  const client = paused ? null : (envelope?.snapshot ?? null);
+  const transcriptSource =
+    envelope &&
+    JSON.stringify([
+      envelope.identity.target_id,
+      envelope.identity.worker_instance_id,
+      envelope.identity.rio_attachment_id,
+    ]);
   const [endpoint, setEndpoint] = useState<string | null>(null);
   const [connecting, setConnecting] = useState(false);
   const [settings, setSettings] = useState(false);
@@ -166,7 +173,9 @@ export function ClientView({
           : "Unknown";
   const recovery = (
     <div className="client-recovery" role="status">
-      {unavailable ?? client?.recovery ?? "Checking client state…"}
+      {unavailable ??
+        (paused ? "Native state observation paused." : client?.recovery) ??
+        "Checking client state…"}
       {unavailable && (
         <IonButton onClick={() => nativeStateObservation.retry()}>
           Retry
@@ -249,7 +258,10 @@ export function ClientView({
             </p>
           )}
         </IonHeader>
-        <ClientTranscript entries={client?.transcript ?? []} />
+        <ClientTranscript
+          key={transcriptSource ?? "unobserved"}
+          entries={envelope?.snapshot.transcript}
+        />
         <IonFooter>
           <div className="client-controls">
             <div className="client-session-controls">
