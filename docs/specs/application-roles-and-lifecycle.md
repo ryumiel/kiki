@@ -104,8 +104,9 @@ stays in its existing custody without a backup copy.
 A committed migration reports its installed generation even if durability or
 readback could not be confirmed. A missing migration revision means a later
 successful read is needed to obtain an editor token. Incompatible old PTT
-bindings are retained in recovery and require rebinding. **Downgrade is
-unsafe.** Older binaries do not honor the root lock or decode the aircraft
+bindings are retained in recovery and require rebinding. A retry still reports
+that need while the current TX map is empty. **Downgrade is unsafe.** Older
+binaries do not honor the root lock or decode the aircraft
 envelope and may overwrite it as though it were absent.
 
 Lane volume saves apply through the owned mixer. Bindings apply only to the

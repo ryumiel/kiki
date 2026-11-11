@@ -51,6 +51,14 @@ pub(super) fn validate_existing(path: &Path) -> Result<(), StorageError> {
     platform::validate(path, true, false)
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn validate_private_recovery(
+    path: &Path,
+    metadata: &std::fs::Metadata,
+) -> Result<(), StorageError> {
+    platform::validate_acl(path, metadata, true)
+}
+
 #[cfg(unix)]
 mod platform {
     use super::*;
@@ -72,12 +80,16 @@ mod platform {
             return Err(StorageError::UnsafePath);
         }
         #[cfg(target_os = "macos")]
-        validate_acl(path, &metadata)?;
+        validate_acl(path, &metadata, false)?;
         Ok(())
     }
 
     #[cfg(target_os = "macos")]
-    fn validate_acl(path: &Path, expected: &fs::Metadata) -> Result<(), StorageError> {
+    pub(super) fn validate_acl(
+        path: &Path,
+        expected: &fs::Metadata,
+        private_recovery: bool,
+    ) -> Result<(), StorageError> {
         use std::{
             ffi::{c_char, c_int, c_void, CString},
             os::unix::ffi::OsStrExt,
@@ -239,11 +251,11 @@ mod platform {
                     return Err(StorageError::UnsafePath);
                 }
                 if mask & MUTATE != 0
-                    || ((inherits_to_file == 1 || expected.is_file()) && mask & (1 << 1) != 0)
+                    || ((inherits_to_file == 1 || private_recovery) && mask & (1 << 1) != 0)
                 {
                     // Qualifiers and membership identities are native UUIDs.
                     // Only this process user and root are trusted mutation or
-                    // inherited secret-read principals; never infer group safety.
+                    // private recovery and inherited secret-read principals.
                     // SAFETY: live entry yields a uniquely allocated UUID copy.
                     let qualifier = Acl(unsafe { acl_get_qualifier(entry) });
                     if qualifier.0.is_null() {

@@ -139,16 +139,12 @@ fn open_private_recovery(path: &Path) -> Result<Option<File>, StorageError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if file
-            .metadata()
-            .map_err(StorageError::Io)?
-            .permissions()
-            .mode()
-            & 0o077
-            != 0
-        {
+        let metadata = file.metadata().map_err(StorageError::Io)?;
+        if metadata.permissions().mode() & 0o077 != 0 {
             return Err(StorageError::UnsafePath);
         }
+        #[cfg(target_os = "macos")]
+        protection::validate_private_recovery(path, &metadata)?;
     }
     Ok(Some(file))
 }
@@ -446,6 +442,31 @@ mod tests {
     }
     #[cfg(target_os = "macos")]
     #[test]
+    fn ordinary_settings_accept_direct_read_only_acl() {
+        let root = tempfile::tempdir().unwrap();
+        let owner = ExclusiveConfigurationRoot::try_acquire(root.path()).unwrap();
+        let relative = Path::new("config/settings.json");
+        owner.replace(relative, b"old").unwrap();
+        assert!(std::process::Command::new("/bin/chmod")
+            .args(["+a", "everyone allow read"])
+            .arg(root.path().join(relative))
+            .status()
+            .unwrap()
+            .success());
+
+        assert_eq!(
+            owner.read(relative).unwrap().as_deref(),
+            Some(b"old".as_slice())
+        );
+        owner.replace(relative, b"new").unwrap();
+        assert_eq!(
+            owner.read(relative).unwrap().as_deref(),
+            Some(b"new".as_slice())
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn rejects_recovery_with_other_user_read_acl() {
         let root = tempfile::tempdir().unwrap();
         let owner = ExclusiveConfigurationRoot::try_acquire(root.path()).unwrap();
@@ -462,6 +483,9 @@ mod tests {
             .status()
             .unwrap()
             .success());
+        assert!(owner
+            .read_legacy_recovery(RecoveryResource::Settings)
+            .is_err());
         assert!(owner
             .retain_legacy(RecoveryResource::Settings, b"old")
             .is_err());

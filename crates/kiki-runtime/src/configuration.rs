@@ -562,8 +562,9 @@ impl ConfigurationOwner {
         }
     }
 
-    fn validate_consumed_recovery(
+    fn inspect_consumed_recovery(
         &self,
+        current: &ConfigurationDocument,
         report: &mut MigrationResourceReport,
     ) -> Result<(), ConfigurationError> {
         let Some((selector, location)) = Self::migration_recovery(&report.resource) else {
@@ -576,21 +577,27 @@ impl ConfigurationOwner {
         report.recovery_location = Some(location);
         let required = || ConfigurationError::new("recovery_required");
         let bytes = recovery.map_err(|_| required())?.ok_or_else(required)?;
-        let valid_older = match &report.resource {
-            ConfigurationResource::RuntimeSettings => {
-                classify_settings(&bytes).is_ok_and(|(_, legacy, _)| legacy)
+        match current {
+            ConfigurationDocument::RuntimeSettings(settings) => {
+                let (_, legacy, rebind) = classify_settings(&bytes).map_err(|_| required())?;
+                if !legacy {
+                    return Err(required());
+                }
+                if rebind && settings.ptt.bindings.is_empty() {
+                    report.ptt_rebind_required = true;
+                    report.code = Some("ptt_rebind_required".into());
+                }
             }
-            ConfigurationResource::AircraftBindings { .. } => {
-                strict_json(&bytes).is_ok_and(|value| value.get("format_version").is_none())
-                    && decode(&report.resource, Some(&bytes)).is_ok()
+            ConfigurationDocument::AircraftBindings(_) => {
+                if !strict_json(&bytes).is_ok_and(|value| value.get("format_version").is_none())
+                    || decode(&report.resource, Some(&bytes)).is_err()
+                {
+                    return Err(required());
+                }
             }
-            ConfigurationResource::RuntimeEnvironment => unreachable!(),
-        };
-        if valid_older {
-            Ok(())
-        } else {
-            Err(required())
+            ConfigurationDocument::RuntimeEnvironment(_) => unreachable!(),
         }
+        Ok(())
     }
 
     /// Validate the fixed inventory first, then independently commit recognized legacy resources.
@@ -646,7 +653,7 @@ impl ConfigurationOwner {
                         }
                     };
                     if !migrate {
-                        self.validate_consumed_recovery(&mut report)?;
+                        self.inspect_consumed_recovery(&document, &mut report)?;
                     }
                     Ok(migrate.then_some((bytes, document, rebind)))
                 });
@@ -2290,8 +2297,33 @@ mod tests {
         let bytes = std::fs::read(&path).unwrap();
         drop(owner);
         let owner = ConfigurationOwner::open(root.path()).unwrap();
-        assert_eq!(owner.prepare_migration().resources[0].status, "unchanged");
+        let retry = owner.prepare_migration();
+        let item = &retry.resources[0];
+        assert_eq!(item.status, "unchanged");
+        assert!(item.ptt_rebind_required);
+        assert_eq!(item.code.as_deref(), Some("ptt_rebind_required"));
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        let snapshot = owner.read(ConfigurationResource::RuntimeSettings).unwrap();
+        let update = edit(&owner, &snapshot, |settings| {
+            settings.ptt.bindings.insert(
+                PttTxSlot::TX1,
+                PttBindingConfig {
+                    device_uuid: None,
+                    device_name: "stick".into(),
+                    button_code: 4,
+                    display_name: "trigger".into(),
+                },
+            );
+        });
+        assert_eq!(update.status, "committed");
+        let rebound = owner.prepare_migration();
+        assert_eq!(rebound.resources[0].status, "unchanged");
+        assert!(!rebound.resources[0].ptt_rebind_required);
+        assert!(rebound.resources[0].code.is_none());
+        assert_eq!(
+            std::fs::read(root.path().join("config/settings.legacy-recovery.json")).unwrap(),
+            old
+        );
     }
     #[test]
     fn preparation_blocks_nested_duplicates_before_copy() {
