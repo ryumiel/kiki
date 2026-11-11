@@ -9,6 +9,27 @@ use super::test_support::{
 use kiki_speech::RecognitionOutcome;
 use std::time::Duration;
 
+#[tokio::test]
+async fn application_retiring_ptt_dispatch_does_not_start_capture() {
+    let (ctx, handles) = make_test_context();
+    setup_comms_for_jester(&ctx).await;
+    let dispatcher = make_dispatcher(&ctx);
+    let mut state = PttMutableState::default();
+    let admission = crate::application::HeadlessAdmission::retiring_for_test();
+    dispatch_event(
+        &ctx,
+        &dispatcher,
+        PttEvent::Pressed(PttTxSlot::TX1),
+        &mut state,
+        Some(&admission),
+    )
+    .await;
+    let running = handles.audio_source.is_running();
+    release::handle_released(&ctx, &dispatcher, PttTxSlot::TX1, &mut state).await;
+    ctx.speech_handle.shutdown().await;
+    assert!(!running, "headless PTT started capture after Quit");
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn single_begin_emission_per_press_sequence() {
     let (ctx, handles) = make_test_context();
