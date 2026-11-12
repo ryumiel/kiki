@@ -4,7 +4,7 @@ use crate::audio::AudioSource;
 use crate::audio::DesktopAdmission;
 use crate::ptt::channel::PttChannelContext;
 use crate::BridgeError;
-use futures_util::{Sink, SinkExt, StreamExt};
+use futures_util::{Sink, SinkExt};
 use kiki_dcs::transport::binary_audio::{encode, BinaryAudioFrame, MSG_TYPE_AUDIO_CAPTURE};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -416,18 +416,24 @@ impl BridgeClient {
         Ok(socket)
     }
 
-    fn spawn_writer(
-        socket: BridgeSocket,
+    fn spawn_writer<S>(
+        socket: S,
         admission: WriterAdmission,
     ) -> (
         mpsc::Sender<WriterControl>,
         mpsc::Sender<AudioChunk>,
         JoinHandle<()>,
-    ) {
-        let (write_half, _read_half) = socket.split();
+    )
+    where
+        S: Sink<Message> + Unpin + Send + 'static,
+        S::Error: std::fmt::Display + Send,
+    {
+        // The writer never polls reads. Keep the unsplit sink so start_send
+        // reaches the WebSocket under admission instead of staging a frame
+        // for a later SplitSink flush.
         let (control_tx, control_rx) = mpsc::channel(4);
         let (audio_tx, audio_rx) = mpsc::channel(32);
-        let handle = tokio::spawn(writer_loop(write_half, control_rx, audio_rx, admission));
+        let handle = tokio::spawn(writer_loop(socket, control_rx, audio_rx, admission));
         (control_tx, audio_tx, handle)
     }
 
@@ -882,8 +888,6 @@ mod tests {
             }
         }
 
-        let (control_tx, control_rx) = mpsc::channel(1);
-        let (_audio_tx, audio_rx) = mpsc::channel(1);
         let (tx, mut received) = mpsc::channel(2);
         let (entered_tx, entered) = oneshot::channel();
         let (resume, release) = oneshot::channel();
@@ -893,6 +897,12 @@ mod tests {
             release,
         };
         let gate = Arc::new(DesktopAdmission::default());
+        let (control_tx, _audio_tx, writer) = BridgeClient::spawn_writer(
+            sink,
+            WriterAdmission {
+                desktop: Some(gate.clone()),
+            },
+        );
         control_tx
             .send(WriterControl::Start {
                 session_id: 1,
@@ -903,14 +913,6 @@ mod tests {
             .await
             .unwrap();
 
-        let writer = tokio::spawn(writer_loop(
-            sink,
-            control_rx,
-            audio_rx,
-            WriterAdmission {
-                desktop: Some(gate.clone()),
-            },
-        ));
         timeout(Duration::from_secs(1), entered)
             .await
             .unwrap()
