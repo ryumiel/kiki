@@ -51,8 +51,14 @@ export async function playVoiceSample(
   await invoke("play_voice_sample", { voiceId, deviceName });
 }
 
+let outputSelection: Promise<unknown> = Promise.resolve();
+
 export async function setOutputDevice(deviceName: string): Promise<void> {
-  await invoke("set_output_device", { deviceName });
+  const selection = outputSelection.then(() =>
+    invoke("set_output_device", { deviceName }),
+  );
+  outputSelection = selection.catch(() => undefined);
+  await selection;
 }
 
 export async function setLaneVolume(

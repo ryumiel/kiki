@@ -899,6 +899,15 @@ impl RuntimeWiring {
             &speech_pipeline.speech_handle,
             bootstrap.ipc_token.as_deref(),
         );
+        #[cfg(feature = "audio-hardware")]
+        if let Some(audio) = &services.desktop_audio_lifecycle {
+            rt.block_on(async {
+                bridge_client
+                    .lock()
+                    .await
+                    .set_desktop_audio_admission(audio.admission());
+            });
+        }
 
         // Wire audio playback sink (MixerHandle → CoreRuntime)
         #[cfg(feature = "audio-hardware")]
@@ -1524,6 +1533,26 @@ impl RuntimeWiring {
         self.start_services_tracked(event_sink, event_bus, &mut Vec::new(), &mut None, None);
     }
 
+    fn start_launcher_ptt(
+        &self,
+        context: crate::ptt::event_loop::PttEventLoopContext,
+        tasks: &mut Vec<JoinHandle<()>>,
+    ) {
+        #[cfg(feature = "audio-hardware")]
+        if let Some(audio) = &self.desktop_audio_lifecycle {
+            let retiring = audio.retirement_signal();
+            audio.track_ptt_retirement(self.rt.spawn(
+                crate::ptt::event_loop::run_desktop_ptt_event_loop(context, retiring),
+            ));
+            return;
+        }
+        spawn_service(
+            &self.rt,
+            tasks,
+            crate::ptt::event_loop::run_ptt_event_loop(context),
+        );
+    }
+
     fn start_services_tracked(
         &self,
         event_sink: Arc<dyn UxEventSink>,
@@ -1575,11 +1604,7 @@ impl RuntimeWiring {
                     )),
             );
         } else {
-            spawn_service(
-                &self.rt,
-                tasks,
-                crate::ptt::event_loop::run_ptt_event_loop(ptt_ctx),
-            );
+            self.start_launcher_ptt(ptt_ctx, tasks);
         }
 
         // 2. Joystick listener
@@ -3262,6 +3287,60 @@ mod tests {
         let msg = ui_msg.unwrap();
         assert!(msg.starts_with("[Speech Offline]"));
         assert!(msg.contains("Speech backend unavailable"));
+    }
+
+    #[cfg(feature = "audio-hardware")]
+    #[tokio::test]
+    async fn desktop_audio_retirement_confirms_initial_and_replacement_native_stops() {
+        use std::sync::atomic::Ordering;
+
+        struct Stream {
+            stopped: Arc<AtomicBool>,
+            succeed: bool,
+        }
+
+        impl crate::audio::NativeStream for Stream {
+            fn stop_confirmed(&self) -> bool {
+                self.stopped.store(true, Ordering::Release);
+                self.succeed
+            }
+        }
+
+        for (replace, succeed) in [(false, true), (false, false), (true, true), (true, false)] {
+            let initial_stopped = Arc::new(AtomicBool::new(false));
+            let replacement_stopped = Arc::new(AtomicBool::new(false));
+            let services = RuntimeWiring::build_stage_services(
+                &test_workspace_path(),
+                NetworkConfig::default(),
+                &tokio::runtime::Handle::current(),
+                &mut HeadlessResources::default(),
+                |admission, _| {
+                    AudioMixer::new_with_test_stream(admission, || Stream {
+                        stopped: initial_stopped.clone(),
+                        succeed: replace || succeed,
+                    })
+                },
+            )
+            .unwrap();
+            let lifecycle = services.desktop_audio_lifecycle.unwrap();
+            if replace {
+                lifecycle
+                    .replace_output_with(|admission, _| {
+                        AudioMixer::new_with_test_stream(Some(admission), || Stream {
+                            stopped: replacement_stopped.clone(),
+                            succeed,
+                        })
+                    })
+                    .unwrap();
+                assert!(initial_stopped.load(Ordering::Acquire));
+            }
+
+            lifecycle.begin_retirement();
+            assert_eq!(lifecycle.wait_for_retirement().await, succeed);
+            assert_eq!(lifecycle.wait_for_retirement().await, succeed);
+            assert!(initial_stopped.load(Ordering::Acquire));
+            assert_eq!(replacement_stopped.load(Ordering::Acquire), replace);
+        }
     }
 
     #[cfg(feature = "audio-hardware")]

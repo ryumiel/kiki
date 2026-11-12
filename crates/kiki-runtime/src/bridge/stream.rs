@@ -1,5 +1,7 @@
 use crate::application::HeadlessAdmission;
 use crate::audio::AudioSource;
+#[cfg(feature = "audio-hardware")]
+use crate::audio::DesktopAdmission;
 use crate::ptt::channel::PttChannelContext;
 use crate::BridgeError;
 use futures_util::{Sink, SinkExt, StreamExt};
@@ -74,6 +76,8 @@ pub struct BridgeClient {
     connect_task: Option<JoinHandle<()>>,
     retiring_writers: Vec<JoinHandle<()>>,
     headless_admission: Option<HeadlessAdmission>,
+    #[cfg(feature = "audio-hardware")]
+    desktop_audio_admission: Option<Arc<DesktopAdmission>>,
     retiring: bool,
     producer_handle: Option<JoinHandle<()>>,
     retiring_producers: Vec<JoinHandle<()>>,
@@ -327,6 +331,8 @@ impl BridgeClient {
             connect_task: None,
             retiring_writers: Vec::new(),
             headless_admission: None,
+            #[cfg(feature = "audio-hardware")]
+            desktop_audio_admission: None,
             retiring: false,
             producer_handle: None,
             retiring_producers: Vec::new(),
@@ -389,8 +395,41 @@ impl BridgeClient {
         self.headless_admission = Some(admission);
     }
 
+    #[cfg(feature = "audio-hardware")]
+    pub(crate) fn set_desktop_audio_admission(&mut self, gate: Arc<DesktopAdmission>) {
+        self.desktop_audio_admission = Some(gate);
+    }
+
+    pub(crate) fn publish_capture<T>(&self, publish: impl FnOnce() -> T) -> Option<T> {
+        if self.retiring {
+            return None;
+        }
+        #[cfg(feature = "audio-hardware")]
+        if let Some(gate) = &self.desktop_audio_admission {
+            return gate.publish(publish);
+        }
+        self.audio_capture.allows_capture().then(publish)
+    }
+
+    pub(crate) fn publish_capture_control(
+        &self,
+        sender: &mpsc::Sender<WriterControl>,
+        command: WriterControl,
+    ) -> Option<Result<(), mpsc::error::TrySendError<()>>> {
+        self.publish_capture(|| sender.try_reserve().map(|permit| permit.send(command)))
+    }
+
+    fn tracks_retirement(&self) -> bool {
+        #[cfg(feature = "audio-hardware")]
+        if self.desktop_audio_admission.is_some() {
+            return true;
+        }
+        self.headless_admission.is_some()
+    }
+
     fn can_install_writer(&self) -> bool {
         !self.retiring
+            && self.audio_capture.allows_capture()
             && self
                 .headless_admission
                 .as_ref()
@@ -402,6 +441,7 @@ impl BridgeClient {
     pub(crate) async fn connect_in_background(bridge: &Arc<Mutex<Self>>) {
         let mut client = bridge.lock().await;
         if client.retiring
+            || (client.headless_admission.is_none() && !client.audio_capture.allows_capture())
             || client.is_connected_and_alive()
             || client
                 .connect_task
@@ -456,7 +496,7 @@ impl BridgeClient {
         self.control_tx = None;
         *self.ws_audio_tx.lock().unwrap() = None;
         if let Some(writer) = self.writer_handle.take() {
-            if self.headless_admission.is_some() {
+            if self.tracks_retirement() {
                 self.retire_writer(writer);
             }
         }
@@ -477,7 +517,7 @@ impl BridgeClient {
         self.control_tx = Some(control_tx);
         *self.ws_audio_tx.lock().unwrap() = Some(audio_tx);
         if let Some(previous) = self.writer_handle.replace(writer_handle) {
-            if self.headless_admission.is_some() {
+            if self.tracks_retirement() {
                 self.retire_writer(previous);
             }
         }
@@ -508,6 +548,9 @@ impl BridgeClient {
                 tokio::select! {
                     chunk = chunk_rx.recv() => {
                         let Some(audio_chunk) = chunk else { break; };
+                        if !audio_capture.allows_capture() {
+                            break;
+                        }
 
                         // Always call observer first (local Vosk path)
                         if let Some(observer) = chunk_observer.as_ref() {
@@ -547,7 +590,7 @@ impl BridgeClient {
 
     fn retain_stopping_producer(&mut self) {
         if let Some(task) = self.producer_handle.take() {
-            if self.headless_admission.is_some() {
+            if self.tracks_retirement() {
                 self.retiring_producers.retain(|task| !task.is_finished());
                 self.retiring_producers.push(task);
             }
@@ -556,6 +599,9 @@ impl BridgeClient {
 
     #[allow(dead_code)]
     pub(crate) fn start_capture(&mut self) {
+        if self.retiring || !self.audio_capture.allows_capture() {
+            return;
+        }
         // Signal any existing producer to stop cooperatively
         self.streaming.store(false, Ordering::SeqCst);
         self.cancel_producer.notify_one();
@@ -617,18 +663,21 @@ impl BridgeClient {
         };
 
         let remaining_bytes = pcm16_to_bytes(remaining_samples);
-        match control_tx.try_send(WriterControl::FinalFrame {
-            session_id: self.session_counter,
-            data: remaining_bytes,
-        }) {
-            Ok(()) => {}
-            Err(mpsc::error::TrySendError::Full(_)) => {
+        match self.publish_capture_control(
+            &control_tx,
+            WriterControl::FinalFrame {
+                session_id: self.session_counter,
+                data: remaining_bytes,
+            },
+        ) {
+            None | Some(Ok(())) => {}
+            Some(Err(mpsc::error::TrySendError::Full(_))) => {
                 log::warn!(
                     "[Bridge] Dropping final audio frame: control channel full (session {})",
                     self.session_counter
                 );
             }
-            Err(mpsc::error::TrySendError::Closed(_)) => {
+            Some(Err(mpsc::error::TrySendError::Closed(_))) => {
                 log::warn!(
                     "[Bridge] Failed to send final audio frame: writer channel closed (session {})",
                     self.session_counter

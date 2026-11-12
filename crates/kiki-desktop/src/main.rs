@@ -94,6 +94,7 @@ pub(crate) struct AppState {
     /// Monotonically increasing counter — each test session gets a unique generation.
     /// Old audio producers compare their generation and exit if stale.
     pub(crate) test_session_generation: Arc<AtomicU64>,
+    pub(crate) test_recognition_operation: TokioMutex<()>,
     /// Workspace root directory for resolving test fixtures and other resources.
     pub(crate) workspace_path: PathBuf,
     /// Per-aircraft PTT binding store — used by set_ptt_binding to route saves.

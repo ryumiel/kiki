@@ -30,6 +30,18 @@ impl Default for DesktopAdmission {
     }
 }
 
+impl DesktopAdmission {
+    pub(crate) fn close(&self) -> bool {
+        let _decision = self.decision.lock();
+        self.open.swap(false, Ordering::AcqRel)
+    }
+
+    pub(crate) fn publish<T>(&self, operation: impl FnOnce() -> T) -> Option<T> {
+        let _decision = self.decision.lock();
+        self.open.load(Ordering::Acquire).then(operation)
+    }
+}
+
 impl AudioAdmission {
     pub(crate) fn desktop_callback_gate(&self) -> Option<Arc<AtomicBool>> {
         match self {
@@ -79,6 +91,8 @@ struct DesktopAudio {
     writer: Arc<MixerHandle>,
     sfx: Arc<Mutex<SfxBank>>,
     replacement: Mutex<Replacement>,
+    retiring: watch::Sender<bool>,
+    ptt: Mutex<Option<tokio::task::JoinHandle<bool>>>,
     completion: watch::Receiver<Option<bool>>,
     complete: watch::Sender<Option<bool>>,
 }
@@ -113,17 +127,32 @@ impl DesktopAudioLifecycle {
             writer,
             sfx,
             replacement: Mutex::default(),
+            retiring: watch::channel(false).0,
+            ptt: Mutex::default(),
             completion,
             complete,
         }))
     }
 
+    pub(crate) fn admission(&self) -> Arc<DesktopAdmission> {
+        self.0.gate.clone()
+    }
+
+    pub(crate) fn retirement_signal(&self) -> watch::Receiver<bool> {
+        self.0.retiring.subscribe()
+    }
+
+    // Wiring registers the loop before Desktop exposes its commands or Quit.
+    pub(crate) fn track_ptt_retirement(&self, task: tokio::task::JoinHandle<bool>) {
+        *self.0.ptt.lock() = Some(task);
+    }
+
     /// Close admission immediately and schedule cleanup once.
     pub fn begin_retirement(&self) {
-        let _decision = self.0.gate.decision.lock();
-        if !self.0.gate.open.swap(false, Ordering::AcqRel) {
+        if !self.0.gate.close() {
             return;
         }
+        self.0.retiring.send_replace(true);
         let owner = self.clone();
         self.0.runtime.spawn(async move {
             let capture = owner.0.capture.clone();
@@ -134,9 +163,16 @@ impl DesktopAudioLifecycle {
                 let stop = output.0.mixer.lock().take_stop();
                 stop.finish() && !replacement.cleanup_failed
             });
-            let (capture, mixer) = tokio::join!(capture_stop, mixer_stop);
+            let ptt = owner.0.ptt.lock().take();
+            let ptt_stop = async {
+                match ptt {
+                    Some(task) => matches!(task.await, Ok(true)),
+                    None => true,
+                }
+            };
+            let (capture, mixer, ptt) = tokio::join!(capture_stop, mixer_stop, ptt_stop);
             owner.0.complete.send_replace(Some(
-                matches!(capture, Ok(true)) && matches!(mixer, Ok(true)),
+                matches!(capture, Ok(true)) && matches!(mixer, Ok(true)) && ptt,
             ));
         });
     }
@@ -177,7 +213,7 @@ impl DesktopAudioLifecycle {
 
         let (mut candidate, writer) = acquire(&admission, &mut replacement.cleanup_failed)
             .map_err(OutputReplacementError::Device)?;
-        let sfx = match SfxBank::load(&resolve_sfx_dir(), candidate.device_sample_rate()) {
+        let mut sfx = match SfxBank::load(&resolve_sfx_dir(), candidate.device_sample_rate()) {
             Ok(sfx) => sfx,
             Err(error) => {
                 replacement.cleanup_failed |= !candidate.stop_confirmed();
@@ -185,23 +221,23 @@ impl DesktopAudioLifecycle {
             }
         };
 
-        {
+        let published = {
             let mut bank = self.0.sfx.lock();
             let mut mixer = self.0.mixer.lock();
-            let decision = self.0.gate.decision.lock();
-            if self.0.gate.open.load(Ordering::Acquire) {
-                self.0.writer.swap_state(writer);
+            self.0.writer.swap_state_with(|current| {
+                let _decision = self.0.gate.decision.lock();
+                if !self.0.gate.open.load(Ordering::Acquire) {
+                    return None;
+                }
                 std::mem::swap(&mut *mixer, &mut candidate);
-                *bank = sfx;
-            } else {
-                drop(decision);
-                drop(mixer);
-                drop(bank);
-                replacement.cleanup_failed |= !candidate.stop_confirmed();
-                return Err(closed());
-            }
-        }
+                std::mem::swap(&mut *bank, &mut sfx);
+                Some(std::mem::replace(current, writer))
+            })
+        };
         replacement.cleanup_failed |= !candidate.stop_confirmed();
+        if !published {
+            return Err(closed());
+        }
         Ok(())
     }
 }

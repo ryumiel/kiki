@@ -1,9 +1,12 @@
 use crate::error::{DesktopCommandError, DesktopErrorCode};
 use crate::AppState;
 use crate::SessionOwner;
+use kiki_runtime::audio::AudioSource;
 use kiki_runtime::{CallabilityEntry, IntentEntry, RecipientClass, RecognitionResult};
-use std::sync::atomic::Ordering;
+use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{AppHandle, Emitter, State};
+use tokio::sync::{Mutex, MutexGuard};
 
 #[derive(serde::Serialize, Clone)]
 pub struct TestRecognitionResult {
@@ -43,40 +46,34 @@ pub async fn start_test_recognition(
     app: AppHandle,
     class: RecipientClass,
 ) -> Result<(), DesktopCommandError> {
-    let stale = {
-        let owner = state.session_owner.lock();
-        match *owner {
-            SessionOwner::Idle => false,
-            SessionOwner::Test(stale_class) => {
-                log::warn!(
-                    "[TestRecognition] Cleaning up stale test session: {:?}",
-                    stale_class
-                );
-                true
-            }
-            ref other => {
-                return Err(DesktopCommandError::state(
-                    DesktopErrorCode::TestSessionOwned,
-                    format!("Cannot start test: session owned by {:?}", other),
-                ));
-            }
-        }
-    };
-
-    if stale {
-        state.audio_capture.on_ptt_release();
-        state.test_session_generation.fetch_add(1, Ordering::SeqCst);
-        let _ = state.speech_handle.stop_test().await;
-    }
-
-    if !kiki_runtime::audio::AudioSource::allows_capture(state.audio_capture.as_ref()) {
+    let operation = state.test_recognition_operation.lock().await;
+    if !state.audio_capture.allows_capture() {
         return Err(DesktopCommandError::runtime(
             DesktopErrorCode::StartAudioCapture,
             "Capture admission closed".to_string(),
         ));
     }
-    *state.session_owner.lock() = SessionOwner::Test(class);
+    let (generation, stale) = {
+        let mut owner = state.session_owner.lock();
+        let stale = match *owner {
+            SessionOwner::Idle => false,
+            SessionOwner::Test(_) => true,
+            ref other => {
+                return Err(DesktopCommandError::state(
+                    DesktopErrorCode::TestSessionOwned,
+                    format!("Cannot start test: session owned by {other:?}"),
+                ));
+            }
+        };
+        *owner = SessionOwner::Test(class);
+        let generation = state.test_session_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        (generation, stale)
+    };
 
+    if stale {
+        state.audio_capture.on_ptt_release();
+        let _ = state.speech_handle.stop_test().await;
+    }
     if let Err(error) = state.speech_handle.start_test(class).await {
         *state.session_owner.lock() = SessionOwner::Idle;
         return Err(DesktopCommandError::runtime(
@@ -84,12 +81,14 @@ pub async fn start_test_recognition(
             format!("Failed to start recognition: {error}"),
         ));
     }
+    drop(operation);
 
     // Start audio capture (ensure running, then gate mic input).
     let capture = &state.audio_capture;
-    let start = if capture.is_running() {
-        Ok(())
-    } else {
+    let start = async {
+        if capture.is_running() {
+            return Ok(());
+        }
         let capture = capture.clone();
         tauri::async_runtime::spawn_blocking(move || capture.start(None))
             .await
@@ -97,11 +96,20 @@ pub async fn start_test_recognition(
                 Err(kiki_runtime::AudioError::Hardware(error.to_string()).into())
             })
     };
-    let preroll_samples = match &start {
-        Ok(()) => capture.on_ptt_press(),
-        Err(_) => Vec::new(),
+    let Some((_operation, start)) = await_current_capture(
+        start,
+        &state.test_recognition_operation,
+        &state.test_session_generation,
+        generation,
+    )
+    .await
+    else {
+        return Err(DesktopCommandError::state(
+            DesktopErrorCode::NoActiveTestSession,
+            "Recognition test ended while capture was starting",
+        ));
     };
-    if start.is_err() || !kiki_runtime::audio::AudioSource::allows_capture(capture.as_ref()) {
+    if start.is_err() || !capture.allows_capture() {
         let _ = state.speech_handle.stop_test().await;
         *state.session_owner.lock() = SessionOwner::Idle;
         let message = start.err().map_or_else(
@@ -113,17 +121,22 @@ pub async fn start_test_recognition(
             message,
         ));
     }
+    let preroll_samples = capture.on_ptt_press();
     if !preroll_samples.is_empty() {
         let _ = state.speech_handle.push_audio_chunk_24k(&preroll_samples);
     }
 
     // Spawn direct audio-to-speech actor loop.
-    let generation = state.test_session_generation.fetch_add(1, Ordering::SeqCst) + 1;
     let generation_ref = state.test_session_generation.clone();
     let audio_capture_for_test = state.audio_capture.clone();
     let speech_handle_for_audio = state.speech_handle.clone();
     tauri::async_runtime::spawn(async move {
         log::info!("[TestRecognition:gen={generation}] Audio producer started");
+        if generation_ref.load(Ordering::SeqCst) != generation
+            || !audio_capture_for_test.allows_capture()
+        {
+            return;
+        }
         let chunk_rx_opt = audio_capture_for_test.take_chunk_receiver();
         let Some(mut chunk_rx) = chunk_rx_opt else {
             log::warn!("[TestRecognition:gen={generation}] chunk receiver unavailable \u{2014} skipping audio producer");
@@ -142,6 +155,11 @@ pub async fn start_test_recognition(
                 );
                 break;
             };
+            if generation_ref.load(Ordering::SeqCst) != generation
+                || !audio_capture_for_test.allows_capture()
+            {
+                break;
+            }
             chunk_count += 1;
             if chunk_count <= 3 || chunk_count.is_multiple_of(50) {
                 log::debug!(
@@ -158,13 +176,16 @@ pub async fn start_test_recognition(
     // Spawn partial update task
     let mut partial_rx = state.speech_handle.subscribe_partials();
     let app_handle = app.clone();
-    let owner_ref = state.session_owner.clone();
+    let generation_ref = state.test_session_generation.clone();
     tauri::async_runtime::spawn(async move {
         loop {
-            if !matches!(*owner_ref.lock(), SessionOwner::Test(_)) {
+            if generation_ref.load(Ordering::SeqCst) != generation {
                 break;
             }
             if partial_rx.changed().await.is_err() {
+                break;
+            }
+            if generation_ref.load(Ordering::SeqCst) != generation {
                 break;
             }
             let partial = partial_rx.borrow().clone();
@@ -177,15 +198,28 @@ pub async fn start_test_recognition(
     Ok(())
 }
 
+async fn await_current_capture<'a, T>(
+    acquisition: impl Future<Output = T>,
+    operation: &'a Mutex<()>,
+    generation: &AtomicU64,
+    expected: u64,
+) -> Option<(MutexGuard<'a, ()>, T)> {
+    let result = acquisition.await;
+    let guard = operation.lock().await;
+    (generation.load(Ordering::SeqCst) == expected).then_some((guard, result))
+}
+
 #[tauri::command]
 pub async fn stop_test_recognition(
     state: State<'_, AppState>,
 ) -> Result<TestRecognitionResult, DesktopCommandError> {
+    let _operation = state.test_recognition_operation.lock().await;
     let class = {
-        let mut owner = state.session_owner.lock();
+        let owner = state.session_owner.lock();
         match *owner {
             SessionOwner::Test(class) => {
-                *owner = SessionOwner::Idle;
+                state.test_session_generation.fetch_add(1, Ordering::SeqCst);
+                state.audio_capture.on_ptt_release();
                 class
             }
             _ => {
@@ -197,12 +231,8 @@ pub async fn stop_test_recognition(
         }
     };
 
-    state.audio_capture.on_ptt_release();
-    state.test_session_generation.fetch_add(1, Ordering::SeqCst);
-
-    *state.session_owner.lock() = SessionOwner::Idle;
-
     let result = state.speech_handle.stop_test().await;
+    *state.session_owner.lock() = SessionOwner::Idle;
     log::info!("[TestRecognition] Recognition result: {:?}", result);
 
     Ok(recognition_result_to_dto(result, class))
@@ -433,4 +463,38 @@ pub async fn test_recognition_with_wav(
     *state.session_owner.lock() = SessionOwner::Idle;
 
     Ok(recognition_result_to_dto(result, class))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn canceled_recognition_cannot_commit_delayed_capture() {
+        let operation = Mutex::new(());
+        let generation = AtomicU64::new(1);
+        let (entered_tx, entered) = tokio::sync::oneshot::channel();
+        let (resume, wait) = tokio::sync::oneshot::channel();
+        let delayed = await_current_capture(
+            async {
+                entered_tx.send(()).unwrap();
+                wait.await.unwrap();
+            },
+            &operation,
+            &generation,
+            1,
+        );
+
+        let cancel = async {
+            entered.await.unwrap();
+            let _operation = operation.lock().await;
+            generation.fetch_add(1, Ordering::SeqCst);
+            resume.send(()).unwrap();
+        };
+        let (result, ()) = tokio::join!(delayed, cancel);
+        assert!(result.is_none());
+        assert!(await_current_capture(async {}, &operation, &generation, 2)
+            .await
+            .is_some());
+    }
 }

@@ -49,7 +49,7 @@ pub struct PttEventLoopContext {
 }
 
 pub async fn run_ptt_event_loop(ctx: PttEventLoopContext) {
-    run_loop(ctx, None).await;
+    run_loop(ctx, None, None).await;
 }
 
 pub(crate) async fn run_headless_ptt_event_loop(
@@ -57,17 +57,26 @@ pub(crate) async fn run_headless_ptt_event_loop(
     admission: HeadlessAdmission,
     shutdown: broadcast::Receiver<()>,
 ) -> bool {
-    run_loop(ctx, Some((admission, shutdown))).await
+    run_loop(ctx, Some((admission, shutdown)), None).await
+}
+
+#[cfg(feature = "audio-hardware")]
+pub(crate) async fn run_desktop_ptt_event_loop(
+    ctx: PttEventLoopContext,
+    retiring: watch::Receiver<bool>,
+) -> bool {
+    run_loop(ctx, None, Some(retiring)).await
 }
 
 async fn run_loop(
     ctx: PttEventLoopContext,
     mut headless: Option<(HeadlessAdmission, broadcast::Receiver<()>)>,
+    mut desktop: Option<watch::Receiver<bool>>,
 ) -> bool {
     let ptt_events = ctx.ptt_handler.get_event_rx();
     let dispatcher = PttDispatcher::new(ctx.core_runtime.clone(), ctx.world_model.clone(), "cli");
     let mut state = PttMutableState {
-        retiring_tasks: headless.as_ref().map(|_| Vec::new()),
+        retiring_tasks: (headless.is_some() || desktop.is_some()).then(Vec::new),
         ..PttMutableState::default()
     };
 
@@ -88,6 +97,12 @@ async fn run_loop(
             tokio::select! {
                 biased;
                 _ = shutdown.recv() => None,
+                event = next => event,
+            }
+        } else if let Some(retiring) = &mut desktop {
+            tokio::select! {
+                biased;
+                _ = retiring.wait_for(|closed| *closed) => None,
                 event = next => event,
             }
         } else {
@@ -114,15 +129,32 @@ async fn run_loop(
         );
 
         let admission = headless.as_ref().map(|(admission, _)| admission);
-        dispatch_event(&ctx, &dispatcher, event, &mut state, admission).await;
+        let dispatch = dispatch_event(&ctx, &dispatcher, event, &mut state, admission);
+        if let Some(retiring) = &mut desktop {
+            tokio::select! {
+                biased;
+                _ = retiring.wait_for(|closed| *closed) => break,
+                () = dispatch => {}
+            }
+        } else {
+            dispatch.await;
+        }
     }
 
-    if headless.is_some() {
-        ctx.active_tx_tx.send_replace(ActiveTx::None);
-        state.join_retiring_tasks().await
-    } else {
-        true
+    if headless.is_none() && desktop.is_none() {
+        return true;
     }
+    ctx.active_tx_tx.send_replace(ActiveTx::None);
+    let mut complete = true;
+    if desktop.is_some() {
+        let tasks = ctx.bridge_client.lock().await.begin_shutdown();
+        for task in tasks {
+            if let Err(error) = task.await {
+                complete &= error.is_cancelled();
+            }
+        }
+    }
+    state.join_retiring_tasks().await && complete
 }
 
 async fn dispatch_event(

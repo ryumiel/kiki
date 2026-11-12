@@ -188,6 +188,7 @@ pub(crate) fn wire_tauri(wiring: RuntimeWiring, app: &mut tauri::App) {
         session_owner: wiring.session_owner.clone(),
         session_dir: wiring.session_dir.clone(),
         test_session_generation: Arc::new(AtomicU64::new(0)),
+        test_recognition_operation: tokio::sync::Mutex::new(()),
         workspace_path: wiring.workspace_path.clone(),
         aircraft_ptt_store: wiring.aircraft_ptt_store.clone(),
     });

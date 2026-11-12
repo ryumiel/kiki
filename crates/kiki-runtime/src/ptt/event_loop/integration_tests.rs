@@ -9,6 +9,50 @@ use super::test_support::{
 use kiki_speech::RecognitionOutcome;
 use std::time::Duration;
 
+#[cfg(feature = "audio-hardware")]
+#[tokio::test]
+async fn desktop_quit_joins_ptt_and_bridge_without_publishing_held_preroll() {
+    let (ctx, handles) = make_test_context();
+    setup_comms_for_jester(&ctx).await;
+    let gate = Arc::new(crate::audio::DesktopAdmission::default());
+    let (control, mut controls) = tokio::sync::mpsc::channel(4);
+    let (chunks, _chunk_rx) = tokio::sync::mpsc::channel(4);
+    let writer = tokio::spawn(std::future::pending());
+    let writer_status = writer.abort_handle();
+    {
+        let mut bridge = ctx.bridge_client.lock().await;
+        bridge.set_desktop_audio_admission(gate.clone());
+        bridge.install_writer(control, chunks, writer);
+    }
+
+    let (preroll, held_preroll) = tokio::sync::oneshot::channel();
+    handles.audio_source.set_preroll_checkpoint(move || {
+        preroll.send(()).unwrap();
+    });
+    let world = ctx.world_model.clone();
+    let world_guard = world.write().await;
+    let speech = ctx.speech_handle.clone();
+    let events = ctx.ptt_handler.get_event_tx();
+    let (quit, retiring) = watch::channel(false);
+    let ptt = tokio::spawn(run_desktop_ptt_event_loop(ctx, retiring));
+    events
+        .send(PttEvent::Pressed(PttTxSlot::TX1))
+        .await
+        .unwrap();
+    held_preroll.await.unwrap();
+
+    assert!(gate.close());
+    quit.send_replace(true);
+    assert!(tokio::time::timeout(Duration::from_secs(2), ptt)
+        .await
+        .unwrap()
+        .unwrap());
+    drop(world_guard);
+    assert!(writer_status.is_finished());
+    assert!(controls.try_recv().is_err());
+    assert!(speech.shutdown_confirmed().await);
+}
+
 #[tokio::test]
 async fn application_retiring_ptt_dispatch_does_not_start_capture() {
     let (ctx, handles) = make_test_context();

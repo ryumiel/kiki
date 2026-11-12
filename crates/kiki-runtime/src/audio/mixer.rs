@@ -776,6 +776,22 @@ impl AudioMixer {
     }
 
     #[cfg(test)]
+    pub(crate) fn new_with_test_stream<S: NativeStream>(
+        admission: Option<&AudioAdmission>,
+        build: impl FnOnce() -> S,
+    ) -> Result<(Self, RioWriteState), RuntimeError> {
+        let mut cleanup_failed = false;
+        Self::acquire_mixer(
+            48_000,
+            1,
+            admission,
+            &mut cleanup_failed,
+            |_, _| Ok(build()),
+            |_| Ok(()),
+        )
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_resources_for_test(
         &mut self,
         stream: impl NativeStream,
