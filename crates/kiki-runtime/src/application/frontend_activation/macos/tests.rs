@@ -394,3 +394,35 @@ async fn ready_socket_frame_cannot_win_an_elapsed_read_deadline() {
     .await;
     assert!(wire::read_frame::<Reply>(&mut sender).await.is_none());
 }
+
+#[tokio::test(start_paused = true)]
+async fn stalled_client_cannot_write_when_capacity_returns_after_deadline() {
+    use tokio::io::AsyncReadExt;
+
+    let (sender, mut peer) = UnixStream::pair().unwrap();
+    sender.writable().await.unwrap();
+    let filler = [b' '; 4096];
+    let mut filled = 0;
+    loop {
+        match sender.try_write(&filler) {
+            Ok(written) => filled += written,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+            Err(e) => panic!("socket fill failed: {e}"),
+        }
+        assert!(filled < 4 * 1024 * 1024);
+    }
+    assert!(filled > 0);
+
+    let sending = send_before(&sender, b"frame\n", Instant::now() + READ);
+    tokio::pin!(sending);
+    assert!(futures_util::poll!(&mut sending).is_pending());
+    tokio::time::advance(READ * 2).await;
+    let mut drained = vec![0; filled];
+    peer.read_exact(&mut drained).await.unwrap();
+    assert!(drained.iter().all(|&byte| byte == b' '));
+    assert_eq!(sending.await.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    assert_eq!(
+        peer.try_read(&mut [0]).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+}

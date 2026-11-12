@@ -52,37 +52,29 @@ impl Descriptor {
     }
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
-enum Protocol {
-    #[serde(rename = "frontend-activation-v1")]
-    Activation,
-}
+const PROTOCOL: &str = "frontend-activation-v1";
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum Show {
-    Show,
-}
-
-#[derive(Clone, Copy, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum ResultType {
-    Result,
-}
-
-#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy)]
 pub(super) enum Status {
     Shown,
     Unavailable,
 }
 
+impl Status {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Shown => "shown",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Request {
-    protocol: Protocol,
+    protocol: String,
     #[serde(rename = "type")]
-    kind: Show,
+    kind: String,
     request_id: String,
     process_nonce: String,
     credential: String,
@@ -91,8 +83,8 @@ pub(super) struct Request {
 impl Request {
     pub fn new(descriptor: &Descriptor) -> Self {
         Self {
-            protocol: Protocol::Activation,
-            kind: Show::Show,
+            protocol: PROTOCOL.into(),
+            kind: "show".into(),
             request_id: id(),
             process_nonce: descriptor.process_nonce.clone(),
             credential: descriptor.credential.clone(),
@@ -105,35 +97,41 @@ impl Request {
         let b = descriptor.credential.as_bytes();
         let matches =
             a.len() == b.len() && a.iter().zip(b).fold(0, |diff, (x, y)| diff | (x ^ y)) == 0;
-        matches && valid_id(&self.request_id) && self.process_nonce == descriptor.process_nonce
+        self.protocol == PROTOCOL
+            && self.kind == "show"
+            && matches
+            && valid_id(&self.request_id)
+            && self.process_nonce == descriptor.process_nonce
     }
 
     pub fn reply(&self, status: Status) -> Reply {
         Reply {
-            protocol: Protocol::Activation,
-            kind: ResultType::Result,
+            protocol: PROTOCOL.into(),
+            kind: "result".into(),
             request_id: self.request_id.clone(),
             process_nonce: self.process_nonce.clone(),
-            status,
+            status: status.as_str().into(),
         }
     }
 
     pub fn confirms(&self, reply: Reply) -> bool {
-        reply.request_id == self.request_id
+        reply.protocol == PROTOCOL
+            && reply.kind == "result"
+            && reply.request_id == self.request_id
             && reply.process_nonce == self.process_nonce
-            && reply.status == Status::Shown
+            && reply.status == Status::Shown.as_str()
     }
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Reply {
-    protocol: Protocol,
+    protocol: String,
     #[serde(rename = "type")]
-    kind: ResultType,
+    kind: String,
     request_id: String,
     process_nonce: String,
-    status: Status,
+    status: String,
 }
 
 fn id() -> String {
@@ -208,6 +206,27 @@ pub(super) fn encode_frame(value: &impl Serialize) -> io::Result<Vec<u8>> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn activation_discriminators_require_literal_strings() {
+        let identity = Identity::Darwin { dev: 1, ino: 2 };
+        let descriptor = Descriptor::new(identity, identity);
+        let request = Request::new(&descriptor);
+        let reply = request.reply(Status::Shown);
+
+        for field in ["protocol", "type"] {
+            let mut message = serde_json::to_value(&request).unwrap();
+            let literal = message[field].as_str().unwrap().to_owned();
+            message[field] = json!({ (literal): null });
+            assert!(decode_object::<Request>(&serde_json::to_vec(&message).unwrap()).is_none());
+        }
+        for field in ["protocol", "type", "status"] {
+            let mut message = serde_json::to_value(&reply).unwrap();
+            let literal = message[field].as_str().unwrap().to_owned();
+            message[field] = json!({ (literal): null });
+            assert!(decode_object::<Reply>(&serde_json::to_vec(&message).unwrap()).is_none());
+        }
+    }
 
     #[test]
     fn activation_contract_rejects_positional_json_and_nested_nonobjects() {

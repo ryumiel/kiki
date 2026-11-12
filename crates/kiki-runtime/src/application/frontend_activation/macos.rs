@@ -239,7 +239,7 @@ async fn notify(ns: &Namespace, deadline: Instant) -> io::Result<()> {
     ns.confirm(&captured)?;
     let request = Request::new(&captured.descriptor);
     check_deadline(deadline)?;
-    wire::write_frame(&mut stream, &request).await?;
+    send_before(&stream, &wire::encode_frame(&request)?, deadline).await?;
     let reply = wire::read_frame(&mut stream)
         .await
         .ok_or(io::ErrorKind::InvalidData)?;
@@ -257,6 +257,24 @@ fn check_deadline(deadline: Instant) -> io::Result<()> {
     } else {
         Err(io::ErrorKind::TimedOut.into())
     }
+}
+
+// Timeout polls its inner future first. Check the absolute deadline again
+// after each readiness wait, immediately before any bytes can be sent.
+async fn send_before(stream: &UnixStream, mut frame: &[u8], deadline: Instant) -> io::Result<()> {
+    while !frame.is_empty() {
+        timeout_at(deadline, stream.writable())
+            .await
+            .map_err(|_| io::ErrorKind::TimedOut)??;
+        check_deadline(deadline)?;
+        match stream.try_write(frame) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(sent) => frame = &frame[sent..],
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 /// Offline action. Never constructs the application or a new endpoint.

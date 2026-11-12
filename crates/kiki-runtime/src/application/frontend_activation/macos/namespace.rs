@@ -161,7 +161,8 @@ fn check_acl(path: &Path, expected: &fs::Metadata) -> io::Result<()> {
             || stat.st_ino != expected.ino()
             || stat.st_uid != expected.uid()
             || u32::from(stat.st_mode) != expected.mode()
-            || u64::from(stat.st_nlink) != expected.nlink()
+            // Directory link counts change as unrelated children come and go.
+            || (!expected.is_dir() && u64::from(stat.st_nlink) != expected.nlink())
         {
             return Err(denied());
         }
@@ -574,5 +575,18 @@ impl Drop for OwnedPaths {
             // proven, including a dropped or cancelled shutdown.
             std::mem::forget(lock);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn directory_acl_binding_survives_child_creation() {
+        let dir = tempfile::tempdir().unwrap();
+        let observed = fs::symlink_metadata(dir.path()).unwrap();
+        fs::create_dir(dir.path().join("child")).unwrap();
+        check_acl(dir.path(), &observed).unwrap();
     }
 }
