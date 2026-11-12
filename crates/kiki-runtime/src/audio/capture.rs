@@ -14,6 +14,7 @@ use std::thread;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+use crate::application::HeadlessAdmission;
 use crate::{AudioError, RuntimeError};
 
 pub const CHUNK_SAMPLES: usize = 480;
@@ -445,6 +446,8 @@ pub struct AudioCaptureStatus {
 }
 
 pub struct AudioCapture {
+    operation: Mutex<()>,
+    admission: Option<HeadlessAdmission>,
     stream: Mutex<Option<Stream>>,
     ring_buffer: Arc<Mutex<HeapRb<i16>>>,
     ptt_active: Arc<AtomicBool>,
@@ -478,6 +481,7 @@ pub struct AudioCapture {
     flush_accumulators: Arc<AtomicBool>,
     drain_stop: Arc<AtomicBool>,
     drain_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    drain_join_failed: AtomicBool,
 }
 
 #[allow(clippy::new_without_default)]
@@ -486,6 +490,8 @@ impl AudioCapture {
         let (chunk_tx, chunk_rx) = mpsc::channel(100);
         let (chunk_tx_16k, chunk_rx_16k) = mpsc::channel(100);
         Self {
+            operation: Mutex::new(()),
+            admission: None,
             stream: Mutex::new(None),
             ring_buffer: Arc::new(Mutex::new(HeapRb::new(PREROLL_SAMPLES))),
             ptt_active: Arc::new(AtomicBool::new(false)),
@@ -505,11 +511,33 @@ impl AudioCapture {
             flush_accumulators: Arc::new(AtomicBool::new(false)),
             drain_stop: Arc::new(AtomicBool::new(false)),
             drain_thread: Mutex::new(None),
+            drain_join_failed: AtomicBool::new(false),
         }
     }
 
+    pub(crate) fn with_admission(admission: HeadlessAdmission) -> Self {
+        let mut capture = Self::new();
+        capture.admission = Some(admission);
+        capture
+    }
+
+    fn check_admission(&self) -> Result<(), RuntimeError> {
+        if self
+            .admission
+            .as_ref()
+            .is_some_and(|admission| !admission.allows_work())
+        {
+            return Err(AudioError::Hardware("capture admission closed".into()).into());
+        }
+        Ok(())
+    }
+
     pub fn start(&self, device_name: Option<String>) -> Result<(), RuntimeError> {
-        self.stop();
+        let _operation = self.operation.lock();
+        self.check_admission()?;
+        if !self.stop_locked() {
+            return Err(AudioError::Hardware("capture drain cleanup failed".into()).into());
+        }
 
         let host = cpal::default_host();
         let device = if let Some(ref name) = device_name {
@@ -683,7 +711,7 @@ impl AudioCapture {
             Ok(handle) => Arc::new(handle),
             Err(error) => {
                 self.drain_stop.store(true, Ordering::Release);
-                let _ = drain_handle.join();
+                self.join_drain(drain_handle);
                 return Err(AudioError::Hardware(format!(
                     "failed to receive audio drain thread handle: {error}"
                 ))
@@ -693,17 +721,20 @@ impl AudioCapture {
 
         *self.drain_thread.lock() = Some(drain_handle);
 
-        let cleanup_drain_thread = || {
-            self.drain_stop.store(true, Ordering::Release);
-            if let Some(handle) = self.drain_thread.lock().take() {
-                let _ = handle.join();
-            }
-        };
-
+        if let Err(error) = self.check_admission() {
+            self.stop_drain();
+            return Err(error);
+        }
+        // Some CPAL backends start callbacks during stream construction.
+        let active = Arc::new(AtomicBool::new(self.admission.is_none()));
+        let callback_active = active.clone();
         let stream = device
             .build_input_stream(
                 &config,
                 move |data: &[f32], _: &cpal::InputCallbackInfo| {
+                    if !callback_active.load(Ordering::Acquire) {
+                        return;
+                    }
                     // Defense-in-depth: the current callback body cannot panic (pure
                     // arithmetic, lock-free SPSC push, thread::unpark), but catch_unwind
                     // protects against future modifications that might introduce panics.
@@ -753,13 +784,14 @@ impl AudioCapture {
                 None,
             )
             .map_err(|error| {
-                cleanup_drain_thread();
+                self.stop_drain();
                 AudioError::Hardware(error.to_string())
             })?;
 
-        stream.play().map_err(|error| {
-            cleanup_drain_thread();
-            AudioError::Hardware(error.to_string())
+        let stream = self.finish_acquisition(stream, &active, |stream| {
+            stream
+                .play()
+                .map_err(|error| AudioError::Hardware(error.to_string()).into())
         })?;
         *self.stream.lock() = Some(stream);
         *self.current_device.lock() = actual_device_name;
@@ -767,13 +799,61 @@ impl AudioCapture {
         Ok(())
     }
 
-    pub fn stop(&self) {
-        *self.stream.lock() = None;
-        // Signal drain thread to exit, then join it to avoid thread leaks.
-        self.drain_stop.store(true, Ordering::Release);
-        if let Some(handle) = self.drain_thread.lock().take() {
-            let _ = handle.join();
+    fn finish_acquisition<S>(
+        &self,
+        stream: S,
+        active: &AtomicBool,
+        play: impl FnOnce(&S) -> Result<(), RuntimeError>,
+    ) -> Result<S, RuntimeError> {
+        let activated = self.check_admission().and_then(|()| play(&stream));
+        let activated = activated.and_then(|()| {
+            if self
+                .admission
+                .as_ref()
+                .is_some_and(|admission| !admission.admit_audio_callback(active, false))
+            {
+                return Err(AudioError::Hardware("capture admission closed".into()).into());
+            }
+            Ok(())
+        });
+        if let Err(error) = activated {
+            drop(stream);
+            self.stop_drain();
+            return Err(error);
         }
+        Ok(stream)
+    }
+
+    pub fn stop(&self) {
+        if !self.stop_confirmed() {
+            log::error!("[audio] capture drain cleanup failed");
+        }
+    }
+
+    pub(crate) fn stop_confirmed(&self) -> bool {
+        let _operation = self.operation.lock();
+        self.stop_locked()
+    }
+
+    fn join_drain(&self, handle: thread::JoinHandle<()>) {
+        handle.thread().unpark();
+        if handle.join().is_err() {
+            self.drain_join_failed.store(true, Ordering::Release);
+        }
+    }
+
+    fn stop_drain(&self) {
+        self.drain_stop.store(true, Ordering::Release);
+        let handle = self.drain_thread.lock().take();
+        if let Some(handle) = handle {
+            self.join_drain(handle);
+        }
+    }
+
+    fn stop_locked(&self) -> bool {
+        let stream = self.stream.lock().take();
+        drop(stream);
+        self.stop_drain();
         *self.current_device.lock() = None;
         self.ptt_active.store(false, Ordering::Release);
         self.flush_accumulators.store(false, Ordering::Release);
@@ -786,6 +866,7 @@ impl AudioCapture {
         self.error_flag.store(false, Ordering::Release);
         *self.last_error.lock() = None;
         self.rms_level.store(0.0f32.to_bits(), Ordering::Relaxed);
+        !self.drain_join_failed.load(Ordering::Acquire)
     }
 
     pub fn is_running(&self) -> bool {
@@ -1008,6 +1089,68 @@ impl Drop for AudioCapture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct TestStream<'a>(&'a AtomicBool);
+
+    impl Drop for TestStream<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    #[tokio::test]
+    async fn capture_retired_after_construction_skips_play() {
+        let (admission, quit) = HeadlessAdmission::ready_for_test();
+        let capture = AudioCapture::with_admission(admission);
+        let (entered, constructing) = std::sync::mpsc::sync_channel(0);
+        let (release, resume) = std::sync::mpsc::sync_channel(0);
+        thread::scope(|scope| {
+            let acquire = scope.spawn(move || {
+                assert!(capture.check_admission().is_ok());
+                entered.send(()).unwrap();
+                resume.recv().unwrap();
+                let active = AtomicBool::new(false);
+                let released = AtomicBool::new(false);
+                let result = capture.finish_acquisition(TestStream(&released), &active, |_| {
+                    panic!("retired capture attempted playback")
+                });
+                assert!(!active.load(Ordering::Acquire));
+                assert!(released.load(Ordering::Acquire));
+                assert!(!capture.is_running());
+                result.is_err()
+            });
+            constructing.recv().unwrap();
+            quit();
+            release.send(()).unwrap();
+            assert!(acquire.join().unwrap());
+        });
+    }
+
+    #[tokio::test]
+    async fn capture_retirement_during_play_rejects_activation() {
+        let (admission, quit) = HeadlessAdmission::ready_for_test();
+        let capture = AudioCapture::with_admission(admission);
+        let active = AtomicBool::new(false);
+        let released = AtomicBool::new(false);
+        assert!(capture
+            .finish_acquisition(TestStream(&released), &active, |_| {
+                quit();
+                Ok(())
+            })
+            .is_err());
+        assert!(!active.load(Ordering::Acquire));
+        assert!(released.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn capture_drain_join_failure_stays_visible() {
+        let capture = AudioCapture::new();
+        *capture.drain_thread.lock() = Some(thread::spawn(|| panic!("capture drain fixture")));
+
+        assert!(!capture.stop_confirmed());
+        assert!(!capture.stop_confirmed());
+        assert!(capture.start(None).is_err());
+    }
 
     #[test]
     fn test_audio_capture_initial_state() {

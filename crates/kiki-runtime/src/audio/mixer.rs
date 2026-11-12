@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::application::HeadlessAdmission;
 use crate::{error::PlaybackError, AudioError, RuntimeError};
 
 /// SPSC ring buffer capacity per lane (1 second at 48 kHz).
@@ -435,6 +436,7 @@ pub struct AudioMixer {
     rio_drain_stop: Arc<AtomicBool>,
     /// Join handle for the Rio drain thread (None in test mode).
     rio_drain_thread: Option<thread::JoinHandle<()>>,
+    rio_drain_join_failed: bool,
     faults: FaultReader<cpal::StreamError>,
     /// Test-only: consumers that would normally live inside the CPAL callback.
     #[cfg(test)]
@@ -447,10 +449,8 @@ pub struct AudioMixer {
 
 impl Drop for AudioMixer {
     fn drop(&mut self) {
-        self.rio_drain_stop.store(true, Ordering::Release);
-        if let Some(handle) = self.rio_drain_thread.take() {
-            handle.thread().unpark();
-            let _ = handle.join();
+        if !self.stop_confirmed() {
+            log::error!("[audio] playback drain cleanup failed");
         }
     }
 }
@@ -486,6 +486,32 @@ impl AudioMixer {
     /// and the Rio drain thread) together with the Rio lane's writer-side
     /// state for `MixerHandle` to own.
     pub fn new(device_name: Option<&str>) -> Result<(Self, RioWriteState), RuntimeError> {
+        let mut cleanup_failed = false;
+        Self::new_with_admission(device_name, None, &mut cleanup_failed)
+    }
+
+    pub(crate) fn stop_confirmed(&mut self) -> bool {
+        drop(self._stream.take());
+        self.rio_drain_stop.store(true, Ordering::Release);
+        if let Some(handle) = self.rio_drain_thread.take() {
+            handle.thread().unpark();
+            self.rio_drain_join_failed = handle.join().is_err();
+        }
+        !self.rio_drain_join_failed
+    }
+
+    pub(crate) fn new_with_admission(
+        device_name: Option<&str>,
+        admission: Option<&HeadlessAdmission>,
+        cleanup_failed: &mut bool,
+    ) -> Result<(Self, RioWriteState), RuntimeError> {
+        let check_admission = || {
+            if admission.is_some_and(|admission| !admission.allows_startup_acquisition()) {
+                return Err(AudioError::Hardware("playback admission closed".into()));
+            }
+            Ok(())
+        };
+        check_admission()?;
         let host = cpal::default_host();
         let device = if let Some(name) = device_name {
             host.output_devices()
@@ -534,6 +560,7 @@ impl AudioMixer {
         let drain_producer = parts.rio_producer;
         let drain_diagnostics = parts.diagnostics.clone();
 
+        check_admission()?;
         let drain_handle = thread::Builder::new()
             .name("rio-audio-drain".to_string())
             .spawn(move || {
@@ -548,60 +575,84 @@ impl AudioMixer {
             })
             .map_err(|e| AudioError::Hardware(format!("failed to spawn rio-audio-drain: {e}")))?;
 
-        let drain_thread_handle = drain_thread_rx.recv().map_err(|e| {
-            rio_drain_stop.store(true, Ordering::Release);
-            // drain_handle dropped here → thread detaches, stop flag tells it to exit
-            AudioError::Hardware(format!("drain thread handle recv failed: {e}"))
-        })?;
-
-        let rio_write_state = RioWriteState {
-            diagnostics: parts.diagnostics.clone(),
-            owners: parts.owners.clone(),
-            current: None,
-            produced: false,
-            target: RioWriteTarget::Pending {
-                pending,
-                drain_thread: Arc::new(drain_thread_handle),
-            },
-            resampler: parts.resampler,
-            leftover: Vec::new(),
-            playback_chunk: parts.playback_chunk,
-            drops: Arc::clone(&parts.rio_drops),
-            device_sample_rate,
-            pending_warned: AtomicBool::new(false),
-            #[cfg(test)]
-            finalization_error: None,
-        };
-
-        // ── CPAL output callback — ZERO mutex acquisitions ──
-        let mut consumers = parts.consumers;
-        let mut rio_consumer = parts.rio_consumer;
-        let cb_owners = parts.owners.clone();
-        let lane_volumes: [Arc<AtomicU32>; 3] =
-            std::array::from_fn(|idx| parts.lanes[idx].volume.clone());
-        let cb_flush_flags: [Arc<AtomicBool>; 3] =
-            std::array::from_fn(|idx| parts.flush_flags[idx].clone());
-
         let (mut fault_writer, faults) = fault_mailbox(FAULT_CAPACITY);
+        let mut mixer = Self {
+            lanes: parts.lanes,
+            flush_flags: parts.flush_flags,
+            _stream: None,
+            device_sample_rate,
+            rio_drain_stop,
+            rio_drain_thread: Some(drain_handle),
+            rio_drain_join_failed: false,
+            faults,
+            #[cfg(test)]
+            test_consumers: None,
+            #[cfg(test)]
+            test_rio_consumer: None,
+            #[cfg(test)]
+            test_owners: parts.owners.clone(),
+        };
+        let acquired = (|| -> Result<RioWriteState, AudioError> {
+            let drain_thread_handle = drain_thread_rx.recv().map_err(|e| {
+                AudioError::Hardware(format!("drain thread handle recv failed: {e}"))
+            })?;
 
-        let callback_diagnostics = parts.diagnostics.clone();
-        let mut previous_callback: Option<Instant> = None;
-        let output_stream = device
-            .build_output_stream(
-                &config,
-                move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
-                    let now = Instant::now();
-                    let gap_us = previous_callback
-                        .map_or(0, |last| now.duration_since(last).as_micros() as u64);
-                    previous_callback = Some(now);
-                    let mut rio_consumed = 0u64;
-                    let mut rio_empty = 0u64;
-                    let mut rio_budget = 2 * (data.len() / channels) + 64;
-                    for frame in data.chunks_mut(channels) {
-                        let mut mixed = 0.0f32;
-                        let rio_sample =
-                            match select_rio_sample(&mut rio_consumer, &cb_owners, &mut rio_budget)
-                            {
+            let rio_write_state = RioWriteState {
+                diagnostics: parts.diagnostics.clone(),
+                owners: parts.owners.clone(),
+                current: None,
+                produced: false,
+                target: RioWriteTarget::Pending {
+                    pending,
+                    drain_thread: Arc::new(drain_thread_handle),
+                },
+                resampler: parts.resampler,
+                leftover: Vec::new(),
+                playback_chunk: parts.playback_chunk,
+                drops: Arc::clone(&parts.rio_drops),
+                device_sample_rate,
+                pending_warned: AtomicBool::new(false),
+                #[cfg(test)]
+                finalization_error: None,
+            };
+
+            // ── CPAL output callback — ZERO mutex acquisitions ──
+            let mut consumers = parts.consumers;
+            let mut rio_consumer = parts.rio_consumer;
+            let cb_owners = parts.owners.clone();
+            let lane_volumes: [Arc<AtomicU32>; 3] =
+                std::array::from_fn(|idx| mixer.lanes[idx].volume.clone());
+            let cb_flush_flags: [Arc<AtomicBool>; 3] =
+                std::array::from_fn(|idx| mixer.flush_flags[idx].clone());
+
+            let callback_diagnostics = parts.diagnostics.clone();
+            let mut previous_callback: Option<Instant> = None;
+            check_admission()?;
+            // Backends that start during construction must produce silence until admitted.
+            let active = Arc::new(AtomicBool::new(admission.is_none()));
+            let callback_active = active.clone();
+            let output_stream = device
+                .build_output_stream(
+                    &config,
+                    move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                        if !callback_active.load(Ordering::Acquire) {
+                            data.fill(0.0);
+                            return;
+                        }
+                        let now = Instant::now();
+                        let gap_us = previous_callback
+                            .map_or(0, |last| now.duration_since(last).as_micros() as u64);
+                        previous_callback = Some(now);
+                        let mut rio_consumed = 0u64;
+                        let mut rio_empty = 0u64;
+                        let mut rio_budget = 2 * (data.len() / channels) + 64;
+                        for frame in data.chunks_mut(channels) {
+                            let mut mixed = 0.0f32;
+                            let rio_sample = match select_rio_sample(
+                                &mut rio_consumer,
+                                &cb_owners,
+                                &mut rio_budget,
+                            ) {
                                 Some(sample) => {
                                     rio_consumed += 1;
                                     sample
@@ -611,62 +662,57 @@ impl AudioMixer {
                                     0.0
                                 }
                             };
-                        mixed +=
-                            rio_sample * f32::from_bits(lane_volumes[0].load(Ordering::Relaxed));
-                        for lane_idx in 1..3 {
-                            let consumer = &mut consumers[lane_idx - 1];
-                            if cb_flush_flags[lane_idx].load(Ordering::Acquire) {
-                                consumer.clear();
-                                cb_flush_flags[lane_idx].store(false, Ordering::Release);
-                                continue;
+                            mixed += rio_sample
+                                * f32::from_bits(lane_volumes[0].load(Ordering::Relaxed));
+                            for lane_idx in 1..3 {
+                                let consumer = &mut consumers[lane_idx - 1];
+                                if cb_flush_flags[lane_idx].load(Ordering::Acquire) {
+                                    consumer.clear();
+                                    cb_flush_flags[lane_idx].store(false, Ordering::Release);
+                                    continue;
+                                }
+                                let sample = consumer.try_pop().unwrap_or(0.0);
+                                let volume =
+                                    f32::from_bits(lane_volumes[lane_idx].load(Ordering::Relaxed));
+                                mixed += sample * volume;
                             }
-                            let sample = consumer.try_pop().unwrap_or(0.0);
-                            let volume =
-                                f32::from_bits(lane_volumes[lane_idx].load(Ordering::Relaxed));
-                            mixed += sample * volume;
+
+                            let mixed = mixed.clamp(-1.0, 1.0);
+                            for ch in frame.iter_mut() {
+                                *ch = mixed;
+                            }
                         }
+                        callback_diagnostics.callback(
+                            rio_consumed,
+                            rio_empty,
+                            rio_consumer.occupied_len(),
+                            gap_us,
+                        );
+                    },
+                    move |err| {
+                        fault_writer.publish(err);
+                    },
+                    None,
+                )
+                .map_err(|error| AudioError::Hardware(error.to_string()))?;
 
-                        let mixed = mixed.clamp(-1.0, 1.0);
-                        for ch in frame.iter_mut() {
-                            *ch = mixed;
-                        }
-                    }
-                    callback_diagnostics.callback(
-                        rio_consumed,
-                        rio_empty,
-                        rio_consumer.occupied_len(),
-                        gap_us,
-                    );
-                },
-                move |err| {
-                    fault_writer.publish(err);
-                },
-                None,
-            )
-            .map_err(|error| AudioError::Hardware(error.to_string()))?;
+            check_admission()?;
+            let started = output_stream.play();
+            mixer._stream = Some(output_stream);
+            started.map_err(|error| AudioError::Hardware(error.to_string()))?;
+            if admission.is_some_and(|admission| !admission.admit_audio_callback(&active, true)) {
+                return Err(AudioError::Hardware("playback admission closed".into()));
+            }
+            Ok(rio_write_state)
+        })();
 
-        output_stream
-            .play()
-            .map_err(|error| AudioError::Hardware(error.to_string()))?;
-
-        Ok((
-            Self {
-                lanes: parts.lanes,
-                flush_flags: parts.flush_flags,
-                _stream: Some(output_stream),
-                device_sample_rate,
-                rio_drain_stop,
-                rio_drain_thread: Some(drain_handle),
-                faults,
-                #[cfg(test)]
-                test_consumers: None,
-                #[cfg(test)]
-                test_rio_consumer: None,
-                #[cfg(test)]
-                test_owners: parts.owners.clone(),
-            },
-            rio_write_state,
-        ))
+        match acquired {
+            Ok(writer) => Ok((mixer, writer)),
+            Err(error) => {
+                *cleanup_failed |= !mixer.stop_confirmed();
+                Err(error.into())
+            }
+        }
     }
 
     /// Test constructor — no CPAL stream, no drain thread.  Rio lane uses
@@ -699,6 +745,7 @@ impl AudioMixer {
                 device_sample_rate: device_rate,
                 rio_drain_stop: Arc::new(AtomicBool::new(false)),
                 rio_drain_thread: None,
+                rio_drain_join_failed: false,
                 faults: fault_mailbox(FAULT_CAPACITY).1,
                 #[cfg(test)]
                 test_consumers: Some(parts.consumers.into_iter().map(Mutex::new).collect()),
@@ -1029,6 +1076,15 @@ fn rio_drain_loop(
 #[cfg(test)]
 mod tests {
     use super::{AudioLane, AudioMixer};
+
+    #[test]
+    fn mixer_drain_join_failure_stays_visible() {
+        let (mut mixer, _) = AudioMixer::new_test(48_000);
+        mixer.rio_drain_thread = Some(std::thread::spawn(|| panic!("playback drain fixture")));
+
+        assert!(!mixer.stop_confirmed());
+        assert!(!mixer.stop_confirmed());
+    }
 
     #[test]
     fn native_fault_mailbox_defers_accepted_payloads_and_coalesces_overflow() {

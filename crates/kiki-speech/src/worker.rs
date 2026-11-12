@@ -21,6 +21,7 @@ use std::collections::HashMap;
 #[cfg(not(feature = "vosk-recognition"))]
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
 use async_trait::async_trait;
@@ -85,6 +86,7 @@ pub struct VoskInProcess {
     model_path: String,
     restart_state: Mutex<RestartState>,
     worker_factory: WorkerFactory,
+    admission: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 
 // ---------------------------------------------------------------------------
@@ -92,6 +94,13 @@ pub struct VoskInProcess {
 // ---------------------------------------------------------------------------
 
 fn spawn_worker(model_path: &str) -> (mpsc::Sender<WorkerCommand>, JoinHandle<()>) {
+    spawn_worker_with_admission(model_path, None)
+}
+
+fn spawn_worker_with_admission(
+    model_path: &str,
+    admission: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+) -> (mpsc::Sender<WorkerCommand>, JoinHandle<()>) {
     let (sender, receiver) = mpsc::channel(32);
     let mp = model_path.to_string();
     let handle = thread::spawn(move || {
@@ -99,7 +108,9 @@ fn spawn_worker(model_path: &str) -> (mpsc::Sender<WorkerCommand>, JoinHandle<()
             .enable_all()
             .build()
             .expect("failed to build speech worker runtime");
-        runtime.block_on(worker_loop(receiver, mp));
+        if admission.as_ref().is_none_or(|allows| allows()) {
+            runtime.block_on(worker_loop(receiver, mp, admission.as_deref()));
+        }
     });
     (sender, handle)
 }
@@ -110,9 +121,27 @@ fn spawn_worker(model_path: &str) -> (mpsc::Sender<WorkerCommand>, JoinHandle<()
 
 impl VoskInProcess {
     pub fn new(model_path: impl Into<String>) -> Self {
-        let model_path = model_path.into();
-        let (sender, handle) = spawn_worker(&model_path);
+        Self::with_worker_factory(model_path.into(), Box::new(spawn_worker), None)
+    }
 
+    pub(crate) fn new_with_admission(
+        model_path: String,
+        admission: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Self {
+        let worker_admission = admission.clone();
+        Self::with_worker_factory(
+            model_path,
+            Box::new(move |path| spawn_worker_with_admission(path, Some(worker_admission.clone()))),
+            Some(admission),
+        )
+    }
+
+    fn with_worker_factory(
+        model_path: String,
+        worker_factory: WorkerFactory,
+        admission: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    ) -> Self {
+        let (sender, handle) = worker_factory(&model_path);
         Self {
             inner: Mutex::new(WorkerInner {
                 sender,
@@ -120,7 +149,8 @@ impl VoskInProcess {
             }),
             model_path,
             restart_state: Mutex::new(RestartState::new(3)),
-            worker_factory: Box::new(spawn_worker),
+            worker_factory,
+            admission,
         }
     }
 
@@ -141,6 +171,7 @@ impl VoskInProcess {
             model_path,
             restart_state: Mutex::new(RestartState::new(max_restarts)),
             worker_factory: factory,
+            admission: None,
         }
     }
 
@@ -150,6 +181,9 @@ impl VoskInProcess {
     /// its command.  Returns `Err` when the circuit breaker is open.
     fn try_restart(&self) -> Result<mpsc::Sender<WorkerCommand>, SpeechError> {
         let mut state = self.restart_state.lock();
+        if self.admission.as_ref().is_some_and(|allows| !allows()) {
+            return Err(SpeechError::WorkerOffline);
+        }
         if !state.can_restart() {
             return Err(SpeechError::CircuitBreakerOpen {
                 used: state.restart_count(),
@@ -179,6 +213,10 @@ impl VoskInProcess {
 
         if let Some(handle) = inner.worker.take() {
             let _ = handle.join();
+        }
+
+        if self.admission.as_ref().is_some_and(|allows| !allows()) {
+            return Err(SpeechError::WorkerOffline);
         }
 
         // NOTE: If the factory panics (e.g., thread::spawn fails due to OS resource
@@ -231,10 +269,18 @@ impl VoskInProcess {
 
 impl Drop for VoskInProcess {
     fn drop(&mut self) {
-        let mut inner = self.inner.lock();
-        let _ = inner.sender.try_send(WorkerCommand::Shutdown);
+        let inner = self.inner.get_mut();
+        // Closing the channel wakes the worker even when its queue is full.
+        let (closed, _) = mpsc::channel(1);
+        drop(std::mem::replace(&mut inner.sender, closed));
         if let Some(handle) = inner.worker.take() {
-            let _ = handle.join();
+            if let Err(payload) = handle.join() {
+                if self.admission.is_some() && !thread::panicking() {
+                    // The actor join carries the failure of its owned native worker.
+                    std::panic::resume_unwind(payload);
+                }
+                tracing::error!("Vosk worker panicked before shutdown");
+            }
         }
     }
 }
@@ -353,12 +399,22 @@ impl RecognizerBackend for VoskInProcess {
 }
 
 #[cfg(feature = "vosk-recognition")]
-async fn worker_loop(mut receiver: mpsc::Receiver<WorkerCommand>, model_path: String) {
+async fn worker_loop(
+    mut receiver: mpsc::Receiver<WorkerCommand>,
+    model_path: String,
+    admission: Option<&(dyn Fn() -> bool + Send + Sync)>,
+) {
     let model = vosk::Model::new(&model_path);
+    if admission.is_some_and(|allows| !allows()) {
+        return;
+    }
     let next_session = AtomicU64::new(1);
     let mut sessions = HashMap::new();
 
     while let Some(command) = receiver.recv().await {
+        if admission.is_some_and(|allows| !allows()) {
+            break;
+        }
         match command {
             WorkerCommand::StartSession { config, reply } => {
                 let Some(model_ref) = model.as_ref() else {
@@ -505,11 +561,18 @@ fn map_final_result(result: vosk::CompleteResult) -> RecognitionOutcome {
 }
 
 #[cfg(not(feature = "vosk-recognition"))]
-async fn worker_loop(mut receiver: mpsc::Receiver<WorkerCommand>, _model_path: String) {
+async fn worker_loop(
+    mut receiver: mpsc::Receiver<WorkerCommand>,
+    _model_path: String,
+    admission: Option<&(dyn Fn() -> bool + Send + Sync)>,
+) {
     let next_session = AtomicU64::new(1);
     let mut sessions = HashSet::new();
 
     while let Some(command) = receiver.recv().await {
+        if admission.is_some_and(|allows| !allows()) {
+            break;
+        }
         match command {
             WorkerCommand::StartSession { config, reply } => {
                 let _ = (config.grammar_id, config.session_id, config.grammar_json);
@@ -564,8 +627,7 @@ async fn worker_loop(mut receiver: mpsc::Receiver<WorkerCommand>, _model_path: S
 mod tests {
     use super::*;
     use crate::RecipientClass;
-    use std::sync::atomic::AtomicU32;
-    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU32};
 
     fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
         tokio::runtime::Builder::new_current_thread()
@@ -985,15 +1047,48 @@ mod tests {
         assert_eq!(failures, 2);
     }
 
-    /// Verify that dropping VoskInProcess after restarts sends Shutdown to
-    /// the final worker and joins cleanly.
+    #[test]
+    fn worker_retired_during_construction_never_serves() {
+        let (entered, constructing) = std::sync::mpsc::channel();
+        let (release, resume) = std::sync::mpsc::channel();
+        let resume = parking_lot::Mutex::new(resume);
+        let (sender, worker) = spawn_worker_with_admission(
+            "unused",
+            Some(Arc::new(move || {
+                entered.send(()).unwrap();
+                resume.lock().recv().unwrap()
+            })),
+        );
+        constructing.recv().unwrap();
+        release.send(false).unwrap();
+        assert!(worker.join().is_ok());
+        assert!(sender.is_closed());
+    }
+
+    #[test]
+    fn worker_restart_does_not_spawn_after_retirement() {
+        let allowed = Arc::new(AtomicBool::new(true));
+        let mut backend = VoskInProcess::with_factory_and_max_restarts("fake", stub_factory(), 3);
+        backend.admission = Some({
+            let allowed = allowed.clone();
+            Arc::new(move || allowed.load(Ordering::Acquire))
+        });
+        allowed.store(false, Ordering::Release);
+        assert!(matches!(
+            backend.try_restart(),
+            Err(SpeechError::WorkerOffline)
+        ));
+        assert!(backend.inner.lock().worker.is_some());
+        assert_eq!(backend.restart_state.lock().restart_count(), 0);
+    }
+
+    /// Verify that dropping VoskInProcess after restarts closes and joins the
+    /// final worker.
     #[test]
     fn drop_after_restart_shuts_down_final_worker() {
         let backend = VoskInProcess::with_factory_and_max_restarts("fake", stub_factory(), 3);
         // Perform a restart
         let _ = backend.try_restart();
-        // Drop should send Shutdown to the current (restarted) worker and join.
-        // If this test hangs, the Drop impl has a deadlock with the restarted worker.
         drop(backend);
         // If we reach here, Drop completed successfully.
     }

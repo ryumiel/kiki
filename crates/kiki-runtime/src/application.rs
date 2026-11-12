@@ -105,6 +105,35 @@ impl HeadlessAdmission {
             .is_ok_and(|state| ready(&state))
     }
 
+    #[cfg(feature = "audio-hardware")]
+    pub(crate) fn allows_startup_acquisition(&self) -> bool {
+        let state = self.0.borrow();
+        state.quit_at.is_none() && state.startup.is_none()
+    }
+
+    #[cfg(feature = "audio-hardware")]
+    pub(crate) fn admit_audio_callback(
+        &self,
+        active: &std::sync::atomic::AtomicBool,
+        during_startup: bool,
+    ) -> bool {
+        let state = self.0.borrow();
+        let admitted = if during_startup {
+            state.quit_at.is_none() && state.startup.is_none()
+        } else {
+            ready(&state)
+        };
+        if admitted {
+            active.store(true, std::sync::atomic::Ordering::Release);
+        }
+        admitted
+    }
+
+    pub(crate) fn allows_speech_acquisition(&self) -> bool {
+        let state = self.0.borrow();
+        state.quit_at.is_none() && !matches!(state.startup, Some(HeadlessStartup::Failed(_)))
+    }
+
     pub(crate) fn allows_work(&self) -> bool {
         ready(&self.0.borrow())
     }

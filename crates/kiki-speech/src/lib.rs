@@ -309,6 +309,20 @@ pub fn create_default_backend(
     Box::new(worker::VoskInProcess::new(model_path))
 }
 
+/// Create the runtime backend with admission checks for native worker
+/// initialization and restart. Closing admission prevents late model use.
+pub fn create_default_backend_with_admission(
+    workspace_path: &std::path::Path,
+    env_file: &std::path::Path,
+    allows_activation: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
+) -> Box<dyn RecognizerBackend> {
+    let model_path = resolve_model_path(workspace_path, env_file);
+    Box::new(worker::VoskInProcess::new_with_admission(
+        model_path,
+        allows_activation,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

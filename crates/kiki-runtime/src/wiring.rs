@@ -509,6 +509,12 @@ pub(crate) struct HeadlessResources {
     core: Option<CoreResources>,
     services: Vec<JoinHandle<()>>,
     headless: bool,
+    speech_admission: Option<crate::application::HeadlessAdmission>,
+    acquired_speech: Option<Arc<SpeechHandle>>,
+    #[cfg(feature = "audio-hardware")]
+    audio_cleanup_failed: bool,
+    #[cfg(feature = "audio-hardware")]
+    acquired_mixer: Option<Arc<Mutex<AudioMixer>>>,
     ptt: Option<JoinHandle<bool>>,
     joystick: Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>,
     wiring: Option<RuntimeWiring>,
@@ -533,6 +539,7 @@ impl HeadlessResources {
     ) -> Result<(), WiringError> {
         self.headless = true;
         let admission = listeners.admission.clone();
+        self.speech_admission = Some(admission.clone());
         let wiring = RuntimeWiring::build(rt, network, configuration, Some(listeners), self)?;
         self.wiring = Some(wiring);
         let wiring = self.wiring.as_ref().expect("wiring just acquired");
@@ -576,6 +583,11 @@ impl HeadlessResources {
             ptt,
             joystick,
             wiring,
+            acquired_speech,
+            #[cfg(feature = "audio-hardware")]
+            audio_cleanup_failed,
+            #[cfg(feature = "audio-hardware")]
+            acquired_mixer,
             #[cfg(windows)]
             vr,
             ..
@@ -595,6 +607,9 @@ impl HeadlessResources {
             stop.store(true, std::sync::atomic::Ordering::Release);
         }
 
+        let speech = acquired_speech
+            .or_else(|| wiring.as_ref().map(|wiring| wiring.speech_handle.clone()))
+            .map(|speech| tokio::spawn(async move { speech.shutdown_confirmed().await }));
         let mut complete = match ptt {
             Some(task) => matches!(task.await, Ok(true)),
             None => true,
@@ -611,7 +626,6 @@ impl HeadlessResources {
                     complete &= error.is_cancelled();
                 }
             }
-            wiring.speech_handle.shutdown().await;
         }
         if let Some(core) = core {
             for task in core.tasks {
@@ -625,12 +639,27 @@ impl HeadlessResources {
             }
         }
         let released = tokio::task::spawn_blocking(move || {
+            let mut complete = true;
+            #[cfg(feature = "audio-hardware")]
+            {
+                complete &= !audio_cleanup_failed;
+                if let Some(wiring) = &wiring {
+                    complete &= wiring.audio_capture.stop_confirmed();
+                }
+                if let Some(mixer) = acquired_mixer {
+                    complete &= mixer.lock().stop_confirmed();
+                }
+            }
             #[cfg(windows)]
             drop(vr);
             drop(wiring);
-            joystick.is_none_or(|(_, thread)| thread.join().is_ok())
+            complete &= joystick.is_none_or(|(_, thread)| thread.join().is_ok());
+            complete
         })
         .await;
+        if let Some(speech) = speech {
+            complete &= matches!(speech.await, Ok(true));
+        }
         complete && matches!(released, Ok(true))
     }
 }
@@ -772,6 +801,11 @@ impl RuntimeWiring {
         listeners: Option<CriticalListeners>,
         resources: &mut HeadlessResources,
     ) -> Result<Self, WiringError> {
+        #[cfg(feature = "audio-hardware")]
+        let admission = listeners
+            .as_ref()
+            .map(|listeners| listeners.admission.clone());
+
         // ── Stage BOOTSTRAP — Runtime Bootstrap ─────────────────────
         // `AppPaths::resolve` here is scoped to the speech pipeline's
         // `env_file` input; `NetworkConfig` has already been threaded
@@ -804,7 +838,18 @@ impl RuntimeWiring {
         let context = Self::build_stage_context(&rt, &bootstrap.world_model);
 
         // ── Stage SERVICES — Independent Device and Process Services ─
-        let services = Self::build_stage_services(&context.workspace_path, bootstrap.network)?;
+        let services = Self::build_stage_services(
+            &context.workspace_path,
+            bootstrap.network,
+            #[cfg(feature = "audio-hardware")]
+            admission,
+            #[cfg(feature = "audio-hardware")]
+            &mut resources.audio_cleanup_failed,
+        )?;
+        #[cfg(feature = "audio-hardware")]
+        if resources.headless {
+            resources.acquired_mixer = Some(Arc::clone(&services.audio_mixer));
+        }
 
         // ── Stage SPEECH_PIPELINE — Speech Recognition Pipeline ─────
         let speech_pipeline = Self::build_stage_speech_pipeline(
@@ -1012,17 +1057,31 @@ impl RuntimeWiring {
     fn build_stage_services(
         workspace_path: &Path,
         network: NetworkConfig,
+        #[cfg(feature = "audio-hardware")] admission: Option<crate::application::HeadlessAdmission>,
+        #[cfg(feature = "audio-hardware")] cleanup_failed: &mut bool,
     ) -> Result<ServicesStageOutputs, WiringError> {
         let process_manager = Arc::new(ProcessManager::new(workspace_path.to_path_buf(), network)?);
+        #[cfg(feature = "audio-hardware")]
+        let audio_capture = Arc::new(
+            admission
+                .clone()
+                .map_or_else(AudioCapture::new, AudioCapture::with_admission),
+        );
+        #[cfg(not(feature = "audio-hardware"))]
         let audio_capture = Arc::new(AudioCapture::new());
         #[cfg(feature = "audio-hardware")]
-        let (initial_mixer, rio_write_state) = AudioMixer::new(None)?;
+        let (mut initial_mixer, rio_write_state) =
+            AudioMixer::new_with_admission(None, admission.as_ref(), cleanup_failed)?;
         #[cfg(not(feature = "audio-hardware"))]
         let initial_mixer = AudioMixer::new(None)?;
         #[cfg(feature = "audio-hardware")]
         let initial_sfx_bank =
-            SfxBank::load(&resolve_sfx_dir(), initial_mixer.device_sample_rate())
-                .map_err(crate::RuntimeError::from)?;
+            SfxBank::load(&resolve_sfx_dir(), initial_mixer.device_sample_rate()).map_err(
+                |error| {
+                    *cleanup_failed |= !initial_mixer.stop_confirmed();
+                    crate::RuntimeError::from(error)
+                },
+            )?;
         #[cfg(not(feature = "audio-hardware"))]
         let initial_sfx_bank = SfxBank;
         #[cfg(feature = "audio-hardware")]
@@ -1073,9 +1132,21 @@ impl RuntimeWiring {
         let confidence_threshold =
             crate::settings::resolve_speech_confidence_threshold(&saved_settings);
 
+        let speech_admission = resources.speech_admission.clone().map(|admission| {
+            Arc::new(move || admission.allows_speech_acquisition())
+                as Arc<dyn Fn() -> bool + Send + Sync>
+        });
+        let backend = match &speech_admission {
+            Some(allows) => kiki_speech::create_default_backend_with_admission(
+                workspace_path,
+                env_file,
+                allows.clone(),
+            ),
+            None => kiki_speech::create_default_backend(workspace_path, env_file),
+        };
         let orchestrator = RecognitionOrchestrator::with_resolver(
             catalog,
-            kiki_speech::create_default_backend(workspace_path, env_file),
+            backend,
             fallback_tx,
             Arc::clone(&grammar_manager),
             recipient_resolver,
@@ -1096,12 +1167,25 @@ impl RuntimeWiring {
             let (_tx, rx) = mpsc::channel(1);
             rx
         });
-        let speech_handle = Arc::new(SpeechHandle::new(
-            orchestrator,
-            Arc::clone(&grammar_manager),
-            Duration::from_secs(session_timeout_secs),
-            audio_rx_16k,
-        ));
+        let timeout = Duration::from_secs(session_timeout_secs);
+        let speech_handle = Arc::new(match speech_admission {
+            Some(allows) => SpeechHandle::new_with_admission(
+                orchestrator,
+                Arc::clone(&grammar_manager),
+                timeout,
+                audio_rx_16k,
+                allows,
+            ),
+            None => SpeechHandle::new(
+                orchestrator,
+                Arc::clone(&grammar_manager),
+                timeout,
+                audio_rx_16k,
+            ),
+        });
+        if resources.headless {
+            resources.acquired_speech = Some(speech_handle.clone());
+        }
 
         Ok(SpeechPipelineStageOutputs {
             speech_handle,
@@ -3120,6 +3204,40 @@ mod tests {
         let msg = ui_msg.unwrap();
         assert!(msg.starts_with("[Speech Offline]"));
         assert!(msg.contains("Speech backend unavailable"));
+    }
+
+    #[test]
+    fn application_retiring_speech_pipeline_never_serves_and_retains_join() {
+        let rt = test_runtime();
+        let workspace = test_workspace_path();
+        let private = tempfile::tempdir().expect("private speech environment");
+        let env_file = private.path().join(".env");
+        std::fs::write(&env_file, "").expect("empty private environment");
+        let capture = Arc::new(AudioCapture::new());
+        let mut resources = HeadlessResources {
+            headless: true,
+            speech_admission: Some(crate::application::HeadlessAdmission::retiring_for_test()),
+            ..HeadlessResources::default()
+        };
+        let pipeline = RuntimeWiring::build_stage_speech_pipeline(
+            rt.handle(),
+            &workspace.join("contracts/intents"),
+            &workspace,
+            &capture,
+            None,
+            &env_file,
+            &mut resources,
+        )
+        .expect("construct speech adapter with closed admission");
+        assert!(resources.acquired_speech.is_some());
+        rt.block_on(async {
+            assert!(matches!(
+                pipeline.speech_handle.health_check().await,
+                Err(SpeechError::ActorOffline)
+            ));
+            drop(pipeline);
+            assert!(resources.retire().await);
+        });
     }
 
     #[test]
