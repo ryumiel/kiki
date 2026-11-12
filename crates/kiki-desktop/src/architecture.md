@@ -277,12 +277,14 @@ if should_connect {
 1. **User triggers app quit** (tray menu or window close)
 2. **`app.run()` closure** detects `RunEvent::ExitRequested` or `RunEvent::Exit`
 3. **AtomicBool guard** prevents double-shutdown on rapid close
-4. **`shutdown_tx.send(())`** broadcasts to CoreRuntime
-5. **`SpeechHandle::shutdown()`** called (block_on async)
-6. **CoreRuntime receives shutdown** → tears down VAICOM, DCS-BIOS, WebSocket server
-7. **PTT event loop exits**: channel closes when sender dropped
-8. **Process cleanup**: Agent subprocess killed by Job Object (Windows) / process group (Unix)
-9. **App exits**
+4. **`ProcessManager::begin_retirement()`** closes local Rio launch admission and
+   prevents an in-flight launch from activating
+5. **`shutdown_tx.send(())`** signals CoreRuntime to tear down VAICOM, DCS-BIOS and
+   WebSocket services
+6. **Speech and Rio cleanup** run concurrently. The supervisor uses the job
+   object on Windows or the process group on Unix and confirms child exit
+7. **App exits** after observing both results. The app logs an unconfirmed Rio
+   stop and retains the supervisor through process exit
 
 ## Performance Considerations
 

@@ -473,6 +473,10 @@ impl HeadlessResources {
         self.core.as_ref().map(|core| core.critical.clone())
     }
 
+    pub(crate) fn rio_supervisor(&self) -> Option<&Arc<ProcessManager>> {
+        self.wiring.as_ref().map(|wiring| &wiring.process_manager)
+    }
+
     pub(crate) async fn retire(self) -> bool {
         let Self {
             core,
