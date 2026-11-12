@@ -883,13 +883,21 @@ fn main() {
         let Some(state) = app_handle.try_state::<AppState>() else {
             return;
         };
+        let rio = Arc::clone(&state.process_manager);
+        rio.begin_retirement();
         if let Err(error) = state.shutdown_tx.send(()) {
             log::warn!("[shutdown] failed to signal core shutdown: {error}");
         }
         let speech_handle = Arc::clone(&state.speech_handle);
 
         tauri::async_runtime::block_on(async move {
-            speech_handle.shutdown().await;
+            let rio_stop = tauri::async_runtime::spawn_blocking(move || rio.stop_rio());
+            let ((), stopped) = tokio::join!(speech_handle.shutdown(), rio_stop);
+            match stopped {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => log::warn!("[shutdown] Rio retirement incomplete: {error}"),
+                Err(error) => log::warn!("[shutdown] Rio retirement worker failed: {error}"),
+            }
         });
     });
 }

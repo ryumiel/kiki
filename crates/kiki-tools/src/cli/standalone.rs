@@ -6,6 +6,7 @@ use kiki_core::dotenv;
 use kiki_core::paths::AppPaths;
 use kiki_dcs::dcs_bios::replay::{CapturedMessage, ReplayHarness};
 use kiki_runtime::configuration::*;
+#[cfg(test)]
 use kiki_runtime::settings::get_settings_from;
 use kiki_runtime::settings_accessor::{get_field, set_field};
 use std::fs;
@@ -82,19 +83,28 @@ pub fn run_doctor() {
 
 pub fn run_config(action: ConfigAction) -> Result<(), CliError> {
     let paths = AppPaths::resolve().map_err(|source| CliError::AppPathsResolve { source })?;
-    paths
-        .ensure_dirs()
-        .map_err(|source| CliError::AppDirsEnsure { source })?;
-
     match action {
         ConfigAction::Get { key } => config_get(&paths, &key),
         ConfigAction::Set {
             key,
             value,
             offline,
-        } => config_set(&paths, &key, &value, offline),
+        } => {
+            paths
+                .ensure_dirs()
+                .map_err(|source| CliError::AppDirsEnsure { source })?;
+            config_set(&paths, &key, &value, offline)
+        }
         ConfigAction::List => config_list(&paths),
     }
+}
+
+fn read_persisted_cli_settings(
+    paths: &AppPaths,
+) -> Result<(kiki_runtime::settings::Settings, bool), CliError> {
+    read_persisted_settings(&paths.root).map_err(|_| CliError::InvalidArgument {
+        message: "persisted settings unavailable".into(),
+    })
 }
 
 fn config_get(paths: &AppPaths, key: &str) -> Result<(), CliError> {
@@ -114,7 +124,10 @@ fn config_get(paths: &AppPaths, key: &str) -> Result<(), CliError> {
             })?
         }
         ConfigFile::Settings => {
-            let settings = get_settings_from(&paths.settings_file())?;
+            let (settings, defaults) = read_persisted_cli_settings(paths)?;
+            if defaults {
+                eprintln!("settings.json: defaults (not persisted)");
+            }
             get_field(&settings, key)?
         }
     };
@@ -185,11 +198,9 @@ fn config_list(paths: &AppPaths) -> Result<(), CliError> {
     println!("{:<30} {:<8} {:<12} Value", "Key", "Type", "File");
     println!("{}", "-".repeat(80));
 
-    // Load settings once; degrade all settings keys to "(not set)" on failure.
-    let settings_result = get_settings_from(&paths.settings_file());
-    if let Err(ref e) = settings_result {
-        eprintln!("warning: failed to load settings.json: {e}");
-        eprintln!("         settings keys will show as (not set)");
+    let settings = read_persisted_cli_settings(paths);
+    if matches!(&settings, Ok((_, true))) {
+        eprintln!("settings.json: defaults (not persisted)");
     }
 
     for config_key in all_keys() {
@@ -207,15 +218,17 @@ fn config_list(paths: &AppPaths) -> Result<(), CliError> {
                     None
                 }
             }
-            ConfigFile::Settings => match &settings_result {
-                Ok(settings) => match get_field(settings, config_key.key) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        eprintln!("warning: {}: {e}", config_key.key);
-                        None
-                    }
-                },
-                Err(_) => None,
+            ConfigFile::Settings => match &settings {
+                Ok((settings, _)) => get_field(settings, config_key.key)?,
+                Err(_) => {
+                    println!(
+                        "{:<30} {:<8} {:<12} (unavailable)",
+                        config_key.key,
+                        config_key.spec.type_label(),
+                        "settings.json"
+                    );
+                    continue;
+                }
             },
         };
 
@@ -524,7 +537,7 @@ mod tests {
     }
 
     #[test]
-    fn config_list_degrades_on_corrupt_settings() {
+    fn config_list_shows_unavailable_for_corrupt_settings() {
         let tmp = tempfile::tempdir().unwrap();
         let config_dir = tmp.path().join("config");
         fs::create_dir_all(&config_dir).unwrap();
@@ -532,7 +545,6 @@ mod tests {
         fs::write(config_dir.join("settings.json"), "null").unwrap();
 
         let paths = test_paths(&config_dir);
-        // config_list should succeed even with corrupt settings
         assert!(config_list(&paths).is_ok());
     }
 

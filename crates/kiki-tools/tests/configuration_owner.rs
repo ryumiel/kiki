@@ -10,7 +10,7 @@ fn cli_offline_commit_contention_and_live_refusal() {
     let run = |offline: bool| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_kiki-cli"));
         command
-            .env("KIKI_DATA_DIR", root.path())
+            .env("KIKI_DATA_DIR", root.path().canonicalize().unwrap())
             .args(["config", "set"]);
         if offline {
             command.arg("--offline");
@@ -44,4 +44,128 @@ fn cli_offline_commit_contention_and_live_refusal() {
         "live CLI must not silently switch to offline writes"
     );
     assert_eq!(std::fs::read(path).unwrap(), bytes);
+}
+
+#[test]
+fn persisted_cli_reads_during_writer_custody_and_keeps_env_independent() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("config");
+    std::fs::create_dir(&config).unwrap();
+    std::fs::write(config.join(".env"), "XAI_API_KEY=private-value\n").unwrap();
+    let owner = ConfigurationOwner::open(root.path()).unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_kiki-cli"))
+            .env("KIKI_DATA_DIR", root.path().canonicalize().unwrap())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let missing = run(&["config", "get", "audio.rio-volume"]);
+    assert!(
+        missing.status.success(),
+        "{}",
+        String::from_utf8_lossy(&missing.stderr)
+    );
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("defaults"));
+    let legacy = br#"{"version":2,"audio":{"input_volume":0.6,"output_volume":0.8},"ptt":{"enabled":true},"dcs":{"auto_detect":true},"services":{"auto_start":true,"start_on_boot":false}}"#;
+    std::fs::write(config.join("settings.json"), legacy).unwrap();
+    let read = run(&["config", "get", "audio.input-volume"]);
+    assert!(
+        read.status.success(),
+        "{}",
+        String::from_utf8_lossy(&read.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&read.stdout).trim(), "0.6");
+    let valid_list = run(&["config", "list"]);
+    assert!(valid_list.status.success());
+    let list_text = String::from_utf8_lossy(&valid_list.stdout);
+    let row = list_text
+        .lines()
+        .find(|line| line.starts_with("audio.input-volume "))
+        .unwrap();
+    assert_eq!(row.split_whitespace().last(), Some("0.6"));
+    assert_eq!(std::fs::read(config.join("settings.json")).unwrap(), legacy);
+    assert!(!config.join("settings.legacy-recovery.json").exists());
+    std::fs::write(config.join("settings.json"), b"invalid").unwrap();
+    let list = run(&["config", "list"]);
+    assert!(list.status.success());
+    let stdout = String::from_utf8_lossy(&list.stdout);
+    assert!(stdout.contains("(unavailable)"));
+    assert!(stdout.contains("(configured)"));
+    assert!(!stdout.contains("private-value"));
+    let failed = run(&["config", "get", "audio.rio-volume"]);
+    assert!(!failed.status.success());
+    let diagnostic = String::from_utf8_lossy(&failed.stderr);
+    assert!(diagnostic.contains("persisted settings unavailable"));
+    assert!(!diagnostic.contains("rejected edit"));
+    assert!(!diagnostic.contains("invalid"));
+    let mut newer: serde_json::Value = serde_json::from_slice(legacy).unwrap();
+    newer["version"] = 999.into();
+    std::fs::write(
+        config.join("settings.json"),
+        serde_json::to_vec(&newer).unwrap(),
+    )
+    .unwrap();
+    let newer = run(&["config", "get", "audio.rio-volume"]);
+    assert!(!newer.status.success());
+    assert!(String::from_utf8_lossy(&newer.stderr).contains("persisted settings unavailable"));
+    assert_eq!(
+        std::fs::read(config.join(".env")).unwrap(),
+        b"XAI_API_KEY=private-value\n"
+    );
+    drop(owner);
+}
+
+#[test]
+fn persisted_cli_missing_root_is_pure() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap().join("missing");
+    let output = Command::new(env!("CARGO_BIN_EXE_kiki-cli"))
+        .env("KIKI_DATA_DIR", &root)
+        .args(["config", "get", "audio.rio-volume"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(!root.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn fifo_settings_is_rejected_promptly() {
+    use std::time::{Duration, Instant};
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("config");
+    std::fs::create_dir(&config).unwrap();
+    let path = config.join("settings.json");
+    assert!(Command::new("mkfifo")
+        .arg(&path)
+        .status()
+        .unwrap()
+        .success());
+    let mut child = Command::new(env!("CARGO_BIN_EXE_kiki-cli"))
+        .env("KIKI_DATA_DIR", root.path().canonicalize().unwrap())
+        .args(["config", "get", "audio.rio-volume"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(!status.success());
+            break;
+        }
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("FIFO read blocked");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!config.join("settings.legacy-recovery.json").exists());
+    use std::os::unix::fs::FileTypeExt;
+    assert!(std::fs::symlink_metadata(path)
+        .unwrap()
+        .file_type()
+        .is_fifo());
 }

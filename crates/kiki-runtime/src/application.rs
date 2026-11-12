@@ -2,7 +2,7 @@
 
 use std::future::Future;
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use tokio::net::TcpListener;
@@ -12,6 +12,7 @@ use tokio::time::Instant;
 
 use crate::configuration::ConfigurationOwner;
 use crate::runtime::CriticalListeners;
+use crate::supervisor::ProcessManager;
 use crate::wiring::HeadlessResources;
 use kiki_core::config_registry::NetworkConfig;
 
@@ -108,6 +109,7 @@ impl HeadlessAdmission {
 pub struct HeadlessApplication {
     owner: Arc<Owner>,
     _configuration: Arc<ConfigurationOwner>,
+    _unconfirmed_rio: Arc<OnceLock<Arc<ProcessManager>>>,
 }
 
 impl HeadlessApplication {
@@ -116,16 +118,43 @@ impl HeadlessApplication {
     pub fn start(configuration: Arc<ConfigurationOwner>, network: NetworkConfig) -> Self {
         let startup_configuration = configuration.clone();
         let retirement_configuration = configuration.clone();
+        let unconfirmed_rio = Arc::new(OnceLock::new());
+        let rio_custody = Arc::clone(&unconfirmed_rio);
         Self {
             owner: supervise(
                 move |admission| acquire(startup_configuration, network, admission),
-                move |resources| async move {
-                    let result = resources.retire().await;
+                move |resources, deadline| async move {
+                    let rio = resources.rio_supervisor().cloned();
+                    let stop_rio = rio.as_ref().map(|manager| {
+                        manager.begin_retirement();
+                        let manager = Arc::clone(manager);
+                        tokio::task::spawn_blocking(move || manager.stop_until(deadline.into_std()))
+                    });
+                    let resources_complete = resources.retire().await;
+                    let rio_complete = match stop_rio {
+                        Some(stop) => match stop.await {
+                            Ok(Ok(())) => true,
+                            Ok(Err(error)) => {
+                                log::warn!("[shutdown] Rio retirement incomplete: {error}");
+                                false
+                            }
+                            Err(error) => {
+                                log::warn!("[shutdown] Rio retirement worker failed: {error}");
+                                false
+                            }
+                        },
+                        None => true,
+                    };
+                    if let Some(manager) = rio.filter(|_| !rio_complete) {
+                        // Retain the child and containment through process exit.
+                        let _ = rio_custody.set(manager);
+                    }
                     drop(retirement_configuration);
-                    result
+                    resources_complete && rio_complete
                 },
             ),
             _configuration: configuration,
+            _unconfirmed_rio: unconfirmed_rio,
         }
     }
 
@@ -220,7 +249,7 @@ struct Acquired<R> {
 
 fn supervise<R, Acquire, Retire>(
     acquire: impl FnOnce(HeadlessAdmission) -> Acquire + Send + 'static,
-    retire: impl FnOnce(R) -> Retire + Send + 'static,
+    retire: impl FnOnce(R, Instant) -> Retire + Send + 'static,
 ) -> Arc<Owner>
 where
     R: Send + 'static,
@@ -254,7 +283,12 @@ where
         if wait_for_quit {
             worker.quit.notified().await;
         }
-        let complete = retire(acquired.resources).await;
+        let deadline = worker
+            .state
+            .borrow()
+            .quit_at
+            .unwrap_or_else(|| Instant::now() + QUIT_WAIT);
+        let complete = retire(acquired.resources, deadline).await;
         worker.state.send_modify(|state| {
             state.retirement = Some(if complete {
                 HeadlessRetirement::Complete
@@ -379,7 +413,7 @@ mod tests {
                     result: Ok(()),
                 }
             },
-            |(stop, tasks)| async move {
+            |(stop, tasks), _| async move {
                 let _ = stop.send(());
                 for task in tasks {
                     if task.await.is_err() {
@@ -425,20 +459,25 @@ mod tests {
                     result: Ok(()),
                 }
             },
-            move |resource| async move {
-                retiring_tx.send(resource).unwrap();
+            move |resource, deadline| async move {
+                retiring_tx.send((resource, deadline)).unwrap();
                 release_rx.await.unwrap()
             },
         );
 
-        drop(request_quit(&owner, Duration::ZERO));
+        let quit = request_quit(&owner, Duration::ZERO);
+        let original_deadline = quit.deadline;
+        drop(quit);
         assert!(!ready(&owner.state.borrow()));
         assert_eq!(
             request_quit(&owner, QUIT_WAIT).wait().await,
             HeadlessRetirement::Incomplete,
         );
         acquired_tx.send("late aggregate").unwrap();
-        assert_eq!(retiring_rx.await.unwrap(), "late aggregate");
+        assert_eq!(
+            retiring_rx.await.unwrap(),
+            ("late aggregate", original_deadline)
+        );
         assert!(matches!(
             owner.state.borrow().startup,
             Some(HeadlessStartup::Retiring)
@@ -474,7 +513,7 @@ mod tests {
                     result: Ok(()),
                 }
             },
-            move |core| async move {
+            move |core, _| async move {
                 retire_tx.send(()).unwrap();
                 core.abort();
                 core.await.unwrap_err().is_cancelled()
@@ -502,7 +541,7 @@ mod tests {
                     result: Err(HeadlessStartupError::Worker),
                 }
             },
-            move |resource| async move { retire_tx.send(resource).is_ok() },
+            move |resource, _| async move { retire_tx.send(resource).is_ok() },
         );
         assert_eq!(retire_rx.await.unwrap(), "partial aggregate");
         let state = owner.state.borrow();
