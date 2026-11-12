@@ -36,6 +36,7 @@ pub fn run() {
             client::get_client_snapshot,
             client::client_connect,
             client::client_start,
+            client::client_owned_effect,
             client::client_ptt,
             client::client_end,
             client::client_select_device,

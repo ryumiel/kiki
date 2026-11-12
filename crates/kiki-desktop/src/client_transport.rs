@@ -16,7 +16,7 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::Path;
 #[cfg(target_os = "macos")]
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -43,11 +43,104 @@ const TOTAL_LIMIT: usize = 512 * 1024;
 const MAX_CONTROL: usize = 15;
 
 type Reply = oneshot::Sender<Result<ClientSnapshot, DesktopCommandError>>;
+type OwnedReply<T> = oneshot::Sender<Result<T, DesktopCommandError>>;
+type OwnedWait = (
+    OwnedReply<()>,
+    oneshot::Receiver<Result<ClientSnapshot, DesktopCommandError>>,
+);
+
+/// The two slots belong to this worker, not to the observed UI projection.
+/// Cleanup is deposited separately from the ordinary bounded command queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OwnedEffectKind {
+    Start,
+    Press,
+}
+
+struct OwnedEffect {
+    token: String,
+    attempt: String,
+    request: Option<i32>,
+    operation: Option<String>,
+    utterance: Option<i32>,
+    cleanup: Option<OwnedReply<()>>,
+    begin_wait: Option<OwnedWait>,
+    phase: OwnedPhase,
+    abort_request: Option<i32>,
+}
+
+enum OwnedPhase {
+    Reserved,
+    ClaimingBegin,
+    ClaimingReply,
+    Active,
+    Dispatching,
+    Waiting(oneshot::Receiver<Result<ClientSnapshot, DesktopCommandError>>),
+    Settling,
+    Ending,
+    Failed { physical: bool },
+}
+
+#[derive(Default)]
+struct OwnedEffects {
+    ingress: Arc<Mutex<()>>,
+    retiring: bool,
+    start: Option<OwnedEffect>,
+    press: Option<OwnedEffect>,
+    #[cfg(test)]
+    hold_priority: bool,
+    #[cfg(test)]
+    priority_checks: u64,
+    #[cfg(test)]
+    capture_admissions: u64,
+    #[cfg(test)]
+    abort_gate: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
+    #[cfg(all(test, unix))]
+    retirement_gate: Option<(mpsc::Sender<bool>, mpsc::Receiver<()>)>,
+    #[cfg(test)]
+    ending_gate: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
+    #[cfg(test)]
+    stopped_but_unavailable: bool,
+    #[cfg(test)]
+    dispatch_gate: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
+    #[cfg(test)]
+    begin_gate: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
+    #[cfg(test)]
+    reply_gate: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
+    #[cfg(test)]
+    claimed_begin_gate: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
+    #[cfg(test)]
+    claimed_reply_gate: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
+    #[cfg(all(test, target_os = "macos"))]
+    scoped_release_gate: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
+    #[cfg(all(test, target_os = "macos"))]
+    scoped_release_fault: bool,
+}
+
+impl OwnedEffects {
+    fn slot(&mut self, kind: OwnedEffectKind) -> &mut Option<OwnedEffect> {
+        match kind {
+            OwnedEffectKind::Start => &mut self.start,
+            OwnedEffectKind::Press => &mut self.press,
+        }
+    }
+
+    fn find(&mut self, token: &str) -> Option<&mut OwnedEffect> {
+        self.start
+            .as_mut()
+            .filter(|record| record.token == token)
+            .or_else(|| self.press.as_mut().filter(|record| record.token == token))
+    }
+}
 
 pub(crate) enum Command {
+    OwnedReserve(OwnedEffectKind, OwnedReply<String>),
+    OwnedBegin(String, OwnedReply<()>),
     Start(Reply),
     Ptt(bool, Reply),
     End(Option<Reply>),
+    ScopedEnd(Reply),
+    ScopedRelease(Reply),
     Select(String, String, Reply),
     #[cfg(all(test, target_os = "macos"))]
     InjectSamples(Vec<f32>),
@@ -57,6 +150,10 @@ pub(crate) enum Command {
     DrainOutput(usize),
     #[cfg(all(test, target_os = "macos"))]
     FailInput,
+    #[cfg(all(test, target_os = "macos"))]
+    AbortInputForTest,
+    #[cfg(test)]
+    HoldWorker(mpsc::Sender<()>, mpsc::Receiver<()>),
     Stop,
 }
 
@@ -65,12 +162,17 @@ pub(crate) struct ClientTransport {
     end_tx: mpsc::SyncSender<Command>,
     pub(crate) urgent_end: Arc<AtomicBool>,
     pub(crate) stopped: Arc<AtomicBool>,
-    join: Mutex<Option<thread::JoinHandle<()>>>,
+    join: Mutex<Option<thread::JoinHandle<bool>>>,
+    cleanup_failed: Arc<AtomicBool>,
     snapshot: Arc<Mutex<ClientSnapshot>>,
+    owned: Arc<Mutex<OwnedEffects>>,
 }
 
 impl ClientTransport {
-    pub(crate) fn spawn(path: impl Into<Endpoint>, snapshot: Arc<Mutex<ClientSnapshot>>) -> Self {
+    pub(crate) fn try_spawn(
+        path: impl Into<Endpoint>,
+        snapshot: Arc<Mutex<ClientSnapshot>>,
+    ) -> std::io::Result<Self> {
         let path = path.into();
         let (tx, rx) = mpsc::sync_channel(32);
         let (end_tx, end_rx) = mpsc::sync_channel(1);
@@ -79,18 +181,33 @@ impl ClientTransport {
         let end = Arc::clone(&urgent_end);
         let stop = Arc::clone(&stopped);
         let owner_snapshot = Arc::clone(&snapshot);
+        let cleanup_failed = Arc::new(AtomicBool::new(false));
+        let owned = Arc::new(Mutex::new(OwnedEffects::default()));
+        let worker_owned = owned.clone();
+        let failure = cleanup_failed.clone();
         let join = thread::Builder::new()
             .name("native-client".into())
-            .spawn(move || Worker::new(path, snapshot, rx, end_rx, end, stop).run())
-            .expect("native client worker");
-        Self {
+            .spawn(move || {
+                let mut worker = Worker::new(path, snapshot, rx, end_rx, end, stop);
+                worker.owned = worker_owned;
+                run_owned(&mut worker, &failure, || loop {
+                    thread::park();
+                })
+            })?;
+        Ok(Self {
             tx,
             end_tx,
             urgent_end,
             stopped,
             join: Mutex::new(Some(join)),
+            cleanup_failed,
             snapshot: owner_snapshot,
-        }
+            owned,
+        })
+    }
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn spawn(path: impl Into<Endpoint>, snapshot: Arc<Mutex<ClientSnapshot>>) -> Self {
+        Self::try_spawn(path, snapshot).expect("native client worker")
     }
     #[cfg(test)]
     pub(crate) fn finished_for_test(snapshot: Arc<Mutex<ClientSnapshot>>) -> Self {
@@ -122,17 +239,62 @@ impl ClientTransport {
             urgent_end,
             stopped,
             join: Mutex::new(Some(join)),
+            cleanup_failed: Arc::new(AtomicBool::new(false)),
             snapshot,
+            owned: Arc::new(Mutex::new(OwnedEffects::default())),
         }
     }
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn test_set_endpoint(&self, endpoint: &str) {
-        self.snapshot.lock().endpoint = endpoint.into();
+        update_snapshot(&self.snapshot, |s| s.endpoint = endpoint.into());
     }
     pub(crate) fn snapshot(&self) -> ClientSnapshot {
         self.snapshot.lock().clone()
     }
+    pub(crate) fn cleanup_owned(&self, token: &str, reply: OwnedReply<()>) {
+        let ingress = self.owned.lock().ingress.clone();
+        let _claim = ingress.lock();
+        let mut records = self.owned.lock();
+        match records.find(token) {
+            None => {
+                let _ = reply.send(Ok(()));
+            }
+            Some(record) if record.cleanup.is_some() => {
+                let _ = reply.send(Err(unavailable("owned cleanup is already pending")));
+            }
+            Some(record)
+                if self.cleanup_failed.load(Ordering::Acquire)
+                    || (self.stopped.load(Ordering::Acquire) && record.request.is_none()) =>
+            {
+                let _ = reply.send(Err(unavailable("owned cleanup was not confirmed")));
+            }
+            Some(record) if matches!(record.phase, OwnedPhase::Failed { .. }) => {
+                let _ = reply.send(Err(unavailable("owned cleanup was not confirmed")));
+            }
+            Some(record)
+                if matches!(
+                    record.phase,
+                    OwnedPhase::Dispatching | OwnedPhase::Waiting(_)
+                ) =>
+            {
+                let _ = reply.send(Err(unavailable("owned cleanup is already pending")));
+            }
+            Some(record) => record.cleanup = Some(reply),
+        }
+    }
     pub(crate) fn send(&self, command: Command) -> Result<(), DesktopCommandError> {
+        if self.cleanup_failed.load(Ordering::Acquire) {
+            return Err(unavailable(
+                "Native client worker cleanup failed; restart Kiki",
+            ));
+        }
+        if matches!(
+            command,
+            Command::Start(_) | Command::Ptt(true, _) | Command::Select(..)
+        ) && self.owned.lock().retiring
+        {
+            return Err(unavailable("Native client worker is retiring"));
+        }
         let channel = if matches!(command, Command::End(_)) {
             &self.end_tx
         } else {
@@ -157,16 +319,17 @@ impl ClientTransport {
             return None;
         }
         self.stop();
-        let mut snapshot = self.snapshot.lock();
-        snapshot.operation_active = false;
-        snapshot.ptt_pressed = false;
-        snapshot.service_ready = false;
-        snapshot.authorized = false;
-        snapshot.provider_ready = false;
-        snapshot.core_ready = false;
-        snapshot.input_ready = false;
-        snapshot.output_ready = false;
-        Some(snapshot.clone())
+        update_snapshot(&self.snapshot, |snapshot| {
+            snapshot.operation_active = false;
+            snapshot.ptt_pressed = false;
+            snapshot.service_ready = false;
+            snapshot.authorized = false;
+            snapshot.provider_ready = false;
+            snapshot.core_ready = false;
+            snapshot.input_ready = false;
+            snapshot.output_ready = false;
+            Some(snapshot.clone())
+        })
     }
     pub(crate) fn end_now(&self) {
         self.urgent_end.store(true, Ordering::Release);
@@ -178,9 +341,10 @@ impl ClientTransport {
     #[cfg(not(target_os = "ios"))]
     pub(crate) fn close_for_restart(&self) {
         self.retire();
-        self.snapshot.lock().restart_required = true;
+        update_snapshot(&self.snapshot, |s| s.restart_required = true);
     }
     pub(crate) fn retire(&self) {
+        self.owned.lock().retiring = true;
         self.mark_end();
         let (send, mut receive) = oneshot::channel();
         let _ = self.send(Command::End(Some(send)));
@@ -194,7 +358,8 @@ impl ClientTransport {
         self.stop();
     }
     pub(crate) fn cleanup_complete(&self) -> bool {
-        self.join.lock().is_none()
+        let owner = self.join.lock();
+        owner.is_none() && !self.cleanup_failed.load(Ordering::Acquire)
     }
     pub(crate) fn stop(&self) {
         self.urgent_end.store(true, Ordering::Release);
@@ -212,13 +377,51 @@ impl ClientTransport {
         }
         let mut owner = self.join.lock();
         if owner.as_ref().is_some_and(thread::JoinHandle::is_finished) {
-            if owner.take().is_some_and(|join| join.join().is_err()) {
-                self.snapshot.lock().recovery = "Native client worker cleanup failed".into();
+            if owner
+                .take()
+                .is_some_and(|join| !matches!(join.join(), Ok(true)))
+            {
+                self.cleanup_failed.store(true, Ordering::Release);
+                update_snapshot(&self.snapshot, fail_snapshot);
             }
         } else if owner.is_some() {
-            self.snapshot.lock().recovery = "Native client worker is still cleaning up".into();
+            let reason = if self.cleanup_failed.load(Ordering::Acquire) {
+                "Native client worker cleanup failed"
+            } else {
+                "Native client worker is still cleaning up"
+            };
+            update_snapshot(&self.snapshot, |s| s.recovery = reason.into());
         }
     }
+}
+
+fn fresh_effect_id() -> String {
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    format!("native-{id}")
+}
+
+fn update_snapshot<R>(
+    snapshot: &Mutex<ClientSnapshot>,
+    update: impl FnOnce(&mut ClientSnapshot) -> R,
+) -> R {
+    update(&mut snapshot.lock())
+}
+
+fn fail_snapshot(snapshot: &mut ClientSnapshot) {
+    snapshot.service_ready = false;
+    snapshot.authorized = false;
+    snapshot.provider_ready = false;
+    snapshot.core_ready = false;
+    snapshot.input_ready = false;
+    snapshot.output_ready = false;
+    snapshot.conversation_mode = None;
+    snapshot.core_applicable = None;
+    snapshot.operation_active = false;
+    snapshot.ptt_pressed = false;
+    snapshot.transcript.clear();
+    snapshot.observed_actions.clear();
+    snapshot.recovery = "Native client worker cleanup failed".into();
 }
 
 fn unavailable(message: impl Into<String>) -> DesktopCommandError {
@@ -241,9 +444,11 @@ struct Pending {
     empty_release: bool,
     sent: bool,
     operation_id: Option<String>,
+    utterance_id: Option<i32>,
 }
 
 struct RetiredRequest {
+    peer_confirmed: bool,
     kind: &'static str,
     deadline: Instant,
     operation_id: Option<String>,
@@ -267,10 +472,12 @@ struct Upload {
 struct Worker {
     endpoint: Endpoint,
     snapshot: Arc<Mutex<ClientSnapshot>>,
+    attempt_id: String,
     rx: mpsc::Receiver<Command>,
     end_rx: mpsc::Receiver<Command>,
     urgent_end: Arc<AtomicBool>,
     stopped: Arc<AtomicBool>,
+    owned: Arc<Mutex<OwnedEffects>>,
     #[cfg(unix)]
     socket: Option<ClientStream>,
     decoder: Option<Decoder>,
@@ -326,6 +533,24 @@ struct LiveMetrics {
     cursor_timeline: Vec<(i32, u64, f64)>,
 }
 
+fn run_owned(worker: &mut Worker, failure: &AtomicBool, quarantine: impl FnOnce()) -> bool {
+    if worker.run() {
+        return true;
+    }
+    failure.store(true, Ordering::Release);
+    // Drop the command receivers so racing requests cannot wait on a parked owner.
+    let (_, rx) = mpsc::sync_channel(1);
+    let (_, end_rx) = mpsc::sync_channel(1);
+    worker.rx = rx;
+    worker.end_rx = end_rx;
+    update_snapshot(&worker.snapshot, |s| {
+        s.recovery = "Native client worker cleanup failed".into()
+    });
+    // Keep the physical owner on its worker thread until process termination.
+    quarantine();
+    false
+}
+
 impl Worker {
     fn new(
         path: impl Into<Endpoint>,
@@ -336,13 +561,16 @@ impl Worker {
         stopped: Arc<AtomicBool>,
     ) -> Self {
         let now = Instant::now();
+        let attempt_id = fresh_effect_id();
         Self {
             endpoint: path.into(),
             snapshot,
+            attempt_id,
             rx,
             end_rx,
             urgent_end,
             stopped,
+            owned: Arc::new(Mutex::new(OwnedEffects::default())),
             #[cfg(unix)]
             socket: None,
             decoder: None,
@@ -382,7 +610,7 @@ impl Worker {
             live_metrics: LiveMetrics::default(),
         }
     }
-    fn run(&mut self) {
+    fn run(&mut self) -> bool {
         while !self.stopped.load(Ordering::Acquire) {
             #[cfg(target_os = "ios")]
             if self.media.as_ref().is_some_and(DeviceMedia::retired) {
@@ -392,15 +620,18 @@ impl Worker {
                 break;
             }
 
+            self.process_owned_cleanup();
             if self.urgent_end.swap(false, Ordering::AcqRel) {
-                self.local_end();
+                self.prepare_end();
                 self.end_fenced = true;
                 self.end_completed = false;
             }
             while let Ok(command) = self.end_rx.try_recv() {
+                self.process_owned_cleanup();
                 self.command(command);
             }
             while let Ok(command) = self.rx.try_recv() {
+                self.process_owned_cleanup();
                 self.command(command);
             }
             if self.stopped.load(Ordering::Acquire) {
@@ -410,7 +641,9 @@ impl Worker {
                 self.attach();
             }
             self.read();
+            self.process_owned_cleanup();
             self.check_deadlines();
+            self.process_owned_cleanup();
             self.poll_media();
             self.pump_upload();
             if self.hello && self.last_heartbeat.elapsed() >= Duration::from_secs(1) {
@@ -420,17 +653,182 @@ impl Worker {
             self.write();
             thread::sleep(TICK);
         }
-        self.local_end();
         #[cfg(target_os = "ios")]
         let reason = self.snapshot.lock().recovery.clone();
         #[cfg(not(target_os = "ios"))]
         let reason = "client stopped".to_string();
         self.disconnect(&reason);
+        self.media.is_none()
+    }
+    fn process_owned_cleanup(&mut self) {
+        #[cfg(test)]
+        {
+            let mut records = self.owned.lock();
+            if records.hold_priority {
+                return;
+            }
+            records.priority_checks += 1;
+        }
+        for kind in [OwnedEffectKind::Start, OwnedEffectKind::Press] {
+            let completed_wait = {
+                let mut records = self.owned.lock();
+                records.slot(kind).as_mut().and_then(|record| {
+                    if let OwnedPhase::Waiting(receive) = &mut record.phase {
+                        match receive.try_recv() {
+                            Ok(result) => Some(result.map(|_| ())),
+                            Err(oneshot::error::TryRecvError::Closed) => {
+                                Some(Err(unavailable("owned cleanup was not confirmed")))
+                            }
+                            Err(oneshot::error::TryRecvError::Empty) => None,
+                        }
+                    } else {
+                        None
+                    }
+                })
+            };
+            if let Some(result) = completed_wait {
+                if kind == OwnedEffectKind::Press && result.is_ok() {
+                    if let Some(record) = self.owned.lock().slot(kind).as_mut() {
+                        record.phase = OwnedPhase::Settling;
+                    }
+                } else {
+                    self.retire_owned(kind, result.is_ok());
+                }
+                continue;
+            }
+            let action = {
+                let mut records = self.owned.lock();
+                let slot = records.slot(kind);
+                let Some(record) = slot.as_mut() else {
+                    continue;
+                };
+                if matches!(record.phase, OwnedPhase::Failed { .. }) {
+                    if let Some((reply, _)) = record.begin_wait.take() {
+                        let _ = reply.send(Err(unavailable("owned begin was not confirmed")));
+                    }
+                    if let Some(reply) = record.cleanup.take() {
+                        let _ = reply.send(Err(unavailable("owned cleanup was not confirmed")));
+                    }
+                    continue;
+                }
+                if matches!(
+                    record.phase,
+                    OwnedPhase::Ending | OwnedPhase::ClaimingBegin | OwnedPhase::ClaimingReply
+                ) {
+                    continue;
+                }
+                if let Some((_, receive)) = record.begin_wait.as_mut() {
+                    match receive.try_recv() {
+                        Ok(result) => {
+                            let (reply, _) = record.begin_wait.take().unwrap();
+                            let failed = result.is_err();
+                            let _ = reply.send(result.map(|_| ()));
+                            if failed && matches!(record.phase, OwnedPhase::Active) {
+                                if let Some(cleanup) = record.cleanup.take() {
+                                    let _ = cleanup.send(Ok(()));
+                                }
+                                *slot = None;
+                                continue;
+                            }
+                        }
+                        Err(oneshot::error::TryRecvError::Closed) => {
+                            let (reply, _) = record.begin_wait.take().unwrap();
+                            let _ = reply.send(Err(unavailable("owned begin was not confirmed")));
+                            if matches!(record.phase, OwnedPhase::Active) {
+                                if let Some(cleanup) = record.cleanup.take() {
+                                    let _ = cleanup.send(Ok(()));
+                                }
+                                *slot = None;
+                                continue;
+                            }
+                        }
+                        Err(oneshot::error::TryRecvError::Empty) => {}
+                    }
+                }
+                if matches!(record.phase, OwnedPhase::Waiting(_)) {
+                    continue;
+                }
+                if matches!(record.phase, OwnedPhase::Settling) {
+                    if record.cleanup.is_some() {
+                        if !self.snapshot.lock().clone().input_ready {
+                            let _ = record
+                                .cleanup
+                                .take()
+                                .unwrap()
+                                .send(Err(unavailable("owned release was not confirmed")));
+                            record.phase = OwnedPhase::Failed { physical: true };
+                        } else if self.press_pending != record.request
+                            && self.upload.is_none()
+                            && !self.pending.values().any(|pending| {
+                                matches!(pending.kind, "ptt_release" | "input_abort")
+                            })
+                        {
+                            let _ = record.cleanup.take().unwrap().send(Ok(()));
+                            *slot = None;
+                        }
+                    }
+                    continue;
+                }
+                if record.cleanup.is_none() {
+                    continue;
+                }
+                let same_attachment = self.hello && record.attempt == self.attempt_id;
+                let exact = match kind {
+                    OwnedEffectKind::Start => {
+                        record.request.is_some_and(|id| {
+                            self.pending.get(&id).is_some_and(|p| p.kind == "start")
+                        }) || record
+                            .operation
+                            .as_ref()
+                            .is_some_and(|op| self.operation.as_ref() == Some(op))
+                    }
+                    OwnedEffectKind::Press => {
+                        record
+                            .operation
+                            .as_ref()
+                            .is_some_and(|op| self.operation.as_ref() == Some(op))
+                            && (record.request == self.press_pending
+                                || record.utterance == self.pressed)
+                    }
+                };
+                if !same_attachment || !exact {
+                    let _ = record.cleanup.take().unwrap().send(Ok(()));
+                    *slot = None;
+                    continue;
+                }
+                record.phase = OwnedPhase::Dispatching;
+                record.token.clone()
+            };
+            #[cfg(test)]
+            let gate = { self.owned.lock().dispatch_gate.take() };
+            #[cfg(test)]
+            if let Some((entered, resume)) = gate {
+                let _ = entered.send(());
+                let _ = resume.recv();
+            }
+            let (send, receive) = oneshot::channel();
+            match kind {
+                OwnedEffectKind::Start => self.command(Command::ScopedEnd(send)),
+                OwnedEffectKind::Press => self.command(Command::ScopedRelease(send)),
+            }
+            let mut records = self.owned.lock();
+            if let Some(record) = records.find(&action) {
+                if matches!(record.phase, OwnedPhase::Dispatching)
+                    || (kind == OwnedEffectKind::Start
+                        && matches!(record.phase, OwnedPhase::Ending))
+                {
+                    record.phase = OwnedPhase::Waiting(receive);
+                }
+            }
+        }
     }
     fn attach(&mut self) {
+        self.attempt_id = fresh_effect_id();
         self.next_attach = Instant::now() + Duration::from_secs(1);
         if self.media.as_ref().is_some_and(|media| !media.is_ready()) {
-            self.snapshot.lock().recovery = "Device cleanup or route failed; restart Kiki".into();
+            update_snapshot(&self.snapshot, |s| {
+                s.recovery = "Device cleanup or route failed; restart Kiki".into()
+            });
             return;
         }
         match self.endpoint.connect() {
@@ -451,7 +849,7 @@ impl Worker {
                 }
             }
             Err(reason) => {
-                self.snapshot.lock().recovery = reason;
+                update_snapshot(&self.snapshot, |s| s.recovery = reason);
                 #[cfg(target_os = "ios")]
                 self.stopped.store(true, Ordering::Release);
             }
@@ -459,7 +857,144 @@ impl Worker {
     }
     fn command(&mut self, command: Command) {
         match command {
+            Command::OwnedReserve(kind, reply) => {
+                if !self.hello || self.snapshot.lock().clone().restart_required {
+                    let _ = reply.send(Err(unavailable("Rio attachment is not authenticated")));
+                    return;
+                }
+                let mut records = self.owned.lock();
+                if records.retiring || reply.is_closed() {
+                    let _ = reply.send(Err(unavailable("owned reservation is unavailable")));
+                    return;
+                }
+                let slot = records.slot(kind);
+                if slot.as_ref().is_some_and(|record| {
+                    !matches!(record.phase, OwnedPhase::Reserved)
+                        || record.request.is_some()
+                        || record.cleanup.is_some()
+                }) {
+                    let _ = reply.send(Err(unavailable("owned effect is already active")));
+                    return;
+                }
+                let token = fresh_effect_id();
+                *slot = Some(OwnedEffect {
+                    token: token.clone(),
+                    attempt: self.attempt_id.clone(),
+                    request: None,
+                    operation: None,
+                    utterance: None,
+                    cleanup: None,
+                    begin_wait: None,
+                    phase: OwnedPhase::Reserved,
+                    abort_request: None,
+                });
+                let _ = reply.send(Ok(token));
+            }
+            Command::OwnedBegin(token, reply) => {
+                #[cfg(test)]
+                let begin_gate = { self.owned.lock().begin_gate.take() };
+                #[cfg(test)]
+                if let Some((entered, resume)) = begin_gate {
+                    let _ = entered.send(());
+                    let _ = resume.recv();
+                }
+                let ingress = self.owned.lock().ingress.clone();
+                let _claim = ingress.lock();
+                let kind = {
+                    let mut records = self.owned.lock();
+                    let kind = if records.start.as_ref().is_some_and(|r| r.token == token) {
+                        OwnedEffectKind::Start
+                    } else {
+                        OwnedEffectKind::Press
+                    };
+                    if records.retiring || reply.is_closed() {
+                        let _ = reply.send(Err(unavailable("owned reservation is unavailable")));
+                        return;
+                    }
+                    let Some(record) = records.find(&token) else {
+                        let _ = reply.send(Err(unavailable("owned reservation is retired")));
+                        return;
+                    };
+                    if record.request.is_some() || !matches!(record.phase, OwnedPhase::Reserved) {
+                        let _ = reply.send(Err(unavailable("owned reservation is unavailable")));
+                        return;
+                    }
+                    if !self.hello
+                        || self.snapshot.lock().clone().restart_required
+                        || record.attempt != self.attempt_id
+                        || record.cleanup.is_some()
+                    {
+                        if let Some(mut retired) = records.slot(kind).take() {
+                            if let Some(cleanup) = retired.cleanup.take() {
+                                let _ = cleanup.send(Ok(()));
+                            }
+                        }
+                        let _ = reply.send(Err(unavailable("owned reservation is unavailable")));
+                        return;
+                    }
+                    record.phase = OwnedPhase::ClaimingBegin;
+                    kind
+                };
+                drop(_claim);
+                #[cfg(test)]
+                let claimed_gate = { self.owned.lock().claimed_begin_gate.take() };
+                #[cfg(test)]
+                if let Some((entered, resume)) = claimed_gate {
+                    let _ = entered.send(());
+                    let _ = resume.recv();
+                }
+                // A legacy no-op must never acquire ownership of a foreign effect.
+                let occupied = match kind {
+                    OwnedEffectKind::Start => {
+                        self.operation.is_some() || self.pending.values().any(|p| p.kind == "start")
+                    }
+                    OwnedEffectKind::Press => {
+                        self.pressed.is_some() || self.press_pending.is_some()
+                    }
+                };
+                if occupied {
+                    self.retire_unused_owned(kind);
+                    let _ = reply.send(Err(unavailable("effect is already active")));
+                    return;
+                }
+                let (send, mut receive) = oneshot::channel();
+                match kind {
+                    OwnedEffectKind::Start => self.command(Command::Start(send)),
+                    OwnedEffectKind::Press => self.command(Command::Ptt(true, send)),
+                }
+                match receive.try_recv() {
+                    Ok(result) => {
+                        self.retire_unused_owned(kind);
+                        let _ = reply.send(match result {
+                            Ok(_) => Err(unavailable("owned effect was not admitted")),
+                            Err(error) => Err(error),
+                        });
+                        return;
+                    }
+                    Err(oneshot::error::TryRecvError::Closed) => {
+                        self.retire_unused_owned(kind);
+                        let _ = reply.send(Err(unavailable("owned effect was not admitted")));
+                        return;
+                    }
+                    Err(oneshot::error::TryRecvError::Empty) => {}
+                }
+                let id = self.next_request;
+                let mut records = self.owned.lock();
+                if let Some(record) = records.find(&token) {
+                    record.request = Some(id);
+                    record.phase = OwnedPhase::Active;
+                    record.operation = self.operation.clone();
+                    record.utterance =
+                        (kind == OwnedEffectKind::Press).then_some(self.next_utterance);
+                    record.begin_wait = Some((reply, receive));
+                }
+            }
             Command::Stop => self.stopped.store(true, Ordering::Release),
+            #[cfg(test)]
+            Command::HoldWorker(entered, resume) => {
+                let _ = entered.send(());
+                let _ = resume.recv();
+            }
             #[cfg(all(test, target_os = "macos"))]
             Command::InjectSamples(samples) => {
                 if let Some(media) = &self.media {
@@ -470,6 +1005,9 @@ impl Worker {
             Command::InspectMedia(reply) => {
                 let _ = reply.send(json!({
                     "capturing": self.media.as_ref().is_some_and(DeviceMedia::is_capturing),
+                    "desired_hold": self.desired_hold,
+                    "end_fenced": self.end_fenced,
+                    "end_in_flight": self.end_in_flight,
                     "output_active": self.output.is_some(),
                     "output_samples": self.output.as_ref().map_or(0, |output| output.count),
                     "output_done": self.output.as_ref().is_some_and(|output| output.done),
@@ -500,52 +1038,62 @@ impl Worker {
                     media.test_fail_input();
                 }
             }
-            Command::End(reply) => {
-                if !self.local_end() {
-                    self.snapshot.lock().recovery =
-                        "Device media unavailable; explicitly Connect / Recover, then Start".into();
+            #[cfg(all(test, target_os = "macos"))]
+            Command::AbortInputForTest => {
+                let gate = { self.owned.lock().abort_gate.take() };
+                if let Some((entered, resume)) = gate {
+                    let _ = entered.send(());
+                    let _ = resume.recv();
                 }
-                self.end_fenced = true;
-                self.end_completed = false;
-                if self.end_in_flight {
-                    if let Some(reply) = reply {
-                        let _ = reply.send(Ok(self.snapshot.lock().clone()));
+                self.abort_input("held PTT expired");
+            }
+            Command::End(reply) => self.end_command(reply, false),
+            Command::ScopedEnd(reply) => self.end_command(Some(reply), true),
+            Command::ScopedRelease(reply) => {
+                #[cfg(all(test, target_os = "macos"))]
+                let gate = { self.owned.lock().scoped_release_gate.take() };
+                #[cfg(all(test, target_os = "macos"))]
+                if let Some((entered, resume)) = gate {
+                    let _ = entered.send(());
+                    let _ = resume.recv();
+                    if self.owned.lock().scoped_release_fault {
+                        if let Some(media) = &self.media {
+                            media.test_fail_input();
+                        }
                     }
-                    return;
                 }
-                let id = self.operation.clone();
-                if self.hello {
-                    self.end_in_flight =
-                        self.issue("end", json!({"operation_id":id}), reply).is_ok();
-                } else {
-                    self.disconnect("End closed the pending attachment");
-                    if let Some(reply) = reply {
-                        let _ = reply.send(Ok(self.snapshot.lock().clone()));
-                    }
+                self.desired_hold = false;
+                if self.press_pending.is_none() && self.pressed.is_some() {
+                    self.release();
                 }
+                let _ = reply.send(Ok(self.snapshot.lock().clone()));
             }
             Command::Select(kind, name, reply) => {
-                let mut s = self.snapshot.lock();
-                let list = if kind == "input" {
-                    &s.available_inputs
-                } else {
-                    &s.available_outputs
-                };
-                if self.operation.is_some()
-                    || self.pending.values().any(|p| p.kind == "start")
-                    || !list.iter().any(|n| n == &name)
-                {
+                let selected = update_snapshot(&self.snapshot, |s| {
+                    let list = if kind == "input" {
+                        &s.available_inputs
+                    } else {
+                        &s.available_outputs
+                    };
+                    if self.operation.is_some()
+                        || self.pending.values().any(|p| p.kind == "start")
+                        || !list.iter().any(|n| n == &name)
+                    {
+                        return false;
+                    }
+                    if kind == "input" {
+                        s.selected_input = Some(name);
+                    } else {
+                        s.selected_output = Some(name);
+                    }
+                    true
+                });
+                if !selected {
                     let _ = reply.send(Err(unavailable(
                         "end the operation or choose an available device",
                     )));
                     return;
                 }
-                if kind == "input" {
-                    s.selected_input = Some(name);
-                } else {
-                    s.selected_output = Some(name);
-                }
-                drop(s);
                 self.disconnect("Reconnecting with selected devices");
                 let _ = reply.send(Ok(self.snapshot.lock().clone()));
             }
@@ -568,8 +1116,29 @@ impl Worker {
                 let _ = self.issue("start", json!({}), Some(reply));
             }
             Command::Ptt(pressed, reply) => {
+                if pressed
+                    && self.owned.lock().press.as_ref().is_some_and(|record| {
+                        record.cleanup.is_some()
+                            || matches!(
+                                record.phase,
+                                OwnedPhase::Settling
+                                    | OwnedPhase::Waiting(_)
+                                    | OwnedPhase::Dispatching
+                                    | OwnedPhase::Failed { .. }
+                                    | OwnedPhase::Ending
+                            )
+                    })
+                {
+                    let _ = reply.send(Ok(self.snapshot.lock().clone()));
+                    return;
+                }
                 self.desired_hold = pressed;
                 if !pressed {
+                    if let Some(record) = self.owned.lock().press.as_mut() {
+                        if record.request.is_some() && matches!(record.phase, OwnedPhase::Active) {
+                            record.phase = OwnedPhase::Settling;
+                        }
+                    }
                     if self.press_pending.is_none() && self.pressed.is_some() {
                         self.release();
                     }
@@ -617,6 +1186,106 @@ impl Worker {
             }
         }
     }
+    fn retire_owned(&self, kind: OwnedEffectKind, confirmed: bool) {
+        self.finish_owned(kind, confirmed, false);
+    }
+
+    fn finish_owned(&self, kind: OwnedEffectKind, confirmed: bool, deadline_expired: bool) {
+        let physical_failure = self.media.as_ref().is_none_or(|media| !media.is_ready());
+        let mut records = self.owned.lock();
+        let slot = records.slot(kind);
+        if let Some(mut record) = slot.take() {
+            let released_ios_owner = cfg!(target_os = "ios") && self.media.is_none() && confirmed;
+            let physically_failed = matches!(record.phase, OwnedPhase::Failed { physical: true })
+                && !released_ios_owner;
+            let confirmed = !physically_failed
+                && (confirmed
+                    || (record.request.is_none()
+                        && !matches!(record.phase, OwnedPhase::Dispatching)));
+            let result = || {
+                if deadline_expired && record.request.is_some() {
+                    Err(unavailable("owned cleanup deadline expired"))
+                } else if confirmed {
+                    Ok(())
+                } else {
+                    Err(unavailable("owned cleanup was not confirmed"))
+                }
+            };
+            if let Some(reply) = record.cleanup.take() {
+                let _ = reply.send(result());
+            }
+            if let Some((reply, _)) = record.begin_wait.take() {
+                let _ = reply.send(Err(unavailable("owned begin was not confirmed")));
+            }
+            if !confirmed {
+                record.phase = OwnedPhase::Failed {
+                    physical: physically_failed || physical_failure,
+                };
+                *slot = Some(record);
+            }
+        }
+    }
+    fn retire_unused_owned(&self, kind: OwnedEffectKind) {
+        let mut records = self.owned.lock();
+        let slot = records.slot(kind);
+        if slot
+            .as_ref()
+            .is_some_and(|record| matches!(record.phase, OwnedPhase::Failed { .. }))
+        {
+            return;
+        }
+        if let Some(mut record) = slot.take() {
+            if let Some(reply) = record.cleanup.take() {
+                let _ = reply.send(Ok(()));
+            }
+        }
+    }
+    fn retire_releasing(&self, confirmed: bool) {
+        let releasing = self
+            .owned
+            .lock()
+            .press
+            .as_ref()
+            .is_some_and(|record| matches!(record.phase, OwnedPhase::Settling));
+        if releasing {
+            self.retire_owned(OwnedEffectKind::Press, confirmed);
+        }
+    }
+    fn end_command(&mut self, reply: Option<Reply>, scoped: bool) {
+        let id = self.operation.clone();
+        let available = self.prepare_end();
+        if !available {
+            update_snapshot(&self.snapshot, |s| {
+                s.recovery =
+                    "Device media unavailable; explicitly Connect / Recover, then Start".into()
+            });
+        }
+        self.end_fenced = true;
+        self.end_completed = false;
+        if scoped && !available {
+            if self.hello && !self.end_in_flight {
+                self.end_in_flight = self.issue("end", json!({"operation_id":id}), None).is_ok();
+            }
+            if let Some(reply) = reply {
+                let _ = reply.send(Err(unavailable("owned cleanup was not confirmed")));
+            }
+            return;
+        }
+        if self.end_in_flight {
+            if let Some(reply) = reply {
+                let _ = reply.send(Ok(self.snapshot.lock().clone()));
+            }
+            return;
+        }
+        if self.hello {
+            self.end_in_flight = self.issue("end", json!({"operation_id":id}), reply).is_ok();
+        } else {
+            self.disconnect("End closed the pending attachment");
+            if let Some(reply) = reply {
+                let _ = reply.send(Ok(self.snapshot.lock().clone()));
+            }
+        }
+    }
     fn issue(
         &mut self,
         kind: &'static str,
@@ -629,7 +1298,11 @@ impl Worker {
                 .values()
                 .filter(|pending| pending.kind != "end")
                 .count()
-                + self.retired_requests.len()
+                + self
+                    .retired_requests
+                    .values()
+                    .filter(|entry| !entry.peer_confirmed)
+                    .count()
                 >= MAX_CONTROL
         {
             if let Some(reply) = reply {
@@ -646,8 +1319,18 @@ impl Worker {
             .then(|| fields["ready"].as_bool())
             .flatten();
         let empty_release = kind == "ptt_release" && fields["final_samples"] == 0;
-        let operation_id = (kind == "outcomes")
-            .then(|| fields["operation_id"].as_str().map(str::to_owned))
+        let operation_id = matches!(
+            kind,
+            "outcomes" | "ptt_release" | "ptt_press" | "input_abort"
+        )
+        .then(|| fields["operation_id"].as_str().map(str::to_owned))
+        .flatten();
+        let utterance_id = matches!(kind, "ptt_release" | "ptt_press" | "input_abort")
+            .then(|| {
+                fields["utterance_id"]
+                    .as_i64()
+                    .and_then(|id| i32::try_from(id).ok())
+            })
             .flatten();
         let mut value = fields;
         value["type"] = json!(kind);
@@ -675,6 +1358,7 @@ impl Worker {
                 empty_release,
                 sent: false,
                 operation_id,
+                utterance_id,
             },
         );
         if kind == "media_ready" {
@@ -717,7 +1401,11 @@ impl Worker {
     }
     fn write(&mut self) {
         #[cfg(unix)]
-        while let (Some(socket), Some(line)) = (self.socket.as_mut(), self.writer.front_mut()) {
+        loop {
+            self.process_owned_cleanup();
+            let (Some(socket), Some(line)) = (self.socket.as_mut(), self.writer.front_mut()) else {
+                break;
+            };
             match socket.write(&line.bytes[line.sent..]) {
                 Ok(0) => {
                     self.disconnect("Rio socket closed");
@@ -804,8 +1492,9 @@ impl Worker {
         }
     }
     fn receive(&mut self, value: Value) {
+        self.process_owned_cleanup();
         if self.urgent_end.swap(false, Ordering::AcqRel) {
-            self.local_end();
+            self.prepare_end();
             self.end_fenced = true;
             self.end_completed = false;
         }
@@ -817,7 +1506,77 @@ impl Worker {
             return;
         }
         match kind {
-            "reply" | "hello_reply" => self.reply(value),
+            "reply" | "hello_reply" => {
+                let id = value["request_id"].as_f64().unwrap_or_default() as i32;
+                let admitting = self
+                    .pending
+                    .get(&id)
+                    .is_some_and(|pending| matches!(pending.kind, "start" | "ptt_press"));
+                if admitting {
+                    #[cfg(test)]
+                    let gate = { self.owned.lock().reply_gate.take() };
+                    #[cfg(test)]
+                    if let Some((entered, resume)) = gate {
+                        let _ = entered.send(());
+                        let _ = resume.recv();
+                    }
+                    let ingress = self.owned.lock().ingress.clone();
+                    let (cancelled, priority) = {
+                        let _claim = ingress.lock();
+                        let mut records = self.owned.lock();
+                        let mut cancelled = false;
+                        let mut priority = false;
+                        for kind in [OwnedEffectKind::Start, OwnedEffectKind::Press] {
+                            if let Some(record) = records.slot(kind).as_mut() {
+                                priority |= record.cleanup.is_some();
+                                if record.request == Some(id) {
+                                    cancelled = record.cleanup.is_some()
+                                        || !matches!(record.phase, OwnedPhase::Active);
+                                    if !cancelled {
+                                        record.phase = OwnedPhase::ClaimingReply;
+                                    }
+                                }
+                            }
+                        }
+                        (cancelled, priority)
+                    };
+                    #[cfg(test)]
+                    let claimed_gate = { self.owned.lock().claimed_reply_gate.take() };
+                    #[cfg(test)]
+                    if let Some((entered, resume)) = claimed_gate {
+                        let _ = entered.send(());
+                        let _ = resume.recv();
+                    }
+                    if priority {
+                        self.process_owned_cleanup();
+                    }
+                    if cancelled {
+                        if let Some(reply) = self
+                            .pending
+                            .get_mut(&id)
+                            .and_then(|pending| pending.reply.take())
+                        {
+                            let _ = reply.send(Err(unavailable(
+                                "owned effect was canceled before admission",
+                            )));
+                        }
+                    }
+                    self.reply(value);
+                    if !cancelled {
+                        let mut records = self.owned.lock();
+                        for kind in [OwnedEffectKind::Start, OwnedEffectKind::Press] {
+                            if let Some(record) = records.slot(kind).as_mut().filter(|r| {
+                                r.request == Some(id)
+                                    && matches!(r.phase, OwnedPhase::ClaimingReply)
+                            }) {
+                                record.phase = OwnedPhase::Active;
+                            }
+                        }
+                    }
+                } else {
+                    self.reply(value);
+                }
+            }
             "heartbeat" => {}
             "status" => {
                 if Self::wire_mode(&value) != self.mode {
@@ -826,30 +1585,35 @@ impl Worker {
                     );
                     return;
                 }
-                let mut s = self.snapshot.lock();
-                s.core_ready = value["core"] == "ready";
-                s.provider_ready = !self.end_fenced && value["provider"] == "ready";
                 let reason = value["reason"].as_str().unwrap_or("unknown");
-                if let Some(op) = self.operation.as_deref() {
-                    if value["operation_id"].as_str() != Some(op) {
-                        drop(s);
-                        self.local_end();
-                        // Rio retired authority; connectivity cannot resume this operation.
-                        let mut s = self.snapshot.lock();
+                if self
+                    .operation
+                    .as_deref()
+                    .is_some_and(|op| value["operation_id"].as_str() != Some(op))
+                {
+                    let available = self.local_end();
+                    self.retire_owned(OwnedEffectKind::Press, available);
+                    // Rio retired authority; connectivity cannot resume this operation.
+                    update_snapshot(&self.snapshot, |s| {
+                        s.core_ready = value["core"] == "ready";
                         if s.input_ready && s.output_ready {
                             s.recovery = recovery_guidance(reason).unwrap_or_else(|| {
                                 format!("Voice operation ended ({reason}). Explicitly Start a new operation when ready.")
                             });
                         }
-                        return;
-                    }
+                    });
+                    return;
                 }
                 // Ordinary status/heartbeat updates must not hide a local media fault.
-                if s.input_ready && s.output_ready {
-                    if let Some(guidance) = recovery_guidance(reason) {
-                        s.recovery = guidance;
+                update_snapshot(&self.snapshot, |s| {
+                    s.core_ready = value["core"] == "ready";
+                    s.provider_ready = !self.end_fenced && value["provider"] == "ready";
+                    if s.input_ready && s.output_ready {
+                        if let Some(guidance) = recovery_guidance(reason) {
+                            s.recovery = guidance;
+                        }
                     }
-                }
+                });
             }
             "transcript" => {
                 if value.get("role").is_some() && self.mode != Some(ConversationMode::Training) {
@@ -868,32 +1632,36 @@ impl Worker {
                         _ => TranscriptRole::Rio,
                     };
                     let text = value["text"].as_str().unwrap_or_default().to_owned();
-                    let mut s = self.snapshot.lock();
-                    let existing = self
-                        .pending_transcript
-                        .as_ref()
-                        .filter(|(pending_role, _)| *pending_role == role)
-                        .and_then(|(_, id)| s.transcript.iter().position(|entry| &entry.id == id));
-                    let id = if let Some(index) = existing {
-                        s.transcript[index].text = text;
-                        s.transcript[index].id.clone()
-                    } else {
-                        let Some(id) = self.next_transcript.checked_add(1) else {
-                            drop(s);
-                            self.disconnect("Transcript identity exhausted; restart Kiki");
-                            return;
+                    let id = update_snapshot(&self.snapshot, |s| {
+                        let existing = self
+                            .pending_transcript
+                            .as_ref()
+                            .filter(|(pending_role, _)| *pending_role == role)
+                            .and_then(|(_, id)| {
+                                s.transcript.iter().position(|entry| &entry.id == id)
+                            });
+                        let id = if let Some(index) = existing {
+                            s.transcript[index].text = text;
+                            s.transcript[index].id.clone()
+                        } else {
+                            let id = self.next_transcript.checked_add(1)?;
+                            self.next_transcript = id;
+                            let id = id.to_string();
+                            s.transcript.push(TranscriptEntry {
+                                id: id.clone(),
+                                role,
+                                text,
+                            });
+                            if s.transcript.len() > 128 {
+                                s.transcript.remove(0);
+                            }
+                            id
                         };
-                        self.next_transcript = id;
-                        let id = id.to_string();
-                        s.transcript.push(TranscriptEntry {
-                            id: id.clone(),
-                            role,
-                            text,
-                        });
-                        if s.transcript.len() > 128 {
-                            s.transcript.remove(0);
-                        }
-                        id
+                        Some(id)
+                    });
+                    let Some(id) = id else {
+                        self.disconnect("Transcript identity exhausted; restart Kiki");
+                        return;
                     };
                     self.pending_transcript = if value["final"] == true {
                         None
@@ -913,13 +1681,14 @@ impl Worker {
                         return;
                     }
                     if value["retention"] == "not_retained" {
-                        let mut snapshot = self.snapshot.lock();
-                        snapshot
-                            .observed_actions
-                            .push("Outcomes: not_retained".into());
-                        while snapshot.observed_actions.len() > 128 {
-                            snapshot.observed_actions.remove(0);
-                        }
+                        update_snapshot(&self.snapshot, |snapshot| {
+                            snapshot
+                                .observed_actions
+                                .push("Outcomes: not_retained".into());
+                            while snapshot.observed_actions.len() > 128 {
+                                snapshot.observed_actions.remove(0);
+                            }
+                        });
                     } else if let Some(records) = value["records"].as_array() {
                         self.outcomes(records);
                     }
@@ -950,7 +1719,27 @@ impl Worker {
                 }
             }
             "input_aborted" => {
+                let owned_abort = self
+                    .owned
+                    .lock()
+                    .press
+                    .as_ref()
+                    .filter(|record| {
+                        record.operation.as_deref() == value["operation_id"].as_str()
+                            && record
+                                .utterance
+                                .is_some_and(|id| value["utterance_id"] == id)
+                    })
+                    .map(|record| record.abort_request.is_some());
                 if value["operation_id"].as_str() == self.operation.as_deref()
+                    && owned_abort.is_some()
+                {
+                    // Rio emits this event inside the local abort handler, before its reply.
+                    // Local media was already fenced; keep the exact request and its deadline.
+                    if owned_abort != Some(true) || value["reason"] != "INPUT_ABORTED" {
+                        self.peer_aborted_input(value["utterance_id"].as_i64().unwrap() as i32);
+                    }
+                } else if value["operation_id"].as_str() == self.operation.as_deref()
                     && (self.pressed.is_some_and(|id| value["utterance_id"] == id)
                         || self
                             .upload
@@ -993,6 +1782,21 @@ impl Worker {
             self.disconnect("unexpected outcome completion");
             return;
         }
+        let scoped_admission = match pending.kind {
+            "start" => self
+                .owned
+                .lock()
+                .start
+                .as_ref()
+                .is_some_and(|r| r.request == Some(id)),
+            "ptt_press" => self
+                .owned
+                .lock()
+                .press
+                .as_ref()
+                .is_some_and(|r| r.request == Some(id)),
+            _ => false,
+        };
         let result = value["result"].as_str().unwrap_or_default();
         let operation = value["operation_id"].as_str().map(str::to_owned);
         if pending.kind == "media_ready" && self.readiness_request != Some(id) {
@@ -1015,12 +1819,13 @@ impl Worker {
             self.mode = mode;
             self.hello = true;
             {
-                let mut s = self.snapshot.lock();
-                s.conversation_mode = self.mode;
-                s.core_applicable = Some(mode == Some(ConversationMode::Dcs));
-                s.service_ready = true;
-                s.authorized = true;
-                s.recovery = "Connected; check devices, then Start".into();
+                update_snapshot(&self.snapshot, |s| {
+                    s.conversation_mode = self.mode;
+                    s.core_applicable = Some(mode == Some(ConversationMode::Dcs));
+                    s.service_ready = true;
+                    s.authorized = true;
+                    s.recovery = "Connected; check devices, then Start".into();
+                });
             }
             self.prepare_media();
         } else if pending.kind == "media_ready" {
@@ -1029,12 +1834,15 @@ impl Worker {
                 && pending.requested_ready == Some(true)
                 && self.media.as_ref().is_some_and(DeviceMedia::is_ready);
             if result != "ok" {
-                self.snapshot.lock().recovery = "Rio rejected media readiness".into();
+                update_snapshot(&self.snapshot, |s| {
+                    s.recovery = "Rio rejected media readiness".into()
+                });
             } else if self.ready_sent {
-                let mut snapshot = self.snapshot.lock();
-                snapshot.input_ready = true;
-                snapshot.output_ready = true;
-                snapshot.recovery = "Rio media ready; Start is available".into();
+                update_snapshot(&self.snapshot, |snapshot| {
+                    snapshot.input_ready = true;
+                    snapshot.output_ready = true;
+                    snapshot.recovery = "Rio media ready; Start is available".into();
+                });
             }
         } else if pending.kind == "start" && result == "ok" && !self.end_fenced {
             if let Some(op) = operation.clone() {
@@ -1046,16 +1854,20 @@ impl Worker {
                     self.operation = Some(op);
                     self.retired_outputs.clear();
                     self.next_utterance = 0;
-                    let mut s = self.snapshot.lock();
-                    let Some(generation) = s.operation_generation.checked_add(1) else {
-                        drop(s);
+                    let changed = update_snapshot(&self.snapshot, |s| {
+                        let Some(generation) = s.operation_generation.checked_add(1) else {
+                            return false;
+                        };
+                        s.operation_generation = generation;
+                        s.operation_active = true;
+                        s.provider_ready = true;
+                        s.recovery = "Voice operation ready".into();
+                        true
+                    });
+                    if !changed {
                         self.disconnect("operation generations exhausted");
                         return;
-                    };
-                    s.operation_generation = generation;
-                    s.operation_active = true;
-                    s.provider_ready = true;
-                    s.recovery = "Voice operation ready".into();
+                    }
                 } else {
                     self.local_end();
                     self.disconnect("device owner cannot begin voice operation");
@@ -1089,6 +1901,10 @@ impl Worker {
                         }
                         m.admit(&op, &utterance.to_string()).is_ok()
                     }) {
+                        #[cfg(test)]
+                        {
+                            self.owned.lock().capture_admissions += 1;
+                        }
                         #[cfg(all(test, target_os = "macos"))]
                         {
                             self.live_metrics = LiveMetrics::default();
@@ -1100,7 +1916,7 @@ impl Worker {
                             next: 0,
                         });
                         self.held_since = Some(Instant::now());
-                        self.snapshot.lock().ptt_pressed = true;
+                        update_snapshot(&self.snapshot, |s| s.ptt_pressed = true);
                     } else {
                         self.abort_input("microphone admission failed");
                     }
@@ -1116,14 +1932,30 @@ impl Worker {
                 && self.operation.is_some()
                 && !self.end_fenced
             {
+                self.retire_releasing(true);
                 return;
             }
             if pending.empty_release
                 || result != "ok"
                 || operation.as_deref() != self.operation.as_deref()
             {
+                self.retire_releasing(false);
                 self.disconnect("Rio rejected the input release");
                 return;
+            }
+            self.retire_releasing(true);
+        } else if pending.kind == "input_abort" {
+            let matched = self
+                .owned
+                .lock()
+                .press
+                .as_ref()
+                .is_some_and(|record| record.abort_request == Some(id));
+            if matched {
+                let confirmed = result == "ok"
+                    && operation.as_deref() == self.operation.as_deref()
+                    && self.media.as_ref().is_some_and(DeviceMedia::is_ready);
+                self.retire_owned(OwnedEffectKind::Press, confirmed);
             }
         } else if pending.kind == "end" && result == "ok" {
             self.end_in_flight = false;
@@ -1148,16 +1980,48 @@ impl Worker {
             }
         } else if pending.kind == "end" {
             self.end_in_flight = false;
-            self.end_completed = true;
+            self.end_completed = false;
+        }
+        if pending.kind == "end" {
+            let confirmed = result == "ok";
+            self.retire_owned(OwnedEffectKind::Start, confirmed);
+            self.retire_owned(OwnedEffectKind::Press, confirmed);
+        }
+        if pending.kind == "start" || pending.kind == "ptt_press" {
+            let kind = if pending.kind == "start" {
+                OwnedEffectKind::Start
+            } else {
+                OwnedEffectKind::Press
+            };
+            let mut records = self.owned.lock();
+            let slot = records.slot(kind);
+            if let Some(record) = slot
+                .as_mut()
+                .filter(|record| result == "ok" && record.request == Some(id))
+            {
+                record.operation = self.operation.clone();
+            }
         }
         if result != "ok" && pending.kind != "hello" {
             let reason = value["reason"].as_str().unwrap_or("unknown");
-            self.snapshot.lock().recovery =
-                recovery_guidance(reason).unwrap_or_else(|| format!("Rio {result}: {reason}"));
+            update_snapshot(&self.snapshot, |s| {
+                s.recovery =
+                    recovery_guidance(reason).unwrap_or_else(|| format!("Rio {result}: {reason}"))
+            });
         }
         if let Some(reply) = pending.reply {
             let response = if result == "ok" {
-                Ok(self.snapshot.lock().clone())
+                let snapshot = self.snapshot.lock().clone();
+                let admitted = match pending.kind {
+                    "start" => snapshot.operation_active && self.operation == operation,
+                    "ptt_press" => snapshot.ptt_pressed,
+                    _ => true,
+                };
+                if scoped_admission && !admitted {
+                    Err(unavailable("owned effect was not admitted"))
+                } else {
+                    Ok(snapshot)
+                }
             } else {
                 let reason = value["reason"].as_str().unwrap_or("unknown");
                 Err(unavailable(
@@ -1169,8 +2033,8 @@ impl Worker {
     }
     fn prepare_media(&mut self) {
         let (input, output) = {
-            let s = self.snapshot.lock();
-            (s.selected_input.clone(), s.selected_output.clone())
+            let s = self.snapshot.lock().clone();
+            (s.selected_input, s.selected_output)
         };
         #[cfg(all(test, target_os = "macos"))]
         if input.as_deref() == Some("fixture mic") && output.as_deref() == Some("fixture speaker") {
@@ -1186,9 +2050,9 @@ impl Worker {
                         self.media = Some(media);
                         let _ = self.issue("media_ready", json!({"ready":true}), None);
                     }
-                    Err(error) => {
-                        self.snapshot.lock().recovery = format!("Device media unavailable: {error}")
-                    }
+                    Err(error) => update_snapshot(&self.snapshot, |s| {
+                        s.recovery = format!("Device media unavailable: {error}")
+                    }),
                 }
                 return;
             }
@@ -1200,14 +2064,18 @@ impl Worker {
                     let _ = self.issue("media_ready", json!({"ready":true}), None);
                 }
                 Err(error) => {
-                    self.snapshot.lock().recovery = if cfg!(target_os = "ios") {
-                        format!("Device media unavailable: {error}. Allow Microphone in iOS Settings, return foreground with a usable audio route, then explicitly Connect / Recover and Start")
-                    } else {
-                        format!("Device media unavailable: {error}")
-                    };
+                    update_snapshot(&self.snapshot, |s| {
+                        s.recovery = if cfg!(target_os = "ios") {
+                            format!("Device media unavailable: {error}. Allow Microphone in iOS Settings, return foreground with a usable audio route, then explicitly Connect / Recover and Start")
+                        } else {
+                            format!("Device media unavailable: {error}")
+                        }
+                    });
                 }
             },
-            _ => self.snapshot.lock().recovery = "Choose available input and output devices".into(),
+            _ => update_snapshot(&self.snapshot, |s| {
+                s.recovery = "Choose available input and output devices".into()
+            }),
         }
     }
     fn output_audio(&mut self, value: &Value) {
@@ -1452,7 +2320,7 @@ impl Worker {
                 return;
             }
         }
-        self.snapshot.lock().recovery = reason.into();
+        update_snapshot(&self.snapshot, |s| s.recovery = reason.into());
         self.revoke_readiness();
     }
     fn interrupt_output(&mut self) -> Result<(Option<i32>, u64), ()> {
@@ -1484,7 +2352,7 @@ impl Worker {
             return;
         };
         self.held_since = None;
-        self.snapshot.lock().ptt_pressed = false;
+        update_snapshot(&self.snapshot, |s| s.ptt_pressed = false);
         let Some(operation) = self.operation.clone() else {
             return;
         };
@@ -1539,6 +2407,7 @@ impl Worker {
             }
         }
         for _ in 0..32 {
+            self.process_owned_cleanup();
             if self.urgent_end.load(Ordering::Acquire) {
                 return;
             }
@@ -1603,12 +2472,121 @@ impl Worker {
             self.upload = None;
         }
     }
-    fn abort_input(&mut self, reason: &str) {
+    fn peer_aborted_input(&mut self, utterance: i32) {
+        let exact = self.owned.lock().press.as_ref().is_some_and(|record| {
+            record.operation.as_deref() == self.operation.as_deref()
+                && record.utterance == Some(utterance)
+        });
         self.pending_transcript = None;
+        self.pressed = None;
+        self.upload = None;
+        self.held_since = None;
+        self.desired_hold = false;
+        update_snapshot(&self.snapshot, |s| s.ptt_pressed = false);
+        let completions: Vec<_> = self
+            .pending
+            .iter()
+            .filter_map(|(id, pending)| {
+                (matches!(pending.kind, "ptt_press" | "ptt_release" | "input_abort")
+                    && pending.operation_id.as_deref() == self.operation.as_deref()
+                    && pending.utterance_id == Some(utterance))
+                .then_some(*id)
+            })
+            .collect();
+        for id in completions {
+            if self.press_pending == Some(id) {
+                self.press_pending = None;
+            }
+            if let Some(pending) = self.pending.remove(&id) {
+                if pending.sent {
+                    // Keep recent peer-confirmed IDs within the existing bounded map.
+                    // Evicted replies retain the ordinary unmatched-reply behavior.
+                    if self
+                        .retired_requests
+                        .values()
+                        .filter(|entry| entry.peer_confirmed)
+                        .count()
+                        >= MAX_CONTROL
+                    {
+                        if let Some(oldest) = self
+                            .retired_requests
+                            .iter()
+                            .filter_map(|(id, entry)| entry.peer_confirmed.then_some(*id))
+                            .min()
+                        {
+                            self.retired_requests.remove(&oldest);
+                        }
+                    }
+                    self.retired_requests.insert(
+                        id,
+                        RetiredRequest {
+                            peer_confirmed: true,
+                            kind: pending.kind,
+                            deadline: pending.deadline,
+                            operation_id: pending.operation_id,
+                        },
+                    );
+                } else {
+                    self.writer.retain(|line| line.request_id != Some(id));
+                }
+                if let Some(reply) = pending.reply {
+                    let _ = reply.send(Err(unavailable("Rio retired input")));
+                }
+            }
+        }
+        self.control_bytes = self
+            .writer
+            .iter()
+            .filter(|line| !line.media)
+            .map(|line| line.bytes.len() - line.sent)
+            .sum();
+        let partial_media = self.writer.iter().any(|line| line.media && line.sent > 0);
+        self.writer.retain(|line| !line.media || line.sent > 0);
+        self.media_bytes = self
+            .writer
+            .iter()
+            .filter(|line| line.media)
+            .map(|line| line.bytes.len() - line.sent)
+            .sum();
+        let local_cleanup = match (self.media.as_mut(), self.operation.as_deref()) {
+            (Some(media), Some(operation)) if media.is_capturing() => {
+                media.release(operation, &utterance.to_string()).is_ok() && media.is_ready()
+            }
+            (Some(media), _) => media.is_ready(),
+            _ => false,
+        };
+        if partial_media {
+            self.disconnect("input retired during partial wire frame");
+            return;
+        }
+        if exact {
+            self.retire_owned(OwnedEffectKind::Press, local_cleanup);
+        }
+        if !local_cleanup {
+            self.revoke_readiness();
+        }
+        update_snapshot(&self.snapshot, |s| s.recovery = "Rio retired input".into());
+    }
+    fn abort_input(&mut self, reason: &str) {
         let utterance = self
             .pressed
-            .take()
             .or_else(|| self.upload.as_ref().map(|u| u.utterance));
+        let owned = self.owned.lock().press.as_ref().is_some_and(|record| {
+            record.operation.is_some()
+                && record.operation.as_deref() == self.operation.as_deref()
+                && utterance.is_some()
+                && record.utterance == utterance
+        });
+        if owned {
+            let mut records = self.owned.lock();
+            if let Some(record) = records.press.as_mut() {
+                if !matches!(record.phase, OwnedPhase::Failed { .. }) {
+                    record.phase = OwnedPhase::Ending;
+                }
+            }
+        }
+        self.pending_transcript = None;
+        self.pressed = None;
         self.upload = None;
         let partial_media = self.writer.iter().any(|line| line.media && line.sent > 0);
         self.writer.retain(|line| !line.media || line.sent > 0);
@@ -1620,7 +2598,7 @@ impl Worker {
             .sum();
         self.held_since = None;
         self.desired_hold = false;
-        self.snapshot.lock().ptt_pressed = false;
+        update_snapshot(&self.snapshot, |s| s.ptt_pressed = false);
         if let Some(media) = self.media.as_mut() {
             media.end();
         }
@@ -1628,27 +2606,90 @@ impl Worker {
             self.disconnect("input retired during partial wire frame");
             return;
         }
+        let media_ready = self.media.as_ref().is_some_and(DeviceMedia::is_ready);
         if let (Some(operation), Some(utterance)) = (self.operation.clone(), utterance) {
-            let _ = self.issue(
+            let result = self.issue(
                 "input_abort",
                 json!({"operation_id":operation,"utterance_id":utterance}),
                 None,
             );
+            if let Ok(id) = result {
+                if let Some(record) = self.owned.lock().press.as_mut().filter(|record| {
+                    record.operation.as_deref() == Some(operation.as_str())
+                        && record.utterance == Some(utterance)
+                }) {
+                    record.abort_request = Some(id);
+                }
+                if owned && !media_ready {
+                    self.retire_owned(OwnedEffectKind::Press, false);
+                }
+            } else if owned {
+                self.retire_owned(OwnedEffectKind::Press, false);
+            }
+        } else if owned {
+            self.retire_owned(OwnedEffectKind::Press, media_ready);
         }
-        self.snapshot.lock().recovery = reason.into();
+        update_snapshot(&self.snapshot, |s| s.recovery = reason.into());
         self.revoke_readiness();
     }
     fn local_end(&mut self) -> bool {
+        let available = self.local_end_inner();
+        self.retire_owned(OwnedEffectKind::Start, available);
+        let awaiting_abort_retirement = self.owned.lock().press.as_ref().is_some_and(|record| {
+            record.abort_request.is_some() && matches!(record.phase, OwnedPhase::Ending)
+        });
+        if !awaiting_abort_retirement || !available {
+            self.retire_owned(OwnedEffectKind::Press, available);
+        }
+        available
+    }
+    fn prepare_end(&mut self) -> bool {
+        {
+            let mut records = self.owned.lock();
+            for kind in [OwnedEffectKind::Start, OwnedEffectKind::Press] {
+                if let Some(record) = records.slot(kind).as_mut() {
+                    if !matches!(record.phase, OwnedPhase::Failed { .. }) {
+                        record.phase = OwnedPhase::Ending;
+                    }
+                }
+            }
+        }
+        #[cfg(test)]
+        let ending_gate = { self.owned.lock().ending_gate.take() };
+        #[cfg(test)]
+        if let Some((entered, resume)) = ending_gate {
+            let _ = entered.send(());
+            let _ = resume.recv();
+        }
+        let available = self.local_end_inner();
+        if !available {
+            self.retire_owned(OwnedEffectKind::Start, false);
+            self.retire_owned(OwnedEffectKind::Press, false);
+        }
+        available
+    }
+    fn local_end_inner(&mut self) -> bool {
         self.readiness_request = None;
-        let mut media_available = true;
+        let mut cleanup_confirmed = true;
         if let Some(media) = self.media.as_mut() {
             media.end();
-            media_available = media.is_ready();
-            if !media_available {
+            let reusable = media.is_ready();
+            let synchronously_stopped = cfg!(target_os = "ios");
+            #[cfg(test)]
+            let (reusable, synchronously_stopped) = if self.owned.lock().stopped_but_unavailable {
+                (false, true)
+            } else {
+                (reusable, synchronously_stopped)
+            };
+            // Swift End has joined the native stop even when the old handle
+            // remains unavailable. Readiness still controls new admission.
+            cleanup_confirmed = synchronously_stopped || reusable;
+            if !reusable {
                 self.ready_sent = false;
-                let mut snapshot = self.snapshot.lock();
-                snapshot.input_ready = false;
-                snapshot.output_ready = false;
+                update_snapshot(&self.snapshot, |snapshot| {
+                    snapshot.input_ready = false;
+                    snapshot.output_ready = false;
+                });
             }
         }
         self.pending_transcript = None;
@@ -1683,6 +2724,7 @@ impl Worker {
                 self.retired_requests.insert(
                     id,
                     RetiredRequest {
+                        peer_confirmed: false,
                         kind: pending.kind,
                         deadline: pending.deadline,
                         operation_id: pending.operation_id,
@@ -1693,64 +2735,65 @@ impl Worker {
                 let _ = reply.send(Err(unavailable("operation ended")));
             }
         }
-        let mut s = self.snapshot.lock();
-        s.operation_active = false;
-        s.ptt_pressed = false;
-        s.provider_ready = false;
-        // Readiness loss includes intentional lifecycle retirement. It does not
-        // diagnose failed cleanup or replace the caller's causal disconnect.
-        media_available
+        update_snapshot(&self.snapshot, |s| {
+            s.operation_active = false;
+            s.ptt_pressed = false;
+            s.provider_ready = false;
+        });
+        cleanup_confirmed
     }
     fn revoke_readiness(&mut self) {
         self.ready_sent = false;
         self.readiness_request = None;
         {
-            let mut s = self.snapshot.lock();
-            s.input_ready = false;
-            s.output_ready = false;
+            update_snapshot(&self.snapshot, |s| {
+                s.input_ready = false;
+                s.output_ready = false;
+            });
         }
         if self.hello {
             let _ = self.issue("media_ready", json!({"ready":false}), None);
         }
     }
     fn outcomes(&mut self, records: &[Value]) {
-        let mut s = self.snapshot.lock();
-        for record in records {
-            let op = record["operation_id"].as_str();
-            if op != self.operation.as_deref() && op != self.ended_operation.as_deref() {
-                continue;
+        update_snapshot(&self.snapshot, |s| {
+            for record in records {
+                let op = record["operation_id"].as_str();
+                if op != self.operation.as_deref() && op != self.ended_operation.as_deref() {
+                    continue;
+                }
+                let entry = format!(
+                    "{} {} {}: {}",
+                    record["trace_id"].as_str().unwrap_or_default(),
+                    record["result"].as_str().unwrap_or_default(),
+                    record["intent_id"].as_str().unwrap_or_default(),
+                    record["reason"].as_str().unwrap_or_default()
+                );
+                if !s.observed_actions.contains(&entry) {
+                    s.observed_actions.push(entry.chars().take(4096).collect());
+                }
             }
-            let entry = format!(
-                "{} {} {}: {}",
-                record["trace_id"].as_str().unwrap_or_default(),
-                record["result"].as_str().unwrap_or_default(),
-                record["intent_id"].as_str().unwrap_or_default(),
-                record["reason"].as_str().unwrap_or_default()
-            );
-            if !s.observed_actions.contains(&entry) {
-                s.observed_actions.push(entry.chars().take(4096).collect());
+            while s.observed_actions.len() > 128 {
+                s.observed_actions.remove(0);
             }
-        }
-        while s.observed_actions.len() > 128 {
-            s.observed_actions.remove(0);
-        }
+        });
     }
     fn check_deadlines(&mut self) {
         if self.decoder.is_none() {
             return;
         }
         if self.last_received.elapsed() >= SILENCE {
-            self.disconnect("Rio heartbeat timed out");
+            self.disconnect_after_deadline("Rio heartbeat timed out");
             return;
         }
         if !self.writer.is_empty() && self.last_write_progress.elapsed() >= SILENCE {
-            self.disconnect("Rio writer blocked");
+            self.disconnect_after_deadline("Rio writer blocked");
             return;
         }
         if self.end_writer_since.is_some_and(|since| {
             !self.writer.is_empty() && since.elapsed() >= Duration::from_millis(500)
         }) {
-            self.disconnect("End could not clear the socket writer promptly");
+            self.disconnect_after_deadline("End could not clear the socket writer promptly");
             return;
         }
         if let Some(kind) = self
@@ -1759,36 +2802,56 @@ impl Worker {
             .find(|p| p.deadline <= Instant::now())
             .map(|p| p.kind)
         {
-            self.disconnect(&format!("Rio {kind} deadline expired"));
+            self.disconnect_after_deadline(&format!("Rio {kind} deadline expired"));
             return;
         }
         if self
             .retired_requests
             .values()
-            .any(|retired| retired.deadline <= Instant::now())
+            .any(|retired| !retired.peer_confirmed && retired.deadline <= Instant::now())
         {
-            self.disconnect("Rio retired completion deadline expired");
+            self.disconnect_after_deadline("Rio retired completion deadline expired");
         }
     }
     fn disconnect(&mut self, reason: &str) {
+        self.disconnect_inner(reason, false);
+    }
+
+    fn disconnect_after_deadline(&mut self, reason: &str) {
+        self.disconnect_inner(reason, true);
+    }
+
+    fn disconnect_inner(&mut self, reason: &str, deadline_expired: bool) {
         #[cfg(target_os = "ios")]
         self.stopped.store(true, Ordering::Release);
         // Revoke the public attachment projection before cleanup or socket loss.
         {
-            let mut s = self.snapshot.lock();
-            s.service_ready = false;
-            s.authorized = false;
-            s.provider_ready = false;
-            s.core_ready = false;
-            s.conversation_mode = None;
-            s.core_applicable = None;
-            s.input_ready = false;
-            s.output_ready = false;
-            s.recovery = reason.into();
+            update_snapshot(&self.snapshot, |s| {
+                s.service_ready = false;
+                s.authorized = false;
+                s.provider_ready = false;
+                s.core_ready = false;
+                s.conversation_mode = None;
+                s.core_applicable = None;
+                s.input_ready = false;
+                s.output_ready = false;
+                s.recovery = reason.into();
+                s.operation_active = false;
+                s.ptt_pressed = false;
+                s.transcript.clear();
+                s.observed_actions.clear();
+            });
         }
         self.hello = false;
         self.mode = None;
-        self.local_end();
+        let cleanup_confirmed = self.local_end_inner();
+        #[cfg(all(test, unix))]
+        let retirement_gate = { self.owned.lock().retirement_gate.take() };
+        #[cfg(all(test, unix))]
+        if let Some((entered, resume)) = retirement_gate {
+            let _ = entered.send(self.socket.is_some());
+            let _ = resume.recv();
+        }
         #[cfg(unix)]
         {
             self.socket = None;
@@ -1797,6 +2860,15 @@ impl Worker {
             let _had_partial_line = decoder.buffered_bytes() != 0;
             let _ = decoder.finish();
         }
+        // iOS End synchronously stops the Swift owner. A backgrounded or
+        // interrupted owner stays unavailable even after that stop, so drop
+        // the handle before confirming transport retirement. macOS retains
+        // the existing quarantine when local cleanup cannot be established.
+        if cleanup_confirmed {
+            self.media = None;
+        }
+        self.finish_owned(OwnedEffectKind::Start, cleanup_confirmed, deadline_expired);
+        self.finish_owned(OwnedEffectKind::Press, cleanup_confirmed, deadline_expired);
         self.ready_sent = false;
         self.readiness_request = None;
         self.end_in_flight = false;
@@ -1805,9 +2877,6 @@ impl Worker {
         self.retired_requests.clear();
         self.next_request = 0;
         self.next_utterance = 0;
-        if self.media.as_ref().is_some_and(DeviceMedia::is_ready) {
-            self.media = None;
-        }
         self.writer.clear();
         self.end_writer_since = None;
         self.media_bytes = 0;
@@ -1817,11 +2886,15 @@ impl Worker {
                 let _ = reply.send(Err(unavailable(reason)));
             }
         }
-        let mut s = self.snapshot.lock();
-        s.recovery = reason.into();
-        s.transcript.clear();
-        s.observed_actions.clear();
+        update_snapshot(&self.snapshot, |s| s.recovery = reason.into());
         self.next_attach = Instant::now() + Duration::from_secs(1);
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.retire_owned(OwnedEffectKind::Start, false);
+        self.retire_owned(OwnedEffectKind::Press, false);
     }
 }
 
@@ -2016,14 +3089,19 @@ mod tests {
         let (tx, _rx) = mpsc::sync_channel(1);
         let (end_tx, _end_rx) = mpsc::sync_channel(1);
         let (release, held) = mpsc::channel();
-        let join = thread::spawn(move || held.recv().unwrap());
+        let join = thread::spawn(move || {
+            held.recv().unwrap();
+            true
+        });
         let transport = ClientTransport {
             tx,
             end_tx,
             urgent_end: Arc::new(AtomicBool::new(false)),
             stopped: Arc::new(AtomicBool::new(true)),
             join: Mutex::new(Some(join)),
+            cleanup_failed: Arc::new(AtomicBool::new(false)),
             snapshot: snapshot(Path::new("unused-test-endpoint")),
+            owned: Arc::new(Mutex::new(OwnedEffects::default())),
         };
         assert!(
             transport.end_finished().is_none(),
@@ -2040,25 +3118,71 @@ mod tests {
     }
 
     #[test]
-    fn panicked_worker_cleanup_failure_survives_repeated_end() {
+    fn failed_device_cleanup_does_not_confirm_worker_retirement() {
+        let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
         let state = snapshot(Path::new("unused-test-endpoint"));
-        let transport = ClientTransport::finished_for_test(state);
-        transport.stop(); // Reap the actual normal worker before the failure fixture.
-        let join = thread::spawn(|| panic!("controlled worker join failure"));
+        let (tx, rx) = mpsc::sync_channel(1);
+        let (end_tx, end_rx) = mpsc::sync_channel(1);
+        let urgent_end = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::new(AtomicBool::new(true));
+        let mut worker = Worker::new(
+            PathBuf::new(),
+            state.clone(),
+            rx,
+            end_rx,
+            urgent_end.clone(),
+            stopped.clone(),
+        );
+        let mut media = DeviceMedia::test_idle();
+        media.new_operation(OP).unwrap();
+        media.begin_output_test(OP, "1", 48_000).unwrap();
+        media.test_fail_output_cleanup();
+        worker.media = Some(media);
+        worker.operation = Some(OP.into());
+        let failure = Arc::new(AtomicBool::new(false));
+        let worker_failure = failure.clone();
+        let (release, held) = mpsc::channel();
+        let join = thread::spawn(move || {
+            run_owned(&mut worker, &worker_failure, || {
+                held.recv().unwrap();
+            })
+        });
+        let transport = ClientTransport {
+            tx,
+            end_tx,
+            urgent_end,
+            stopped,
+            join: Mutex::new(Some(join)),
+            cleanup_failed: failure,
+            snapshot: state,
+            owned: Arc::new(Mutex::new(OwnedEffects::default())),
+        };
         let deadline = Instant::now() + Duration::from_secs(3);
-        while !join.is_finished() {
+        while !transport.cleanup_failed.load(Ordering::Acquire) {
             assert!(Instant::now() < deadline);
             thread::yield_now();
         }
-        *transport.join.lock() = Some(join);
-        let ended = transport
-            .end_finished()
-            .expect("failed worker must have finished cleanup");
-        assert_eq!(ended.recovery, "Native client worker cleanup failed");
-        assert!(!ended.input_ready && !ended.output_ready && !ended.operation_active);
-        let again = transport.end_finished().unwrap();
-        assert_eq!(again.recovery, ended.recovery);
-        assert!(transport.cleanup_complete());
+        let (reply, _) = oneshot::channel();
+        assert!(
+            transport.send(Command::Start(reply)).is_err(),
+            "quarantined worker cannot accept commands"
+        );
+        transport.stop();
+        assert!(
+            !transport.cleanup_complete(),
+            "failed device cleanup cannot confirm retirement"
+        );
+        assert!(
+            transport.join.lock().is_some(),
+            "failed owner must remain on its thread"
+        );
+        assert_eq!(
+            transport.snapshot().recovery,
+            "Native client worker cleanup failed"
+        );
+        release.send(()).unwrap();
+        transport.stop();
+        assert!(!transport.cleanup_complete());
     }
 
     #[test]
@@ -2071,7 +3195,9 @@ mod tests {
             urgent_end: Arc::new(AtomicBool::new(false)),
             stopped: Arc::new(AtomicBool::new(false)),
             join: Mutex::new(None),
+            cleanup_failed: Arc::new(AtomicBool::new(false)),
             snapshot: snapshot(Path::new("unused-test-endpoint")),
+            owned: Arc::new(Mutex::new(OwnedEffects::default())),
         };
         let start = || Command::Start(oneshot::channel().0);
         transport.send(start()).unwrap();
@@ -2327,6 +3453,1956 @@ mod tests {
         assert_eq!(state.lock().conversation_mode, None);
         assert!(!state.lock().ptt_pressed);
         transport.stop();
+    }
+
+    // Publication inventory: hello/readiness and outcomes via actual peers;
+    // status and media fault/recovery via Worker; cleanup via join failure.
+    #[test]
+    fn owned_cleanup_before_begin_retires_reservation() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (mut worker, _peer) = transcript_worker();
+        let (reserve, token) = oneshot::channel();
+        worker.command(Command::OwnedReserve(OwnedEffectKind::Press, reserve));
+        let token = token.blocking_recv().unwrap().unwrap();
+        let (cleanup, done) = oneshot::channel();
+        worker.owned.lock().find(&token).unwrap().cleanup = Some(cleanup);
+        worker.process_owned_cleanup();
+        assert!(done.blocking_recv().unwrap().is_ok());
+        let (begin, result) = oneshot::channel();
+        worker.command(Command::OwnedBegin(token, begin));
+        assert!(result.blocking_recv().unwrap().is_err());
+        assert!(worker.press_pending.is_none());
+        assert!(!worker.desired_hold);
+    }
+
+    #[test]
+    fn cleanup_ingress_before_begin_claim_prevents_dispatch() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let state = snapshot(Path::new("tcp-ingress-race"));
+        let transport = Arc::new(ClientTransport::spawn(
+            Endpoint::Tcp(listener.local_addr().unwrap()),
+            state.clone(),
+        ));
+        let (socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut peer = BufReader::new(socket);
+        let hello = read(&mut peer, "hello");
+        send(
+            &mut peer,
+            json!({"type":"hello_reply","version":2,"mode":"general","request_id":hello["request_id"],"result":"ok","reason":"version_accepted"}),
+        );
+        let ready = read(&mut peer, "media_ready");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":ready["request_id"],"result":"ok","operation_id":null,"reason":"media_updated"}),
+        );
+        wait_ready(&state);
+        let (start, result) = oneshot::channel();
+        transport.send(Command::Start(start)).unwrap();
+        let start = read(&mut peer, "start");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":start["request_id"],"result":"ok","operation_id":OP,"reason":"operation_started"}),
+        );
+        assert!(result.blocking_recv().unwrap().is_ok());
+        let (reserve, result) = oneshot::channel();
+        transport
+            .send(Command::OwnedReserve(OwnedEffectKind::Press, reserve))
+            .unwrap();
+        let token = result.blocking_recv().unwrap().unwrap();
+        let (entered, waiting) = mpsc::channel();
+        let (resume, proceed) = mpsc::channel();
+        transport.owned.lock().begin_gate = Some((entered, proceed));
+        let (begin, result) = oneshot::channel();
+        transport
+            .send(Command::OwnedBegin(token.clone(), begin))
+            .unwrap();
+        waiting.recv_timeout(Duration::from_secs(3)).unwrap();
+        let (cleanup, done) = oneshot::channel();
+        transport.cleanup_owned(&token, cleanup);
+        resume.send(()).unwrap();
+        assert!(done.blocking_recv().unwrap().is_ok());
+        assert!(result.blocking_recv().unwrap().is_err());
+        let (inspect, media) = oneshot::channel();
+        transport.send(Command::InspectMedia(inspect)).unwrap();
+        let media = media.blocking_recv().unwrap();
+        assert_eq!(media["capturing"], false);
+        assert_eq!(media["desired_hold"], false);
+        peer.get_mut()
+            .set_read_timeout(Some(Duration::from_millis(150)))
+            .unwrap();
+        loop {
+            let mut line = String::new();
+            match peer.read_line(&mut line) {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    break
+                }
+                Ok(0) => panic!("peer closed before admission"),
+                Ok(_) => assert_eq!(
+                    serde_json::from_str::<Value>(&line).unwrap()["type"],
+                    "heartbeat"
+                ),
+                Err(error) => panic!("peer read failed: {error}"),
+            }
+        }
+        peer.get_mut()
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let (reserve, result) = oneshot::channel();
+        transport
+            .send(Command::OwnedReserve(OwnedEffectKind::Press, reserve))
+            .unwrap();
+        let token = result.blocking_recv().unwrap().unwrap();
+        let (begin, result) = oneshot::channel();
+        transport
+            .send(Command::OwnedBegin(token.clone(), begin))
+            .unwrap();
+        let press = read(&mut peer, "ptt_press");
+        let (entered, waiting) = mpsc::channel();
+        let (resume, proceed) = mpsc::channel();
+        transport.owned.lock().reply_gate = Some((entered, proceed));
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":press["request_id"],"result":"ok","operation_id":OP,"reason":"input_admitted"}),
+        );
+        waiting.recv_timeout(Duration::from_secs(3)).unwrap();
+        let (cleanup, done) = oneshot::channel();
+        transport.cleanup_owned(&token, cleanup);
+        resume.send(()).unwrap();
+        assert!(result.blocking_recv().unwrap().is_err());
+        let release = read(&mut peer, "ptt_release");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":release["request_id"],"result":"invalid","operation_id":null,"reason":"input_invalid"}),
+        );
+        assert!(done.blocking_recv().unwrap().is_ok());
+        let (inspect, media) = oneshot::channel();
+        transport.send(Command::InspectMedia(inspect)).unwrap();
+        let media = media.blocking_recv().unwrap();
+        assert_eq!(media["capturing"], false);
+        assert_eq!(transport.owned.lock().capture_admissions, 0);
+        // A cleanup call must return while the worker is paused after its claim.
+        for reply_claim in [false, true] {
+            let other = if reply_claim {
+                let (reserve, result) = oneshot::channel();
+                transport
+                    .send(Command::OwnedReserve(OwnedEffectKind::Start, reserve))
+                    .unwrap();
+                Some(result.blocking_recv().unwrap().unwrap())
+            } else {
+                None
+            };
+            let (reserve, result) = oneshot::channel();
+            transport
+                .send(Command::OwnedReserve(OwnedEffectKind::Press, reserve))
+                .unwrap();
+            let token = result.blocking_recv().unwrap().unwrap();
+            let (entered, waiting) = mpsc::channel();
+            let (resume, proceed) = mpsc::channel();
+            if reply_claim {
+                transport.owned.lock().claimed_reply_gate = Some((entered, proceed));
+            } else {
+                transport.owned.lock().claimed_begin_gate = Some((entered, proceed));
+            }
+            let (begin, result) = oneshot::channel();
+            transport
+                .send(Command::OwnedBegin(token.clone(), begin))
+                .unwrap();
+            let other_done = if reply_claim {
+                let press = read(&mut peer, "ptt_press");
+                let (pre_entered, pre_waiting) = mpsc::channel();
+                let (pre_resume, pre_proceed) = mpsc::channel();
+                transport.owned.lock().reply_gate = Some((pre_entered, pre_proceed));
+                send(
+                    &mut peer,
+                    json!({"type":"reply","request_id":press["request_id"],"result":"ok","operation_id":OP,"reason":"input_admitted"}),
+                );
+                pre_waiting.recv_timeout(Duration::from_secs(3)).unwrap();
+                let (cleanup, done) = oneshot::channel();
+                transport.cleanup_owned(other.as_ref().unwrap(), cleanup);
+                pre_resume.send(()).unwrap();
+                Some(done)
+            } else {
+                None
+            };
+            waiting.recv_timeout(Duration::from_secs(3)).unwrap();
+            let (cleanup, done) = oneshot::channel();
+            let (returned, observed) = mpsc::channel();
+            let sender = transport.clone();
+            let thread = thread::spawn(move || {
+                sender.cleanup_owned(&token, cleanup);
+                returned.send(()).unwrap();
+            });
+            let returned_before_resume = observed.recv_timeout(Duration::from_secs(1)).is_ok();
+            resume.send(()).unwrap();
+            thread.join().unwrap();
+            assert!(
+                returned_before_resume,
+                "cleanup ingress blocked behind worker work"
+            );
+            if reply_claim {
+                assert!(result.blocking_recv().unwrap().is_ok());
+                assert_eq!(transport.owned.lock().capture_admissions, 1);
+                let release = read(&mut peer, "ptt_release");
+                send(
+                    &mut peer,
+                    json!({"type":"reply","request_id":release["request_id"],"result":"invalid","operation_id":null,"reason":"input_invalid"}),
+                );
+            } else {
+                assert!(result.blocking_recv().unwrap().is_err());
+            }
+            assert!(done.blocking_recv().unwrap().is_ok());
+            if let Some(other_done) = other_done {
+                assert!(other_done.blocking_recv().unwrap().is_ok());
+            }
+        }
+        transport.stop();
+    }
+
+    #[test]
+    fn cleanup_wins_start_reply_claim_without_false_success() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let state = snapshot(Path::new("tcp-start-reply-race"));
+        let transport =
+            ClientTransport::spawn(Endpoint::Tcp(listener.local_addr().unwrap()), state.clone());
+        let (socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut peer = BufReader::new(socket);
+        let hello = read(&mut peer, "hello");
+        send(
+            &mut peer,
+            json!({"type":"hello_reply","version":2,"mode":"general","request_id":hello["request_id"],"result":"ok","reason":"version_accepted"}),
+        );
+        let ready = read(&mut peer, "media_ready");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":ready["request_id"],"result":"ok","operation_id":null,"reason":"media_updated"}),
+        );
+        wait_ready(&state);
+        let (reserve, result) = oneshot::channel();
+        transport
+            .send(Command::OwnedReserve(OwnedEffectKind::Start, reserve))
+            .unwrap();
+        let token = result.blocking_recv().unwrap().unwrap();
+        let (begin, result) = oneshot::channel();
+        transport
+            .send(Command::OwnedBegin(token.clone(), begin))
+            .unwrap();
+        let start = read(&mut peer, "start");
+        let (entered, waiting) = mpsc::channel();
+        let (resume, proceed) = mpsc::channel();
+        transport.owned.lock().reply_gate = Some((entered, proceed));
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":start["request_id"],"result":"ok","operation_id":OP,"reason":"operation_started"}),
+        );
+        waiting.recv_timeout(Duration::from_secs(3)).unwrap();
+        let (cleanup, done) = oneshot::channel();
+        transport.cleanup_owned(&token, cleanup);
+        resume.send(()).unwrap();
+        assert!(result.blocking_recv().unwrap().is_err());
+        let end = read(&mut peer, "end");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":end["request_id"],"result":"ok","operation_id":null,"reason":"operation_ended"}),
+        );
+        assert!(done.blocking_recv().unwrap().is_ok());
+        assert!(!state.lock().clone().operation_active);
+        transport.stop();
+    }
+
+    #[test]
+    fn worker_unwind_fails_owned_waiters_and_keeps_failure() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (mut worker, _peer) = transcript_worker();
+        let (reserve, token) = oneshot::channel();
+        worker.command(Command::OwnedReserve(OwnedEffectKind::Press, reserve));
+        let token = token.blocking_recv().unwrap().unwrap();
+        let (begin, begun) = oneshot::channel();
+        worker.command(Command::OwnedBegin(token.clone(), begin));
+        let (tx, _rx) = mpsc::sync_channel(1);
+        let (end_tx, _end_rx) = mpsc::sync_channel(1);
+        let transport = ClientTransport {
+            tx,
+            end_tx,
+            urgent_end: worker.urgent_end.clone(),
+            stopped: worker.stopped.clone(),
+            join: Mutex::new(None),
+            cleanup_failed: Arc::new(AtomicBool::new(false)),
+            snapshot: worker.snapshot.clone(),
+            owned: worker.owned.clone(),
+        };
+        let (cleanup, done) = oneshot::channel();
+        transport.cleanup_owned(&token, cleanup);
+        let thread = thread::spawn(move || {
+            let _worker = worker;
+            panic!("controlled worker unwind");
+        });
+        assert!(thread.join().is_err());
+        assert!(begun.blocking_recv().unwrap().is_err());
+        assert!(done.blocking_recv().unwrap().is_err());
+        let (again, result) = oneshot::channel();
+        transport.cleanup_owned(&token, again);
+        assert!(result.blocking_recv().unwrap().is_err());
+    }
+
+    #[test]
+    fn explicit_end_confirms_queued_owned_press_cleanup() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (mut worker, mut peer) = transcript_worker();
+        worker.write();
+        let _ = read(&mut peer, "start");
+        let (reserve, token) = oneshot::channel();
+        worker.command(Command::OwnedReserve(OwnedEffectKind::Press, reserve));
+        let token = token.blocking_recv().unwrap().unwrap();
+        let (begin, begun) = oneshot::channel();
+        worker.command(Command::OwnedBegin(token.clone(), begin));
+        worker.write();
+        let press = read(&mut peer, "ptt_press");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":press["request_id"],"result":"ok","operation_id":OP,"reason":"input_admitted"}),
+        );
+        worker.read();
+        worker.process_owned_cleanup();
+        assert!(begun.blocking_recv().unwrap().is_ok());
+        let (cleanup, mut done) = oneshot::channel();
+        worker.owned.lock().find(&token).unwrap().cleanup = Some(cleanup);
+        worker.command(Command::End(None));
+        assert!(matches!(
+            done.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        worker.write();
+        let end = read(&mut peer, "end");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":end["request_id"],"result":"ok","operation_id":null,"reason":"operation_ended"}),
+        );
+        worker.read();
+        assert!(done.blocking_recv().unwrap().is_ok());
+        assert!(!worker.snapshot.lock().clone().ptt_pressed);
+        assert!(worker.operation.is_none());
+    }
+
+    #[test]
+    fn simultaneous_owned_start_and_press_cleanup_share_confirmed_retirement() {
+        const NEXT: &str = "abcdef0123456789abcdef0123456789";
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (mut worker, mut peer) = transcript_worker();
+        worker.local_end();
+        let (reserve, start_token) = oneshot::channel();
+        worker.command(Command::OwnedReserve(OwnedEffectKind::Start, reserve));
+        let start_token = start_token.blocking_recv().unwrap().unwrap();
+        let (begin, begun) = oneshot::channel();
+        worker.command(Command::OwnedBegin(start_token.clone(), begin));
+        worker.write();
+        let start = read(&mut peer, "start");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":start["request_id"],"result":"ok","operation_id":NEXT,"reason":"operation_started"}),
+        );
+        worker.read();
+        worker.process_owned_cleanup();
+        assert!(begun.blocking_recv().unwrap().is_ok());
+        let (reserve, press_token) = oneshot::channel();
+        worker.command(Command::OwnedReserve(OwnedEffectKind::Press, reserve));
+        let press_token = press_token.blocking_recv().unwrap().unwrap();
+        let (begin, begun) = oneshot::channel();
+        worker.command(Command::OwnedBegin(press_token.clone(), begin));
+        worker.write();
+        let press = read(&mut peer, "ptt_press");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":press["request_id"],"result":"ok","operation_id":NEXT,"reason":"input_admitted"}),
+        );
+        worker.read();
+        worker.process_owned_cleanup();
+        assert!(begun.blocking_recv().unwrap().is_ok());
+        let (start_cleanup, start_done) = oneshot::channel();
+        let (press_cleanup, mut press_done) = oneshot::channel();
+        {
+            let mut records = worker.owned.lock();
+            records.find(&start_token).unwrap().cleanup = Some(start_cleanup);
+            records.find(&press_token).unwrap().cleanup = Some(press_cleanup);
+        }
+        worker.process_owned_cleanup();
+        assert!(matches!(
+            press_done.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        worker.write();
+        let end = read(&mut peer, "end");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":end["request_id"],"result":"ok","operation_id":null,"reason":"operation_ended"}),
+        );
+        worker.read();
+        assert!(press_done.blocking_recv().unwrap().is_ok());
+        worker.process_owned_cleanup();
+        assert!(start_done.blocking_recv().unwrap().is_ok());
+    }
+
+    #[test]
+    fn owned_cleanup_admission_is_independent_of_full_command_queue() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (mut worker, _peer) = transcript_worker();
+        let (reserve, token) = oneshot::channel();
+        worker.command(Command::OwnedReserve(OwnedEffectKind::Press, reserve));
+        let token = token.blocking_recv().unwrap().unwrap();
+        let (tx, _rx) = mpsc::sync_channel(1);
+        let (end_tx, _end_rx) = mpsc::sync_channel(1);
+        tx.try_send(Command::Stop).unwrap();
+        let transport = ClientTransport {
+            tx,
+            end_tx,
+            urgent_end: Arc::new(AtomicBool::new(false)),
+            stopped: Arc::new(AtomicBool::new(false)),
+            join: Mutex::new(None),
+            cleanup_failed: Arc::new(AtomicBool::new(false)),
+            snapshot: worker.snapshot.clone(),
+            owned: worker.owned.clone(),
+        };
+        assert!(transport.send(Command::Stop).is_err());
+        let (cleanup, done) = oneshot::channel();
+        transport.cleanup_owned(&token, cleanup);
+        worker.process_owned_cleanup();
+        assert!(done.blocking_recv().unwrap().is_ok());
+    }
+
+    #[test]
+    fn owned_cleanup_reports_unconfirmed_physical_retirement() {
+        const NEXT: &str = "abcdef0123456789abcdef0123456789";
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (mut worker, _peer) = transcript_worker();
+        worker.local_end();
+        let (reserve, token) = oneshot::channel();
+        worker.command(Command::OwnedReserve(OwnedEffectKind::Start, reserve));
+        let token = token.blocking_recv().unwrap().unwrap();
+        let (begin, result) = oneshot::channel();
+        worker.command(Command::OwnedBegin(token.clone(), begin));
+        let id = worker.next_request;
+        worker.reply(json!({"type":"reply","request_id":id,"result":"ok","operation_id":NEXT,"reason":"operation_started"}));
+        worker.process_owned_cleanup();
+        assert!(result.blocking_recv().unwrap().is_ok());
+        worker
+            .media
+            .as_mut()
+            .unwrap()
+            .begin_output_test(NEXT, "1", 48_000)
+            .unwrap();
+        worker.media.as_mut().unwrap().test_fail_output_cleanup();
+        let (cleanup, done) = oneshot::channel();
+        worker.owned.lock().find(&token).unwrap().cleanup = Some(cleanup);
+        worker.process_owned_cleanup();
+        worker.process_owned_cleanup();
+        assert!(done.blocking_recv().unwrap().is_err());
+        assert!(worker.media.is_some());
+        assert!(!worker.media.as_ref().unwrap().is_ready());
+        assert!(matches!(
+            worker.owned.lock().find(&token).unwrap().phase,
+            OwnedPhase::Failed { .. }
+        ));
+        let (again, result) = oneshot::channel();
+        let (tx, _rx) = mpsc::sync_channel(1);
+        let (end_tx, _end_rx) = mpsc::sync_channel(1);
+        let transport = ClientTransport {
+            tx,
+            end_tx,
+            urgent_end: worker.urgent_end.clone(),
+            stopped: worker.stopped.clone(),
+            join: Mutex::new(None),
+            cleanup_failed: Arc::new(AtomicBool::new(false)),
+            snapshot: worker.snapshot.clone(),
+            owned: worker.owned.clone(),
+        };
+        transport.cleanup_owned(&token, again);
+        assert!(result.blocking_recv().unwrap().is_err());
+    }
+
+    #[test]
+    fn pending_owned_cleanup_cannot_escape_quarantined_worker() {
+        const NEXT: &str = "abcdef0123456789abcdef0123456789";
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (mut worker, mut peer) = transcript_worker();
+        worker.local_end();
+        let (reserve, token) = oneshot::channel();
+        worker.command(Command::OwnedReserve(OwnedEffectKind::Start, reserve));
+        let token = token.blocking_recv().unwrap().unwrap();
+        let (begin, result) = oneshot::channel();
+        worker.command(Command::OwnedBegin(token.clone(), begin));
+        worker.write();
+        let start = read(&mut peer, "start");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":start["request_id"],"result":"ok","operation_id":NEXT,"reason":"operation_started"}),
+        );
+        worker.read();
+        worker.process_owned_cleanup();
+        assert!(result.blocking_recv().unwrap().is_ok());
+        worker
+            .media
+            .as_mut()
+            .unwrap()
+            .begin_output_test(NEXT, "1", 48_000)
+            .unwrap();
+        worker.media.as_mut().unwrap().test_fail_output_cleanup();
+        let (tx, _rx) = mpsc::sync_channel(1);
+        let (end_tx, _end_rx) = mpsc::sync_channel(1);
+        let failure = Arc::new(AtomicBool::new(false));
+        let stopped = worker.stopped.clone();
+        let transport = ClientTransport {
+            tx,
+            end_tx,
+            urgent_end: worker.urgent_end.clone(),
+            stopped: stopped.clone(),
+            join: Mutex::new(None),
+            cleanup_failed: failure.clone(),
+            snapshot: worker.snapshot.clone(),
+            owned: worker.owned.clone(),
+        };
+        let (cleanup, done) = oneshot::channel();
+        transport.cleanup_owned(&token, cleanup);
+        assert!(transport
+            .owned
+            .lock()
+            .find(&token)
+            .unwrap()
+            .cleanup
+            .is_some());
+        stopped.store(true, Ordering::Release);
+        let (release, held) = mpsc::channel();
+        let worker_failure = failure.clone();
+        let join = thread::spawn(move || {
+            run_owned(&mut worker, &worker_failure, || {
+                held.recv().unwrap();
+            })
+        });
+        *transport.join.lock() = Some(join);
+        assert!(done.blocking_recv().unwrap().is_err());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !failure.load(Ordering::Acquire) {
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+        assert!(!transport.cleanup_complete());
+        assert!(transport.join.lock().is_some());
+        let (start, _) = oneshot::channel();
+        assert!(transport.send(Command::Start(start)).is_err());
+        release.send(()).unwrap();
+        transport.stop();
+    }
+
+    #[test]
+    fn owned_begin_cannot_adopt_an_existing_operation() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (mut worker, _peer) = transcript_worker();
+        let (reserve, token) = oneshot::channel();
+        worker.command(Command::OwnedReserve(OwnedEffectKind::Start, reserve));
+        let token = token.blocking_recv().unwrap().unwrap();
+        let (begin, result) = oneshot::channel();
+        worker.command(Command::OwnedBegin(token, begin));
+        assert!(result.blocking_recv().unwrap().is_err());
+        assert_eq!(worker.operation.as_deref(), Some(OP));
+        assert!(worker.snapshot.lock().clone().operation_active);
+    }
+
+    fn settled_owned_start_cleanup(rejected: bool) {
+        const NEXT: &str = "abcdef0123456789abcdef0123456789";
+        let (mut worker, mut peer) = transcript_worker();
+        worker.local_end();
+        let (reserve, token) = oneshot::channel();
+        worker.command(Command::OwnedReserve(OwnedEffectKind::Start, reserve));
+        let token = token.blocking_recv().unwrap().unwrap();
+        let (begin, result) = oneshot::channel();
+        worker.command(Command::OwnedBegin(token.clone(), begin));
+        worker.write();
+        let start = read(&mut peer, "start");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":start["request_id"],"result":"ok","operation_id":NEXT,"reason":"operation_started"}),
+        );
+        worker.read();
+        worker.process_owned_cleanup();
+        assert!(result.blocking_recv().unwrap().is_ok());
+        let (duplicate, duplicate_result) = oneshot::channel();
+        worker.command(Command::OwnedBegin(token.clone(), duplicate));
+        assert!(duplicate_result.blocking_recv().unwrap().is_err());
+        let (cleanup, mut done) = oneshot::channel();
+        worker.owned.lock().find(&token).unwrap().cleanup = Some(cleanup);
+        worker.process_owned_cleanup();
+        worker.write();
+        let end = read(&mut peer, "end");
+        assert_eq!(end["operation_id"], NEXT);
+        assert!(matches!(
+            done.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":end["request_id"],"result":if rejected { "not_ready" } else { "ok" },"operation_id":null,"reason":if rejected { "cleanup_unconfirmed" } else { "operation_ended" }}),
+        );
+        worker.read();
+        worker.process_owned_cleanup();
+        assert_eq!(done.blocking_recv().unwrap().is_err(), rejected);
+        if rejected {
+            assert!(matches!(
+                worker.owned.lock().find(&token).unwrap().phase,
+                OwnedPhase::Failed { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn settled_owned_start_waits_for_exact_end_confirmation() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        settled_owned_start_cleanup(false);
+        settled_owned_start_cleanup(true);
+    }
+
+    fn queued_owned_rotation(kind: OwnedEffectKind, settled: bool, after_auth: bool) {
+        const NEXT: &str = "abcdef0123456789abcdef0123456789";
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let state = snapshot(Path::new("tcp-owned-rotation"));
+        let transport =
+            ClientTransport::spawn(Endpoint::Tcp(listener.local_addr().unwrap()), state.clone());
+        let (socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut peer = BufReader::new(socket);
+        let hello = read(&mut peer, "hello");
+        send(
+            &mut peer,
+            json!({"type":"hello_reply","version":2,"mode":"general","request_id":hello["request_id"],"result":"ok","reason":"version_accepted"}),
+        );
+        let ready = read(&mut peer, "media_ready");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":ready["request_id"],"result":"ok","operation_id":null,"reason":"media_updated"}),
+        );
+        wait_ready(&state);
+        if kind == OwnedEffectKind::Press {
+            let (start, result) = oneshot::channel();
+            transport.send(Command::Start(start)).unwrap();
+            let request = read(&mut peer, "start");
+            send(
+                &mut peer,
+                json!({"type":"reply","request_id":request["request_id"],"result":"ok","operation_id":OP,"reason":"operation_started"}),
+            );
+            assert!(result.blocking_recv().unwrap().is_ok());
+        }
+        let (reserve, token) = oneshot::channel();
+        transport
+            .send(Command::OwnedReserve(kind, reserve))
+            .unwrap();
+        let token = token.blocking_recv().unwrap().unwrap();
+        let (begin, result) = oneshot::channel();
+        transport
+            .send(Command::OwnedBegin(token.clone(), begin))
+            .unwrap();
+        let request = read(
+            &mut peer,
+            if kind == OwnedEffectKind::Start {
+                "start"
+            } else {
+                "ptt_press"
+            },
+        );
+        if settled {
+            let reason = if kind == OwnedEffectKind::Start {
+                "operation_started"
+            } else {
+                "input_admitted"
+            };
+            send(
+                &mut peer,
+                json!({"type":"reply","request_id":request["request_id"],"result":"ok","operation_id":OP,"reason":reason}),
+            );
+            assert!(result.blocking_recv().unwrap().is_ok());
+        }
+        let (duplicate, rejected) = oneshot::channel();
+        transport
+            .send(Command::OwnedBegin(token.clone(), duplicate))
+            .unwrap();
+        assert!(rejected.blocking_recv().unwrap().is_err());
+        assert!(transport.owned.lock().find(&token).is_some());
+        transport.owned.lock().hold_priority = true;
+        let (cleanup, done) = oneshot::channel();
+        transport.cleanup_owned(&token, cleanup);
+        assert!(transport
+            .owned
+            .lock()
+            .find(&token)
+            .unwrap()
+            .cleanup
+            .is_some());
+        drop(peer);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while state.lock().authorized {
+            assert!(Instant::now() < deadline);
+            thread::sleep(TICK);
+        }
+        assert!(done.blocking_recv().unwrap().is_ok());
+        assert!(transport.owned.lock().find(&token).is_none());
+        let (socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut successor = BufReader::new(socket);
+        let hello = read(&mut successor, "hello");
+        let checkpoint = transport.owned.lock().priority_checks;
+        if !after_auth {
+            transport.owned.lock().hold_priority = false;
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while transport.owned.lock().priority_checks == checkpoint {
+                assert!(Instant::now() < deadline);
+                thread::sleep(TICK);
+            }
+            assert!(transport.owned.lock().find(&token).is_none());
+        }
+        let (inspect, media) = oneshot::channel();
+        transport.send(Command::InspectMedia(inspect)).unwrap();
+        let authenticating = media.blocking_recv().unwrap();
+        assert_eq!(authenticating["capturing"], false);
+        assert_eq!(authenticating["desired_hold"], false);
+        assert_eq!(authenticating["end_fenced"], false);
+        assert_eq!(authenticating["end_in_flight"], false);
+        assert!(!state.lock().clone().authorized);
+        assert!(!transport.urgent_end.load(Ordering::Acquire));
+        successor
+            .get_mut()
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let mut line = String::new();
+        match successor.read_line(&mut line) {
+            Ok(0) => panic!("authenticating successor disconnected"),
+            Ok(_) => panic!("unexpected authenticating successor frame: {line}"),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
+            Err(error) => panic!("authenticating successor read: {error}"),
+        }
+        successor
+            .get_mut()
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        send(
+            &mut successor,
+            json!({"type":"hello_reply","version":2,"mode":"general","request_id":hello["request_id"],"result":"ok","reason":"version_accepted"}),
+        );
+        let ready = read(&mut successor, "media_ready");
+        send(
+            &mut successor,
+            json!({"type":"reply","request_id":ready["request_id"],"result":"ok","operation_id":null,"reason":"media_updated"}),
+        );
+        wait_ready(&state);
+        let (start, result) = oneshot::channel();
+        transport.send(Command::Start(start)).unwrap();
+        let start = read(&mut successor, "start");
+        send(
+            &mut successor,
+            json!({"type":"reply","request_id":start["request_id"],"result":"ok","operation_id":NEXT,"reason":"operation_started"}),
+        );
+        assert!(result.blocking_recv().unwrap().is_ok());
+        let (press, result) = oneshot::channel();
+        transport.send(Command::Ptt(true, press)).unwrap();
+        let press = read(&mut successor, "ptt_press");
+        send(
+            &mut successor,
+            json!({"type":"reply","request_id":press["request_id"],"result":"ok","operation_id":NEXT,"reason":"input_admitted"}),
+        );
+        assert!(result.blocking_recv().unwrap().is_ok());
+        if after_auth {
+            transport.owned.lock().hold_priority = false;
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while transport.owned.lock().priority_checks == checkpoint {
+                assert!(Instant::now() < deadline);
+                thread::sleep(TICK);
+            }
+        }
+        thread::sleep(TICK * 3);
+        assert!(state.lock().authorized);
+        assert!(state.lock().clone().operation_active && state.lock().clone().ptt_pressed);
+        let (inspect, media) = oneshot::channel();
+        transport.send(Command::InspectMedia(inspect)).unwrap();
+        let media = media.blocking_recv().unwrap();
+        assert_eq!(media["capturing"], true);
+        assert_eq!(media["desired_hold"], true);
+        assert_eq!(media["end_fenced"], false);
+        assert_eq!(media["end_in_flight"], false);
+        assert!(transport.owned.lock().find(&token).is_none());
+        assert!(!transport.urgent_end.load(Ordering::Acquire));
+        successor
+            .get_mut()
+            .set_read_timeout(Some(Duration::from_millis(150)))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_millis(150);
+        while Instant::now() < deadline {
+            let mut line = String::new();
+            match successor.read_line(&mut line) {
+                Ok(0) => panic!("successor disconnected"),
+                Ok(_) => assert!(!matches!(
+                    serde_json::from_str::<Value>(&line).unwrap()["type"].as_str(),
+                    Some("end" | "ptt_release" | "input_audio")
+                )),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    break
+                }
+                Err(error) => panic!("successor read failed: {error}"),
+            }
+        }
+        transport.stop();
+    }
+
+    #[test]
+    fn queued_owned_cleanup_cannot_revoke_a_successor() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        for kind in [OwnedEffectKind::Start, OwnedEffectKind::Press] {
+            for settled in [false, true] {
+                for after_auth in [false, true] {
+                    queued_owned_rotation(kind, settled, after_auth);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pending_owned_cleanup_does_not_follow_worker_replacement() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = listener.local_addr().unwrap();
+        let old_state = snapshot(Path::new("old-worker"));
+        let old = ClientTransport::spawn(Endpoint::Tcp(endpoint), old_state.clone());
+        let (socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut peer = BufReader::new(socket);
+        let hello = read(&mut peer, "hello");
+        send(
+            &mut peer,
+            json!({"type":"hello_reply","version":2,"mode":"general","request_id":hello["request_id"],"result":"ok","reason":"version_accepted"}),
+        );
+        let ready = read(&mut peer, "media_ready");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":ready["request_id"],"result":"ok","operation_id":null,"reason":"media_updated"}),
+        );
+        wait_ready(&old_state);
+        let (reserve, token) = oneshot::channel();
+        old.send(Command::OwnedReserve(OwnedEffectKind::Start, reserve))
+            .unwrap();
+        let token = token.blocking_recv().unwrap().unwrap();
+        let (begin, _result) = oneshot::channel();
+        old.send(Command::OwnedBegin(token.clone(), begin)).unwrap();
+        read(&mut peer, "start");
+        old.owned.lock().hold_priority = true;
+        let (cleanup, done) = oneshot::channel();
+        old.cleanup_owned(&token, cleanup);
+        assert!(old.owned.lock().find(&token).unwrap().cleanup.is_some());
+        old.stop();
+        assert!(done.blocking_recv().unwrap().is_ok());
+        assert!(old.cleanup_complete());
+        drop(peer);
+        let new_state = snapshot(Path::new("new-worker"));
+        let successor = ClientTransport::spawn(Endpoint::Tcp(endpoint), new_state.clone());
+        let (socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut peer = BufReader::new(socket);
+        let hello = read(&mut peer, "hello");
+        send(
+            &mut peer,
+            json!({"type":"hello_reply","version":2,"mode":"general","request_id":hello["request_id"],"result":"ok","reason":"version_accepted"}),
+        );
+        let ready = read(&mut peer, "media_ready");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":ready["request_id"],"result":"ok","operation_id":null,"reason":"media_updated"}),
+        );
+        wait_ready(&new_state);
+        let (start, result) = oneshot::channel();
+        successor.send(Command::Start(start)).unwrap();
+        let start = read(&mut peer, "start");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":start["request_id"],"result":"ok","operation_id":OP,"reason":"operation_started"}),
+        );
+        assert!(result.blocking_recv().unwrap().unwrap().operation_active);
+        let (stale, result) = oneshot::channel();
+        successor.cleanup_owned(&token, stale);
+        assert!(result.blocking_recv().unwrap().is_ok());
+        thread::sleep(TICK * 3);
+        assert!(new_state.lock().clone().operation_active);
+        assert!(!successor.urgent_end.load(Ordering::Acquire));
+        successor.stop();
+    }
+
+    #[test]
+    fn owned_pending_start_cleanup_reaches_matching_peer() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let state = snapshot(Path::new("tcp-owned-cleanup"));
+        let transport =
+            ClientTransport::spawn(Endpoint::Tcp(listener.local_addr().unwrap()), state.clone());
+        let (socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut peer = BufReader::new(socket);
+        let hello = read(&mut peer, "hello");
+        send(
+            &mut peer,
+            json!({"type":"hello_reply","version":2,"mode":"general","request_id":hello["request_id"],"result":"ok","reason":"version_accepted"}),
+        );
+        let ready = read(&mut peer, "media_ready");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":ready["request_id"],"result":"ok","operation_id":null,"reason":"media_updated"}),
+        );
+        wait_ready(&state);
+        let (reserve, token) = oneshot::channel();
+        transport
+            .send(Command::OwnedReserve(OwnedEffectKind::Start, reserve))
+            .unwrap();
+        let token = token.blocking_recv().unwrap().unwrap();
+        let (begin, result) = oneshot::channel();
+        transport
+            .send(Command::OwnedBegin(token.clone(), begin))
+            .unwrap();
+        let start = read(&mut peer, "start");
+        let (duplicate, rejected) = oneshot::channel();
+        transport
+            .send(Command::OwnedBegin(token.clone(), duplicate))
+            .unwrap();
+        assert!(rejected.blocking_recv().unwrap().is_err());
+        let (entered, held) = mpsc::channel();
+        let (resume, release) = mpsc::channel();
+        transport.owned.lock().dispatch_gate = Some((entered, release));
+        let (worker_entered, worker_held) = mpsc::channel();
+        let (worker_resume, worker_release) = mpsc::channel();
+        transport
+            .send(Command::HoldWorker(worker_entered, worker_release))
+            .unwrap();
+        worker_held.recv_timeout(Duration::from_secs(3)).unwrap();
+        for _ in 0..32 {
+            let (reply, _) = oneshot::channel();
+            transport.send(Command::Start(reply)).unwrap();
+        }
+        let (reply, _) = oneshot::channel();
+        assert!(transport.send(Command::Start(reply)).is_err());
+        let (cleanup, mut done) = oneshot::channel();
+        transport.cleanup_owned(&token, cleanup);
+        worker_resume.send(()).unwrap();
+        held.recv_timeout(Duration::from_secs(3)).unwrap();
+        let (overlap, overlap_result) = oneshot::channel();
+        transport.cleanup_owned(&token, overlap);
+        assert!(overlap_result.blocking_recv().unwrap().is_err());
+        resume.send(()).unwrap();
+        let end = read(&mut peer, "end");
+        assert_eq!(end["operation_id"], Value::Null);
+        transport.mark_end();
+        let (legacy, legacy_result) = oneshot::channel();
+        transport.send(Command::End(Some(legacy))).unwrap();
+        assert!(legacy_result.blocking_recv().unwrap().is_ok());
+        assert!(matches!(
+            done.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":start["request_id"],"result":"not_ready","operation_id":null,"reason":"start_cancelled"}),
+        );
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":end["request_id"],"result":"ok","operation_id":null,"reason":"operation_ended"}),
+        );
+        assert!(result.blocking_recv().unwrap().is_err());
+        assert!(done.blocking_recv().unwrap().is_ok());
+        assert!(!state.lock().clone().operation_active);
+        assert!(!transport.urgent_end.load(Ordering::Acquire));
+        let (new_start, new_result) = oneshot::channel();
+        transport.send(Command::Start(new_start)).unwrap();
+        let new_start = read(&mut peer, "start");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":new_start["request_id"],"result":"ok","operation_id":OP,"reason":"operation_started"}),
+        );
+        assert!(
+            new_result
+                .blocking_recv()
+                .unwrap()
+                .unwrap()
+                .operation_active
+        );
+        let (stale, stale_done) = oneshot::channel();
+        transport.cleanup_owned(&token, stale);
+        assert!(stale_done.blocking_recv().unwrap().is_ok());
+        thread::sleep(TICK * 3);
+        assert!(state.lock().clone().operation_active);
+        assert!(!transport.urgent_end.load(Ordering::Acquire));
+        peer.get_mut()
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let mut line = String::new();
+        if peer.read_line(&mut line).is_ok() && !line.is_empty() {
+            assert_ne!(serde_json::from_str::<Value>(&line).unwrap()["type"], "end");
+        }
+        transport.stop();
+    }
+
+    #[test]
+    fn spawned_worker_settled_owned_start_waits_for_exact_end() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let state = snapshot(Path::new("tcp-settled-owned-start"));
+        let transport =
+            ClientTransport::spawn(Endpoint::Tcp(listener.local_addr().unwrap()), state.clone());
+        let (socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut peer = BufReader::new(socket);
+        let hello = read(&mut peer, "hello");
+        send(
+            &mut peer,
+            json!({"type":"hello_reply","version":2,"mode":"general","request_id":hello["request_id"],"result":"ok","reason":"version_accepted"}),
+        );
+        let ready = read(&mut peer, "media_ready");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":ready["request_id"],"result":"ok","operation_id":null,"reason":"media_updated"}),
+        );
+        wait_ready(&state);
+        let (reserve, token) = oneshot::channel();
+        transport
+            .send(Command::OwnedReserve(OwnedEffectKind::Start, reserve))
+            .unwrap();
+        let token = token.blocking_recv().unwrap().unwrap();
+        let (begin, result) = oneshot::channel();
+        transport
+            .send(Command::OwnedBegin(token.clone(), begin))
+            .unwrap();
+        let start = read(&mut peer, "start");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":start["request_id"],"result":"ok","operation_id":OP,"reason":"operation_started"}),
+        );
+        assert!(result.blocking_recv().unwrap().is_ok());
+        let (entered, waiting) = mpsc::channel();
+        let (resume, proceed) = mpsc::channel();
+        transport.owned.lock().ending_gate = Some((entered, proceed));
+        let (cleanup, mut done) = oneshot::channel();
+        transport.cleanup_owned(&token, cleanup);
+        waiting.recv_timeout(Duration::from_secs(3)).unwrap();
+        let (duplicate, mut duplicate_result) = oneshot::channel();
+        transport.cleanup_owned(&token, duplicate);
+        let error = duplicate_result.try_recv().unwrap().unwrap_err();
+        assert!(error.message.contains("already pending"));
+        assert!(matches!(
+            done.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        resume.send(()).unwrap();
+        let end = read(&mut peer, "end");
+        assert_eq!(end["operation_id"], OP);
+        assert!(matches!(
+            done.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":end["request_id"],"result":"ok","operation_id":null,"reason":"operation_ended"}),
+        );
+        assert!(done.blocking_recv().unwrap().is_ok());
+        transport.stop();
+    }
+
+    fn owned_press_cleanup(
+        settled: bool,
+        rejected: bool,
+        fault: bool,
+        recoverable: bool,
+        stale: bool,
+    ) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let state = snapshot(Path::new("tcp-owned-press"));
+        let transport =
+            ClientTransport::spawn(Endpoint::Tcp(listener.local_addr().unwrap()), state.clone());
+        let (socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut peer = BufReader::new(socket);
+        let hello = read(&mut peer, "hello");
+        send(
+            &mut peer,
+            json!({"type":"hello_reply","version":2,"mode":"general","request_id":hello["request_id"],"result":"ok","reason":"version_accepted"}),
+        );
+        let ready = read(&mut peer, "media_ready");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":ready["request_id"],"result":"ok","operation_id":null,"reason":"media_updated"}),
+        );
+        wait_ready(&state);
+        let (start, result) = oneshot::channel();
+        transport.send(Command::Start(start)).unwrap();
+        let start = read(&mut peer, "start");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":start["request_id"],"result":"ok","operation_id":OP,"reason":"operation_started"}),
+        );
+        assert!(result.blocking_recv().unwrap().is_ok());
+        let (reserve, token) = oneshot::channel();
+        transport
+            .send(Command::OwnedReserve(OwnedEffectKind::Press, reserve))
+            .unwrap();
+        let token = token.blocking_recv().unwrap().unwrap();
+        let (begin, result) = oneshot::channel();
+        transport
+            .send(Command::OwnedBegin(token.clone(), begin))
+            .unwrap();
+        let press = read(&mut peer, "ptt_press");
+        let mut result = Some(result);
+        if settled {
+            send(
+                &mut peer,
+                json!({"type":"reply","request_id":press["request_id"],"result":"ok","operation_id":OP,"reason":"input_admitted"}),
+            );
+            assert!(result.take().unwrap().blocking_recv().unwrap().is_ok());
+            if rejected {
+                transport
+                    .send(Command::InjectSamples(vec![0.1; 960]))
+                    .unwrap();
+                let _audio = read(&mut peer, "input_audio");
+            }
+        }
+        if !settled {
+            let (legacy, legacy_result) = oneshot::channel();
+            transport.send(Command::Ptt(false, legacy)).unwrap();
+            assert!(legacy_result.blocking_recv().unwrap().is_ok());
+        }
+        if fault {
+            let (entered, waiting) = mpsc::channel();
+            let (resume, proceed) = mpsc::channel();
+            transport.owned.lock().scoped_release_gate = Some((entered, proceed));
+            let (cleanup, first) = oneshot::channel();
+            transport.cleanup_owned(&token, cleanup);
+            waiting.recv_timeout(Duration::from_secs(3)).unwrap();
+            let (overlap, duplicate) = oneshot::channel();
+            transport.cleanup_owned(&token, overlap);
+            let error = duplicate.blocking_recv().unwrap().unwrap_err();
+            assert!(error.message.contains("already pending"));
+            transport.owned.lock().scoped_release_fault = true;
+            resume.send(()).unwrap();
+            assert!(first.blocking_recv().unwrap().is_err());
+            assert!(matches!(
+                transport.owned.lock().find(&token).unwrap().phase,
+                OwnedPhase::Failed { .. }
+            ));
+            let (cleanup, again) = oneshot::channel();
+            transport.cleanup_owned(&token, cleanup);
+            assert!(again.blocking_recv().unwrap().is_err());
+            transport.stop();
+            return;
+        }
+        if recoverable {
+            let (entered, waiting) = mpsc::channel();
+            let (resume, proceed) = mpsc::channel();
+            transport.owned.lock().abort_gate = Some((entered, proceed));
+            transport.send(Command::AbortInputForTest).unwrap();
+            waiting.recv_timeout(Duration::from_secs(3)).unwrap();
+            let (cleanup, mut result) = oneshot::channel();
+            transport.cleanup_owned(&token, cleanup);
+            resume.send(()).unwrap();
+            let abort = read(&mut peer, "input_abort");
+            assert!(matches!(
+                result.try_recv(),
+                Err(oneshot::error::TryRecvError::Empty)
+            ));
+            let (duplicate, duplicate_result) = oneshot::channel();
+            transport.cleanup_owned(&token, duplicate);
+            let error = duplicate_result.blocking_recv().unwrap().unwrap_err();
+            assert!(error.message.contains("already pending"));
+            if stale {
+                send(
+                    &mut peer,
+                    json!({"type":"reply","request_id":abort["request_id"],"result":"stale","operation_id":null,"reason":"input_stale"}),
+                );
+                let deadline = Instant::now() + Duration::from_secs(1);
+                loop {
+                    match result.try_recv() {
+                        Ok(value) => {
+                            assert!(value.is_err());
+                            break;
+                        }
+                        Err(oneshot::error::TryRecvError::Empty) if Instant::now() < deadline => {
+                            thread::sleep(TICK)
+                        }
+                        other => panic!("cleanup did not fail: {other:?}"),
+                    }
+                }
+                assert!(matches!(
+                    transport.owned.lock().find(&token).unwrap().phase,
+                    OwnedPhase::Failed { .. }
+                ));
+            }
+            send(
+                &mut peer,
+                json!({"type":"input_aborted","operation_id":OP,"utterance_id":press["utterance_id"],"reason":"INPUT_TIMEOUT"}),
+            );
+            if !stale {
+                assert!(result.blocking_recv().unwrap().is_ok());
+            }
+            let readiness = read(&mut peer, "media_ready");
+            send(
+                &mut peer,
+                json!({"type":"reply","request_id":readiness["request_id"],"result":"ok","operation_id":null,"reason":"media_updated"}),
+            );
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while transport.owned.lock().find(&token).is_some() {
+                assert!(Instant::now() < deadline);
+                thread::sleep(TICK);
+            }
+            thread::sleep(Duration::from_millis(2200));
+            assert!(state.lock().clone().service_ready);
+            if !stale {
+                send(
+                    &mut peer,
+                    json!({"type":"reply","request_id":abort["request_id"],"result":"stale","operation_id":null,"reason":"input_stale"}),
+                );
+            }
+            let (stale, result) = oneshot::channel();
+            transport.cleanup_owned(&token, stale);
+            assert!(result.blocking_recv().unwrap().is_ok());
+            let (end, result) = oneshot::channel();
+            transport.mark_end();
+            transport.send(Command::End(Some(end))).unwrap();
+            let end = read(&mut peer, "end");
+            send(
+                &mut peer,
+                json!({"type":"reply","request_id":end["request_id"],"result":"ok","operation_id":null,"reason":"operation_ended"}),
+            );
+            assert!(result.blocking_recv().unwrap().is_ok());
+            let mut ready = false;
+            while !ready {
+                let mut line = String::new();
+                assert!(peer.read_line(&mut line).unwrap() > 0);
+                let frame: Value = serde_json::from_str(&line).unwrap();
+                match frame["type"].as_str() {
+                    Some("outcomes") => send(
+                        &mut peer,
+                        json!({"type":"outcomes_snapshot","request_id":frame["request_id"],"operation_id":OP,"retention":"not_retained","records":[]}),
+                    ),
+                    Some("media_ready") => {
+                        send(
+                            &mut peer,
+                            json!({"type":"reply","request_id":frame["request_id"],"result":"ok","operation_id":null,"reason":"media_updated"}),
+                        );
+                        ready = true;
+                    }
+                    Some("heartbeat") => {}
+                    other => panic!("unexpected recovery frame {other:?}"),
+                }
+            }
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !state.lock().clone().input_ready {
+                assert!(Instant::now() < deadline);
+                thread::sleep(TICK);
+            }
+            let (start, result) = oneshot::channel();
+            transport.send(Command::Start(start)).unwrap();
+            let start = read(&mut peer, "start");
+            const NEXT: &str = "abcdef0123456789abcdef0123456789";
+            send(
+                &mut peer,
+                json!({"type":"reply","request_id":start["request_id"],"result":"ok","operation_id":NEXT,"reason":"operation_started"}),
+            );
+            assert!(result.blocking_recv().unwrap().is_ok());
+            let (reserve, result) = oneshot::channel();
+            transport
+                .send(Command::OwnedReserve(OwnedEffectKind::Press, reserve))
+                .unwrap();
+            let next = result.blocking_recv().unwrap().unwrap();
+            let (begin, result) = oneshot::channel();
+            transport.send(Command::OwnedBegin(next, begin)).unwrap();
+            let press = read(&mut peer, "ptt_press");
+            send(
+                &mut peer,
+                json!({"type":"reply","request_id":press["request_id"],"result":"ok","operation_id":NEXT,"reason":"input_admitted"}),
+            );
+            assert!(result.blocking_recv().unwrap().is_ok());
+            assert!(state.lock().clone().ptt_pressed);
+            transport.stop();
+            return;
+        }
+        let (duplicate, duplicate_result) = oneshot::channel();
+        transport
+            .send(Command::OwnedBegin(token.clone(), duplicate))
+            .unwrap();
+        assert!(duplicate_result.blocking_recv().unwrap().is_err());
+        let gate = if settled && !rejected {
+            let (entered, waiting) = mpsc::channel();
+            let (resume, proceed) = mpsc::channel();
+            transport.owned.lock().scoped_release_gate = Some((entered, proceed));
+            Some((waiting, resume))
+        } else {
+            None
+        };
+        let (cleanup, mut done) = oneshot::channel();
+        transport.cleanup_owned(&token, cleanup);
+        if let Some((waiting, resume)) = gate {
+            waiting.recv_timeout(Duration::from_secs(3)).unwrap();
+            let (overlap, result) = oneshot::channel();
+            transport.cleanup_owned(&token, overlap);
+            assert!(result
+                .blocking_recv()
+                .unwrap()
+                .unwrap_err()
+                .message
+                .contains("already pending"));
+            resume.send(()).unwrap();
+        }
+        if !settled {
+            let (legacy, legacy_result) = oneshot::channel();
+            transport.send(Command::Ptt(true, legacy)).unwrap();
+            assert!(legacy_result.blocking_recv().unwrap().is_ok());
+        }
+        thread::sleep(TICK * 3);
+        assert!(matches!(
+            done.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        if let Some(result) = result {
+            send(
+                &mut peer,
+                json!({"type":"reply","request_id":press["request_id"],"result":"ok","operation_id":OP,"reason":"input_admitted"}),
+            );
+            assert!(result.blocking_recv().unwrap().is_err());
+        }
+        if !settled {
+            let (inspect, media) = oneshot::channel();
+            transport.send(Command::InspectMedia(inspect)).unwrap();
+            let media = media.blocking_recv().unwrap();
+            assert_eq!(media["capturing"], false);
+            assert_eq!(media["desired_hold"], false);
+        }
+        let release = loop {
+            let mut line = String::new();
+            assert!(peer.read_line(&mut line).unwrap() > 0);
+            let value: Value = serde_json::from_str(&line).unwrap();
+            match value["type"].as_str() {
+                Some("ptt_release") => break value,
+                Some("input_audio" | "heartbeat") => {}
+                other => panic!("unexpected input frame {other:?}"),
+            }
+        };
+        assert_eq!(release["operation_id"], OP);
+        assert_eq!(release["utterance_id"], press["utterance_id"]);
+        let (legacy, legacy_result) = oneshot::channel();
+        transport.send(Command::Ptt(false, legacy)).unwrap();
+        assert!(legacy_result.blocking_recv().unwrap().is_ok());
+        assert!(matches!(
+            done.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":release["request_id"],"result":"invalid","operation_id":null,"reason":"input_invalid"}),
+        );
+        assert_eq!(done.blocking_recv().unwrap().is_err(), rejected);
+        assert!(!state.lock().clone().ptt_pressed);
+        if rejected {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while transport.owned.lock().find(&token).is_some() {
+                assert!(Instant::now() < deadline);
+                thread::sleep(TICK);
+            }
+            let (again, result) = oneshot::channel();
+            transport.cleanup_owned(&token, again);
+            assert!(result.blocking_recv().unwrap().is_ok());
+            transport.stop();
+            return;
+        }
+        let (reserve, next_token) = oneshot::channel();
+        transport
+            .send(Command::OwnedReserve(OwnedEffectKind::Press, reserve))
+            .unwrap();
+        let next_token = next_token.blocking_recv().unwrap().unwrap();
+        assert_ne!(next_token, token);
+        let (begin, result) = oneshot::channel();
+        transport
+            .send(Command::OwnedBegin(next_token, begin))
+            .unwrap();
+        let next_press = read(&mut peer, "ptt_press");
+        assert_ne!(next_press["utterance_id"], press["utterance_id"]);
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":next_press["request_id"],"result":"ok","operation_id":OP,"reason":"input_admitted"}),
+        );
+        assert!(result.blocking_recv().unwrap().is_ok());
+        let (stale, stale_done) = oneshot::channel();
+        transport.cleanup_owned(&token, stale);
+        assert!(stale_done.blocking_recv().unwrap().is_ok());
+        thread::sleep(TICK * 3);
+        assert!(state.lock().clone().ptt_pressed);
+        assert!(!transport.urgent_end.load(Ordering::Acquire));
+        transport.stop();
+    }
+
+    fn peer_abort_retires_owned_press_without_echo(fault: bool, pending: bool) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let state = snapshot(Path::new("tcp-peer-abort"));
+        let transport =
+            ClientTransport::spawn(Endpoint::Tcp(listener.local_addr().unwrap()), state.clone());
+        let (socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut peer = BufReader::new(socket);
+        let hello = read(&mut peer, "hello");
+        send(
+            &mut peer,
+            json!({"type":"hello_reply","version":2,"mode":"general","request_id":hello["request_id"],"result":"ok","reason":"version_accepted"}),
+        );
+        let ready = read(&mut peer, "media_ready");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":ready["request_id"],"result":"ok","operation_id":null,"reason":"media_updated"}),
+        );
+        wait_ready(&state);
+        let (start, result) = oneshot::channel();
+        transport.send(Command::Start(start)).unwrap();
+        let start = read(&mut peer, "start");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":start["request_id"],"result":"ok","operation_id":OP,"reason":"operation_started"}),
+        );
+        assert!(result.blocking_recv().unwrap().is_ok());
+        let (reserve, result) = oneshot::channel();
+        transport
+            .send(Command::OwnedReserve(OwnedEffectKind::Press, reserve))
+            .unwrap();
+        let token = result.blocking_recv().unwrap().unwrap();
+        let (begin, result) = oneshot::channel();
+        transport
+            .send(Command::OwnedBegin(token.clone(), begin))
+            .unwrap();
+        let press = read(&mut peer, "ptt_press");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":press["request_id"],"result":"ok","operation_id":OP,"reason":"input_admitted"}),
+        );
+        assert!(result.blocking_recv().unwrap().is_ok());
+        let cleanup_result = if pending {
+            let (cleanup, result) = oneshot::channel();
+            transport.cleanup_owned(&token, cleanup);
+            let release = read(&mut peer, "ptt_release");
+            assert_eq!(release["utterance_id"], press["utterance_id"]);
+            Some((result, release["request_id"].clone()))
+        } else {
+            None
+        };
+        let resume = if fault {
+            let (entered, waiting) = mpsc::channel();
+            let (resume, proceed) = mpsc::channel();
+            transport
+                .send(Command::HoldWorker(entered, proceed))
+                .unwrap();
+            waiting.recv_timeout(Duration::from_secs(3)).unwrap();
+            transport.send(Command::FailInput).unwrap();
+            Some(resume)
+        } else {
+            None
+        };
+        // The peer has already removed this input lease before emitting its event.
+        send(
+            &mut peer,
+            json!({"type":"input_aborted","operation_id":OP,"utterance_id":press["utterance_id"],"reason":"INPUT_TIMEOUT"}),
+        );
+        if let Some(resume) = resume {
+            resume.send(()).unwrap();
+        }
+        if let Some((result, request_id)) = cleanup_result {
+            assert!(result.blocking_recv().unwrap().is_ok());
+            // Rio reports input_invalid if the lease retired before this release.
+            thread::sleep(Duration::from_millis(2200));
+            assert!(state.lock().clone().service_ready);
+            send(
+                &mut peer,
+                json!({"type":"reply","request_id":request_id,"result":"invalid","operation_id":null,"reason":"input_invalid"}),
+            );
+        }
+        if fault {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while state.lock().clone().input_ready {
+                assert!(Instant::now() < deadline);
+                thread::sleep(TICK);
+            }
+            let (cleanup, result) = oneshot::channel();
+            transport.cleanup_owned(&token, cleanup);
+            assert!(result.blocking_recv().unwrap().is_err());
+            assert!(transport.owned.lock().find(&token).is_some());
+            transport.stop();
+            return;
+        }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while transport.owned.lock().find(&token).is_some() {
+            assert!(
+                Instant::now() < deadline,
+                "peer-confirmed press remained owned"
+            );
+            thread::sleep(TICK);
+        }
+        let (cleanup, result) = oneshot::channel();
+        transport.cleanup_owned(&token, cleanup);
+        assert!(result.blocking_recv().unwrap().is_ok());
+        let (reserve, result) = oneshot::channel();
+        transport
+            .send(Command::OwnedReserve(OwnedEffectKind::Press, reserve))
+            .unwrap();
+        let mut next = result.blocking_recv().unwrap().unwrap();
+        let mut press;
+        let mut last_release = None;
+        for _ in 0..if pending { MAX_CONTROL + 2 } else { 1 } {
+            let (begin, result) = oneshot::channel();
+            transport
+                .send(Command::OwnedBegin(next.clone(), begin))
+                .unwrap();
+            press = read(&mut peer, "ptt_press");
+            send(
+                &mut peer,
+                json!({"type":"reply","request_id":press["request_id"],"result":"ok","operation_id":OP,"reason":"input_admitted"}),
+            );
+            assert!(result.blocking_recv().unwrap().is_ok());
+            if !pending {
+                break;
+            }
+            let (cleanup, done) = oneshot::channel();
+            transport.cleanup_owned(&next, cleanup);
+            let release = read(&mut peer, "ptt_release");
+            last_release = Some(release["request_id"].clone());
+            send(
+                &mut peer,
+                json!({"type":"input_aborted","operation_id":OP,"utterance_id":press["utterance_id"],"reason":"INPUT_TIMEOUT"}),
+            );
+            assert!(done.blocking_recv().unwrap().is_ok());
+            let (reserve, result) = oneshot::channel();
+            transport
+                .send(Command::OwnedReserve(OwnedEffectKind::Press, reserve))
+                .unwrap();
+            next = result.blocking_recv().unwrap().unwrap();
+        }
+        if let Some(id) = last_release {
+            send(
+                &mut peer,
+                json!({"type":"reply","request_id":id,"result":"invalid","operation_id":null,"reason":"input_invalid"}),
+            );
+            let (begin, result) = oneshot::channel();
+            transport.send(Command::OwnedBegin(next, begin)).unwrap();
+            let press = read(&mut peer, "ptt_press");
+            send(
+                &mut peer,
+                json!({"type":"reply","request_id":press["request_id"],"result":"ok","operation_id":OP,"reason":"input_admitted"}),
+            );
+            assert!(result.blocking_recv().unwrap().is_ok());
+        }
+        transport.stop();
+    }
+
+    #[test]
+    fn peer_abort_confirms_only_healthy_exact_press_retirement() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        peer_abort_retires_owned_press_without_echo(false, false);
+        peer_abort_retires_owned_press_without_echo(false, true);
+        peer_abort_retires_owned_press_without_echo(true, false);
+    }
+
+    #[test]
+    fn stopped_unavailable_media_keeps_cleanup_pending_until_socket_retirement() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (mut worker, _peer) = transcript_worker();
+        let (cleanup, mut result) = oneshot::channel();
+        worker.owned.lock().press = Some(OwnedEffect {
+            token: "owned-press".into(),
+            attempt: worker.attempt_id.clone(),
+            request: Some(1),
+            operation: Some(OP.into()),
+            utterance: Some(1),
+            cleanup: Some(cleanup),
+            begin_wait: None,
+            phase: OwnedPhase::Active,
+            abort_request: None,
+        });
+        // Exercise the iOS disposition with an idle, synchronously stopped
+        // fixture that stays unavailable for reuse.
+        worker.owned.lock().stopped_but_unavailable = true;
+        worker.command(Command::End(None));
+        assert!(matches!(
+            result.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        assert!(!worker.snapshot.lock().input_ready);
+        worker.disconnect("foreground retired");
+        assert!(matches!(result.try_recv(), Ok(Ok(()))));
+        assert!(worker.media.is_none());
+    }
+
+    #[test]
+    fn shutdown_start_cleanup_waits_for_socket_retirement() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (mut worker, mut peer) = transcript_worker();
+        let (cleanup, mut result) = oneshot::channel();
+        worker.owned.lock().start = Some(OwnedEffect {
+            token: "owned-start".into(),
+            attempt: worker.attempt_id.clone(),
+            request: Some(1),
+            operation: Some(OP.into()),
+            utterance: None,
+            cleanup: None,
+            begin_wait: None,
+            phase: OwnedPhase::Active,
+            abort_request: None,
+        });
+        let (entered, waiting) = mpsc::channel();
+        let (resume, proceed) = mpsc::channel();
+        worker.owned.lock().retirement_gate = Some((entered, proceed));
+        let (tx, _rx) = mpsc::sync_channel(1);
+        let (end_tx, _end_rx) = mpsc::sync_channel(1);
+        let transport = ClientTransport {
+            tx,
+            end_tx,
+            urgent_end: worker.urgent_end.clone(),
+            stopped: worker.stopped.clone(),
+            join: Mutex::new(None),
+            cleanup_failed: Arc::new(AtomicBool::new(false)),
+            snapshot: worker.snapshot.clone(),
+            owned: worker.owned.clone(),
+        };
+        let join = thread::spawn(move || {
+            worker.stopped.store(true, Ordering::Release);
+            worker.run();
+        });
+        assert!(waiting.recv_timeout(Duration::from_secs(3)).unwrap());
+        transport.cleanup_owned("owned-start", cleanup);
+        assert!(matches!(
+            result.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        let (duplicate, duplicate_result) = oneshot::channel();
+        transport.cleanup_owned("owned-start", duplicate);
+        let error = duplicate_result.blocking_recv().unwrap().unwrap_err();
+        assert!(error.message.contains("already pending"));
+        let (unrelated, unrelated_result) = oneshot::channel();
+        transport.cleanup_owned("unrelated", unrelated);
+        assert!(unrelated_result.blocking_recv().unwrap().is_ok());
+        transport.owned.lock().press = Some(OwnedEffect {
+            token: "unused".into(),
+            attempt: "attempt".into(),
+            request: None,
+            operation: None,
+            utterance: None,
+            cleanup: None,
+            begin_wait: None,
+            phase: OwnedPhase::Reserved,
+            abort_request: None,
+        });
+        for dispatching in [false, true] {
+            if dispatching {
+                transport.owned.lock().press.as_mut().unwrap().phase = OwnedPhase::Dispatching;
+            }
+            let (unused, unused_result) = oneshot::channel();
+            transport.cleanup_owned("unused", unused);
+            let error = unused_result.blocking_recv().unwrap().unwrap_err();
+            assert!(error.message.contains("not confirmed"));
+        }
+        assert!(matches!(
+            result.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        resume.send(()).unwrap();
+        assert!(result.blocking_recv().unwrap().is_ok());
+        join.join().unwrap();
+        let mut line = String::new();
+        assert_eq!(peer.read_line(&mut line).unwrap(), 0);
+    }
+
+    #[test]
+    fn peer_status_retirement_confirms_pending_abort_without_socket_close() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (mut worker, _peer) = transcript_worker();
+        let (cleanup, mut result) = oneshot::channel();
+        worker.pressed = Some(1);
+        worker.owned.lock().press = Some(OwnedEffect {
+            token: "owned".into(),
+            attempt: worker.attempt_id.clone(),
+            request: Some(1),
+            operation: Some(OP.into()),
+            utterance: Some(1),
+            cleanup: Some(cleanup),
+            begin_wait: None,
+            phase: OwnedPhase::Active,
+            abort_request: None,
+        });
+        worker.abort_input("held PTT expired");
+        worker.receive(json!({"type":"status","mode":"training","core":"not_applicable","provider":"unavailable","operation_id":null,"input_active":false,"output_active":false,"reason":"connected"}));
+        assert!(matches!(result.try_recv(), Ok(Ok(()))));
+        assert!(worker.socket.is_some());
+    }
+
+    #[test]
+    fn local_abort_event_before_reply_keeps_exact_cleanup_pending() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (mut worker, mut peer) = transcript_worker();
+        worker.write();
+        read(&mut peer, "start");
+        let (cleanup, mut result) = oneshot::channel();
+        worker.pressed = Some(1);
+        worker.owned.lock().press = Some(OwnedEffect {
+            token: "owned".into(),
+            attempt: worker.attempt_id.clone(),
+            request: Some(1),
+            operation: Some(OP.into()),
+            utterance: Some(1),
+            cleanup: Some(cleanup),
+            begin_wait: None,
+            phase: OwnedPhase::Active,
+            abort_request: None,
+        });
+        worker.abort_input("held PTT expired");
+        worker.write();
+        let abort = read(&mut peer, "input_abort");
+        let id = abort["request_id"].as_i64().unwrap() as i32;
+        send(
+            &mut peer,
+            json!({"type":"input_aborted","operation_id":OP,"utterance_id":1,"reason":"INPUT_ABORTED"}),
+        );
+        worker.read();
+        assert!(
+            worker.pending.contains_key(&id),
+            "exact reply must remain live"
+        );
+        assert!(matches!(
+            result.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":id,"result":"ok","operation_id":OP,"reason":"input_aborted"}),
+        );
+        worker.read();
+        assert!(matches!(result.try_recv(), Ok(Ok(()))));
+    }
+
+    #[test]
+    fn abort_cleanup_waits_for_stream_retirement_on_deadline_and_shutdown() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        for shutdown in [false, true] {
+            let (mut worker, mut peer) = transcript_worker();
+            let (cleanup, mut result) = oneshot::channel();
+            worker.pressed = Some(1);
+            worker.owned.lock().press = Some(OwnedEffect {
+                token: "owned".into(),
+                attempt: worker.attempt_id.clone(),
+                request: Some(1),
+                operation: Some(OP.into()),
+                utterance: Some(1),
+                cleanup: Some(cleanup),
+                begin_wait: None,
+                phase: OwnedPhase::Active,
+                abort_request: None,
+            });
+            worker.abort_input("held PTT expired");
+            let id = worker
+                .owned
+                .lock()
+                .press
+                .as_ref()
+                .unwrap()
+                .abort_request
+                .unwrap();
+            worker.pending.get_mut(&id).unwrap().deadline = Instant::now() - TICK;
+            let (entered, waiting) = mpsc::channel();
+            let (resume, proceed) = mpsc::channel();
+            worker.owned.lock().retirement_gate = Some((entered, proceed));
+            let join = thread::spawn(move || {
+                if shutdown {
+                    worker.stopped.store(true, Ordering::Release);
+                    worker.run();
+                } else {
+                    worker.check_deadlines();
+                }
+            });
+            assert!(waiting.recv_timeout(Duration::from_secs(3)).unwrap());
+            assert!(matches!(
+                result.try_recv(),
+                Err(oneshot::error::TryRecvError::Empty)
+            ));
+            resume.send(()).unwrap();
+            let cleanup = result.blocking_recv().unwrap();
+            if shutdown {
+                assert!(cleanup.is_ok());
+            } else {
+                assert!(cleanup.unwrap_err().message.contains("deadline expired"));
+            }
+            join.join().unwrap();
+            let mut line = String::new();
+            assert_eq!(peer.read_line(&mut line).unwrap(), 0);
+        }
+    }
+
+    #[test]
+    fn legacy_timeout_does_not_claim_unused_owned_reservation() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let state = snapshot(Path::new("tcp-legacy-timeout-unused-reservation"));
+        let transport =
+            ClientTransport::spawn(Endpoint::Tcp(listener.local_addr().unwrap()), state.clone());
+        let (socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut peer = BufReader::new(socket);
+        let hello = read(&mut peer, "hello");
+        send(
+            &mut peer,
+            json!({"type":"hello_reply","version":2,"mode":"general","request_id":hello["request_id"],"result":"ok","reason":"version_accepted"}),
+        );
+        let ready = read(&mut peer, "media_ready");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":ready["request_id"],"result":"ok","operation_id":null,"reason":"media_updated"}),
+        );
+        wait_ready(&state);
+        let (start, done) = oneshot::channel();
+        transport.send(Command::Start(start)).unwrap();
+        let start = read(&mut peer, "start");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":start["request_id"],"result":"ok","operation_id":OP,"reason":"operation_started"}),
+        );
+        assert!(done.blocking_recv().unwrap().is_ok());
+        let (press, done) = oneshot::channel();
+        transport.send(Command::Ptt(true, press)).unwrap();
+        let press = read(&mut peer, "ptt_press");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":press["request_id"],"result":"ok","operation_id":OP,"reason":"input_admitted"}),
+        );
+        assert!(done.blocking_recv().unwrap().is_ok());
+        let (reserve, done) = oneshot::channel();
+        transport
+            .send(Command::OwnedReserve(OwnedEffectKind::Press, reserve))
+            .unwrap();
+        let token = done.blocking_recv().unwrap().unwrap();
+        transport.send(Command::AbortInputForTest).unwrap();
+        let abort = read(&mut peer, "input_abort");
+        send(
+            &mut peer,
+            json!({"type":"reply","request_id":abort["request_id"],"result":"ok","operation_id":OP,"reason":"input_aborted"}),
+        );
+        let (cleanup, mut done) = oneshot::channel();
+        transport.cleanup_owned(&token, cleanup);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        loop {
+            match done.try_recv() {
+                Ok(value) => {
+                    assert!(value.is_ok());
+                    break;
+                }
+                Err(oneshot::error::TryRecvError::Empty) if Instant::now() < deadline => {
+                    thread::sleep(TICK)
+                }
+                other => panic!("unused cleanup did not settle: {other:?}"),
+            }
+        }
+        let (reserve, done) = oneshot::channel();
+        transport
+            .send(Command::OwnedReserve(OwnedEffectKind::Press, reserve))
+            .unwrap();
+        assert!(done.blocking_recv().unwrap().is_ok());
+        transport.stop();
+    }
+
+    #[test]
+    fn owned_pending_and_settled_press_release_match_peer() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        owned_press_cleanup(false, false, false, false, false);
+        owned_press_cleanup(true, false, false, false, false);
+        owned_press_cleanup(true, true, false, false, false);
+        owned_press_cleanup(true, false, true, false, false);
+        owned_press_cleanup(true, false, false, true, false);
+        owned_press_cleanup(true, false, false, true, true);
+    }
+
+    #[test]
+    fn abort_dispatch_failure_settles_cleanup_and_quarantines_owner() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (mut worker, _peer) = transcript_worker();
+        worker.pressed = Some(1);
+        let (cleanup, mut result) = oneshot::channel();
+        worker.owned.lock().press = Some(OwnedEffect {
+            token: "owned".into(),
+            attempt: worker.attempt_id.clone(),
+            request: Some(1),
+            operation: Some(OP.into()),
+            utterance: Some(1),
+            cleanup: Some(cleanup),
+            begin_wait: None,
+            phase: OwnedPhase::Active,
+            abort_request: None,
+        });
+        while worker.pending.len() < MAX_CONTROL {
+            worker
+                .issue("outcomes", json!({"operation_id":OP}), None)
+                .unwrap();
+        }
+        worker.abort_input("held PTT expired");
+        assert!(matches!(result.try_recv(), Ok(Err(_))));
+        assert!(matches!(
+            worker.owned.lock().press.as_ref().unwrap().phase,
+            OwnedPhase::Failed { .. }
+        ));
+        assert!(!worker.pending.values().any(|p| p.kind == "input_abort"));
+    }
+
+    #[test]
+    fn legacy_peer_abort_keeps_existing_readiness_and_pending_rules() {
+        let _media_guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let (mut worker, _peer) = transcript_worker();
+        worker.pressed = Some(1);
+        worker.receive(json!({"type":"input_aborted","operation_id":OP,"utterance_id":1,"reason":"INPUT_TIMEOUT"}));
+        assert!(!worker.ready_sent);
+        assert!(worker
+            .pending
+            .values()
+            .any(|pending| pending.kind == "input_abort"));
+        let (mut worker, _peer) = transcript_worker();
+        worker.press_pending = Some(42);
+        worker.next_utterance = 1;
+        worker.receive(json!({"type":"input_aborted","operation_id":OP,"utterance_id":1,"reason":"INPUT_TIMEOUT"}));
+        assert!(!worker.hello);
+        assert!(worker.decoder.is_none());
     }
 
     #[test]
@@ -3299,6 +6375,7 @@ mod tests {
                     empty_release,
                     sent: false,
                     operation_id: None,
+                    utterance_id: None,
                 },
             );
             worker.reply(json!({"type":"reply","request_id":1,"result":result,
@@ -4337,6 +7414,7 @@ mod tests {
                 empty_release: false,
                 sent: false,
                 operation_id: None,
+                utterance_id: None,
             },
         );
         worker.check_deadlines();

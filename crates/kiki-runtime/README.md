@@ -10,7 +10,8 @@ This crate exists so `kiki-desktop` and `kiki-headless` can share one runtime la
 
 - `runtime::CoreRuntime` and `runtime::CoreRuntimeConfig` — core orchestration, DCS task scheduling, and transport startup.
 - `runtime::RuntimeHandles` — task handles and shared state returned when the runtime starts.
-- `wiring::RuntimeWiring` — Tauri-free subsystem construction and staged startup for desktop and headless consumers.
+- `wiring::RuntimeWiring` — Tauri-free subsystem construction shared by desktop and headless.
+- `application::HeadlessApplication` — normal headless startup, readiness, and aggregate retirement.
 - `event_bus::RuntimeEventBus` — runtime event sink abstraction.
 - `events::{ConnectivitySnapshot, FlightContextSnapshot, build_*_snapshot}` — runtime-owned snapshot builders for the domain-scoped event channels (`connectivity-changed`, `comms-changed`, `flight-context-changed`) and matching desktop hydration commands; `kiki-desktop` converts them into ts-rs-derived owned wire payloads per [ADR-020](../../docs/adr/contract-source-of-truth.md).
 - `ux_events::UxEventSink` — UI event abstraction for desktop and headless integrations.
@@ -61,6 +62,7 @@ Focused owner tests run with `cargo test -p kiki-runtime --no-default-features c
 - `settings.rs` — settings I/O, `VrSettingsCompat`, and persisted runtime configuration.
 - `supervisor/` — external process lifecycle and health management.
 - `wiring.rs` — subsystem assembly, staged startup, and watcher tasks.
+- `application.rs` — headless admission fence, startup result, and shared Quit observation.
 
 `CoreRuntime` owns checklist action execution after Core-Rio request validation. It uses current observed DCS-BIOS values plus existing DCS freshness to evaluate the landing gear predicate. When the existing connectivity window expires, it clears receipt provenance before parsing resumed traffic while preserving the cockpit memory snapshot; only complete frames received after reconnection can restore checklist evidence. It emits changed checklist cards through the existing overlay broadcast and reconciles each checklist episode from evaluated telemetry or an accepted action's current phase. It never issues a DCS command for a checklist action.
 

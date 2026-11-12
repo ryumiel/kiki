@@ -35,10 +35,11 @@ subscription, envelope and invalidation DTOs with generated ts-rs mirrors. These
 do not yet replace the existing getter/commands or implement a native event
 publisher. Existing deployment composition remains current below.
 Deployment commands expose the running composition, configuration errors and
-restart state; client commands exchange bounded requests with the Rust socket
-worker and return its observed snapshot or a typed error. See
-[bootstrap.rs](bootstrap.rs) and [client.rs](client.rs) for their source-owned
-command declarations.
+restart state. The legacy client controls return worker snapshots. The
+[scoped WebView voice command](../../../docs/ipc/native-client.md#webview-voice-effects)
+returns a reservation or confirms admission or cleanup. Both use typed command
+errors. [bootstrap.rs](bootstrap.rs) and [client.rs](client.rs) own the command
+declarations.
 
 Client/error compositions admit only bootstrap, client (client composition only),
 window and diagnostic commands. Runtime-only commands receive a typed denial

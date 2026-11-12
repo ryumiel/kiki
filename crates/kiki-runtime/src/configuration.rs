@@ -783,6 +783,9 @@ impl ConfigurationOwner {
     pub fn set_application_handler(&self, handler: Arc<ApplicationHandler>) {
         *self.handler.write() = Some(handler);
     }
+    pub(crate) fn clear_application_handler(&self) {
+        *self.handler.write() = None;
+    }
     fn relative(resource: &ConfigurationResource) -> Result<PathBuf, ConfigurationError> {
         Ok(match resource {
             ConfigurationResource::RuntimeSettings => "config/settings.json".into(),

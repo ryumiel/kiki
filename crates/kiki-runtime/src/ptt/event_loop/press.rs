@@ -9,9 +9,7 @@ use kiki_speech::PttPressOutcome;
 
 use super::context::{active_tx_for_slot, resolve_press_context};
 use super::feedback::emit_press_error_feedback_with_cooldown;
-use super::session::{
-    abort_all_session_tasks, PttMutableState, PttSession, PttSessionTerminalState,
-};
+use super::session::{PttMutableState, PttSession, PttSessionTerminalState};
 use super::tasks::{spawn_backpressure_task, spawn_partials_task, spawn_timeout_feedback_task};
 use super::{utc_timestamp_epoch_ms, utc_timestamp_ms, PttEventLoopContext, PttTxSlot};
 
@@ -21,7 +19,7 @@ pub(crate) async fn handle_pressed(
     state: &mut PttMutableState,
 ) {
     if let Some(stale) = state.active_session.take() {
-        abort_all_session_tasks(&stale);
+        state.retire_session(stale);
     }
 
     {
@@ -252,26 +250,7 @@ pub(crate) async fn handle_pressed(
     };
 
     if should_connect {
-        let url = {
-            let client = ctx.bridge_client.lock().await;
-            client.connect_url().to_owned()
-        };
-        let safe_url = kiki_core::ipc_token::redact_url_query(&url);
-        log::info!("[Bridge] Not connected — initiating background connection to {safe_url}");
-        let bridge_for_ws = ctx.bridge_client.clone();
-        tokio::spawn(async move {
-            match BridgeClient::connect_ws(&url).await {
-                Ok((control_tx, audio_tx, writer_handle)) => {
-                    let mut client = bridge_for_ws.lock().await;
-                    if client.is_connected_and_alive() {
-                        writer_handle.abort();
-                    } else {
-                        client.install_writer(control_tx, audio_tx, writer_handle);
-                    }
-                }
-                Err(e) => log::warn!("[Bridge] Background WS connect failed: {e}"),
-            }
-        });
+        BridgeClient::connect_in_background(&ctx.bridge_client).await;
     }
 
     {

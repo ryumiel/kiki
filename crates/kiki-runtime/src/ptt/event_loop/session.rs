@@ -13,6 +13,35 @@ pub(crate) struct PttMutableState {
     pub(crate) active_session: Option<PttSession>,
     pub(crate) last_error_feedback_at: Option<Instant>,
     pub(crate) last_backpressure_feedback_at: Arc<Mutex<Option<Instant>>>,
+    pub(super) retiring_tasks: Option<Vec<JoinHandle<()>>>,
+    pub(super) headless_press_admitted: bool,
+}
+
+impl PttMutableState {
+    pub(super) fn retire_session(&mut self, session: PttSession) {
+        abort_all_session_tasks(&session);
+        if let Some(tasks) = &mut self.retiring_tasks {
+            tasks.retain(|task| !task.is_finished());
+            tasks.extend([
+                session.partials_task,
+                session.backpressure_task,
+                session.timeout_feedback_task,
+            ]);
+        }
+    }
+
+    pub(super) async fn join_retiring_tasks(mut self) -> bool {
+        if let Some(session) = self.active_session.take() {
+            self.retire_session(session);
+        }
+        let mut complete = true;
+        for task in self.retiring_tasks.into_iter().flatten() {
+            if let Err(error) = task.await {
+                complete &= error.is_cancelled();
+            }
+        }
+        complete
+    }
 }
 
 #[derive(Debug)]
@@ -144,6 +173,39 @@ pub(super) fn abort_all_session_tasks(session: &PttSession) {
 mod tests {
     use super::*;
     use parking_lot::Mutex;
+
+    #[tokio::test]
+    async fn application_held_ptt_session_tasks_are_joined() {
+        let exited = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        struct Exit(Arc<std::sync::atomic::AtomicUsize>);
+        impl Drop for Exit {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        let spawn = || {
+            let guard = Exit(exited.clone());
+            tokio::spawn(async move {
+                let _guard = guard;
+                std::future::pending::<()>().await;
+            })
+        };
+        let state = PttMutableState {
+            active_session: Some(PttSession {
+                session_state: PttSessionState::new("held", "TX1"),
+                channel: PttTxSlot::TX1,
+                ptt_start_ms: 0,
+                partials_task: spawn(),
+                backpressure_task: spawn(),
+                timeout_feedback_task: spawn(),
+                terminal_state: Arc::new(Mutex::new(PttSessionTerminalState::Active)),
+            }),
+            retiring_tasks: Some(Vec::new()),
+            ..Default::default()
+        };
+        assert!(state.join_retiring_tasks().await);
+        assert_eq!(exited.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
 
     #[test]
     fn timeout_transition_is_exactly_once() {

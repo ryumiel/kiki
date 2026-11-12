@@ -7,13 +7,17 @@ Kiki without the desktop shell. It initializes logging, builds
 `RuntimeWiring`, starts the shared services, and keeps the process alive until
 shutdown.
 
-The entrypoint owns the Tokio runtime. Normal wiring construction and service
-startup run synchronously outside async execution because they block on the
-runtime handle. Ctrl+C handling is registered before startup and retained, so a
-signal received while services are starting triggers shutdown after startup
-returns. The runtime stays alive through the async Ctrl+C wait and
-synchronous shutdown; a signal-wait error still triggers shutdown and is returned
-to the caller. Simulation runs as an async composition on the same owned runtime.
+The entrypoint owns the Tokio runtime and acquires configuration custody before
+starting flight services. The headless application lifecycle reserves startup
+as one aggregate acquisition. It binds the control and HTTP listeners before
+publishing readiness, then supervises synchronous wiring on a Tokio blocking
+worker.
+
+Ctrl+C closes admission immediately, including during startup. Quit observers
+share one retirement operation, and a late startup result goes straight to
+cleanup. The runtime retains the aggregate until stop and join finish. If the
+five-second Quit wait expires before cleanup is confirmed, the binary logs the
+failure and exits nonzero. Simulation uses its own async composition.
 
 ## Public Entry Point
 
