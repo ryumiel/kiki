@@ -6,6 +6,136 @@ use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
 mod protection;
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod identity_unix;
+#[cfg(windows)]
+mod identity_windows;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use identity_unix::UnixIdentityRoot as NativeIdentityRoot;
+#[cfg(windows)]
+use identity_windows::WindowsIdentityRoot as NativeIdentityRoot;
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+const IDENTITY_ENDPOINT: &str = "runtime/integration-admin/integration.sock";
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+const IDENTITY_RECORD_LIMIT: usize = 16 * 1024;
+
+/// Fixed identity records under the guarded configuration root.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[derive(Clone, Copy)]
+pub enum IdentityRecord {
+    Marker,
+    Credential,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+impl IdentityRecord {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Marker => "integration-target.json",
+            Self::Credential => "integration-admin.credential",
+        }
+    }
+}
+
+/// Current native filesystem observation. It is scoped to the observed root.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub enum RootFingerprint {
+    Unix {
+        dev: u64,
+        ino: u64,
+    },
+    Windows {
+        volume_serial: u64,
+        file_id: [u8; 16],
+    },
+}
+
+/// Outcome of a bounded, guarded read. Unsafe or inaccessible files return an error.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub enum IdentityRecordRead {
+    Absent,
+    Bytes(Vec<u8>),
+    Oversized,
+}
+
+/// Held native directory handles for current-root identity.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[derive(Debug)]
+pub struct IdentityRoot(std::sync::Arc<NativeIdentityRoot>);
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+impl IdentityRoot {
+    /// Observe without creating storage or acquiring the writer lock.
+    pub fn inspect(root: &Path) -> Result<Option<Self>, StorageError> {
+        Ok(NativeIdentityRoot::open(root)?.map(|root| Self(std::sync::Arc::new(root))))
+    }
+
+    /// Safely prepare the root and acquire its existing configuration writer lock.
+    pub fn acquire(root: &Path) -> Result<(Self, ExclusiveConfigurationRoot), StorageError> {
+        let root = std::sync::Arc::new(NativeIdentityRoot::ensure_present(root)?);
+        let mut writer = root.acquire_writer()?;
+        writer.identity_root = Some(Self(root.clone()));
+        Ok((Self(root), writer))
+    }
+
+    pub fn observe(&self) -> Result<(&Path, RootFingerprint), StorageError> {
+        #[cfg(unix)]
+        let fingerprint = {
+            let (dev, ino) = self.0.fingerprint()?;
+            RootFingerprint::Unix { dev, ino }
+        };
+        #[cfg(windows)]
+        let fingerprint = {
+            let (volume_serial, file_id) = self.0.fingerprint()?;
+            RootFingerprint::Windows {
+                volume_serial,
+                file_id,
+            }
+        };
+        Ok((self.0.canonical_path(), fingerprint))
+    }
+
+    pub fn verify_custody(&self, writer: &ExclusiveConfigurationRoot) -> Result<(), StorageError> {
+        self.0.verify_custody(writer)
+    }
+
+    pub fn read(&self, record: IdentityRecord) -> Result<IdentityRecordRead, StorageError> {
+        Ok(match self.0.read(record)? {
+            None => IdentityRecordRead::Absent,
+            Some(bytes) if bytes.len() > IDENTITY_RECORD_LIMIT => IdentityRecordRead::Oversized,
+            Some(bytes) => IdentityRecordRead::Bytes(bytes),
+        })
+    }
+
+    pub fn endpoint_absent(&self) -> Result<bool, StorageError> {
+        self.0.endpoint_absent()
+    }
+
+    #[cfg(unix)]
+    pub fn is_empty(&self, writer: &ExclusiveConfigurationRoot) -> Result<bool, StorageError> {
+        self.0.is_empty(writer)
+    }
+
+    /// Confirm durable bindings for both records before retrying a pending commit.
+    #[cfg(unix)]
+    pub fn reconfirm_pair(&self, writer: &ExclusiveConfigurationRoot) -> Result<(), StorageError> {
+        self.0.confirm_pair(writer)
+    }
+
+    /// A failure after rename may leave visible bytes. Advance only after success.
+    #[cfg(unix)]
+    pub fn publish(
+        &self,
+        writer: &ExclusiveConfigurationRoot,
+        record: IdentityRecord,
+        bytes: &[u8],
+    ) -> Result<(), StorageError> {
+        self.0.publish(writer, record, bytes)
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum StorageError {
     #[error("configuration is owned by another process")]
@@ -44,6 +174,8 @@ impl RecoveryResource<'_> {
 pub struct ExclusiveConfigurationRoot {
     root: PathBuf,
     _lock: File,
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    identity_root: Option<IdentityRoot>,
     #[cfg(test)]
     interruption: std::sync::atomic::AtomicU8,
 }
@@ -171,6 +303,10 @@ impl ExclusiveConfigurationRoot {
             .open(&path)
             .map_err(StorageError::Io)?;
         protection::validate_existing(&path)?;
+        Self::from_lock(root, lock)
+    }
+
+    fn from_lock(root: PathBuf, lock: File) -> Result<Self, StorageError> {
         lock.try_lock().map_err(|e| match e {
             fs::TryLockError::WouldBlock => StorageError::Busy,
             fs::TryLockError::Error(e) => StorageError::Io(e),
@@ -178,6 +314,8 @@ impl ExclusiveConfigurationRoot {
         Ok(Self {
             root,
             _lock: lock,
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+            identity_root: None,
             #[cfg(test)]
             interruption: std::sync::atomic::AtomicU8::new(0),
         })
@@ -188,11 +326,17 @@ impl ExclusiveConfigurationRoot {
     }
 
     pub fn path(&self, relative: &Path) -> Result<PathBuf, StorageError> {
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        if let Some(root) = &self.identity_root {
+            root.verify_custody(self)?;
+        }
         guarded_path(&self.root, relative)
     }
 
     pub fn read(&self, relative: &Path) -> Result<Option<Vec<u8>>, StorageError> {
-        read_regular(&self.root, relative)
+        open_regular(&self.path(relative)?)?
+            .map(read_bytes)
+            .transpose()
     }
 
     /// All errors are before replacement. Directory durability diagnostics after
@@ -275,7 +419,8 @@ impl ExclusiveConfigurationRoot {
                     .map_err(StorageError::Io)?
                     .file_type()
                     .is_symlink()
-                    || read_regular(&self.root, &relative.with_extension("legacy-recovery.json"))?
+                    || self
+                        .read(&relative.with_extension("legacy-recovery.json"))?
                         .as_deref()
                         != Some(bytes)
                 {

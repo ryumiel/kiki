@@ -1,5 +1,8 @@
 //! Lifecycle custody for the normal headless composition.
 
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub mod identity;
+
 use std::future::Future;
 use std::io;
 use std::sync::{Arc, OnceLock};
