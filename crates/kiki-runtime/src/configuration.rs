@@ -1020,6 +1020,40 @@ impl ConfigurationOwner {
         self.apply_current(resource, &[key])
     }
 
+    /// The first aircraft may already be active when global startup restore runs.
+    /// Seed from the owner's global document even when it cannot apply live.
+    pub(crate) fn activate_startup_aircraft_ptt(
+        &self,
+        resource_key: &str,
+    ) -> Result<ConfigurationCommit, ConfigurationError> {
+        let _admission = self.admission.lock();
+        let resource = ConfigurationResource::AircraftBindings {
+            resource_key: resource_key.into(),
+        };
+        let aircraft = self.read(resource.clone())?;
+        if aircraft.defaults {
+            let global = self.read(ConfigurationResource::RuntimeSettings)?;
+            let ConfigurationDocument::RuntimeSettings(settings) = global.document else {
+                unreachable!("runtime settings resource has a settings document");
+            };
+            self.commit(
+                &ConfigurationUpdate {
+                    resource: resource.clone(),
+                    expected_revision: aircraft.revision,
+                    document: ConfigurationDocument::AircraftBindings(settings.ptt.bindings),
+                },
+                None,
+                false,
+            )?;
+        }
+        self.apply_current_admitted(resource, &["bindings"])
+    }
+
+    #[cfg(test)]
+    pub(crate) fn admission_is_locked(&self) -> bool {
+        self.admission.is_locked()
+    }
+
     /// Read and apply under the same admission gate as editor commits.
     fn apply_current(
         &self,
@@ -1027,6 +1061,14 @@ impl ConfigurationOwner {
         keys: &[&str],
     ) -> Result<ConfigurationCommit, ConfigurationError> {
         let _admission = self.admission.lock();
+        self.apply_current_admitted(resource, keys)
+    }
+
+    fn apply_current_admitted(
+        &self,
+        resource: ConfigurationResource,
+        keys: &[&str],
+    ) -> Result<ConfigurationCommit, ConfigurationError> {
         let mut state = self.state.lock();
         if state.projection_revision == u32::MAX {
             return Err(ConfigurationError::new("unavailable"));

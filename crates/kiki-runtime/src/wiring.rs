@@ -1393,6 +1393,7 @@ impl RuntimeWiring {
             let owner = self.configuration_owner.clone();
             spawn_service(&self.rt, tasks, async move {
                 let mut last_aircraft_id: Option<String> = None;
+                let mut first_aircraft = true;
                 loop {
                     match world_rx.recv().await {
                         Ok(_) => {}
@@ -1412,13 +1413,19 @@ impl RuntimeWiring {
                     }
                     match &aircraft_id {
                         Some(id) => {
-                            let current = ptt_bindings_to_config(&ptt_handler.get_bindings());
-                            store.load_or_seed(id, &current).await;
-                            if let Err(error) = owner.activate_ptt(
-                                crate::configuration::ConfigurationResource::AircraftBindings {
-                                    resource_key: id.clone(),
-                                },
-                            ) {
+                            let activation = if first_aircraft {
+                                first_aircraft = false;
+                                owner.activate_startup_aircraft_ptt(id)
+                            } else {
+                                let current = ptt_bindings_to_config(&ptt_handler.get_bindings());
+                                store.load_or_seed(id, &current).await;
+                                owner.activate_ptt(
+                                    crate::configuration::ConfigurationResource::AircraftBindings {
+                                        resource_key: id.clone(),
+                                    },
+                                )
+                            };
+                            if let Err(error) = activation {
                                 log::warn!("[PTT] Aircraft configuration unavailable: {error}");
                             }
                         }
@@ -1803,25 +1810,20 @@ mod tests {
             restore_entered_rx
                 .recv_timeout(Duration::from_secs(5))
                 .unwrap();
-            let (started_tx, started_rx) = std_mpsc::channel();
-            let (result_tx, result_rx) = std_mpsc::channel();
+            let (admission_tx, admission_rx) = std_mpsc::channel();
             let owner = &owner;
             let update = &update;
-            scope.spawn(move || {
-                started_tx.send(()).unwrap();
-                result_tx.send(owner.update(update.clone())).unwrap();
+            let saving = scope.spawn(move || {
+                admission_tx.send(owner.admission_is_locked()).unwrap();
+                owner.update(update.clone())
             });
-            started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-            let early_result = result_rx.recv_timeout(Duration::from_millis(100));
+            let admission_held = admission_rx.recv_timeout(Duration::from_secs(5)).unwrap();
             let during_restore = owner.read(R::RuntimeSettings).unwrap();
             release_restore_tx.send(()).unwrap();
             restoring.join().unwrap();
-            assert!(matches!(
-                early_result,
-                Err(std_mpsc::RecvTimeoutError::Timeout)
-            ));
+            assert!(admission_held);
             assert_eq!(during_restore.revision, seed_revision);
-            result_rx.recv_timeout(Duration::from_secs(5)).unwrap()
+            saving.join().unwrap()
         });
         assert_eq!(committed.status, "committed");
         assert_eq!(committed.application, A::Applied);
@@ -1932,6 +1934,89 @@ mod tests {
                 .button
                 .button_code,
             4
+        );
+    }
+
+    #[test]
+    fn startup_aircraft_seeds_from_current_global_settings() {
+        use crate::configuration::{
+            ConfigurationApplication as A, ConfigurationDocument as D, ConfigurationResource as R,
+            ConfigurationUpdate,
+        };
+
+        let rt = test_runtime();
+        let wiring = event_bus_test_wiring(&rt);
+        let owner = &wiring.configuration_owner;
+        let ptt = wiring.ptt_handler.clone();
+        let mixer = wiring.audio_mixer.clone();
+        let world = wiring.world_model.clone();
+        world.try_write().unwrap().aircraft_definition =
+            Some(kiki_core::aircraft::AircraftDefinition::load_by_id("F-14").unwrap());
+        let applied_ptt = ptt.clone();
+        owner.set_application_handler(Arc::new(move |resource, document, keys| {
+            apply_configuration(&applied_ptt, &mixer, &world, resource, document, keys)
+        }));
+
+        let initial = owner.read(R::RuntimeSettings).unwrap();
+        let D::RuntimeSettings(mut settings) = initial.document else {
+            panic!("expected runtime settings");
+        };
+        settings.ptt.bindings.insert(
+            PttTxSlot::TX1,
+            crate::settings::PttBindingConfig {
+                device_uuid: None,
+                device_name: "HOTAS".into(),
+                button_code: 6,
+                display_name: "PTT".into(),
+            },
+        );
+        let global = owner.update(ConfigurationUpdate {
+            resource: R::RuntimeSettings,
+            expected_revision: initial.revision,
+            document: D::RuntimeSettings(settings.clone()),
+        });
+        assert_eq!(global.status, "committed");
+        wiring.restore_settings();
+        assert!(ptt.get_bindings().is_empty());
+
+        let aircraft_resource = R::AircraftBindings {
+            resource_key: "F-14".into(),
+        };
+        assert!(owner.read(aircraft_resource.clone()).unwrap().defaults);
+        let activation = owner.activate_startup_aircraft_ptt("F-14").unwrap();
+        assert_eq!(activation.application, A::Applied);
+        let aircraft = owner.read(aircraft_resource.clone()).unwrap();
+        assert!(!aircraft.defaults);
+        assert_eq!(
+            activation.revision.as_deref(),
+            Some(aircraft.revision.as_str())
+        );
+        let D::AircraftBindings(bindings) = aircraft.document else {
+            panic!("expected aircraft bindings");
+        };
+        assert_eq!(bindings[&PttTxSlot::TX1].button_code, 6);
+        assert_eq!(
+            ptt.get_binding(PttTxSlot::TX1).unwrap().button.button_code,
+            6
+        );
+
+        settings
+            .ptt
+            .bindings
+            .get_mut(&PttTxSlot::TX1)
+            .unwrap()
+            .button_code = 7;
+        let edited_global = owner.update(ConfigurationUpdate {
+            resource: R::RuntimeSettings,
+            expected_revision: global.revision.unwrap(),
+            document: D::RuntimeSettings(settings),
+        });
+        assert_eq!(edited_global.status, "committed");
+        let activation = owner.activate_startup_aircraft_ptt("F-14").unwrap();
+        assert_eq!(activation.revision, Some(aircraft.revision));
+        assert_eq!(
+            ptt.get_binding(PttTxSlot::TX1).unwrap().button.button_code,
+            6
         );
     }
 

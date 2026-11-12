@@ -112,9 +112,10 @@ that need while the current TX map is empty. **Downgrade is unsafe.** Older
 binaries do not honor the root lock or decode the aircraft
 envelope and may overwrite it as though it were absent.
 
-Startup applies the current revision's lane volumes and global bindings under
-the same owner admission as settings commits. A failed read leaves runtime
-settings intact. If binding application is temporarily blocked, the owner
+Startup applies the current revision's lane volumes and applicable bindings
+under the same owner admission as settings commits. The first aircraft activation
+seeds an absent aircraft document from current global settings. A failed read
+leaves runtime settings intact. If binding application is temporarily blocked, the owner
 reports apply-failed and keeps the committed revision. An explicit resubmission
 of the current document can retry failed fields.
 
