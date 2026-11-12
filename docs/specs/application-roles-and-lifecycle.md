@@ -115,11 +115,13 @@ envelope and may overwrite it as though it were absent.
 Startup applies the current revision's lane volumes and applicable bindings
 under the same owner admission as settings commits. The first aircraft activation
 seeds an absent aircraft document from current global settings. If aircraft
-validation rejects the seed, startup can use those global bindings temporarily
-in the matching aircraft context and logs the application result. The aircraft
-document remains absent. A failed read leaves runtime settings intact. If live
-application of a committed revision is blocked, the owner reports apply-failed
-and retains that revision. An explicit resubmission can retry failed fields.
+validation rejects the seed or an I/O error prevents replacement, the owner
+checks that the same aircraft revision still represents an absent document.
+Startup can then apply those global bindings temporarily in the matching
+aircraft context. The runtime logs the application result. A failed read leaves
+runtime settings intact. If live application of a committed revision is blocked,
+the owner reports apply-failed and retains that revision. An explicit
+resubmission can retry failed fields.
 
 Lane volume saves apply through the owned mixer. Bindings apply only to the
 matching active aircraft/global context while no transmission is active. Device,

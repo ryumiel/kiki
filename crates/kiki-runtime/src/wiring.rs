@@ -2088,6 +2088,57 @@ mod tests {
         assert_eq!(during_transmission.display_name, binding.display_name);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn startup_aircraft_write_failure_retains_usable_global_bindings() {
+        use crate::configuration::{ConfigurationApplication as A, ConfigurationResource as R};
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let root = tempfile::tempdir().unwrap();
+        // Root can create a seed in a read-only directory.
+        if root.path().metadata().unwrap().uid() == 0 {
+            return;
+        }
+
+        let rt = test_runtime();
+        let mut wiring = event_bus_test_wiring(&rt);
+        wiring.configuration_owner =
+            Arc::new(crate::configuration::ConfigurationOwner::open(root.path()).unwrap());
+        let owner = &wiring.configuration_owner;
+        let ptt = &wiring.ptt_handler;
+        let (_, global) = save_startup_aircraft_fixture(&wiring, "PTT".into());
+        assert_eq!(global.status, "committed");
+        wiring.restore_settings();
+        assert!(ptt.get_bindings().is_empty());
+
+        let resource = R::AircraftBindings {
+            resource_key: "F-14".into(),
+        };
+        let aircraft_dir = root.path().join("aircraft/F-14");
+        std::fs::create_dir_all(&aircraft_dir).unwrap();
+        std::fs::set_permissions(&aircraft_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let absent = owner.read(resource.clone()).unwrap();
+        assert!(absent.defaults);
+        let before_projection = owner.observe().0.revision;
+        let failed = owner.activate_startup_aircraft_ptt("F-14");
+        std::fs::set_permissions(&aircraft_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        assert_eq!(failed.unwrap_err().code, "persistence_failed");
+        let still_absent = owner.read(resource.clone()).unwrap();
+        assert!(still_absent.defaults);
+        assert_eq!(still_absent.revision, absent.revision);
+        assert_eq!(owner.observe().0.revision, before_projection);
+        let binding = ptt
+            .get_binding(PttTxSlot::TX1)
+            .expect("temporary global binding");
+        assert_eq!(binding.button.button_code, 6);
+
+        let committed = owner.activate_startup_aircraft_ptt("F-14").unwrap();
+        assert_eq!(committed.status, "committed");
+        assert_eq!(committed.application, A::Applied);
+        assert!(!owner.read(resource).unwrap().defaults);
+    }
+
     #[test]
     fn configuration_binding_edits_do_not_replay_failed_fields() {
         use crate::configuration::{

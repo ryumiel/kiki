@@ -135,6 +135,26 @@ impl From<StorageError> for ConfigurationError {
     }
 }
 
+enum CommitFailure {
+    Rejected(ConfigurationError),
+    Replacement(StorageError),
+}
+
+impl From<ConfigurationError> for CommitFailure {
+    fn from(error: ConfigurationError) -> Self {
+        Self::Rejected(error)
+    }
+}
+
+impl From<CommitFailure> for ConfigurationError {
+    fn from(failure: CommitFailure) -> Self {
+        match failure {
+            CommitFailure::Rejected(error) => error,
+            CommitFailure::Replacement(error) => error.into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 pub struct CredentialStatus {
@@ -921,13 +941,23 @@ impl ConfigurationOwner {
         secret: Option<(&str, Option<&str>)>,
         retry_failed: bool,
     ) -> Result<ConfigurationCommit, ConfigurationError> {
+        self.commit_with_failure(update, secret, retry_failed)
+            .map_err(ConfigurationError::from)
+    }
+
+    fn commit_with_failure(
+        &self,
+        update: &ConfigurationUpdate,
+        secret: Option<(&str, Option<&str>)>,
+        retry_failed: bool,
+    ) -> Result<ConfigurationCommit, CommitFailure> {
         let mut state = self.state.lock();
         if state.projection_revision == u32::MAX {
-            return Err(ConfigurationError::new("unavailable"));
+            return Err(ConfigurationError::new("unavailable").into());
         }
         let previous = self.read_locked(&update.resource, &mut state)?;
         if previous.revision != update.expected_revision {
-            return Err(ConfigurationError::new("stale_revision"));
+            return Err(ConfigurationError::new("stale_revision").into());
         }
         validate(&update.resource, &update.document, Some(&previous.document))?;
         if let (
@@ -936,7 +966,7 @@ impl ConfigurationOwner {
         ) = (&previous.document, &update.document)
         {
             if old.settings_folder != new.settings_folder {
-                return Err(ConfigurationError::new("invalid_request"));
+                return Err(ConfigurationError::new("invalid_request").into());
             }
         }
         let old = state
@@ -970,7 +1000,9 @@ impl ConfigurationOwner {
                 let parsed: Value = serde_json::from_slice(old)
                     .map_err(|_| ConfigurationError::new("invalid_request"))?;
                 if parsed.get("format_version").is_none() {
-                    self.storage.retain_legacy_aircraft(&relative, old)?;
+                    self.storage
+                        .retain_legacy_aircraft(&relative, old)
+                        .map_err(ConfigurationError::from)?;
                 }
             }
         }
@@ -979,9 +1011,11 @@ impl ConfigurationOwner {
             .fail_next_commit
             .swap(false, std::sync::atomic::Ordering::SeqCst)
         {
-            return Err(ConfigurationError::new("persistence_failed"));
+            return Err(ConfigurationError::new("persistence_failed").into());
         }
-        self.storage.replace(&relative, &bytes)?;
+        self.storage
+            .replace(&relative, &bytes)
+            .map_err(CommitFailure::Replacement)?;
         // A new observation also renews revision for a same-value commit.
         state.observations.remove(&update.resource);
         let committed = self.read_locked(&update.resource, &mut state);
@@ -1036,28 +1070,38 @@ impl ConfigurationOwner {
             let ConfigurationDocument::RuntimeSettings(settings) = global.document else {
                 unreachable!("runtime settings resource has a settings document");
             };
-            let document = ConfigurationDocument::AircraftBindings(settings.ptt.bindings);
-            if let Err(error) = validate(&resource, &document, None) {
-                // Preserve usable global bindings without publishing an aircraft revision.
-                let _application_order = self.application_order.lock();
-                let handler = self.handler.read().clone();
-                let application = handler
-                    .map(|apply| summarize(&apply(&resource, &document, &["bindings".into()])))
-                    .unwrap_or(ConfigurationApplication::RestartRequired);
-                log::warn!(
-                    "[PTT] Startup aircraft seed rejected. Temporary binding application: {application:?}"
-                );
-                return Err(error);
+            let update = ConfigurationUpdate {
+                resource: resource.clone(),
+                expected_revision: aircraft.revision,
+                document: ConfigurationDocument::AircraftBindings(settings.ptt.bindings),
+            };
+            let validation = validate(&resource, &update.document, None);
+            let validation_rejected = validation.is_err();
+            let seed = validation
+                .map_err(CommitFailure::from)
+                .and_then(|()| self.commit_with_failure(&update, None, false));
+            if let Err(failure) = seed {
+                let may_use_temporary_bindings = validation_rejected
+                    || matches!(&failure, CommitFailure::Replacement(StorageError::Io(_)));
+                if may_use_temporary_bindings
+                    && self.read(resource.clone()).is_ok_and(|snapshot| {
+                        snapshot.defaults && snapshot.revision == update.expected_revision
+                    })
+                {
+                    // Keep temporary bindings outside the persisted aircraft projection.
+                    let _application_order = self.application_order.lock();
+                    let handler = self.handler.read().clone();
+                    let application = handler
+                        .map(|apply| {
+                            summarize(&apply(&resource, &update.document, &["bindings".into()]))
+                        })
+                        .unwrap_or(ConfigurationApplication::RestartRequired);
+                    log::warn!(
+                        "[PTT] Startup aircraft seed failed. Temporary binding application: {application:?}"
+                    );
+                }
+                return Err(failure.into());
             }
-            self.commit(
-                &ConfigurationUpdate {
-                    resource: resource.clone(),
-                    expected_revision: aircraft.revision,
-                    document,
-                },
-                None,
-                false,
-            )?;
         }
         self.apply_current_admitted(resource, &["bindings"])
     }
