@@ -342,12 +342,13 @@ function initializeDocumentIdentity() {
 }
 
 initializeDocumentIdentity();
-const isDocumentParked = () => {
-  const getter = Object.getOwnPropertyDescriptor(window, DOCUMENT_ID)?.get as
-    | ((() => string | undefined) & { isParked?: () => boolean })
-    | undefined;
-  return getter?.isParked?.() ?? false;
+type DocumentGetter = (() => string | undefined) & {
+  isParked?: () => boolean;
+  owner?: ReturnType<typeof createNativeStateObservation>;
 };
+const documentGetter = Object.getOwnPropertyDescriptor(window, DOCUMENT_ID)
+  ?.get as DocumentGetter | undefined;
+const isDocumentParked = () => documentGetter?.isParked?.() ?? false;
 const unavailableTransport: NativeObservationTransport = {
   listen: async () => {
     throw new Error("Native document identity unavailable");
@@ -361,10 +362,8 @@ const unavailableTransport: NativeObservationTransport = {
   unsubscribe: async () => {},
 };
 
-export const nativeStateObservation = createNativeStateObservation(
-  unavailableTransport,
-  nativeClientStore,
-  {
+function createDocumentObservation() {
+  return createNativeStateObservation(unavailableTransport, nativeClientStore, {
     isParked: isDocumentParked,
     createAttempt: () => {
       const documentId = (window as DocumentWindow)[DOCUMENT_ID];
@@ -394,11 +393,18 @@ export const nativeStateObservation = createNativeStateObservation(
           }),
       };
     },
-  },
-);
+  });
+}
 
-window.addEventListener("pagehide", (event) => {
-  if (event.persisted) {
-    nativeStateObservation.setEligible(false);
-  }
-});
+// The document getter owns the coordinator as well as the nonce. Module
+// re-evaluation must join an in-flight cleanup instead of admitting a rival.
+export const nativeStateObservation =
+  documentGetter?.owner ?? createDocumentObservation();
+if (documentGetter && !documentGetter.owner) {
+  Object.defineProperty(documentGetter, "owner", {
+    value: nativeStateObservation,
+  });
+  window.addEventListener("pagehide", (event) => {
+    if (event.persisted) nativeStateObservation.setEligible(false);
+  });
+}

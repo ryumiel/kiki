@@ -27,6 +27,7 @@ const observationCalls: Array<[string, Record<string, unknown> | undefined]> =
 let identity: NativeStateIdentity | undefined;
 let generation = 0;
 let revision = 0;
+let holdUnsubscribe: Promise<void> | undefined;
 
 function invalidate() {
   if (identity)
@@ -50,6 +51,7 @@ vi.mock("@tauri-apps/api/core", () => ({
       observationCalls.push([command, args]);
     }
     if (command === "subscribe_native_state") {
+      if (identity) throw new Error("already subscribed");
       const id = String(++generation);
       identity = {
         target_id: "target",
@@ -61,10 +63,15 @@ vi.mock("@tauri-apps/api/core", () => ({
       return { identity };
     }
     if (command === "unsubscribe_native_state") {
+      if (!identity || args?.subscriptionId !== identity.subscription_id)
+        throw new Error("unexpected unsubscribe identity");
+      await holdUnsubscribe;
       identity = undefined;
       return;
     }
     if (command === "read_native_state") {
+      if (!identity || args?.subscriptionId !== identity.subscription_id)
+        throw new Error("unexpected read identity");
       const source = identity;
       const snapshot = await invoke(command, args);
       return { identity: source, revision: ++revision, snapshot };
@@ -83,6 +90,7 @@ afterEach(async () => {
   cleanup();
   await new Promise((resolve) => setTimeout(resolve, 0));
   invoke.mockReset();
+  holdUnsubscribe = undefined;
   observationCalls.length = 0;
   vi.restoreAllMocks();
 });
@@ -1072,6 +1080,100 @@ it("binds DOM cleanup and commands to the realm across remount", async () => {
   expect(observationCalls).toHaveLength(before);
   for (const [, args] of observationCalls)
     expect(args?.documentId).toBe(documentId);
+});
+
+it("joins old cleanup across module re-evaluation before admitting a successor", async () => {
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "get_bootstrap") return bootstrap;
+    if (command === "read_native_state") return client;
+    throw new Error(`unexpected command: ${command}`);
+  });
+  let release!: () => void;
+  holdUnsubscribe = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const add = vi.spyOn(window, "addEventListener");
+  const remove = vi.spyOn(window, "removeEventListener");
+  const first = render(<App />);
+  await screen.findByText(client.recovery);
+  const firstSubscription = identity?.subscription_id;
+  const documentId = (
+    window as Window & { __KIKI_NATIVE_STATE_DOCUMENT_ID__?: string }
+  ).__KIKI_NATIVE_STATE_DOCUMENT_ID__;
+  const oldListener = add.mock.calls.find(
+    ([name]) => name === "native-state-dirty",
+  )?.[1];
+  first.unmount();
+  await waitFor(() =>
+    expect(
+      observationCalls.some(([name]) => name === "unsubscribe_native_state"),
+    ).toBe(true),
+  );
+  expect(remove).toHaveBeenCalledWith("native-state-dirty", oldListener);
+  const unsubscribe = observationCalls.find(
+    ([name]) => name === "unsubscribe_native_state",
+  )?.[1];
+  expect(unsubscribe).toEqual({
+    documentId,
+    subscriptionId: firstSubscription,
+  });
+
+  const original = await import("../core/nativeStateObservation");
+  vi.resetModules();
+  const reloaded = await import("../core/nativeStateObservation");
+  expect(reloaded.nativeStateObservation).toBe(original.nativeStateObservation);
+  expect(add.mock.calls.filter(([name]) => name === "pagehide")).toHaveLength(
+    0,
+  );
+  reloaded.nativeStateObservation.setEligible(true);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(
+    observationCalls.filter(([name]) => name === "subscribe_native_state"),
+  ).toHaveLength(1);
+  release();
+  await waitFor(() =>
+    expect(
+      observationCalls.filter(([name]) => name === "subscribe_native_state"),
+    ).toHaveLength(2),
+  );
+  expect(
+    observationCalls
+      .filter(([name]) => name === "subscribe_native_state")
+      .map(([, args]) => args),
+  ).toEqual([{ documentId }, { documentId }]);
+  const secondSubscription = identity?.subscription_id;
+  expect(secondSubscription).not.toBe(firstSubscription);
+  await waitFor(() =>
+    expect(
+      observationCalls.some(
+        ([name, args]) =>
+          name === "read_native_state" &&
+          args?.subscriptionId === secondSubscription,
+      ),
+    ).toBe(true),
+  );
+  const reads = observationCalls
+    .filter(([name]) => name === "read_native_state")
+    .map(([, args]) => args);
+  expect(reads).toContainEqual({
+    documentId,
+    subscriptionId: firstSubscription,
+  });
+  expect(reads).toContainEqual({
+    documentId,
+    subscriptionId: secondSubscription,
+  });
+  reloaded.nativeStateObservation.setEligible(false);
+  await waitFor(() =>
+    expect(
+      observationCalls.filter(([name]) => name === "unsubscribe_native_state"),
+    ).toHaveLength(2),
+  );
+  expect(
+    observationCalls.filter(
+      ([name]) => name === "unsubscribe_native_state",
+    )[1][1],
+  ).toEqual({ documentId, subscriptionId: secondSubscription });
 });
 
 it("parks a cached realm and suppresses focus and retry reentry", async () => {
