@@ -436,7 +436,7 @@ pub struct AudioMixer {
     rio_drain_stop: Arc<AtomicBool>,
     /// Join handle for the Rio drain thread (None in test mode).
     rio_drain_thread: Option<thread::JoinHandle<()>>,
-    rio_drain_join_failed: bool,
+    stop_failed: bool,
     faults: FaultReader<cpal::StreamError>,
     /// Test-only: consumers that would normally live inside the CPAL callback.
     #[cfg(test)]
@@ -447,10 +447,27 @@ pub struct AudioMixer {
     test_owners: Arc<OwnerTable>,
 }
 
+pub(crate) struct MixerStop {
+    stream: Option<Box<dyn Send + Sync>>,
+    drain: Option<thread::JoinHandle<()>>,
+}
+
+impl MixerStop {
+    pub(crate) fn finish(self) -> bool {
+        let stream_released =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(self.stream))).is_ok();
+        if !stream_released {
+            log::error!("[audio] playback stream panicked during release");
+        }
+        let drain_joined = self.drain.is_none_or(|handle| handle.join().is_ok());
+        stream_released && drain_joined
+    }
+}
+
 impl Drop for AudioMixer {
     fn drop(&mut self) {
         if !self.stop_confirmed() {
-            log::error!("[audio] playback drain cleanup failed");
+            log::error!("[audio] playback cleanup failed");
         }
     }
 }
@@ -490,14 +507,22 @@ impl AudioMixer {
         Self::new_with_admission(device_name, None, &mut cleanup_failed)
     }
 
-    pub(crate) fn stop_confirmed(&mut self) -> bool {
-        drop(self.stream.take());
+    pub(crate) fn take_stop(&mut self) -> MixerStop {
         self.rio_drain_stop.store(true, Ordering::Release);
-        if let Some(handle) = self.rio_drain_thread.take() {
+        let drain = self.rio_drain_thread.take();
+        if let Some(handle) = &drain {
             handle.thread().unpark();
-            self.rio_drain_join_failed = handle.join().is_err();
         }
-        !self.rio_drain_join_failed
+        MixerStop {
+            stream: self.stream.take(),
+            drain,
+        }
+    }
+
+    pub(crate) fn stop_confirmed(&mut self) -> bool {
+        let complete = self.take_stop().finish();
+        self.stop_failed |= !complete;
+        !self.stop_failed
     }
 
     pub(crate) fn new_with_admission(
@@ -618,7 +643,7 @@ impl AudioMixer {
             device_sample_rate,
             rio_drain_stop,
             rio_drain_thread: Some(drain_handle),
-            rio_drain_join_failed: false,
+            stop_failed: false,
             faults,
             #[cfg(test)]
             test_consumers: None,
@@ -627,7 +652,7 @@ impl AudioMixer {
             #[cfg(test)]
             test_owners: parts.owners.clone(),
         };
-        let acquired = (|| -> Result<(RioWriteState, S), AudioError> {
+        let acquired = (|| -> Result<RioWriteState, AudioError> {
             let drain_thread_handle = drain_thread_rx.recv().map_err(|e| {
                 AudioError::Hardware(format!("drain thread handle recv failed: {e}"))
             })?;
@@ -725,19 +750,18 @@ impl AudioMixer {
                 }),
             )?;
 
-            check_admission()?;
-            play(&output_stream)?;
+            let activation = check_admission().and_then(|()| play(&output_stream));
+            // Retain the native stream before returning any activation failure.
+            mixer.stream = Some(Box::new(output_stream));
+            activation?;
             if admission.is_some_and(|admission| !admission.admit_audio_callback(&active, true)) {
                 return Err(AudioError::Hardware("playback admission closed".into()));
             }
-            Ok((rio_write_state, output_stream))
+            Ok(rio_write_state)
         })();
 
         match acquired {
-            Ok((writer, stream)) => {
-                mixer.stream = Some(Box::new(stream));
-                Ok((mixer, writer))
-            }
+            Ok(writer) => Ok((mixer, writer)),
             Err(error) => {
                 *cleanup_failed |= !mixer.stop_confirmed();
                 Err(error.into())
@@ -785,7 +809,7 @@ impl AudioMixer {
                 device_sample_rate: device_rate,
                 rio_drain_stop: Arc::new(AtomicBool::new(false)),
                 rio_drain_thread: None,
-                rio_drain_join_failed: false,
+                stop_failed: false,
                 faults: fault_mailbox(FAULT_CAPACITY).1,
                 #[cfg(test)]
                 test_consumers: Some(parts.consumers.into_iter().map(Mutex::new).collect()),
@@ -1160,6 +1184,32 @@ mod tests {
             release.send(()).unwrap();
             acquire.join().unwrap();
         });
+    }
+
+    #[test]
+    fn mixer_retired_during_construction_reports_stream_release_panic() {
+        struct FailingStream;
+        impl Drop for FailingStream {
+            fn drop(&mut self) {
+                panic!("native playback stop fixture");
+            }
+        }
+
+        let (admission, quit) = super::HeadlessAdmission::startup_for_test();
+        let mut cleanup_failed = false;
+        let acquired = AudioMixer::acquire_mixer(
+            48_000,
+            2,
+            Some(&admission),
+            &mut cleanup_failed,
+            |_, _| {
+                quit();
+                Ok(FailingStream)
+            },
+            |_| panic!("retired mixer attempted play"),
+        );
+        assert!(acquired.is_err());
+        assert!(cleanup_failed);
     }
 
     #[test]

@@ -582,7 +582,11 @@ impl HeadlessResources {
             self.mixer_stop = Some(rt.spawn(async move {
                 admission.wait_for_device_retirement().await;
                 matches!(
-                    tokio::task::spawn_blocking(move || mixer.lock().stop_confirmed()).await,
+                    tokio::task::spawn_blocking(move || {
+                        let stop = mixer.lock().take_stop();
+                        stop.finish()
+                    })
+                    .await,
                     Ok(true)
                 )
             }));
@@ -3264,6 +3268,7 @@ mod tests {
             },
         )
         .expect("services stage accepts substitute mixer");
+        let mixer = services.audio_mixer.clone();
         let mut retirement = tokio::spawn(async move {
             held_probe.await.unwrap();
             let complete = resources.retire().await;
@@ -3276,6 +3281,10 @@ mod tests {
             .await
             .expect("mixer must stop while the startup probe is held")
             .expect("mixer stop must release its owned stream");
+        assert!(
+            mixer.try_lock().is_some(),
+            "held drain must not lock the mixer"
+        );
         release_probe.send(()).unwrap();
         let pending = tokio::time::timeout(Duration::from_millis(50), &mut retirement).await;
         release_drain.send(()).unwrap();
