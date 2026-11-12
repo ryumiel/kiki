@@ -25,6 +25,9 @@ use crate::audio::SfxId;
 use crate::audio::{resolve_sfx_dir, MixerHandle};
 use crate::audio::{AudioCapture, AudioLane, AudioMixer, AudioSource, SfxBank};
 use crate::bridge::stream::BridgeClient;
+use crate::configuration::{
+    ConfigurationApplication, ConfigurationDocument, ConfigurationResource, FieldApplication,
+};
 use crate::error::ProcessError;
 use crate::event_bus::{RuntimeEvent, RuntimeEventBus};
 use crate::ptt::{ptt_bindings_to_config, ptt_config_to_bindings, AircraftPttStore, PttHandler};
@@ -105,21 +108,17 @@ fn apply_configuration(
             match (resource, document) {
                 (R::RuntimeSettings, D::RuntimeSettings(s)) => match key.as_str() {
                     "audio.rio_volume" => {
-                        mixer
-                            .lock()
-                            .set_volume(crate::audio::AudioLane::Rio, s.audio.rio_volume);
+                        mixer.lock().set_volume(AudioLane::Rio, s.audio.rio_volume);
                         application = A::Applied;
                     }
                     "audio.sfx_volume" => {
-                        mixer
-                            .lock()
-                            .set_volume(crate::audio::AudioLane::Sfx, s.audio.sfx_volume);
+                        mixer.lock().set_volume(AudioLane::Sfx, s.audio.sfx_volume);
                         application = A::Applied;
                     }
                     "audio.system_volume" => {
                         mixer
                             .lock()
-                            .set_volume(crate::audio::AudioLane::System, s.audio.system_volume);
+                            .set_volume(AudioLane::System, s.audio.system_volume);
                         application = A::Applied;
                     }
                     k if k == "ptt.bindings" || k.starts_with("ptt.bindings.") => {
@@ -192,6 +191,99 @@ fn apply_admitted_bindings(
         }
     }
     ptt.try_apply_bindings(ptt_config_to_bindings(&current))
+}
+
+fn startup_ptt_application(
+    ptt: Arc<PttHandler>,
+) -> impl Fn(&ConfigurationResource, &ConfigurationDocument, &[String]) -> Vec<FieldApplication> {
+    move |_, document, keys| {
+        let bindings = match document {
+            ConfigurationDocument::RuntimeSettings(settings) => &settings.ptt.bindings,
+            ConfigurationDocument::AircraftBindings(bindings) => bindings,
+            _ => unreachable!("startup PTT application requires a bindings document"),
+        };
+        let application = if ptt.try_apply_bindings(ptt_config_to_bindings(bindings)) {
+            ConfigurationApplication::Applied
+        } else {
+            log::warn!("[PTT] Startup binding application remains blocked");
+            ConfigurationApplication::ApplyFailed
+        };
+        keys.iter()
+            .map(|key| FieldApplication {
+                applied_revision: None,
+                key: key.clone(),
+                application,
+            })
+            .collect()
+    }
+}
+
+async fn watch_aircraft_ptt(
+    mut world_rx: broadcast::Receiver<kiki_api::UnifiedStateResponse>,
+    world_model: Arc<RwLock<WorldModel>>,
+    ptt_handler: Arc<PttHandler>,
+    store: Arc<AircraftPttStore>,
+    owner: Arc<crate::configuration::ConfigurationOwner>,
+    mut startup_ptt_revision: Option<String>,
+) {
+    use ConfigurationResource as R;
+
+    let mut last_aircraft_id: Option<String> = None;
+    let mut first_aircraft = true;
+    loop {
+        if startup_ptt_revision.is_none() {
+            match world_rx.recv().await {
+                Ok(_) => {}
+                Err(broadcast::error::RecvError::Lagged(n)) => {
+                    log::warn!("[PTT] Aircraft watcher lagged {n} messages, re-checking state");
+                }
+                Err(_) => break,
+            }
+        }
+        let aircraft_id = {
+            let wm = world_model.read().await;
+            let id = wm.aircraft_definition.as_ref().map(|d| d.id.clone());
+            let startup_revision = startup_ptt_revision.take();
+            if first_aircraft {
+                if let Some(id) = id {
+                    first_aircraft = false;
+                    let apply = startup_ptt_application(ptt_handler.clone());
+                    if let Err(error) = owner.activate_startup_aircraft_ptt(&id, &apply) {
+                        log::warn!("[PTT] Aircraft configuration unavailable: {error}");
+                    }
+                    last_aircraft_id = Some(id);
+                    continue;
+                }
+            }
+            if let Some(revision) = startup_revision.filter(|_| id.is_none()) {
+                let apply = startup_ptt_application(ptt_handler.clone());
+                if let Err(error) = owner.retry_startup_ptt(&revision, &apply) {
+                    log::warn!("[PTT] Startup global configuration unavailable: {error}");
+                }
+            }
+            id
+        };
+        if aircraft_id == last_aircraft_id {
+            continue;
+        }
+        match &aircraft_id {
+            Some(id) => {
+                let current = ptt_bindings_to_config(&ptt_handler.get_bindings());
+                store.load_or_seed(id, &current).await;
+                if let Err(error) = owner.activate_ptt(R::AircraftBindings {
+                    resource_key: id.clone(),
+                }) {
+                    log::warn!("[PTT] Aircraft configuration unavailable: {error}");
+                }
+            }
+            None => {
+                if let Err(error) = owner.activate_ptt(R::RuntimeSettings) {
+                    log::warn!("[PTT] Global configuration unavailable: {error}");
+                }
+            }
+        }
+        last_aircraft_id = aircraft_id;
+    }
 }
 
 /// Watches process status for changes and emits snapshots.
@@ -554,6 +646,7 @@ impl HeadlessResources {
 /// remaining UI-dependent pieces.
 pub struct RuntimeWiring {
     pub configuration_owner: Arc<crate::configuration::ConfigurationOwner>,
+    startup_ptt_revision: Mutex<Option<String>>,
     pub(crate) rt: tokio::runtime::Handle,
     pub process_manager: Arc<ProcessManager>,
     pub shutdown_tx: broadcast::Sender<()>,
@@ -777,6 +870,7 @@ impl RuntimeWiring {
 
         Ok(RuntimeWiring {
             configuration_owner,
+            startup_ptt_revision: Mutex::new(None),
             rt,
             process_manager: services.process_manager,
             shutdown_tx: bootstrap.shutdown_tx,
@@ -1118,21 +1212,27 @@ impl RuntimeWiring {
             .map(|error| format!("[Speech Offline] {error}"))
     }
 
-    /// Restores saved PTT bindings and audio lane volumes from persisted settings.
+    /// Restores live settings from the configuration owner's current revision.
     pub fn restore_settings(&self) {
-        match crate::settings::get_settings() {
-            Ok(saved_settings) => {
-                crate::settings::restore_ptt_bindings(&self.ptt_handler, &saved_settings);
-                {
-                    let mixer = self.audio_mixer.lock();
-                    mixer.set_volume(AudioLane::Rio, saved_settings.audio.rio_volume);
-                    mixer.set_volume(AudioLane::Sfx, saved_settings.audio.sfx_volume);
-                    mixer.set_volume(AudioLane::System, saved_settings.audio.system_volume);
+        use crate::configuration::ConfigurationApplication;
+
+        let mut startup_ptt_revision = self.startup_ptt_revision.lock();
+        *startup_ptt_revision = None;
+        match self.configuration_owner.restore_runtime_settings() {
+            Ok(result) => {
+                for field in result.fields {
+                    if field.is_pending_startup_ptt() {
+                        startup_ptt_revision.clone_from(&result.revision);
+                    }
+                    if field.application == ConfigurationApplication::ApplyFailed {
+                        log::warn!(
+                            "[Runtime] Startup settings application failed for {}",
+                            field.key
+                        );
+                    }
                 }
             }
-            Err(error) => {
-                log::warn!("[PTT] Failed to load persisted PTT bindings: {error}");
-            }
+            Err(error) => log::warn!("[Runtime] Could not read current startup settings: {error}"),
         }
     }
 
@@ -1388,55 +1488,18 @@ impl RuntimeWiring {
         self.spawn_event_bus_consumers(event_bus, tasks);
 
         // 6. Aircraft PTT watcher
-        {
-            let mut world_rx = self.world_state_tx.subscribe();
-            let world_model = self.world_model.clone();
-            let ptt_handler = self.ptt_handler.clone();
-            let store = self.aircraft_ptt_store.clone();
-            let owner = self.configuration_owner.clone();
-            spawn_service(&self.rt, tasks, async move {
-                let mut last_aircraft_id: Option<String> = None;
-                loop {
-                    match world_rx.recv().await {
-                        Ok(_) => {}
-                        Err(broadcast::error::RecvError::Lagged(n)) => {
-                            log::warn!(
-                                "[PTT] Aircraft watcher lagged {n} messages, re-checking state"
-                            );
-                        }
-                        Err(_) => break,
-                    }
-                    let aircraft_id = {
-                        let wm = world_model.read().await;
-                        wm.aircraft_definition.as_ref().map(|d| d.id.clone())
-                    };
-                    if aircraft_id == last_aircraft_id {
-                        continue;
-                    }
-                    match &aircraft_id {
-                        Some(id) => {
-                            let current = ptt_bindings_to_config(&ptt_handler.get_bindings());
-                            store.load_or_seed(id, &current).await;
-                            if let Err(error) = owner.activate_ptt(
-                                crate::configuration::ConfigurationResource::AircraftBindings {
-                                    resource_key: id.clone(),
-                                },
-                            ) {
-                                log::warn!("[PTT] Aircraft configuration unavailable: {error}");
-                            }
-                        }
-                        None => {
-                            if let Err(error) = owner.activate_ptt(
-                                crate::configuration::ConfigurationResource::RuntimeSettings,
-                            ) {
-                                log::warn!("[PTT] Global configuration unavailable: {error}");
-                            }
-                        }
-                    }
-                    last_aircraft_id = aircraft_id;
-                }
-            });
-        }
+        spawn_service(
+            &self.rt,
+            tasks,
+            watch_aircraft_ptt(
+                self.world_state_tx.subscribe(),
+                self.world_model.clone(),
+                self.ptt_handler.clone(),
+                self.aircraft_ptt_store.clone(),
+                self.configuration_owner.clone(),
+                self.startup_ptt_revision.lock().take(),
+            ),
+        );
     }
 
     fn spawn_event_bus_consumers(
@@ -1744,6 +1807,705 @@ mod tests {
     use kiki_test_util::env::EnvVarGuard;
     use std::sync::mpsc as std_mpsc;
     use std::sync::Mutex as StdMutex;
+
+    #[test]
+    fn startup_restore_and_settings_save_share_revision_admission() {
+        use crate::configuration::{
+            ConfigurationApplication as A, ConfigurationDocument as D, ConfigurationResource as R,
+            ConfigurationUpdate,
+        };
+
+        let rt = test_runtime();
+        let wiring = event_bus_test_wiring(&rt);
+        let owner = wiring.configuration_owner.clone();
+        let ptt = wiring.ptt_handler.clone();
+        let initial = owner.read(R::RuntimeSettings).unwrap();
+        let D::RuntimeSettings(mut settings) = initial.document else {
+            panic!("expected runtime settings");
+        };
+        settings.ptt.bindings.insert(
+            PttTxSlot::TX1,
+            crate::settings::PttBindingConfig {
+                device_uuid: None,
+                device_name: "HOTAS".into(),
+                button_code: 1,
+                display_name: "PTT".into(),
+            },
+        );
+        let seed = owner.update(ConfigurationUpdate {
+            resource: R::RuntimeSettings,
+            expected_revision: initial.revision,
+            document: D::RuntimeSettings(settings.clone()),
+        });
+        let seed_revision = seed.revision.unwrap();
+
+        let (restore_entered_tx, restore_entered_rx) = std_mpsc::channel();
+        let (release_restore_tx, release_restore_rx) = std_mpsc::channel();
+        let release_restore_rx = StdMutex::new(release_restore_rx);
+        let mixer = wiring.audio_mixer.clone();
+        let world = wiring.world_model.clone();
+        let applied_ptt = ptt.clone();
+        owner.set_application_handler(Arc::new(move |resource, document, keys| {
+            if keys.iter().any(|key| key == "ptt.bindings") {
+                restore_entered_tx.send(()).unwrap();
+                release_restore_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
+            }
+            apply_configuration(&applied_ptt, &mixer, &world, resource, document, keys)
+        }));
+        let changed = settings.ptt.bindings.get_mut(&PttTxSlot::TX1).unwrap();
+        changed.button_code = 2;
+        settings.audio.rio_volume = 0.25;
+        let update = ConfigurationUpdate {
+            resource: R::RuntimeSettings,
+            expected_revision: seed_revision.clone(),
+            document: D::RuntimeSettings(settings),
+        };
+        let committed = std::thread::scope(|scope| {
+            let restoring = scope.spawn(move || wiring.restore_settings());
+            restore_entered_rx
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap();
+            let (admission_tx, admission_rx) = std_mpsc::channel();
+            let owner = &owner;
+            let update = &update;
+            let saving = scope.spawn(move || {
+                admission_tx.send(owner.admission_is_locked()).unwrap();
+                owner.update(update.clone())
+            });
+            let admission_held = admission_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let during_restore = owner.read(R::RuntimeSettings).unwrap();
+            release_restore_tx.send(()).unwrap();
+            restoring.join().unwrap();
+            assert!(admission_held);
+            assert_eq!(during_restore.revision, seed_revision);
+            saving.join().unwrap()
+        });
+        assert_eq!(committed.status, "committed");
+        assert_eq!(committed.application, A::Applied);
+        assert_eq!(
+            ptt.get_binding(PttTxSlot::TX1).unwrap().button.button_code,
+            2
+        );
+
+        let before_conflict = owner.observe().0.revision;
+        let rejected = owner.update(update);
+        assert_eq!(rejected.status, "rejected");
+        assert_eq!(rejected.error.unwrap().code, "stale_revision");
+        assert_eq!(owner.observe().0.revision, before_conflict);
+        assert_eq!(
+            owner.read(R::RuntimeSettings).unwrap().revision,
+            committed.revision.unwrap()
+        );
+        assert_eq!(
+            ptt.get_binding(PttTxSlot::TX1).unwrap().button.button_code,
+            2
+        );
+    }
+
+    #[test]
+    fn startup_restore_reports_busy_bindings_and_can_retry_current_revision() {
+        use crate::configuration::{
+            ConfigurationApplication as A, ConfigurationDocument as D, ConfigurationResource as R,
+            ConfigurationUpdate,
+        };
+
+        let rt = test_runtime();
+        let mut wiring = event_bus_test_wiring(&rt);
+        let root = tempfile::tempdir().unwrap();
+        wiring.configuration_owner =
+            Arc::new(crate::configuration::ConfigurationOwner::open(root.path()).unwrap());
+        let owner = &wiring.configuration_owner;
+        let initial = owner.read(R::RuntimeSettings).unwrap();
+        let D::RuntimeSettings(mut settings) = initial.document else {
+            panic!("expected runtime settings");
+        };
+        settings.ptt.bindings.insert(
+            PttTxSlot::TX1,
+            crate::settings::PttBindingConfig {
+                device_uuid: None,
+                device_name: "HOTAS".into(),
+                button_code: 4,
+                display_name: "PTT".into(),
+            },
+        );
+        let document = D::RuntimeSettings(settings);
+        let saved = owner.update(ConfigurationUpdate {
+            resource: R::RuntimeSettings,
+            expected_revision: initial.revision,
+            document: document.clone(),
+        });
+        assert_eq!(saved.application, A::RestartRequired);
+
+        let mixer = wiring.audio_mixer.clone();
+        let world = wiring.world_model.clone();
+        let ptt = wiring.ptt_handler.clone();
+        owner.set_application_handler(Arc::new(move |resource, document, keys| {
+            apply_configuration(&ptt, &mixer, &world, resource, document, keys)
+        }));
+
+        let busy = wiring.world_model.try_write().unwrap();
+        wiring.restore_settings();
+        let restored = owner.application_state().pop().unwrap();
+        assert_eq!(restored.status, "committed");
+        assert_eq!(restored.revision, saved.revision);
+        assert_eq!(restored.application, A::ApplyFailed);
+        assert!(restored
+            .fields
+            .iter()
+            .any(|field| field.key == "ptt.bindings" && field.application == A::ApplyFailed));
+        assert!(restored
+            .fields
+            .iter()
+            .any(|field| field.key == "audio.rio_volume" && field.application == A::Applied));
+        assert!(wiring.ptt_handler.get_bindings().is_empty());
+        drop(busy);
+
+        let retried = owner.update(ConfigurationUpdate {
+            resource: R::RuntimeSettings,
+            expected_revision: restored.revision.unwrap(),
+            document,
+        });
+        assert_eq!(retried.application, A::Applied);
+        assert_eq!(
+            wiring
+                .ptt_handler
+                .get_binding(PttTxSlot::TX1)
+                .unwrap()
+                .button
+                .button_code,
+            4
+        );
+
+        let before_failed_read = owner.observe().0.revision;
+        std::fs::write(root.path().join("config/settings.json"), b"{").unwrap();
+        wiring.restore_settings();
+        assert_eq!(owner.observe().0.revision, before_failed_read);
+        assert_eq!(owner.application_state()[0].revision, retried.revision);
+        assert_eq!(
+            wiring
+                .ptt_handler
+                .get_binding(PttTxSlot::TX1)
+                .unwrap()
+                .button
+                .button_code,
+            4
+        );
+    }
+
+    fn save_startup_aircraft_fixture(
+        wiring: &RuntimeWiring,
+        display_name: String,
+    ) -> (
+        Box<crate::settings::Settings>,
+        crate::configuration::ConfigurationCommit,
+    ) {
+        use crate::configuration::{
+            ConfigurationDocument as D, ConfigurationResource as R, ConfigurationUpdate,
+        };
+
+        let owner = &wiring.configuration_owner;
+        let ptt = wiring.ptt_handler.clone();
+        let mixer = wiring.audio_mixer.clone();
+        let world = wiring.world_model.clone();
+        world.try_write().unwrap().aircraft_definition =
+            Some(kiki_core::aircraft::AircraftDefinition::load_by_id("F-14").unwrap());
+        let applied_ptt = ptt.clone();
+        owner.set_application_handler(Arc::new(move |resource, document, keys| {
+            apply_configuration(&applied_ptt, &mixer, &world, resource, document, keys)
+        }));
+
+        let initial = owner.read(R::RuntimeSettings).unwrap();
+        let D::RuntimeSettings(mut settings) = initial.document else {
+            panic!("expected runtime settings");
+        };
+        settings.ptt.bindings.insert(
+            PttTxSlot::TX1,
+            crate::settings::PttBindingConfig {
+                device_uuid: None,
+                device_name: "HOTAS".into(),
+                button_code: 6,
+                display_name,
+            },
+        );
+        let global = owner.update(ConfigurationUpdate {
+            resource: R::RuntimeSettings,
+            expected_revision: initial.revision,
+            document: D::RuntimeSettings(settings.clone()),
+        });
+        (settings, global)
+    }
+
+    #[test]
+    fn startup_watcher_retries_only_the_pending_startup_revision() {
+        use crate::configuration::{
+            ConfigurationApplication as A, ConfigurationDocument as D, ConfigurationResource as R,
+            ConfigurationUpdate,
+        };
+
+        for (supersede, retire) in [(false, false), (true, false), (false, true)] {
+            let rt = test_runtime();
+            let wiring = event_bus_test_wiring(&rt);
+            let owner = &wiring.configuration_owner;
+            let (mut settings, global) = save_startup_aircraft_fixture(&wiring, "PTT".into());
+            let mut busy = wiring.world_model.try_write().unwrap();
+            busy.aircraft_definition = None;
+            wiring.restore_settings();
+            let startup_revision = wiring.startup_ptt_revision.lock().take().unwrap();
+            assert_eq!(global.revision.as_deref(), Some(startup_revision.as_str()));
+            assert!(wiring.ptt_handler.get_bindings().is_empty());
+
+            let expected_revision = if supersede {
+                settings
+                    .ptt
+                    .bindings
+                    .get_mut(&PttTxSlot::TX1)
+                    .unwrap()
+                    .button_code = 7;
+                let changed = owner.update(ConfigurationUpdate {
+                    resource: R::RuntimeSettings,
+                    expected_revision: startup_revision.clone(),
+                    document: D::RuntimeSettings(settings),
+                });
+                assert_eq!(changed.status, "committed");
+                assert_eq!(changed.application, A::ApplyFailed);
+                changed.revision.unwrap()
+            } else {
+                startup_revision.clone()
+            };
+            if retire {
+                owner.clear_application_handler();
+            }
+
+            let (before, mut changes) = owner.observe();
+            rt.block_on(async {
+                let watcher = watch_aircraft_ptt(
+                    wiring.world_state_tx.subscribe(),
+                    wiring.world_model.clone(),
+                    wiring.ptt_handler.clone(),
+                    wiring.aircraft_ptt_store.clone(),
+                    owner.clone(),
+                    Some(startup_revision),
+                );
+                tokio::pin!(watcher);
+                assert!(futures_util::poll!(watcher.as_mut()).is_pending());
+                drop(busy);
+                // The watcher gets no broadcast. Its second poll must finish the
+                // one startup attempt and then wait for normal context changes.
+                assert!(futures_util::poll!(watcher.as_mut()).is_pending());
+            });
+
+            let projection = owner.observe().0;
+            let outcome = &projection.applications[0];
+            assert_eq!(
+                outcome.revision.as_deref(),
+                Some(expected_revision.as_str())
+            );
+            assert_eq!(outcome.status, "committed");
+            if supersede || retire {
+                assert_eq!(projection.revision, before.revision);
+                assert!(changes.try_recv().is_err());
+                assert!(wiring.ptt_handler.get_bindings().is_empty());
+            } else {
+                assert_eq!(projection.revision, before.revision + 1);
+                assert_eq!(changes.try_recv().unwrap().revision, projection.revision);
+                assert_eq!(outcome.application, A::Applied);
+                assert!(outcome.fields.iter().any(|field| {
+                    field.key == "ptt.bindings"
+                        && field.applied_revision.as_deref() == Some(expected_revision.as_str())
+                }));
+                assert_eq!(
+                    wiring
+                        .ptt_handler
+                        .get_binding(PttTxSlot::TX1)
+                        .unwrap()
+                        .button
+                        .button_code,
+                    6,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn startup_watcher_applies_global_bindings_after_early_aircraft_withdrawal() {
+        use crate::configuration::ConfigurationApplication as A;
+
+        let rt = test_runtime();
+        let wiring = event_bus_test_wiring(&rt);
+        let owner = &wiring.configuration_owner;
+        let (_, saved) = save_startup_aircraft_fixture(&wiring, "PTT".into());
+        wiring.restore_settings();
+        let before = owner.observe().0;
+        assert!(before.applications[0]
+            .fields
+            .iter()
+            .any(|field| { field.key == "ptt.bindings" && field.application == A::NotApplicable }));
+        assert!(wiring.ptt_handler.get_bindings().is_empty());
+
+        wiring.world_model.try_write().unwrap().aircraft_definition = None;
+        rt.block_on(async {
+            let watcher = watch_aircraft_ptt(
+                wiring.world_state_tx.subscribe(),
+                wiring.world_model.clone(),
+                wiring.ptt_handler.clone(),
+                wiring.aircraft_ptt_store.clone(),
+                owner.clone(),
+                wiring.startup_ptt_revision.lock().take(),
+            );
+            tokio::pin!(watcher);
+            assert!(futures_util::poll!(watcher.as_mut()).is_pending());
+        });
+
+        let live = wiring
+            .ptt_handler
+            .get_binding(PttTxSlot::TX1)
+            .expect("global PTT binding after aircraft withdrawal");
+        assert_eq!(live.button.button_code, 6);
+        let after = owner.observe().0;
+        assert_eq!(after.revision, before.revision + 1);
+        assert_eq!(after.applications[0].revision, saved.revision);
+        assert_eq!(after.applications[0].application, A::Applied);
+    }
+
+    #[test]
+    fn startup_watcher_applies_first_aircraft_before_a_queued_writer() {
+        use crate::configuration::{
+            ConfigurationApplication as A, ConfigurationDocument as D, ConfigurationResource as R,
+            ConfigurationUpdate,
+        };
+
+        for (saved, rejected, empty, deferred_restore) in [
+            (true, false, false, false),
+            (true, false, false, true),
+            (false, false, false, false),
+            (false, true, false, true),
+            (false, false, true, true),
+        ] {
+            let rt = test_runtime();
+            let wiring = event_bus_test_wiring(&rt);
+            let owner = &wiring.configuration_owner;
+            let label = if rejected {
+                "x".repeat(257)
+            } else {
+                "PTT".into()
+            };
+            let (mut settings, global) = save_startup_aircraft_fixture(&wiring, label);
+            let resource = R::AircraftBindings {
+                resource_key: "F-14".into(),
+            };
+            let global_binding = settings.ptt.bindings[&PttTxSlot::TX1].clone();
+            if saved {
+                let mut tx1 = global_binding.clone();
+                tx1.button_code = 9;
+                let mut tx2 = global_binding.clone();
+                tx2.button_code = 10;
+                let snapshot = owner.read(resource.clone()).unwrap();
+                let seeded = owner.update(ConfigurationUpdate {
+                    resource: resource.clone(),
+                    expected_revision: snapshot.revision,
+                    document: D::AircraftBindings(
+                        [(PttTxSlot::TX1, tx1), (PttTxSlot::TX2, tx2)].into(),
+                    ),
+                });
+                assert_eq!(seeded.application, A::Applied);
+            }
+            if empty {
+                settings.ptt.bindings.clear();
+                let cleared = owner.update(ConfigurationUpdate {
+                    resource: R::RuntimeSettings,
+                    expected_revision: global.revision.unwrap(),
+                    document: D::RuntimeSettings(settings),
+                });
+                assert_eq!(cleared.status, "committed");
+            }
+            if !deferred_restore {
+                let aircraft = wiring
+                    .world_model
+                    .try_write()
+                    .unwrap()
+                    .aircraft_definition
+                    .take();
+                wiring.restore_settings();
+                wiring.world_model.try_write().unwrap().aircraft_definition = aircraft;
+            }
+            wiring
+                .ptt_handler
+                .replace_all_bindings(ptt_config_to_bindings(
+                    &[(PttTxSlot::TX3, global_binding)].into(),
+                ));
+
+            let busy = wiring.world_model.try_write().unwrap();
+            if deferred_restore {
+                wiring.restore_settings();
+            }
+            let pending = wiring.startup_ptt_revision.lock().take();
+            assert_eq!(pending.is_some(), deferred_restore);
+            let before = owner.read(resource.clone()).unwrap();
+            let (projection, mut changes) = owner.observe();
+
+            rt.block_on(async {
+                let watcher = watch_aircraft_ptt(
+                    wiring.world_state_tx.subscribe(),
+                    wiring.world_model.clone(),
+                    wiring.ptt_handler.clone(),
+                    wiring.aircraft_ptt_store.clone(),
+                    owner.clone(),
+                    pending,
+                );
+                tokio::pin!(watcher);
+                if !deferred_restore {
+                    wiring
+                        .world_state_tx
+                        .send(unified_state_with_revision(1))
+                        .unwrap();
+                }
+                assert!(futures_util::poll!(watcher.as_mut()).is_pending());
+                let writer = wiring.world_model.write();
+                tokio::pin!(writer);
+                assert!(futures_util::poll!(writer.as_mut()).is_pending());
+                drop(busy);
+                // The queued writer makes another try_read fail until it gets
+                // its turn. Startup must finish using the watcher's read guard.
+                assert!(futures_util::poll!(watcher.as_mut()).is_pending());
+
+                let bindings = wiring.ptt_handler.get_bindings();
+                assert_eq!(
+                    bindings.get(&PttTxSlot::TX1).map(|b| b.button.button_code),
+                    if empty {
+                        None
+                    } else if saved {
+                        Some(9)
+                    } else {
+                        Some(6)
+                    },
+                );
+                assert_eq!(
+                    bindings.len(),
+                    if empty {
+                        0
+                    } else if saved {
+                        2
+                    } else {
+                        1
+                    }
+                );
+                assert!(!bindings.contains_key(&PttTxSlot::TX3));
+                assert!(futures_util::poll!(writer.as_mut()).is_ready());
+            });
+
+            let current = owner.read(resource.clone()).unwrap();
+            assert_eq!(current.defaults, rejected);
+            if saved || rejected {
+                assert_eq!(current.revision, before.revision);
+            }
+            if rejected {
+                assert_eq!(owner.observe().0.revision, projection.revision);
+            } else {
+                let change = changes.try_recv().unwrap();
+                assert_eq!(change.revision, projection.revision + 1);
+                let result = change
+                    .applications
+                    .iter()
+                    .find(|app| app.resource == resource)
+                    .unwrap();
+                assert_eq!(result.status, "committed");
+                assert_eq!(result.application, A::Applied);
+                assert_eq!(result.revision.as_deref(), Some(current.revision.as_str()));
+            }
+            assert!(changes.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn startup_aircraft_seeds_from_current_global_settings() {
+        use crate::configuration::{
+            ConfigurationApplication as A, ConfigurationDocument as D, ConfigurationResource as R,
+            ConfigurationUpdate,
+        };
+
+        let rt = test_runtime();
+        let wiring = event_bus_test_wiring(&rt);
+        let owner = &wiring.configuration_owner;
+        let ptt = &wiring.ptt_handler;
+        let (mut settings, global) = save_startup_aircraft_fixture(&wiring, "PTT".into());
+        assert_eq!(global.status, "committed");
+        wiring.restore_settings();
+        assert!(ptt.get_bindings().is_empty());
+
+        let aircraft_resource = R::AircraftBindings {
+            resource_key: "F-14".into(),
+        };
+        assert!(owner.read(aircraft_resource.clone()).unwrap().defaults);
+        let activation = owner
+            .activate_startup_aircraft_ptt(
+                "F-14",
+                &startup_ptt_application(wiring.ptt_handler.clone()),
+            )
+            .unwrap();
+        assert_eq!(activation.application, A::Applied);
+        let aircraft = owner.read(aircraft_resource.clone()).unwrap();
+        assert!(!aircraft.defaults);
+        assert_eq!(
+            activation.revision.as_deref(),
+            Some(aircraft.revision.as_str())
+        );
+        let D::AircraftBindings(bindings) = aircraft.document else {
+            panic!("expected aircraft bindings");
+        };
+        assert_eq!(bindings[&PttTxSlot::TX1].button_code, 6);
+        assert_eq!(
+            ptt.get_binding(PttTxSlot::TX1).unwrap().button.button_code,
+            6
+        );
+
+        settings
+            .ptt
+            .bindings
+            .get_mut(&PttTxSlot::TX1)
+            .unwrap()
+            .button_code = 7;
+        let edited_global = owner.update(ConfigurationUpdate {
+            resource: R::RuntimeSettings,
+            expected_revision: global.revision.unwrap(),
+            document: D::RuntimeSettings(settings),
+        });
+        assert_eq!(edited_global.status, "committed");
+        let activation = owner
+            .activate_startup_aircraft_ptt(
+                "F-14",
+                &startup_ptt_application(wiring.ptt_handler.clone()),
+            )
+            .unwrap();
+        assert_eq!(activation.revision, Some(aircraft.revision));
+        assert_eq!(
+            ptt.get_binding(PttTxSlot::TX1).unwrap().button.button_code,
+            6
+        );
+    }
+
+    #[test]
+    fn startup_aircraft_rejected_seed_retains_usable_global_bindings() {
+        use crate::configuration::{
+            ConfigurationDocument as D, ConfigurationResource as R, ConfigurationUpdate,
+        };
+
+        let rt = test_runtime();
+        let wiring = event_bus_test_wiring(&rt);
+        let owner = &wiring.configuration_owner;
+        let ptt = &wiring.ptt_handler;
+        let display_name = "x".repeat(257);
+        let (mut settings, global) = save_startup_aircraft_fixture(&wiring, display_name.clone());
+        assert_eq!(global.status, "committed");
+        wiring.restore_settings();
+
+        let aircraft = R::AircraftBindings {
+            resource_key: "F-14".into(),
+        };
+        let failure = owner
+            .activate_startup_aircraft_ptt(
+                "F-14",
+                &startup_ptt_application(wiring.ptt_handler.clone()),
+            )
+            .unwrap_err();
+        assert_eq!(failure.code, "invalid_request");
+        assert!(owner.read(aircraft.clone()).unwrap().defaults);
+        assert!(!owner
+            .application_state()
+            .iter()
+            .any(|entry| entry.resource == aircraft));
+        let binding = ptt
+            .get_binding(PttTxSlot::TX1)
+            .expect("temporary global binding");
+        assert_eq!(binding.display_name, display_name);
+        assert_eq!(binding.button.button_code, 6);
+
+        ptt.simulate_press(PttTxSlot::TX1).unwrap();
+        settings
+            .ptt
+            .bindings
+            .get_mut(&PttTxSlot::TX1)
+            .unwrap()
+            .button_code = 7;
+        let changed = owner.update(ConfigurationUpdate {
+            resource: R::RuntimeSettings,
+            expected_revision: global.revision.unwrap(),
+            document: D::RuntimeSettings(settings),
+        });
+        assert_eq!(changed.status, "committed");
+        let failure = owner
+            .activate_startup_aircraft_ptt(
+                "F-14",
+                &startup_ptt_application(wiring.ptt_handler.clone()),
+            )
+            .unwrap_err();
+        assert_eq!(failure.code, "invalid_request");
+        let during_transmission = ptt.get_binding(PttTxSlot::TX1).unwrap();
+        assert_eq!(during_transmission.button, binding.button);
+        assert_eq!(during_transmission.display_name, binding.display_name);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn startup_aircraft_write_failure_retains_usable_global_bindings() {
+        use crate::configuration::{ConfigurationApplication as A, ConfigurationResource as R};
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let root = tempfile::tempdir().unwrap();
+        // Root can create a seed in a read-only directory.
+        if root.path().metadata().unwrap().uid() == 0 {
+            return;
+        }
+
+        let rt = test_runtime();
+        let mut wiring = event_bus_test_wiring(&rt);
+        wiring.configuration_owner =
+            Arc::new(crate::configuration::ConfigurationOwner::open(root.path()).unwrap());
+        let owner = &wiring.configuration_owner;
+        let ptt = &wiring.ptt_handler;
+        let (_, global) = save_startup_aircraft_fixture(&wiring, "PTT".into());
+        assert_eq!(global.status, "committed");
+        wiring.restore_settings();
+        assert!(ptt.get_bindings().is_empty());
+
+        let resource = R::AircraftBindings {
+            resource_key: "F-14".into(),
+        };
+        let aircraft_dir = root.path().join("aircraft/F-14");
+        std::fs::create_dir_all(&aircraft_dir).unwrap();
+        std::fs::set_permissions(&aircraft_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let absent = owner.read(resource.clone()).unwrap();
+        assert!(absent.defaults);
+        let before_projection = owner.observe().0.revision;
+        let failed = owner.activate_startup_aircraft_ptt(
+            "F-14",
+            &startup_ptt_application(wiring.ptt_handler.clone()),
+        );
+        std::fs::set_permissions(&aircraft_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        assert_eq!(failed.unwrap_err().code, "persistence_failed");
+        let still_absent = owner.read(resource.clone()).unwrap();
+        assert!(still_absent.defaults);
+        assert_eq!(still_absent.revision, absent.revision);
+        assert_eq!(owner.observe().0.revision, before_projection);
+        let binding = ptt
+            .get_binding(PttTxSlot::TX1)
+            .expect("temporary global binding");
+        assert_eq!(binding.button.button_code, 6);
+
+        let committed = owner
+            .activate_startup_aircraft_ptt(
+                "F-14",
+                &startup_ptt_application(wiring.ptt_handler.clone()),
+            )
+            .unwrap();
+        assert_eq!(committed.status, "committed");
+        assert_eq!(committed.application, A::Applied);
+        assert!(!owner.read(resource).unwrap().defaults);
+    }
 
     #[test]
     fn configuration_binding_edits_do_not_replay_failed_fields() {
@@ -2174,6 +2936,7 @@ mod tests {
 
         RuntimeWiring {
             configuration_owner: Arc::new(crate::configuration::ConfigurationOwner::fixture()),
+            startup_ptt_revision: Mutex::new(None),
             rt: rt.handle().clone(),
             process_manager: Arc::new(
                 ProcessManager::new(workspace_path.clone(), network)

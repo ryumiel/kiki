@@ -112,6 +112,20 @@ that need while the current TX map is empty. **Downgrade is unsafe.** Older
 binaries do not honor the root lock or decode the aircraft
 envelope and may overwrite it as though it were absent.
 
+Startup applies the current revision's lane volumes and applicable bindings
+under the same owner admission as settings commits. The first aircraft activation
+applies the full binding map while its aircraft context remains stable. It
+seeds an absent aircraft document from current global settings. If aircraft
+validation rejects the seed or an I/O error prevents replacement, the owner
+checks that the same aircraft revision still represents an absent document.
+Startup can then apply those global bindings temporarily in the matching
+aircraft context. The runtime logs the application result. A failed read leaves
+runtime settings intact. The startup watcher can retry an initially blocked
+or inapplicable global PTT restore when its first readable context is global
+and the startup revision is still current. If live application of a committed
+revision is blocked, the owner reports apply-failed and retains that revision.
+An explicit resubmission can retry failed fields.
+
 Lane volume saves apply through the owned mixer. Bindings apply only to the
 matching active aircraft/global context while no transmission is active. Device,
 speech, DCS, xAI, environment and VR edits initially report the relevant restart
