@@ -104,7 +104,7 @@ pub(crate) struct AppState {
 }
 
 #[cfg(windows)]
-pub(crate) struct VrHandleState(pub(crate) Arc<kiki_vr::VrOverlayHandle>);
+pub(crate) struct VrHandleState(pub(crate) Mutex<Option<kiki_runtime::wiring::VrRuntimeResources>>);
 
 pub(crate) struct PreviewProcess(pub(crate) Mutex<Option<std::process::Child>>);
 
@@ -659,6 +659,20 @@ fn close_rio_client(app: &AppHandle) {
     }
 }
 
+#[cfg(windows)]
+fn show_shutdown_status(app: &AppHandle, message: &str) {
+    if let Some(tray) = app.tray_by_id("tray") {
+        if let Err(error) = tray.set_tooltip(Some(message)) {
+            log::warn!("[shutdown] Failed to update tray status: {error}");
+        }
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        if let Err(error) = window.set_title(message) {
+            log::warn!("[shutdown] Failed to update window status: {error}");
+        }
+    }
+}
+
 fn main() {
     kiki_runtime::logging::init_logging();
     let bootstrap = BootstrapState::load();
@@ -901,6 +915,14 @@ fn main() {
         let rio = Arc::clone(&state.process_manager);
         rio.begin_retirement();
         log::info!("[shutdown] Desktop Quit closed audio and Rio admission");
+        #[cfg(windows)]
+        let vr = app_handle.try_state::<VrHandleState>().and_then(|state| {
+            let mut owned = state.0.lock();
+            if let Some(vr) = owned.as_ref() {
+                vr.request_stop();
+            }
+            owned.take()
+        });
         close_rio_client(app_handle);
         if let Err(error) = state.shutdown_tx.send(()) {
             log::warn!("[shutdown] failed to signal core shutdown: {error}");
@@ -911,10 +933,18 @@ fn main() {
         tauri::async_runtime::spawn(async move {
             let cleanup = async {
                 let rio_stop = tauri::async_runtime::spawn_blocking(move || rio.stop_rio());
-                let (audio, speech, rio) = tokio::join!(
+                let vr_stop = async {
+                    #[cfg(windows)]
+                    if let Some(vr) = vr {
+                        return vr.retire().await;
+                    }
+                    true
+                };
+                let (audio, speech, rio, vr) = tokio::join!(
                     audio.wait_for_retirement(),
                     speech.shutdown_confirmed(),
-                    rio_stop
+                    rio_stop,
+                    vr_stop,
                 );
                 if !audio {
                     log::warn!("[shutdown] audio retirement incomplete");
@@ -933,7 +963,10 @@ fn main() {
                         false
                     }
                 };
-                audio && speech && rio
+                if !vr {
+                    log::warn!("[shutdown] VR retirement incomplete");
+                }
+                audio && speech && rio && vr
             };
             tokio::pin!(cleanup);
             let complete =
@@ -941,6 +974,8 @@ fn main() {
                     Ok(complete) => complete,
                     Err(_) => {
                         log::warn!("[shutdown] retirement still pending after Quit deadline");
+                        #[cfg(windows)]
+                        show_shutdown_status(&app, "Kiki — Shutdown incomplete, still stopping");
                         cleanup.await
                     }
                 };
@@ -948,6 +983,9 @@ fn main() {
                 log::info!("[shutdown] Desktop retirement confirmed");
                 exit_ready.store(true, Ordering::Release);
                 app.exit(code.unwrap_or(0));
+            } else {
+                #[cfg(windows)]
+                show_shutdown_status(&app, "Kiki — Shutdown failed");
             }
         });
     });

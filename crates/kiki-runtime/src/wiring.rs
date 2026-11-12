@@ -524,7 +524,47 @@ pub(crate) struct HeadlessResources {
     joystick: Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>,
     wiring: Option<RuntimeWiring>,
     #[cfg(windows)]
-    vr: Option<Arc<kiki_vr::VrOverlayHandle>>,
+    vr: Option<VrRuntimeResources>,
+}
+
+/// Applied VR worker and its Runtime forwarding tasks.
+#[cfg(windows)]
+pub struct VrRuntimeResources {
+    handle: Arc<kiki_vr::VrOverlayHandle>,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+#[cfg(windows)]
+impl VrRuntimeResources {
+    /// Borrow the overlay command and health interface.
+    pub fn overlay(&self) -> &kiki_vr::VrOverlayHandle {
+        &self.handle
+    }
+
+    /// Fence commands and request all VR service tasks to stop.
+    pub fn request_stop(&self) {
+        self.handle.request_stop();
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
+
+    /// Wait for the service tasks and the native worker to finish.
+    /// The application owner runs this independently of its Quit observers.
+    pub async fn retire(self) -> bool {
+        self.request_stop();
+        let Self { handle, tasks } = self;
+        let mut complete = true;
+        for task in tasks {
+            if let Err(error) = task.await {
+                complete &= error.is_cancelled();
+            }
+        }
+
+        let handle = Arc::into_inner(handle).expect("all VR forwarding tasks have exited");
+        let joined = tokio::task::spawn_blocking(move || handle.join()).await;
+        complete && matches!(joined, Ok(Ok(())))
+    }
 }
 
 struct CoreResources {
@@ -557,8 +597,8 @@ impl HeadlessResources {
         });
         wiring.restore_settings();
         #[cfg(windows)]
-        {
-            self.vr = Some(wiring.wire_vr_tracked(&mut self.services));
+        if admission.allows_startup_acquisition() {
+            self.vr = Some(wiring.wire_vr_with_admission(Some(admission.clone())));
         }
         wiring.start_services_tracked(
             Arc::new(crate::headless::NullUxEventSink),
@@ -614,6 +654,11 @@ impl HeadlessResources {
             vr,
             ..
         } = self;
+        #[cfg(windows)]
+        let vr_retirement = vr.map(|vr| {
+            vr.request_stop();
+            tokio::spawn(vr.retire())
+        });
         if let Some(wiring) = &wiring {
             wiring.configuration_owner.clear_application_handler();
         }
@@ -676,14 +721,16 @@ impl HeadlessResources {
             }
         }
         let released = tokio::task::spawn_blocking(move || {
-            #[cfg(windows)]
-            drop(vr);
             drop(wiring);
             joystick.is_none_or(|(_, thread)| thread.join().is_ok())
         })
         .await;
         if let Some(speech) = speech {
             complete &= matches!(speech.await, Ok(true));
+        }
+        #[cfg(windows)]
+        if let Some(retirement) = vr_retirement {
+            complete &= matches!(retirement.await, Ok(true));
         }
         complete && matches!(released, Ok(true))
     }
@@ -1392,15 +1439,33 @@ impl RuntimeWiring {
     /// caller can store it in Tauri managed state.
     #[cfg(windows)]
     pub fn wire_vr(&self) -> Arc<kiki_vr::VrOverlayHandle> {
-        self.wire_vr_tracked(&mut Vec::new())
+        self.wire_vr_owned().handle
+    }
+
+    /// Acquire the applied VR worker and its tasks for application ownership.
+    #[cfg(windows)]
+    pub fn wire_vr_owned(&self) -> VrRuntimeResources {
+        self.wire_vr_with_admission(None)
     }
 
     #[cfg(windows)]
-    fn wire_vr_tracked(&self, tasks: &mut Vec<JoinHandle<()>>) -> Arc<kiki_vr::VrOverlayHandle> {
+    fn wire_vr_with_admission(
+        &self,
+        admission: Option<crate::application::HeadlessAdmission>,
+    ) -> VrRuntimeResources {
         let vr_settings = crate::settings::get_settings()
             .map(|s| kiki_vr::VrSettings::from(s.vr))
             .unwrap_or_default();
+        self.wire_vr_with_settings(&vr_settings, admission)
+    }
 
+    #[cfg(windows)]
+    fn wire_vr_with_settings(
+        &self,
+        vr_settings: &kiki_vr::VrSettings,
+        admission: Option<crate::application::HeadlessAdmission>,
+    ) -> VrRuntimeResources {
+        let mut tasks = Vec::new();
         // Create a watch channel for flight-phase updates.
         // The receiver is polled lock-free by the VrOverlay thread.
         let initial_phase = {
@@ -1409,11 +1474,17 @@ impl RuntimeWiring {
         };
         let (phase_tx, phase_rx) = watch::channel(initial_phase);
 
-        let vr_handle = Arc::new(kiki_vr::VrOverlayHandle::new(&vr_settings, Some(phase_rx)));
+        let vr_handle = Arc::new(kiki_vr::VrOverlayHandle::new(vr_settings, Some(phase_rx)));
 
         // Spawn a task to feed phase changes from the world model into the watch channel.
         let world_model_for_phase = self.world_model.clone();
-        spawn_service(&self.rt, tasks, async move {
+        let mut phase_admission = admission.clone();
+        spawn_service(&self.rt, &mut tasks, async move {
+            if let Some(admission) = &mut phase_admission {
+                if !admission.wait_until_ready().await {
+                    return;
+                }
+            }
             let mut last_phase = initial_phase;
             loop {
                 tokio::time::sleep(Duration::from_millis(200)).await;
@@ -1436,7 +1507,13 @@ impl RuntimeWiring {
         let earcon_sfx = self.sfx_bank.clone();
         let mut overlay_rx = self.overlay_tx.subscribe();
         let vr_handle_for_task = vr_handle.clone();
-        spawn_service(&self.rt, tasks, async move {
+        let mut overlay_admission = admission.clone();
+        spawn_service(&self.rt, &mut tasks, async move {
+            if let Some(admission) = &mut overlay_admission {
+                if !admission.wait_until_ready().await {
+                    return;
+                }
+            }
             loop {
                 match overlay_rx.recv().await {
                     Ok(payload) => {
@@ -1489,7 +1566,13 @@ impl RuntimeWiring {
         let earcon_proj_mixer = self.audio_mixer.clone();
         let earcon_proj_sfx = self.sfx_bank.clone();
         let mut feedback_rx = self.feedback_tx.subscribe();
-        spawn_service(&self.rt, tasks, async move {
+        let mut admission = admission;
+        spawn_service(&self.rt, &mut tasks, async move {
+            if let Some(admission) = &mut admission {
+                if !admission.wait_until_ready().await {
+                    return;
+                }
+            }
             loop {
                 match feedback_rx.recv().await {
                     Ok(event) => {
@@ -1518,7 +1601,10 @@ impl RuntimeWiring {
             }
         });
 
-        vr_handle
+        VrRuntimeResources {
+            handle: vr_handle,
+            tasks,
+        }
     }
 
     /// Spawn the PTT event loop, joystick listener, background WS connect,
@@ -3060,6 +3146,35 @@ mod tests {
                 .unwrap()
                 .unwrap());
         });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn application_retirement_joins_wired_vr_worker() {
+        let rt = test_runtime();
+        let wiring = event_bus_test_wiring(&rt);
+        let mut settings = kiki_vr::VrSettings::default();
+        // Run the real command loop without opening a live compositor mapping.
+        settings.subtitle.enabled = false;
+        settings.comms_card.enabled = false;
+        settings.checklist.enabled = false;
+
+        let vr = wiring.wire_vr_with_settings(&settings, None);
+        let observer = Arc::downgrade(&vr.handle);
+        let resources = HeadlessResources {
+            vr: Some(vr),
+            wiring: Some(wiring),
+            ..Default::default()
+        };
+
+        let result = rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), resources.retire()).await
+        });
+        // Bound teardown too if the regression leaves a blocking join stuck.
+        rt.shutdown_timeout(Duration::from_millis(100));
+
+        assert_eq!(result.ok(), Some(true));
+        assert!(observer.upgrade().is_none());
     }
 
     fn event_bus_test_wiring(rt: &tokio::runtime::Runtime) -> RuntimeWiring {

@@ -86,14 +86,21 @@ widgets → compute zone placements → publish a coherent SHM frame when a slot
 `VrOverlayHandle` uses `mpsc::SyncSender<VrCommand>` where `VrCommand` is either
 `Payload(OverlayPayload)` or `UpdateSettings(VrSettings)`.
 
-- Wrap `VrOverlayHandle` in `Arc<VrOverlayHandle>` so both the Tauri managed state
-  (`VrHandleState`) and the broadcast forwarding task share the same handle.
+- The Runtime adapter owns the command handle and its forwarding tasks. Tauri
+  registers the adapter in `VrHandleState` before serving overlay commands.
+  Commands borrow the overlay while the application admits VR work.
 - `update_vr_preview` Tauri command is `#[cfg(windows)]`-gated; non-Windows returns an error
   string. Two `#[cfg]` variants avoids needing `VrHandleState` type on non-Windows.
 - `PreviewProcess(Mutex<Option<std::process::Child>>)` tracks the preview binary PID
   cross-platform.
 - Code: `crates/kiki-desktop/src/main.rs` (VrHandleState, PreviewProcess),
   `crates/kiki-desktop/src/commands/vr.rs` (`update_vr_preview`)
+
+The Windows Desktop and headless lifecycles own applied VR through this adapter.
+Hiding the Desktop window preserves applied VR. Application Quit closes the
+command channel before waiting for the worker thread and stops and joins the
+phase, overlay, and earcon tasks. The application observes these results under
+its Quit deadline. An expired wait leaves cleanup responsible for the worker.
 
 ### 6. Health diagnostics
 

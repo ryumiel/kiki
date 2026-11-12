@@ -107,8 +107,11 @@ pub fn update_vr_preview(
     state: State<'_, crate::VrHandleState>,
     settings: kiki_vr::VrSettings,
 ) -> Result<(), DesktopCommandError> {
-    state
-        .0
+    let guard = state.0.lock();
+    let vr = guard.as_ref().ok_or_else(|| {
+        DesktopCommandError::state(DesktopErrorCode::SendVrSettings, "VR is retiring")
+    })?;
+    vr.overlay()
         .send(kiki_vr::handle::VrCommand::UpdateSettings(settings))
         .map_err(|e| {
             DesktopCommandError::state(
@@ -170,7 +173,12 @@ pub fn apply_vr_profile(
 #[cfg(windows)]
 #[tauri::command]
 pub fn get_vr_health(state: State<'_, crate::VrHandleState>) -> kiki_vr::VrHealthStatus {
-    state.0.health_status()
+    state
+        .0
+        .lock()
+        .as_ref()
+        .map(|vr| vr.overlay().health_status())
+        .unwrap_or_default()
 }
 
 #[cfg(not(windows))]

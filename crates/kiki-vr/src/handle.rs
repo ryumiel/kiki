@@ -43,27 +43,15 @@ fn handle_command(vr_overlay: &mut VrOverlay, command: VrCommand, rx: &mpsc::Rec
 ///
 /// Spawns a dedicated thread to manage VrOverlay (which is !Send+!Sync).
 /// Communicates with the thread via bounded sync_channel.
-///
-/// IMPORTANT: tx must be declared before thread — Drop order ensures channel
-/// disconnects before join, allowing the thread to exit gracefully.
 pub struct VrOverlayHandle {
     /// Sender for VR commands. Send+Sync. Bounded to 64 messages.
-    tx: mpsc::SyncSender<VrCommand>,
-    /// Thread handle. Dropped after tx to signal shutdown.
+    tx: Mutex<Option<mpsc::SyncSender<VrCommand>>>,
+    /// Thread handle. Joined after disconnecting the command channel.
     thread: Option<JoinHandle<()>>,
     /// Latest health status, written by VR thread on each tick.
     health: Arc<Mutex<HealthCache>>,
 }
 
-// Verify Send+Sync at compile time.
-// VrOverlayHandle is Send because:
-// - mpsc::Sender<T> is Send if T is Send (OverlayPayload is Send)
-// - JoinHandle<T> is Send if T is Send (T=() is Send)
-//
-// VrOverlayHandle is Sync because:
-// - mpsc::Sender<T> is Sync if T is Send (OverlayPayload is Send)
-// - JoinHandle<T> is not Sync, but we don't need Sync for this wrapper
-//   (we only move the handle, never share it across threads)
 #[cfg(test)]
 mod send_sync_check {
     use super::*;
@@ -95,7 +83,7 @@ mod send_full_tests {
     fn send_returns_full_error_when_channel_saturated() {
         let (tx, _rx) = mpsc::sync_channel::<VrCommand>(1);
         let handle = VrOverlayHandle {
-            tx,
+            tx: Mutex::new(Some(tx)),
             thread: None,
             health: Arc::new(Mutex::new(HealthCache::default())),
         };
@@ -220,7 +208,7 @@ impl VrOverlayHandle {
         });
 
         Self {
-            tx,
+            tx: Mutex::new(Some(tx)),
             thread: Some(thread),
             health,
         }
@@ -242,7 +230,10 @@ impl VrOverlayHandle {
     /// Logs a warning on Full or Disconnected so callers may safely discard the result.
     #[allow(clippy::result_large_err)]
     pub fn send(&self, command: VrCommand) -> Result<(), mpsc::TrySendError<VrCommand>> {
-        let result = self.tx.try_send(command);
+        let result = match self.tx.lock().expect("VR command sender lock").as_ref() {
+            Some(tx) => tx.try_send(command),
+            None => Err(mpsc::TrySendError::Disconnected(command)),
+        };
         if let Err(ref e) = result {
             match e {
                 mpsc::TrySendError::Full(_) => {
@@ -252,7 +243,7 @@ impl VrOverlayHandle {
                     );
                 }
                 mpsc::TrySendError::Disconnected(_) => {
-                    log::warn!("[VrOverlay] Channel disconnected. VR overlay thread has exited.");
+                    log::warn!("[VrOverlay] Channel disconnected. VR overlay is retiring or its worker has exited.");
                 }
             }
         }
@@ -260,13 +251,87 @@ impl VrOverlayHandle {
     }
 }
 
+impl VrOverlayHandle {
+    /// Close command admission and wake the worker. Safe to call repeatedly.
+    pub fn request_stop(&self) {
+        drop(self.tx.lock().expect("VR command sender lock").take());
+    }
+
+    /// Stop the worker and wait for its native thread to finish.
+    pub fn join(mut self) -> std::thread::Result<()> {
+        self.stop_and_join()
+    }
+
+    fn stop_and_join(&mut self) -> std::thread::Result<()> {
+        // Drop runs before field destruction, so disconnect before joining.
+        self.request_stop();
+        match self.thread.take() {
+            Some(thread) => thread.join(),
+            None => Ok(()),
+        }
+    }
+}
+
 impl Drop for VrOverlayHandle {
     fn drop(&mut self) {
-        // tx drops first (field order), disconnecting the channel.
-        // The thread sees Disconnected and breaks out of its loop.
-        // Then we join the thread to ensure clean shutdown.
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join(); // Ignore thread panic
+        if self.stop_and_join().is_err() {
+            log::warn!("[VrOverlay] Worker panicked during shutdown");
         }
+    }
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+
+    #[test]
+    fn stop_rejects_new_commands_and_join_reports_worker_panic() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let thread = std::thread::spawn(move || {
+            assert!(matches!(
+                rx.recv_timeout(Duration::from_secs(1)),
+                Err(mpsc::RecvTimeoutError::Disconnected)
+            ));
+            std::panic::panic_any("worker failure");
+        });
+        let handle = VrOverlayHandle {
+            tx: Mutex::new(Some(tx)),
+            thread: Some(thread),
+            health: Arc::new(Mutex::new(HealthCache::default())),
+        };
+
+        handle.request_stop();
+        handle.request_stop();
+        let command = VrCommand::UpdateSettings(VrSettings::default());
+        assert!(matches!(
+            handle.send(command),
+            Err(mpsc::TrySendError::Disconnected(_))
+        ));
+        let error = handle.join().unwrap_err();
+        assert_eq!(error.downcast_ref::<&str>(), Some(&"worker failure"));
+    }
+
+    #[test]
+    fn drop_disconnects_command_channel_before_joining() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let (result_tx, result_rx) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            // A timeout lets the test fail against a join-before-disconnect
+            // implementation without deadlocking the test runner.
+            let result = rx.recv_timeout(Duration::from_secs(1));
+            result_tx.send(result).unwrap();
+        });
+        let handle = VrOverlayHandle {
+            tx: Mutex::new(Some(tx)),
+            thread: Some(thread),
+            health: Arc::new(Mutex::new(HealthCache::default())),
+        };
+
+        drop(handle);
+
+        assert!(matches!(
+            result_rx.try_recv().unwrap(),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
     }
 }

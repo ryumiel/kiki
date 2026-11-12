@@ -279,13 +279,17 @@ if should_connect {
    Runtime installs AppKit's cancellable termination callback on the existing
    Tao delegate. Menu Quit, Cmd+Q, and Dock Quit use this callback to reach
    Tauri's exit request before AppKit commits to termination.
-2. Desktop closes Runtime audio and Rio launch admission before awaiting cleanup,
-   ends the Desktop client session, and signals CoreRuntime shutdown.
+2. Desktop closes Runtime audio, Rio launch, and Windows VR command admission
+   before awaiting cleanup, ends the Desktop client session, and signals
+   CoreRuntime shutdown.
 3. Runtime joins capture and output cleanup, including a device replacement
-   already in progress. Speech and Rio retire concurrently with audio.
+   already in progress. Speech, Rio, and the Windows VR worker and its
+   forwarding tasks retire concurrently with audio.
 4. Desktop waits five seconds before logging that cleanup is still pending.
    The owned operation continues and exits only after the required results
    confirm completion. An unconfirmed result is logged and keeps the app open.
+   On Windows, the tray tooltip and window title also report pending or failed
+   shutdown. Show still opens the existing window during cleanup.
 
 ## Performance Considerations
 
