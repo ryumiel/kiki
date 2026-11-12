@@ -22,7 +22,7 @@
 #[cfg(windows)]
 use crate::audio::SfxId;
 #[cfg(feature = "audio-hardware")]
-use crate::audio::{resolve_sfx_dir, MixerHandle};
+use crate::audio::{resolve_sfx_dir, MixerHandle, RioWriteState};
 use crate::audio::{AudioCapture, AudioLane, AudioMixer, AudioSource, SfxBank};
 use crate::bridge::stream::BridgeClient;
 use crate::configuration::{
@@ -856,6 +856,10 @@ impl RuntimeWiring {
             &rt,
             #[cfg(feature = "audio-hardware")]
             resources,
+            #[cfg(feature = "audio-hardware")]
+            |admission, cleanup_failed| {
+                AudioMixer::new_with_admission(None, admission, cleanup_failed)
+            },
         )?;
 
         // ── Stage SPEECH_PIPELINE — Speech Recognition Pipeline ─────
@@ -1066,6 +1070,13 @@ impl RuntimeWiring {
         network: NetworkConfig,
         #[cfg(feature = "audio-hardware")] rt: &tokio::runtime::Handle,
         #[cfg(feature = "audio-hardware")] resources: &mut HeadlessResources,
+        #[cfg(feature = "audio-hardware")] acquire_mixer: impl FnOnce(
+            Option<&crate::application::HeadlessAdmission>,
+            &mut bool,
+        ) -> Result<
+            (AudioMixer, RioWriteState),
+            crate::RuntimeError,
+        >,
     ) -> Result<ServicesStageOutputs, WiringError> {
         #[cfg(feature = "audio-hardware")]
         let admission = resources.admission.clone();
@@ -1079,11 +1090,8 @@ impl RuntimeWiring {
         #[cfg(not(feature = "audio-hardware"))]
         let audio_capture = Arc::new(AudioCapture::new());
         #[cfg(feature = "audio-hardware")]
-        let (initial_mixer, rio_write_state) = AudioMixer::new_with_admission(
-            None,
-            admission.as_ref(),
-            &mut resources.audio_cleanup_failed,
-        )?;
+        let (initial_mixer, rio_write_state) =
+            acquire_mixer(admission.as_ref(), &mut resources.audio_cleanup_failed)?;
         #[cfg(not(feature = "audio-hardware"))]
         let initial_mixer = AudioMixer::new(None)?;
         #[cfg(feature = "audio-hardware")]
@@ -3220,7 +3228,7 @@ mod tests {
 
     #[cfg(feature = "audio-hardware")]
     #[tokio::test]
-    async fn application_mixer_stops_while_startup_and_ptt_are_pending() {
+    async fn application_mixer_stops_during_startup_and_reports_failed_drain() {
         struct DropSignal(Option<tokio::sync::oneshot::Sender<()>>);
 
         impl Drop for DropSignal {
@@ -3232,21 +3240,35 @@ mod tests {
         }
 
         let (admission, quit) = crate::application::HeadlessAdmission::startup_for_test();
-        let (release_ptt, held_ptt) = tokio::sync::oneshot::channel();
         let (release_probe, held_probe) = tokio::sync::oneshot::channel();
         let (released, released_stream) = tokio::sync::oneshot::channel();
-        let (mut mixer, _writer) = AudioMixer::new_test(48_000);
-        mixer.set_stream_for_test(DropSignal(Some(released)));
-        let mixer = Arc::new(Mutex::new(mixer));
+        let (release_drain, held_drain) = std::sync::mpsc::channel();
         let mut resources = HeadlessResources {
             admission: Some(admission),
-            ptt: Some(tokio::spawn(async move { held_ptt.await.is_ok() })),
             ..HeadlessResources::default()
         };
-        resources.track_mixer(&tokio::runtime::Handle::current(), mixer.clone());
-        let retirement = tokio::spawn(async move {
+        let services = RuntimeWiring::build_stage_services(
+            &test_workspace_path(),
+            NetworkConfig::default(),
+            &tokio::runtime::Handle::current(),
+            &mut resources,
+            |admission, _| {
+                assert!(admission.unwrap().allows_startup_acquisition());
+                let (mut mixer, writer) = AudioMixer::new_test(48_000);
+                let drain = std::thread::spawn(move || {
+                    held_drain.recv().unwrap();
+                    panic!("mixer drain join fixture");
+                });
+                mixer.set_resources_for_test(DropSignal(Some(released)), drain);
+                Ok((mixer, writer))
+            },
+        )
+        .expect("services stage accepts substitute mixer");
+        let mut retirement = tokio::spawn(async move {
             held_probe.await.unwrap();
-            resources.retire().await
+            let complete = resources.retire().await;
+            drop(services);
+            complete
         });
 
         quit();
@@ -3254,12 +3276,14 @@ mod tests {
             .await
             .expect("mixer must stop while the startup probe is held")
             .expect("mixer stop must release its owned stream");
-        assert!(!retirement.is_finished());
-
         release_probe.send(()).unwrap();
-        assert!(!retirement.is_finished());
-        release_ptt.send(()).unwrap();
-        assert!(retirement.await.unwrap());
+        let pending = tokio::time::timeout(Duration::from_millis(50), &mut retirement).await;
+        release_drain.send(()).unwrap();
+        assert!(pending.is_err(), "retirement must wait for the held drain");
+        assert!(
+            !retirement.await.unwrap(),
+            "the failed drain must be reported"
+        );
     }
 
     #[test]

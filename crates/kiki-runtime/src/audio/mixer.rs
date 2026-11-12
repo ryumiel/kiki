@@ -746,8 +746,13 @@ impl AudioMixer {
     }
 
     #[cfg(test)]
-    pub(crate) fn set_stream_for_test(&mut self, stream: impl Send + Sync + 'static) {
+    pub(crate) fn set_resources_for_test(
+        &mut self,
+        stream: impl Send + Sync + 'static,
+        drain: thread::JoinHandle<()>,
+    ) {
         self.stream = Some(Box::new(stream));
+        self.rio_drain_thread = Some(drain);
     }
 
     /// Test constructor — no CPAL stream, no drain thread.  Rio lane uses

@@ -420,7 +420,6 @@ async fn worker_loop<M: std::borrow::Borrow<vosk::Model>>(
     if admission.is_some_and(|allows| !allows()) {
         return;
     }
-    let model = model.as_ref().map(std::borrow::Borrow::borrow);
     let next_session = AtomicU64::new(1);
     let mut sessions = HashMap::new();
 
@@ -430,7 +429,7 @@ async fn worker_loop<M: std::borrow::Borrow<vosk::Model>>(
         }
         match command {
             WorkerCommand::StartSession { config, reply } => {
-                let Some(model_ref) = model else {
+                let Some(model_ref) = model.as_ref().map(std::borrow::Borrow::borrow) else {
                     let _ = reply.send(Err(SpeechError::ModelLoadFailed(format!(
                         "Vosk model not loaded from {model_path}"
                     ))));
@@ -472,7 +471,7 @@ async fn worker_loop<M: std::borrow::Borrow<vosk::Model>>(
                 grammar_json,
                 reply,
             } => {
-                let Some(model_ref) = model else {
+                let Some(model_ref) = model.as_ref().map(std::borrow::Borrow::borrow) else {
                     let _ = reply.send(Err(SpeechError::ModelLoadFailed(format!(
                         "Vosk model not loaded from {model_path}"
                     ))));
@@ -1061,20 +1060,57 @@ mod tests {
     }
 
     #[cfg(feature = "vosk-recognition")]
+    struct TestModel<'a>(&'a AtomicBool);
+
+    #[cfg(feature = "vosk-recognition")]
+    impl std::borrow::Borrow<vosk::Model> for TestModel<'_> {
+        fn borrow(&self) -> &vosk::Model {
+            panic!("test model has no native recognizer");
+        }
+    }
+
+    #[cfg(feature = "vosk-recognition")]
+    impl Drop for TestModel<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    #[cfg(feature = "vosk-recognition")]
+    #[test]
+    fn worker_admitted_model_is_owned_until_stop() {
+        let released = AtomicBool::new(false);
+        let (sender, receiver) = mpsc::channel(2);
+        let (reply, health) = oneshot::channel();
+        sender
+            .try_send(WorkerCommand::HealthCheck { reply })
+            .unwrap();
+        thread::scope(|scope| {
+            let model_released = &released;
+            let worker = scope.spawn(move || {
+                block_on(worker_loop(
+                    receiver,
+                    "unused".into(),
+                    Some(&|| true),
+                    |_| Some(TestModel(model_released)),
+                ));
+            });
+            let status = block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(2), health).await
+            });
+            let held = !released.load(Ordering::Acquire);
+            let _ = sender.try_send(WorkerCommand::Shutdown);
+            drop(sender);
+            worker.join().unwrap();
+            assert!(matches!(status, Ok(Ok(BackendHealthStatus::Healthy))));
+            assert!(held);
+            assert!(released.load(Ordering::Acquire));
+        });
+    }
+
+    #[cfg(feature = "vosk-recognition")]
     #[test]
     fn worker_retired_during_model_construction_never_serves() {
-        struct TestModel<'a>(&'a AtomicBool);
-        impl std::borrow::Borrow<vosk::Model> for TestModel<'_> {
-            fn borrow(&self) -> &vosk::Model {
-                panic!("retired worker attempted to use its late model");
-            }
-        }
-        impl Drop for TestModel<'_> {
-            fn drop(&mut self) {
-                self.0.store(true, Ordering::Release);
-            }
-        }
-
         let allowed = AtomicBool::new(true);
         let released = AtomicBool::new(false);
         let (entered, constructing) = std::sync::mpsc::sync_channel(0);
