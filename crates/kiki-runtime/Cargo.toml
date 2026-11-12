@@ -47,7 +47,11 @@ nix = { version = "0.28", features = ["signal", "process"] }
 kiki-vr = { path = "../kiki-vr" }
 windows = { version = "0.58", features = [
     "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Security",
+    "Win32_System_Console",
     "Win32_System_JobObjects",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ] }
 winapi = { version = "0.3", features = ["winuser"] }

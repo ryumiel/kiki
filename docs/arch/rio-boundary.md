@@ -125,8 +125,8 @@ service, never both. Simulation already omits supervision. An external-owner pat
 for the ordinary runtime is future work. The local supervisor retains each child
 it starts until it confirms termination. Retirement closes launch admission and
 routes a child returned by an in-flight spawn directly to cleanup. On Unix the
-child waits for a launch message before executing Rio. On Windows the supervisor
-assigns the suspended child to its job before resuming it. If cleanup
+child waits for launch permission before exec. On Windows the supervisor creates
+the suspended child inside its job before resuming it. If cleanup
 cannot be confirmed within the deadline, the supervisor reports the failure and
 retains the child in its custody. The headless lifecycle owner includes this stop
 in its shared Quit result and retains the supervisor through process exit if

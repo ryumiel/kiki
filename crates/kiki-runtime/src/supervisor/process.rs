@@ -1,5 +1,7 @@
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+#[cfg(unix)]
+use std::process::Child;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -15,10 +17,10 @@ use crate::{ProcessError, RuntimeError};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 #[cfg(windows)]
 use windows::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation,
-    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
-    TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    CreateJobObjectW, JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
+    QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
 
 #[cfg(unix)]
@@ -29,113 +31,10 @@ use nix::unistd::{setpgid, Pid};
 use std::os::unix::process::CommandExt;
 
 #[cfg(windows)]
-mod suspended {
-    use std::io;
-    use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
-    use windows::Win32::System::Threading::{
-        GetProcessIdOfThread, OpenThread, ResumeThread, THREAD_QUERY_LIMITED_INFORMATION,
-        THREAD_SUSPEND_RESUME,
-    };
-
-    #[repr(C)]
-    struct ThreadEntry {
-        size: u32,
-        usage: u32,
-        thread_id: u32,
-        owner_pid: u32,
-        base_priority: i32,
-        delta_priority: i32,
-        flags: u32,
-    }
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn CreateToolhelp32Snapshot(flags: u32, process_id: u32) -> HANDLE;
-        fn Thread32First(snapshot: HANDLE, entry: *mut ThreadEntry) -> i32;
-        fn Thread32Next(snapshot: HANDLE, entry: *mut ThreadEntry) -> i32;
-    }
-    struct OwnedHandle(HANDLE);
-    impl Drop for OwnedHandle {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = CloseHandle(self.0);
-            }
-        }
-    }
-
-    pub(super) struct PrimaryThread {
-        handle: OwnedHandle,
-    }
-
-    impl PrimaryThread {
-        pub(super) fn resume(self) -> io::Result<()> {
-            // SAFETY: the verified thread handle has suspend/resume access.
-            if unsafe { ResumeThread(self.handle.0) } != 1 {
-                return Err(io::Error::other("suspended thread resume unconfirmed"));
-            }
-            Ok(())
-        }
-    }
-
-    /// A CREATE_SUSPENDED process has one primary thread before user code runs.
-    /// Refuse ambiguity and recheck the opened thread's process before resuming.
-    pub(super) fn open(pid: u32) -> io::Result<PrimaryThread> {
-        const SNAPTHREAD: u32 = 0x4;
-        const NO_MORE_FILES: i32 = 18;
-        // SAFETY: Toolhelp returns an owned snapshot handle or INVALID_HANDLE_VALUE.
-        let snapshot = unsafe { CreateToolhelp32Snapshot(SNAPTHREAD, 0) };
-        if snapshot == INVALID_HANDLE_VALUE {
-            return Err(io::Error::last_os_error());
-        }
-        let snapshot = OwnedHandle(snapshot);
-        let mut entry = ThreadEntry {
-            size: std::mem::size_of::<ThreadEntry>() as u32,
-            usage: 0,
-            thread_id: 0,
-            owner_pid: 0,
-            base_priority: 0,
-            delta_priority: 0,
-            flags: 0,
-        };
-        // SAFETY: the snapshot is live and entry has the documented native layout.
-        let mut success = unsafe { Thread32First(snapshot.0, &mut entry) };
-        let mut selected = None;
-        loop {
-            if success == 0 {
-                let error = io::Error::last_os_error();
-                if error.raw_os_error() != Some(NO_MORE_FILES) {
-                    return Err(error);
-                }
-                break;
-            }
-            if entry.size < 16 {
-                return Err(io::Error::other("incomplete thread snapshot"));
-            }
-            if entry.owner_pid == pid && selected.replace(entry.thread_id).is_some() {
-                return Err(io::Error::other("ambiguous suspended process threads"));
-            }
-            entry.size = std::mem::size_of::<ThreadEntry>() as u32;
-            // SAFETY: same live snapshot and writable entry as above.
-            success = unsafe { Thread32Next(snapshot.0, &mut entry) };
-        }
-        let thread_id =
-            selected.ok_or_else(|| io::Error::other("suspended process thread unavailable"))?;
-        // SAFETY: opening a thread by the observed ID does not resume it.
-        let thread = unsafe {
-            OpenThread(
-                THREAD_SUSPEND_RESUME | THREAD_QUERY_LIMITED_INFORMATION,
-                false,
-                thread_id,
-            )
-        }
-        .map_err(io::Error::other)?;
-        let thread = OwnedHandle(thread);
-        // SAFETY: the thread handle is live and has query access.
-        if unsafe { GetProcessIdOfThread(thread.0) } != pid {
-            return Err(io::Error::other("suspended thread owner changed"));
-        }
-        Ok(PrimaryThread { handle: thread })
-    }
-}
+#[path = "process/windows_child.rs"]
+mod windows_child;
+#[cfg(windows)]
+use windows_child::Child;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum ProcessState {
@@ -175,6 +74,8 @@ pub struct ProcessManager {
     retiring: Mutex<bool>,
     #[cfg(test)]
     before_spawn: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    #[cfg(all(unix, test))]
+    before_exec: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     #[cfg(test)]
     after_spawn: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     rio_process: Arc<Mutex<Option<ManagedProcess>>>,
@@ -265,6 +166,8 @@ impl ProcessManager {
             retiring: Mutex::new(false),
             #[cfg(test)]
             before_spawn: Mutex::new(None),
+            #[cfg(all(unix, test))]
+            before_exec: Mutex::new(None),
             #[cfg(test)]
             after_spawn: Mutex::new(None),
             rio_process: Arc::new(Mutex::new(None)),
@@ -276,19 +179,6 @@ impl ProcessManager {
             #[cfg(unix)]
             process_group: Arc::new(Mutex::new(None)),
         })
-    }
-
-    #[cfg(windows)]
-    fn assign_to_job(&self, child: &Child) -> Result<(), RuntimeError> {
-        use std::os::windows::io::AsRawHandle;
-
-        // The retained Child owns the process handle through assignment and cleanup.
-        unsafe { AssignProcessToJobObject(self.job_handle, HANDLE(child.as_raw_handle())) }.map_err(
-            |error| {
-                ProcessError::ProcessJobObject(format!("failed to contain Rio child: {error}"))
-                    .into()
-            },
-        )
     }
 
     #[cfg(unix)]
@@ -333,15 +223,9 @@ impl ProcessManager {
 
         let rio_path = self.workspace_path.join("rio");
         #[cfg(windows)]
-        let mut cmd = owned_command("cmd", ["/C", "npm", "run", "dev"]);
+        let mut cmd = rio_command("cmd", ["/C", "npm", "run", "dev"]);
         #[cfg(unix)]
-        let mut cmd = {
-            let npm = resolve_npm(&rio_path).map_err(|source| {
-                self.reset_starting_state();
-                ProcessError::ProcessSpawn { source }
-            })?;
-            owned_command(npm, ["run", "dev"])
-        };
+        let mut cmd = rio_command("npm", ["run", "dev"]);
         cmd.current_dir(&rio_path);
 
         // Determine if running in dev mode
@@ -418,21 +302,7 @@ impl ProcessManager {
 
     // The caller holds the operation mutex through setup and any failed-start
     // cleanup. Quit can still close admission while spawn is in progress.
-    fn spawn_owned_child(&self, mut cmd: Command, is_dev: bool) -> Result<(), RuntimeError> {
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            use windows::Win32::System::Threading::CREATE_SUSPENDED;
-            cmd.creation_flags(CREATE_SUSPENDED.0);
-        }
-        #[cfg(unix)]
-        unsafe {
-            cmd.pre_exec(|| {
-                setpgid(Pid::from_raw(0), Pid::from_raw(0)).map_err(std::io::Error::other)?;
-                Ok(())
-            });
-        }
-
+    fn spawn_owned_child(&self, cmd: Command, is_dev: bool) -> Result<(), RuntimeError> {
         #[cfg(test)]
         if let Some(hook) = self.before_spawn.lock().unwrap().take() {
             hook();
@@ -442,24 +312,91 @@ impl ProcessManager {
             return Err(Self::retiring_error());
         }
 
-        let child = cmd.spawn().map_err(|source| {
+        #[cfg(unix)]
+        let spawned = self.spawn_before_exec(cmd);
+        #[cfg(windows)]
+        let spawned =
+            windows_child::spawn(&cmd, self.job_handle, is_dev).map(|child| (child, None));
+        let (child, gate_error) = spawned.map_err(|source| {
+            #[cfg(unix)]
             self.reset_starting_state();
+            #[cfg(windows)]
+            self.cleanup_failed_managed_start();
             ProcessError::ProcessSpawn { source }
         })?;
         let pid = child.id();
         *Self::recover_cleanup_lock(&self.rio_process, "rio process") =
             Some(ManagedProcess::new(child));
 
-        let result = self.configure_owned_child(pid, is_dev);
+        let result = self.configure_owned_child(pid, is_dev, gate_error);
         if result.is_err() {
             self.cleanup_failed_managed_start();
         }
         result
     }
 
-    fn configure_owned_child(&self, pid: u32, is_dev: bool) -> Result<(), RuntimeError> {
+    #[cfg(unix)]
+    fn spawn_before_exec(
+        &self,
+        mut cmd: Command,
+    ) -> std::io::Result<(Child, Option<std::io::Error>)> {
+        use std::io::{Read, Write};
+        use std::os::fd::AsRawFd;
+        use std::os::unix::net::UnixStream;
+
+        let (mut parent, child) = UnixStream::pair()?;
+        let parent_fd = parent.as_raw_fd();
+        // SAFETY: The post-fork closure uses only async-signal-safe operations
+        // on the child's copies of these descriptors, and never takes a lock.
+        unsafe {
+            cmd.pre_exec(move || {
+                nix::libc::close(parent_fd);
+                setpgid(Pid::from_raw(0), Pid::from_raw(0))
+                    .map_err(|error| std::io::Error::from_raw_os_error(error as i32))?;
+                child_exec_gate(child.as_raw_fd())
+            });
+        }
+
+        // Command::spawn waits for exec's outcome. The calling thread can
+        // release the pre-exec gate while that wait runs on a scoped worker.
+        std::thread::scope(|scope| {
+            let spawn = std::thread::Builder::new()
+                .name("rio-spawn".into())
+                .spawn_scoped(scope, move || cmd.spawn())?;
+            let gate = parent.read_exact(&mut [0]).and_then(|()| {
+                #[cfg(test)]
+                if let Some(hook) = self.before_exec.lock().unwrap().take() {
+                    hook();
+                }
+                let retiring = Self::recover_cleanup_lock(&self.retiring, "Rio retirement");
+                if *retiring {
+                    return Err(std::io::Error::from_raw_os_error(nix::libc::ECANCELED));
+                }
+                parent.write_all(&[1])
+            });
+            // A different fork may briefly hold a duplicate endpoint. Shut
+            // down this direction at the socket rather than relying on EOF
+            // from closing the last descriptor.
+            let _ = parent.shutdown(std::net::Shutdown::Write);
+            drop(parent);
+            let child = spawn
+                .join()
+                .map_err(|_| std::io::Error::other("Rio spawn worker panicked"))??;
+            Ok((child, gate.err()))
+        })
+    }
+
+    fn configure_owned_child(
+        &self,
+        pid: u32,
+        is_dev: bool,
+        gate_error: Option<std::io::Error>,
+    ) -> Result<(), RuntimeError> {
         #[cfg(unix)]
         self.assign_to_job(pid)?;
+        if let Some(source) = gate_error {
+            return Err(ProcessError::ProcessSpawn { source }.into());
+        }
 
         #[cfg(test)]
         if let Some(hook) = self.after_spawn.lock().unwrap().take() {
@@ -474,17 +411,20 @@ impl ProcessManager {
             .as_mut()
             .expect("spawned Rio child is retained")
             .child;
-        #[cfg(unix)]
-        let mut launch = child.stdin.take().expect("Rio launch pipe");
         #[cfg(windows)]
-        let primary = {
-            self.assign_to_job(child)?;
-            suspended::open(pid).map_err(|error| {
-                ProcessError::ProcessJobObject(format!(
-                    "failed to open suspended Rio thread: {error}"
-                ))
-            })?
-        };
+        child
+            .confirm_job(self.job_handle)
+            .and_then(|()| child.release_donor())
+            .map_err(|error| ProcessError::ProcessJobObject(error.to_string()))?;
+        #[cfg(windows)]
+        if is_dev {
+            if let Some(stdout) = child.stdout.take() {
+                forward_console(stdout, std::io::stdout(), "stdout")?;
+            }
+            if let Some(stderr) = child.stderr.take() {
+                forward_console(stderr, std::io::stderr(), "stderr")?;
+            }
+        }
         if !is_dev {
             if let Some(stdout) = child.stdout.take() {
                 forward_stream(stdout, "stdout", |line| log::info!("[Rio] {line}"))?;
@@ -498,11 +438,8 @@ impl ProcessManager {
         if *retiring {
             return Err(Self::retiring_error());
         }
-        #[cfg(unix)]
-        std::io::Write::write_all(&mut launch, b"start\n")
-            .map_err(|source| ProcessError::ProcessSpawn { source })?;
         #[cfg(windows)]
-        primary.resume().map_err(|error| {
+        child.resume().map_err(|error| {
             ProcessError::ProcessJobObject(format!("failed to resume contained Rio child: {error}"))
         })?;
         self.set_cleanup_state(ProcessState::Running);
@@ -529,6 +466,11 @@ impl ProcessManager {
     fn stop_owned_child(&self, deadline: Instant) -> Result<(), RuntimeError> {
         let mut process = Self::recover_cleanup_lock(&self.rio_process, "rio process");
         let Some(managed) = process.as_mut() else {
+            #[cfg(windows)]
+            if let Err(error) = self.stop_job_without_child(deadline) {
+                self.set_cleanup_state(ProcessState::Failed(error.to_string()));
+                return Err(error);
+            }
             self.reset_starting_state();
             return Ok(());
         };
@@ -568,7 +510,10 @@ impl ProcessManager {
             .filter(|_| first_stop)
             .map(|pgid| killpg(Pid::from_raw(pgid), Signal::SIGKILL));
         #[cfg(windows)]
-        let group_stop = first_stop.then(|| unsafe { TerminateJobObject(self.job_handle, 1) });
+        let group_stop = first_stop.then(|| {
+            // SAFETY: self owns this live job throughout the operation.
+            unsafe { TerminateJobObject(self.job_handle, 1) }
+        });
 
         // Also kill the direct child by its retained handle, including a
         // suspended Windows child whose job assignment failed.
@@ -621,8 +566,29 @@ impl ProcessManager {
     }
 
     #[cfg(windows)]
+    fn stop_job_without_child(&self, deadline: Instant) -> Result<(), RuntimeError> {
+        if self.job_is_empty()? {
+            return Ok(());
+        }
+        // SAFETY: self owns this live job. A failed launch may have created
+        // a donor that is still assigned even though no Rio child was returned.
+        let result = unsafe { TerminateJobObject(self.job_handle, 1) };
+        while !self.job_is_empty()? {
+            if let Err(ref error) = result {
+                return Err(ProcessError::ProcessJobObject(format!(
+                    "failed to terminate Rio launch job: {error}"
+                ))
+                .into());
+            }
+            wait_for_stop(deadline)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
     fn job_is_empty(&self) -> Result<bool, RuntimeError> {
         let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        // SAFETY: the job is live and info is writable for the supplied size.
         unsafe {
             QueryInformationJobObject(
                 self.job_handle,
@@ -672,42 +638,63 @@ impl ProcessManager {
 }
 
 #[cfg(unix)]
-fn resolve_npm(workspace: &std::path::Path) -> std::io::Result<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
+fn child_exec_gate(fd: std::os::fd::RawFd) -> std::io::Result<()> {
+    use nix::libc;
+    use std::io::Error;
 
-    let workspace = std::path::absolute(workspace)?;
-    let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
-    std::env::split_paths(&path)
-        .map(|directory| workspace.join(directory).join("npm"))
-        .find(|candidate| {
-            candidate.metadata().is_ok_and(|metadata| {
-                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-            })
-        })
-        .ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::NotFound, "npm executable unavailable")
-        })
+    let ready = 1_u8;
+    loop {
+        // SAFETY: The child owns fd, and ready is readable for one byte.
+        if unsafe { libc::write(fd, (&ready as *const u8).cast(), 1) } == 1 {
+            break;
+        }
+        let error = Error::last_os_error();
+        if error.raw_os_error() != Some(libc::EINTR) {
+            return Err(error);
+        }
+    }
+    loop {
+        let mut permission = 0_u8;
+        // SAFETY: The child owns fd, and permission is writable for one byte.
+        let count = unsafe { libc::read(fd, (&mut permission as *mut u8).cast(), 1) };
+        if count == 1 && permission == 1 {
+            return Ok(());
+        }
+        if count >= 0 {
+            return Err(Error::from_raw_os_error(libc::ECANCELED));
+        }
+        let error = Error::last_os_error();
+        if error.raw_os_error() != Some(libc::EINTR) {
+            return Err(error);
+        }
+    }
 }
 
-fn owned_command(
+fn rio_command(
     program: impl AsRef<std::ffi::OsStr>,
     args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
 ) -> Command {
-    #[cfg(unix)]
-    let mut command = {
-        // A pipe lets spawn return with an owned child before the real command
-        // runs. EOF without a launch message leaves Rio unstarted.
-        let mut shell = Command::new("/bin/sh");
-        shell
-            .args(["-c", r#"IFS= read -r launch && exec "$@""#, "rio-launch"])
-            .arg(program)
-            .stdin(Stdio::piped());
-        shell
-    };
-    #[cfg(windows)]
     let mut command = Command::new(program);
     command.args(args);
     command
+}
+
+#[cfg(windows)]
+fn forward_console(
+    mut reader: impl std::io::Read + Send + 'static,
+    mut writer: impl std::io::Write + Send + 'static,
+    name: &'static str,
+) -> Result<(), ProcessError> {
+    std::thread::Builder::new()
+        .name(format!("rio-{name}-console"))
+        .spawn(move || {
+            let _ = std::io::copy(&mut reader, &mut writer);
+        })
+        .map_err(|source| ProcessError::ProcessThreadSpawn {
+            stream: name,
+            source,
+        })?;
+    Ok(())
 }
 
 fn forward_stream(
@@ -734,10 +721,11 @@ fn forward_stream(
 }
 
 fn child_exited(child: &mut Child) -> Result<bool, ProcessError> {
-    child
-        .try_wait()
-        .map(|status| status.is_some())
-        .map_err(|source| ProcessError::ProcessWait { source })
+    #[cfg(unix)]
+    let result = child.try_wait().map(|status| status.is_some());
+    #[cfg(windows)]
+    let result = child.has_exited();
+    result.map_err(|source| ProcessError::ProcessWait { source })
 }
 
 fn wait_for_stop(deadline: Instant) -> Result<(), ProcessError> {
@@ -842,11 +830,7 @@ mod tests {
     }
 
     fn start_test_child(manager: &ProcessManager) -> Result<(), RuntimeError> {
-        let child = test_child_command();
-        start_test_command(
-            manager,
-            owned_command(child.get_program(), child.get_args()),
-        )
+        start_test_command(manager, test_child_command())
     }
 
     fn start_test_command(manager: &ProcessManager, cmd: Command) -> Result<(), RuntimeError> {
@@ -916,7 +900,11 @@ mod tests {
             Arc::new(ProcessManager::new(PathBuf::from("."), NetworkConfig::default()).unwrap());
         let (reached, blocked) = std::sync::mpsc::channel();
         let (release, resume) = std::sync::mpsc::channel();
-        *manager.after_spawn.lock().unwrap() = Some(Box::new(move || {
+        #[cfg(unix)]
+        let gate = &manager.before_exec;
+        #[cfg(windows)]
+        let gate = &manager.after_spawn;
+        *gate.lock().unwrap() = Some(Box::new(move || {
             reached.send(()).unwrap();
             resume.recv_timeout(STOP_WAIT).unwrap();
         }));
@@ -925,7 +913,7 @@ mod tests {
             let manager = manager.clone();
             std::thread::spawn(move || {
                 #[cfg(unix)]
-                let cmd = owned_command(
+                let cmd = rio_command(
                     "/bin/sh",
                     [
                         std::ffi::OsStr::new("-c"),
@@ -938,7 +926,7 @@ mod tests {
                 let cmd = {
                     let path = marker.to_string_lossy().replace("'", "''");
                     let script = format!("[IO.File]::WriteAllText('{path}', 'started')");
-                    owned_command(
+                    rio_command(
                         "powershell",
                         ["-NoProfile", "-NonInteractive", "-Command", &script],
                     )
@@ -951,6 +939,147 @@ mod tests {
         release.send(()).unwrap();
         assert!(launch.join().unwrap().is_err());
         assert!(!marker.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shutting_down_gate_cancels_even_with_a_duplicate_endpoint() {
+        use std::io::Read;
+        use std::os::fd::AsRawFd;
+        use std::os::unix::net::UnixStream;
+
+        let (mut parent, child) = UnixStream::pair().unwrap();
+        let duplicate = parent.try_clone().unwrap();
+        let waiting = std::thread::spawn(move || child_exec_gate(child.as_raw_fd()));
+        parent.read_exact(&mut [0]).unwrap();
+        parent.shutdown(std::net::Shutdown::Write).unwrap();
+        let error = waiting.join().unwrap().unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(nix::libc::ECANCELED));
+        drop(duplicate);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exec_failure_resets_starting_without_publishing_running() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let executable = directory.path().join("npm");
+        std::fs::write(&executable, "#!/unavailable-rio-test-interpreter\n").unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let manager = ProcessManager::new(PathBuf::from("."), NetworkConfig::default()).unwrap();
+        let error = start_test_command(&manager, Command::new(executable)).unwrap_err();
+        assert!(matches!(
+            error,
+            RuntimeError::Process(ProcessError::ProcessSpawn { source })
+                if source.kind() == std::io::ErrorKind::NotFound
+        ));
+        assert_eq!(manager.get_status()[0].state, ProcessState::Stopped);
+        assert!(manager.get_status()[0].pid.is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_job_terminates_suspended_child_after_parent_exit() {
+        use std::os::windows::io::{FromRawHandle, OwnedHandle};
+        use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+        use windows::Win32::System::Threading::{
+            OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+            PROCESS_TERMINATE,
+        };
+
+        const MARKER: &str = "KIKI_RIO_WINDOWS_EXIT_TEST_MARKER";
+        if let Some(marker) = std::env::var_os(MARKER).map(PathBuf::from) {
+            let manager =
+                ProcessManager::new(PathBuf::from("."), NetworkConfig::default()).unwrap();
+            let child = windows_child::spawn(&test_child_command(), manager.job_handle, false)
+                .expect("create suspended child in job");
+            std::fs::write(&marker, child.id().to_string()).unwrap();
+            let deadline = Instant::now() + STOP_WAIT;
+            while !marker.with_extension("exit").is_file() {
+                wait_for_stop(deadline).expect("parent test did not open child handle");
+            }
+            // Deliberately bypass destructors and supervisor publication.
+            std::process::exit(0);
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let marker = directory.path().join("pid");
+        let mut host = Command::new(std::env::current_exe().unwrap())
+            .arg("windows_job_terminates_suspended_child_after_parent_exit")
+            .env(MARKER, &marker)
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + STOP_WAIT;
+        let pid = loop {
+            if let Ok(value) = std::fs::read_to_string(&marker) {
+                if let Ok(pid) = value.parse::<u32>() {
+                    break pid;
+                }
+            }
+            wait_for_stop(deadline).expect("child was not created");
+        };
+        // SAFETY: the PID is the suspended test child. The test retains the
+        // handle to wait and to clean up the child if containment regresses.
+        let child = unsafe {
+            let handle = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, pid).unwrap();
+            OwnedHandle::from_raw_handle(handle.0)
+        };
+        std::fs::write(marker.with_extension("exit"), b"").unwrap();
+        assert!(host.wait().unwrap().success());
+        use std::os::windows::io::AsRawHandle;
+        // SAFETY: child is the retained synchronization handle above.
+        let stopped = unsafe { WaitForSingleObject(HANDLE(child.as_raw_handle()), 5000) };
+        if stopped != WAIT_OBJECT_0 {
+            // SAFETY: the test owns a termination handle for this child.
+            let _ = unsafe { TerminateProcess(HANDLE(child.as_raw_handle()), 1) };
+        }
+        assert_eq!(stopped, WAIT_OBJECT_0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_job_launch_preserves_environment_working_directory_and_output() {
+        use std::io::Read;
+
+        let directory = tempfile::Builder::new()
+            .prefix("kiki Rio launch é ")
+            .tempdir()
+            .unwrap();
+        let manager = ProcessManager::new(PathBuf::from("."), NetworkConfig::default()).unwrap();
+        let mut command = rio_command(
+            "powershell",
+            [
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "[Console]::OutputEncoding = [Text.Encoding]::UTF8;                  [Console]::Write($env:KIKI_TEST_RIO_LAUNCH);                  [Console]::Error.Write([Environment]::CurrentDirectory)",
+            ],
+        );
+        command
+            .current_dir(directory.path())
+            .env("KIKI_TEST_RIO_LAUNCH", "env é value");
+        let mut child = windows_child::spawn(&command, manager.job_handle, false).unwrap();
+        child.release_donor().unwrap();
+        child.resume().unwrap();
+        let mut stdout = String::new();
+        let mut stderr = String::new();
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut stdout)
+            .unwrap();
+        child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut stderr)
+            .unwrap();
+        child.wait().unwrap();
+        assert_eq!(stdout, "env é value");
+        let leaf = directory.path().file_name().unwrap().to_string_lossy();
+        assert!(stderr.ends_with(leaf.as_ref()), "unexpected cwd: {stderr}");
     }
 
     #[test]
@@ -995,16 +1124,12 @@ mod tests {
     }
 
     #[cfg(windows)]
-    fn spawn_long_running_child() -> Child {
-        Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "Start-Sleep -Seconds 300",
-            ])
-            .spawn()
-            .expect("Failed to spawn PowerShell sleep process")
+    fn spawn_long_running_child(manager: &ProcessManager) -> Child {
+        let mut child = windows_child::spawn(&test_child_command(), manager.job_handle, true)
+            .expect("spawn contained test child");
+        child.release_donor().expect("release test donor");
+        child.resume().expect("resume contained test child");
+        child
     }
 
     #[cfg(unix)]
@@ -1337,7 +1462,7 @@ mod tests {
 
         #[cfg(windows)]
         let _ = panic::catch_unwind(AssertUnwindSafe(|| {
-            let child = spawn_long_running_child();
+            let child = spawn_long_running_child(&manager);
             let mut process = manager.rio_process.lock().unwrap();
             *process = Some(ManagedProcess {
                 child,
@@ -1445,7 +1570,7 @@ mod tests {
 
         #[cfg(windows)]
         let _ = panic::catch_unwind(AssertUnwindSafe(|| {
-            let child = spawn_long_running_child();
+            let child = spawn_long_running_child(&manager);
             let mut process = manager.rio_process.lock().unwrap();
             *process = Some(ManagedProcess {
                 child,

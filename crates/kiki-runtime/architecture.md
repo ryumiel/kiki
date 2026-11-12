@@ -89,6 +89,19 @@ The runtime validates the Vosk model path and performs a bounded health probe, b
 - Audio playback sink wiring is feature-gated by `audio-hardware`; non-audio builds keep the same runtime surface but skip the playback callback.
 - VR wiring is intentionally outside `RuntimeWiring::new` so non-Windows and headless callers do not pay for that setup path.
 
+### Rio process supervision
+
+The process adapter and its application owner use the same retirement fence
+for activation. Quit closes the fence before the host starts cleanup. On Unix,
+the child waits before exec and the supervisor observes the exec result before
+publishing Running. On Windows, process creation assigns the suspended child
+to the owned job. Redirected standard handles pass through a suspended process
+inside that job, so an unrelated launch cannot inherit Rio's pipe handles.
+Mixed console output is forwarded to the host console. Managed Rio has no
+interactive console input when its output is redirected.
+Once cleanup has become uncertain, a retry may observe a Unix process group
+but may not signal its numeric ID again because the operating system can reuse it.
+
 ## Failure Modes And Observability
 
 - Speech backend unavailable: `startup_speech_error_for_ui()` exposes a user-facing warning while the rest of the runtime continues.
