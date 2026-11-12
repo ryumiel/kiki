@@ -170,11 +170,13 @@ not imply local Integration administration.
 ### Native desktop and mobile observation
 
 The native snapshot owner publishes an atomic view of the selected client
-worker. ClientView installs one window listener for `native-state-dirty`,
-then calls `subscribe_native_state`. The acknowledgement binds the selected
+worker. The main document creates one random document ID per realm and installs
+a DOM listener for `native-state-dirty` before calling
+`subscribe_native_state({ documentId })`. Native verifies the active main
+document before admission. The acknowledgement binds the selected
 target, worker, Rio attachment (if authorized), connection and subscription.
-`read_native_state(subscriptionId)` returns a snapshot and revision under
-that identity. The listener receives unordered hints. An identity change
+`read_native_state({ documentId, subscriptionId })` returns a snapshot and revision under
+that identity. The DOM event detail carries the existing typed invalidation; the listener receives unordered hints. An identity change
 retires the current observation, including any delayed reads. A hint can
 name the replacement source with the old subscription ID to tell the
 coordinator to retire it and subscribe again. The connection ID also changes
@@ -197,10 +199,15 @@ profile. Hiding or blurring the view pauses observation. The view keeps its
 transcript reading position while controls await fresh state. Returning to a
 visible view can resume observation without a separate focus event. Retry
 and focus share a pending start. A successor waits for in-flight Connect,
-`unsubscribe_native_state(subscriptionId)` completion and actual WebView
-listener removal. If removal fails, the view reports unavailability and
+`unsubscribe_native_state({ documentId, subscriptionId })` completion and actual DOM
+listener removal. Each attempt captures its document ID for all commands and
+callbacks. A committed replacement retires its former native observation; stale
+reads and cleanup cannot affect the successor. A persisted pagehide parks the
+realm, and a persisted restore reloads once to obtain a fresh document.
+Same-document navigation retains the ID. If removal fails, the view reports unavailability and
 blocks another listener until the app restarts. These operations neither
-connect to Rio nor acquire media.
+connect to Rio nor acquire media. Deterministic coordinator tests do not establish
+platform WebView delivery or navigation ordering; those require runtime proof.
 
 ### History is not current state
 

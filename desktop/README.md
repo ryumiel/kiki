@@ -84,7 +84,7 @@ names while selections retain stable IDs; unavailable names fall back to IDs.
 Device selection is
 disabled during an operation or pending deployment restart.
 ClientView reads native readiness, devices and conversation state through the
-[window observation bridge](../docs/ipc/integration-admin.md#native-desktop-and-mobile-observation).
+[document observation bridge](../docs/ipc/integration-admin.md#native-desktop-and-mobile-observation).
 
 
 Pilot messages align right; Rio/Tower messages align left. Instructor messages

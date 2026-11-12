@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClientSnapshot } from "../contracts/ClientSnapshot";
 import type { NativeStateIdentity } from "../contracts/NativeStateIdentity";
 import { normalizeCommandError } from "../core/invoke";
-import { createNativeStateObservation } from "../core/nativeStateObservation";
+import {
+  createDocumentLifecycle,
+  createNativeStateObservation,
+} from "../core/nativeStateObservation";
 import { createNativeClientStore } from "../stores/nativeClientStore";
 
 function deferred<T>() {
@@ -266,4 +269,30 @@ describe("native state observation", () => {
     expect(f.store.getState().unavailable).toContain("Restart Kiki");
     expect(f.transport.listen).toHaveBeenCalledTimes(1);
   });
+});
+
+it("parks only persisted pagehide and reloads once on persisted restore", () => {
+  const target = new EventTarget();
+  const reload = vi.fn();
+  const lifecycle = createDocumentLifecycle(target, reload);
+  target.dispatchEvent(
+    new PageTransitionEvent("pagehide", { persisted: false }),
+  );
+  target.dispatchEvent(
+    new PageTransitionEvent("pageshow", { persisted: true }),
+  );
+  expect(lifecycle.isParked()).toBe(false);
+  expect(reload).not.toHaveBeenCalled();
+  target.dispatchEvent(
+    new PageTransitionEvent("pagehide", { persisted: true }),
+  );
+  expect(lifecycle.isParked()).toBe(true);
+  target.dispatchEvent(
+    new PageTransitionEvent("pageshow", { persisted: true }),
+  );
+  target.dispatchEvent(
+    new PageTransitionEvent("pageshow", { persisted: true }),
+  );
+  expect(reload).toHaveBeenCalledOnce();
+  expect(lifecycle.isParked()).toBe(true);
 });

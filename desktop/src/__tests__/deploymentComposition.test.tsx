@@ -22,31 +22,33 @@ vi.stubGlobal(
 );
 
 const invoke = vi.hoisted(() => vi.fn());
-let listener:
-  | ((event: { payload: { identity: NativeStateIdentity } }) => void)
-  | undefined;
+const observationCalls: Array<[string, Record<string, unknown> | undefined]> =
+  [];
 let identity: NativeStateIdentity | undefined;
 let generation = 0;
 let revision = 0;
 
 function invalidate() {
-  if (identity) listener?.({ payload: { identity } });
+  if (identity)
+    window.dispatchEvent(
+      new CustomEvent("native-state-dirty", { detail: { identity } }),
+    );
 }
 
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
   getCurrentWebviewWindow: () => ({ label: "main" }),
 }));
-vi.mock("@tauri-apps/api/event", () => ({
-  listen: async (event: string, handler: typeof listener) => {
-    if (event !== "native-state-dirty") throw new Error("unexpected event");
-    listener = handler;
-    return async () => {
-      listener = undefined;
-    };
-  },
-}));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: async (command: string, args?: Record<string, unknown>) => {
+    if (
+      [
+        "subscribe_native_state",
+        "read_native_state",
+        "unsubscribe_native_state",
+      ].includes(command)
+    ) {
+      observationCalls.push([command, args]);
+    }
     if (command === "subscribe_native_state") {
       const id = String(++generation);
       identity = {
@@ -81,6 +83,7 @@ afterEach(async () => {
   cleanup();
   await new Promise((resolve) => setTimeout(resolve, 0));
   invoke.mockReset();
+  observationCalls.length = 0;
   vi.restoreAllMocks();
 });
 
@@ -1024,4 +1027,84 @@ it.each([
   }
   fireEvent.click(screen.getByRole("button", { name: "Done" }));
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("binds DOM cleanup and commands to the realm across remount", async () => {
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "get_bootstrap") return bootstrap;
+    if (command === "read_native_state") return client;
+    throw new Error(`unexpected command: ${command}`);
+  });
+  const add = vi.spyOn(window, "addEventListener");
+  const remove = vi.spyOn(window, "removeEventListener");
+  const view = render(<App />);
+  await screen.findByText(client.recovery);
+  const descriptor = Object.getOwnPropertyDescriptor(
+    window,
+    "__KIKI_NATIVE_STATE_DOCUMENT_ID__",
+  )!;
+  const documentId = descriptor.get!();
+  expect(documentId).toMatch(/^[0-9a-f]{32}$/);
+  expect(descriptor.configurable).toBe(false);
+  const oldIdentity = identity!;
+  view.unmount();
+  await waitFor(() =>
+    expect(
+      observationCalls.some(
+        ([command]) => command === "unsubscribe_native_state",
+      ),
+    ).toBe(true),
+  );
+  const listener = add.mock.calls.find(
+    ([name]) => name === "native-state-dirty",
+  )![1];
+  expect(remove).toHaveBeenCalledWith("native-state-dirty", listener);
+  render(<App />);
+  await screen.findByText(client.recovery);
+  expect(descriptor.get!()).toBe(documentId);
+  const before = observationCalls.length;
+  window.dispatchEvent(
+    new CustomEvent("native-state-dirty", {
+      detail: { identity: oldIdentity },
+    }),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect(observationCalls).toHaveLength(before);
+  for (const [, args] of observationCalls)
+    expect(args?.documentId).toBe(documentId);
+});
+
+it("parks a cached realm and suppresses focus and retry reentry", async () => {
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "get_bootstrap") return bootstrap;
+    if (command === "read_native_state") return client;
+    throw new Error(`unexpected command: ${command}`);
+  });
+  render(<App />);
+  await screen.findByText(client.recovery);
+  window.dispatchEvent(
+    new PageTransitionEvent("pagehide", { persisted: true }),
+  );
+  await waitFor(() =>
+    expect(
+      observationCalls.some(
+        ([command]) => command === "unsubscribe_native_state",
+      ),
+    ).toBe(true),
+  );
+  expect(
+    Object.getOwnPropertyDescriptor(
+      window,
+      "__KIKI_NATIVE_STATE_DOCUMENT_ID__",
+    )!.get!(),
+  ).toBeUndefined();
+  const before = observationCalls.length;
+  fireEvent.focus(window);
+  fireEvent(document, new Event("visibilitychange"));
+  const { nativeStateObservation } = await import(
+    "../core/nativeStateObservation"
+  );
+  nativeStateObservation.retry();
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect(observationCalls).toHaveLength(before);
 });

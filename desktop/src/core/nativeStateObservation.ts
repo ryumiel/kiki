@@ -1,4 +1,3 @@
-import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type { NativeStateEnvelope } from "../contracts/NativeStateEnvelope";
 import type { NativeStateIdentity } from "../contracts/NativeStateIdentity";
@@ -55,6 +54,10 @@ function readUntilRetired<T>(read: Promise<T>, signal: AbortSignal) {
 export function createNativeStateObservation(
   transport: NativeObservationTransport,
   store: Pick<typeof nativeClientStore, "clear" | "pause" | "publish">,
+  options: {
+    createAttempt?: () => NativeObservationTransport;
+    isParked?: () => boolean;
+  } = {},
 ) {
   let eligible = false;
   let connecting = false;
@@ -79,7 +82,14 @@ export function createNativeStateObservation(
   }
 
   function start() {
-    if (!eligible || connecting || cleanupFailed || needsRetry || active)
+    if (
+      !eligible ||
+      connecting ||
+      cleanupFailed ||
+      needsRetry ||
+      active ||
+      options.isParked?.()
+    )
       return;
     const lifetime = new AbortController();
     const { signal } = lifetime;
@@ -136,10 +146,12 @@ export function createNativeStateObservation(
       wake?.();
     }
 
+    let attempt: NativeObservationTransport | undefined;
     try {
-      remove = await transport.listen(invalidate);
+      attempt = options.createAttempt?.() ?? transport;
+      remove = await attempt.listen(invalidate);
       if (signal.aborted) return;
-      ({ identity } = await transport.subscribe());
+      ({ identity } = await attempt.subscribe());
       if (earlyHint) invalidate(earlyHint);
       while (!signal.aborted) {
         if (!dirty) {
@@ -173,7 +185,7 @@ export function createNativeStateObservation(
         let envelope: NativeStateEnvelope | undefined;
         try {
           envelope = await readUntilRetired(
-            transport.read(identity.subscription_id),
+            attempt.read(identity.subscription_id),
             signal,
           );
         } catch (error) {
@@ -216,7 +228,7 @@ export function createNativeStateObservation(
       );
       const results = await Promise.allSettled([
         Promise.resolve().then(
-          () => identity && transport.unsubscribe(identity.subscription_id),
+          () => identity && attempt?.unsubscribe(identity.subscription_id),
         ),
         Promise.resolve().then(() => remove?.()),
       ]);
@@ -231,7 +243,12 @@ export function createNativeStateObservation(
   }
 
   function retry() {
-    if (cleanupFailed || (active && !active.signal.aborted)) return;
+    if (
+      options.isParked?.() ||
+      cleanupFailed ||
+      (active && !active.signal.aborted)
+    )
+      return;
     needsRetry = false;
     replacements = 0;
     start();
@@ -269,19 +286,119 @@ export function createNativeStateObservation(
   };
 }
 
-export const nativeStateObservation = createNativeStateObservation(
-  {
-    listen: (receive) =>
-      listen<NativeStateInvalidation>(
-        "native-state-dirty",
-        (event) => receive(event.payload.identity),
-        { target: getCurrentWebviewWindow().label },
-      ),
-    subscribe: () => invokeCommand("subscribe_native_state"),
-    read: (subscriptionId) =>
-      invokeCommand("read_native_state", { subscriptionId }),
-    unsubscribe: (subscriptionId) =>
-      invokeCommand("unsubscribe_native_state", { subscriptionId }),
+const DOCUMENT_ID = "__KIKI_NATIVE_STATE_DOCUMENT_ID__";
+type DocumentWindow = Window & {
+  readonly __KIKI_NATIVE_STATE_DOCUMENT_ID__?: string;
+};
+
+export function createDocumentLifecycle(
+  target: EventTarget,
+  reload: () => void,
+) {
+  let parked = false;
+  let reloading = false;
+  target.addEventListener("pagehide", (event) => {
+    if ((event as PageTransitionEvent).persisted) parked = true;
+  });
+  target.addEventListener("pageshow", (event) => {
+    if ((event as PageTransitionEvent).persisted && parked && !reloading) {
+      reloading = true;
+      reload();
+    }
+  });
+  return { isParked: () => parked };
+}
+
+// The getter and its lifecycle closure survive module replacement in this realm.
+function initializeDocumentIdentity() {
+  const main = window as DocumentWindow;
+  if (window !== window.top) return;
+  try {
+    if (getCurrentWebviewWindow().label !== "main") return;
+  } catch {
+    return;
+  }
+  if (Object.getOwnPropertyDescriptor(main, DOCUMENT_ID)) return;
+  let id: string | undefined;
+  try {
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    id = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(
+      "",
+    );
+  } catch {
+    // Admission reports the existing unavailable state when randomness is unavailable.
+  }
+  const lifecycle = createDocumentLifecycle(window, () =>
+    window.location.reload(),
+  );
+  const getter = Object.assign(() => (lifecycle.isParked() ? undefined : id), {
+    isParked: lifecycle.isParked,
+  });
+  Object.defineProperty(main, DOCUMENT_ID, {
+    get: getter,
+    configurable: false,
+    enumerable: false,
+  });
+}
+
+initializeDocumentIdentity();
+const isDocumentParked = () => {
+  const getter = Object.getOwnPropertyDescriptor(window, DOCUMENT_ID)?.get as
+    | ((() => string | undefined) & { isParked?: () => boolean })
+    | undefined;
+  return getter?.isParked?.() ?? false;
+};
+const unavailableTransport: NativeObservationTransport = {
+  listen: async () => {
+    throw new Error("Native document identity unavailable");
   },
+  subscribe: async () => {
+    throw new Error("Native document identity unavailable");
+  },
+  read: async () => {
+    throw new Error("Native document identity unavailable");
+  },
+  unsubscribe: async () => {},
+};
+
+export const nativeStateObservation = createNativeStateObservation(
+  unavailableTransport,
   nativeClientStore,
+  {
+    isParked: isDocumentParked,
+    createAttempt: () => {
+      const documentId = (window as DocumentWindow)[DOCUMENT_ID];
+      if (!documentId || !/^[0-9a-f]{32}$/.test(documentId)) {
+        throw new Error("Native document identity unavailable");
+      }
+      return {
+        listen: async (receive) => {
+          const handler = (event: Event) => {
+            if ((window as DocumentWindow)[DOCUMENT_ID] !== documentId) return;
+            receive(
+              (event as CustomEvent<NativeStateInvalidation>).detail.identity,
+            );
+          };
+          window.addEventListener("native-state-dirty", handler);
+          return () =>
+            window.removeEventListener("native-state-dirty", handler);
+        },
+        subscribe: () =>
+          invokeCommand("subscribe_native_state", { documentId }),
+        read: (subscriptionId) =>
+          invokeCommand("read_native_state", { documentId, subscriptionId }),
+        unsubscribe: (subscriptionId) =>
+          invokeCommand("unsubscribe_native_state", {
+            documentId,
+            subscriptionId,
+          }),
+      };
+    },
+  },
 );
+
+window.addEventListener("pagehide", (event) => {
+  if (event.persisted) {
+    nativeStateObservation.setEligible(false);
+  }
+});
