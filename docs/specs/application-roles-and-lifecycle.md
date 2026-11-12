@@ -114,6 +114,7 @@ envelope and may overwrite it as though it were absent.
 
 Startup applies the current revision's lane volumes and applicable bindings
 under the same owner admission as settings commits. The first aircraft activation
+applies the full binding map while its aircraft context remains stable. It
 seeds an absent aircraft document from current global settings. If aircraft
 validation rejects the seed or an I/O error prevents replacement, the owner
 checks that the same aircraft revision still represents an absent document.

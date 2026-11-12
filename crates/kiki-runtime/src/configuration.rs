@@ -941,7 +941,7 @@ impl ConfigurationOwner {
         secret: Option<(&str, Option<&str>)>,
         retry_failed: bool,
     ) -> Result<ConfigurationCommit, ConfigurationError> {
-        self.commit_with_failure(update, secret, retry_failed)
+        self.commit_with_failure(update, secret, retry_failed, None)
             .map_err(ConfigurationError::from)
     }
 
@@ -950,6 +950,7 @@ impl ConfigurationOwner {
         update: &ConfigurationUpdate,
         secret: Option<(&str, Option<&str>)>,
         retry_failed: bool,
+        startup_aircraft_apply: Option<&ApplicationHandler>,
     ) -> Result<ConfigurationCommit, CommitFailure> {
         let mut state = self.state.lock();
         if state.projection_revision == u32::MAX {
@@ -974,7 +975,11 @@ impl ConfigurationOwner {
             .get(&update.resource)
             .and_then(|o| o.bytes.clone());
         let relative = Self::relative(&update.resource)?;
-        let mut changed = changed_fields(&previous.document, &update.document);
+        let mut changed = if startup_aircraft_apply.is_some() {
+            vec!["bindings".into()]
+        } else {
+            changed_fields(&previous.document, &update.document)
+        };
         // A no-op full-document submission is an explicit application retry.
         // Unrelated edits and automatic field changes never replay failed effects.
         if retry_failed && changed.is_empty() {
@@ -1024,7 +1029,13 @@ impl ConfigurationOwner {
             format!("{}:{}:{}", self.incarnation, Uuid::new_v4(), Uuid::new_v4())
         });
         drop(state);
-        Ok(self.apply_snapshot(update, revision, changed, "committed"))
+        Ok(self.apply_snapshot(
+            update,
+            revision,
+            changed,
+            "committed",
+            startup_aircraft_apply,
+        ))
     }
 
     /// Startup applies only the fields with live restoration effects.
@@ -1059,6 +1070,7 @@ impl ConfigurationOwner {
     pub(crate) fn activate_startup_aircraft_ptt(
         &self,
         resource_key: &str,
+        apply: &ApplicationHandler,
     ) -> Result<ConfigurationCommit, ConfigurationError> {
         let _admission = self.admission.lock();
         let resource = ConfigurationResource::AircraftBindings {
@@ -1079,8 +1091,8 @@ impl ConfigurationOwner {
             let validation_rejected = validation.is_err();
             let seed = validation
                 .map_err(CommitFailure::from)
-                .and_then(|()| self.commit_with_failure(&update, None, false));
-            if let Err(failure) = seed {
+                .and_then(|()| self.commit_with_failure(&update, None, false, Some(apply)));
+            return seed.map_err(|failure| {
                 let may_use_temporary_bindings = validation_rejected
                     || matches!(&failure, CommitFailure::Replacement(StorageError::Io(_)));
                 if may_use_temporary_bindings
@@ -1090,9 +1102,10 @@ impl ConfigurationOwner {
                 {
                     // Keep temporary bindings outside the persisted aircraft projection.
                     let _application_order = self.application_order.lock();
-                    let handler = self.handler.read().clone();
+                    let handler = self.handler.read();
                     let application = handler
-                        .map(|apply| {
+                        .as_ref()
+                        .map(|_| {
                             summarize(&apply(&resource, &update.document, &["bindings".into()]))
                         })
                         .unwrap_or(ConfigurationApplication::RestartRequired);
@@ -1100,10 +1113,10 @@ impl ConfigurationOwner {
                         "[PTT] Startup aircraft seed failed. Temporary binding application: {application:?}"
                     );
                 }
-                return Err(failure.into());
-            }
+                failure.into()
+            });
         }
-        self.apply_current_admitted(resource, &["bindings"])
+        self.apply_current_admitted(resource, &["bindings"], Some(apply))
     }
 
     #[cfg(test)]
@@ -1118,13 +1131,14 @@ impl ConfigurationOwner {
         keys: &[&str],
     ) -> Result<ConfigurationCommit, ConfigurationError> {
         let _admission = self.admission.lock();
-        self.apply_current_admitted(resource, keys)
+        self.apply_current_admitted(resource, keys, None)
     }
 
     fn apply_current_admitted(
         &self,
         resource: ConfigurationResource,
         keys: &[&str],
+        startup_apply: Option<&ApplicationHandler>,
     ) -> Result<ConfigurationCommit, ConfigurationError> {
         let mut state = self.state.lock();
         if state.projection_revision == u32::MAX {
@@ -1152,6 +1166,7 @@ impl ConfigurationOwner {
             revision,
             keys.iter().map(|key| (*key).into()).collect(),
             status,
+            startup_apply,
         ))
     }
 
@@ -1211,10 +1226,14 @@ impl ConfigurationOwner {
         revision: String,
         changed: Vec<String>,
         status: &str,
+        startup_apply: Option<&ApplicationHandler>,
     ) -> ConfigurationCommit {
         let _application_order = self.application_order.lock();
         let handler = self.handler.read();
-        self.apply_snapshot_ordered(update, revision, changed, status, handler.as_deref())
+        let apply = handler
+            .as_deref()
+            .map(|handler| startup_apply.unwrap_or(handler));
+        self.apply_snapshot_ordered(update, revision, changed, status, apply)
     }
 
     fn apply_snapshot_ordered(
