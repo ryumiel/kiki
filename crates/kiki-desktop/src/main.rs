@@ -15,6 +15,8 @@ mod contract_exports;
 mod env_config;
 mod error;
 mod events;
+#[cfg(target_os = "macos")]
+mod macos_quit;
 #[cfg(any(target_os = "macos", test))]
 mod media_policy;
 #[cfg(any(target_os = "macos", test))]
@@ -650,6 +652,13 @@ fn coordinate_shutdown(app: &AppHandle) {
     }
 }
 
+fn close_rio_client(app: &AppHandle) {
+    if let Some(client) = app.try_state::<client::ClientState>() {
+        client.end();
+        client.close_for_restart();
+    }
+}
+
 fn main() {
     kiki_runtime::logging::init_logging();
     let bootstrap = BootstrapState::load();
@@ -699,6 +708,14 @@ fn main() {
             // and handshake in this process observes the same bind address and
             // ports.
             let preflight_network = preflight_network.expect("local mode has preflight network");
+            #[cfg(target_os = "macos")]
+            {
+                let handle = app.handle().clone();
+                macos_quit::install(move || {
+                    log::debug!("[shutdown] AppKit requested Quit");
+                    handle.exit(0);
+                })?;
+            }
 
             let rt = tokio::runtime::Handle::current();
             let wiring = kiki_runtime::wiring::RuntimeWiring::new(rt, preflight_network)
@@ -859,6 +876,9 @@ fn main() {
     let shutdown_started = AtomicBool::new(false);
     let exit_ready = Arc::new(AtomicBool::new(false));
     app.run(move |app_handle, event| {
+        if matches!(event, RunEvent::Exit) && !shutdown_started.swap(true, Ordering::AcqRel) {
+            close_rio_client(app_handle);
+        }
         let RunEvent::ExitRequested { api, code, .. } = event else {
             return;
         };
@@ -866,9 +886,8 @@ fn main() {
             return;
         }
         let Some(state) = app_handle.try_state::<AppState>() else {
-            if let Some(client) = app_handle.try_state::<client::ClientState>() {
-                client.end();
-                client.close_for_restart();
+            if !shutdown_started.swap(true, Ordering::AcqRel) {
+                close_rio_client(app_handle);
             }
             return;
         };
@@ -881,10 +900,8 @@ fn main() {
         audio.begin_retirement();
         let rio = Arc::clone(&state.process_manager);
         rio.begin_retirement();
-        if let Some(client) = app_handle.try_state::<client::ClientState>() {
-            client.end();
-            client.close_for_restart();
-        }
+        log::info!("[shutdown] Desktop Quit closed audio and Rio admission");
+        close_rio_client(app_handle);
         if let Err(error) = state.shutdown_tx.send(()) {
             log::warn!("[shutdown] failed to signal core shutdown: {error}");
         }
@@ -928,6 +945,7 @@ fn main() {
                     }
                 };
             if complete {
+                log::info!("[shutdown] Desktop retirement confirmed");
                 exit_ready.store(true, Ordering::Release);
                 app.exit(code.unwrap_or(0));
             }

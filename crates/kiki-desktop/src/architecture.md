@@ -275,7 +275,10 @@ if should_connect {
 ## Shutdown Sequence
 
 1. Tauri defers the first Quit request while the app is running and keeps
-   subsequent requests on the same shutdown operation.
+   subsequent requests on the same shutdown operation. On macOS, the local
+   Runtime installs AppKit's cancellable termination callback on the existing
+   Tao delegate. Menu Quit, Cmd+Q, and Dock Quit use this callback to reach
+   Tauri's exit request before AppKit commits to termination.
 2. Desktop closes Runtime audio and Rio launch admission before awaiting cleanup,
    ends the Desktop client session, and signals CoreRuntime shutdown.
 3. Runtime joins capture and output cleanup, including a device replacement
