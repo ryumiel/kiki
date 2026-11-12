@@ -10,9 +10,10 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
-use uuid::Uuid;
+use std::sync::{Arc, Mutex};
 
 const LOCK: &str = ".configuration.lock";
+const STAGED_RECORD: &str = ".integration-identity.stage";
 
 // POSIX calls are available in the system libc. Keep the target ABI flags
 // local to this small storage adapter instead of adding a package.
@@ -65,6 +66,7 @@ struct Directory {
 pub(super) struct UnixIdentityRoot {
     chain: Vec<Directory>,
     canonical: PathBuf,
+    config: Mutex<Option<Arc<Directory>>>,
 }
 
 fn native_name(name: &OsStr) -> Result<CString, StorageError> {
@@ -162,6 +164,13 @@ impl UnixIdentityRoot {
         } else {
             io_result(std::env::current_dir())?.join(path)
         };
+        if !original.components().all(|part| match part {
+            Component::RootDir | Component::CurDir => true,
+            Component::Normal(name) => !name.as_bytes().contains(&0),
+            _ => false,
+        }) {
+            return Err(StorageError::UnsafePath);
+        }
         let mut chain = vec![Directory {
             path: PathBuf::from("/"),
             file: io_result(File::open("/"))?,
@@ -193,9 +202,18 @@ impl UnixIdentityRoot {
             }
         }
         let canonical = io_result(original.canonicalize())?;
-        let root = Self { chain, canonical };
+        let root = Self {
+            chain,
+            canonical,
+            config: Mutex::new(None),
+        };
         root.verify()?;
-        binding(&root.directory().file, &root.canonical)?;
+        let config = root.directory().child(OsStr::new("config"))?;
+        if let Some(config) = &config {
+            config.verify_private()?;
+        }
+        *root.config.lock().map_err(|_| StorageError::UnsafePath)? = config.map(Arc::new);
+        root.verify()?;
         Ok(Some(root))
     }
 
@@ -208,6 +226,7 @@ impl UnixIdentityRoot {
     }
 
     pub(super) fn fingerprint(&self) -> Result<(u64, u64), StorageError> {
+        self.config(false)?;
         self.verify()?;
         let metadata = io_result(self.directory().file.metadata())?;
         Ok((metadata.dev(), metadata.ino()))
@@ -222,17 +241,35 @@ impl UnixIdentityRoot {
         Ok(())
     }
 
-    fn config(&self) -> Result<Option<Directory>, StorageError> {
-        let config = self.directory().child(OsStr::new("config"))?;
-        if let Some(config) = &config {
+    // Identity reads share this binding through classification. Only the guarded
+    // publisher may advance a confirmed missing config directory to a held one.
+    fn config(&self, create: bool) -> Result<Option<Arc<Directory>>, StorageError> {
+        let name = OsStr::new("config");
+        let mut held = self.config.lock().map_err(|_| StorageError::UnsafePath)?;
+        if let Some(config) = held.as_ref() {
             config.verify_private()?;
+            return Ok(Some(Arc::clone(config)));
         }
-        Ok(config)
+        if self.directory().child(name)?.is_some() {
+            return Err(StorageError::UnsafePath);
+        }
+        if create {
+            self.verify()?;
+            create_child(self.directory(), name)?;
+            let config = self
+                .directory()
+                .child(name)?
+                .ok_or(StorageError::UnsafePath)?;
+            config.verify_private()?;
+            *held = Some(Arc::new(config));
+        }
+        self.verify()?;
+        Ok(held.clone())
     }
 
     pub(super) fn read(&self, record: IdentityRecord) -> Result<Option<Vec<u8>>, StorageError> {
         self.verify()?;
-        let Some(config) = self.config()? else {
+        let Some(config) = self.config(false)? else {
             self.verify()?;
             return Ok(None);
         };
@@ -363,7 +400,7 @@ impl UnixIdentityRoot {
         writer: &ExclusiveConfigurationRoot,
     ) -> Result<(), StorageError> {
         self.verify_custody(writer)?;
-        let config = self.config()?.ok_or(StorageError::UnsafePath)?;
+        let config = self.config(false)?.ok_or(StorageError::UnsafePath)?;
         let marker =
             open_record(&config, IdentityRecord::Marker)?.ok_or(StorageError::UnsafePath)?;
         let credential =
@@ -408,22 +445,24 @@ impl UnixIdentityRoot {
             return Err(StorageError::UnsafePath);
         }
         self.verify_custody(writer)?;
-        let config = match self.config()? {
-            Some(config) => config,
-            None => {
-                create_child(self.directory(), OsStr::new("config"))?;
-                self.config()?.ok_or(StorageError::UnsafePath)?
-            }
-        };
+        let config = self.config(true)?.ok_or(StorageError::UnsafePath)?;
         self.verify_custody(writer)?;
         config.verify_private()?;
         self.sync_parent_bindings(writer)?;
         let _ = open_record(&config, record)?;
+        // A crashed transaction can leave this private stage. Under the writer
+        // lock, prove its binding before removal and confirm the removal.
+        let temp_name = native_name(OsStr::new(STAGED_RECORD))?;
+        let temp_path = config.path.join(STAGED_RECORD);
+        if let Some(staged) = open_private_file(&config, STAGED_RECORD)? {
+            self.verify_custody(writer)?;
+            config.verify_private()?;
+            validate_record(&staged, &temp_path)?;
+            unlink_stage(&config, &temp_name, &staged)?;
+            io_result(config.file.sync_all())?;
+        }
         config.verify_private()?;
-        let temporary = format!(".integration-{}.tmp", Uuid::new_v4());
-        let temp_name = native_name(OsStr::new(&temporary))?;
         let leaf_name = native_name(OsStr::new(record.name()))?;
-        let temp_path = config.path.join(&temporary);
         let mut file = io_result(open_name(&config.file, &temp_name, CREATE_PRIVATE))?;
         let installed = (|| {
             validate_record(&file, &temp_path)?;
@@ -452,17 +491,7 @@ impl UnixIdentityRoot {
             Ok(())
         })();
         if let Err(error) = installed {
-            if let Ok(named) = open_name(&config.file, &temp_name, 0) {
-                let matches = file
-                    .metadata()
-                    .ok()
-                    .zip(named.metadata().ok())
-                    .is_some_and(|(held, current)| same_object(&held, &current));
-                if matches {
-                    // SAFETY: use the held directory, including after a rename.
-                    unsafe { unlinkat(config.file.as_raw_fd(), temp_name.as_ptr(), 0) };
-                }
-            }
+            let _ = unlink_stage(&config, &temp_name, &file);
             return Err(error);
         }
         #[cfg(test)]
@@ -498,23 +527,45 @@ fn create_child(parent: &Directory, name: &OsStr) -> Result<(), StorageError> {
 }
 
 fn open_record(config: &Directory, record: IdentityRecord) -> Result<Option<File>, StorageError> {
-    let path = config.path.join(record.name());
+    open_private_file(config, record.name())
+}
+
+fn open_private_file(config: &Directory, name: &str) -> Result<Option<File>, StorageError> {
+    let path = config.path.join(name);
     let expected = match fs::symlink_metadata(&path) {
-        Ok(metadata) if metadata.is_file() => metadata,
+        Ok(metadata) if metadata.is_file() => Some(metadata),
         Ok(_) => return Err(StorageError::UnsafePath),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(StorageError::Io(e)),
     };
-    let file = io_result(open_name(
-        &config.file,
-        &native_name(OsStr::new(record.name()))?,
-        0,
-    ))?;
+    let file = match open_name(&config.file, &native_name(OsStr::new(name))?, 0) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound && expected.is_none() => {
+            return Ok(None)
+        }
+        Err(error) => return Err(StorageError::Io(error)),
+    };
     validate_record(&file, &path)?;
-    if !same_object(&expected, &io_result(file.metadata())?) {
+    let actual = io_result(file.metadata())?;
+    if !expected.is_some_and(|expected| same_object(&expected, &actual)) {
         return Err(StorageError::UnsafePath);
     }
     Ok(Some(file))
+}
+
+fn unlink_stage(config: &Directory, name: &CString, held: &File) -> Result<(), StorageError> {
+    let current = io_result(open_name(&config.file, name, 0))?;
+    if !same_object(
+        &io_result(held.metadata())?,
+        &io_result(current.metadata())?,
+    ) {
+        return Err(StorageError::UnsafePath);
+    }
+    // SAFETY: live directory descriptor and a fixed, validated stage name.
+    if unsafe { unlinkat(config.file.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+        return Err(StorageError::Io(io::Error::last_os_error()));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -613,6 +664,64 @@ mod tests {
             assert!(result.is_err());
             assert!(!path.exists());
         }
+    }
+
+    #[test]
+    fn invalid_suffix_refuses_before_absence_or_creation() {
+        let temporary = tempfile::tempdir().unwrap();
+        let parent = temporary.path().canonicalize().unwrap();
+        let missing = parent.join("missing");
+        let path = missing.join("../root");
+        assert!(UnixIdentityRoot::open(&path).is_err());
+        assert!(UnixIdentityRoot::ensure_present(&path).is_err());
+        assert!(!missing.exists());
+    }
+
+    #[test]
+    fn replacing_config_between_record_reads_cannot_combine_absences() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().canonicalize().unwrap();
+        let config = path.join("config");
+        fs::create_dir(&config).unwrap();
+        fs::write(config.join(IdentityRecord::Credential.name()), b"old").unwrap();
+        let (root, _writer) = super::super::IdentityRoot::acquire(&path).unwrap();
+        assert!(matches!(
+            root.read(IdentityRecord::Marker).unwrap(),
+            super::super::IdentityRecordRead::Absent
+        ));
+        fs::rename(&config, path.join("displaced")).unwrap();
+        fs::create_dir(&config).unwrap();
+        fs::write(config.join(IdentityRecord::Marker.name()), b"new").unwrap();
+        assert!(root.read(IdentityRecord::Credential).is_err());
+        assert!(root.observe().is_err());
+    }
+
+    #[test]
+    fn publication_after_reopen_removes_interrupted_private_stage() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().canonicalize().unwrap();
+        let config = path.join("config");
+        fs::create_dir(&config).unwrap();
+        let stage = config.join(STAGED_RECORD);
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut staged = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&stage)
+            .unwrap();
+        staged.write_all(b"interrupted credential").unwrap();
+        staged.sync_all().unwrap();
+        drop(staged);
+
+        let root = UnixIdentityRoot::open(&path).unwrap().unwrap();
+        let writer = root.acquire_writer().unwrap();
+        root.publish(&writer, IdentityRecord::Marker, b"fresh marker")
+            .unwrap();
+        root.publish(&writer, IdentityRecord::Credential, b"fresh credential")
+            .unwrap();
+        assert!(!stage.exists());
+        assert_eq!(fs::read_dir(config).unwrap().count(), 2);
     }
 
     #[test]

@@ -148,7 +148,7 @@ impl Pair {
     fn read(root: &IdentityRoot) -> Result<Self, IdentityError> {
         let marker = root.read(IdentityRecord::Marker)?;
         let credential = root.read(IdentityRecord::Credential)?;
-        // Revalidate the root even when both records were absent.
+        // Confirm the held root and shared config binding before classification.
         root.observe()?;
         Ok(Self {
             marker: decode_guarded(marker, valid_marker),

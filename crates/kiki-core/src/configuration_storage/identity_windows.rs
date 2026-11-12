@@ -135,6 +135,7 @@ pub(super) struct WindowsIdentityRoot {
     fingerprint: (u64, [u8; 16]),
     // Denying delete sharing pins each namespace component until this value drops.
     ancestors: Vec<File>,
+    config: Option<File>,
 }
 impl WindowsIdentityRoot {
     pub(super) fn open(root: &Path) -> Result<Option<Self>, StorageError> {
@@ -190,11 +191,17 @@ impl WindowsIdentityRoot {
             return Err(unsafe_path());
         }
         let fingerprint = fingerprint(file)?;
+        let config_path = root.join("config");
+        let config = open(&config_path, true)?;
+        if config.is_some() {
+            protection::validate_identity_component(&config_path, true)?;
+        }
         Ok(Some(Self {
             path: root.to_path_buf(),
             canonical,
             fingerprint,
             ancestors: handles,
+            config,
         }))
     }
     fn verify(&self) -> Result<(), StorageError> {
@@ -253,8 +260,22 @@ impl WindowsIdentityRoot {
         &self.canonical
     }
 
+    fn verify_config(&self) -> Result<bool, StorageError> {
+        let path = self.path.join("config");
+        if self.config.is_some() {
+            // Holding this handle without delete sharing keeps the binding live.
+            protection::validate_identity_component(&path, true)?;
+            return Ok(true);
+        }
+        if open(&path, true)?.is_some() {
+            return Err(unsafe_path());
+        }
+        Ok(false)
+    }
+
     pub(super) fn fingerprint(&self) -> Result<(u64, [u8; 16]), StorageError> {
         self.verify()?;
+        self.verify_config()?;
         Ok(self.fingerprint)
     }
 
@@ -282,13 +303,11 @@ impl WindowsIdentityRoot {
 
     pub(super) fn read(&self, record: IdentityRecord) -> Result<Option<Vec<u8>>, StorageError> {
         self.verify()?;
-        let config_path = self.path.join("config");
-        let Some(config) = open(&config_path, true)? else {
+        if !self.verify_config()? {
             self.verify()?;
             return Ok(None);
-        };
-        protection::validate_identity_component(&config_path, true)?;
-        let record_path = config_path.join(record.name());
+        }
+        let record_path = self.path.join("config").join(record.name());
         let Some(mut file) = open(&record_path, false)? else {
             self.verify()?;
             return Ok(None);
@@ -300,7 +319,6 @@ impl WindowsIdentityRoot {
             .read_to_end(&mut bytes)
             .map_err(StorageError::Io)?;
         self.verify()?;
-        drop(config);
         Ok(Some(bytes))
     }
 }
