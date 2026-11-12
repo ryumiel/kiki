@@ -105,21 +105,17 @@ fn apply_configuration(
             match (resource, document) {
                 (R::RuntimeSettings, D::RuntimeSettings(s)) => match key.as_str() {
                     "audio.rio_volume" => {
-                        mixer
-                            .lock()
-                            .set_volume(crate::audio::AudioLane::Rio, s.audio.rio_volume);
+                        mixer.lock().set_volume(AudioLane::Rio, s.audio.rio_volume);
                         application = A::Applied;
                     }
                     "audio.sfx_volume" => {
-                        mixer
-                            .lock()
-                            .set_volume(crate::audio::AudioLane::Sfx, s.audio.sfx_volume);
+                        mixer.lock().set_volume(AudioLane::Sfx, s.audio.sfx_volume);
                         application = A::Applied;
                     }
                     "audio.system_volume" => {
                         mixer
                             .lock()
-                            .set_volume(crate::audio::AudioLane::System, s.audio.system_volume);
+                            .set_volume(AudioLane::System, s.audio.system_volume);
                         application = A::Applied;
                     }
                     k if k == "ptt.bindings" || k.starts_with("ptt.bindings.") => {
@@ -1118,21 +1114,22 @@ impl RuntimeWiring {
             .map(|error| format!("[Speech Offline] {error}"))
     }
 
-    /// Restores saved PTT bindings and audio lane volumes from persisted settings.
+    /// Restores live settings from the configuration owner's current revision.
     pub fn restore_settings(&self) {
-        match crate::settings::get_settings() {
-            Ok(saved_settings) => {
-                crate::settings::restore_ptt_bindings(&self.ptt_handler, &saved_settings);
-                {
-                    let mixer = self.audio_mixer.lock();
-                    mixer.set_volume(AudioLane::Rio, saved_settings.audio.rio_volume);
-                    mixer.set_volume(AudioLane::Sfx, saved_settings.audio.sfx_volume);
-                    mixer.set_volume(AudioLane::System, saved_settings.audio.system_volume);
+        use crate::configuration::ConfigurationApplication;
+
+        match self.configuration_owner.restore_runtime_settings() {
+            Ok(result) => {
+                for field in result.fields {
+                    if field.application == ConfigurationApplication::ApplyFailed {
+                        log::warn!(
+                            "[Runtime] Startup settings application failed for {}",
+                            field.key
+                        );
+                    }
                 }
             }
-            Err(error) => {
-                log::warn!("[PTT] Failed to load persisted PTT bindings: {error}");
-            }
+            Err(error) => log::warn!("[Runtime] Could not read current startup settings: {error}"),
         }
     }
 
@@ -1744,6 +1741,199 @@ mod tests {
     use kiki_test_util::env::EnvVarGuard;
     use std::sync::mpsc as std_mpsc;
     use std::sync::Mutex as StdMutex;
+
+    #[test]
+    fn startup_restore_and_settings_save_share_revision_admission() {
+        use crate::configuration::{
+            ConfigurationApplication as A, ConfigurationDocument as D, ConfigurationResource as R,
+            ConfigurationUpdate,
+        };
+
+        let rt = test_runtime();
+        let wiring = event_bus_test_wiring(&rt);
+        let owner = wiring.configuration_owner.clone();
+        let ptt = wiring.ptt_handler.clone();
+        let initial = owner.read(R::RuntimeSettings).unwrap();
+        let D::RuntimeSettings(mut settings) = initial.document else {
+            panic!("expected runtime settings");
+        };
+        settings.ptt.bindings.insert(
+            PttTxSlot::TX1,
+            crate::settings::PttBindingConfig {
+                device_uuid: None,
+                device_name: "HOTAS".into(),
+                button_code: 1,
+                display_name: "PTT".into(),
+            },
+        );
+        let seed = owner.update(ConfigurationUpdate {
+            resource: R::RuntimeSettings,
+            expected_revision: initial.revision,
+            document: D::RuntimeSettings(settings.clone()),
+        });
+        let seed_revision = seed.revision.unwrap();
+
+        let (restore_entered_tx, restore_entered_rx) = std_mpsc::channel();
+        let (release_restore_tx, release_restore_rx) = std_mpsc::channel();
+        let release_restore_rx = StdMutex::new(release_restore_rx);
+        let mixer = wiring.audio_mixer.clone();
+        let world = wiring.world_model.clone();
+        let applied_ptt = ptt.clone();
+        owner.set_application_handler(Arc::new(move |resource, document, keys| {
+            if keys.iter().any(|key| key == "ptt.bindings") {
+                restore_entered_tx.send(()).unwrap();
+                release_restore_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
+            }
+            apply_configuration(&applied_ptt, &mixer, &world, resource, document, keys)
+        }));
+        let changed = settings.ptt.bindings.get_mut(&PttTxSlot::TX1).unwrap();
+        changed.button_code = 2;
+        settings.audio.rio_volume = 0.25;
+        let update = ConfigurationUpdate {
+            resource: R::RuntimeSettings,
+            expected_revision: seed_revision.clone(),
+            document: D::RuntimeSettings(settings),
+        };
+        let committed = std::thread::scope(|scope| {
+            let restoring = scope.spawn(move || wiring.restore_settings());
+            restore_entered_rx
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap();
+            let (started_tx, started_rx) = std_mpsc::channel();
+            let (result_tx, result_rx) = std_mpsc::channel();
+            let owner = &owner;
+            let update = &update;
+            scope.spawn(move || {
+                started_tx.send(()).unwrap();
+                result_tx.send(owner.update(update.clone())).unwrap();
+            });
+            started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let early_result = result_rx.recv_timeout(Duration::from_millis(100));
+            let during_restore = owner.read(R::RuntimeSettings).unwrap();
+            release_restore_tx.send(()).unwrap();
+            restoring.join().unwrap();
+            assert!(matches!(
+                early_result,
+                Err(std_mpsc::RecvTimeoutError::Timeout)
+            ));
+            assert_eq!(during_restore.revision, seed_revision);
+            result_rx.recv_timeout(Duration::from_secs(5)).unwrap()
+        });
+        assert_eq!(committed.status, "committed");
+        assert_eq!(committed.application, A::Applied);
+        assert_eq!(
+            ptt.get_binding(PttTxSlot::TX1).unwrap().button.button_code,
+            2
+        );
+
+        let before_conflict = owner.observe().0.revision;
+        let rejected = owner.update(update);
+        assert_eq!(rejected.status, "rejected");
+        assert_eq!(rejected.error.unwrap().code, "stale_revision");
+        assert_eq!(owner.observe().0.revision, before_conflict);
+        assert_eq!(
+            owner.read(R::RuntimeSettings).unwrap().revision,
+            committed.revision.unwrap()
+        );
+        assert_eq!(
+            ptt.get_binding(PttTxSlot::TX1).unwrap().button.button_code,
+            2
+        );
+    }
+
+    #[test]
+    fn startup_restore_reports_busy_bindings_and_can_retry_current_revision() {
+        use crate::configuration::{
+            ConfigurationApplication as A, ConfigurationDocument as D, ConfigurationResource as R,
+            ConfigurationUpdate,
+        };
+
+        let rt = test_runtime();
+        let mut wiring = event_bus_test_wiring(&rt);
+        let root = tempfile::tempdir().unwrap();
+        wiring.configuration_owner =
+            Arc::new(crate::configuration::ConfigurationOwner::open(root.path()).unwrap());
+        let owner = &wiring.configuration_owner;
+        let initial = owner.read(R::RuntimeSettings).unwrap();
+        let D::RuntimeSettings(mut settings) = initial.document else {
+            panic!("expected runtime settings");
+        };
+        settings.ptt.bindings.insert(
+            PttTxSlot::TX1,
+            crate::settings::PttBindingConfig {
+                device_uuid: None,
+                device_name: "HOTAS".into(),
+                button_code: 4,
+                display_name: "PTT".into(),
+            },
+        );
+        let document = D::RuntimeSettings(settings);
+        let saved = owner.update(ConfigurationUpdate {
+            resource: R::RuntimeSettings,
+            expected_revision: initial.revision,
+            document: document.clone(),
+        });
+        assert_eq!(saved.application, A::RestartRequired);
+
+        let mixer = wiring.audio_mixer.clone();
+        let world = wiring.world_model.clone();
+        let ptt = wiring.ptt_handler.clone();
+        owner.set_application_handler(Arc::new(move |resource, document, keys| {
+            apply_configuration(&ptt, &mixer, &world, resource, document, keys)
+        }));
+
+        let busy = wiring.world_model.try_write().unwrap();
+        wiring.restore_settings();
+        let restored = owner.application_state().pop().unwrap();
+        assert_eq!(restored.status, "committed");
+        assert_eq!(restored.revision, saved.revision);
+        assert_eq!(restored.application, A::ApplyFailed);
+        assert!(restored
+            .fields
+            .iter()
+            .any(|field| field.key == "ptt.bindings" && field.application == A::ApplyFailed));
+        assert!(restored
+            .fields
+            .iter()
+            .any(|field| field.key == "audio.rio_volume" && field.application == A::Applied));
+        assert!(wiring.ptt_handler.get_bindings().is_empty());
+        drop(busy);
+
+        let retried = owner.update(ConfigurationUpdate {
+            resource: R::RuntimeSettings,
+            expected_revision: restored.revision.unwrap(),
+            document,
+        });
+        assert_eq!(retried.application, A::Applied);
+        assert_eq!(
+            wiring
+                .ptt_handler
+                .get_binding(PttTxSlot::TX1)
+                .unwrap()
+                .button
+                .button_code,
+            4
+        );
+
+        let before_failed_read = owner.observe().0.revision;
+        std::fs::write(root.path().join("config/settings.json"), b"{").unwrap();
+        wiring.restore_settings();
+        assert_eq!(owner.observe().0.revision, before_failed_read);
+        assert_eq!(owner.application_state()[0].revision, retried.revision);
+        assert_eq!(
+            wiring
+                .ptt_handler
+                .get_binding(PttTxSlot::TX1)
+                .unwrap()
+                .button
+                .button_code,
+            4
+        );
+    }
 
     #[test]
     fn configuration_binding_edits_do_not_replay_failed_fields() {

@@ -993,18 +993,40 @@ impl ConfigurationOwner {
         Ok(self.apply_snapshot(update, revision, changed, "committed"))
     }
 
-    /// Context activation observes the resource inside the same admission gate
-    /// as editor commits. Detached prefetch values never become application input.
+    /// Startup applies only the fields with live restoration effects.
+    pub(crate) fn restore_runtime_settings(
+        &self,
+    ) -> Result<ConfigurationCommit, ConfigurationError> {
+        self.apply_current(
+            ConfigurationResource::RuntimeSettings,
+            &[
+                "ptt.bindings",
+                "audio.rio_volume",
+                "audio.sfx_volume",
+                "audio.system_volume",
+            ],
+        )
+    }
+
     pub(crate) fn activate_ptt(
         &self,
         resource: ConfigurationResource,
     ) -> Result<ConfigurationCommit, ConfigurationError> {
-        let _admission = self.admission.lock();
         let key = match resource {
             ConfigurationResource::RuntimeSettings => "ptt.bindings",
             ConfigurationResource::AircraftBindings { .. } => "bindings",
             _ => return Err(ConfigurationError::new("invalid_request")),
         };
+        self.apply_current(resource, &[key])
+    }
+
+    /// Read and apply under the same admission gate as editor commits.
+    fn apply_current(
+        &self,
+        resource: ConfigurationResource,
+        keys: &[&str],
+    ) -> Result<ConfigurationCommit, ConfigurationError> {
+        let _admission = self.admission.lock();
         let mut state = self.state.lock();
         if state.projection_revision == u32::MAX {
             return Err(ConfigurationError::new("unavailable"));
@@ -1029,7 +1051,7 @@ impl ConfigurationOwner {
                 document: snapshot.document,
             },
             revision,
-            vec![key.into()],
+            keys.iter().map(|key| (*key).into()).collect(),
             status,
         ))
     }
