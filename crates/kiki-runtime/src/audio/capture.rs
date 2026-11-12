@@ -1,5 +1,4 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::Stream;
 use parking_lot::Mutex;
 use ringbuf::traits::{Consumer, Producer, RingBuffer, Split};
 use ringbuf::HeapRb;
@@ -448,7 +447,7 @@ pub struct AudioCaptureStatus {
 pub struct AudioCapture {
     operation: Mutex<()>,
     admission: Option<HeadlessAdmission>,
-    stream: Mutex<Option<Stream>>,
+    stream: Mutex<Option<Box<dyn Send>>>,
     ring_buffer: Arc<Mutex<HeapRb<i16>>>,
     ptt_active: Arc<AtomicBool>,
     rms_level: Arc<AtomicU32>,
@@ -561,7 +560,7 @@ impl AudioCapture {
         let device_channels = supported_config.channels();
 
         let config: cpal::StreamConfig = supported_config.into();
-        let stream = self.acquire_stream(
+        self.acquire_stream(
             device_rate,
             device_channels,
             |mut samples, error| {
@@ -575,12 +574,11 @@ impl AudioCapture {
                     .map_err(|error| AudioError::Hardware(error.to_string()).into())
             },
         )?;
-        *self.stream.lock() = Some(stream);
         *self.current_device.lock() = actual_device_name;
         Ok(())
     }
 
-    fn acquire_stream<S>(
+    fn acquire_stream<S: Send + 'static>(
         &self,
         device_rate: u32,
         device_channels: u16,
@@ -589,7 +587,7 @@ impl AudioCapture {
             Box<dyn FnMut(cpal::StreamError) + Send>,
         ) -> Result<S, AudioError>,
         play: impl FnOnce(&S) -> Result<(), RuntimeError>,
-    ) -> Result<S, RuntimeError> {
+    ) -> Result<(), RuntimeError> {
         let resampler = AudioResampler::new(device_rate, device_channels, TARGET_SAMPLE_RATE)
             .map_err(|error| AudioError::Config(error.to_string()))?;
         let resampler_16k = AudioResampler::new(device_rate, device_channels, 16000)
@@ -809,7 +807,9 @@ impl AudioCapture {
             }),
         )
         .inspect_err(|_| self.stop_drain())?;
-        self.finish_acquisition(stream, &active, play)
+        let stream = self.finish_acquisition(stream, &active, play)?;
+        *self.stream.lock() = Some(Box::new(stream));
+        Ok(())
     }
 
     fn finish_acquisition<S>(
@@ -1103,9 +1103,9 @@ impl Drop for AudioCapture {
 mod tests {
     use super::*;
 
-    struct TestStream<'a>(&'a AtomicBool);
+    struct TestStream(Arc<AtomicBool>);
 
-    impl Drop for TestStream<'_> {
+    impl Drop for TestStream {
         fn drop(&mut self) {
             self.0.store(true, Ordering::Release);
         }
@@ -1119,7 +1119,7 @@ mod tests {
         let (release, resume) = std::sync::mpsc::sync_channel(0);
         thread::scope(|scope| {
             let acquire = scope.spawn(move || {
-                let released = AtomicBool::new(false);
+                let released = Arc::new(AtomicBool::new(false));
                 let result = capture.acquire_stream(
                     24_000,
                     1,
@@ -1127,7 +1127,7 @@ mod tests {
                         entered.send(()).unwrap();
                         resume.recv().unwrap();
                         samples(&[1.0; CHUNK_SAMPLES]);
-                        Ok(TestStream(&released))
+                        Ok(TestStream(released.clone()))
                     },
                     |_| panic!("retired capture attempted play"),
                 );
@@ -1148,13 +1148,25 @@ mod tests {
     async fn capture_admitted_stream_enables_samples_and_stops_its_drain() {
         let (admission, _quit) = HeadlessAdmission::ready_for_test();
         let capture = AudioCapture::with_admission(admission);
-        let mut samples = capture
-            .acquire_stream(24_000, 1, |samples, _| Ok(samples), |_| Ok(()))
+        let released = Arc::new(AtomicBool::new(false));
+        let mut callback = None;
+        capture
+            .acquire_stream(
+                24_000,
+                1,
+                |samples, _| {
+                    callback = Some(samples);
+                    Ok(TestStream(released.clone()))
+                },
+                |_| Ok(()),
+            )
             .unwrap();
-        samples(&[1.0; CHUNK_SAMPLES]);
+        callback.as_mut().unwrap()(&[1.0; CHUNK_SAMPLES]);
         assert_eq!(capture.get_rms_level(), 1.0);
-        drop(samples);
+        assert!(capture.is_running());
+        assert!(!released.load(Ordering::Acquire));
         assert!(capture.stop_confirmed());
+        assert!(released.load(Ordering::Acquire));
         assert!(capture.drain_thread.lock().is_none());
     }
 
@@ -1163,9 +1175,9 @@ mod tests {
         let (admission, quit) = HeadlessAdmission::ready_for_test();
         let capture = AudioCapture::with_admission(admission);
         let active = AtomicBool::new(false);
-        let released = AtomicBool::new(false);
+        let released = Arc::new(AtomicBool::new(false));
         assert!(capture
-            .finish_acquisition(TestStream(&released), &active, |_| {
+            .finish_acquisition(TestStream(released.clone()), &active, |_| {
                 quit();
                 Ok(())
             })

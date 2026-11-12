@@ -509,12 +509,12 @@ pub(crate) struct HeadlessResources {
     core: Option<CoreResources>,
     services: Vec<JoinHandle<()>>,
     headless: bool,
-    speech_admission: Option<crate::application::HeadlessAdmission>,
+    admission: Option<crate::application::HeadlessAdmission>,
     acquired_speech: Option<Arc<SpeechHandle>>,
     #[cfg(feature = "audio-hardware")]
     audio_cleanup_failed: bool,
     #[cfg(feature = "audio-hardware")]
-    acquired_mixer: Option<Arc<Mutex<AudioMixer>>>,
+    mixer_stop: Option<JoinHandle<bool>>,
     ptt: Option<JoinHandle<bool>>,
     joystick: Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>,
     wiring: Option<RuntimeWiring>,
@@ -539,7 +539,7 @@ impl HeadlessResources {
     ) -> Result<(), WiringError> {
         self.headless = true;
         let admission = listeners.admission.clone();
-        self.speech_admission = Some(admission.clone());
+        self.admission = Some(admission.clone());
         let wiring = RuntimeWiring::build(rt, network, configuration, Some(listeners), self)?;
         self.wiring = Some(wiring);
         let wiring = self.wiring.as_ref().expect("wiring just acquired");
@@ -576,6 +576,19 @@ impl HeadlessResources {
         self.wiring.as_ref().map(|wiring| &wiring.process_manager)
     }
 
+    #[cfg(feature = "audio-hardware")]
+    fn track_mixer(&mut self, rt: &tokio::runtime::Handle, mixer: Arc<Mutex<AudioMixer>>) {
+        if let Some(mut admission) = self.admission.clone() {
+            self.mixer_stop = Some(rt.spawn(async move {
+                admission.wait_for_device_retirement().await;
+                matches!(
+                    tokio::task::spawn_blocking(move || mixer.lock().stop_confirmed()).await,
+                    Ok(true)
+                )
+            }));
+        }
+    }
+
     pub(crate) async fn retire(self) -> bool {
         let Self {
             core,
@@ -587,7 +600,7 @@ impl HeadlessResources {
             #[cfg(feature = "audio-hardware")]
             audio_cleanup_failed,
             #[cfg(feature = "audio-hardware")]
-            acquired_mixer,
+            mixer_stop,
             #[cfg(windows)]
             vr,
             ..
@@ -615,10 +628,6 @@ impl HeadlessResources {
             let capture = wiring.audio_capture.clone();
             tokio::task::spawn_blocking(move || capture.stop_confirmed())
         });
-        #[cfg(feature = "audio-hardware")]
-        let mixer_stop = acquired_mixer
-            .map(|mixer| tokio::task::spawn_blocking(move || mixer.lock().stop_confirmed()));
-
         let mut complete = match ptt {
             Some(task) => matches!(task.await, Ok(true)),
             None => true,
@@ -808,11 +817,6 @@ impl RuntimeWiring {
         listeners: Option<CriticalListeners>,
         resources: &mut HeadlessResources,
     ) -> Result<Self, WiringError> {
-        #[cfg(feature = "audio-hardware")]
-        let admission = listeners
-            .as_ref()
-            .map(|listeners| listeners.admission.clone());
-
         // ── Stage BOOTSTRAP — Runtime Bootstrap ─────────────────────
         // `AppPaths::resolve` here is scoped to the speech pipeline's
         // `env_file` input; `NetworkConfig` has already been threaded
@@ -849,14 +853,10 @@ impl RuntimeWiring {
             &context.workspace_path,
             bootstrap.network,
             #[cfg(feature = "audio-hardware")]
-            admission,
+            &rt,
             #[cfg(feature = "audio-hardware")]
-            &mut resources.audio_cleanup_failed,
+            resources,
         )?;
-        #[cfg(feature = "audio-hardware")]
-        if resources.headless {
-            resources.acquired_mixer = Some(Arc::clone(&services.audio_mixer));
-        }
 
         // ── Stage SPEECH_PIPELINE — Speech Recognition Pipeline ─────
         let speech_pipeline = Self::build_stage_speech_pipeline(
@@ -1064,9 +1064,11 @@ impl RuntimeWiring {
     fn build_stage_services(
         workspace_path: &Path,
         network: NetworkConfig,
-        #[cfg(feature = "audio-hardware")] admission: Option<crate::application::HeadlessAdmission>,
-        #[cfg(feature = "audio-hardware")] cleanup_failed: &mut bool,
+        #[cfg(feature = "audio-hardware")] rt: &tokio::runtime::Handle,
+        #[cfg(feature = "audio-hardware")] resources: &mut HeadlessResources,
     ) -> Result<ServicesStageOutputs, WiringError> {
+        #[cfg(feature = "audio-hardware")]
+        let admission = resources.admission.clone();
         let process_manager = Arc::new(ProcessManager::new(workspace_path.to_path_buf(), network)?);
         #[cfg(feature = "audio-hardware")]
         let audio_capture = Arc::new(
@@ -1077,18 +1079,21 @@ impl RuntimeWiring {
         #[cfg(not(feature = "audio-hardware"))]
         let audio_capture = Arc::new(AudioCapture::new());
         #[cfg(feature = "audio-hardware")]
-        let (mut initial_mixer, rio_write_state) =
-            AudioMixer::new_with_admission(None, admission.as_ref(), cleanup_failed)?;
+        let (initial_mixer, rio_write_state) = AudioMixer::new_with_admission(
+            None,
+            admission.as_ref(),
+            &mut resources.audio_cleanup_failed,
+        )?;
         #[cfg(not(feature = "audio-hardware"))]
         let initial_mixer = AudioMixer::new(None)?;
         #[cfg(feature = "audio-hardware")]
+        let sample_rate = initial_mixer.device_sample_rate();
+        let audio_mixer = Arc::new(Mutex::new(initial_mixer));
+        #[cfg(feature = "audio-hardware")]
+        resources.track_mixer(rt, audio_mixer.clone());
+        #[cfg(feature = "audio-hardware")]
         let initial_sfx_bank =
-            SfxBank::load(&resolve_sfx_dir(), initial_mixer.device_sample_rate()).map_err(
-                |error| {
-                    *cleanup_failed |= !initial_mixer.stop_confirmed();
-                    crate::RuntimeError::from(error)
-                },
-            )?;
+            SfxBank::load(&resolve_sfx_dir(), sample_rate).map_err(crate::RuntimeError::from)?;
         #[cfg(not(feature = "audio-hardware"))]
         let initial_sfx_bank = SfxBank;
         #[cfg(feature = "audio-hardware")]
@@ -1097,7 +1102,7 @@ impl RuntimeWiring {
         Ok(ServicesStageOutputs {
             process_manager,
             audio_capture,
-            audio_mixer: Arc::new(Mutex::new(initial_mixer)),
+            audio_mixer,
             sfx_bank: Arc::new(Mutex::new(initial_sfx_bank)),
             ptt_handler: Arc::new(PttHandler::new()),
             #[cfg(feature = "audio-hardware")]
@@ -1139,7 +1144,7 @@ impl RuntimeWiring {
         let confidence_threshold =
             crate::settings::resolve_speech_confidence_threshold(&saved_settings);
 
-        let speech_admission = resources.speech_admission.clone().map(|admission| {
+        let speech_admission = resources.admission.clone().map(|admission| {
             Arc::new(move || admission.allows_speech_acquisition())
                 as Arc<dyn Fn() -> bool + Send + Sync>
         });
@@ -3215,26 +3220,44 @@ mod tests {
 
     #[cfg(feature = "audio-hardware")]
     #[tokio::test]
-    async fn application_mixer_stops_while_ptt_join_is_pending() {
+    async fn application_mixer_stops_while_startup_and_ptt_are_pending() {
+        struct DropSignal(Option<tokio::sync::oneshot::Sender<()>>);
+
+        impl Drop for DropSignal {
+            fn drop(&mut self) {
+                if let Some(signal) = self.0.take() {
+                    let _ = signal.send(());
+                }
+            }
+        }
+
+        let (admission, quit) = crate::application::HeadlessAdmission::startup_for_test();
         let (release_ptt, held_ptt) = tokio::sync::oneshot::channel();
-        let (mixer, _writer) = AudioMixer::new_test(48_000);
+        let (release_probe, held_probe) = tokio::sync::oneshot::channel();
+        let (released, released_stream) = tokio::sync::oneshot::channel();
+        let (mut mixer, _writer) = AudioMixer::new_test(48_000);
+        mixer.set_stream_for_test(DropSignal(Some(released)));
         let mixer = Arc::new(Mutex::new(mixer));
-        let resources = HeadlessResources {
+        let mut resources = HeadlessResources {
+            admission: Some(admission),
             ptt: Some(tokio::spawn(async move { held_ptt.await.is_ok() })),
-            acquired_mixer: Some(mixer.clone()),
             ..HeadlessResources::default()
         };
-        let retirement = tokio::spawn(resources.retire());
+        resources.track_mixer(&tokio::runtime::Handle::current(), mixer.clone());
+        let retirement = tokio::spawn(async move {
+            held_probe.await.unwrap();
+            resources.retire().await
+        });
 
-        tokio::time::timeout(Duration::from_secs(2), async {
-            while !mixer.lock().drain_stopped_for_test() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("mixer must stop before PTT join");
+        quit();
+        tokio::time::timeout(Duration::from_secs(2), released_stream)
+            .await
+            .expect("mixer must stop while the startup probe is held")
+            .expect("mixer stop must release its owned stream");
         assert!(!retirement.is_finished());
 
+        release_probe.send(()).unwrap();
+        assert!(!retirement.is_finished());
         release_ptt.send(()).unwrap();
         assert!(retirement.await.unwrap());
     }
@@ -3249,7 +3272,7 @@ mod tests {
         let capture = Arc::new(AudioCapture::new());
         let mut resources = HeadlessResources {
             headless: true,
-            speech_admission: Some(crate::application::HeadlessAdmission::retiring_for_test()),
+            admission: Some(crate::application::HeadlessAdmission::retiring_for_test()),
             ..HeadlessResources::default()
         };
         let pipeline = RuntimeWiring::build_stage_speech_pipeline(

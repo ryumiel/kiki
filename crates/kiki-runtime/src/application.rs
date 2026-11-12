@@ -115,6 +115,16 @@ impl HeadlessAdmission {
     }
 
     #[cfg(feature = "audio-hardware")]
+    pub(crate) async fn wait_for_device_retirement(&mut self) {
+        let _ = self
+            .0
+            .wait_for(|state| {
+                state.quit_at.is_some() || matches!(state.startup, Some(HeadlessStartup::Failed(_)))
+            })
+            .await;
+    }
+
+    #[cfg(feature = "audio-hardware")]
     pub(crate) fn allows_startup_acquisition(&self) -> bool {
         let state = self.0.borrow();
         state.quit_at.is_none() && state.startup.is_none()

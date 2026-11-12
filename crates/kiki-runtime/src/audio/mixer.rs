@@ -430,7 +430,7 @@ impl RioWriteState {
 pub struct AudioMixer {
     lanes: [Lane; 3],
     flush_flags: [Arc<AtomicBool>; 3],
-    _stream: Option<cpal::Stream>,
+    stream: Option<Box<dyn Send + Sync>>,
     device_sample_rate: u32,
     /// Stop flag for the Rio drain thread.
     rio_drain_stop: Arc<AtomicBool>,
@@ -491,7 +491,7 @@ impl AudioMixer {
     }
 
     pub(crate) fn stop_confirmed(&mut self) -> bool {
-        drop(self._stream.take());
+        drop(self.stream.take());
         self.rio_drain_stop.store(true, Ordering::Release);
         if let Some(handle) = self.rio_drain_thread.take() {
             handle.thread().unpark();
@@ -545,7 +545,7 @@ impl AudioMixer {
             config.channels,
             config.buffer_size
         );
-        let (mut mixer, writer, stream) = Self::acquire_mixer(
+        Self::acquire_mixer(
             device_sample_rate,
             channels,
             admission,
@@ -560,12 +560,10 @@ impl AudioMixer {
                     .play()
                     .map_err(|error| AudioError::Hardware(error.to_string()))
             },
-        )?;
-        mixer._stream = Some(stream);
-        Ok((mixer, writer))
+        )
     }
 
-    fn acquire_mixer<S>(
+    fn acquire_mixer<S: Send + Sync + 'static>(
         device_sample_rate: u32,
         channels: usize,
         admission: Option<&HeadlessAdmission>,
@@ -575,7 +573,7 @@ impl AudioMixer {
             Box<dyn FnMut(cpal::StreamError) + Send>,
         ) -> Result<S, AudioError>,
         play: impl FnOnce(&S) -> Result<(), AudioError>,
-    ) -> Result<(Self, RioWriteState, S), RuntimeError> {
+    ) -> Result<(Self, RioWriteState), RuntimeError> {
         let check_admission = || {
             if admission.is_some_and(|admission| !admission.allows_startup_acquisition()) {
                 return Err(AudioError::Hardware("playback admission closed".into()));
@@ -616,7 +614,7 @@ impl AudioMixer {
         let mut mixer = Self {
             lanes: parts.lanes,
             flush_flags: parts.flush_flags,
-            _stream: None,
+            stream: None,
             device_sample_rate,
             rio_drain_stop,
             rio_drain_thread: Some(drain_handle),
@@ -736,7 +734,10 @@ impl AudioMixer {
         })();
 
         match acquired {
-            Ok((writer, stream)) => Ok((mixer, writer, stream)),
+            Ok((writer, stream)) => {
+                mixer.stream = Some(Box::new(stream));
+                Ok((mixer, writer))
+            }
             Err(error) => {
                 *cleanup_failed |= !mixer.stop_confirmed();
                 Err(error.into())
@@ -745,8 +746,8 @@ impl AudioMixer {
     }
 
     #[cfg(test)]
-    pub(crate) fn drain_stopped_for_test(&self) -> bool {
-        self.rio_drain_stop.load(Ordering::Acquire)
+    pub(crate) fn set_stream_for_test(&mut self, stream: impl Send + Sync + 'static) {
+        self.stream = Some(Box::new(stream));
     }
 
     /// Test constructor — no CPAL stream, no drain thread.  Rio lane uses
@@ -775,7 +776,7 @@ impl AudioMixer {
             Self {
                 lanes: parts.lanes,
                 flush_flags: parts.flush_flags,
-                _stream: None,
+                stream: None,
                 device_sample_rate: device_rate,
                 rio_drain_stop: Arc::new(AtomicBool::new(false)),
                 rio_drain_thread: None,
@@ -1110,24 +1111,25 @@ fn rio_drain_loop(
 #[cfg(test)]
 mod tests {
     use super::{AudioLane, AudioMixer};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    struct TestStream(Arc<AtomicBool>);
+
+    impl Drop for TestStream {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
 
     #[test]
     fn mixer_retired_during_construction_stays_silent_and_releases_stream() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-
-        struct TestStream<'a>(&'a AtomicBool);
-        impl Drop for TestStream<'_> {
-            fn drop(&mut self) {
-                self.0.store(true, Ordering::Release);
-            }
-        }
-
         let (admission, quit) = super::HeadlessAdmission::startup_for_test();
         let (entered, constructing) = std::sync::mpsc::sync_channel(0);
         let (release, resume) = std::sync::mpsc::sync_channel(0);
         std::thread::scope(|scope| {
             let acquire = scope.spawn(move || {
-                let released = AtomicBool::new(false);
+                let released = Arc::new(AtomicBool::new(false));
                 let mut cleanup_failed = false;
                 let acquired = AudioMixer::acquire_mixer(
                     48_000,
@@ -1140,7 +1142,7 @@ mod tests {
                         let mut output = [1.0; 8];
                         samples(&mut output);
                         assert_eq!(output, [0.0; 8]);
-                        Ok(TestStream(&released))
+                        Ok(TestStream(released.clone()))
                     },
                     |_| panic!("retired mixer attempted play"),
                 );
@@ -1158,19 +1160,21 @@ mod tests {
     #[test]
     fn mixer_admitted_stream_stops_its_drain() {
         let (admission, _quit) = super::HeadlessAdmission::startup_for_test();
+        let released = Arc::new(AtomicBool::new(false));
         let mut cleanup_failed = false;
-        let (mut mixer, _writer, stream) = AudioMixer::acquire_mixer(
+        let (mut mixer, _writer) = AudioMixer::acquire_mixer(
             48_000,
             2,
             Some(&admission),
             &mut cleanup_failed,
-            |samples, _| Ok(samples),
+            |_, _| Ok(TestStream(released.clone())),
             |_| Ok(()),
         )
         .unwrap();
         assert!(mixer.rio_drain_thread.is_some());
-        drop(stream);
+        assert!(!released.load(Ordering::Acquire));
         assert!(mixer.stop_confirmed());
+        assert!(released.load(Ordering::Acquire));
         assert!(mixer.rio_drain_thread.is_none());
         assert!(!cleanup_failed);
     }

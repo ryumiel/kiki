@@ -407,11 +407,11 @@ impl RecognizerBackend for VoskInProcess {
 }
 
 #[cfg(feature = "vosk-recognition")]
-async fn worker_loop(
+async fn worker_loop<M: std::borrow::Borrow<vosk::Model>>(
     mut receiver: mpsc::Receiver<WorkerCommand>,
     model_path: String,
     admission: Option<&(dyn Fn() -> bool + Send + Sync)>,
-    load_model: impl FnOnce(&str) -> Option<vosk::Model>,
+    load_model: impl FnOnce(&str) -> Option<M>,
 ) {
     if admission.is_some_and(|allows| !allows()) {
         return;
@@ -420,6 +420,7 @@ async fn worker_loop(
     if admission.is_some_and(|allows| !allows()) {
         return;
     }
+    let model = model.as_ref().map(std::borrow::Borrow::borrow);
     let next_session = AtomicU64::new(1);
     let mut sessions = HashMap::new();
 
@@ -429,7 +430,7 @@ async fn worker_loop(
         }
         match command {
             WorkerCommand::StartSession { config, reply } => {
-                let Some(model_ref) = model.as_ref() else {
+                let Some(model_ref) = model else {
                     let _ = reply.send(Err(SpeechError::ModelLoadFailed(format!(
                         "Vosk model not loaded from {model_path}"
                     ))));
@@ -471,7 +472,7 @@ async fn worker_loop(
                 grammar_json,
                 reply,
             } => {
-                let Some(model_ref) = model.as_ref() else {
+                let Some(model_ref) = model else {
                     let _ = reply.send(Err(SpeechError::ModelLoadFailed(format!(
                         "Vosk model not loaded from {model_path}"
                     ))));
@@ -1062,13 +1063,27 @@ mod tests {
     #[cfg(feature = "vosk-recognition")]
     #[test]
     fn worker_retired_during_model_construction_never_serves() {
+        struct TestModel<'a>(&'a AtomicBool);
+        impl std::borrow::Borrow<vosk::Model> for TestModel<'_> {
+            fn borrow(&self) -> &vosk::Model {
+                panic!("retired worker attempted to use its late model");
+            }
+        }
+        impl Drop for TestModel<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+
         let allowed = AtomicBool::new(true);
+        let released = AtomicBool::new(false);
         let (entered, constructing) = std::sync::mpsc::sync_channel(0);
         let (release, resume) = std::sync::mpsc::sync_channel(0);
         let (sender, receiver) = mpsc::channel(1);
         let (finished, completed) = std::sync::mpsc::channel();
         thread::scope(|scope| {
             let allowed = &allowed;
+            let model_released = &released;
             let worker = scope.spawn(move || {
                 block_on(worker_loop(
                     receiver,
@@ -1077,7 +1092,7 @@ mod tests {
                     |_| {
                         entered.send(()).unwrap();
                         resume.recv().unwrap();
-                        None
+                        Some(TestModel(model_released))
                     },
                 ));
                 finished.send(()).unwrap();
@@ -1091,6 +1106,7 @@ mod tests {
             drop(sender);
             worker.join().unwrap();
             assert!(closed, "late model kept its command receiver open");
+            assert!(released.load(Ordering::Acquire));
         });
     }
 
@@ -1127,7 +1143,13 @@ mod tests {
         joining.recv().unwrap();
         allowed.store(false, Ordering::Release);
         release.send(()).unwrap();
-        assert!(actor.join().is_err());
+        let failure = actor
+            .join()
+            .expect_err("native join panic must reach the actor join");
+        assert_eq!(
+            failure.downcast_ref::<&str>(),
+            Some(&"native worker join fixture")
+        );
     }
 
     #[test]
