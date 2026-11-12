@@ -529,8 +529,36 @@ impl ConfigurationOwner {
         Ok(owner)
     }
     pub fn open(root: &Path) -> Result<Self, ConfigurationError> {
-        Ok(Self {
-            storage: ExclusiveConfigurationRoot::try_acquire(root)?,
+        Ok(Self::from_storage(ExclusiveConfigurationRoot::try_acquire(
+            root,
+        )?))
+    }
+
+    /// Admit Integration identity before making a configuration owner available.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    pub fn open_integration(
+        paths: &kiki_core::paths::AppPaths,
+    ) -> Result<
+        (Arc<Self>, crate::application::identity::IdentityAdmission),
+        crate::application::identity::IdentityError,
+    > {
+        use crate::application::identity::admit_identity;
+        use kiki_core::configuration_storage::IdentityRoot;
+
+        let mut registry = OWNERS.get_or_init(Default::default).lock();
+        let (root, storage) = IdentityRoot::acquire(&paths.root)?;
+        let owner = Arc::new(Self::from_storage(storage));
+        let identity = {
+            let _admission = owner.admission.lock();
+            admit_identity(&root, &owner.storage)?
+        };
+        registry.insert(owner.storage.root().to_owned(), Arc::downgrade(&owner));
+        Ok((owner, identity))
+    }
+
+    fn from_storage(storage: ExclusiveConfigurationRoot) -> Self {
+        Self {
+            storage,
             incarnation: Uuid::new_v4(),
             changes: tokio::sync::broadcast::channel(64).0,
             state: Mutex::new(OwnerState::default()),
@@ -547,7 +575,7 @@ impl ConfigurationOwner {
             after_migration_replace: Mutex::new(None),
             #[cfg(test)]
             _fixture: None,
-        })
+        }
     }
     #[cfg(test)]
     pub(crate) fn fixture() -> Self {

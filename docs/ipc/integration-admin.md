@@ -32,9 +32,11 @@ wire protocol retain their existing shapes.
 
 Application identity, stable configuration target, administration process instance
 and runtime instance/readiness are distinct. Persist a stable target identity per
-resolved configuration root; copying/recovering a root requires explicit identity
-reconciliation. Every process incarnation is fresh. Revisions never wrap: owner
-revision exhaustion retires the affected identity before another publication.
+resolved configuration root. The native adapter accepts only a committed
+marker and matching administration credential bound to the current guarded
+root. See [configuration identity admission and recovery](../specs/application-roles-and-lifecycle.md#app-03--safe-defaults-and-recoverability).
+Every process incarnation is fresh. Revision exhaustion retires the affected
+identity before another publication.
 
 Use the profile's private per-user macOS Unix stream or Windows local named pipe.
 Implementation must verify protected ancestors/ACLs and owner identity, local-only
