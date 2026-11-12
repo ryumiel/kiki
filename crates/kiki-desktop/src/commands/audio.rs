@@ -119,8 +119,12 @@ pub async fn start_audio_capture(
 }
 
 #[tauri::command]
-pub fn stop_audio_capture(state: State<AppState>) {
-    state.audio_capture.stop();
+pub async fn stop_audio_capture(state: State<'_, AppState>) -> Result<(), DesktopCommandError> {
+    let capture = state.audio_capture.clone();
+    if let Err(error) = tauri::async_runtime::spawn_blocking(move || capture.stop()).await {
+        log::error!("[audio] capture stop worker failed: {error}");
+    }
+    Ok(())
 }
 
 #[tauri::command]

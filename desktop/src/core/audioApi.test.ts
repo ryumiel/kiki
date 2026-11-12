@@ -1,5 +1,9 @@
 import { expect, it, vi } from "vitest";
-import { setOutputDevice } from "./audioApi";
+import {
+  setOutputDevice,
+  startAudioCapture,
+  stopAudioCapture,
+} from "./audioApi";
 
 const { invokeCommand } = vi.hoisted(() => ({ invokeCommand: vi.fn() }));
 vi.mock("./invoke", () => ({ invokeCommand }));
@@ -27,5 +31,29 @@ it("submits output selections in order even when the first invoke is pending or 
   expect(invokeCommand.mock.calls).toEqual([
     ["set_output_device", { deviceName: "first" }],
     ["set_output_device", { deviceName: "second" }],
+  ]);
+});
+
+it("submits a capture stop after the earlier start completes", async () => {
+  invokeCommand.mockClear();
+  let finishStart: () => void = () => {
+    throw new Error("Start was not submitted");
+  };
+  const pending = new Promise<void>((resolve) => {
+    finishStart = resolve;
+  });
+  invokeCommand.mockReturnValueOnce(pending).mockResolvedValueOnce(undefined);
+
+  const start = startAudioCapture("input");
+  const stop = stopAudioCapture();
+  await Promise.resolve();
+  expect(invokeCommand.mock.calls).toEqual([
+    ["start_audio_capture", { deviceName: "input" }],
+  ]);
+  finishStart();
+  await Promise.all([start, stop]);
+  expect(invokeCommand.mock.calls).toEqual([
+    ["start_audio_capture", { deviceName: "input" }],
+    ["stop_audio_capture"],
   ]);
 });

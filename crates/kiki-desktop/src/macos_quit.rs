@@ -6,6 +6,10 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 type Object = *mut c_void;
 type Selector = *const c_void;
+#[cfg(target_arch = "aarch64")]
+type ObjcBool = bool;
+#[cfg(target_arch = "x86_64")]
+type ObjcBool = i8;
 type TerminationMethod = extern "C" fn(Object, Selector, Object) -> usize;
 
 #[link(name = "objc")]
@@ -20,7 +24,7 @@ unsafe extern "C" {
         selector: Selector,
         implementation: TerminationMethod,
         types: *const c_char,
-    ) -> u8;
+    ) -> ObjcBool;
 }
 
 unsafe extern "C" {
@@ -61,7 +65,7 @@ pub(crate) fn install(request_quit: impl Fn() + 'static) -> io::Result<()> {
         }
         let selector = sel_registerName(c"applicationShouldTerminate:".as_ptr());
         if !class_getInstanceMethod(expected, selector).is_null()
-            || class_addMethod(expected, selector, should_terminate, c"Q@:@".as_ptr()) == 0
+            || (class_addMethod(expected, selector, should_terminate, c"Q@:@".as_ptr()) as i8) == 0
         {
             return Err(io::Error::other(
                 "Could not register the AppKit Quit delegate method",

@@ -111,8 +111,38 @@ where
     let _ = timeout(Duration::from_secs(5), sink.close()).await;
 }
 
+#[derive(Default)]
+struct WriterAdmission {
+    #[cfg(feature = "audio-hardware")]
+    desktop: Option<Arc<DesktopAdmission>>,
+}
+
+impl WriterAdmission {
+    async fn send<S>(&self, sink: &mut S, message: Message) -> Result<bool, S::Error>
+    where
+        S: Sink<Message> + Unpin,
+    {
+        #[cfg(feature = "audio-hardware")]
+        if let Some(gate) = &self.desktop {
+            use std::{future::poll_fn, pin::Pin};
+
+            poll_fn(|cx| Pin::new(&mut *sink).poll_ready(cx)).await?;
+            let Some(sent) = gate.publish(|| Pin::new(&mut *sink).start_send(message)) else {
+                return Ok(false);
+            };
+            sent?;
+            sink.flush().await?;
+            return Ok(true);
+        }
+
+        sink.send(message).await?;
+        Ok(true)
+    }
+}
+
 async fn send_sink_with_timeout<S>(
     sink: &mut S,
+    admission: &WriterAdmission,
     message: Message,
     session_id: u64,
     frame_name: &str,
@@ -121,8 +151,9 @@ where
     S: Sink<Message> + Unpin,
     <S as Sink<Message>>::Error: std::fmt::Display,
 {
-    match timeout(Duration::from_secs(5), sink.send(message)).await {
-        Ok(Ok(())) => Ok(()),
+    match timeout(Duration::from_secs(5), admission.send(sink, message)).await {
+        Ok(Ok(true)) => Ok(()),
+        Ok(Ok(false)) => Err(()),
         Ok(Err(error)) => {
             log::warn!(
                 "[Bridge] WebSocket send failed for {frame_name} (session {session_id}): {error}"
@@ -142,6 +173,7 @@ async fn writer_loop<S>(
     mut sink: S,
     mut control_rx: mpsc::Receiver<WriterControl>,
     mut audio_rx: mpsc::Receiver<AudioChunk>,
+    admission: WriterAdmission,
 ) where
     S: Sink<Message> + Unpin,
     <S as Sink<Message>>::Error: std::fmt::Display,
@@ -229,6 +261,7 @@ async fn writer_loop<S>(
 
                 if send_sink_with_timeout(
                     &mut sink,
+                    &admission,
                     Message::Text(ptt_start_json),
                     session_id,
                     "ptt_start",
@@ -247,6 +280,7 @@ async fn writer_loop<S>(
                 let preroll_binary = encode_capture_frame(preroll, false);
                 if send_sink_with_timeout(
                     &mut sink,
+                    &admission,
                     Message::Binary(preroll_binary),
                     session_id,
                     "preroll",
@@ -272,6 +306,7 @@ async fn writer_loop<S>(
                 let binary = encode_capture_frame(data, false);
                 if send_sink_with_timeout(
                     &mut sink,
+                    &admission,
                     Message::Binary(binary),
                     session_id,
                     "audio_chunk",
@@ -295,6 +330,7 @@ async fn writer_loop<S>(
                 let final_binary = encode_capture_frame(data.clone(), true);
                 if send_sink_with_timeout(
                     &mut sink,
+                    &admission,
                     Message::Binary(final_binary),
                     session_id,
                     "final_frame",
@@ -365,7 +401,10 @@ impl BridgeClient {
         ),
         String,
     > {
-        Ok(Self::spawn_writer(Self::open_transport(url).await?))
+        Ok(Self::spawn_writer(
+            Self::open_transport(url).await?,
+            WriterAdmission::default(),
+        ))
     }
 
     async fn open_transport(url: &str) -> Result<BridgeSocket, String> {
@@ -379,6 +418,7 @@ impl BridgeClient {
 
     fn spawn_writer(
         socket: BridgeSocket,
+        admission: WriterAdmission,
     ) -> (
         mpsc::Sender<WriterControl>,
         mpsc::Sender<AudioChunk>,
@@ -387,7 +427,7 @@ impl BridgeClient {
         let (write_half, _read_half) = socket.split();
         let (control_tx, control_rx) = mpsc::channel(4);
         let (audio_tx, audio_rx) = mpsc::channel(32);
-        let handle = tokio::spawn(writer_loop(write_half, control_rx, audio_rx));
+        let handle = tokio::spawn(writer_loop(write_half, control_rx, audio_rx, admission));
         (control_tx, audio_tx, handle)
     }
 
@@ -471,7 +511,11 @@ impl BridgeClient {
             };
             let mut client = bridge.lock().await;
             if client.can_install_writer() && !client.is_connected_and_alive() {
-                let (control_tx, audio_tx, writer) = Self::spawn_writer(socket);
+                let admission = WriterAdmission {
+                    #[cfg(feature = "audio-hardware")]
+                    desktop: client.desktop_audio_admission.clone(),
+                };
+                let (control_tx, audio_tx, writer) = Self::spawn_writer(socket, admission);
                 client.install_writer(control_tx, audio_tx, writer);
             }
         }));
@@ -792,6 +836,94 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "audio-hardware")]
+    #[tokio::test]
+    async fn desktop_writer_discards_queued_start_when_readiness_returns_after_quit() {
+        use std::future::Future;
+        use tokio::sync::oneshot;
+
+        struct HeldSink {
+            sink: ChannelSink,
+            entered: Option<oneshot::Sender<()>>,
+            release: oneshot::Receiver<()>,
+        }
+
+        impl Sink<Message> for HeldSink {
+            type Error = ChannelSinkError;
+
+            fn poll_ready(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+            ) -> Poll<Result<(), Self::Error>> {
+                if let Some(entered) = self.entered.take() {
+                    let _ = entered.send(());
+                }
+                Pin::new(&mut self.release)
+                    .poll(cx)
+                    .map(|result| result.map_err(|_| ChannelSinkError::Closed))
+            }
+
+            fn start_send(mut self: Pin<&mut Self>, message: Message) -> Result<(), Self::Error> {
+                Pin::new(&mut self.sink).start_send(message)
+            }
+
+            fn poll_flush(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+            ) -> Poll<Result<(), Self::Error>> {
+                Pin::new(&mut self.sink).poll_flush(cx)
+            }
+
+            fn poll_close(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+            ) -> Poll<Result<(), Self::Error>> {
+                Pin::new(&mut self.sink).poll_close(cx)
+            }
+        }
+
+        let (control_tx, control_rx) = mpsc::channel(1);
+        let (_audio_tx, audio_rx) = mpsc::channel(1);
+        let (tx, mut received) = mpsc::channel(2);
+        let (entered_tx, entered) = oneshot::channel();
+        let (resume, release) = oneshot::channel();
+        let sink = HeldSink {
+            sink: ChannelSink { tx },
+            entered: Some(entered_tx),
+            release,
+        };
+        let gate = Arc::new(DesktopAdmission::default());
+        control_tx
+            .send(WriterControl::Start {
+                session_id: 1,
+                context: None,
+                preroll: vec![1, 2],
+                ptt_start_ms: 0,
+            })
+            .await
+            .unwrap();
+
+        let writer = tokio::spawn(writer_loop(
+            sink,
+            control_rx,
+            audio_rx,
+            WriterAdmission {
+                desktop: Some(gate.clone()),
+            },
+        ));
+        timeout(Duration::from_secs(1), entered)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(gate.close());
+        resume.send(()).unwrap();
+        timeout(Duration::from_secs(1), writer)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(received.recv().await.is_none());
+    }
+
     fn spawn_capture_writer(
         control_capacity: usize,
         audio_capacity: usize,
@@ -806,7 +938,12 @@ mod tests {
         let sink = ChannelSink { tx: capture_tx };
         let (control_tx, control_rx) = mpsc::channel(control_capacity);
         let (audio_tx, audio_rx) = mpsc::channel(audio_capacity);
-        let writer_handle = tokio::spawn(writer_loop(sink, control_rx, audio_rx));
+        let writer_handle = tokio::spawn(writer_loop(
+            sink,
+            control_rx,
+            audio_rx,
+            WriterAdmission::default(),
+        ));
         (control_tx, audio_tx, capture_rx, writer_handle)
     }
 
@@ -817,7 +954,12 @@ mod tests {
     ) -> (mpsc::Receiver<Message>, JoinHandle<()>) {
         let (capture_tx, capture_rx) = mpsc::channel(sink_capacity);
         let sink = ChannelSink { tx: capture_tx };
-        let writer_handle = tokio::spawn(writer_loop(sink, control_rx, audio_rx));
+        let writer_handle = tokio::spawn(writer_loop(
+            sink,
+            control_rx,
+            audio_rx,
+            WriterAdmission::default(),
+        ));
         (capture_rx, writer_handle)
     }
 
