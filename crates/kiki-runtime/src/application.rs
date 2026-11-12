@@ -1,4 +1,6 @@
-//! Lifecycle custody for the normal headless composition.
+//! Application lifecycle custody.
+
+pub mod frontend_activation;
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub mod identity;

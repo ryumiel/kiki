@@ -3,6 +3,9 @@ const path = require("node:path");
 const Ajv2020 = require("ajv/dist/2020");
 const addFormats = require("ajv-formats");
 const {
+  validateFrontendActivationContract,
+} = require("./validate-frontend-activation-contract.cjs");
+const {
   validateIntegrationAdminContract,
 } = require("./validate-integration-admin-contract.cjs");
 const {
@@ -180,6 +183,7 @@ const run = () => {
   }
   validateNativeClientContract();
   validateIntegrationAdminContract();
+  validateFrontendActivationContract();
   validateRemoteClientContract();
   validateFile("checklists.schema.json", "checklists.json");
   validateFile("fallback-audio.schema.json", "fallback-audio-example.json");
