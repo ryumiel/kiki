@@ -315,10 +315,11 @@ pub(super) async fn handle_inbound_envelope(
                 );
                 return DispatchOutcome::Continue;
             }
+            // Requests are coalesced into one snapshot by the capability worker.
+            // A full or inactive queue must never hold up connection shutdown.
             let _ = ctx
                 .capability_request_tx
-                .send("agent-request".to_string())
-                .await;
+                .try_send("agent-request".to_string());
         }
         envelope if is_rio_originated_capability_envelope(&envelope) => {
             ctx.counters.ignored_capability_from_rio_count = ctx
@@ -698,6 +699,49 @@ mod tests {
             },
         )
         .await;
+
+        assert_eq!(outcome, DispatchOutcome::Continue);
+        assert!(rio_connected.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn application_optional_capability_notification_does_not_block() {
+        let (runtime, world_model) = test_runtime_and_world_model();
+        let (response_tx, _response_rx) = mpsc::channel(8);
+        let (capability_request_tx, capability_request_rx) = mpsc::channel::<String>(1);
+        let _capability_request_rx = capability_request_rx;
+        capability_request_tx.try_send("pending".into()).unwrap();
+        let (transcript_tx, _transcript_rx) = broadcast::channel(8);
+        let (rio_status_tx, _rio_status_rx) = broadcast::channel(8);
+        let rio_connected = Arc::new(AtomicBool::new(true));
+        let capability_peer_supported = Arc::new(AtomicBool::new(false));
+        let mut counters = InboundCounters::default();
+
+        let mut ctx = InboundDispatchCtx {
+            runtime: &runtime,
+            world_model: &world_model,
+            response_tx: &response_tx,
+            capability_request_tx: &capability_request_tx,
+            transcript_tx: &transcript_tx,
+            rio_status_tx: &rio_status_tx,
+            rio_connected: &rio_connected,
+            capability_peer_supported: &capability_peer_supported,
+            counters: &mut counters,
+            expected_token: &None,
+            authenticated: true,
+        };
+
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            handle_inbound_envelope(
+                &mut ctx,
+                RioEnvelope::CapabilityRequest {
+                    reason: "session_start".to_string(),
+                },
+            ),
+        )
+        .await
+        .expect("optional notification must not block control dispatch");
 
         assert_eq!(outcome, DispatchOutcome::Continue);
         assert!(rio_connected.load(Ordering::SeqCst));

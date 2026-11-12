@@ -18,15 +18,22 @@ import {
 } from "@ionic/react";
 import "@ionic/react/css/core.css";
 import "./ClientView.css";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   type BootstrapSnapshot,
+  beginOwnedEffect,
   type ClientSnapshot,
-  clientPtt,
+  cleanupOwnedEffect,
   connectClient,
   endClient,
+  reserveOwnedEffect,
   selectClientDevice,
-  startClient,
 } from "../core/deploymentApi";
 import { nativeStateObservation } from "../core/nativeStateObservation";
 import { nativeClientStore } from "../stores/nativeClientStore";
@@ -35,6 +42,14 @@ import { ClientTranscript } from "./ClientTranscript";
 import { DeploymentSettings } from "./DeploymentSettings";
 
 setupIonicReact();
+
+type VoiceIntent = {
+  reservation: Promise<string>;
+  feedbackId: number;
+  beginSubmitted: boolean;
+  cancelRefresh?: () => void;
+  observedAdmission?: boolean;
+};
 
 export function ClientView({
   bootstrap,
@@ -62,17 +77,72 @@ export function ClientView({
   const [error, setError] = useState<string | null>(null);
   const commandId = useRef(0);
   const mounted = useRef(true);
-  const held = useRef(false);
+  const startIntent = useRef<VoiceIntent | null>(null);
+  const pressIntent = useRef<VoiceIntent | null>(null);
+  const [starting, setStarting] = useState(false);
+  const cancelIntent = useCallback((kind: "start" | "press") => {
+    const slot = kind === "start" ? startIntent : pressIntent;
+    const intent = slot.current;
+    if (!intent) return;
+    slot.current = null;
+    intent.cancelRefresh?.();
+    if (mounted.current) {
+      if (kind === "press") setPressing(false);
+      else setStarting(false);
+    }
+    void intent.reservation
+      .then(cleanupOwnedEffect, () => {})
+      .catch((cause) => {
+        if (mounted.current && commandId.current === intent.feedbackId) {
+          setError(String(cause));
+        }
+      });
+  }, []);
+  function beginIntent(kind: "start" | "press") {
+    const slot = kind === "start" ? startIntent : pressIntent;
+    if (slot.current) return;
+    const current = ++commandId.current;
+    const intent: VoiceIntent = {
+      feedbackId: current,
+      beginSubmitted: false,
+      reservation: reserveOwnedEffect(kind).then(({ token }) => token),
+    };
+    slot.current = intent;
+    setError(null);
+    if (kind === "press") setPressing(true);
+    else setStarting(true);
+    void intent.reservation
+      .then(async (token) => {
+        if (slot.current !== intent) return;
+        intent.beginSubmitted = true;
+        await beginOwnedEffect(token);
+      })
+      .then(() => {
+        if (kind === "start" && slot.current === intent) {
+          // A read already in flight may describe the state before admission.
+          intent.cancelRefresh = nativeStateObservation.refresh((snapshot) => {
+            if (startIntent.current !== intent) return;
+            if (snapshot.operation_active) {
+              intent.observedAdmission = true;
+              setStarting(false);
+            } else {
+              cancelIntent("start");
+            }
+          });
+        }
+      })
+      .catch((cause) => {
+        if (slot.current !== intent) return;
+        cancelIntent(kind);
+        if (mounted.current && commandId.current === current) {
+          setError(String(cause));
+        }
+      });
+  }
   useEffect(() => {
     mounted.current = true;
     nativeStateObservation.setEligible(!document.hidden && document.hasFocus());
-    const release = () => {
-      if (held.current) {
-        held.current = false;
-        setPressing(false);
-        void clientPtt(false).catch(() => {});
-      }
-    };
+    const release = () => cancelIntent("press");
     const blur = () => {
       release();
       nativeStateObservation.setEligible(false);
@@ -96,8 +166,9 @@ export function ClientView({
       window.removeEventListener("focus", focus);
       document.removeEventListener("visibilitychange", visibility);
       release();
+      cancelIntent("start");
     };
-  }, []);
+  }, [cancelIntent]);
   async function run(action: () => Promise<ClientSnapshot>) {
     const current = ++commandId.current;
     try {
@@ -105,18 +176,23 @@ export function ClientView({
       await action();
     } catch (e) {
       if (mounted.current && current === commandId.current) {
-        held.current = false;
-        setPressing(false);
         setError(String(e));
       }
     }
   }
   function ptt(pressed: boolean) {
-    if (held.current === pressed) return;
-    held.current = pressed;
-    setPressing(pressed);
-    void run(() => clientPtt(pressed));
+    if (pressed) beginIntent("press");
+    else cancelIntent("press");
   }
+  useEffect(() => {
+    if (
+      startIntent.current?.observedAdmission &&
+      client &&
+      !client.operation_active
+    ) {
+      cancelIntent("start");
+    }
+  }, [client, cancelIntent]);
   const mode =
     client?.service_ready &&
     client.authorized &&
@@ -142,12 +218,8 @@ export function ClientView({
   const transmitting = canTalk && !!client?.ptt_pressed;
   const requesting = canTalk && pressing && !transmitting;
   useEffect(() => {
-    if (!canTalk && held.current) {
-      held.current = false;
-      setPressing(false);
-      void clientPtt(false).catch(() => {});
-    }
-  }, [canTalk]);
+    if (!canTalk) cancelIntent("press");
+  }, [canTalk, cancelIntent]);
   const status = restartRequired
     ? "Restart required"
     : !client?.service_ready
@@ -188,6 +260,9 @@ export function ClientView({
   );
   const end = () => {
     ptt(false);
+    // Once Begin is submitted, the legacy End owns this click's acknowledgement.
+    // Cancel an earlier reservation so a late token cannot dispatch Begin.
+    if (!startIntent.current?.beginSubmitted) cancelIntent("start");
     void run(endClient);
   };
   return (
@@ -224,6 +299,7 @@ export function ClientView({
               // Settle the old utterance before Connect can fail while retaining
               // that attachment. Do not erase the only release bookkeeping.
               ptt(false);
+              cancelIntent("start");
               setConnecting(true);
               void run(() =>
                 connectClient(endpoint ?? client?.endpoint ?? ""),
@@ -267,8 +343,8 @@ export function ClientView({
             <div className="client-session-controls">
               <IonButton
                 fill="outline"
-                disabled={!canStart || !!client?.operation_active}
-                onClick={() => void run(startClient)}
+                disabled={!canStart || starting || !!client?.operation_active}
+                onClick={() => beginIntent("start")}
               >
                 Start
               </IonButton>
@@ -288,7 +364,7 @@ export function ClientView({
                 onKeyDown={(e) => {
                   if (e.key === " " || e.key === "Enter") {
                     e.preventDefault();
-                    ptt(true);
+                    if (!e.repeat) ptt(true);
                   }
                 }}
                 onKeyUp={(e) => {

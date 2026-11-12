@@ -51,6 +51,7 @@ struct HttpServerState {
     rio_connected: Arc<AtomicBool>,
     started_at: Arc<Instant>,
     token: Option<Arc<str>>,
+    shutdown: tokio::sync::watch::Receiver<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -186,6 +187,7 @@ pub async fn serve_http_listener(
     token: Option<Arc<str>>,
 ) {
     let addr = listener.local_addr().ok();
+    let (stop_streams, stream_shutdown) = tokio::sync::watch::channel(false);
     let state = HttpServerState {
         mission_queries: Default::default(),
         runtime,
@@ -194,6 +196,7 @@ pub async fn serve_http_listener(
         rio_connected,
         started_at: Arc::new(Instant::now()),
         token,
+        shutdown: stream_shutdown,
     };
 
     let public = Router::new().route("/health", get(health_handler));
@@ -229,6 +232,7 @@ pub async fn serve_http_listener(
 
     let server = axum::serve(listener, app).with_graceful_shutdown(async move {
         let _ = shutdown.recv().await;
+        stop_streams.send_replace(true);
         info!("Shutting down server.");
     });
 
@@ -604,7 +608,15 @@ async fn stream_handler(
         last_event_id,
         model.context_snapshot(),
     ) {
-        Ok(response) => response.into_response(),
+        Ok(response) => {
+            use futures_util::StreamExt;
+            let mut shutdown = state.shutdown;
+            let (parts, body) = response.into_response().into_parts();
+            let stream = body.into_data_stream().take_until(async move {
+                let _ = shutdown.wait_for(|stopping| *stopping).await;
+            });
+            Response::from_parts(parts, axum::body::Body::from_stream(stream))
+        }
         Err(StreamRegistrationError::MaxClientsReached) => error_response(
             StatusCode::SERVICE_UNAVAILABLE,
             "MAX_SSE_CLIENTS_REACHED",
@@ -1858,7 +1870,7 @@ mod tests {
 
     #[tokio::test]
     async fn bound_listener_stays_reserved_through_server_handoff() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (world, _tx) = WorldModel::new_with_active_tx_sender();
@@ -1879,24 +1891,33 @@ mod tests {
         // The server future has not been polled; its endpoint is already owned.
         assert!(TcpListener::bind(addr).await.is_err());
         let task = tokio::spawn(server);
-        let response = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        let mut client = tokio::time::timeout(std::time::Duration::from_secs(2), async {
             let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
             client
-                .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                .write_all(b"GET /v1/stream HTTP/1.1\r\nHost: localhost\r\n\r\n")
                 .await
                 .unwrap();
-            let mut response = String::new();
-            client.read_to_string(&mut response).await.unwrap();
-            response
+            let mut client = BufReader::new(client);
+            let mut status = String::new();
+            client.read_line(&mut status).await.unwrap();
+            assert!(status.starts_with("HTTP/1.1 200"));
+            client
         })
         .await
         .unwrap();
-        assert!(response.starts_with("HTTP/1.1 200"));
+        // Keep the streaming connection alive while the server shuts down.
         shutdown.send(()).unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(2), task)
             .await
             .unwrap()
             .unwrap();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            client.read_to_end(&mut Vec::new()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert!(TcpListener::bind(addr).await.is_ok());
     }
 
@@ -1907,6 +1928,7 @@ mod tests {
         use tokio::sync::RwLock;
 
         let (world_model, _tx) = WorldModel::new_with_active_tx_sender();
+        let (_stop_streams, stream_shutdown) = tokio::sync::watch::channel(false);
         let state = HttpServerState {
             mission_queries: Default::default(),
             runtime: Arc::new(RwLock::new(StubRuntime))
@@ -1920,6 +1942,7 @@ mod tests {
             rio_connected: Arc::new(AtomicBool::new(false)),
             started_at: Arc::new(std::time::Instant::now()),
             token,
+            shutdown: stream_shutdown,
         };
 
         let public = axum::Router::new().route("/health", axum::routing::get(health_handler));
@@ -2021,6 +2044,7 @@ mod tests {
         let world_model = Arc::new(RwLock::new(world_model));
         let rio_connected = Arc::new(AtomicBool::new(false));
 
+        let (_stop_streams, stream_shutdown) = tokio::sync::watch::channel(false);
         let state = HttpServerState {
             mission_queries: Default::default(),
             runtime: Arc::new(RwLock::new(StubRuntime))
@@ -2034,6 +2058,7 @@ mod tests {
             rio_connected: rio_connected.clone(),
             started_at: Arc::new(std::time::Instant::now()),
             token: None,
+            shutdown: stream_shutdown,
         };
 
         let public = axum::Router::new().route("/health", axum::routing::get(health_handler));

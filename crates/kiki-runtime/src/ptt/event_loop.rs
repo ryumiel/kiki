@@ -8,6 +8,7 @@ mod release;
 mod session;
 mod tasks;
 
+use crate::application::HeadlessAdmission;
 use crate::audio::{AudioMixer, AudioSource, SfxBank};
 use crate::bridge::stream::BridgeClient;
 use crate::session_events::SessionEventCoordinator;
@@ -48,28 +49,52 @@ pub struct PttEventLoopContext {
 }
 
 pub async fn run_ptt_event_loop(ctx: PttEventLoopContext) {
+    run_loop(ctx, None).await;
+}
+
+pub(crate) async fn run_headless_ptt_event_loop(
+    ctx: PttEventLoopContext,
+    admission: HeadlessAdmission,
+    shutdown: broadcast::Receiver<()>,
+) -> bool {
+    run_loop(ctx, Some((admission, shutdown))).await
+}
+
+async fn run_loop(
+    ctx: PttEventLoopContext,
+    mut headless: Option<(HeadlessAdmission, broadcast::Receiver<()>)>,
+) -> bool {
     let ptt_events = ctx.ptt_handler.get_event_rx();
     let dispatcher = PttDispatcher::new(ctx.core_runtime.clone(), ctx.world_model.clone(), "cli");
-    let mut state = PttMutableState::default();
+    let mut state = PttMutableState {
+        retiring_tasks: headless.as_ref().map(|_| Vec::new()),
+        ..PttMutableState::default()
+    };
 
     loop {
-        let (event, drained_count, recv_wait) = {
+        let next = async {
             let mut rx = ptt_events.lock().await;
             let recv_started_at = Instant::now();
-            let first_event = rx.recv().await;
+            let mut event = rx.recv().await?;
             let recv_wait = recv_started_at.elapsed();
-
-            let Some(mut event) = first_event else {
-                break;
-            };
-
             let mut drained = 0u32;
             while let Ok(next) = rx.try_recv() {
                 event = next;
                 drained = drained.saturating_add(1);
             }
-
-            (event, drained, recv_wait)
+            Some((event, drained, recv_wait))
+        };
+        let next = if let Some((_, shutdown)) = &mut headless {
+            tokio::select! {
+                biased;
+                _ = shutdown.recv() => None,
+                event = next => event,
+            }
+        } else {
+            next.await
+        };
+        let Some((event, drained_count, recv_wait)) = next else {
+            break;
         };
 
         if drained_count > 0 {
@@ -88,13 +113,40 @@ pub async fn run_ptt_event_loop(ctx: PttEventLoopContext) {
             recv_wait.as_millis()
         );
 
-        match event {
-            PttEvent::Pressed(channel) => {
-                press::handle_pressed(&ctx, channel, &mut state).await;
+        let admission = headless.as_ref().map(|(admission, _)| admission);
+        dispatch_event(&ctx, &dispatcher, event, &mut state, admission).await;
+    }
+
+    if headless.is_some() {
+        ctx.active_tx_tx.send_replace(ActiveTx::None);
+        state.join_retiring_tasks().await
+    } else {
+        true
+    }
+}
+
+async fn dispatch_event(
+    ctx: &PttEventLoopContext,
+    dispatcher: &PttDispatcher,
+    event: PttEvent,
+    state: &mut PttMutableState,
+    admission: Option<&HeadlessAdmission>,
+) {
+    match event {
+        PttEvent::Pressed(channel) => {
+            if let Some(gate) = admission {
+                if !gate.allows_work() {
+                    return;
+                }
+                state.headless_press_admitted = true;
             }
-            PttEvent::Released(channel) => {
-                release::handle_released(&ctx, &dispatcher, channel, &mut state).await;
+            press::handle_pressed(ctx, channel, state).await;
+        }
+        PttEvent::Released(channel) => {
+            if admission.is_some() && !std::mem::take(&mut state.headless_press_admitted) {
+                return;
             }
+            release::handle_released(ctx, dispatcher, channel, state).await;
         }
     }
 }

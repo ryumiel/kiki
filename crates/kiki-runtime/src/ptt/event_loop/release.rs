@@ -269,6 +269,7 @@ pub(crate) async fn handle_released(
                 payload.release_to_completion_ms,
                 payload.latency_budget_exceeded,
             ));
+        state.retire_session(session);
     }
 
     let previous_active_tx = *ctx.active_tx_tx.borrow();

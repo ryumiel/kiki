@@ -115,8 +115,17 @@ pub(super) async fn serve_ws_listener(
     let simulation = runtime.read().await.simulation.is_some();
     let rio_connections = Arc::new(RioConnections::new(rio_connected));
     let permits = Arc::new(tokio::sync::Semaphore::new(if simulation { 1 } else { 64 }));
+    let mut connections = tokio::task::JoinSet::new();
     loop {
+        let connection_shutdown = shutdown.resubscribe();
         tokio::select! {
+            biased;
+            _ = shutdown.recv() => break,
+            Some(result) = connections.join_next() => {
+                if let Err(error) = result {
+                    log::warn!("Control WS connection task failed: {error}");
+                }
+            }
             result = listener.accept() => {
                 match result {
                     Ok((stream, peer)) => {
@@ -125,7 +134,7 @@ pub(super) async fn serve_ws_listener(
                         let deps = WsConnectionDeps {
                             runtime: runtime.clone(),
                             world_model: world_model.clone(),
-                            shutdown: shutdown.resubscribe(),
+                            shutdown: connection_shutdown,
                             overlay_rx: overlay_tx.subscribe(),
                             transcript_tx: transcript_tx.clone(),
                             rio_status_tx: rio_status_tx.clone(),
@@ -136,7 +145,7 @@ pub(super) async fn serve_ws_listener(
                             response_failure: None,
                             network: network.clone(),
                         };
-                        tokio::spawn(async move {
+                        connections.spawn(async move {
                             let _permit = permit;
                             handle_rio_connection(stream, deps).await;
                         });
@@ -146,10 +155,13 @@ pub(super) async fn serve_ws_listener(
                     }
                 }
             }
-            _ = shutdown.recv() => {
-                info!("Shutting down server.");
-                break;
-            }
+        }
+    }
+    info!("Shutting down Control WS server.");
+    drop(listener);
+    while let Some(result) = connections.join_next().await {
+        if let Err(error) = result {
+            log::warn!("Control WS connection task failed: {error}");
         }
     }
 }

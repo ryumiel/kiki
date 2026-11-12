@@ -41,6 +41,7 @@ pub fn run() {
             client::unsubscribe_native_state,
             client::client_connect,
             client::client_start,
+            client::client_owned_effect,
             client::client_ptt,
             client::client_end,
             client::client_select_device,

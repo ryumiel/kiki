@@ -91,8 +91,17 @@ pub async fn run_audio_ws_server(
     info!("Audio WS server listening on ws://{}", addr);
     signal_resolved(&mut bind_resolved);
 
+    let mut connections = tokio::task::JoinSet::new();
     loop {
+        let connection_shutdown = shutdown.resubscribe();
         tokio::select! {
+            biased;
+            _ = shutdown.recv() => break,
+            Some(result) = connections.join_next() => {
+                if let Err(error) = result {
+                    log::warn!("Audio WS connection task failed: {error}");
+                }
+            }
             result = listener.accept() => {
                 match result {
                     Ok((stream, peer)) => {
@@ -107,14 +116,13 @@ pub async fn run_audio_ws_server(
                         let rt = runtime.clone();
                         let audio_flag = rio_audio_connected.clone();
                         let token = expected_token.clone();
-                        let conn_shutdown = shutdown.resubscribe();
-                        tokio::spawn(async move {
+                        connections.spawn(async move {
                             handle_audio_connection(
                                 stream,
                                 rt,
                                 audio_flag,
                                 token,
-                                conn_shutdown,
+                                connection_shutdown,
                             )
                             .await;
                         });
@@ -124,10 +132,13 @@ pub async fn run_audio_ws_server(
                     }
                 }
             }
-            _ = shutdown.recv() => {
-                info!("Shutting down audio WS server.");
-                break;
-            }
+        }
+    }
+    info!("Shutting down Audio WS server.");
+    drop(listener);
+    while let Some(result) = connections.join_next().await {
+        if let Err(error) = result {
+            log::warn!("Audio WS connection task failed: {error}");
         }
     }
 
@@ -173,11 +184,14 @@ struct Record {
     unavailable: bool,
 }
 
+const AUDIO_ADMISSION_CLOSED: &str = "headless audio admission closed";
+
 struct Registry {
     records: BTreeMap<u64, Record>,
     last: u64,
     retired: u64,
     sink: Option<Arc<dyn AudioPlaybackSink>>,
+    admission: Option<crate::application::HeadlessAdmission>,
 }
 
 impl Registry {
@@ -187,6 +201,7 @@ impl Registry {
             last: 0,
             retired: 0,
             sink,
+            admission: None,
         }
     }
     fn abort_record(
@@ -241,6 +256,13 @@ impl Registry {
             if self.records.len() >= 1024 {
                 return Err("owner capacity exhausted");
             }
+            if self
+                .admission
+                .as_ref()
+                .is_some_and(|gate| !gate.allows_work())
+            {
+                return Err(AUDIO_ADMISSION_CLOSED);
+            }
             let owner = match &self.sink {
                 Some(sink) => Some(sink.begin().map_err(|error| {
                     error!("owned playback admission failed: {error:?}");
@@ -248,6 +270,20 @@ impl Registry {
                 })?),
                 None => None,
             };
+            // A successful Begin is still in this handler's custody.
+            // Acknowledge handback against the same owner gate before
+            // exposing the lease to later PCM frames.
+            if self
+                .admission
+                .as_ref()
+                .is_some_and(|gate| !gate.allows_work())
+            {
+                if let (Some(sink), Some(owner)) = (&self.sink, owner) {
+                    sink.abort(owner, AudioAbortReason::Shutdown);
+                    sink.release(owner);
+                }
+                return Err(AUDIO_ADMISSION_CLOSED);
+            }
             self.last = seq;
             self.records.insert(
                 seq,
@@ -444,7 +480,7 @@ async fn handle_audio_connection(
         max_frame_size: Some(256 * 1024),
         ..Default::default()
     };
-    let setup = tokio::time::timeout(Duration::from_secs(10), async {
+    let setup = async {
         let mut ws = tokio_tungstenite::accept_async_with_config(stream, Some(ws_config))
             .await
             .map_err(|_| ())?;
@@ -453,24 +489,32 @@ async fn handle_audio_connection(
             _ => return Err(()),
         };
         validate_audio_handshake(&text, &expected_token).map_err(|_| ())?;
-        let sink = runtime.read().await.audio_playback();
+        let (sink, admission) = {
+            let runtime = runtime.read().await;
+            (runtime.audio_playback(), runtime.headless_admission.clone())
+        };
         let connection_id = uuid::Uuid::new_v4().to_string();
         let ready =
             serde_json::json!({"type":"audio_ready","version":1,"connection_id":connection_id});
         ws.send(Message::Text(ready.to_string()))
             .await
             .map_err(|_| ())?;
-        Ok::<_, ()>((ws, connection_id, sink))
-    })
-    .await;
-    let (ws, connection_id, sink) = match setup {
-        Ok(Ok(value)) => value,
+        Ok::<_, ()>((ws, connection_id, sink, admission))
+    };
+    let setup = tokio::select! {
+        biased;
+        _ = shutdown.recv() => None,
+        result = tokio::time::timeout(Duration::from_secs(10), setup) => result.ok(),
+    };
+    let (ws, connection_id, sink, admission) = match setup {
+        Some(Ok(value)) => value,
         _ => {
             rio_audio_connected.store(false, Ordering::SeqCst);
             return;
         }
     };
     let mut registry = Registry::new(sink);
+    registry.admission = admission;
     let (write, mut read) = ws.split();
     let (normal_tx, normal_rx) = mpsc::channel::<Outbound>(8);
     let (pong_tx, pong_rx) = mpsc::channel::<Outbound>(1);
@@ -490,8 +534,19 @@ async fn handle_audio_connection(
         tokio::select! {
             msg = read.next() => match msg {
                 Some(Ok(Message::Binary(bytes))) => {
-                    if decode_owned(&bytes).map_err(|_| ()).and_then(|frame| registry.apply(frame).map_err(|_| ())).is_err() {
-                        close_reason = AudioAbortReason::ProtocolError; break;
+                    match decode_owned(&bytes)
+                        .map_err(|_| "invalid audio frame")
+                        .and_then(|frame| registry.apply(frame))
+                    {
+                        Ok(()) => {}
+                        Err(AUDIO_ADMISSION_CLOSED) => {
+                            close_reason = AudioAbortReason::Shutdown;
+                            break;
+                        }
+                        Err(_) => {
+                            close_reason = AudioAbortReason::ProtocolError;
+                            break;
+                        }
                     }
                 }
                 Some(Ok(Message::Text(text))) => {
@@ -636,6 +691,77 @@ mod tests {
         assert_eq!(pending, Some(2));
         acknowledge_pong(&mut pending, 2);
         assert_eq!(pending, None);
+    }
+
+    #[tokio::test]
+    async fn application_audio_retires_owner_when_quit_wins_during_begin() {
+        type Quit = Box<dyn FnOnce() + Send>;
+        #[derive(Default)]
+        struct Sink {
+            quit: std::sync::Mutex<Option<Quit>>,
+            outcomes: std::sync::Mutex<Vec<(&'static str, u64)>>,
+        }
+        impl AudioPlaybackSink for Sink {
+            fn begin(&self) -> Result<u64, crate::error::PlaybackError> {
+                // Run the owner's Quit between the precheck and the return
+                // of the newly acquired playback lease.
+                self.quit.lock().unwrap().take().unwrap()();
+                Ok(7)
+            }
+            fn abort(&self, owner: u64, reason: AudioAbortReason) {
+                assert_eq!(reason, AudioAbortReason::Shutdown);
+                self.outcomes.lock().unwrap().push(("abort", owner));
+            }
+            fn release(&self, owner: u64) {
+                self.outcomes.lock().unwrap().push(("release", owner));
+            }
+            fn write_samples(&self, _: u64, _: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+                Ok(())
+            }
+            fn finish(&self, _: u64) -> Result<(), crate::error::PlaybackError> {
+                Ok(())
+            }
+            fn terminal(&self, _: u64) -> Option<AudioTerminal> {
+                None
+            }
+            fn progress(&self) -> u64 {
+                0
+            }
+            fn pending(&self) -> u64 {
+                0
+            }
+            fn has_output(&self, _: u64) -> bool {
+                false
+            }
+        }
+        let (admission, quit) = crate::application::HeadlessAdmission::ready_for_test();
+        let sink = Arc::new(Sink::default());
+        *sink.quit.lock().unwrap() = Some(Box::new(quit));
+        let mut registry = Registry::new(Some(sink.clone()));
+        registry.admission = Some(admission);
+        assert_eq!(
+            registry.apply(frame(1, 1, 0, vec![])),
+            Err(AUDIO_ADMISSION_CLOSED)
+        );
+        assert!(registry.records.is_empty());
+        assert_eq!(
+            *sink.outcomes.lock().unwrap(),
+            [("abort", 7), ("release", 7)]
+        );
+    }
+
+    #[cfg(feature = "audio-hardware")]
+    #[test]
+    fn application_retiring_audio_refuses_a_new_owner() {
+        let admission = crate::application::HeadlessAdmission::retiring_for_test();
+        assert!(!admission.allows_work());
+        let (mut registry, _mixer) = registry_with_mixer();
+        registry.admission = Some(admission);
+        assert_eq!(
+            registry.apply(frame(1, 1, 0, vec![])),
+            Err(AUDIO_ADMISSION_CLOSED)
+        );
+        assert!(registry.records.is_empty());
     }
 
     #[test]

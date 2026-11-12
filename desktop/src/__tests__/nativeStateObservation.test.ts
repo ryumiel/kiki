@@ -82,6 +82,32 @@ describe("native state observation", () => {
     await vi.advanceTimersByTimeAsync(0);
   });
 
+  it("starts a post-acknowledgement read even when the only hint was earlier", async () => {
+    const f = fixture();
+    const earlier = deferred<ReturnType<typeof envelope>>();
+    f.transport.read
+      .mockResolvedValueOnce(envelope(1))
+      .mockReturnValueOnce(earlier.promise)
+      .mockResolvedValueOnce(envelope(3));
+    f.observation.setEligible(true);
+    await vi.advanceTimersByTimeAsync(0);
+    f.hint();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(f.transport.read).toHaveBeenCalledTimes(2);
+
+    const afterAcknowledgement = vi.fn();
+    f.observation.refresh(afterAcknowledgement);
+    earlier.resolve(envelope(2));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(afterAcknowledgement).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(f.transport.read).toHaveBeenCalledTimes(3);
+    expect(afterAcknowledgement).toHaveBeenCalledOnce();
+    expect(f.store.getState().envelope).toEqual(envelope(3));
+    f.observation.setEligible(false);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
   it("discards a retired read and requires fresh admission", async () => {
     const f = fixture();
     const late = deferred<ReturnType<typeof envelope>>();

@@ -63,6 +63,10 @@ export function createNativeStateObservation(
   let replacements = 0;
   let lastReplacement = -Infinity;
   let active: AbortController | undefined;
+  let requestRead: (() => void) | undefined;
+  let afterRead:
+    | ((snapshot: NativeStateEnvelope["snapshot"]) => void)
+    | undefined;
 
   function stop() {
     active?.abort();
@@ -112,6 +116,11 @@ export function createNativeStateObservation(
       }
     }
 
+    requestRead = () => {
+      dirty = true;
+      wake?.();
+    };
+
     function invalidate(hint: NativeStateIdentity) {
       if (signal.aborted) return;
       if (!identity) {
@@ -160,6 +169,7 @@ export function createNativeStateObservation(
             READ_TIMEOUT,
           );
         }
+        const onRead = afterRead;
         let envelope: NativeStateEnvelope | undefined;
         try {
           envelope = await readUntilRetired(
@@ -187,6 +197,10 @@ export function createNativeStateObservation(
         }
         hydrated = true;
         store.publish(envelope);
+        if (onRead && afterRead === onRead) {
+          afterRead = undefined;
+          onRead(envelope.snapshot);
+        }
       }
     } catch (error) {
       if (!signal.aborted) {
@@ -194,6 +208,7 @@ export function createNativeStateObservation(
         fail(`Native state observation unavailable: ${message}`);
       }
     } finally {
+      requestRead = undefined;
       clearTimeout(deadline);
       const cleanupDeadline = setTimeout(
         () => fail("Native state observation cleanup timed out"),
@@ -234,6 +249,13 @@ export function createNativeStateObservation(
       }
     },
     retry,
+    refresh(onRead: NonNullable<typeof afterRead>) {
+      afterRead = onRead;
+      requestRead?.();
+      return () => {
+        if (afterRead === onRead) afterRead = undefined;
+      };
+    },
     beginConnect() {
       if (connecting) return null;
       connecting = true;

@@ -1,3 +1,4 @@
+use crate::application::HeadlessAdmission;
 use crate::audio::AudioSource;
 use crate::ptt::channel::PttChannelContext;
 use crate::BridgeError;
@@ -8,11 +9,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
-use tokio::sync::Notify;
+use tokio::sync::{Mutex, Notify};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
-use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 
 /// Callback invoked with each audio chunk captured from the stream.
 type ChunkObserver = Option<Arc<dyn Fn(&[i16]) + Send + Sync>>;
@@ -63,12 +64,19 @@ struct PttStartMessage {
     ptt_start_ms: u64,
 }
 
+type BridgeSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+
 pub struct BridgeClient {
     connect_url: String,
     control_tx: Option<mpsc::Sender<WriterControl>>,
     ws_audio_tx: Arc<StdMutex<Option<mpsc::Sender<AudioChunk>>>>,
     writer_handle: Option<JoinHandle<()>>,
+    connect_task: Option<JoinHandle<()>>,
+    retiring_writers: Vec<JoinHandle<()>>,
+    headless_admission: Option<HeadlessAdmission>,
+    retiring: bool,
     producer_handle: Option<JoinHandle<()>>,
+    retiring_producers: Vec<JoinHandle<()>>,
     pub audio_capture: Arc<dyn AudioSource>,
     pub streaming: Arc<AtomicBool>,
     chunk_observer: ChunkObserver,
@@ -316,7 +324,12 @@ impl BridgeClient {
             control_tx: None,
             ws_audio_tx: Arc::new(StdMutex::new(None)),
             writer_handle: None,
+            connect_task: None,
+            retiring_writers: Vec::new(),
+            headless_admission: None,
+            retiring: false,
             producer_handle: None,
+            retiring_producers: Vec::new(),
             audio_capture,
             streaming: Arc::new(AtomicBool::new(false)),
             chunk_observer: None,
@@ -346,19 +359,88 @@ impl BridgeClient {
         ),
         String,
     > {
+        Ok(Self::spawn_writer(Self::open_transport(url).await?))
+    }
+
+    async fn open_transport(url: &str) -> Result<BridgeSocket, String> {
         let safe_url = kiki_core::ipc_token::redact_url_query(url);
         let connect_result = timeout(Duration::from_secs(10), connect_async(url))
             .await
             .map_err(|_| format!("Failed to connect: timeout after 10s ({safe_url})"))?;
+        let (socket, _) = connect_result.map_err(|_| format!("Failed to connect to {safe_url}"))?;
+        Ok(socket)
+    }
 
-        let (ws_stream, _) =
-            connect_result.map_err(|_| format!("Failed to connect to {safe_url}"))?;
-        let (write_half, _read_half) = ws_stream.split();
+    fn spawn_writer(
+        socket: BridgeSocket,
+    ) -> (
+        mpsc::Sender<WriterControl>,
+        mpsc::Sender<AudioChunk>,
+        JoinHandle<()>,
+    ) {
+        let (write_half, _read_half) = socket.split();
         let (control_tx, control_rx) = mpsc::channel(4);
         let (audio_tx, audio_rx) = mpsc::channel(32);
         let handle = tokio::spawn(writer_loop(write_half, control_rx, audio_rx));
+        (control_tx, audio_tx, handle)
+    }
 
-        Ok((control_tx, audio_tx, handle))
+    pub(crate) fn set_headless_admission(&mut self, admission: HeadlessAdmission) {
+        self.headless_admission = Some(admission);
+    }
+
+    fn can_install_writer(&self) -> bool {
+        !self.retiring
+            && self
+                .headless_admission
+                .as_ref()
+                .is_none_or(HeadlessAdmission::allows_work)
+    }
+
+    /// Reserve one connection attempt before spawning it. The task keeps only
+    /// a weak bridge reference, and does not start a writer until handback.
+    pub(crate) async fn connect_in_background(bridge: &Arc<Mutex<Self>>) {
+        let mut client = bridge.lock().await;
+        if client.retiring
+            || client.is_connected_and_alive()
+            || client
+                .connect_task
+                .as_ref()
+                .is_some_and(|task| !task.is_finished())
+        {
+            return;
+        }
+        let url = client.connect_url.clone();
+        let mut admission = client.headless_admission.clone();
+        let bridge = Arc::downgrade(bridge);
+        client.connect_task = Some(tokio::spawn(async move {
+            if let Some(admission) = &mut admission {
+                if !admission.wait_until_ready().await {
+                    return;
+                }
+            }
+            let socket = match Self::open_transport(&url).await {
+                Ok(socket) => socket,
+                Err(error) => {
+                    log::info!("[Bridge] Background connection unavailable: {error}");
+                    return;
+                }
+            };
+            let Some(bridge) = bridge.upgrade() else {
+                return;
+            };
+            let mut client = bridge.lock().await;
+            if client.can_install_writer() && !client.is_connected_and_alive() {
+                let (control_tx, audio_tx, writer) = Self::spawn_writer(socket);
+                client.install_writer(control_tx, audio_tx, writer);
+            }
+        }));
+    }
+
+    fn retire_writer(&mut self, writer: JoinHandle<()>) {
+        writer.abort();
+        self.retiring_writers.retain(|task| !task.is_finished());
+        self.retiring_writers.push(writer);
     }
 
     pub fn is_connected_and_alive(&self) -> bool {
@@ -373,7 +455,11 @@ impl BridgeClient {
         log::info!("[Bridge] Marked disconnected — writer dropped");
         self.control_tx = None;
         *self.ws_audio_tx.lock().unwrap() = None;
-        self.writer_handle = None;
+        if let Some(writer) = self.writer_handle.take() {
+            if self.headless_admission.is_some() {
+                self.retire_writer(writer);
+            }
+        }
         self.channel_context = None;
         // Do NOT abort producer_handle or set streaming=false
     }
@@ -384,9 +470,17 @@ impl BridgeClient {
         audio_tx: mpsc::Sender<AudioChunk>,
         writer_handle: JoinHandle<()>,
     ) {
+        if !self.can_install_writer() {
+            self.retire_writer(writer_handle);
+            return;
+        }
         self.control_tx = Some(control_tx);
         *self.ws_audio_tx.lock().unwrap() = Some(audio_tx);
-        self.writer_handle = Some(writer_handle);
+        if let Some(previous) = self.writer_handle.replace(writer_handle) {
+            if self.headless_admission.is_some() {
+                self.retire_writer(previous);
+            }
+        }
         log::info!("[Bridge] Writer installed — connection active");
     }
 
@@ -451,14 +545,21 @@ impl BridgeClient {
         })
     }
 
+    fn retain_stopping_producer(&mut self) {
+        if let Some(task) = self.producer_handle.take() {
+            if self.headless_admission.is_some() {
+                self.retiring_producers.retain(|task| !task.is_finished());
+                self.retiring_producers.push(task);
+            }
+        }
+    }
+
     #[allow(dead_code)]
     pub(crate) fn start_capture(&mut self) {
         // Signal any existing producer to stop cooperatively
         self.streaming.store(false, Ordering::SeqCst);
         self.cancel_producer.notify_one();
-        if let Some(handle) = self.producer_handle.take() {
-            drop(handle);
-        }
+        self.retain_stopping_producer();
         // Create a fresh cancel signal for the new producer
         self.cancel_producer = Arc::new(Notify::new());
         self.streaming.store(true, Ordering::SeqCst);
@@ -504,12 +605,7 @@ impl BridgeClient {
     pub(crate) fn stop_capture(&mut self) -> Vec<i16> {
         self.streaming.store(false, Ordering::SeqCst);
         self.cancel_producer.notify_one();
-        if let Some(handle) = self.producer_handle.take() {
-            // The producer exits cooperatively via Notify + streaming=false.
-            // Dropping the handle detaches the task; it will return the
-            // chunk_rx on its own.
-            drop(handle);
-        }
+        self.retain_stopping_producer();
         self.channel_context = None;
 
         self.audio_capture.on_ptt_release()
@@ -542,19 +638,25 @@ impl BridgeClient {
         }
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn shutdown(&mut self) {
+    /// Fence bridge installation and transfer the outstanding transport joins.
+    pub(crate) fn begin_shutdown(&mut self) -> Vec<JoinHandle<()>> {
+        self.retiring = true;
         self.control_tx = None;
         *self.ws_audio_tx.lock().unwrap() = None;
-        if let Some(writer_handle) = self.writer_handle.take() {
-            writer_handle.abort();
+        let mut tasks = std::mem::take(&mut self.retiring_writers);
+        for task in [self.connect_task.take(), self.writer_handle.take()]
+            .into_iter()
+            .flatten()
+        {
+            task.abort();
+            tasks.push(task);
         }
         self.streaming.store(false, Ordering::SeqCst);
         self.cancel_producer.notify_one();
-        if let Some(handle) = self.producer_handle.take() {
-            drop(handle);
-        }
+        tasks.extend(self.producer_handle.take());
+        tasks.append(&mut self.retiring_producers);
         self.channel_context = None;
+        tasks
     }
 }
 
@@ -948,6 +1050,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn application_bridge_retirement_retains_capture_producer() {
+        let audio = Arc::new(AudioCapture::new()) as Arc<dyn AudioSource>;
+        let mut client = BridgeClient::new(audio, None);
+        let (stopped, wait_for_stop) = tokio::sync::oneshot::channel();
+        client.producer_handle = Some(tokio::spawn(async move {
+            wait_for_stop.await.unwrap();
+        }));
+        let tasks = client.begin_shutdown();
+        let _ = stopped.send(());
+        assert_eq!(tasks.len(), 1, "retirement dropped the producer join");
+        for task in tasks {
+            task.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn application_bridge_rejects_writer_after_retirement() {
+        let audio = Arc::new(AudioCapture::new()) as Arc<dyn AudioSource>;
+        let mut client = BridgeClient::new(audio, None);
+        let (control_tx, audio_tx, _frames, writer) = spawn_capture_writer(4, 8, 8);
+        assert!(client.begin_shutdown().is_empty());
+        client.install_writer(control_tx, audio_tx, writer);
+        assert!(
+            !client.is_connected_and_alive(),
+            "retired bridge accepted a late writer"
+        );
+        let mut rejected = client.begin_shutdown();
+        assert_eq!(rejected.len(), 1);
+        assert!(rejected.pop().unwrap().await.unwrap_err().is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn application_bridge_retirement_joins_pending_upgrade() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let audio = Arc::new(AudioCapture::new()) as Arc<dyn AudioSource>;
+        let mut bridge = BridgeClient::new(audio, None);
+        bridge.connect_url = format!("ws://{}", listener.local_addr().unwrap());
+        let bridge = Arc::new(Mutex::new(bridge));
+
+        BridgeClient::connect_in_background(&bridge).await;
+        let (_unupgraded_socket, _) = timeout(Duration::from_secs(2), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut tasks = bridge.lock().await.begin_shutdown();
+        assert_eq!(
+            tasks.len(),
+            1,
+            "retirement must receive the pending connection"
+        );
+        let pending = tasks.pop().unwrap();
+        assert!(timeout(Duration::from_secs(2), pending)
+            .await
+            .unwrap()
+            .unwrap_err()
+            .is_cancelled());
+        assert!(!bridge.lock().await.is_connected_and_alive());
+    }
+
+    #[tokio::test]
     async fn test_rapid_ptt_toggle_100_cycles() {
         let audio_capture = Arc::new(AudioCapture::new()) as Arc<dyn AudioSource>;
         let mut client = BridgeClient::new(audio_capture, None);
@@ -974,7 +1136,9 @@ mod tests {
         .await
         .expect("100 rapid start/stop cycles should finish within 5 seconds");
 
-        client.shutdown();
+        for task in client.begin_shutdown() {
+            let _ = task.await;
+        }
     }
 
     #[tokio::test]
