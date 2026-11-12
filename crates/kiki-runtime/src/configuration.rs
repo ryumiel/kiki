@@ -562,6 +562,19 @@ impl ConfigurationOwner {
         }
     }
 
+    fn observed_recovery_location(
+        &self,
+        resource: &ConfigurationResource,
+    ) -> Result<Option<String>, StorageError> {
+        let Some((selector, location)) = Self::migration_recovery(resource) else {
+            return Ok(None);
+        };
+        Ok(self
+            .storage
+            .has_legacy_recovery(selector)?
+            .then_some(location))
+    }
+
     fn inspect_consumed_recovery(
         &self,
         current: &ConfigurationDocument,
@@ -635,6 +648,10 @@ impl ConfigurationOwner {
                 .map_err(ConfigurationError::from)
                 .and_then(|bytes| {
                     let Some(bytes) = bytes else {
+                        report.recovery_location = self.observed_recovery_location(&resource)?;
+                        if report.recovery_location.is_some() {
+                            return Err(ConfigurationError::new("recovery_required"));
+                        }
                         decode(&resource, None)?;
                         report.code = Some("defaults".into());
                         return Ok(None);
@@ -662,13 +679,10 @@ impl ConfigurationOwner {
                 Err(_) => {
                     report.status = "blocked".into();
                     if report.recovery_location.is_none() {
-                        report.recovery_location = Self::migration_recovery(&report.resource)
-                            .and_then(|(selector, location)| {
-                                self.storage
-                                    .has_legacy_recovery(selector)
-                                    .unwrap_or(false)
-                                    .then_some(location)
-                            });
+                        report.recovery_location = self
+                            .observed_recovery_location(&report.resource)
+                            .ok()
+                            .flatten();
                     }
                     report.code = Some(
                         if report.recovery_location.is_some() {
@@ -1764,6 +1778,49 @@ mod tests {
             assert!(with_copy.generation.is_none());
             assert_eq!(std::fs::read(authority).unwrap(), b"{broken");
             assert_eq!(std::fs::read(recovery).unwrap(), original);
+        }
+    }
+
+    #[test]
+    fn absent_authority_with_orphan_recovery_blocks_only_preparation() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let owner = ConfigurationOwner::open(&root).unwrap();
+        for (resource, authority_path, recovery_path, original) in [
+            (
+                ConfigurationResource::RuntimeSettings,
+                "config/settings.json",
+                "config/settings.legacy-recovery.json",
+                serde_json::to_vec(&legacy_fixture()).unwrap(),
+            ),
+            (
+                ConfigurationResource::AircraftBindings {
+                    resource_key: "F-14".into(),
+                },
+                "aircraft/F-14/ptt-bindings.json",
+                "aircraft/F-14/ptt-bindings.legacy-recovery.json",
+                b"{}".to_vec(),
+            ),
+        ] {
+            let recovery = root.join(recovery_path);
+            std::fs::create_dir_all(recovery.parent().unwrap()).unwrap();
+            for bytes in [original.as_slice(), b"{broken"] {
+                std::fs::write(&recovery, bytes).unwrap();
+                let item = owner
+                    .prepare_migration()
+                    .resources
+                    .into_iter()
+                    .find(|item| item.resource == resource)
+                    .unwrap();
+                assert_eq!(item.status, "blocked");
+                assert_eq!(item.code.as_deref(), Some("recovery_required"));
+                assert_eq!(item.recovery_location.as_deref(), Some(recovery_path));
+                assert!(item.revision.is_none());
+                assert!(owner.read(resource.clone()).unwrap().defaults);
+                assert!(read_persisted_settings(&root).unwrap().1);
+                assert!(!root.join(authority_path).exists());
+                assert_eq!(std::fs::read(&recovery).unwrap(), bytes);
+            }
         }
     }
 
