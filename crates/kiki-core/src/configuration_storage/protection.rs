@@ -11,8 +11,52 @@ pub(super) fn validate_namespace(root: &Path) -> Result<(), StorageError> {
     Ok(())
 }
 
+/// Validate the original path, including existing ancestors of a missing root.
+pub(super) fn validate_inspection_ancestry(root: &Path) -> Result<(), StorageError> {
+    use std::path::{Component, PathBuf};
+    let mut path = PathBuf::new();
+    let mut missing = false;
+    for component in root.components() {
+        match component {
+            Component::Prefix(prefix) => {
+                path.push(prefix.as_os_str());
+                continue;
+            }
+            Component::RootDir => path.push(component.as_os_str()),
+            Component::CurDir => continue,
+            Component::ParentDir => {
+                if missing || !path.pop() {
+                    return Err(StorageError::UnsafePath);
+                }
+                continue;
+            }
+            Component::Normal(part) => path.push(part),
+        }
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if !meta.is_dir() || meta.file_type().is_symlink() => {
+                return Err(StorageError::UnsafePath)
+            }
+            Ok(_) => platform::validate(&path, false, true)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing = true,
+            Err(e) => return Err(StorageError::Io(e)),
+        }
+    }
+    if !missing {
+        platform::validate(&path, true, true)?;
+    }
+    Ok(())
+}
+
 pub(super) fn validate_existing(path: &Path) -> Result<(), StorageError> {
     platform::validate(path, true, false)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn validate_private_recovery(
+    path: &Path,
+    metadata: &std::fs::Metadata,
+) -> Result<(), StorageError> {
+    platform::validate_acl(path, metadata, true)
 }
 
 #[cfg(unix)]
@@ -36,12 +80,16 @@ mod platform {
             return Err(StorageError::UnsafePath);
         }
         #[cfg(target_os = "macos")]
-        validate_acl(path, &metadata)?;
+        validate_acl(path, &metadata, false)?;
         Ok(())
     }
 
     #[cfg(target_os = "macos")]
-    fn validate_acl(path: &Path, expected: &fs::Metadata) -> Result<(), StorageError> {
+    pub(super) fn validate_acl(
+        path: &Path,
+        expected: &fs::Metadata,
+        private_recovery: bool,
+    ) -> Result<(), StorageError> {
         use std::{
             ffi::{c_char, c_int, c_void, CString},
             os::unix::ffi::OsStrExt,
@@ -202,10 +250,12 @@ mod platform {
                 if inherits_to_file < 0 {
                     return Err(StorageError::UnsafePath);
                 }
-                if mask & MUTATE != 0 || (inherits_to_file == 1 && mask & (1 << 1) != 0) {
+                if mask & MUTATE != 0
+                    || ((inherits_to_file == 1 || private_recovery) && mask & (1 << 1) != 0)
+                {
                     // Qualifiers and membership identities are native UUIDs.
                     // Only this process user and root are trusted mutation or
-                    // inherited secret-read principals; never infer group safety.
+                    // private recovery and inherited secret-read principals.
                     // SAFETY: live entry yields a uniquely allocated UUID copy.
                     let qualifier = Acl(unsafe { acl_get_qualifier(entry) });
                     if qualifier.0.is_null() {

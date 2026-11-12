@@ -23,9 +23,10 @@ The crate is intentionally a toolbox rather than a single runtime subsystem. Cra
 configuration-root ownership and uses the runtime owner without starting DCS.
 It rejects a live owner, stale/invalid resource or failed persistence. A plain
 `config set` requires the live Integration adapter; until that binding is present
-it reports unavailable and never falls back to direct writes. `config get/list`
-show secret presence only, not values or masked fragments. See
-[configuration semantics](../../docs/specs/application-roles-and-lifecycle.md#app-02--one-configuration-authority)
+it reports unavailable and never falls back to direct writes.
+
+See the [CLI configuration guide](../../docs/tools/kiki-cli-configuration.md)
+for persisted inspection and [configuration semantics](../../docs/specs/application-roles-and-lifecycle.md#app-02--one-configuration-authority)
 for application/restart results and aircraft-format downgrade limits. The CLI
 prints saved status separately from application/restart state.
 `cargo test -p kiki-tools --test configuration_owner` exercises the actual CLI
