@@ -1937,15 +1937,17 @@ mod tests {
         );
     }
 
-    #[test]
-    fn startup_aircraft_seeds_from_current_global_settings() {
+    fn save_startup_aircraft_fixture(
+        wiring: &RuntimeWiring,
+        display_name: String,
+    ) -> (
+        Box<crate::settings::Settings>,
+        crate::configuration::ConfigurationCommit,
+    ) {
         use crate::configuration::{
-            ConfigurationApplication as A, ConfigurationDocument as D, ConfigurationResource as R,
-            ConfigurationUpdate,
+            ConfigurationDocument as D, ConfigurationResource as R, ConfigurationUpdate,
         };
 
-        let rt = test_runtime();
-        let wiring = event_bus_test_wiring(&rt);
         let owner = &wiring.configuration_owner;
         let ptt = wiring.ptt_handler.clone();
         let mixer = wiring.audio_mixer.clone();
@@ -1967,7 +1969,7 @@ mod tests {
                 device_uuid: None,
                 device_name: "HOTAS".into(),
                 button_code: 6,
-                display_name: "PTT".into(),
+                display_name,
             },
         );
         let global = owner.update(ConfigurationUpdate {
@@ -1975,6 +1977,21 @@ mod tests {
             expected_revision: initial.revision,
             document: D::RuntimeSettings(settings.clone()),
         });
+        (settings, global)
+    }
+
+    #[test]
+    fn startup_aircraft_seeds_from_current_global_settings() {
+        use crate::configuration::{
+            ConfigurationApplication as A, ConfigurationDocument as D, ConfigurationResource as R,
+            ConfigurationUpdate,
+        };
+
+        let rt = test_runtime();
+        let wiring = event_bus_test_wiring(&rt);
+        let owner = &wiring.configuration_owner;
+        let ptt = &wiring.ptt_handler;
+        let (mut settings, global) = save_startup_aircraft_fixture(&wiring, "PTT".into());
         assert_eq!(global.status, "committed");
         wiring.restore_settings();
         assert!(ptt.get_bindings().is_empty());
@@ -2018,6 +2035,57 @@ mod tests {
             ptt.get_binding(PttTxSlot::TX1).unwrap().button.button_code,
             6
         );
+    }
+
+    #[test]
+    fn startup_aircraft_rejected_seed_retains_usable_global_bindings() {
+        use crate::configuration::{
+            ConfigurationDocument as D, ConfigurationResource as R, ConfigurationUpdate,
+        };
+
+        let rt = test_runtime();
+        let wiring = event_bus_test_wiring(&rt);
+        let owner = &wiring.configuration_owner;
+        let ptt = &wiring.ptt_handler;
+        let display_name = "x".repeat(257);
+        let (mut settings, global) = save_startup_aircraft_fixture(&wiring, display_name.clone());
+        assert_eq!(global.status, "committed");
+        wiring.restore_settings();
+
+        let aircraft = R::AircraftBindings {
+            resource_key: "F-14".into(),
+        };
+        let failure = owner.activate_startup_aircraft_ptt("F-14").unwrap_err();
+        assert_eq!(failure.code, "invalid_request");
+        assert!(owner.read(aircraft.clone()).unwrap().defaults);
+        assert!(!owner
+            .application_state()
+            .iter()
+            .any(|entry| entry.resource == aircraft));
+        let binding = ptt
+            .get_binding(PttTxSlot::TX1)
+            .expect("temporary global binding");
+        assert_eq!(binding.display_name, display_name);
+        assert_eq!(binding.button.button_code, 6);
+
+        ptt.simulate_press(PttTxSlot::TX1).unwrap();
+        settings
+            .ptt
+            .bindings
+            .get_mut(&PttTxSlot::TX1)
+            .unwrap()
+            .button_code = 7;
+        let changed = owner.update(ConfigurationUpdate {
+            resource: R::RuntimeSettings,
+            expected_revision: global.revision.unwrap(),
+            document: D::RuntimeSettings(settings),
+        });
+        assert_eq!(changed.status, "committed");
+        let failure = owner.activate_startup_aircraft_ptt("F-14").unwrap_err();
+        assert_eq!(failure.code, "invalid_request");
+        let during_transmission = ptt.get_binding(PttTxSlot::TX1).unwrap();
+        assert_eq!(during_transmission.button, binding.button);
+        assert_eq!(during_transmission.display_name, binding.display_name);
     }
 
     #[test]

@@ -1036,11 +1036,24 @@ impl ConfigurationOwner {
             let ConfigurationDocument::RuntimeSettings(settings) = global.document else {
                 unreachable!("runtime settings resource has a settings document");
             };
+            let document = ConfigurationDocument::AircraftBindings(settings.ptt.bindings);
+            if let Err(error) = validate(&resource, &document, None) {
+                // Preserve usable global bindings without publishing an aircraft revision.
+                let _application_order = self.application_order.lock();
+                let handler = self.handler.read().clone();
+                let application = handler
+                    .map(|apply| summarize(&apply(&resource, &document, &["bindings".into()])))
+                    .unwrap_or(ConfigurationApplication::RestartRequired);
+                log::warn!(
+                    "[PTT] Startup aircraft seed rejected. Temporary binding application: {application:?}"
+                );
+                return Err(error);
+            }
             self.commit(
                 &ConfigurationUpdate {
                     resource: resource.clone(),
                     expected_revision: aircraft.revision,
-                    document: ConfigurationDocument::AircraftBindings(settings.ptt.bindings),
+                    document,
                 },
                 None,
                 false,

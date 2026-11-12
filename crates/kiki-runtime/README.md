@@ -38,8 +38,10 @@ alternative production mutation APIs.
 
 Automatic PTT context activation reobserves the resource inside owner admission
 and shares commit application ordering; a detached load never overwrites a newer
-applied revision. Aircraft initialization must commit before activation. Activating
-missing global defaults does not write them and reports persistence as unattempted.
+applied revision. A persisted aircraft document must commit before activation.
+For the startup exception when aircraft validation rejects a seed, see the
+[settings behavior specification](../../docs/specs/application-roles-and-lifecycle.md#settings-implementation-and-recovery).
+Activating missing global defaults does not write them and reports persistence as unattempted.
 Physical press admission and binding replacement share the PTT lock; release uses
 the admitted button identity.
 
