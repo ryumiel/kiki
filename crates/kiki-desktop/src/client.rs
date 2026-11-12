@@ -136,6 +136,10 @@ pub struct ClientState {
 }
 
 impl ClientState {
+    pub(crate) async fn retire_stale(&self, gate: &crate::client_state::DocumentGate) {
+        self.observation.retire_stale(gate).await;
+    }
+
     pub fn unavailable(endpoint: String) -> Self {
         #[cfg(target_os = "ios")]
         let configured =
@@ -555,35 +559,42 @@ pub fn get_client_snapshot(state: State<'_, ClientState>) -> ClientSnapshot {
 }
 #[tauri::command]
 pub async fn subscribe_native_state(
-    window: tauri::WebviewWindow,
+    window: tauri::Webview,
     state: State<'_, ClientState>,
+    gate: State<'_, crate::client_state::DocumentGate>,
+    document_id: Option<String>,
 ) -> Result<NativeStateSubscription, DesktopCommandError> {
-    state.observation.subscribe(window).await
+    state
+        .observation
+        .subscribe(window, &gate, document_id)
+        .await
 }
 
 #[tauri::command]
 pub async fn read_native_state(
-    window: tauri::WebviewWindow,
+    window: tauri::Webview,
     state: State<'_, ClientState>,
+    gate: State<'_, crate::client_state::DocumentGate>,
+    document_id: Option<String>,
     subscription_id: String,
 ) -> Result<NativeStateEnvelope, DesktopCommandError> {
     state
         .observation
-        .read(window.label(), &subscription_id)
+        .read(window.label(), &gate, document_id, &subscription_id)
         .await
 }
 
 #[tauri::command]
 pub async fn unsubscribe_native_state(
-    window: tauri::WebviewWindow,
+    window: tauri::Webview,
     state: State<'_, ClientState>,
+    document_id: Option<String>,
     subscription_id: String,
 ) -> Result<(), DesktopCommandError> {
     state
         .observation
-        .unsubscribe(window.label(), &subscription_id)
-        .await;
-    Ok(())
+        .unsubscribe(window.label(), document_id, &subscription_id)
+        .await
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]

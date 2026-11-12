@@ -669,6 +669,9 @@ fn main() {
     let _rt_guard = rt.enter();
 
     let app = tauri::Builder::default()
+        .manage(client_state::DocumentGate::default())
+        .on_page_load(client_state::page_load)
+        .on_window_event(client_state::window_event)
         .plugin(tauri_plugin_opener::init())
         .manage(bootstrap)
         .setup(move |app| {

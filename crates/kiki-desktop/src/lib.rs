@@ -23,6 +23,9 @@ mod native_media;
 #[tauri::mobile_entry_point]
 pub fn run() {
     tauri::Builder::default()
+        .manage(client_state::DocumentGate::default())
+        .on_page_load(client_state::page_load)
+        .on_window_event(client_state::window_event)
         .setup(|app| {
             use tauri::Manager;
             let path = app.path().app_config_dir()?.join("rio-endpoint.txt");
