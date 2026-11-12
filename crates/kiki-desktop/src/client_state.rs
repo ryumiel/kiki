@@ -633,6 +633,14 @@ mod tests {
         old.task.abort();
         let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
+        // Dropping this sender releases the relay even if an assertion panics.
+        struct Release(Option<std::sync::mpsc::Sender<()>>);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                self.0.take();
+            }
+        }
+        let mut release = Release(Some(release_tx));
         struct HeldDrop {
             entered: Option<tokio::sync::oneshot::Sender<()>>,
             release: std::sync::mpsc::Receiver<()>,
@@ -654,18 +662,28 @@ mod tests {
             std::future::pending::<()>().await;
         });
         *observation.subscription.lock().await = Some(old);
-        ready_rx.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), ready_rx)
+            .await
+            .expect("A relay did not start")
+            .unwrap();
         gate.advance(true, false);
         let b_admission =
             observation.admit_verified(&gate, 2, b, || admission_fixture(&source, 2, b, "b"));
         tokio::pin!(b_admission);
-        tokio::select! {
-            result = &mut b_admission => panic!("B admitted before relay joined: {}", result.is_ok()),
-            result = entered_rx => result.unwrap(),
-        }
+        tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::select! {
+                result = &mut b_admission => panic!("B admitted before relay joined: {}", result.is_ok()),
+                result = entered_rx => result.unwrap(),
+            }
+        }).await.expect("A relay was not aborted for retirement");
         gate.advance(true, false);
-        release_tx.send(()).unwrap();
-        assert!(b_admission.await.is_err());
+        release.0.take().unwrap().send(()).unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), &mut b_admission)
+                .await
+                .expect("B admission did not finish after relay release")
+                .is_err()
+        );
         assert!(gate.state.lock().nonce.is_none());
         assert!(observation.subscription.lock().await.is_none());
         observation
@@ -691,21 +709,28 @@ mod tests {
         let a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         gate.advance(true, false);
         *observation.subscription.lock().await = Some(fake_subscription(&source, &gate, a, "a"));
-        let make = |epoch| admission_fixture(&source, epoch, a, "new");
+        let b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        gate.advance(true, false);
+        let make_b = |epoch| admission_fixture(&source, epoch, b, "new");
         assert!(observation
-            .verify_and_admit(&gate, a, |_| Err(()), make)
+            .verify_and_admit(&gate, b, |_| Err(()), make_b)
             .await
             .is_err());
+        assert!(gate.state.lock().nonce.is_none());
+        assert_eq!(
+            observation.subscription.lock().await.as_ref().unwrap().id,
+            "a"
+        );
         let late = Mutex::new(None);
         assert!(observation
             .verify_and_admit(
                 &gate,
-                a,
+                b,
                 |tx| {
                     *late.lock() = Some(tx);
                     Ok(())
                 },
-                make
+                make_b
             )
             .await
             .is_err());
@@ -713,25 +738,35 @@ mod tests {
             .lock()
             .take()
             .unwrap()
-            .send(format!("\"{a}\""))
+            .send(format!("\"{b}\""))
             .is_err());
-        assert!(observation
-            .verify_and_admit(
-                &gate,
-                a,
-                |tx| {
-                    tx.send("\"wrong\"".into()).unwrap();
-                    Ok(())
-                },
-                make
-            )
-            .await
-            .is_err());
-        assert_eq!(gate.state.lock().nonce.as_deref(), Some(a));
+        assert!(gate.state.lock().nonce.is_none());
         assert_eq!(
             observation.subscription.lock().await.as_ref().unwrap().id,
             "a"
         );
+        assert!(observation
+            .verify_and_admit(
+                &gate,
+                b,
+                |tx| {
+                    tx.send("\"wrong\"".into()).unwrap();
+                    Ok(())
+                },
+                make_b
+            )
+            .await
+            .is_err());
+        assert!(gate.state.lock().nonce.is_none());
+        assert_eq!(
+            observation.subscription.lock().await.as_ref().unwrap().id,
+            "a"
+        );
+        // Begin a new held verification in A, then commit B before its result.
+        observation.retire_stale(&gate).await;
+        gate.advance(true, false);
+        *observation.subscription.lock().await = Some(fake_subscription(&source, &gate, a, "a"));
+        let make = |epoch| admission_fixture(&source, epoch, a, "new");
         let (captured_tx, captured_rx) = tokio::sync::oneshot::channel();
         let held = observation.verify_and_admit(
             &gate,
