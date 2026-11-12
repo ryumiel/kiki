@@ -67,6 +67,7 @@ pub(crate) struct MockAudioSource {
     running: AtomicBool,
     active: AtomicBool,
     start_should_fail: AtomicBool,
+    before_start: ParkingMutex<Option<Box<dyn FnOnce() + Send>>>,
     pub(crate) start_error_msg: ParkingMutex<String>,
     #[allow(dead_code)]
     chunk_tx: mpsc::Sender<Vec<i16>>,
@@ -86,6 +87,7 @@ impl MockAudioSource {
             running: AtomicBool::new(false),
             active: AtomicBool::new(false),
             start_should_fail: AtomicBool::new(false),
+            before_start: ParkingMutex::new(None),
             start_error_msg: ParkingMutex::new("mock audio start failed".to_string()),
             chunk_tx,
             chunk_rx: std::sync::Mutex::new(Some(chunk_rx)),
@@ -95,6 +97,10 @@ impl MockAudioSource {
             preroll_samples: ParkingMutex::new(vec![]),
         });
         (mock, sender)
+    }
+
+    pub(crate) fn set_before_start(&self, before_start: impl FnOnce() + Send + 'static) {
+        *self.before_start.lock() = Some(Box::new(before_start));
     }
 
     pub(crate) fn set_start_should_fail(&self, fail: bool) {
@@ -109,6 +115,10 @@ impl MockAudioSource {
 
 impl AudioSource for MockAudioSource {
     fn start(&self, _device: Option<String>) -> Result<(), RuntimeError> {
+        let before_start = self.before_start.lock().take();
+        if let Some(before_start) = before_start {
+            before_start();
+        }
         if self.start_should_fail.load(Ordering::SeqCst) {
             let msg = self.start_error_msg.lock().clone();
             return Err(AudioError::Config(msg).into());

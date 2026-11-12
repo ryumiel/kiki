@@ -1,5 +1,4 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::Stream;
 use parking_lot::Mutex;
 use ringbuf::traits::{Consumer, Producer, RingBuffer, Split};
 use ringbuf::HeapRb;
@@ -14,6 +13,8 @@ use std::thread;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+use super::{release_native_stream, NativeStream};
+use crate::application::HeadlessAdmission;
 use crate::{AudioError, RuntimeError};
 
 pub const CHUNK_SAMPLES: usize = 480;
@@ -445,7 +446,9 @@ pub struct AudioCaptureStatus {
 }
 
 pub struct AudioCapture {
-    stream: Mutex<Option<Stream>>,
+    operation: Mutex<()>,
+    admission: Option<HeadlessAdmission>,
+    stream: Mutex<Option<Box<dyn NativeStream>>>,
     ring_buffer: Arc<Mutex<HeapRb<i16>>>,
     ptt_active: Arc<AtomicBool>,
     rms_level: Arc<AtomicU32>,
@@ -478,6 +481,8 @@ pub struct AudioCapture {
     flush_accumulators: Arc<AtomicBool>,
     drain_stop: Arc<AtomicBool>,
     drain_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    drain_join_failed: AtomicBool,
+    stream_release_failed: AtomicBool,
 }
 
 #[allow(clippy::new_without_default)]
@@ -486,6 +491,8 @@ impl AudioCapture {
         let (chunk_tx, chunk_rx) = mpsc::channel(100);
         let (chunk_tx_16k, chunk_rx_16k) = mpsc::channel(100);
         Self {
+            operation: Mutex::new(()),
+            admission: None,
             stream: Mutex::new(None),
             ring_buffer: Arc::new(Mutex::new(HeapRb::new(PREROLL_SAMPLES))),
             ptt_active: Arc::new(AtomicBool::new(false)),
@@ -505,12 +512,49 @@ impl AudioCapture {
             flush_accumulators: Arc::new(AtomicBool::new(false)),
             drain_stop: Arc::new(AtomicBool::new(false)),
             drain_thread: Mutex::new(None),
+            drain_join_failed: AtomicBool::new(false),
+            stream_release_failed: AtomicBool::new(false),
         }
     }
 
-    pub fn start(&self, device_name: Option<String>) -> Result<(), RuntimeError> {
-        self.stop();
+    pub(crate) fn with_admission(admission: HeadlessAdmission) -> Self {
+        let mut capture = Self::new();
+        capture.admission = Some(admission);
+        capture
+    }
 
+    fn check_admission(&self) -> Result<(), RuntimeError> {
+        if self
+            .admission
+            .as_ref()
+            .is_some_and(|admission| !admission.allows_work())
+        {
+            return Err(AudioError::Hardware("capture admission closed".into()).into());
+        }
+        Ok(())
+    }
+
+    pub fn start(&self, device_name: Option<String>) -> Result<(), RuntimeError> {
+        self.restart_with(|| self.start_device(device_name))
+    }
+
+    fn restart_with(
+        &self,
+        acquire: impl FnOnce() -> Result<(), RuntimeError>,
+    ) -> Result<(), RuntimeError> {
+        let _operation = self.operation.lock();
+        self.check_admission()?;
+        if !self.stop_locked() {
+            if self.admission.is_some() || self.stream_release_failed.load(Ordering::Acquire) {
+                return Err(AudioError::Hardware("capture cleanup failed".into()).into());
+            }
+            // An unfenced capture can retry after a terminated drain is joined.
+            self.drain_join_failed.store(false, Ordering::Release);
+        }
+        acquire()
+    }
+
+    fn start_device(&self, device_name: Option<String>) -> Result<(), RuntimeError> {
         let host = cpal::default_host();
         let device = if let Some(ref name) = device_name {
             host.input_devices()
@@ -532,12 +576,39 @@ impl AudioCapture {
         let device_rate = supported_config.sample_rate();
         let device_channels = supported_config.channels();
 
+        let config: cpal::StreamConfig = supported_config.into();
+        self.acquire_stream(
+            device_rate,
+            device_channels,
+            |mut samples, error| {
+                device
+                    .build_input_stream(&config, move |data, _| samples(data), error, None)
+                    .map_err(|error| AudioError::Hardware(error.to_string()))
+            },
+            |stream| {
+                stream
+                    .play()
+                    .map_err(|error| AudioError::Hardware(error.to_string()).into())
+            },
+        )?;
+        *self.current_device.lock() = actual_device_name;
+        Ok(())
+    }
+
+    fn acquire_stream<S: NativeStream>(
+        &self,
+        device_rate: u32,
+        device_channels: u16,
+        build: impl FnOnce(
+            Box<dyn FnMut(&[f32]) + Send>,
+            Box<dyn FnMut(cpal::StreamError) + Send>,
+        ) -> Result<S, AudioError>,
+        play: impl FnOnce(&S) -> Result<(), RuntimeError>,
+    ) -> Result<(), RuntimeError> {
         let resampler = AudioResampler::new(device_rate, device_channels, TARGET_SAMPLE_RATE)
             .map_err(|error| AudioError::Config(error.to_string()))?;
         let resampler_16k = AudioResampler::new(device_rate, device_channels, 16000)
             .map_err(|error| AudioError::Config(error.to_string()))?;
-
-        let config: cpal::StreamConfig = supported_config.clone().into();
 
         let ring_buffer = self.ring_buffer.clone();
         let ptt_active = self.ptt_active.clone();
@@ -683,7 +754,7 @@ impl AudioCapture {
             Ok(handle) => Arc::new(handle),
             Err(error) => {
                 self.drain_stop.store(true, Ordering::Release);
-                let _ = drain_handle.join();
+                self.join_drain(drain_handle);
                 return Err(AudioError::Hardware(format!(
                     "failed to receive audio drain thread handle: {error}"
                 ))
@@ -693,87 +764,132 @@ impl AudioCapture {
 
         *self.drain_thread.lock() = Some(drain_handle);
 
-        let cleanup_drain_thread = || {
-            self.drain_stop.store(true, Ordering::Release);
-            if let Some(handle) = self.drain_thread.lock().take() {
-                let _ = handle.join();
-            }
-        };
+        if let Err(error) = self.check_admission() {
+            self.stop_drain();
+            return Err(error);
+        }
+        // Some CPAL backends start callbacks during stream construction.
+        let active = Arc::new(AtomicBool::new(self.admission.is_none()));
+        let callback_active = active.clone();
+        let stream = build(
+            Box::new(move |data: &[f32]| {
+                if !callback_active.load(Ordering::Acquire) {
+                    return;
+                }
+                // Defense-in-depth: the current callback body cannot panic (pure
+                // arithmetic, lock-free SPSC push, thread::unpark), but catch_unwind
+                // protects against future modifications that might introduce panics.
+                // AssertUnwindSafe is safe here: captured state is atomics and a
+                // sole-owner SPSC producer — no shared mutable state can be observed
+                // in an inconsistent state after partial unwind.
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    // Zero mutex acquisitions on the hot audio thread.
+                    let rms = compute_rms(data);
+                    rms_level.store(rms.to_bits(), Ordering::Relaxed);
 
-        let stream = device
-            .build_input_stream(
-                &config,
-                move |data: &[f32], _: &cpal::InputCallbackInfo| {
-                    // Defense-in-depth: the current callback body cannot panic (pure
-                    // arithmetic, lock-free SPSC push, thread::unpark), but catch_unwind
-                    // protects against future modifications that might introduce panics.
-                    // AssertUnwindSafe is safe here: captured state is atomics and a
-                    // sole-owner SPSC producer — no shared mutable state can be observed
-                    // in an inconsistent state after partial unwind.
-                    let result = catch_unwind(AssertUnwindSafe(|| {
-                        // Zero mutex acquisitions on the hot audio thread.
-                        let rms = compute_rms(data);
-                        rms_level.store(rms.to_bits(), Ordering::Relaxed);
-
-                        for &sample in data {
-                            if raw_producer.try_push(sample).is_err() {
-                                spsc_drop_counter.fetch_add(1, Ordering::Relaxed);
-                            }
-                        }
-
-                        // Wake the drain thread immediately so it processes the new
-                        // samples without waiting for the park_timeout to expire.
-                        // Thread::unpark() is lock-free and a no-op if not parked.
-                        drain_thread_handle.unpark();
-                    }));
-                    if let Err(panic_info) = result {
-                        // Only record/log the first panic to avoid repeated
-                        // allocations and logging on the real-time audio thread.
-                        // Write message before flag so observers never see
-                        // error_flag=true with a stale/missing last_error.
-                        if !cb_error_flag.load(Ordering::Acquire) {
-                            let msg = if let Some(s) = panic_info.downcast_ref::<&str>() {
-                                format!("capture callback panic: {s}")
-                            } else if let Some(s) = panic_info.downcast_ref::<String>() {
-                                format!("capture callback panic: {s}")
-                            } else {
-                                "capture callback panic (non-string payload)".to_string()
-                            };
-                            log::error!("[audio] {msg}");
-                            *cb_last_error.lock() = Some(msg);
-                            cb_error_flag.store(true, Ordering::Release);
+                    for &sample in data {
+                        if raw_producer.try_push(sample).is_err() {
+                            spsc_drop_counter.fetch_add(1, Ordering::Relaxed);
                         }
                     }
-                },
-                move |err| {
-                    log::error!("[audio] input stream error: {}", err);
-                    *last_error.lock() = Some(err.to_string());
-                    error_flag.store(true, Ordering::Release);
-                },
-                None,
-            )
-            .map_err(|error| {
-                cleanup_drain_thread();
-                AudioError::Hardware(error.to_string())
-            })?;
 
-        stream.play().map_err(|error| {
-            cleanup_drain_thread();
-            AudioError::Hardware(error.to_string())
-        })?;
-        *self.stream.lock() = Some(stream);
-        *self.current_device.lock() = actual_device_name;
-
+                    // Wake the drain thread immediately so it processes the new
+                    // samples without waiting for the park_timeout to expire.
+                    // Thread::unpark() is lock-free and a no-op if not parked.
+                    drain_thread_handle.unpark();
+                }));
+                if let Err(panic_info) = result {
+                    // Only record/log the first panic to avoid repeated
+                    // allocations and logging on the real-time audio thread.
+                    // Write message before flag so observers never see
+                    // error_flag=true with a stale/missing last_error.
+                    if !cb_error_flag.load(Ordering::Acquire) {
+                        let msg = if let Some(s) = panic_info.downcast_ref::<&str>() {
+                            format!("capture callback panic: {s}")
+                        } else if let Some(s) = panic_info.downcast_ref::<String>() {
+                            format!("capture callback panic: {s}")
+                        } else {
+                            "capture callback panic (non-string payload)".to_string()
+                        };
+                        log::error!("[audio] {msg}");
+                        *cb_last_error.lock() = Some(msg);
+                        cb_error_flag.store(true, Ordering::Release);
+                    }
+                }
+            }),
+            Box::new(move |err| {
+                log::error!("[audio] input stream error: {}", err);
+                *last_error.lock() = Some(err.to_string());
+                error_flag.store(true, Ordering::Release);
+            }),
+        )
+        .inspect_err(|_| self.stop_drain())?;
+        let stream = self.finish_acquisition(stream, &active, play)?;
+        *self.stream.lock() = Some(Box::new(stream));
         Ok(())
     }
 
-    pub fn stop(&self) {
-        *self.stream.lock() = None;
-        // Signal drain thread to exit, then join it to avoid thread leaks.
-        self.drain_stop.store(true, Ordering::Release);
-        if let Some(handle) = self.drain_thread.lock().take() {
-            let _ = handle.join();
+    fn finish_acquisition<S: NativeStream>(
+        &self,
+        stream: S,
+        active: &AtomicBool,
+        play: impl FnOnce(&S) -> Result<(), RuntimeError>,
+    ) -> Result<S, RuntimeError> {
+        let activated = self.check_admission().and_then(|()| play(&stream));
+        let activated = activated.and_then(|()| {
+            if self
+                .admission
+                .as_ref()
+                .is_some_and(|admission| !admission.admit_audio_callback(active, false))
+            {
+                return Err(AudioError::Hardware("capture admission closed".into()).into());
+            }
+            Ok(())
+        });
+        if let Err(error) = activated {
+            self.release_stream_and_drain(Some(Box::new(stream)));
+            return Err(error);
         }
+        Ok(stream)
+    }
+
+    pub fn stop(&self) {
+        if !self.stop_confirmed() {
+            log::error!("[audio] capture cleanup failed");
+        }
+    }
+
+    pub(crate) fn stop_confirmed(&self) -> bool {
+        let _operation = self.operation.lock();
+        self.stop_locked()
+    }
+
+    fn join_drain(&self, handle: thread::JoinHandle<()>) {
+        handle.thread().unpark();
+        if handle.join().is_err() {
+            self.drain_join_failed.store(true, Ordering::Release);
+        }
+    }
+
+    fn stop_drain(&self) {
+        self.drain_stop.store(true, Ordering::Release);
+        let handle = self.drain_thread.lock().take();
+        if let Some(handle) = handle {
+            self.join_drain(handle);
+        }
+    }
+
+    fn release_stream_and_drain(&self, stream: Option<Box<dyn NativeStream>>) {
+        self.drain_stop.store(true, Ordering::Release);
+        if !release_native_stream(stream, self.admission.is_some()) {
+            self.stream_release_failed.store(true, Ordering::Release);
+        }
+        self.stop_drain();
+    }
+
+    fn stop_locked(&self) -> bool {
+        let stream = self.stream.lock().take();
+        self.release_stream_and_drain(stream);
         *self.current_device.lock() = None;
         self.ptt_active.store(false, Ordering::Release);
         self.flush_accumulators.store(false, Ordering::Release);
@@ -786,6 +902,8 @@ impl AudioCapture {
         self.error_flag.store(false, Ordering::Release);
         *self.last_error.lock() = None;
         self.rms_level.store(0.0f32.to_bits(), Ordering::Relaxed);
+        !self.drain_join_failed.load(Ordering::Acquire)
+            && !self.stream_release_failed.load(Ordering::Acquire)
     }
 
     pub fn is_running(&self) -> bool {
@@ -1008,6 +1126,197 @@ impl Drop for AudioCapture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct TestStream(Arc<AtomicBool>);
+
+    impl NativeStream for TestStream {}
+
+    impl Drop for TestStream {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    #[tokio::test]
+    async fn capture_retired_during_stream_construction_discards_samples_and_joins_drain() {
+        let (admission, quit) = HeadlessAdmission::ready_for_test();
+        let capture = AudioCapture::with_admission(admission);
+        let (entered, constructing) = std::sync::mpsc::sync_channel(0);
+        let (release, resume) = std::sync::mpsc::sync_channel(0);
+        thread::scope(|scope| {
+            let acquire = scope.spawn(move || {
+                let released = Arc::new(AtomicBool::new(false));
+                let result = capture.acquire_stream(
+                    24_000,
+                    1,
+                    |mut samples, _| {
+                        entered.send(()).unwrap();
+                        resume.recv().unwrap();
+                        samples(&[1.0; CHUNK_SAMPLES]);
+                        Ok(TestStream(released.clone()))
+                    },
+                    |_| panic!("retired capture attempted play"),
+                );
+                assert!(result.is_err());
+                assert!(released.load(Ordering::Acquire));
+                assert!(!capture.is_running());
+                assert_eq!(capture.get_rms_level(), 0.0);
+                assert!(capture.drain_thread.lock().is_none());
+            });
+            constructing.recv().unwrap();
+            quit();
+            release.send(()).unwrap();
+            acquire.join().unwrap();
+        });
+    }
+
+    #[tokio::test]
+    async fn capture_admitted_stream_enables_samples_and_stops_its_drain() {
+        let (admission, _quit) = HeadlessAdmission::ready_for_test();
+        let capture = AudioCapture::with_admission(admission);
+        let released = Arc::new(AtomicBool::new(false));
+        let mut callback = None;
+        capture
+            .acquire_stream(
+                24_000,
+                1,
+                |samples, _| {
+                    callback = Some(samples);
+                    Ok(TestStream(released.clone()))
+                },
+                |_| Ok(()),
+            )
+            .unwrap();
+        callback.as_mut().unwrap()(&[1.0; CHUNK_SAMPLES]);
+        assert_eq!(capture.get_rms_level(), 1.0);
+        assert!(capture.is_running());
+        assert!(!released.load(Ordering::Acquire));
+        assert!(capture.stop_confirmed());
+        assert!(released.load(Ordering::Acquire));
+        assert!(capture.drain_thread.lock().is_none());
+    }
+
+    #[tokio::test]
+    async fn capture_retirement_during_play_rejects_activation() {
+        let (admission, quit) = HeadlessAdmission::ready_for_test();
+        let capture = AudioCapture::with_admission(admission);
+        let active = AtomicBool::new(false);
+        let released = Arc::new(AtomicBool::new(false));
+        assert!(capture
+            .finish_acquisition(TestStream(released.clone()), &active, |_| {
+                quit();
+                Ok(())
+            })
+            .is_err());
+        assert!(!active.load(Ordering::Acquire));
+        assert!(released.load(Ordering::Acquire));
+    }
+
+    struct FailingStream;
+
+    impl NativeStream for FailingStream {}
+
+    impl Drop for FailingStream {
+        fn drop(&mut self) {
+            panic!("native capture stop fixture");
+        }
+    }
+
+    #[tokio::test]
+    async fn capture_late_stream_panic_reports_failure_and_joins_drain() {
+        let (admission, quit) = HeadlessAdmission::ready_for_test();
+        let capture = AudioCapture::with_admission(admission);
+        let result = capture.acquire_stream(
+            24_000,
+            1,
+            |_, _| {
+                quit();
+                Ok(FailingStream)
+            },
+            |_| panic!("retired capture attempted play"),
+        );
+        assert!(result.is_err());
+        assert!(capture.drain_thread.lock().is_none());
+        assert!(!capture.stop_confirmed());
+    }
+
+    #[tokio::test]
+    async fn late_capture_native_stop_failure_still_releases_stream_and_joins_drain() {
+        struct UnconfirmedStream {
+            _stream: TestStream,
+        }
+
+        impl NativeStream for UnconfirmedStream {
+            fn stop_confirmed(&self) -> bool {
+                false
+            }
+        }
+
+        let (admission, quit) = HeadlessAdmission::ready_for_test();
+        let capture = AudioCapture::with_admission(admission);
+        let released = Arc::new(AtomicBool::new(false));
+        let result = capture.acquire_stream(
+            24_000,
+            1,
+            |_, _| {
+                quit();
+                Ok(UnconfirmedStream {
+                    _stream: TestStream(released.clone()),
+                })
+            },
+            |_| panic!("retired capture attempted play"),
+        );
+        assert!(result.is_err());
+        assert!(released.load(Ordering::Acquire));
+        assert!(capture.drain_thread.lock().is_none());
+        assert!(!capture.stop_confirmed());
+    }
+
+    #[test]
+    fn capture_stream_panic_on_stop_still_joins_drain() {
+        let capture = AudioCapture::new();
+        capture
+            .acquire_stream(24_000, 1, |_, _| Ok(FailingStream), |_| Ok(()))
+            .unwrap();
+        assert!(capture.drain_thread.lock().is_some());
+        assert!(!capture.stop_confirmed());
+        assert!(capture.drain_thread.lock().is_none());
+    }
+
+    #[tokio::test]
+    async fn headless_capture_drain_join_failure_stays_visible() {
+        let (admission, _quit) = HeadlessAdmission::ready_for_test();
+        let capture = AudioCapture::with_admission(admission);
+        *capture.drain_thread.lock() = Some(thread::spawn(|| panic!("capture drain fixture")));
+
+        assert!(!capture.stop_confirmed());
+        assert!(!capture.stop_confirmed());
+        assert!(capture
+            .restart_with(|| panic!("incomplete cleanup must block start"))
+            .is_err());
+    }
+
+    #[test]
+    fn unfenced_capture_restarts_after_reaping_a_failed_drain() {
+        let capture = AudioCapture::new();
+        *capture.drain_thread.lock() = Some(thread::spawn(|| panic!("capture drain fixture")));
+        assert!(!capture.stop_confirmed());
+
+        let released = Arc::new(AtomicBool::new(false));
+        capture
+            .restart_with(|| {
+                capture.acquire_stream(
+                    24_000,
+                    1,
+                    |_, _| Ok(TestStream(released.clone())),
+                    |_| Ok(()),
+                )
+            })
+            .unwrap();
+        assert!(capture.is_running());
+        assert!(capture.stop_confirmed());
+        assert!(released.load(Ordering::Acquire));
+    }
 
     #[test]
     fn test_audio_capture_initial_state() {

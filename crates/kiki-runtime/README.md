@@ -68,6 +68,20 @@ Focused owner tests run with `cargo test -p kiki-runtime --no-default-features c
 
 `CoreRuntime` owns checklist action execution after Core-Rio request validation. It uses current observed DCS-BIOS values plus existing DCS freshness to evaluate the landing gear predicate. When the existing connectivity window expires, it clears receipt provenance before parsing resumed traffic while preserving the cockpit memory snapshot; only complete frames received after reconnection can restore checklist evidence. It emits changed checklist cards through the existing overlay broadcast and reconciles each checklist episode from evaluated telemetry or an accepted action's current phase. It never issues a DCS command for a checklist action.
 
+## Headless audio lifetime
+
+Headless capture and the startup mixer check the application owner's admission
+before stream construction and before calling CPAL's explicit start operation.
+Some native backends start the device during construction, so the input callback
+discards samples and the output callback produces silence until the owner
+admits the stream. If Quit wins during acquisition, the adapter releases the
+late stream and joins its drain. The headless owner retains the acquired mixer
+through partial startup and includes capture and mixer drain joins in the
+retirement result. On macOS, headless adapters ask CPAL to stop the device
+explicitly so an AudioUnit stop error counts as incomplete retirement. They
+still release the stream and join the drain. CPAL hides the native disposal
+status.
+
 ## Features and Boundaries
 
 - Default features: `audio-hardware`, `gamepad`, `vosk-recognition`.

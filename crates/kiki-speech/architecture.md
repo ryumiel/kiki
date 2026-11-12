@@ -52,6 +52,21 @@ The speech module uses a hybrid concurrency model to balance async responsivenes
 
 Current backend control APIs (`start_session`, `swap_grammar`, `partial_result`, `end_session`) use blocking channel operations internally. The `SpeechHandle` actor owns the orchestrator on a dedicated task, avoiding Tokio runtime panics under load.
 
+### Headless retirement
+
+The headless application supplies admission to the speech actor and its native
+worker. The actor checks admission before accepting work. Vosk checks before
+loading its model, after model construction, and before accepting work or
+restarting. A late actor or model releases its owned resources without serving
+commands. The actor owns the orchestrator, and the backend joins its native
+worker before the actor can finish.
+
+Confirmed shutdown signals the actor and transfers its join to one owned
+operation. Every observer sees the same join result. The application Quit
+deadline bounds observation, while the join remains owned after an observer
+times out or drops. An actor join failure, including one propagated from its
+native worker during shutdown, reports incomplete retirement.
+
 ## VAD Pre-Filter
 
 Audio chunks arriving from the microphone pass through an energy-based Voice Activity Detection (VAD) pre-filter before reaching Vosk. This prevents silent chunks (microphone self-noise, ambient hiss) from consuming recognition CPU cycles and potentially causing spurious partial matches.

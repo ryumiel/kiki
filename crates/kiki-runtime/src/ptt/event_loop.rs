@@ -140,7 +140,7 @@ async fn dispatch_event(
                 }
                 state.headless_press_admitted = true;
             }
-            press::handle_pressed(ctx, channel, state).await;
+            press::handle_pressed(ctx, channel, state, admission).await;
         }
         PttEvent::Released(channel) => {
             if admission.is_some() && !std::mem::take(&mut state.headless_press_admitted) {

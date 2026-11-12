@@ -82,6 +82,15 @@ impl HeadlessAdmission {
         )
     }
 
+    #[cfg(all(test, feature = "audio-hardware"))]
+    pub(crate) fn startup_for_test() -> (Self, impl FnOnce()) {
+        let (state, admission) = watch::channel(State::default());
+        let quit = move || {
+            state.send_modify(|current| current.quit_at = Some(Instant::now()));
+        };
+        (Self(admission), quit)
+    }
+
     #[cfg(test)]
     pub(crate) fn ready_for_test() -> (Self, impl FnOnce()) {
         let task = tokio::spawn(std::future::pending::<()>());
@@ -103,6 +112,45 @@ impl HeadlessAdmission {
             .wait_for(|state| state.quit_at.is_some() || state.startup.is_some())
             .await
             .is_ok_and(|state| ready(&state))
+    }
+
+    #[cfg(feature = "audio-hardware")]
+    pub(crate) async fn wait_for_device_retirement(&mut self) {
+        let _ = self
+            .0
+            .wait_for(|state| {
+                state.quit_at.is_some() || matches!(state.startup, Some(HeadlessStartup::Failed(_)))
+            })
+            .await;
+    }
+
+    #[cfg(feature = "audio-hardware")]
+    pub(crate) fn allows_startup_acquisition(&self) -> bool {
+        let state = self.0.borrow();
+        state.quit_at.is_none() && state.startup.is_none()
+    }
+
+    #[cfg(feature = "audio-hardware")]
+    pub(crate) fn admit_audio_callback(
+        &self,
+        active: &std::sync::atomic::AtomicBool,
+        during_startup: bool,
+    ) -> bool {
+        let state = self.0.borrow();
+        let admitted = if during_startup {
+            state.quit_at.is_none() && state.startup.is_none()
+        } else {
+            ready(&state)
+        };
+        if admitted {
+            active.store(true, std::sync::atomic::Ordering::Release);
+        }
+        admitted
+    }
+
+    pub(crate) fn allows_speech_acquisition(&self) -> bool {
+        let state = self.0.borrow();
+        state.quit_at.is_none() && !matches!(state.startup, Some(HeadlessStartup::Failed(_)))
     }
 
     pub(crate) fn allows_work(&self) -> bool {

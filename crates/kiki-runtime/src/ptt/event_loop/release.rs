@@ -321,7 +321,7 @@ mod tests {
         let dispatcher = make_dispatcher(&ctx);
         let mut state = PttMutableState::default();
 
-        handle_pressed(&ctx, PttTxSlot::TX1, &mut state).await;
+        handle_pressed(&ctx, PttTxSlot::TX1, &mut state, None).await;
         handle_released(&ctx, &dispatcher, PttTxSlot::TX1, &mut state).await;
         handle_released(&ctx, &dispatcher, PttTxSlot::TX1, &mut state).await;
 
