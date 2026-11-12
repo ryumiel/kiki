@@ -60,6 +60,30 @@ pub(super) fn validate_private_recovery(
 }
 
 #[cfg(unix)]
+pub(super) fn validate_held(
+    path: &Path,
+    expected: &std::fs::Metadata,
+    owned: bool,
+    ancestor: bool,
+) -> Result<(), StorageError> {
+    platform::validate_expected(path, expected, owned, ancestor)
+}
+
+#[cfg(windows)]
+pub(super) fn validate_identity_component(path: &Path, owned: bool) -> Result<(), StorageError> {
+    platform::validate(path, owned, !owned)?;
+    if owned {
+        platform::validate_identity_owner(path)?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(super) fn validate_identity_owner(path: &Path) -> Result<(), StorageError> {
+    platform::validate_identity_owner(path)
+}
+
+#[cfg(unix)]
 mod platform {
     use super::*;
     use std::{fs, os::unix::fs::MetadataExt};
@@ -70,6 +94,23 @@ mod platform {
 
     pub(super) fn validate(path: &Path, owned: bool, ancestor: bool) -> Result<(), StorageError> {
         let metadata = fs::symlink_metadata(path).map_err(StorageError::Io)?;
+        validate_expected(path, &metadata, owned, ancestor)
+    }
+
+    pub(super) fn validate_expected(
+        path: &Path,
+        expected: &fs::Metadata,
+        owned: bool,
+        ancestor: bool,
+    ) -> Result<(), StorageError> {
+        let metadata = fs::symlink_metadata(path).map_err(StorageError::Io)?;
+        if metadata.dev() != expected.dev()
+            || metadata.ino() != expected.ino()
+            || metadata.uid() != expected.uid()
+            || metadata.mode() != expected.mode()
+        {
+            return Err(StorageError::UnsafePath);
+        }
         // SAFETY: geteuid takes no arguments and returns the process effective UID.
         let uid = unsafe { geteuid() };
         if metadata.file_type().is_symlink()

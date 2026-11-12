@@ -143,8 +143,27 @@ with defaults. Recovery identifies the authoritative copy and handles superseded
 sensitive copies without intentional credential duplication or silent reader
 redirection. The configuration owner supplies the
 [supported field classifier](../../crates/kiki-runtime/src/configuration.rs).
-A copied configuration root cannot silently impersonate another target.
-Identity recovery is explicit.
+Integration admits a marked configuration root only when the two protected
+identity records agree with each other and the canonical path and native
+fingerprint of the held root. A copied or replaced root with different
+observations requires explicit stopped-owner recovery. A known restore or
+relocation requires deliberate reset and reattachment even when current
+observations still match. Native identity observations describe the current
+root and cannot establish its history.
+
+Where Windows or Linux does not support the administration transport, local
+operation can proceed under held configuration custody when guarded
+inspection proves both identity records absent. An inaccessible record
+or unsafe path requires refusal. A surviving record requires a valid
+committed pair. This local admission creates no administration identity or
+endpoint. Resource validation and migration still govern flight startup.
+
+Inspection is read-only and can run while a writer holds custody. A pending
+pair blocks ordinary startup. Explicit finish requires a matching pending
+pair and confirmed durability before committing the same identity. Windows
+can inspect and validate existing evidence. Stopped Windows write actions
+refuse before creating identity records because guarded durable publication
+is unavailable.
 
 ### APP-04 — Independent lifetime
 

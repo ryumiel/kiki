@@ -274,6 +274,38 @@ pub(super) fn validate(path: &Path, private: bool, _: bool) -> Result<(), Storag
     Ok(())
 }
 
+/// Require the private identity object itself to be owned by the current user.
+pub(super) fn validate_identity_owner(path: &Path) -> Result<(), StorageError> {
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    if name[..name.len() - 1].contains(&0) {
+        return Err(StorageError::UnsafePath);
+    }
+    let mut owner = ptr::null_mut();
+    let mut descriptor = Local(ptr::null_mut());
+    // SAFETY: the name is NUL-terminated and outputs remain valid while the
+    // security descriptor is retained. The caller pins the observed object.
+    if unsafe {
+        GetNamedSecurityInfoW(
+            name.as_ptr(),
+            1,
+            1,
+            &mut owner,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut descriptor.0,
+        )
+    } != 0
+        || descriptor.0.is_null()
+        || owner.is_null()
+        || unsafe { IsValidSid(owner) } == 0
+        || !Sid::current()?.matches(owner)
+    {
+        return Err(StorageError::UnsafePath);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
