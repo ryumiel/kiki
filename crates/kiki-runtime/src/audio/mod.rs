@@ -11,6 +11,42 @@ mod playback_diagnostics;
 #[cfg(feature = "audio-hardware")]
 pub mod sfx;
 
+#[cfg(feature = "audio-hardware")]
+pub(crate) trait NativeStream: Send + Sync + 'static {
+    fn stop_confirmed(&self) -> bool {
+        true
+    }
+}
+
+#[cfg(feature = "audio-hardware")]
+impl NativeStream for cpal::Stream {
+    #[cfg(target_os = "macos")]
+    fn stop_confirmed(&self) -> bool {
+        use cpal::traits::StreamTrait;
+
+        // CoreAudio's destructor discards stop errors. Its explicit pause
+        // reports the synchronous AudioUnit stop result.
+        self.pause()
+            .inspect_err(|error| log::error!("[audio] native stream stop failed: {error}"))
+            .is_ok()
+    }
+}
+
+#[cfg(feature = "audio-hardware")]
+fn release_native_stream(stream: Option<Box<dyn NativeStream>>, confirm_stop: bool) -> bool {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    stream.is_none_or(|stream| {
+        let stopped = !confirm_stop
+            || catch_unwind(AssertUnwindSafe(|| stream.stop_confirmed())).unwrap_or(false);
+        let released = catch_unwind(AssertUnwindSafe(|| drop(stream))).is_ok();
+        if !released {
+            log::error!("[audio] native stream panicked during release");
+        }
+        stopped && released
+    })
+}
+
 #[cfg(not(feature = "audio-hardware"))]
 pub mod null_capture;
 #[cfg(not(feature = "audio-hardware"))]

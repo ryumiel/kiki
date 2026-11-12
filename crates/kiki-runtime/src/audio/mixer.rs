@@ -1,5 +1,6 @@
 use super::owner::{Owner, OwnerTable};
 use super::playback_diagnostics::PlaybackDiagnostics;
+use super::{release_native_stream, NativeStream};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use parking_lot::Mutex;
 use ringbuf::traits::Observer as _;
@@ -430,13 +431,14 @@ impl RioWriteState {
 pub struct AudioMixer {
     lanes: [Lane; 3],
     flush_flags: [Arc<AtomicBool>; 3],
-    stream: Option<Box<dyn Send + Sync>>,
+    stream: Option<Box<dyn NativeStream>>,
     device_sample_rate: u32,
     /// Stop flag for the Rio drain thread.
     rio_drain_stop: Arc<AtomicBool>,
     /// Join handle for the Rio drain thread (None in test mode).
     rio_drain_thread: Option<thread::JoinHandle<()>>,
     stop_failed: bool,
+    confirm_native_stop: bool,
     faults: FaultReader<cpal::StreamError>,
     /// Test-only: consumers that would normally live inside the CPAL callback.
     #[cfg(test)]
@@ -448,17 +450,14 @@ pub struct AudioMixer {
 }
 
 pub(crate) struct MixerStop {
-    stream: Option<Box<dyn Send + Sync>>,
+    stream: Option<Box<dyn NativeStream>>,
     drain: Option<thread::JoinHandle<()>>,
+    confirm_native_stop: bool,
 }
 
 impl MixerStop {
     pub(crate) fn finish(self) -> bool {
-        let stream_released =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(self.stream))).is_ok();
-        if !stream_released {
-            log::error!("[audio] playback stream panicked during release");
-        }
+        let stream_released = release_native_stream(self.stream, self.confirm_native_stop);
         let drain_joined = self.drain.is_none_or(|handle| handle.join().is_ok());
         stream_released && drain_joined
     }
@@ -516,6 +515,7 @@ impl AudioMixer {
         MixerStop {
             stream: self.stream.take(),
             drain,
+            confirm_native_stop: self.confirm_native_stop,
         }
     }
 
@@ -588,7 +588,7 @@ impl AudioMixer {
         )
     }
 
-    fn acquire_mixer<S: Send + Sync + 'static>(
+    fn acquire_mixer<S: NativeStream>(
         device_sample_rate: u32,
         channels: usize,
         admission: Option<&HeadlessAdmission>,
@@ -644,6 +644,7 @@ impl AudioMixer {
             rio_drain_stop,
             rio_drain_thread: Some(drain_handle),
             stop_failed: false,
+            confirm_native_stop: admission.is_some(),
             faults,
             #[cfg(test)]
             test_consumers: None,
@@ -772,7 +773,7 @@ impl AudioMixer {
     #[cfg(test)]
     pub(crate) fn set_resources_for_test(
         &mut self,
-        stream: impl Send + Sync + 'static,
+        stream: impl NativeStream,
         drain: thread::JoinHandle<()>,
     ) {
         self.stream = Some(Box::new(stream));
@@ -810,6 +811,7 @@ impl AudioMixer {
                 rio_drain_stop: Arc::new(AtomicBool::new(false)),
                 rio_drain_thread: None,
                 stop_failed: false,
+                confirm_native_stop: false,
                 faults: fault_mailbox(FAULT_CAPACITY).1,
                 #[cfg(test)]
                 test_consumers: Some(parts.consumers.into_iter().map(Mutex::new).collect()),
@@ -1139,11 +1141,13 @@ fn rio_drain_loop(
 
 #[cfg(test)]
 mod tests {
-    use super::{AudioLane, AudioMixer};
+    use super::{AudioLane, AudioMixer, NativeStream};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
     struct TestStream(Arc<AtomicBool>);
+
+    impl NativeStream for TestStream {}
 
     impl Drop for TestStream {
         fn drop(&mut self) {
@@ -1189,6 +1193,7 @@ mod tests {
     #[test]
     fn mixer_retired_during_construction_reports_stream_release_panic() {
         struct FailingStream;
+        impl NativeStream for FailingStream {}
         impl Drop for FailingStream {
             fn drop(&mut self) {
                 panic!("native playback stop fixture");
@@ -1210,6 +1215,39 @@ mod tests {
         );
         assert!(acquired.is_err());
         assert!(cleanup_failed);
+    }
+
+    #[test]
+    fn mixer_native_stop_failure_still_releases_stream_and_joins_drain() {
+        struct UnconfirmedStream {
+            _stream: TestStream,
+        }
+
+        impl NativeStream for UnconfirmedStream {
+            fn stop_confirmed(&self) -> bool {
+                false
+            }
+        }
+
+        let (admission, _quit) = super::HeadlessAdmission::startup_for_test();
+        let released = Arc::new(AtomicBool::new(false));
+        let mut cleanup_failed = false;
+        let (mut mixer, _writer) = AudioMixer::acquire_mixer(
+            48_000,
+            2,
+            Some(&admission),
+            &mut cleanup_failed,
+            |_, _| {
+                Ok(UnconfirmedStream {
+                    _stream: TestStream(released.clone()),
+                })
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert!(!mixer.stop_confirmed());
+        assert!(released.load(Ordering::Acquire));
+        assert!(mixer.rio_drain_thread.is_none());
     }
 
     #[test]

@@ -13,6 +13,7 @@ use std::thread;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+use super::{release_native_stream, NativeStream};
 use crate::application::HeadlessAdmission;
 use crate::{AudioError, RuntimeError};
 
@@ -447,7 +448,7 @@ pub struct AudioCaptureStatus {
 pub struct AudioCapture {
     operation: Mutex<()>,
     admission: Option<HeadlessAdmission>,
-    stream: Mutex<Option<Box<dyn Send>>>,
+    stream: Mutex<Option<Box<dyn NativeStream>>>,
     ring_buffer: Arc<Mutex<HeapRb<i16>>>,
     ptt_active: Arc<AtomicBool>,
     rms_level: Arc<AtomicU32>,
@@ -594,7 +595,7 @@ impl AudioCapture {
         Ok(())
     }
 
-    fn acquire_stream<S: Send + 'static>(
+    fn acquire_stream<S: NativeStream>(
         &self,
         device_rate: u32,
         device_channels: u16,
@@ -828,7 +829,7 @@ impl AudioCapture {
         Ok(())
     }
 
-    fn finish_acquisition<S>(
+    fn finish_acquisition<S: NativeStream>(
         &self,
         stream: S,
         active: &AtomicBool,
@@ -846,7 +847,7 @@ impl AudioCapture {
             Ok(())
         });
         if let Err(error) = activated {
-            self.release_stream_and_drain(stream);
+            self.release_stream_and_drain(Some(Box::new(stream)));
             return Err(error);
         }
         Ok(stream)
@@ -878,10 +879,9 @@ impl AudioCapture {
         }
     }
 
-    fn release_stream_and_drain<S>(&self, stream: S) {
+    fn release_stream_and_drain(&self, stream: Option<Box<dyn NativeStream>>) {
         self.drain_stop.store(true, Ordering::Release);
-        if catch_unwind(AssertUnwindSafe(|| drop(stream))).is_err() {
-            log::error!("[audio] capture stream panicked during release");
+        if !release_native_stream(stream, self.admission.is_some()) {
             self.stream_release_failed.store(true, Ordering::Release);
         }
         self.stop_drain();
@@ -1129,6 +1129,8 @@ mod tests {
 
     struct TestStream(Arc<AtomicBool>);
 
+    impl NativeStream for TestStream {}
+
     impl Drop for TestStream {
         fn drop(&mut self) {
             self.0.store(true, Ordering::Release);
@@ -1212,6 +1214,8 @@ mod tests {
 
     struct FailingStream;
 
+    impl NativeStream for FailingStream {}
+
     impl Drop for FailingStream {
         fn drop(&mut self) {
             panic!("native capture stop fixture");
@@ -1232,6 +1236,38 @@ mod tests {
             |_| panic!("retired capture attempted play"),
         );
         assert!(result.is_err());
+        assert!(capture.drain_thread.lock().is_none());
+        assert!(!capture.stop_confirmed());
+    }
+
+    #[tokio::test]
+    async fn late_capture_native_stop_failure_still_releases_stream_and_joins_drain() {
+        struct UnconfirmedStream {
+            _stream: TestStream,
+        }
+
+        impl NativeStream for UnconfirmedStream {
+            fn stop_confirmed(&self) -> bool {
+                false
+            }
+        }
+
+        let (admission, quit) = HeadlessAdmission::ready_for_test();
+        let capture = AudioCapture::with_admission(admission);
+        let released = Arc::new(AtomicBool::new(false));
+        let result = capture.acquire_stream(
+            24_000,
+            1,
+            |_, _| {
+                quit();
+                Ok(UnconfirmedStream {
+                    _stream: TestStream(released.clone()),
+                })
+            },
+            |_| panic!("retired capture attempted play"),
+        );
+        assert!(result.is_err());
+        assert!(released.load(Ordering::Acquire));
         assert!(capture.drain_thread.lock().is_none());
         assert!(!capture.stop_confirmed());
     }

@@ -77,7 +77,10 @@ discards samples and the output callback produces silence until the owner
 admits the stream. If Quit wins during acquisition, the adapter releases the
 late stream and joins its drain. The headless owner retains the acquired mixer
 through partial startup and includes capture and mixer drain joins in the
-retirement result.
+retirement result. On macOS, headless adapters ask CPAL to stop the device
+explicitly so an AudioUnit stop error counts as incomplete retirement. They
+still release the stream and join the drain. CPAL hides the native disposal
+status.
 
 ## Features and Boundaries
 

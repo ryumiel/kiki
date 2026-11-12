@@ -3235,6 +3235,8 @@ mod tests {
     async fn application_mixer_stops_during_startup_and_reports_failed_drain() {
         struct DropSignal(Option<tokio::sync::oneshot::Sender<()>>);
 
+        impl crate::audio::NativeStream for DropSignal {}
+
         impl Drop for DropSignal {
             fn drop(&mut self) {
                 if let Some(signal) = self.0.take() {
