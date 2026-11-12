@@ -69,6 +69,13 @@ impl ManagedProcess {
     }
 }
 
+#[cfg(unix)]
+struct UnixGroup {
+    id: i32,
+    anchor: Option<Child>,
+    signal_attempted: bool,
+}
+
 pub struct ProcessManager {
     operation: Mutex<()>,
     retiring: Mutex<bool>,
@@ -76,6 +83,10 @@ pub struct ProcessManager {
     before_spawn: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     #[cfg(all(unix, test))]
     before_exec: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    #[cfg(all(unix, test))]
+    after_permission: Mutex<Option<std::os::unix::net::UnixStream>>,
+    #[cfg(all(unix, test))]
+    after_permission_sent: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     #[cfg(test)]
     after_spawn: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     rio_process: Arc<Mutex<Option<ManagedProcess>>>,
@@ -85,7 +96,7 @@ pub struct ProcessManager {
     #[cfg(windows)]
     job_handle: HANDLE,
     #[cfg(unix)]
-    process_group: Arc<Mutex<Option<i32>>>,
+    process_group: Mutex<Option<UnixGroup>>,
 }
 
 // SAFETY: The only non-Send field is `job_handle: HANDLE` (a raw Windows handle).
@@ -126,11 +137,6 @@ impl ProcessManager {
         *Self::recover_cleanup_lock(&self.rio_state, "rio state") = state;
     }
 
-    #[cfg(unix)]
-    fn take_process_group(&self) -> Option<i32> {
-        Self::recover_cleanup_lock(&self.process_group, "process group").take()
-    }
-
     fn cleanup_failed_managed_start(&self) {
         if let Err(error) = self.stop_owned_child(Instant::now() + STOP_WAIT) {
             log::warn!("[Supervisor] Rio startup cleanup incomplete: {error}");
@@ -168,6 +174,10 @@ impl ProcessManager {
             before_spawn: Mutex::new(None),
             #[cfg(all(unix, test))]
             before_exec: Mutex::new(None),
+            #[cfg(all(unix, test))]
+            after_permission: Mutex::new(None),
+            #[cfg(all(unix, test))]
+            after_permission_sent: Mutex::new(None),
             #[cfg(test)]
             after_spawn: Mutex::new(None),
             rio_process: Arc::new(Mutex::new(None)),
@@ -177,11 +187,11 @@ impl ProcessManager {
             #[cfg(windows)]
             job_handle,
             #[cfg(unix)]
-            process_group: Arc::new(Mutex::new(None)),
+            process_group: Mutex::new(None),
         })
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, test))]
     fn assign_to_job(&self, pid: u32) -> Result<(), RuntimeError> {
         let pid_i32 = pid as i32;
         let nix_pid = Pid::from_raw(pid_i32);
@@ -194,7 +204,11 @@ impl ProcessManager {
             .process_group
             .lock()
             .map_err(|_| ProcessError::ProcessLockPoisoned("process group"))?;
-        *pg = Some(pid_i32);
+        *pg = Some(UnixGroup {
+            id: pid_i32,
+            anchor: None,
+            signal_attempted: false,
+        });
 
         Ok(())
     }
@@ -313,14 +327,13 @@ impl ProcessManager {
         }
 
         #[cfg(unix)]
-        let spawned = self.spawn_before_exec(cmd);
+        let spawned = self
+            .start_unix_group()
+            .and_then(|pgid| self.spawn_before_exec(cmd, pgid));
         #[cfg(windows)]
         let spawned =
             windows_child::spawn(&cmd, self.job_handle, is_dev).map(|child| (child, None));
         let (child, gate_error) = spawned.map_err(|source| {
-            #[cfg(unix)]
-            self.reset_starting_state();
-            #[cfg(windows)]
             self.cleanup_failed_managed_start();
             ProcessError::ProcessSpawn { source }
         })?;
@@ -336,9 +349,30 @@ impl ProcessManager {
     }
 
     #[cfg(unix)]
+    fn start_unix_group(&self) -> std::io::Result<i32> {
+        // Keep the group leader unreaped so its numeric identity is reserved
+        // even if Command::spawn internally reaps an unsuccessful Rio child.
+        let anchor = Command::new("/bin/sh")
+            .args(["-c", "IFS= read -r unused"])
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let id = anchor.id() as i32;
+        *Self::recover_cleanup_lock(&self.process_group, "process group") = Some(UnixGroup {
+            id,
+            anchor: Some(anchor),
+            signal_attempted: false,
+        });
+        Ok(id)
+    }
+
+    #[cfg(unix)]
     fn spawn_before_exec(
         &self,
         mut cmd: Command,
+        pgid: i32,
     ) -> std::io::Result<(Child, Option<std::io::Error>)> {
         use std::io::{Read, Write};
         use std::os::fd::AsRawFd;
@@ -346,14 +380,21 @@ impl ProcessManager {
 
         let (mut parent, child) = UnixStream::pair()?;
         let parent_fd = parent.as_raw_fd();
+        #[cfg(test)]
+        let after_permission = self.after_permission.lock().unwrap().take();
         // SAFETY: The post-fork closure uses only async-signal-safe operations
         // on the child's copies of these descriptors, and never takes a lock.
         unsafe {
             cmd.pre_exec(move || {
                 nix::libc::close(parent_fd);
-                setpgid(Pid::from_raw(0), Pid::from_raw(0))
+                setpgid(Pid::from_raw(0), Pid::from_raw(pgid))
                     .map_err(|error| std::io::Error::from_raw_os_error(error as i32))?;
-                child_exec_gate(child.as_raw_fd())
+                child_exec_gate(child.as_raw_fd())?;
+                #[cfg(test)]
+                if let Some(gate) = &after_permission {
+                    child_exec_gate(gate.as_raw_fd())?;
+                }
+                Ok(())
             });
         }
 
@@ -374,6 +415,10 @@ impl ProcessManager {
                 }
                 parent.write_all(&[1])
             });
+            #[cfg(test)]
+            if let Some(hook) = self.after_permission_sent.lock().unwrap().take() {
+                hook();
+            }
             // A different fork may briefly hold a duplicate endpoint. Shut
             // down this direction at the socket rather than relying on EOF
             // from closing the last descriptor.
@@ -392,8 +437,6 @@ impl ProcessManager {
         is_dev: bool,
         gate_error: Option<std::io::Error>,
     ) -> Result<(), RuntimeError> {
-        #[cfg(unix)]
-        self.assign_to_job(pid)?;
         if let Some(source) = gate_error {
             return Err(ProcessError::ProcessSpawn { source }.into());
         }
@@ -453,6 +496,14 @@ impl ProcessManager {
     }
 
     pub(crate) fn stop_until(&self, deadline: Instant) -> Result<(), RuntimeError> {
+        #[cfg(unix)]
+        if self.is_retiring() {
+            // The launch operation may still be waiting for exec. Signal the
+            // pinned group without waiting for that operation to return.
+            if let Err(error) = self.signal_unix_group(true) {
+                log::warn!("[Supervisor] Rio group retirement signal failed: {error}");
+            }
+        }
         let _operation = loop {
             match self.operation.try_lock() {
                 Ok(guard) => break guard,
@@ -465,29 +516,37 @@ impl ProcessManager {
 
     fn stop_owned_child(&self, deadline: Instant) -> Result<(), RuntimeError> {
         let mut process = Self::recover_cleanup_lock(&self.rio_process, "rio process");
-        let Some(managed) = process.as_mut() else {
-            #[cfg(windows)]
-            if let Err(error) = self.stop_job_without_child(deadline) {
-                self.set_cleanup_state(ProcessState::Failed(error.to_string()));
-                return Err(error);
+        let result = match process.as_mut() {
+            Some(managed) => {
+                #[cfg(windows)]
+                let first_stop = !matches!(
+                    *Self::recover_cleanup_lock(&self.rio_state, "rio state"),
+                    ProcessState::Failed(_)
+                );
+                self.set_cleanup_state(ProcessState::Stopping);
+                self.terminate_owned_child(
+                    &mut managed.child,
+                    deadline,
+                    #[cfg(windows)]
+                    first_stop,
+                )
             }
-            self.reset_starting_state();
-            return Ok(());
-        };
-        // The numeric Unix group may have been reused since an uncertain
-        // stop. On a retry, observe it without sending another group signal.
-        let first_stop = !matches!(
-            *Self::recover_cleanup_lock(&self.rio_state, "rio state"),
-            ProcessState::Failed(_)
-        );
-        self.set_cleanup_state(ProcessState::Stopping);
-        match self.terminate_owned_child(&mut managed.child, deadline, first_stop) {
-            Ok(()) => {
-                *process = None;
+            None => {
+                #[cfg(windows)]
+                let result = self.stop_job_without_child(deadline);
                 #[cfg(unix)]
-                self.take_process_group();
+                let result = self.stop_unix_group_without_child(deadline);
+                result
+            }
+        };
+        match result {
+            Ok(()) => {
+                if process.take().is_some() {
+                    log::info!("[Supervisor] Stopped Rio");
+                }
+                #[cfg(unix)]
+                Self::recover_cleanup_lock(&self.process_group, "process group").take();
                 self.reset_starting_state();
-                log::info!("[Supervisor] Stopped Rio");
                 Ok(())
             }
             Err(error) => {
@@ -497,18 +556,65 @@ impl ProcessManager {
         }
     }
 
+    #[cfg(unix)]
+    fn signal_unix_group(&self, anchored_only: bool) -> Result<(), ProcessError> {
+        let mut state = Self::recover_cleanup_lock(&self.process_group, "process group");
+        let Some(group) = state.as_mut() else {
+            return Ok(());
+        };
+        // Retries may observe the group after the anchor has been reaped.
+        // Never send another signal to a numeric ID that could be reused.
+        if group.signal_attempted || (anchored_only && group.anchor.is_none()) {
+            return Ok(());
+        }
+        group.signal_attempted = true;
+        match killpg(Pid::from_raw(group.id), Signal::SIGKILL) {
+            Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
+            Err(error) => Err(ProcessError::ProcessKill {
+                source: std::io::Error::from_raw_os_error(error as i32),
+            }),
+        }
+    }
+
+    #[cfg(unix)]
+    fn unix_group_exited(&self) -> Result<bool, ProcessError> {
+        let mut state = Self::recover_cleanup_lock(&self.process_group, "process group");
+        let Some(group) = state.as_mut() else {
+            return Ok(true);
+        };
+        if let Some(anchor) = group.anchor.as_mut() {
+            if !child_exited(anchor)? {
+                return Ok(false);
+            }
+            group.anchor = None;
+        }
+        match killpg(Pid::from_raw(group.id), None) {
+            Err(nix::errno::Errno::ESRCH) => Ok(true),
+            // macOS can report EPERM while a process group is exiting.
+            Ok(()) | Err(nix::errno::Errno::EPERM) => Ok(false),
+            Err(error) => Err(ProcessError::ProcessWait {
+                source: std::io::Error::from_raw_os_error(error as i32),
+            }),
+        }
+    }
+
+    #[cfg(unix)]
+    fn stop_unix_group_without_child(&self, deadline: Instant) -> Result<(), RuntimeError> {
+        self.signal_unix_group(false)?;
+        while !self.unix_group_exited()? {
+            wait_for_stop(deadline)?;
+        }
+        Ok(())
+    }
+
     fn terminate_owned_child(
         &self,
         child: &mut Child,
         deadline: Instant,
-        first_stop: bool,
+        #[cfg(windows)] first_stop: bool,
     ) -> Result<(), RuntimeError> {
         #[cfg(unix)]
-        let group = *Self::recover_cleanup_lock(&self.process_group, "process group");
-        #[cfg(unix)]
-        let group_stop = group
-            .filter(|_| first_stop)
-            .map(|pgid| killpg(Pid::from_raw(pgid), Signal::SIGKILL));
+        let group_stop = self.signal_unix_group(false);
         #[cfg(windows)]
         let group_stop = first_stop.then(|| {
             // SAFETY: self owns this live job throughout the operation.
@@ -525,28 +631,11 @@ impl ProcessManager {
             }
         }
         #[cfg(unix)]
-        if let Some(Err(error)) = group_stop {
-            if error != nix::errno::Errno::ESRCH {
-                return Err(ProcessError::ProcessKill {
-                    source: std::io::Error::from_raw_os_error(error as i32),
-                }
-                .into());
-            }
-        }
+        group_stop?;
         loop {
             let exited = child_exited(child)?;
             #[cfg(unix)]
-            let empty = match group.map(|pgid| killpg(Pid::from_raw(pgid), None)) {
-                None | Some(Err(nix::errno::Errno::ESRCH)) => true,
-                // macOS can report EPERM while the group leader exits.
-                Some(Ok(()) | Err(nix::errno::Errno::EPERM)) => false,
-                Some(Err(error)) => {
-                    return Err(ProcessError::ProcessWait {
-                        source: std::io::Error::from_raw_os_error(error as i32),
-                    }
-                    .into());
-                }
-            };
+            let empty = self.unix_group_exited()?;
             #[cfg(windows)]
             let empty = self.job_is_empty()?;
             if exited && empty {
@@ -791,15 +880,6 @@ impl Drop for ProcessManager {
         unsafe {
             let _ = CloseHandle(self.job_handle);
         }
-
-        #[cfg(unix)]
-        {
-            if Self::recover_cleanup_lock(&self.rio_process, "rio process").is_none() {
-                if let Some(pgid) = self.take_process_group() {
-                    let _ = killpg(Pid::from_raw(pgid), Signal::SIGKILL);
-                }
-            }
-        }
     }
 }
 
@@ -939,6 +1019,79 @@ mod tests {
         release.send(()).unwrap();
         assert!(launch.join().unwrap().is_err());
         assert!(!marker.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_quit_signals_pending_group_after_permission_before_host_exit() {
+        use std::io::{Read, Write};
+        use std::os::unix::net::{UnixListener, UnixStream};
+
+        const SOCKET: &str = "KIKI_RIO_UNIX_PENDING_EXIT_TEST_SOCKET";
+        if let Some(socket) = std::env::var_os(SOCKET).map(PathBuf::from) {
+            let manager = Arc::new(
+                ProcessManager::new(PathBuf::from("."), NetworkConfig::default()).unwrap(),
+            );
+            *manager.after_permission.lock().unwrap() = Some(UnixStream::connect(&socket).unwrap());
+            *manager.after_permission_sent.lock().unwrap() = Some(Box::new(|| loop {
+                std::thread::park();
+            }));
+            let marker = socket.with_extension("started");
+            let owner = Arc::clone(&manager);
+            std::thread::spawn(move || {
+                let mut command = Command::new("/bin/sh");
+                command
+                    .args(["-c", r#"printf started > "$1""#, "rio-test"])
+                    .arg(marker);
+                let _ = start_test_command(&owner, command);
+            });
+            let deadline = Instant::now() + STOP_WAIT;
+            while !socket.with_extension("quit").is_file() {
+                wait_for_stop(deadline).expect("parent test did not request Quit");
+            }
+            manager.begin_retirement();
+            assert!(manager.stop_until(Instant::now()).is_err());
+            // Exit while launch still owns the operation lock.
+            std::process::exit(0);
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let socket = directory.path().join("rio.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut host = Command::new(std::env::current_exe().unwrap())
+            .arg("unix_quit_signals_pending_group_after_permission_before_host_exit")
+            .env(SOCKET, &socket)
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + STOP_WAIT;
+        let mut child_gate = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    wait_for_stop(deadline).expect("host test did not connect");
+                }
+                Err(error) => panic!("accept test child gate: {error}"),
+            }
+        };
+        child_gate.set_read_timeout(Some(STOP_WAIT)).unwrap();
+        let mut ready = [0];
+        child_gate.read_exact(&mut ready).unwrap();
+        assert_eq!(ready, [1]);
+        std::fs::write(socket.with_extension("quit"), b"").unwrap();
+        assert!(host.wait().unwrap().success());
+
+        // This peer outlives the host, so EOF proves the child was stopped
+        // while it was still past the real permission gate.
+        let closed = child_gate.read(&mut ready);
+        if !matches!(closed, Ok(0)) {
+            let _ = child_gate.write_all(&[1]);
+        }
+        assert!(
+            matches!(closed, Ok(0)),
+            "pending child survived Quit: {closed:?}"
+        );
+        assert!(!socket.with_extension("started").exists());
     }
 
     #[cfg(unix)]
@@ -1108,7 +1261,19 @@ mod tests {
         let mut unrelated = test_child_command().process_group(0).spawn().unwrap();
 
         // Model the old numeric group being reused after an uncertain stop.
-        *manager.process_group.lock().unwrap() = Some(unrelated.id() as i32);
+        manager.signal_unix_group(false).unwrap();
+        let deadline = Instant::now() + STOP_WAIT;
+        loop {
+            let mut state = manager.process_group.lock().unwrap();
+            let group = state.as_mut().unwrap();
+            if child_exited(group.anchor.as_mut().unwrap()).unwrap() {
+                group.anchor = None;
+                group.id = unrelated.id() as i32;
+                break;
+            }
+            drop(state);
+            wait_for_stop(deadline).unwrap();
+        }
         manager.set_cleanup_state(ProcessState::Failed("unconfirmed stop".into()));
         let result = manager.stop_until(Instant::now());
         let retained = manager.rio_process.lock().unwrap().is_some();
@@ -1364,7 +1529,7 @@ mod tests {
 
         let manager = ProcessManager::new(PathBuf::from("."), NetworkConfig::default()).unwrap();
 
-        let child = unsafe {
+        let mut child = unsafe {
             Command::new("sleep")
                 .arg("60")
                 .pre_exec(|| {
@@ -1388,56 +1553,24 @@ mod tests {
             pg.is_some(),
             "process_group should be set after assign_to_job"
         );
-        let pgid = pg.unwrap();
+        let pgid = pg.as_ref().unwrap().id;
         assert_eq!(pgid, pid as i32, "pgid should equal child pid");
 
         drop(pg);
         let _ = killpg(Pid::from_raw(pgid), Signal::SIGKILL);
+        let _ = child.wait();
     }
 
     #[cfg(unix)]
     #[test]
     fn test_process_cleanup_kills_group() {
-        use std::process::Command;
-
-        let mut child = unsafe {
-            Command::new("bash")
-                .args(["-c", "sleep 300 & sleep 300 & wait"])
-                .pre_exec(|| {
-                    setpgid(Pid::from_raw(0), Pid::from_raw(0)).map_err(std::io::Error::other)?;
-                    Ok(())
-                })
-                .spawn()
-                .expect("Failed to spawn bash process")
-        };
-        let pid = child.id();
-
         let manager = ProcessManager::new(PathBuf::from("."), NetworkConfig::default()).unwrap();
-        let _ = manager.assign_to_job(pid);
-
-        {
-            let pg = manager.process_group.lock().unwrap();
-            assert!(pg.is_some(), "process_group should be set");
-        }
-
-        std::thread::sleep(std::time::Duration::from_millis(100));
-
-        let pgid = {
-            let pg = manager.process_group.lock().unwrap();
-            pg.unwrap()
-        };
-
+        start_test_child(&manager).unwrap();
+        let id = manager.process_group.lock().unwrap().as_ref().unwrap().id;
         drop(manager);
-
-        // Reap the direct child to avoid zombie; SIGKILL was sent by Drop
-        let _ = child.wait();
-
-        // /proc/<pid>/status won't exist if process is fully reaped
-        let proc_path = format!("/proc/{}/status", pgid);
-        assert!(
-            !std::path::Path::new(&proc_path).exists(),
-            "Process group leader {} should be dead after Drop",
-            pgid
+        assert_eq!(
+            killpg(Pid::from_raw(id), None),
+            Err(nix::errno::Errno::ESRCH)
         );
     }
 
@@ -1518,8 +1651,8 @@ mod tests {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 let leftover = process_group.is_some();
-                if let Some(pgid) = process_group.take() {
-                    let _ = killpg(Pid::from_raw(pgid), Signal::SIGKILL);
+                if let Some(group) = process_group.take() {
+                    let _ = killpg(Pid::from_raw(group.id), Signal::SIGKILL);
                 }
                 leftover
             };

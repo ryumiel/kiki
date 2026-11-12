@@ -93,8 +93,9 @@ The runtime validates the Vosk model path and performs a bounded health probe, b
 
 The process adapter and its application owner use the same retirement fence
 for activation. Quit closes the fence before the host starts cleanup. On Unix,
-the child waits before exec and the supervisor observes the exec result before
-publishing Running. On Windows, process creation assigns the suspended child
+the supervisor retains an unreaped process-group leader before authorizing
+exec. Retiring stop can signal the owned group while the launch operation waits
+for the exec result. The supervisor publishes Running only after exec succeeds. On Windows, process creation assigns the suspended child
 to the owned job. Redirected standard handles pass through a suspended process
 inside that job, so an unrelated launch cannot inherit Rio's pipe handles.
 Mixed console output is forwarded to the host console. Managed Rio has no
