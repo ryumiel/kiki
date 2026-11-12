@@ -1221,10 +1221,10 @@ impl RuntimeWiring {
         match self.configuration_owner.restore_runtime_settings() {
             Ok(result) => {
                 for field in result.fields {
+                    if field.is_pending_startup_ptt() {
+                        startup_ptt_revision.clone_from(&result.revision);
+                    }
                     if field.application == ConfigurationApplication::ApplyFailed {
-                        if field.key == "ptt.bindings" {
-                            startup_ptt_revision.clone_from(&result.revision);
-                        }
                         log::warn!(
                             "[Runtime] Startup settings application failed for {}",
                             field.key
@@ -2131,6 +2131,47 @@ mod tests {
     }
 
     #[test]
+    fn startup_watcher_applies_global_bindings_after_early_aircraft_withdrawal() {
+        use crate::configuration::ConfigurationApplication as A;
+
+        let rt = test_runtime();
+        let wiring = event_bus_test_wiring(&rt);
+        let owner = &wiring.configuration_owner;
+        let (_, saved) = save_startup_aircraft_fixture(&wiring, "PTT".into());
+        wiring.restore_settings();
+        let before = owner.observe().0;
+        assert!(before.applications[0]
+            .fields
+            .iter()
+            .any(|field| { field.key == "ptt.bindings" && field.application == A::NotApplicable }));
+        assert!(wiring.ptt_handler.get_bindings().is_empty());
+
+        wiring.world_model.try_write().unwrap().aircraft_definition = None;
+        rt.block_on(async {
+            let watcher = watch_aircraft_ptt(
+                wiring.world_state_tx.subscribe(),
+                wiring.world_model.clone(),
+                wiring.ptt_handler.clone(),
+                wiring.aircraft_ptt_store.clone(),
+                owner.clone(),
+                wiring.startup_ptt_revision.lock().take(),
+            );
+            tokio::pin!(watcher);
+            assert!(futures_util::poll!(watcher.as_mut()).is_pending());
+        });
+
+        let live = wiring
+            .ptt_handler
+            .get_binding(PttTxSlot::TX1)
+            .expect("global PTT binding after aircraft withdrawal");
+        assert_eq!(live.button.button_code, 6);
+        let after = owner.observe().0;
+        assert_eq!(after.revision, before.revision + 1);
+        assert_eq!(after.applications[0].revision, saved.revision);
+        assert_eq!(after.applications[0].application, A::Applied);
+    }
+
+    #[test]
     fn startup_watcher_applies_first_aircraft_before_a_queued_writer() {
         use crate::configuration::{
             ConfigurationApplication as A, ConfigurationDocument as D, ConfigurationResource as R,
@@ -2181,15 +2222,22 @@ mod tests {
                 });
                 assert_eq!(cleared.status, "committed");
             }
+            if !deferred_restore {
+                let aircraft = wiring
+                    .world_model
+                    .try_write()
+                    .unwrap()
+                    .aircraft_definition
+                    .take();
+                wiring.restore_settings();
+                wiring.world_model.try_write().unwrap().aircraft_definition = aircraft;
+            }
             wiring
                 .ptt_handler
                 .replace_all_bindings(ptt_config_to_bindings(
                     &[(PttTxSlot::TX3, global_binding)].into(),
                 ));
 
-            if !deferred_restore {
-                wiring.restore_settings();
-            }
             let busy = wiring.world_model.try_write().unwrap();
             if deferred_restore {
                 wiring.restore_settings();

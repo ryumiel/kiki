@@ -97,6 +97,16 @@ pub struct FieldApplication {
     pub application: ConfigurationApplication,
 }
 
+impl FieldApplication {
+    pub(crate) fn is_pending_startup_ptt(&self) -> bool {
+        self.key == "ptt.bindings"
+            && matches!(
+                self.application,
+                ConfigurationApplication::ApplyFailed | ConfigurationApplication::NotApplicable
+            )
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 pub struct ConfigurationCommit {
@@ -1183,10 +1193,10 @@ impl ConfigurationOwner {
         let pending = snapshot.revision == expected_revision
             && state.applications.get(&resource).is_some_and(|result| {
                 result.revision.as_deref() == Some(expected_revision)
-                    && result.fields.iter().any(|field| {
-                        field.key == "ptt.bindings"
-                            && field.application == ConfigurationApplication::ApplyFailed
-                    })
+                    && result
+                        .fields
+                        .iter()
+                        .any(FieldApplication::is_pending_startup_ptt)
             });
         if !pending {
             return Ok(());
