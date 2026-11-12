@@ -108,9 +108,13 @@ fn spawn_worker_with_admission(
             .enable_all()
             .build()
             .expect("failed to build speech worker runtime");
-        if admission.as_ref().is_none_or(|allows| allows()) {
-            runtime.block_on(worker_loop(receiver, mp, admission.as_deref()));
-        }
+        runtime.block_on(worker_loop(
+            receiver,
+            mp,
+            admission.as_deref(),
+            #[cfg(feature = "vosk-recognition")]
+            |path| vosk::Model::new(path),
+        ));
     });
     (sender, handle)
 }
@@ -211,11 +215,15 @@ impl VoskInProcess {
         // on recv().
         let _ = inner.sender.try_send(WorkerCommand::Shutdown);
 
-        if let Some(handle) = inner.worker.take() {
-            let _ = handle.join();
-        }
-
+        let failed_join = inner.worker.take().and_then(|handle| handle.join().err());
         if self.admission.as_ref().is_some_and(|allows| !allows()) {
+            if let Some(payload) = failed_join {
+                // No replacement took custody. Report the failed join through
+                // the actor instead of returning a graceful retirement result.
+                drop(inner);
+                drop(state);
+                std::panic::resume_unwind(payload);
+            }
             return Err(SpeechError::WorkerOffline);
         }
 
@@ -403,8 +411,12 @@ async fn worker_loop(
     mut receiver: mpsc::Receiver<WorkerCommand>,
     model_path: String,
     admission: Option<&(dyn Fn() -> bool + Send + Sync)>,
+    load_model: impl FnOnce(&str) -> Option<vosk::Model>,
 ) {
-    let model = vosk::Model::new(&model_path);
+    if admission.is_some_and(|allows| !allows()) {
+        return;
+    }
+    let model = load_model(&model_path);
     if admission.is_some_and(|allows| !allows()) {
         return;
     }
@@ -1047,22 +1059,75 @@ mod tests {
         assert_eq!(failures, 2);
     }
 
+    #[cfg(feature = "vosk-recognition")]
     #[test]
-    fn worker_retired_during_construction_never_serves() {
-        let (entered, constructing) = std::sync::mpsc::channel();
-        let (release, resume) = std::sync::mpsc::channel();
-        let resume = parking_lot::Mutex::new(resume);
-        let (sender, worker) = spawn_worker_with_admission(
-            "unused",
-            Some(Arc::new(move || {
-                entered.send(()).unwrap();
-                resume.lock().recv().unwrap()
-            })),
-        );
-        constructing.recv().unwrap();
-        release.send(false).unwrap();
-        assert!(worker.join().is_ok());
-        assert!(sender.is_closed());
+    fn worker_retired_during_model_construction_never_serves() {
+        let allowed = AtomicBool::new(true);
+        let (entered, constructing) = std::sync::mpsc::sync_channel(0);
+        let (release, resume) = std::sync::mpsc::sync_channel(0);
+        let (sender, receiver) = mpsc::channel(1);
+        let (finished, completed) = std::sync::mpsc::channel();
+        thread::scope(|scope| {
+            let allowed = &allowed;
+            let worker = scope.spawn(move || {
+                block_on(worker_loop(
+                    receiver,
+                    "unused".into(),
+                    Some(&|| allowed.load(Ordering::Acquire)),
+                    |_| {
+                        entered.send(()).unwrap();
+                        resume.recv().unwrap();
+                        None
+                    },
+                ));
+                finished.send(()).unwrap();
+            });
+            constructing.recv().unwrap();
+            allowed.store(false, Ordering::Release);
+            release.send(()).unwrap();
+            let closed = completed
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .is_ok();
+            drop(sender);
+            worker.join().unwrap();
+            assert!(closed, "late model kept its command receiver open");
+        });
+    }
+
+    #[test]
+    fn worker_restart_reports_failed_join_when_quit_denies_replacement() {
+        let allowed = Arc::new(AtomicBool::new(true));
+        let (admitted, joining) = std::sync::mpsc::sync_channel(0);
+        let (release, held) = std::sync::mpsc::channel();
+        let held = Mutex::new(Some(held));
+        let factory: WorkerFactory = Box::new(move |_| {
+            let (sender, receiver) = mpsc::channel(1);
+            let held = held.lock().take().expect("replacement must not spawn");
+            let handle = thread::spawn(move || {
+                let _receiver = receiver;
+                held.recv().unwrap();
+                panic!("native worker join fixture");
+            });
+            (sender, handle)
+        });
+        let mut backend = VoskInProcess::with_factory_and_max_restarts("unused", factory, 3);
+        backend.admission = Some({
+            let allowed = allowed.clone();
+            Arc::new(move || {
+                if allowed.load(Ordering::Acquire) {
+                    admitted.send(()).unwrap();
+                    return true;
+                }
+                false
+            })
+        });
+        let actor = thread::spawn(move || {
+            let _ = backend.try_restart();
+        });
+        joining.recv().unwrap();
+        allowed.store(false, Ordering::Release);
+        release.send(()).unwrap();
+        assert!(actor.join().is_err());
     }
 
     #[test]

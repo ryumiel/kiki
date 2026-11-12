@@ -82,6 +82,15 @@ impl HeadlessAdmission {
         )
     }
 
+    #[cfg(all(test, feature = "audio-hardware"))]
+    pub(crate) fn startup_for_test() -> (Self, impl FnOnce()) {
+        let (state, admission) = watch::channel(State::default());
+        let quit = move || {
+            state.send_modify(|current| current.quit_at = Some(Instant::now()));
+        };
+        (Self(admission), quit)
+    }
+
     #[cfg(test)]
     pub(crate) fn ready_for_test() -> (Self, impl FnOnce()) {
         let task = tokio::spawn(std::future::pending::<()>());

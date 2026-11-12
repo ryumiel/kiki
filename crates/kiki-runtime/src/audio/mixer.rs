@@ -545,6 +545,43 @@ impl AudioMixer {
             config.channels,
             config.buffer_size
         );
+        let (mut mixer, writer, stream) = Self::acquire_mixer(
+            device_sample_rate,
+            channels,
+            admission,
+            cleanup_failed,
+            |mut samples, error| {
+                device
+                    .build_output_stream(&config, move |data, _| samples(data), error, None)
+                    .map_err(|error| AudioError::Hardware(error.to_string()))
+            },
+            |stream| {
+                stream
+                    .play()
+                    .map_err(|error| AudioError::Hardware(error.to_string()))
+            },
+        )?;
+        mixer._stream = Some(stream);
+        Ok((mixer, writer))
+    }
+
+    fn acquire_mixer<S>(
+        device_sample_rate: u32,
+        channels: usize,
+        admission: Option<&HeadlessAdmission>,
+        cleanup_failed: &mut bool,
+        build: impl FnOnce(
+            Box<dyn FnMut(&mut [f32]) + Send>,
+            Box<dyn FnMut(cpal::StreamError) + Send>,
+        ) -> Result<S, AudioError>,
+        play: impl FnOnce(&S) -> Result<(), AudioError>,
+    ) -> Result<(Self, RioWriteState, S), RuntimeError> {
+        let check_admission = || {
+            if admission.is_some_and(|admission| !admission.allows_startup_acquisition()) {
+                return Err(AudioError::Hardware("playback admission closed".into()));
+            }
+            Ok(())
+        };
         let parts = Self::build_components(device_sample_rate)?;
 
         // ── Spawn Rio drain thread ──
@@ -592,7 +629,7 @@ impl AudioMixer {
             #[cfg(test)]
             test_owners: parts.owners.clone(),
         };
-        let acquired = (|| -> Result<RioWriteState, AudioError> {
+        let acquired = (|| -> Result<(RioWriteState, S), AudioError> {
             let drain_thread_handle = drain_thread_rx.recv().map_err(|e| {
                 AudioError::Hardware(format!("drain thread handle recv failed: {e}"))
             })?;
@@ -631,28 +668,24 @@ impl AudioMixer {
             // Backends that start during construction must produce silence until admitted.
             let active = Arc::new(AtomicBool::new(admission.is_none()));
             let callback_active = active.clone();
-            let output_stream = device
-                .build_output_stream(
-                    &config,
-                    move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
-                        if !callback_active.load(Ordering::Acquire) {
-                            data.fill(0.0);
-                            return;
-                        }
-                        let now = Instant::now();
-                        let gap_us = previous_callback
-                            .map_or(0, |last| now.duration_since(last).as_micros() as u64);
-                        previous_callback = Some(now);
-                        let mut rio_consumed = 0u64;
-                        let mut rio_empty = 0u64;
-                        let mut rio_budget = 2 * (data.len() / channels) + 64;
-                        for frame in data.chunks_mut(channels) {
-                            let mut mixed = 0.0f32;
-                            let rio_sample = match select_rio_sample(
-                                &mut rio_consumer,
-                                &cb_owners,
-                                &mut rio_budget,
-                            ) {
+            let output_stream = build(
+                Box::new(move |data: &mut [f32]| {
+                    if !callback_active.load(Ordering::Acquire) {
+                        data.fill(0.0);
+                        return;
+                    }
+                    let now = Instant::now();
+                    let gap_us = previous_callback
+                        .map_or(0, |last| now.duration_since(last).as_micros() as u64);
+                    previous_callback = Some(now);
+                    let mut rio_consumed = 0u64;
+                    let mut rio_empty = 0u64;
+                    let mut rio_budget = 2 * (data.len() / channels) + 64;
+                    for frame in data.chunks_mut(channels) {
+                        let mut mixed = 0.0f32;
+                        let rio_sample =
+                            match select_rio_sample(&mut rio_consumer, &cb_owners, &mut rio_budget)
+                            {
                                 Some(sample) => {
                                     rio_consumed += 1;
                                     sample
@@ -662,57 +695,58 @@ impl AudioMixer {
                                     0.0
                                 }
                             };
-                            mixed += rio_sample
-                                * f32::from_bits(lane_volumes[0].load(Ordering::Relaxed));
-                            for lane_idx in 1..3 {
-                                let consumer = &mut consumers[lane_idx - 1];
-                                if cb_flush_flags[lane_idx].load(Ordering::Acquire) {
-                                    consumer.clear();
-                                    cb_flush_flags[lane_idx].store(false, Ordering::Release);
-                                    continue;
-                                }
-                                let sample = consumer.try_pop().unwrap_or(0.0);
-                                let volume =
-                                    f32::from_bits(lane_volumes[lane_idx].load(Ordering::Relaxed));
-                                mixed += sample * volume;
+                        mixed +=
+                            rio_sample * f32::from_bits(lane_volumes[0].load(Ordering::Relaxed));
+                        for lane_idx in 1..3 {
+                            let consumer = &mut consumers[lane_idx - 1];
+                            if cb_flush_flags[lane_idx].load(Ordering::Acquire) {
+                                consumer.clear();
+                                cb_flush_flags[lane_idx].store(false, Ordering::Release);
+                                continue;
                             }
-
-                            let mixed = mixed.clamp(-1.0, 1.0);
-                            for ch in frame.iter_mut() {
-                                *ch = mixed;
-                            }
+                            let sample = consumer.try_pop().unwrap_or(0.0);
+                            let volume =
+                                f32::from_bits(lane_volumes[lane_idx].load(Ordering::Relaxed));
+                            mixed += sample * volume;
                         }
-                        callback_diagnostics.callback(
-                            rio_consumed,
-                            rio_empty,
-                            rio_consumer.occupied_len(),
-                            gap_us,
-                        );
-                    },
-                    move |err| {
-                        fault_writer.publish(err);
-                    },
-                    None,
-                )
-                .map_err(|error| AudioError::Hardware(error.to_string()))?;
+
+                        let mixed = mixed.clamp(-1.0, 1.0);
+                        for ch in frame.iter_mut() {
+                            *ch = mixed;
+                        }
+                    }
+                    callback_diagnostics.callback(
+                        rio_consumed,
+                        rio_empty,
+                        rio_consumer.occupied_len(),
+                        gap_us,
+                    );
+                }),
+                Box::new(move |err| {
+                    fault_writer.publish(err);
+                }),
+            )?;
 
             check_admission()?;
-            let started = output_stream.play();
-            mixer._stream = Some(output_stream);
-            started.map_err(|error| AudioError::Hardware(error.to_string()))?;
+            play(&output_stream)?;
             if admission.is_some_and(|admission| !admission.admit_audio_callback(&active, true)) {
                 return Err(AudioError::Hardware("playback admission closed".into()));
             }
-            Ok(rio_write_state)
+            Ok((rio_write_state, output_stream))
         })();
 
         match acquired {
-            Ok(writer) => Ok((mixer, writer)),
+            Ok((writer, stream)) => Ok((mixer, writer, stream)),
             Err(error) => {
                 *cleanup_failed |= !mixer.stop_confirmed();
                 Err(error.into())
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drain_stopped_for_test(&self) -> bool {
+        self.rio_drain_stop.load(Ordering::Acquire)
     }
 
     /// Test constructor — no CPAL stream, no drain thread.  Rio lane uses
@@ -1076,6 +1110,70 @@ fn rio_drain_loop(
 #[cfg(test)]
 mod tests {
     use super::{AudioLane, AudioMixer};
+
+    #[test]
+    fn mixer_retired_during_construction_stays_silent_and_releases_stream() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct TestStream<'a>(&'a AtomicBool);
+        impl Drop for TestStream<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+
+        let (admission, quit) = super::HeadlessAdmission::startup_for_test();
+        let (entered, constructing) = std::sync::mpsc::sync_channel(0);
+        let (release, resume) = std::sync::mpsc::sync_channel(0);
+        std::thread::scope(|scope| {
+            let acquire = scope.spawn(move || {
+                let released = AtomicBool::new(false);
+                let mut cleanup_failed = false;
+                let acquired = AudioMixer::acquire_mixer(
+                    48_000,
+                    2,
+                    Some(&admission),
+                    &mut cleanup_failed,
+                    |mut samples, _| {
+                        entered.send(()).unwrap();
+                        resume.recv().unwrap();
+                        let mut output = [1.0; 8];
+                        samples(&mut output);
+                        assert_eq!(output, [0.0; 8]);
+                        Ok(TestStream(&released))
+                    },
+                    |_| panic!("retired mixer attempted play"),
+                );
+                assert!(acquired.is_err());
+                assert!(released.load(Ordering::Acquire));
+                assert!(!cleanup_failed);
+            });
+            constructing.recv().unwrap();
+            quit();
+            release.send(()).unwrap();
+            acquire.join().unwrap();
+        });
+    }
+
+    #[test]
+    fn mixer_admitted_stream_stops_its_drain() {
+        let (admission, _quit) = super::HeadlessAdmission::startup_for_test();
+        let mut cleanup_failed = false;
+        let (mut mixer, _writer, stream) = AudioMixer::acquire_mixer(
+            48_000,
+            2,
+            Some(&admission),
+            &mut cleanup_failed,
+            |samples, _| Ok(samples),
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert!(mixer.rio_drain_thread.is_some());
+        drop(stream);
+        assert!(mixer.stop_confirmed());
+        assert!(mixer.rio_drain_thread.is_none());
+        assert!(!cleanup_failed);
+    }
 
     #[test]
     fn mixer_drain_join_failure_stays_visible() {

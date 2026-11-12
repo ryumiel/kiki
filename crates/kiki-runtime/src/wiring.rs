@@ -610,6 +610,15 @@ impl HeadlessResources {
         let speech = acquired_speech
             .or_else(|| wiring.as_ref().map(|wiring| wiring.speech_handle.clone()))
             .map(|speech| tokio::spawn(async move { speech.shutdown_confirmed().await }));
+        #[cfg(feature = "audio-hardware")]
+        let capture_stop = wiring.as_ref().map(|wiring| {
+            let capture = wiring.audio_capture.clone();
+            tokio::task::spawn_blocking(move || capture.stop_confirmed())
+        });
+        #[cfg(feature = "audio-hardware")]
+        let mixer_stop = acquired_mixer
+            .map(|mixer| tokio::task::spawn_blocking(move || mixer.lock().stop_confirmed()));
+
         let mut complete = match ptt {
             Some(task) => matches!(task.await, Ok(true)),
             None => true,
@@ -638,23 +647,21 @@ impl HeadlessResources {
                 }
             }
         }
-        let released = tokio::task::spawn_blocking(move || {
-            let mut complete = true;
-            #[cfg(feature = "audio-hardware")]
-            {
-                complete &= !audio_cleanup_failed;
-                if let Some(wiring) = &wiring {
-                    complete &= wiring.audio_capture.stop_confirmed();
-                }
-                if let Some(mixer) = acquired_mixer {
-                    complete &= mixer.lock().stop_confirmed();
-                }
+        #[cfg(feature = "audio-hardware")]
+        {
+            complete &= !audio_cleanup_failed;
+            if let Some(stop) = capture_stop {
+                complete &= matches!(stop.await, Ok(true));
             }
+            if let Some(stop) = mixer_stop {
+                complete &= matches!(stop.await, Ok(true));
+            }
+        }
+        let released = tokio::task::spawn_blocking(move || {
             #[cfg(windows)]
             drop(vr);
             drop(wiring);
-            complete &= joystick.is_none_or(|(_, thread)| thread.join().is_ok());
-            complete
+            joystick.is_none_or(|(_, thread)| thread.join().is_ok())
         })
         .await;
         if let Some(speech) = speech {
@@ -3204,6 +3211,32 @@ mod tests {
         let msg = ui_msg.unwrap();
         assert!(msg.starts_with("[Speech Offline]"));
         assert!(msg.contains("Speech backend unavailable"));
+    }
+
+    #[cfg(feature = "audio-hardware")]
+    #[tokio::test]
+    async fn application_mixer_stops_while_ptt_join_is_pending() {
+        let (release_ptt, held_ptt) = tokio::sync::oneshot::channel();
+        let (mixer, _writer) = AudioMixer::new_test(48_000);
+        let mixer = Arc::new(Mutex::new(mixer));
+        let resources = HeadlessResources {
+            ptt: Some(tokio::spawn(async move { held_ptt.await.is_ok() })),
+            acquired_mixer: Some(mixer.clone()),
+            ..HeadlessResources::default()
+        };
+        let retirement = tokio::spawn(resources.retire());
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !mixer.lock().drain_stopped_for_test() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("mixer must stop before PTT join");
+        assert!(!retirement.is_finished());
+
+        release_ptt.send(()).unwrap();
+        assert!(retirement.await.unwrap());
     }
 
     #[test]
