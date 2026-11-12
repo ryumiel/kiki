@@ -34,14 +34,26 @@ export async function getAudioInputLevel(): Promise<number> {
   return invoke<number>("get_audio_input_level");
 }
 
+let captureOperation: Promise<unknown> = Promise.resolve();
+
+async function queueCaptureOperation(
+  command: () => Promise<unknown>,
+): Promise<void> {
+  const operation = captureOperation.then(command);
+  captureOperation = operation.catch(() => undefined);
+  await operation;
+}
+
 export async function startAudioCapture(
   deviceName: string | null,
 ): Promise<void> {
-  await invoke("start_audio_capture", { deviceName });
+  await queueCaptureOperation(() =>
+    invoke("start_audio_capture", { deviceName }),
+  );
 }
 
 export async function stopAudioCapture(): Promise<void> {
-  await invoke("stop_audio_capture");
+  await queueCaptureOperation(() => invoke("stop_audio_capture"));
 }
 
 export async function playVoiceSample(
@@ -51,8 +63,14 @@ export async function playVoiceSample(
   await invoke("play_voice_sample", { voiceId, deviceName });
 }
 
+let outputSelection: Promise<unknown> = Promise.resolve();
+
 export async function setOutputDevice(deviceName: string): Promise<void> {
-  await invoke("set_output_device", { deviceName });
+  const selection = outputSelection.then(() =>
+    invoke("set_output_device", { deviceName }),
+  );
+  outputSelection = selection.catch(() => undefined);
+  await selection;
 }
 
 export async function setLaneVolume(

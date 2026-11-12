@@ -13,8 +13,8 @@ use std::thread;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+use super::AudioAdmission;
 use super::{release_native_stream, NativeStream};
-use crate::application::HeadlessAdmission;
 use crate::{AudioError, RuntimeError};
 
 pub const CHUNK_SAMPLES: usize = 480;
@@ -447,7 +447,7 @@ pub struct AudioCaptureStatus {
 
 pub struct AudioCapture {
     operation: Mutex<()>,
-    admission: Option<HeadlessAdmission>,
+    admission: Option<AudioAdmission>,
     stream: Mutex<Option<Box<dyn NativeStream>>>,
     ring_buffer: Arc<Mutex<HeapRb<i16>>>,
     ptt_active: Arc<AtomicBool>,
@@ -517,7 +517,7 @@ impl AudioCapture {
         }
     }
 
-    pub(crate) fn with_admission(admission: HeadlessAdmission) -> Self {
+    pub(crate) fn with_admission(admission: AudioAdmission) -> Self {
         let mut capture = Self::new();
         capture.admission = Some(admission);
         capture
@@ -552,6 +552,14 @@ impl AudioCapture {
             self.drain_join_failed.store(false, Ordering::Release);
         }
         acquire()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start_with_test_stream<S: NativeStream>(
+        &self,
+        build: impl FnOnce() -> S,
+    ) -> Result<(), RuntimeError> {
+        self.restart_with(|| self.acquire_stream(24_000, 1, |_, _| Ok(build()), |_| Ok(())))
     }
 
     fn start_device(&self, device_name: Option<String>) -> Result<(), RuntimeError> {
@@ -771,9 +779,17 @@ impl AudioCapture {
         // Some CPAL backends start callbacks during stream construction.
         let active = Arc::new(AtomicBool::new(self.admission.is_none()));
         let callback_active = active.clone();
+        let desktop_gate = self
+            .admission
+            .as_ref()
+            .and_then(AudioAdmission::desktop_callback_gate);
         let stream = build(
             Box::new(move |data: &[f32]| {
-                if !callback_active.load(Ordering::Acquire) {
+                if !callback_active.load(Ordering::Acquire)
+                    || desktop_gate
+                        .as_ref()
+                        .is_some_and(|gate| !gate.load(Ordering::Acquire))
+                {
                     return;
                 }
                 // Defense-in-depth: the current callback body cannot panic (pure
@@ -944,7 +960,13 @@ impl AudioCapture {
     pub fn on_ptt_press(&self) -> Vec<i16> {
         let preroll = self.ring_buffer.lock().iter().copied().collect();
         self.chunk_accumulator.lock().clear();
-        self.ptt_active.store(true, Ordering::Release);
+        if let Some(admission) = &self.admission {
+            if !admission.admit_audio_callback(&self.ptt_active, false) {
+                return Vec::new();
+            }
+        } else {
+            self.ptt_active.store(true, Ordering::Release);
+        }
         preroll
     }
 
@@ -1047,6 +1069,10 @@ impl AudioCapture {
 }
 
 impl super::AudioSource for AudioCapture {
+    fn allows_capture(&self) -> bool {
+        self.check_admission().is_ok()
+    }
+
     fn start(&self, device: Option<String>) -> Result<(), RuntimeError> {
         AudioCapture::start(self, device)
     }
@@ -1139,8 +1165,8 @@ mod tests {
 
     #[tokio::test]
     async fn capture_retired_during_stream_construction_discards_samples_and_joins_drain() {
-        let (admission, quit) = HeadlessAdmission::ready_for_test();
-        let capture = AudioCapture::with_admission(admission);
+        let (admission, quit) = crate::application::HeadlessAdmission::ready_for_test();
+        let capture = AudioCapture::with_admission(AudioAdmission::Headless(admission));
         let (entered, constructing) = std::sync::mpsc::sync_channel(0);
         let (release, resume) = std::sync::mpsc::sync_channel(0);
         thread::scope(|scope| {
@@ -1172,8 +1198,8 @@ mod tests {
 
     #[tokio::test]
     async fn capture_admitted_stream_enables_samples_and_stops_its_drain() {
-        let (admission, _quit) = HeadlessAdmission::ready_for_test();
-        let capture = AudioCapture::with_admission(admission);
+        let (admission, _quit) = crate::application::HeadlessAdmission::ready_for_test();
+        let capture = AudioCapture::with_admission(AudioAdmission::Headless(admission));
         let released = Arc::new(AtomicBool::new(false));
         let mut callback = None;
         capture
@@ -1198,8 +1224,8 @@ mod tests {
 
     #[tokio::test]
     async fn capture_retirement_during_play_rejects_activation() {
-        let (admission, quit) = HeadlessAdmission::ready_for_test();
-        let capture = AudioCapture::with_admission(admission);
+        let (admission, quit) = crate::application::HeadlessAdmission::ready_for_test();
+        let capture = AudioCapture::with_admission(AudioAdmission::Headless(admission));
         let active = AtomicBool::new(false);
         let released = Arc::new(AtomicBool::new(false));
         assert!(capture
@@ -1224,8 +1250,8 @@ mod tests {
 
     #[tokio::test]
     async fn capture_late_stream_panic_reports_failure_and_joins_drain() {
-        let (admission, quit) = HeadlessAdmission::ready_for_test();
-        let capture = AudioCapture::with_admission(admission);
+        let (admission, quit) = crate::application::HeadlessAdmission::ready_for_test();
+        let capture = AudioCapture::with_admission(AudioAdmission::Headless(admission));
         let result = capture.acquire_stream(
             24_000,
             1,
@@ -1252,8 +1278,8 @@ mod tests {
             }
         }
 
-        let (admission, quit) = HeadlessAdmission::ready_for_test();
-        let capture = AudioCapture::with_admission(admission);
+        let (admission, quit) = crate::application::HeadlessAdmission::ready_for_test();
+        let capture = AudioCapture::with_admission(AudioAdmission::Headless(admission));
         let released = Arc::new(AtomicBool::new(false));
         let result = capture.acquire_stream(
             24_000,
@@ -1285,8 +1311,8 @@ mod tests {
 
     #[tokio::test]
     async fn headless_capture_drain_join_failure_stays_visible() {
-        let (admission, _quit) = HeadlessAdmission::ready_for_test();
-        let capture = AudioCapture::with_admission(admission);
+        let (admission, _quit) = crate::application::HeadlessAdmission::ready_for_test();
+        let capture = AudioCapture::with_admission(AudioAdmission::Headless(admission));
         *capture.drain_thread.lock() = Some(thread::spawn(|| panic!("capture drain fixture")));
 
         assert!(!capture.stop_confirmed());

@@ -20,6 +20,9 @@ pub(crate) async fn handle_pressed(
     state: &mut PttMutableState,
     admission: Option<&HeadlessAdmission>,
 ) {
+    if !ctx.audio_capture.allows_capture() {
+        return;
+    }
     if let Some(stale) = state.active_session.take() {
         state.retire_session(stale);
     }
@@ -99,6 +102,9 @@ pub(crate) async fn handle_pressed(
     );
 
     let preroll_samples = ctx.audio_capture.on_ptt_press();
+    if !ctx.audio_capture.allows_capture() {
+        return;
+    }
     let ptt_start_ms = utc_timestamp_epoch_ms();
     let preroll: Vec<u8> = preroll_samples
         .iter()
@@ -248,12 +254,18 @@ pub(crate) async fn handle_pressed(
         }
     }
 
-    if radio_ctx.is_some() && !preroll_samples.is_empty() {
-        let _ = ctx.speech_handle.push_audio_chunk_24k(&preroll_samples);
-    }
-
     {
         let mut client = ctx.bridge_client.lock().await;
+        if client
+            .publish_capture(|| {
+                if radio_ctx.is_some() && !preroll_samples.is_empty() {
+                    let _ = ctx.speech_handle.push_audio_chunk_24k(&preroll_samples);
+                }
+            })
+            .is_none()
+        {
+            return;
+        }
         client.start_capture();
     }
 
@@ -277,7 +289,10 @@ pub(crate) async fn handle_pressed(
             match client.prepare_start_audio_streaming(Some(bridge_context), preroll, ptt_start_ms)
             {
                 Ok((control_tx, command)) => {
-                    if let Err(error) = control_tx.try_send(command) {
+                    let Some(sent) = client.publish_capture_control(&control_tx, command) else {
+                        return;
+                    };
+                    if let Err(error) = sent {
                         client.mark_disconnected();
                         log::warn!(
                             "[{}] BridgeClient: start_audio_streaming send failed: {}",
