@@ -43,6 +43,13 @@ summary, with detail carried in the configuration state projection.
 
 ### Consumer-facing data contracts
 
+[`frontend-activation.schema.json`](frontend-activation.schema.json) owns the
+private macOS Frontend activation descriptor and Show request/reply. These
+shapes stay in the native adapter and have no TypeScript mirror. Contract
+validation checks the JSON shapes. The Runtime adapter tests check framing,
+custody, authentication and deadlines with local peers. See
+[Frontend activation](../docs/specs/application-roles-and-lifecycle.md#app-01--explicit-roles-and-activation).
+
 [`integration-admin.schema.json`](integration-admin.schema.json) owns the intended
 v1 administration envelope, including conditionally required aircraft `resource_key`; [`integration-admin-profile.json`](integration-admin-profile.json)
 owns transport selection, version and finite operational budgets. This is an
