@@ -119,9 +119,11 @@ validation rejects the seed or an I/O error prevents replacement, the owner
 checks that the same aircraft revision still represents an absent document.
 Startup can then apply those global bindings temporarily in the matching
 aircraft context. The runtime logs the application result. A failed read leaves
-runtime settings intact. If live application of a committed revision is blocked,
-the owner reports apply-failed and retains that revision. An explicit
-resubmission can retry failed fields.
+runtime settings intact. The startup watcher can retry an initially blocked
+global PTT restore once the world context is readable and the startup revision
+is still current. If live application of a committed revision is blocked, the
+owner reports apply-failed and retains that revision. An explicit resubmission
+can retry failed fields.
 
 Lane volume saves apply through the owned mixer. Bindings apply only to the
 matching active aircraft/global context while no transmission is active. Device,

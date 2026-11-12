@@ -1155,6 +1155,56 @@ impl ConfigurationOwner {
         ))
     }
 
+    /// Complete one deferred startup binding restore while its revision is current.
+    pub(crate) fn retry_startup_ptt(
+        &self,
+        expected_revision: &str,
+        apply: &ApplicationHandler,
+    ) -> Result<(), ConfigurationError> {
+        let _admission = self.admission.lock();
+        let resource = ConfigurationResource::RuntimeSettings;
+        let mut state = self.state.lock();
+        let snapshot = self.read_locked(&resource, &mut state)?;
+        let pending = snapshot.revision == expected_revision
+            && state.applications.get(&resource).is_some_and(|result| {
+                result.revision.as_deref() == Some(expected_revision)
+                    && result.fields.iter().any(|field| {
+                        field.key == "ptt.bindings"
+                            && field.application == ConfigurationApplication::ApplyFailed
+                    })
+            });
+        if !pending {
+            return Ok(());
+        }
+        if state.projection_revision == u32::MAX {
+            return Err(ConfigurationError::new("unavailable"));
+        }
+        drop(state);
+
+        let _application_order = self.application_order.lock();
+        // Retirement clears the handler under its write lock.
+        let handler = self.handler.read();
+        if handler.is_some() {
+            let status = if snapshot.defaults {
+                "unattempted"
+            } else {
+                "committed"
+            };
+            self.apply_snapshot_ordered(
+                &ConfigurationUpdate {
+                    resource,
+                    expected_revision: snapshot.revision.clone(),
+                    document: snapshot.document,
+                },
+                snapshot.revision,
+                vec!["ptt.bindings".into()],
+                status,
+                Some(apply),
+            );
+        }
+        Ok(())
+    }
+
     fn apply_snapshot(
         &self,
         update: &ConfigurationUpdate,
@@ -1163,6 +1213,18 @@ impl ConfigurationOwner {
         status: &str,
     ) -> ConfigurationCommit {
         let _application_order = self.application_order.lock();
+        let handler = self.handler.read();
+        self.apply_snapshot_ordered(update, revision, changed, status, handler.as_deref())
+    }
+
+    fn apply_snapshot_ordered(
+        &self,
+        update: &ConfigurationUpdate,
+        revision: String,
+        changed: Vec<String>,
+        status: &str,
+        handler: Option<&ApplicationHandler>,
+    ) -> ConfigurationCommit {
         let current = self
             .state
             .lock()
@@ -1178,7 +1240,7 @@ impl ConfigurationOwner {
                     application: ConfigurationApplication::ApplyFailed,
                 })
                 .collect()
-        } else if let Some(handler) = self.handler.read().clone() {
+        } else if let Some(handler) = handler {
             handler(&update.resource, &update.document, &changed)
         } else {
             changed
