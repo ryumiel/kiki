@@ -420,23 +420,18 @@ impl Observation {
         if window.label() != "main" {
             return Err(unavailable("Native document is unavailable"));
         }
-        let epoch = gate.current().await?;
-        log::debug!("native observation verification requested epoch={epoch}");
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let tx = Mutex::new(Some(tx));
-        window
-            .eval_with_callback(
+        let evaluation_window = window.clone();
+        self.verify_and_admit(gate, &nonce, move |tx| {
+            let tx = Mutex::new(Some(tx));
+            evaluation_window.eval_with_callback(
                 "window === window.top ? window.__KIKI_NATIVE_STATE_DOCUMENT_ID__ : null",
                 move |result| {
                     if let Some(tx) = tx.lock().take() {
                         let _ = tx.send(result);
                     }
                 },
-            )
-            .map_err(|_| unavailable("Native document verification failed"))?;
-        verify_callback(rx, &nonce).await?;
-        log::debug!("native observation verification returned epoch={epoch}");
-        self.admit_verified(gate, epoch, &nonce, || {
+            ).map_err(|_| ())
+        }, |epoch| {
             let mut updates = self.selected.subscribe();
             let source = updates.borrow_and_update().source.clone();
             let id = fresh_id();
@@ -473,6 +468,27 @@ impl Observation {
             };
             (subscription, NativeStateSubscription { identity })
         }).await
+    }
+
+    async fn verify_and_admit<E, F>(
+        &self,
+        gate: &DocumentGate,
+        nonce: &str,
+        evaluate: E,
+        make: F,
+    ) -> Result<NativeStateSubscription, DesktopCommandError>
+    where
+        E: FnOnce(tokio::sync::oneshot::Sender<String>) -> Result<(), ()>,
+        F: FnOnce(u64) -> (Subscription, NativeStateSubscription),
+    {
+        let epoch = gate.current().await?;
+        log::debug!("native observation verification requested epoch={epoch}");
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        evaluate(tx).map_err(|_| unavailable("Native document verification failed"))?;
+        verify_callback(rx, nonce).await?;
+        log::debug!("native observation verification returned epoch={epoch}");
+        self.admit_verified(gate, epoch, nonce, || make(epoch))
+            .await
     }
 
     async fn admit_verified<F>(
@@ -579,6 +595,196 @@ mod tests {
             task: tauri::async_runtime::spawn(std::future::pending()),
             hint_pending: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    fn admission_fixture(
+        source: &SnapshotSource,
+        epoch: u64,
+        nonce: &str,
+        id: &str,
+    ) -> (Subscription, NativeStateSubscription) {
+        let source = source.0.lock().identity.clone();
+        let identity = source.bind("connection", id);
+        (
+            Subscription {
+                window: "main".into(),
+                epoch,
+                nonce: nonce.into(),
+                id: id.into(),
+                connection: "connection".into(),
+                source,
+                task: tauri::async_runtime::spawn(std::future::pending()),
+                hint_pending: Arc::new(AtomicBool::new(false)),
+            },
+            NativeStateSubscription { identity },
+        )
+    }
+
+    #[tokio::test]
+    async fn blocked_retirement_rechecks_epoch_before_successor_admission() {
+        let source = SnapshotSource::new(ClientState::unavailable("A".into()).snapshot());
+        let observation = Observation::new(&source);
+        let gate = DocumentGate::default();
+        let a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let c = "cccccccccccccccccccccccccccccccc";
+        gate.advance(true, false);
+        let mut old = fake_subscription(&source, &gate, a, "a");
+        old.task.abort();
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        struct HeldDrop {
+            entered: Option<tokio::sync::oneshot::Sender<()>>,
+            release: std::sync::mpsc::Receiver<()>,
+        }
+        impl Drop for HeldDrop {
+            fn drop(&mut self) {
+                let _ = self.entered.take().unwrap().send(());
+                let _ = self.release.recv();
+            }
+        }
+        let held = HeldDrop {
+            entered: Some(entered_tx),
+            release: release_rx,
+        };
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+        old.task = tauri::async_runtime::spawn(async move {
+            let _held = held;
+            let _ = ready_tx.send(());
+            std::future::pending::<()>().await;
+        });
+        *observation.subscription.lock().await = Some(old);
+        ready_rx.await.unwrap();
+        gate.advance(true, false);
+        let b_admission =
+            observation.admit_verified(&gate, 2, b, || admission_fixture(&source, 2, b, "b"));
+        tokio::pin!(b_admission);
+        tokio::select! {
+            result = &mut b_admission => panic!("B admitted before relay joined: {}", result.is_ok()),
+            result = entered_rx => result.unwrap(),
+        }
+        gate.advance(true, false);
+        release_tx.send(()).unwrap();
+        assert!(b_admission.await.is_err());
+        assert!(gate.state.lock().nonce.is_none());
+        assert!(observation.subscription.lock().await.is_none());
+        observation
+            .admit_verified(&gate, 3, c, || admission_fixture(&source, 3, c, "c"))
+            .await
+            .unwrap();
+        observation.retire_stale(&gate).await;
+        assert!(observation
+            .read("main", &gate, Some(c.into()), "c")
+            .await
+            .is_ok());
+        observation
+            .unsubscribe("main", Some(c.into()), "c")
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn evaluation_failures_and_late_results_do_not_admit_or_retire() {
+        let source = SnapshotSource::new(ClientState::unavailable("A".into()).snapshot());
+        let observation = Observation::new(&source);
+        let gate = DocumentGate::default();
+        let a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        gate.advance(true, false);
+        *observation.subscription.lock().await = Some(fake_subscription(&source, &gate, a, "a"));
+        let make = |epoch| admission_fixture(&source, epoch, a, "new");
+        assert!(observation
+            .verify_and_admit(&gate, a, |_| Err(()), make)
+            .await
+            .is_err());
+        let late = Mutex::new(None);
+        assert!(observation
+            .verify_and_admit(
+                &gate,
+                a,
+                |tx| {
+                    *late.lock() = Some(tx);
+                    Ok(())
+                },
+                make
+            )
+            .await
+            .is_err());
+        assert!(late
+            .lock()
+            .take()
+            .unwrap()
+            .send(format!("\"{a}\""))
+            .is_err());
+        assert!(observation
+            .verify_and_admit(
+                &gate,
+                a,
+                |tx| {
+                    tx.send("\"wrong\"".into()).unwrap();
+                    Ok(())
+                },
+                make
+            )
+            .await
+            .is_err());
+        assert_eq!(gate.state.lock().nonce.as_deref(), Some(a));
+        assert_eq!(
+            observation.subscription.lock().await.as_ref().unwrap().id,
+            "a"
+        );
+        let (captured_tx, captured_rx) = tokio::sync::oneshot::channel();
+        let held = observation.verify_and_admit(
+            &gate,
+            a,
+            |tx| {
+                captured_tx.send(tx).unwrap();
+                Ok(())
+            },
+            make,
+        );
+        tokio::pin!(held);
+        let callback = tokio::select! {
+            result = &mut held => panic!("held verification completed: {}", result.is_ok()),
+            result = captured_rx => result.unwrap(),
+        };
+        gate.advance(true, false);
+        callback.send(format!("\"{a}\"")).unwrap();
+        assert!(held.await.is_err());
+        assert!(gate.state.lock().nonce.is_none());
+        assert_eq!(
+            observation.subscription.lock().await.as_ref().unwrap().id,
+            "a"
+        );
+        observation.retire_stale(&gate).await;
+        assert!(observation.subscription.lock().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn untrusted_commit_retires_then_trusted_commit_admits() {
+        let source = SnapshotSource::new(ClientState::unavailable("A".into()).snapshot());
+        let observation = Observation::new(&source);
+        let gate = DocumentGate::default();
+        let a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        gate.advance(true, false);
+        *observation.subscription.lock().await = Some(fake_subscription(&source, &gate, a, "a"));
+        gate.advance(false, false);
+        observation.retire_stale(&gate).await;
+        assert!(observation.subscription.lock().await.is_none());
+        assert!(gate.current().await.is_err());
+        gate.advance(true, false);
+        observation
+            .admit_verified(&gate, 3, b, || admission_fixture(&source, 3, b, "b"))
+            .await
+            .unwrap();
+        assert!(observation
+            .read("main", &gate, Some(b.into()), "b")
+            .await
+            .is_ok());
+        observation
+            .unsubscribe("main", Some(b.into()), "b")
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
