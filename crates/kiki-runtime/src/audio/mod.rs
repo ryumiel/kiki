@@ -12,6 +12,13 @@ mod playback_diagnostics;
 pub mod sfx;
 
 #[cfg(feature = "audio-hardware")]
+mod lifecycle;
+#[cfg(feature = "audio-hardware")]
+pub(crate) use lifecycle::{AudioAdmission, DesktopAdmission};
+#[cfg(feature = "audio-hardware")]
+pub use lifecycle::{DesktopAudioLifecycle, OutputReplacementError};
+
+#[cfg(feature = "audio-hardware")]
 pub(crate) trait NativeStream: Send + Sync + 'static {
     fn stop_confirmed(&self) -> bool {
         true
@@ -125,6 +132,9 @@ pub fn resample_to_device_rate(_pcm16: &[u8], _source_rate: u32, _target_rate: u
 /// `Arc<dyn AudioSource>` instead of a concrete `Arc<AudioCapture>`,
 /// enabling deterministic integration tests with mock implementations.
 pub trait AudioSource: Send + Sync {
+    fn allows_capture(&self) -> bool {
+        true
+    }
     fn start(&self, device: Option<String>) -> Result<(), crate::RuntimeError>;
     fn stop(&self);
     fn is_running(&self) -> bool;

@@ -42,10 +42,11 @@ mod supervisor;
 mod ux_events;
 mod wiring;
 
-use audio::{AudioCapture, AudioMixer, MixerHandle, SfxBank};
+use audio::{AudioCapture, AudioMixer};
 use bootstrap::{BootstrapState, DeploymentMode};
 use bridge::stream::BridgeClient;
 use error::DesktopBootstrapError;
+use kiki_runtime::audio::DesktopAudioLifecycle;
 use kiki_runtime::ptt::AircraftPttStore;
 use kiki_runtime::runtime::CoreRuntime;
 use kiki_runtime::IntentCatalog;
@@ -74,8 +75,7 @@ pub(crate) struct AppState {
     pub(crate) shutdown_tx: broadcast::Sender<()>,
     pub(crate) audio_capture: Arc<AudioCapture>,
     pub(crate) audio_mixer: Arc<Mutex<AudioMixer>>,
-    pub(crate) mixer_handle: Arc<MixerHandle>,
-    pub(crate) sfx_bank: Arc<Mutex<SfxBank>>,
+    pub(crate) audio_lifecycle: DesktopAudioLifecycle,
     pub(crate) ptt_handler: Arc<PttHandler>,
     // Ownership anchor — the bridge client Arc is shared into the PTT event
     // loop; keeping it here ensures the allocation lives for the app lifetime.
@@ -659,7 +659,6 @@ fn main() {
         .and_then(|p| p.parent())
         .map(client::endpoint)
         .unwrap_or_else(|| "unavailable".into());
-    let speech_shutdown_started = Arc::new(AtomicBool::new(false));
 
     // Create a tokio runtime context so `Handle::current()` works inside
     // Tauri's `setup` callback, which runs on the main thread outside any
@@ -856,37 +855,80 @@ fn main() {
         })
         .expect("error while building tauri application");
 
-    let shutdown_guard = Arc::clone(&speech_shutdown_started);
+    let shutdown_started = AtomicBool::new(false);
+    let exit_ready = Arc::new(AtomicBool::new(false));
     app.run(move |app_handle, event| {
-        if !matches!(event, RunEvent::ExitRequested { .. } | RunEvent::Exit) {
+        let RunEvent::ExitRequested { api, code, .. } = event else {
+            return;
+        };
+        if exit_ready.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(state) = app_handle.try_state::<AppState>() else {
+            if let Some(client) = app_handle.try_state::<client::ClientState>() {
+                client.end();
+                client.close_for_restart();
+            }
+            return;
+        };
+        api.prevent_exit();
+        if shutdown_started.swap(true, Ordering::AcqRel) {
             return;
         }
 
-        if shutdown_guard.swap(true, Ordering::SeqCst) {
-            return;
-        }
-
+        let audio = state.audio_lifecycle.clone();
+        audio.begin_retirement();
+        let rio = Arc::clone(&state.process_manager);
+        rio.begin_retirement();
         if let Some(client) = app_handle.try_state::<client::ClientState>() {
             client.end();
             client.close_for_restart();
         }
-        let Some(state) = app_handle.try_state::<AppState>() else {
-            return;
-        };
-        let rio = Arc::clone(&state.process_manager);
-        rio.begin_retirement();
         if let Err(error) = state.shutdown_tx.send(()) {
             log::warn!("[shutdown] failed to signal core shutdown: {error}");
         }
-        let speech_handle = Arc::clone(&state.speech_handle);
-
-        tauri::async_runtime::block_on(async move {
-            let rio_stop = tauri::async_runtime::spawn_blocking(move || rio.stop_rio());
-            let ((), stopped) = tokio::join!(speech_handle.shutdown(), rio_stop);
-            match stopped {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => log::warn!("[shutdown] Rio retirement incomplete: {error}"),
-                Err(error) => log::warn!("[shutdown] Rio retirement worker failed: {error}"),
+        let speech = Arc::clone(&state.speech_handle);
+        let app = app_handle.clone();
+        let exit_ready = exit_ready.clone();
+        tauri::async_runtime::spawn(async move {
+            let cleanup = async {
+                let rio_stop = tauri::async_runtime::spawn_blocking(move || rio.stop_rio());
+                let (audio, speech, rio) = tokio::join!(
+                    audio.wait_for_retirement(),
+                    speech.shutdown_confirmed(),
+                    rio_stop
+                );
+                if !audio {
+                    log::warn!("[shutdown] audio retirement incomplete");
+                }
+                if !speech {
+                    log::warn!("[shutdown] speech retirement incomplete");
+                }
+                let rio = match rio {
+                    Ok(Ok(())) => true,
+                    Ok(Err(error)) => {
+                        log::warn!("[shutdown] Rio retirement incomplete: {error}");
+                        false
+                    }
+                    Err(error) => {
+                        log::warn!("[shutdown] Rio retirement worker failed: {error}");
+                        false
+                    }
+                };
+                audio && speech && rio
+            };
+            tokio::pin!(cleanup);
+            let complete =
+                match tokio::time::timeout(std::time::Duration::from_secs(5), &mut cleanup).await {
+                    Ok(complete) => complete,
+                    Err(_) => {
+                        log::warn!("[shutdown] retirement still pending after Quit deadline");
+                        cleanup.await
+                    }
+                };
+            if complete {
+                exit_ready.store(true, Ordering::Release);
+                app.exit(code.unwrap_or(0));
             }
         });
     });

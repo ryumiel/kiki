@@ -69,6 +69,12 @@ pub async fn start_test_recognition(
         let _ = state.speech_handle.stop_test().await;
     }
 
+    if !kiki_runtime::audio::AudioSource::allows_capture(state.audio_capture.as_ref()) {
+        return Err(DesktopCommandError::runtime(
+            DesktopErrorCode::StartAudioCapture,
+            "Capture admission closed".to_string(),
+        ));
+    }
     *state.session_owner.lock() = SessionOwner::Test(class);
 
     if let Err(error) = state.speech_handle.start_test(class).await {
@@ -79,23 +85,34 @@ pub async fn start_test_recognition(
         ));
     }
 
-    // Start audio capture (ensure running, then gate mic input)
-    if !state.audio_capture.is_running() {
-        let capture_err: Option<DesktopCommandError> =
-            state.audio_capture.start(None).err().map(|e| {
-                DesktopCommandError::runtime(
-                    DesktopErrorCode::StartAudioCapture,
-                    format!("Failed to start audio capture: {e}"),
-                )
-            });
-
-        if let Some(error_msg) = capture_err {
-            let _ = state.speech_handle.stop_test().await;
-            *state.session_owner.lock() = SessionOwner::Idle;
-            return Err(error_msg);
-        }
+    // Start audio capture (ensure running, then gate mic input).
+    let capture = &state.audio_capture;
+    let start = if capture.is_running() {
+        Ok(())
+    } else {
+        let capture = capture.clone();
+        tauri::async_runtime::spawn_blocking(move || capture.start(None))
+            .await
+            .unwrap_or_else(|error| {
+                Err(kiki_runtime::AudioError::Hardware(error.to_string()).into())
+            })
+    };
+    let preroll_samples = match &start {
+        Ok(()) => capture.on_ptt_press(),
+        Err(_) => Vec::new(),
+    };
+    if start.is_err() || !kiki_runtime::audio::AudioSource::allows_capture(capture.as_ref()) {
+        let _ = state.speech_handle.stop_test().await;
+        *state.session_owner.lock() = SessionOwner::Idle;
+        let message = start.err().map_or_else(
+            || "Capture admission closed".to_string(),
+            |error| format!("Failed to start audio capture: {error}"),
+        );
+        return Err(DesktopCommandError::runtime(
+            DesktopErrorCode::StartAudioCapture,
+            message,
+        ));
     }
-    let preroll_samples = state.audio_capture.on_ptt_press();
     if !preroll_samples.is_empty() {
         let _ = state.speech_handle.push_audio_chunk_24k(&preroll_samples);
     }

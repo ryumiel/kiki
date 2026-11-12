@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::application::HeadlessAdmission;
+use super::AudioAdmission;
 use crate::{error::PlaybackError, AudioError, RuntimeError};
 
 /// SPSC ring buffer capacity per lane (1 second at 48 kHz).
@@ -527,7 +527,7 @@ impl AudioMixer {
 
     pub(crate) fn new_with_admission(
         device_name: Option<&str>,
-        admission: Option<&HeadlessAdmission>,
+        admission: Option<&AudioAdmission>,
         cleanup_failed: &mut bool,
     ) -> Result<(Self, RioWriteState), RuntimeError> {
         let check_admission = || {
@@ -591,7 +591,7 @@ impl AudioMixer {
     fn acquire_mixer<S: NativeStream>(
         device_sample_rate: u32,
         channels: usize,
-        admission: Option<&HeadlessAdmission>,
+        admission: Option<&AudioAdmission>,
         cleanup_failed: &mut bool,
         build: impl FnOnce(
             Box<dyn FnMut(&mut [f32]) + Send>,
@@ -692,9 +692,14 @@ impl AudioMixer {
             // Backends that start during construction must produce silence until admitted.
             let active = Arc::new(AtomicBool::new(admission.is_none()));
             let callback_active = active.clone();
+            let desktop_gate = admission.and_then(AudioAdmission::desktop_callback_gate);
             let output_stream = build(
                 Box::new(move |data: &mut [f32]| {
-                    if !callback_active.load(Ordering::Acquire) {
+                    if !callback_active.load(Ordering::Acquire)
+                        || desktop_gate
+                            .as_ref()
+                            .is_some_and(|gate| !gate.load(Ordering::Acquire))
+                    {
                         data.fill(0.0);
                         return;
                     }
@@ -1141,7 +1146,7 @@ fn rio_drain_loop(
 
 #[cfg(test)]
 mod tests {
-    use super::{AudioLane, AudioMixer, NativeStream};
+    use super::{AudioAdmission, AudioLane, AudioMixer, NativeStream};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
@@ -1157,7 +1162,7 @@ mod tests {
 
     #[test]
     fn mixer_retired_during_construction_stays_silent_and_releases_stream() {
-        let (admission, quit) = super::HeadlessAdmission::startup_for_test();
+        let (admission, quit) = crate::application::HeadlessAdmission::startup_for_test();
         let (entered, constructing) = std::sync::mpsc::sync_channel(0);
         let (release, resume) = std::sync::mpsc::sync_channel(0);
         std::thread::scope(|scope| {
@@ -1167,7 +1172,7 @@ mod tests {
                 let acquired = AudioMixer::acquire_mixer(
                     48_000,
                     2,
-                    Some(&admission),
+                    Some(&AudioAdmission::Headless(admission)),
                     &mut cleanup_failed,
                     |mut samples, _| {
                         entered.send(()).unwrap();
@@ -1200,12 +1205,12 @@ mod tests {
             }
         }
 
-        let (admission, quit) = super::HeadlessAdmission::startup_for_test();
+        let (admission, quit) = crate::application::HeadlessAdmission::startup_for_test();
         let mut cleanup_failed = false;
         let acquired = AudioMixer::acquire_mixer(
             48_000,
             2,
-            Some(&admission),
+            Some(&AudioAdmission::Headless(admission)),
             &mut cleanup_failed,
             |_, _| {
                 quit();
@@ -1229,13 +1234,13 @@ mod tests {
             }
         }
 
-        let (admission, _quit) = super::HeadlessAdmission::startup_for_test();
+        let (admission, _quit) = crate::application::HeadlessAdmission::startup_for_test();
         let released = Arc::new(AtomicBool::new(false));
         let mut cleanup_failed = false;
         let (mut mixer, _writer) = AudioMixer::acquire_mixer(
             48_000,
             2,
-            Some(&admission),
+            Some(&AudioAdmission::Headless(admission)),
             &mut cleanup_failed,
             |_, _| {
                 Ok(UnconfirmedStream {
@@ -1252,13 +1257,13 @@ mod tests {
 
     #[test]
     fn mixer_admitted_stream_stops_its_drain() {
-        let (admission, _quit) = super::HeadlessAdmission::startup_for_test();
+        let (admission, _quit) = crate::application::HeadlessAdmission::startup_for_test();
         let released = Arc::new(AtomicBool::new(false));
         let mut cleanup_failed = false;
         let (mut mixer, _writer) = AudioMixer::acquire_mixer(
             48_000,
             2,
-            Some(&admission),
+            Some(&AudioAdmission::Headless(admission)),
             &mut cleanup_failed,
             |_, _| Ok(TestStream(released.clone())),
             |_| Ok(()),

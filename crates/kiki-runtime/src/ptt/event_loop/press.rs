@@ -20,6 +20,9 @@ pub(crate) async fn handle_pressed(
     state: &mut PttMutableState,
     admission: Option<&HeadlessAdmission>,
 ) {
+    if !ctx.audio_capture.allows_capture() {
+        return;
+    }
     if let Some(stale) = state.active_session.take() {
         state.retire_session(stale);
     }
@@ -99,6 +102,9 @@ pub(crate) async fn handle_pressed(
     );
 
     let preroll_samples = ctx.audio_capture.on_ptt_press();
+    if !ctx.audio_capture.allows_capture() {
+        return;
+    }
     let ptt_start_ms = utc_timestamp_epoch_ms();
     let preroll: Vec<u8> = preroll_samples
         .iter()
