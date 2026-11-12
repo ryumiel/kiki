@@ -263,7 +263,8 @@ cargo run --bin kiki-cli -- config set --offline xai.api-key sk-your-key-here
 cargo run --bin kiki-cli -- config list
 ```
 
-This shows every configurable key; secrets expose presence only. Offline mutations
+See [Inspect persisted configuration with kiki-cli](tools/kiki-cli-configuration.md)
+for how to interpret settings and secret status. Offline mutations
 require the runtime owner to be stopped. A plain `config set` requires the live
 Integration adapter and never falls back to direct writes.
 See the CLI output (or `CONFIG_KEYS` in `crates/kiki-core/src/config_registry.rs`)
