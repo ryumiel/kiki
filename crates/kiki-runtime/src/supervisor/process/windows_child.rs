@@ -22,8 +22,8 @@ use windows::Win32::System::Threading::{
     InitializeProcThreadAttributeList, ResumeThread, TerminateProcess, UpdateProcThreadAttribute,
     WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
     EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
-    PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, STARTF_USESTDHANDLES,
+    STARTUPINFOEXW,
 };
 
 pub(super) struct Child {
@@ -82,6 +82,17 @@ impl Child {
     pub(super) fn kill(&mut self) -> io::Result<()> {
         // SAFETY: the owned process handle has termination access.
         unsafe { TerminateProcess(handle(&self.process), 1) }.map_err(io::Error::other)
+    }
+
+    #[cfg(test)]
+    pub(super) fn exit_code(&self) -> io::Result<u32> {
+        let mut code = 0;
+        // SAFETY: the process handle and output pointer are valid.
+        unsafe {
+            windows::Win32::System::Threading::GetExitCodeProcess(handle(&self.process), &mut code)
+        }
+        .map_err(io::Error::other)?;
+        Ok(code)
     }
 
     #[cfg(test)]
@@ -194,6 +205,7 @@ fn spawn_with_donor(
             &environment,
             &startup_info(&attributes),
             false,
+            false,
         )?;
         return Ok(owned_child(info, None, None, None));
     }
@@ -201,7 +213,7 @@ fn spawn_with_donor(
     let (stdout_reader, stdout_writer) = output(inherit_output && !console_out)?;
     let (stderr_reader, stderr_writer) = output(inherit_output && !console_err)?;
     // The donor's handle table is isolated from unrelated spawns in this
-    // process. Rio inherits the donor's job and only the listed handles.
+    // process. Rio inherits the donor's job and its dedicated standard handles.
     let donor = Donor::new(job)?;
     let stdin = if console_in {
         std::ptr::null_mut()
@@ -219,17 +231,10 @@ fn spawn_with_donor(
         donor.duplicate(stdout_handle)?,
         donor.duplicate(stderr_handle)?,
     ];
-    let inherited: Vec<_> = standard
-        .iter()
-        .copied()
-        .filter(|handle| !handle.is_invalid())
-        .collect();
+    let inherit = standard.iter().any(|handle| !handle.is_invalid());
     let parents = [handle(&donor.0)];
-    let attributes = Attributes::new(1 + u32::from(!inherited.is_empty()))?;
+    let attributes = Attributes::new(1)?;
     attributes.set_handles(PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, &parents)?;
-    if !inherited.is_empty() {
-        attributes.set_handles(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &inherited)?;
-    }
     let mut startup = startup_info(&attributes);
     startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     [
@@ -244,9 +249,65 @@ fn spawn_with_donor(
         directory.as_deref(),
         &environment,
         &startup,
-        !inherited.is_empty(),
+        inherit,
+        true,
     )?;
-    Ok(owned_child(info, Some(donor), stdout_reader, stderr_reader))
+    #[allow(unused_mut)] // Test-only diagnostics terminate the child on failure.
+    let mut child = owned_child(info, Some(donor), stdout_reader, stderr_reader);
+    #[cfg(test)]
+    for (index, source) in [stdout_writer.as_ref(), stderr_writer.as_ref()]
+        .into_iter()
+        .enumerate()
+    {
+        if let Some(source) = source {
+            if let Err(error) =
+                verify_inherited_writer(handle(&child.process), standard[index + 1], source)
+            {
+                let _ = child.kill();
+                return Err(error);
+            }
+        }
+    }
+    Ok(child)
+}
+
+#[cfg(test)]
+fn verify_inherited_writer(
+    process: HANDLE,
+    inherited: HANDLE,
+    source: &PipeWriter,
+) -> io::Result<()> {
+    let mut duplicate = HANDLE::default();
+    // SAFETY: the suspended child owns inherited, and the current process
+    // receives a duplicate that is closed by OwnedHandle below.
+    unsafe {
+        DuplicateHandle(
+            process,
+            inherited,
+            GetCurrentProcess(),
+            &mut duplicate,
+            0,
+            false,
+            DUPLICATE_SAME_ACCESS,
+        )
+    }
+    .map_err(io::Error::other)?;
+    // SAFETY: DuplicateHandle returned a new owned handle.
+    let duplicate = unsafe { OwnedHandle::from_raw_handle(duplicate.0) };
+    // SAFETY: both handles remain live during comparison.
+    if !unsafe {
+        windows::Win32::Foundation::CompareObjectHandles(
+            handle(&duplicate),
+            HANDLE(source.as_raw_handle()),
+        )
+    }
+    .as_bool()
+    {
+        return Err(io::Error::other(
+            "child standard writer differs from source",
+        ));
+    }
+    Ok(())
 }
 
 fn create_rio_process(
@@ -256,6 +317,7 @@ fn create_rio_process(
     environment: &[u16],
     startup: &STARTUPINFOEXW,
     inherit: bool,
+    no_window: bool,
 ) -> io::Result<PROCESS_INFORMATION> {
     let mut info = PROCESS_INFORMATION::default();
     // SAFETY: all buffers are live and terminated as required. The caller
@@ -267,7 +329,14 @@ fn create_rio_process(
             None,
             None,
             inherit,
-            CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+            CREATE_SUSPENDED
+                | CREATE_UNICODE_ENVIRONMENT
+                | EXTENDED_STARTUPINFO_PRESENT
+                | if no_window {
+                    CREATE_NO_WINDOW
+                } else {
+                    Default::default()
+                },
             Some(environment.as_ptr().cast()),
             directory.map_or(PCWSTR::null(), |dir| PCWSTR(dir.as_ptr())),
             &startup.StartupInfo,
@@ -571,6 +640,13 @@ mod tests {
             rio.release_donor()?;
             rio.resume()?;
             let mut output = rio.stdout.take().unwrap();
+            let mut stderr = rio.stderr.take().unwrap();
+            let (stderr_send, stderr_receive) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut text = String::new();
+                let result = stderr.read_to_string(&mut text).map(|_| text);
+                let _ = stderr_send.send(result);
+            });
             let (send, receive) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let mut text = String::new();
@@ -580,12 +656,24 @@ mod tests {
             let text = receive
                 .recv_timeout(super::super::STOP_WAIT)
                 .map_err(io::Error::other)??;
-            Ok::<_, io::Error>((text, unrelated.try_wait()?.is_none()))
+            let error_text = stderr_receive
+                .recv_timeout(super::super::STOP_WAIT)
+                .map_err(io::Error::other)??;
+            Ok::<_, io::Error>((
+                text,
+                unrelated.try_wait()?.is_none(),
+                rio.exit_code(),
+                error_text,
+            ))
         })();
         let _ = unrelated.kill();
         let _ = unrelated.wait();
-        let (text, still_running) = observed.unwrap();
-        assert_eq!(text.trim(), "rio");
+        let (text, still_running, exit_code, stderr) = observed.unwrap();
+        assert_eq!(
+            text.trim(),
+            "rio",
+            "exit code: {exit_code:?}, stderr: {stderr}"
+        );
         assert!(still_running);
     }
 }

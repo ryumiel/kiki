@@ -518,18 +518,8 @@ impl ProcessManager {
         let mut process = Self::recover_cleanup_lock(&self.rio_process, "rio process");
         let result = match process.as_mut() {
             Some(managed) => {
-                #[cfg(windows)]
-                let first_stop = !matches!(
-                    *Self::recover_cleanup_lock(&self.rio_state, "rio state"),
-                    ProcessState::Failed(_)
-                );
                 self.set_cleanup_state(ProcessState::Stopping);
-                self.terminate_owned_child(
-                    &mut managed.child,
-                    deadline,
-                    #[cfg(windows)]
-                    first_stop,
-                )
+                self.terminate_owned_child(&mut managed.child, deadline)
             }
             None => {
                 #[cfg(windows)]
@@ -611,19 +601,22 @@ impl ProcessManager {
         &self,
         child: &mut Child,
         deadline: Instant,
-        #[cfg(windows)] first_stop: bool,
     ) -> Result<(), RuntimeError> {
         #[cfg(unix)]
         let group_stop = self.signal_unix_group(false);
         #[cfg(windows)]
-        let group_stop = first_stop.then(|| {
-            // SAFETY: self owns this live job throughout the operation.
-            unsafe { TerminateJobObject(self.job_handle, 1) }
-        });
+        let contained = child.confirm_job(self.job_handle).is_ok();
+        #[cfg(windows)]
+        // SAFETY: self owns this live job throughout the operation.
+        let group_stop = unsafe { TerminateJobObject(self.job_handle, 1) };
 
-        // Also kill the direct child by its retained handle, including a
-        // suspended Windows child whose job assignment failed.
-        if !child_exited(child)? {
+        // A successfully terminated job owns cleanup of a confirmed member.
+        // Otherwise retain the direct kill for an unconfirmed child.
+        #[cfg(windows)]
+        let direct_kill = !contained || group_stop.is_err();
+        #[cfg(unix)]
+        let direct_kill = true;
+        if direct_kill && !child_exited(child)? {
             if let Err(source) = child.kill() {
                 if !child_exited(child)? {
                     return Err(ProcessError::ProcessKill { source }.into());
@@ -642,7 +635,7 @@ impl ProcessManager {
                 return Ok(());
             }
             #[cfg(windows)]
-            if let Some(Err(ref error)) = group_stop {
+            if let Err(ref error) = group_stop {
                 if !empty {
                     return Err(ProcessError::ProcessJobObject(format!(
                         "failed to terminate Rio job: {error}"
@@ -1230,7 +1223,12 @@ mod tests {
             .read_to_string(&mut stderr)
             .unwrap();
         child.wait().unwrap();
-        assert_eq!(stdout, "env é value");
+        assert_eq!(
+            stdout,
+            "env é value",
+            "exit code: {:?}, stderr: {stderr}",
+            child.exit_code()
+        );
         let leaf = directory.path().file_name().unwrap().to_string_lossy();
         assert!(stderr.ends_with(leaf.as_ref()), "unexpected cwd: {stderr}");
     }
