@@ -480,7 +480,8 @@ pub struct AudioCapture {
     flush_accumulators: Arc<AtomicBool>,
     drain_stop: Arc<AtomicBool>,
     drain_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
-    cleanup_failed: AtomicBool,
+    drain_join_failed: AtomicBool,
+    stream_release_failed: AtomicBool,
 }
 
 #[allow(clippy::new_without_default)]
@@ -510,7 +511,8 @@ impl AudioCapture {
             flush_accumulators: Arc::new(AtomicBool::new(false)),
             drain_stop: Arc::new(AtomicBool::new(false)),
             drain_thread: Mutex::new(None),
-            cleanup_failed: AtomicBool::new(false),
+            drain_join_failed: AtomicBool::new(false),
+            stream_release_failed: AtomicBool::new(false),
         }
     }
 
@@ -532,12 +534,26 @@ impl AudioCapture {
     }
 
     pub fn start(&self, device_name: Option<String>) -> Result<(), RuntimeError> {
+        self.restart_with(|| self.start_device(device_name))
+    }
+
+    fn restart_with(
+        &self,
+        acquire: impl FnOnce() -> Result<(), RuntimeError>,
+    ) -> Result<(), RuntimeError> {
         let _operation = self.operation.lock();
         self.check_admission()?;
         if !self.stop_locked() {
-            return Err(AudioError::Hardware("capture cleanup failed".into()).into());
+            if self.admission.is_some() || self.stream_release_failed.load(Ordering::Acquire) {
+                return Err(AudioError::Hardware("capture cleanup failed".into()).into());
+            }
+            // An unfenced capture can retry after a terminated drain is joined.
+            self.drain_join_failed.store(false, Ordering::Release);
         }
+        acquire()
+    }
 
+    fn start_device(&self, device_name: Option<String>) -> Result<(), RuntimeError> {
         let host = cpal::default_host();
         let device = if let Some(ref name) = device_name {
             host.input_devices()
@@ -850,7 +866,7 @@ impl AudioCapture {
     fn join_drain(&self, handle: thread::JoinHandle<()>) {
         handle.thread().unpark();
         if handle.join().is_err() {
-            self.cleanup_failed.store(true, Ordering::Release);
+            self.drain_join_failed.store(true, Ordering::Release);
         }
     }
 
@@ -866,7 +882,7 @@ impl AudioCapture {
         self.drain_stop.store(true, Ordering::Release);
         if catch_unwind(AssertUnwindSafe(|| drop(stream))).is_err() {
             log::error!("[audio] capture stream panicked during release");
-            self.cleanup_failed.store(true, Ordering::Release);
+            self.stream_release_failed.store(true, Ordering::Release);
         }
         self.stop_drain();
     }
@@ -886,7 +902,8 @@ impl AudioCapture {
         self.error_flag.store(false, Ordering::Release);
         *self.last_error.lock() = None;
         self.rms_level.store(0.0f32.to_bits(), Ordering::Relaxed);
-        !self.cleanup_failed.load(Ordering::Acquire)
+        !self.drain_join_failed.load(Ordering::Acquire)
+            && !self.stream_release_failed.load(Ordering::Acquire)
     }
 
     pub fn is_running(&self) -> bool {
@@ -1230,14 +1247,39 @@ mod tests {
         assert!(capture.drain_thread.lock().is_none());
     }
 
-    #[test]
-    fn capture_drain_join_failure_stays_visible() {
-        let capture = AudioCapture::new();
+    #[tokio::test]
+    async fn headless_capture_drain_join_failure_stays_visible() {
+        let (admission, _quit) = HeadlessAdmission::ready_for_test();
+        let capture = AudioCapture::with_admission(admission);
         *capture.drain_thread.lock() = Some(thread::spawn(|| panic!("capture drain fixture")));
 
         assert!(!capture.stop_confirmed());
         assert!(!capture.stop_confirmed());
-        assert!(capture.start(None).is_err());
+        assert!(capture
+            .restart_with(|| panic!("incomplete cleanup must block start"))
+            .is_err());
+    }
+
+    #[test]
+    fn unfenced_capture_restarts_after_reaping_a_failed_drain() {
+        let capture = AudioCapture::new();
+        *capture.drain_thread.lock() = Some(thread::spawn(|| panic!("capture drain fixture")));
+        assert!(!capture.stop_confirmed());
+
+        let released = Arc::new(AtomicBool::new(false));
+        capture
+            .restart_with(|| {
+                capture.acquire_stream(
+                    24_000,
+                    1,
+                    |_, _| Ok(TestStream(released.clone())),
+                    |_| Ok(()),
+                )
+            })
+            .unwrap();
+        assert!(capture.is_running());
+        assert!(capture.stop_confirmed());
+        assert!(released.load(Ordering::Acquire));
     }
 
     #[test]
