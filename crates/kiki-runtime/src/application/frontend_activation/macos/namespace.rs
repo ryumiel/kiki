@@ -420,7 +420,6 @@ impl Namespace {
     }
 
     pub fn remove_captured(&self, lock: &File, capture: &Captured) -> io::Result<()> {
-        self.confirm(capture)?;
         self.remove(lock, SOCKET, true, capture.descriptor.endpoint_identity)?;
         self.remove(lock, DESCRIPTOR, false, capture.descriptor_identity)
     }
@@ -429,6 +428,25 @@ impl Namespace {
         self.confirm_directory()?;
         self.check_file(LOCK, lock)?;
         if identity(&self.validate_path(leaf, socket)?) != expected {
+            return Err(denied());
+        }
+        let mut stat = MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: the directory fd and basename remain live, and the kernel
+        // fills a native stat buffer on success without following a symlink.
+        sys(unsafe {
+            libc::fstatat(
+                self.fd(),
+                leaf.as_ptr(),
+                stat.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        })?;
+        let stat = unsafe { stat.assume_init() };
+        let bound = Identity::Darwin {
+            dev: stat.st_dev as u32,
+            ino: stat.st_ino,
+        };
+        if bound != expected {
             return Err(denied());
         }
         // SAFETY: deletion is relative to the validated, still-open directory.

@@ -311,3 +311,86 @@ async fn cleanup_preserves_replacement_and_quarantines_lock() {
     assert!(!fixture.dir().join("activation.sock").exists());
     assert_eq!(recover(fixture.namespace()).await, Err(Failure::Custody));
 }
+
+#[tokio::test]
+async fn active_show_keeps_capacity_and_custody_after_reply_expires() {
+    let fixture = Fixture::new();
+    let mut guard = fixture.primary().await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    assert!(guard.set_show_dispatcher(move |show| {
+        tx.send(show).unwrap();
+    }));
+    let (mut first, request) = fixture.peer().await;
+    wire::write_frame(&mut first, &request).await.unwrap();
+    let show = timeout_at(Instant::now() + READ, rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let (started, began) = oneshot::channel();
+    let (release, resume) = std::sync::mpsc::channel();
+    let callback = std::thread::spawn(move || {
+        show.run(|| {
+            started.send(()).unwrap();
+            resume.recv().is_ok()
+        })
+    });
+    timeout_at(Instant::now() + READ, began)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let reply = timeout_at(Instant::now() + ATTEMPT, wire::read_frame(&mut first))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!request.confirms(reply));
+
+    let (mut second, other) = fixture.peer().await;
+    wire::write_frame(&mut second, &other).await.unwrap();
+    let reply = timeout_at(Instant::now() + READ, wire::read_frame(&mut second))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!other.confirms(reply));
+    assert!(rx.try_recv().is_err());
+
+    guard.fence();
+    let finish = tokio::spawn(guard.finish());
+    tokio::task::yield_now().await;
+    assert!(!finish.is_finished());
+    assert!(fixture.dir().join("activation.sock").exists());
+    assert_eq!(recover(fixture.namespace()).await, Err(Failure::Custody));
+
+    release.send(()).unwrap();
+    callback.join().unwrap();
+    timeout_at(Instant::now() + READ, finish)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(!fixture.dir().join("activation.sock").exists());
+}
+
+#[tokio::test]
+async fn ready_socket_frame_cannot_win_an_elapsed_read_deadline() {
+    use super::super::wire::Identity;
+
+    let (mut sender, receiver) = UnixStream::pair().unwrap();
+    let identity = Identity::Darwin { dev: 1, ino: 2 };
+    let descriptor = Arc::new(Descriptor::new(identity, identity));
+    wire::write_frame(&mut sender, &Request::new(&descriptor))
+        .await
+        .unwrap();
+
+    let dispatch: Dispatch = Arc::new(|_| panic!("expired frame must not dispatch"));
+    let (_ready, setup) = watch::channel(Some(dispatch));
+    handle_peer(
+        receiver,
+        Instant::now() - READ,
+        descriptor,
+        setup,
+        Arc::new(Lifecycle::new()),
+    )
+    .await;
+    assert!(wire::read_frame::<Reply>(&mut sender).await.is_none());
+}

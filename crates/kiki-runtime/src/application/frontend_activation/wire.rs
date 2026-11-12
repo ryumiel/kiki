@@ -1,4 +1,5 @@
-use serde::{Deserialize, Serialize};
+use serde::de::{value::MapAccessDeserializer, DeserializeOwned, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::io;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
@@ -19,7 +20,9 @@ pub(super) struct Descriptor {
     pub format_version: u32,
     pub process_nonce: String,
     pub credential: String,
+    #[serde(deserialize_with = "object")]
     pub directory_identity: Identity,
+    #[serde(deserialize_with = "object")]
     pub endpoint_identity: Identity,
 }
 
@@ -38,7 +41,7 @@ impl Descriptor {
         if bytes.len() > DESCRIPTOR_LIMIT {
             return None;
         }
-        let value: Self = serde_json::from_slice(bytes).ok()?;
+        let value: Self = decode_object(bytes)?;
         (value.format_version == 1
             && valid_id(&value.process_nonce)
             && value
@@ -145,9 +148,34 @@ fn valid_id(value: &str) -> bool {
     })
 }
 
-pub(super) async fn read_frame<T: serde::de::DeserializeOwned>(
-    stream: &mut UnixStream,
-) -> Option<T> {
+// Serde's ordinary named-struct visitor can also accept positional arrays.
+// Require maps at every schema object boundary without losing duplicate keys.
+fn object<'de, D: Deserializer<'de>, T: Deserialize<'de>>(decoder: D) -> Result<T, D::Error> {
+    struct Object<T>(std::marker::PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Object<T> {
+        type Value = T;
+
+        fn expecting(&self, format: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            format.write_str("an activation object")
+        }
+
+        fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<T, M::Error> {
+            T::deserialize(MapAccessDeserializer::new(map))
+        }
+    }
+
+    decoder.deserialize_map(Object(std::marker::PhantomData))
+}
+
+fn decode_object<T: DeserializeOwned>(bytes: &[u8]) -> Option<T> {
+    let mut decoder = serde_json::Deserializer::from_slice(bytes);
+    let value = object(&mut decoder).ok()?;
+    decoder.end().ok()?;
+    Some(value)
+}
+
+pub(super) async fn read_frame<T: DeserializeOwned>(stream: &mut UnixStream) -> Option<T> {
     let mut frame = [0; FRAME_LIMIT];
     let mut used = 0;
     while used < frame.len() {
@@ -156,7 +184,7 @@ pub(super) async fn read_frame<T: serde::de::DeserializeOwned>(
             return None;
         }
         if let Some(lf) = frame[used..used + n].iter().position(|b| *b == b'\n') {
-            return serde_json::from_slice(&frame[..used + lf]).ok();
+            return decode_object(&frame[..used + lf]);
         }
         used += n;
     }
@@ -174,4 +202,53 @@ pub(super) fn encode_frame(value: &impl Serialize) -> io::Result<Vec<u8>> {
     }
     frame.push(b'\n');
     Ok(frame)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn activation_contract_rejects_positional_json_and_nested_nonobjects() {
+        let identity = Identity::Darwin { dev: 1, ino: 2 };
+        let descriptor = Descriptor::new(identity, identity);
+        let request = Request::new(&descriptor);
+        let reply = request.reply(Status::Shown);
+
+        assert!(Descriptor::decode(&serde_json::to_vec(&descriptor).unwrap()).is_some());
+        assert!(decode_object::<Request>(&serde_json::to_vec(&request).unwrap()).is_some());
+        assert!(decode_object::<Reply>(&serde_json::to_vec(&reply).unwrap()).is_some());
+
+        let positional_descriptor = json!([
+            descriptor.format_version,
+            descriptor.process_nonce,
+            descriptor.credential,
+            descriptor.directory_identity,
+            descriptor.endpoint_identity
+        ]);
+        let positional_request = json!([
+            "frontend-activation-v1",
+            "show",
+            request.request_id,
+            request.process_nonce,
+            request.credential
+        ]);
+        let positional_reply = json!([
+            "frontend-activation-v1",
+            "result",
+            reply.request_id,
+            reply.process_nonce,
+            reply.status
+        ]);
+        assert!(Descriptor::decode(&serde_json::to_vec(&positional_descriptor).unwrap()).is_none());
+        assert!(
+            decode_object::<Request>(&serde_json::to_vec(&positional_request).unwrap()).is_none()
+        );
+        assert!(decode_object::<Reply>(&serde_json::to_vec(&positional_reply).unwrap()).is_none());
+
+        let mut nested = serde_json::to_value(&descriptor).unwrap();
+        nested["endpoint_identity"] = json!(["darwin", 1, 2]);
+        assert!(Descriptor::decode(&serde_json::to_vec(&nested).unwrap()).is_none());
+    }
 }

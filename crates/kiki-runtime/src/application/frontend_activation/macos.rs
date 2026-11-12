@@ -9,7 +9,7 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{oneshot, watch, Semaphore};
+use tokio::sync::{oneshot, watch, Notify};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{sleep, timeout_at, Instant};
 
@@ -20,11 +20,85 @@ const PUBLICATION_POLL: Duration = Duration::from_millis(20);
 
 type Dispatch = Arc<dyn Fn(ShowRequest) + Send + Sync>;
 
+struct Lifecycle {
+    state: Mutex<ShowState>,
+    idle: Notify,
+}
+
+struct ShowState {
+    live: bool,
+    slot: Option<Slot>,
+}
+
+enum Slot {
+    Pending(Arc<()>),
+    Running,
+}
+
+impl Lifecycle {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(ShowState {
+                live: true,
+                slot: None,
+            }),
+            idle: Notify::new(),
+        }
+    }
+
+    fn reserve(self: &Arc<Self>) -> Option<Reservation> {
+        let mut state = self.state.lock();
+        if !state.live || state.slot.is_some() {
+            return None;
+        }
+        let id = Arc::new(());
+        state.slot = Some(Slot::Pending(id.clone()));
+        Some(Reservation {
+            lifecycle: self.clone(),
+            id,
+        })
+    }
+
+    fn fence(&self) {
+        self.state.lock().live = false;
+    }
+
+    async fn wait_for_idle(&self) {
+        while matches!(self.state.lock().slot, Some(Slot::Running)) {
+            self.idle.notified().await;
+        }
+    }
+}
+
+struct Reservation {
+    lifecycle: Arc<Lifecycle>,
+    id: Arc<()>,
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        let mut state = self.lifecycle.state.lock();
+        if matches!(&state.slot, Some(Slot::Pending(id)) if Arc::ptr_eq(id, &self.id)) {
+            state.slot = None;
+        }
+    }
+}
+
+struct RunningShow<'a>(&'a Lifecycle);
+
+impl Drop for RunningShow<'_> {
+    fn drop(&mut self) {
+        self.0.state.lock().slot = None;
+        self.0.idle.notify_one();
+    }
+}
+
 /// The host schedules this request on its app thread. Calling it after the
 /// deadline or after retirement will skip the Show callback.
 pub struct ShowRequest {
     deadline: Instant,
-    live: Arc<Mutex<bool>>,
+    lifecycle: Arc<Lifecycle>,
+    reservation_id: Arc<()>,
     reply: oneshot::Sender<bool>,
 }
 
@@ -32,9 +106,20 @@ impl ShowRequest {
     /// Invoke the host's existing presentation-only Show. This closure must
     /// not acquire a new native session or other application resource.
     pub fn run(self, show: impl FnOnce() -> bool) {
-        let eligible =
-            || *self.live.lock() && Instant::now() < self.deadline && !self.reply.is_closed();
-        let shown = eligible() && show() && eligible();
+        let running = {
+            let mut state = self.lifecycle.state.lock();
+            if !state.live
+                || Instant::now() >= self.deadline
+                || self.reply.is_closed()
+                || !matches!(&state.slot, Some(Slot::Pending(id)) if Arc::ptr_eq(id, &self.reservation_id))
+            {
+                return;
+            }
+            state.slot = Some(Slot::Running);
+            RunningShow(&self.lifecycle)
+        };
+        let shown = show();
+        drop(running);
         let _ = self.reply.send(shown);
     }
 }
@@ -43,7 +128,7 @@ impl ShowRequest {
 pub struct FrontendInstanceGuard {
     paths: OwnedPaths,
     setup: Option<watch::Sender<Option<Dispatch>>>,
-    live: Arc<Mutex<bool>>,
+    lifecycle: Arc<Lifecycle>,
     retired: watch::Sender<bool>,
     worker: JoinHandle<()>,
 }
@@ -55,16 +140,17 @@ impl FrontendInstanceGuard {
         &mut self,
         dispatch: impl Fn(ShowRequest) + Send + Sync + 'static,
     ) -> bool {
-        *self.live.lock()
+        self.lifecycle.state.lock().live
             && self
                 .setup
                 .take()
                 .is_some_and(|setup| setup.send(Some(Arc::new(dispatch))).is_ok())
     }
 
-    /// Fence late callbacks before the host starts tearing down its effects.
+    /// Close Show admission before teardown. The host orders this with
+    /// presentation cleanup on the same app thread used for Show callbacks.
     pub fn fence(&self) {
-        *self.live.lock() = false;
+        self.lifecycle.fence();
         self.retired.send_replace(true);
     }
 
@@ -72,7 +158,12 @@ impl FrontendInstanceGuard {
     /// An error leaves custody quarantined through process exit.
     pub async fn finish(mut self) -> Result<(), Failure> {
         self.fence();
-        (&mut self.worker)
+        let deadline = Instant::now() + SHOW;
+        timeout_at(deadline, &mut self.worker)
+            .await
+            .map_err(|_| Failure::CleanupUnconfirmed)?
+            .map_err(|_| Failure::CleanupUnconfirmed)?;
+        timeout_at(deadline, self.lifecycle.wait_for_idle())
             .await
             .map_err(|_| Failure::CleanupUnconfirmed)?;
         self.paths
@@ -104,24 +195,24 @@ async fn admit(ns: io::Result<Namespace>, deadline: Instant) -> Result<Admission
             let (paths, listener, descriptor) = OwnedPaths::publish(ns, lock)?;
             let (setup, setup_rx) = watch::channel(None);
             let (retired, retired_rx) = watch::channel(false);
-            let live = Arc::new(Mutex::new(true));
+            let lifecycle = Arc::new(Lifecycle::new());
             let worker = tokio::spawn(serve(
                 listener,
                 descriptor,
                 setup_rx,
                 retired_rx,
-                live.clone(),
+                lifecycle.clone(),
             ));
             Ok(Admission::Primary(FrontendInstanceGuard {
                 paths,
                 setup: Some(setup),
                 retired,
-                live,
+                lifecycle,
                 worker,
             }))
         }
         Claim::Busy => {
-            if timeout_at(deadline, notify(&ns))
+            if timeout_at(deadline, notify(&ns, deadline))
                 .await
                 .is_ok_and(|result| result.is_ok())
                 && Instant::now() < deadline
@@ -134,7 +225,7 @@ async fn admit(ns: io::Result<Namespace>, deadline: Instant) -> Result<Admission
     }
 }
 
-async fn notify(ns: &Namespace) -> io::Result<()> {
+async fn notify(ns: &Namespace, deadline: Instant) -> io::Result<()> {
     let captured = loop {
         match ns.capture() {
             Ok(capture) => break capture,
@@ -142,10 +233,12 @@ async fn notify(ns: &Namespace) -> io::Result<()> {
             Err(e) => return Err(e),
         }
     };
+    check_deadline(deadline)?;
     let mut stream = UnixStream::connect(ns.socket_path()).await?;
     ns.check_peer(&stream)?;
     ns.confirm(&captured)?;
     let request = Request::new(&captured.descriptor);
+    check_deadline(deadline)?;
     wire::write_frame(&mut stream, &request).await?;
     let reply = wire::read_frame(&mut stream)
         .await
@@ -155,6 +248,14 @@ async fn notify(ns: &Namespace) -> io::Result<()> {
         Ok(())
     } else {
         Err(io::ErrorKind::InvalidData.into())
+    }
+}
+
+fn check_deadline(deadline: Instant) -> io::Result<()> {
+    if Instant::now() < deadline {
+        Ok(())
+    } else {
+        Err(io::ErrorKind::TimedOut.into())
     }
 }
 
@@ -177,8 +278,14 @@ async fn recover(ns: io::Result<Namespace>) -> Result<(), Failure> {
     if !matches!(attempt, Ok(Err(e)) if e.raw_os_error() == Some(nix::libc::ECONNREFUSED)) {
         return Err(Failure::Custody);
     }
-    ns.remove_captured(&lock, &capture)
-        .map_err(|_| Failure::CleanupUnconfirmed)
+    ns.confirm(&capture).map_err(|_| Failure::Custody)?;
+    if ns.remove_captured(&lock, &capture).is_err() {
+        // A partial recovery has the same custody requirement as a partial
+        // ordinary cleanup. Process exit remains the outer boundary.
+        std::mem::forget(lock);
+        return Err(Failure::CleanupUnconfirmed);
+    }
+    Ok(())
 }
 
 async fn serve(
@@ -186,10 +293,9 @@ async fn serve(
     descriptor: Descriptor,
     setup: watch::Receiver<Option<Dispatch>>,
     mut retired: watch::Receiver<bool>,
-    live: Arc<Mutex<bool>>,
+    lifecycle: Arc<Lifecycle>,
 ) {
     let descriptor = Arc::new(descriptor);
-    let show = Arc::new(Semaphore::new(1));
     let mut peers = JoinSet::new();
     loop {
         tokio::select! {
@@ -199,11 +305,11 @@ async fn serve(
             result = listener.accept(), if peers.len() < 8 => {
                 let Ok((stream, _)) = result else { break };
                 let deadline = Instant::now() + READ;
-                peers.spawn(handle_peer(stream, deadline, descriptor.clone(), setup.clone(), show.clone(), live.clone()));
+                peers.spawn(handle_peer(stream, deadline, descriptor.clone(), setup.clone(), lifecycle.clone()));
             }
         }
     }
-    *live.lock() = false;
+    lifecycle.fence();
     drop(listener);
     peers.shutdown().await;
 }
@@ -213,8 +319,7 @@ async fn handle_peer(
     read_deadline: Instant,
     descriptor: Arc<Descriptor>,
     mut setup: watch::Receiver<Option<Dispatch>>,
-    show: Arc<Semaphore>,
-    live: Arc<Mutex<bool>>,
+    lifecycle: Arc<Lifecycle>,
 ) {
     if !namespace::same_user(&stream) {
         return;
@@ -224,18 +329,19 @@ async fn handle_peer(
     else {
         return;
     };
-    if !request.authenticates(&descriptor) || !*live.lock() {
+    if Instant::now() >= read_deadline || !request.authenticates(&descriptor) {
         return;
     }
     let deadline = Instant::now() + SHOW;
-    let reservation = show.try_acquire();
-    let shown = if reservation.is_ok() {
+    let shown = if let Some(reservation) = lifecycle.reserve() {
         within(deadline, async {
             let dispatch = setup.wait_for(Option::is_some).await.ok()?.clone()?;
+            check_deadline(deadline).ok()?;
             let (reply, result) = oneshot::channel();
             dispatch(ShowRequest {
                 deadline,
-                live: live.clone(),
+                lifecycle: lifecycle.clone(),
+                reservation_id: reservation.id.clone(),
                 reply,
             });
             result.await.ok()
@@ -249,8 +355,8 @@ async fn handle_peer(
         // A short write closes the connection without a complete NDJSON reply.
         if let Ok(frame) = wire::encode_frame(&request.reply(Status::Shown)) {
             while matches!(timeout_at(deadline, stream.writable()).await, Ok(Ok(()))) {
-                let live = live.lock();
-                if !*live || Instant::now() >= deadline {
+                let state = lifecycle.state.lock();
+                if !state.live || Instant::now() >= deadline {
                     break;
                 }
                 match stream.try_write(&frame) {
