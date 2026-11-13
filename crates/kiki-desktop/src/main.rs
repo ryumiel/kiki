@@ -690,7 +690,20 @@ fn main() {
     let rt = tokio::runtime::Runtime::new().expect("Failed to create tokio runtime");
     let _rt_guard = rt.enter();
 
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = builder.on_window_event(|window, event| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            if window.label() == "main" && window.try_state::<AppState>().is_some() {
+                api.prevent_close();
+                if let Err(error) = window.hide() {
+                    log::warn!("[window] Failed to hide the Runtime window: {error}");
+                }
+            }
+        }
+    });
+
+    let app = builder
         .plugin(tauri_plugin_opener::init())
         .manage(bootstrap)
         .setup(move |app| {

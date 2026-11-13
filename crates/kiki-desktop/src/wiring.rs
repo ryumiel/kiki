@@ -115,7 +115,12 @@ pub(crate) fn wire_tauri(wiring: RuntimeWiring, app: &mut tauri::App) {
     #[cfg(windows)]
     {
         let vr = wiring.wire_vr_owned();
-        app.manage(crate::VrHandleState(Mutex::new(Some(vr))));
+        if app.manage(crate::VrHandleState(Mutex::new(Some(vr)))) {
+            let state = app.state::<crate::VrHandleState>();
+            if let Some(vr) = state.0.lock().as_ref() {
+                vr.activate();
+            };
+        }
     }
 
     // Build Tauri-specific trait impls

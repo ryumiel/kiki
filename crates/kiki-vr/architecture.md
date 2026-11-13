@@ -51,7 +51,7 @@ Each overlay zone owns a FIFO stack, auto-dismiss timer, and animation state. Th
 ## Non-Obvious Constraints
 
 - Windows-only overlay internals depend on `kiki-vr-compositor`; cross-platform builds still expose `VrSettings` and profile management without instantiating the bridge.
-- `VrOverlayHandle` field order is part of shutdown correctness: the sender must drop before the thread handle so the worker can observe channel disconnect and exit cleanly.
+- `VrOverlayHandle` disconnects the command sender before joining the worker. The Runtime adapter owns the join result through application retirement.
 - `tick()` drives both widget expiry and health updates; passive cleanup does not happen unless the dedicated thread loop is running.
 - Channel overflow drops work and logs warnings by design; the desktop caller should treat the send result as advisory rather than as a blocking reliability guarantee.
 
