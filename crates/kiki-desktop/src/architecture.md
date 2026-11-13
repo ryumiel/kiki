@@ -274,17 +274,18 @@ if should_connect {
 
 ## Shutdown Sequence
 
-1. **User triggers app quit** (tray menu or window close)
-2. **`app.run()` closure** detects `RunEvent::ExitRequested` or `RunEvent::Exit`
-3. **AtomicBool guard** prevents double-shutdown on rapid close
-4. **`ProcessManager::begin_retirement()`** closes local Rio launch admission and
-   prevents an in-flight launch from activating
-5. **`shutdown_tx.send(())`** signals CoreRuntime to tear down VAICOM, DCS-BIOS and
-   WebSocket services
-6. **Speech and Rio cleanup** run concurrently. The supervisor uses the job
-   object on Windows or the process group on Unix and confirms child exit
-7. **App exits** after observing both results. The app logs an unconfirmed Rio
-   stop and retains the supervisor through process exit
+1. Tauri defers the first Quit request while the app is running and keeps
+   subsequent requests on the same shutdown operation. On macOS, the local
+   Runtime installs AppKit's cancellable termination callback on the existing
+   Tao delegate. Menu Quit, Cmd+Q, and Dock Quit use this callback to reach
+   Tauri's exit request before AppKit commits to termination.
+2. Desktop closes Runtime audio and Rio launch admission before awaiting cleanup,
+   ends the Desktop client session, and signals CoreRuntime shutdown.
+3. Runtime joins capture and output cleanup, including a device replacement
+   already in progress. Speech and Rio retire concurrently with audio.
+4. Desktop waits five seconds before logging that cleanup is still pending.
+   The owned operation continues and exits only after the required results
+   confirm completion. An unconfirmed result is logged and keeps the app open.
 
 ## Performance Considerations
 

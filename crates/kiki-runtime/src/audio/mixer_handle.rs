@@ -51,18 +51,26 @@ impl MixerHandle {
     /// Revoke the old table before installing a new writer. Retained records
     /// keep the old table alive until their outcomes have been submitted.
     pub fn swap_state(&self, new_state: RioWriteState) {
+        self.swap_state_with(|current| Some(std::mem::replace(current, new_state)));
+    }
+
+    /// Acquire writer custody before calling the publication decision. Revoke
+    /// displaced owners after that decision has released its own lock.
+    pub(crate) fn swap_state_with(
+        &self,
+        publish: impl FnOnce(&mut RioWriteState) -> Option<RioWriteState>,
+    ) -> bool {
         let mut state = self.state.lock();
-        let old_table = state.writer.owner_table();
-        let owners: Vec<_> = state
-            .records
-            .values()
-            .filter(|record| Arc::ptr_eq(&record.table, &old_table))
-            .map(|record| record.owner)
-            .collect();
-        for owner in owners {
-            state.writer.abort_owner(owner, AbortReason::DeviceReset);
+        let Some(mut old_writer) = publish(&mut state.writer) else {
+            return false;
+        };
+        let old_table = old_writer.owner_table();
+        for record in state.records.values() {
+            if Arc::ptr_eq(&record.table, &old_table) {
+                old_writer.abort_owner(record.owner, AbortReason::DeviceReset);
+            }
         }
-        state.writer = new_state;
+        true
     }
 }
 

@@ -174,8 +174,10 @@ pub(crate) fn wire_tauri(wiring: RuntimeWiring, app: &mut tauri::App) {
         shutdown_tx: wiring.shutdown_tx.clone(),
         audio_capture: wiring.audio_capture.clone(),
         audio_mixer: wiring.audio_mixer.clone(),
-        mixer_handle: wiring.mixer_handle.clone(),
-        sfx_bank: wiring.sfx_bank.clone(),
+        audio_lifecycle: wiring
+            .desktop_audio_lifecycle
+            .clone()
+            .expect("desktop audio lifecycle"),
         ptt_handler: wiring.ptt_handler.clone(),
         bridge_client: wiring.bridge_client.clone(),
         core_runtime: wiring.core_runtime.clone(),
@@ -186,6 +188,7 @@ pub(crate) fn wire_tauri(wiring: RuntimeWiring, app: &mut tauri::App) {
         session_owner: wiring.session_owner.clone(),
         session_dir: wiring.session_dir.clone(),
         test_session_generation: Arc::new(AtomicU64::new(0)),
+        test_recognition_operation: tokio::sync::Mutex::new(()),
         workspace_path: wiring.workspace_path.clone(),
         aircraft_ptt_store: wiring.aircraft_ptt_store.clone(),
     });

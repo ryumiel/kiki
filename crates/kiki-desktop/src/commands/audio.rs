@@ -1,10 +1,7 @@
-use crate::audio::{
-    codec::decode_ogg_opus_pcm16_mono_48khz, resample_to_device_rate, AudioLane, AudioMixer,
-    SfxBank,
-};
+use crate::audio::{codec::decode_ogg_opus_pcm16_mono_48khz, resample_to_device_rate, AudioLane};
 use crate::error::{DesktopCommandError, DesktopErrorCode};
 use crate::AppState;
-use kiki_runtime::audio::resolve_sfx_dir;
+use kiki_runtime::audio::OutputReplacementError;
 use std::fs::File;
 use std::path::PathBuf;
 use tauri::State;
@@ -102,21 +99,32 @@ pub fn play_voice_sample(
 }
 
 #[tauri::command]
-pub fn start_audio_capture(
-    state: State<AppState>,
+pub async fn start_audio_capture(
+    state: State<'_, AppState>,
     device_name: Option<String>,
 ) -> Result<(), DesktopCommandError> {
-    state.audio_capture.start(device_name).map_err(|e| {
-        DesktopCommandError::runtime(
-            DesktopErrorCode::StartAudioCapture,
-            format!("Failed to start audio capture: {}", e),
-        )
+    let capture = state.audio_capture.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        capture.start(device_name).map_err(|error| {
+            DesktopCommandError::runtime(
+                DesktopErrorCode::StartAudioCapture,
+                format!("Failed to start audio capture: {error}"),
+            )
+        })
     })
+    .await
+    .map_err(|error| {
+        DesktopCommandError::runtime(DesktopErrorCode::StartAudioCapture, error.to_string())
+    })?
 }
 
 #[tauri::command]
-pub fn stop_audio_capture(state: State<AppState>) {
-    state.audio_capture.stop();
+pub async fn stop_audio_capture(state: State<'_, AppState>) -> Result<(), DesktopCommandError> {
+    let capture = state.audio_capture.clone();
+    if let Err(error) = tauri::async_runtime::spawn_blocking(move || capture.stop()).await {
+        log::error!("[audio] capture stop worker failed: {error}");
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -130,45 +138,31 @@ pub fn get_audio_input_level(state: State<AppState>) -> f32 {
 }
 
 #[tauri::command]
-pub fn set_output_device(
-    state: State<AppState>,
+pub async fn set_output_device(
+    state: State<'_, AppState>,
     device_name: String,
 ) -> Result<(), DesktopCommandError> {
     info!("Set output device: {}", device_name);
-    let selected_device = if device_name.trim().is_empty() {
-        None
-    } else {
-        Some(device_name.clone())
-    };
-
-    // Step 1: Create new mixer (new CPAL stream starts, new consumers drain)
-    let (new_mixer, new_rio_state) = AudioMixer::new(selected_device.as_deref()).map_err(|e| {
-        DesktopCommandError::runtime(
-            DesktopErrorCode::SetOutputDevice,
-            format!("Failed to set output device: {}", e),
-        )
-    })?;
-    let new_sfx_bank =
-        SfxBank::load(&resolve_sfx_dir(), new_mixer.device_sample_rate()).map_err(|e| {
-            DesktopCommandError::runtime(
-                DesktopErrorCode::ReloadSoundEffects,
-                format!("Failed to reload sound effects: {}", e),
-            )
-        })?;
-
-    // Step 2: Swap Rio write state (new producer installed, writes flow to new buffer)
-    state.mixer_handle.swap_state(new_rio_state);
-    // Step 3: Replace old mixer (old stream stops, old consumers dropped)
-    {
-        let mut mixer = state.audio_mixer.lock();
-        *mixer = new_mixer;
-    }
-    {
-        let mut sfx_bank = state.sfx_bank.lock();
-        *sfx_bank = new_sfx_bank;
-    }
-
-    Ok(())
+    let lifecycle = state.audio_lifecycle.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let selected_device = (!device_name.trim().is_empty()).then_some(device_name.as_str());
+        lifecycle
+            .replace_output(selected_device)
+            .map_err(|error| match error {
+                OutputReplacementError::Device(error) => DesktopCommandError::runtime(
+                    DesktopErrorCode::SetOutputDevice,
+                    format!("Failed to set output device: {error}"),
+                ),
+                OutputReplacementError::SoundEffects(error) => DesktopCommandError::runtime(
+                    DesktopErrorCode::ReloadSoundEffects,
+                    format!("Failed to reload sound effects: {error}"),
+                ),
+            })
+    })
+    .await
+    .map_err(|error| {
+        DesktopCommandError::runtime(DesktopErrorCode::SetOutputDevice, error.to_string())
+    })?
 }
 
 #[tauri::command]

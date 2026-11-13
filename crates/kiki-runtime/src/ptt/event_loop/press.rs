@@ -1,8 +1,9 @@
+use crate::application::HeadlessAdmission;
 use crate::audio::{AudioLane, SfxId};
 use crate::bridge::stream::BridgeClient;
 use crate::ux_events::AudioCaptureFailedPayload;
 use crate::ux_events::PttSessionState;
-use crate::SessionOwner;
+use crate::{AudioError, SessionOwner};
 
 use kiki_api::world_model::ActiveTx;
 use kiki_speech::PttPressOutcome;
@@ -17,7 +18,11 @@ pub(crate) async fn handle_pressed(
     ctx: &PttEventLoopContext,
     channel: PttTxSlot,
     state: &mut PttMutableState,
+    admission: Option<&HeadlessAdmission>,
 ) {
+    if !ctx.audio_capture.allows_capture() {
+        return;
+    }
     if let Some(stale) = state.active_session.take() {
         state.retire_session(stale);
     }
@@ -46,8 +51,24 @@ pub(crate) async fn handle_pressed(
         ctx.audio_capture.is_running()
     );
 
-    if !ctx.audio_capture.is_running() {
-        match ctx.audio_capture.start(None) {
+    let start = if ctx.audio_capture.is_running() {
+        None
+    } else if admission.is_some() {
+        let capture = ctx.audio_capture.clone();
+        Some(
+            tokio::task::spawn_blocking(move || capture.start(None))
+                .await
+                .unwrap_or_else(|error| Err(AudioError::Hardware(error.to_string()).into())),
+        )
+    } else {
+        Some(ctx.audio_capture.start(None))
+    };
+    if admission.is_some_and(|gate| !gate.allows_work()) {
+        state.headless_press_admitted = false;
+        return;
+    }
+    if let Some(start) = start {
+        match start {
             Ok(()) => {
                 log::info!(
                     "[{}] PTT Pressed: audio capture started (default device)",
@@ -81,6 +102,9 @@ pub(crate) async fn handle_pressed(
     );
 
     let preroll_samples = ctx.audio_capture.on_ptt_press();
+    if !ctx.audio_capture.allows_capture() {
+        return;
+    }
     let ptt_start_ms = utc_timestamp_epoch_ms();
     let preroll: Vec<u8> = preroll_samples
         .iter()
@@ -230,12 +254,18 @@ pub(crate) async fn handle_pressed(
         }
     }
 
-    if radio_ctx.is_some() && !preroll_samples.is_empty() {
-        let _ = ctx.speech_handle.push_audio_chunk_24k(&preroll_samples);
-    }
-
     {
         let mut client = ctx.bridge_client.lock().await;
+        if client
+            .publish_capture(|| {
+                if radio_ctx.is_some() && !preroll_samples.is_empty() {
+                    let _ = ctx.speech_handle.push_audio_chunk_24k(&preroll_samples);
+                }
+            })
+            .is_none()
+        {
+            return;
+        }
         client.start_capture();
     }
 
@@ -259,7 +289,10 @@ pub(crate) async fn handle_pressed(
             match client.prepare_start_audio_streaming(Some(bridge_context), preroll, ptt_start_ms)
             {
                 Ok((control_tx, command)) => {
-                    if let Err(error) = control_tx.try_send(command) {
+                    let Some(sent) = client.publish_capture_control(&control_tx, command) else {
+                        return;
+                    };
+                    if let Err(error) = sent {
                         client.mark_disconnected();
                         log::warn!(
                             "[{}] BridgeClient: start_audio_streaming send failed: {}",
@@ -313,7 +346,7 @@ mod tests {
         let mut state = PttMutableState::default();
         handles.audio_source.set_start_should_fail(true);
 
-        handle_pressed(&ctx, PttTxSlot::TX1, &mut state).await;
+        handle_pressed(&ctx, PttTxSlot::TX1, &mut state, None).await;
 
         let events = handles.event_sink.events();
         assert!(!events.is_empty());
@@ -330,7 +363,7 @@ mod tests {
         let (ctx, handles) = make_test_context();
         let mut state = PttMutableState::default();
 
-        handle_pressed(&ctx, PttTxSlot::TX1, &mut state).await;
+        handle_pressed(&ctx, PttTxSlot::TX1, &mut state, None).await;
 
         let overlay_events: Vec<_> = handles
             .event_sink
@@ -356,7 +389,7 @@ mod tests {
             *owner = SessionOwner::Test(kiki_speech::RecipientClass::Carrier);
         }
 
-        handle_pressed(&ctx, PttTxSlot::TX4, &mut state).await;
+        handle_pressed(&ctx, PttTxSlot::TX4, &mut state, None).await;
 
         assert!(handles.event_sink.events().is_empty());
         assert!(state.active_session.is_none());
@@ -368,7 +401,7 @@ mod tests {
         setup_comms_for_jester(&ctx).await;
         let mut state = PttMutableState::default();
 
-        handle_pressed(&ctx, PttTxSlot::TX1, &mut state).await;
+        handle_pressed(&ctx, PttTxSlot::TX1, &mut state, None).await;
 
         assert!(state.active_session.is_some());
     }
@@ -419,7 +452,7 @@ mod tests {
             ..Default::default()
         };
 
-        handle_pressed(&ctx, PttTxSlot::TX4, &mut state).await;
+        handle_pressed(&ctx, PttTxSlot::TX4, &mut state, None).await;
 
         let observed = tokio::time::timeout(Duration::from_secs(1), async {
             loop {
@@ -450,7 +483,7 @@ mod tests {
         setup_comms_for_jester(&ctx).await;
         let mut state = PttMutableState::default();
 
-        handle_pressed(&ctx, PttTxSlot::TX1, &mut state).await;
+        handle_pressed(&ctx, PttTxSlot::TX1, &mut state, None).await;
 
         assert!(state.active_session.is_none());
     }

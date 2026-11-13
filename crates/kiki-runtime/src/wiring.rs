@@ -22,7 +22,10 @@
 #[cfg(windows)]
 use crate::audio::SfxId;
 #[cfg(feature = "audio-hardware")]
-use crate::audio::{resolve_sfx_dir, MixerHandle};
+use crate::audio::{
+    resolve_sfx_dir, AudioAdmission, DesktopAdmission, DesktopAudioLifecycle, MixerHandle,
+    RioWriteState,
+};
 use crate::audio::{AudioCapture, AudioLane, AudioMixer, AudioSource, SfxBank};
 use crate::bridge::stream::BridgeClient;
 use crate::configuration::{
@@ -489,6 +492,8 @@ struct ContextStageOutputs {
 }
 
 struct ServicesStageOutputs {
+    #[cfg(feature = "audio-hardware")]
+    desktop_audio_lifecycle: Option<DesktopAudioLifecycle>,
     process_manager: Arc<ProcessManager>,
     audio_capture: Arc<AudioCapture>,
     audio_mixer: Arc<Mutex<AudioMixer>>,
@@ -509,6 +514,12 @@ pub(crate) struct HeadlessResources {
     core: Option<CoreResources>,
     services: Vec<JoinHandle<()>>,
     headless: bool,
+    admission: Option<crate::application::HeadlessAdmission>,
+    acquired_speech: Option<Arc<SpeechHandle>>,
+    #[cfg(feature = "audio-hardware")]
+    audio_cleanup_failed: bool,
+    #[cfg(feature = "audio-hardware")]
+    mixer_stop: Option<JoinHandle<bool>>,
     ptt: Option<JoinHandle<bool>>,
     joystick: Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>,
     wiring: Option<RuntimeWiring>,
@@ -533,6 +544,7 @@ impl HeadlessResources {
     ) -> Result<(), WiringError> {
         self.headless = true;
         let admission = listeners.admission.clone();
+        self.admission = Some(admission.clone());
         let wiring = RuntimeWiring::build(rt, network, configuration, Some(listeners), self)?;
         self.wiring = Some(wiring);
         let wiring = self.wiring.as_ref().expect("wiring just acquired");
@@ -569,6 +581,23 @@ impl HeadlessResources {
         self.wiring.as_ref().map(|wiring| &wiring.process_manager)
     }
 
+    #[cfg(feature = "audio-hardware")]
+    fn track_mixer(&mut self, rt: &tokio::runtime::Handle, mixer: Arc<Mutex<AudioMixer>>) {
+        if let Some(mut admission) = self.admission.clone() {
+            self.mixer_stop = Some(rt.spawn(async move {
+                admission.wait_for_device_retirement().await;
+                matches!(
+                    tokio::task::spawn_blocking(move || {
+                        let stop = mixer.lock().take_stop();
+                        stop.finish()
+                    })
+                    .await,
+                    Ok(true)
+                )
+            }));
+        }
+    }
+
     pub(crate) async fn retire(self) -> bool {
         let Self {
             core,
@@ -576,6 +605,11 @@ impl HeadlessResources {
             ptt,
             joystick,
             wiring,
+            acquired_speech,
+            #[cfg(feature = "audio-hardware")]
+            audio_cleanup_failed,
+            #[cfg(feature = "audio-hardware")]
+            mixer_stop,
             #[cfg(windows)]
             vr,
             ..
@@ -595,6 +629,14 @@ impl HeadlessResources {
             stop.store(true, std::sync::atomic::Ordering::Release);
         }
 
+        let speech = acquired_speech
+            .or_else(|| wiring.as_ref().map(|wiring| wiring.speech_handle.clone()))
+            .map(|speech| tokio::spawn(async move { speech.shutdown_confirmed().await }));
+        #[cfg(feature = "audio-hardware")]
+        let capture_stop = wiring.as_ref().map(|wiring| {
+            let capture = wiring.audio_capture.clone();
+            tokio::task::spawn_blocking(move || capture.stop_confirmed())
+        });
         let mut complete = match ptt {
             Some(task) => matches!(task.await, Ok(true)),
             None => true,
@@ -611,7 +653,6 @@ impl HeadlessResources {
                     complete &= error.is_cancelled();
                 }
             }
-            wiring.speech_handle.shutdown().await;
         }
         if let Some(core) = core {
             for task in core.tasks {
@@ -624,6 +665,16 @@ impl HeadlessResources {
                 }
             }
         }
+        #[cfg(feature = "audio-hardware")]
+        {
+            complete &= !audio_cleanup_failed;
+            if let Some(stop) = capture_stop {
+                complete &= matches!(stop.await, Ok(true));
+            }
+            if let Some(stop) = mixer_stop {
+                complete &= matches!(stop.await, Ok(true));
+            }
+        }
         let released = tokio::task::spawn_blocking(move || {
             #[cfg(windows)]
             drop(vr);
@@ -631,6 +682,9 @@ impl HeadlessResources {
             joystick.is_none_or(|(_, thread)| thread.join().is_ok())
         })
         .await;
+        if let Some(speech) = speech {
+            complete &= matches!(speech.await, Ok(true));
+        }
         complete && matches!(released, Ok(true))
     }
 }
@@ -645,6 +699,8 @@ impl HeadlessResources {
 /// optionally `wire_vr()`, then `start_services()` to connect the
 /// remaining UI-dependent pieces.
 pub struct RuntimeWiring {
+    #[cfg(feature = "audio-hardware")]
+    pub desktop_audio_lifecycle: Option<DesktopAudioLifecycle>,
     pub configuration_owner: Arc<crate::configuration::ConfigurationOwner>,
     startup_ptt_revision: Mutex<Option<String>>,
     pub(crate) rt: tokio::runtime::Handle,
@@ -804,7 +860,18 @@ impl RuntimeWiring {
         let context = Self::build_stage_context(&rt, &bootstrap.world_model);
 
         // ── Stage SERVICES — Independent Device and Process Services ─
-        let services = Self::build_stage_services(&context.workspace_path, bootstrap.network)?;
+        let services = Self::build_stage_services(
+            &context.workspace_path,
+            bootstrap.network,
+            #[cfg(feature = "audio-hardware")]
+            &rt,
+            #[cfg(feature = "audio-hardware")]
+            resources,
+            #[cfg(feature = "audio-hardware")]
+            |admission, cleanup_failed| {
+                AudioMixer::new_with_admission(None, admission, cleanup_failed)
+            },
+        )?;
 
         // ── Stage SPEECH_PIPELINE — Speech Recognition Pipeline ─────
         let speech_pipeline = Self::build_stage_speech_pipeline(
@@ -832,6 +899,15 @@ impl RuntimeWiring {
             &speech_pipeline.speech_handle,
             bootstrap.ipc_token.as_deref(),
         );
+        #[cfg(feature = "audio-hardware")]
+        if let Some(audio) = &services.desktop_audio_lifecycle {
+            rt.block_on(async {
+                bridge_client
+                    .lock()
+                    .await
+                    .set_desktop_audio_admission(audio.admission());
+            });
+        }
 
         // Wire audio playback sink (MixerHandle → CoreRuntime)
         #[cfg(feature = "audio-hardware")]
@@ -869,6 +945,8 @@ impl RuntimeWiring {
         }
 
         Ok(RuntimeWiring {
+            #[cfg(feature = "audio-hardware")]
+            desktop_audio_lifecycle: services.desktop_audio_lifecycle,
             configuration_owner,
             startup_ptt_revision: Mutex::new(None),
             rt,
@@ -1012,27 +1090,73 @@ impl RuntimeWiring {
     fn build_stage_services(
         workspace_path: &Path,
         network: NetworkConfig,
+        #[cfg(feature = "audio-hardware")] rt: &tokio::runtime::Handle,
+        #[cfg(feature = "audio-hardware")] resources: &mut HeadlessResources,
+        #[cfg(feature = "audio-hardware")] acquire_mixer: impl FnOnce(
+            Option<&AudioAdmission>,
+            &mut bool,
+        ) -> Result<
+            (AudioMixer, RioWriteState),
+            crate::RuntimeError,
+        >,
     ) -> Result<ServicesStageOutputs, WiringError> {
+        #[cfg(feature = "audio-hardware")]
+        let desktop_gate = resources
+            .admission
+            .is_none()
+            .then(|| Arc::new(DesktopAdmission::default()));
+        #[cfg(feature = "audio-hardware")]
+        let admission = resources
+            .admission
+            .clone()
+            .map(AudioAdmission::Headless)
+            .or_else(|| desktop_gate.clone().map(AudioAdmission::Desktop));
         let process_manager = Arc::new(ProcessManager::new(workspace_path.to_path_buf(), network)?);
+        #[cfg(feature = "audio-hardware")]
+        let audio_capture = Arc::new(
+            admission
+                .clone()
+                .map_or_else(AudioCapture::new, AudioCapture::with_admission),
+        );
+        #[cfg(not(feature = "audio-hardware"))]
         let audio_capture = Arc::new(AudioCapture::new());
         #[cfg(feature = "audio-hardware")]
-        let (initial_mixer, rio_write_state) = AudioMixer::new(None)?;
+        let (initial_mixer, rio_write_state) =
+            acquire_mixer(admission.as_ref(), &mut resources.audio_cleanup_failed)?;
         #[cfg(not(feature = "audio-hardware"))]
         let initial_mixer = AudioMixer::new(None)?;
         #[cfg(feature = "audio-hardware")]
+        let sample_rate = initial_mixer.device_sample_rate();
+        let audio_mixer = Arc::new(Mutex::new(initial_mixer));
+        #[cfg(feature = "audio-hardware")]
+        resources.track_mixer(rt, audio_mixer.clone());
+        #[cfg(feature = "audio-hardware")]
         let initial_sfx_bank =
-            SfxBank::load(&resolve_sfx_dir(), initial_mixer.device_sample_rate())
-                .map_err(crate::RuntimeError::from)?;
+            SfxBank::load(&resolve_sfx_dir(), sample_rate).map_err(crate::RuntimeError::from)?;
         #[cfg(not(feature = "audio-hardware"))]
         let initial_sfx_bank = SfxBank;
         #[cfg(feature = "audio-hardware")]
         let mixer_handle = Arc::new(MixerHandle::new(rio_write_state));
 
+        let sfx_bank = Arc::new(Mutex::new(initial_sfx_bank));
+        #[cfg(feature = "audio-hardware")]
+        let desktop_audio_lifecycle = desktop_gate.map(|gate| {
+            DesktopAudioLifecycle::new(
+                rt.clone(),
+                gate,
+                audio_capture.clone(),
+                audio_mixer.clone(),
+                mixer_handle.clone(),
+                sfx_bank.clone(),
+            )
+        });
         Ok(ServicesStageOutputs {
+            #[cfg(feature = "audio-hardware")]
+            desktop_audio_lifecycle,
             process_manager,
             audio_capture,
-            audio_mixer: Arc::new(Mutex::new(initial_mixer)),
-            sfx_bank: Arc::new(Mutex::new(initial_sfx_bank)),
+            audio_mixer,
+            sfx_bank,
             ptt_handler: Arc::new(PttHandler::new()),
             #[cfg(feature = "audio-hardware")]
             mixer_handle,
@@ -1073,9 +1197,21 @@ impl RuntimeWiring {
         let confidence_threshold =
             crate::settings::resolve_speech_confidence_threshold(&saved_settings);
 
+        let speech_admission = resources.admission.clone().map(|admission| {
+            Arc::new(move || admission.allows_speech_acquisition())
+                as Arc<dyn Fn() -> bool + Send + Sync>
+        });
+        let backend = match &speech_admission {
+            Some(allows) => kiki_speech::create_default_backend_with_admission(
+                workspace_path,
+                env_file,
+                allows.clone(),
+            ),
+            None => kiki_speech::create_default_backend(workspace_path, env_file),
+        };
         let orchestrator = RecognitionOrchestrator::with_resolver(
             catalog,
-            kiki_speech::create_default_backend(workspace_path, env_file),
+            backend,
             fallback_tx,
             Arc::clone(&grammar_manager),
             recipient_resolver,
@@ -1096,12 +1232,25 @@ impl RuntimeWiring {
             let (_tx, rx) = mpsc::channel(1);
             rx
         });
-        let speech_handle = Arc::new(SpeechHandle::new(
-            orchestrator,
-            Arc::clone(&grammar_manager),
-            Duration::from_secs(session_timeout_secs),
-            audio_rx_16k,
-        ));
+        let timeout = Duration::from_secs(session_timeout_secs);
+        let speech_handle = Arc::new(match speech_admission {
+            Some(allows) => SpeechHandle::new_with_admission(
+                orchestrator,
+                Arc::clone(&grammar_manager),
+                timeout,
+                audio_rx_16k,
+                allows,
+            ),
+            None => SpeechHandle::new(
+                orchestrator,
+                Arc::clone(&grammar_manager),
+                timeout,
+                audio_rx_16k,
+            ),
+        });
+        if resources.headless {
+            resources.acquired_speech = Some(speech_handle.clone());
+        }
 
         Ok(SpeechPipelineStageOutputs {
             speech_handle,
@@ -1384,6 +1533,26 @@ impl RuntimeWiring {
         self.start_services_tracked(event_sink, event_bus, &mut Vec::new(), &mut None, None);
     }
 
+    fn start_launcher_ptt(
+        &self,
+        context: crate::ptt::event_loop::PttEventLoopContext,
+        tasks: &mut Vec<JoinHandle<()>>,
+    ) {
+        #[cfg(feature = "audio-hardware")]
+        if let Some(audio) = &self.desktop_audio_lifecycle {
+            let retiring = audio.retirement_signal();
+            audio.track_ptt_retirement(self.rt.spawn(
+                crate::ptt::event_loop::run_desktop_ptt_event_loop(context, retiring),
+            ));
+            return;
+        }
+        spawn_service(
+            &self.rt,
+            tasks,
+            crate::ptt::event_loop::run_ptt_event_loop(context),
+        );
+    }
+
     fn start_services_tracked(
         &self,
         event_sink: Arc<dyn UxEventSink>,
@@ -1435,11 +1604,7 @@ impl RuntimeWiring {
                     )),
             );
         } else {
-            spawn_service(
-                &self.rt,
-                tasks,
-                crate::ptt::event_loop::run_ptt_event_loop(ptt_ctx),
-            );
+            self.start_launcher_ptt(ptt_ctx, tasks);
         }
 
         // 2. Joystick listener
@@ -2935,6 +3100,8 @@ mod tests {
             broadcast::channel::<kiki_api::UnifiedStateResponse>(TEST_WORLD_STATE_CAPACITY);
 
         RuntimeWiring {
+            #[cfg(feature = "audio-hardware")]
+            desktop_audio_lifecycle: None,
             configuration_owner: Arc::new(crate::configuration::ConfigurationOwner::fixture()),
             startup_ptt_revision: Mutex::new(None),
             rt: rt.handle().clone(),
@@ -3120,6 +3287,270 @@ mod tests {
         let msg = ui_msg.unwrap();
         assert!(msg.starts_with("[Speech Offline]"));
         assert!(msg.contains("Speech backend unavailable"));
+    }
+
+    #[cfg(feature = "audio-hardware")]
+    #[tokio::test]
+    async fn desktop_audio_retirement_confirms_initial_and_replacement_native_stops() {
+        use std::sync::atomic::Ordering;
+
+        struct Stream {
+            stopped: Arc<AtomicBool>,
+            succeed: bool,
+        }
+
+        impl crate::audio::NativeStream for Stream {
+            fn stop_confirmed(&self) -> bool {
+                self.stopped.store(true, Ordering::Release);
+                self.succeed
+            }
+        }
+
+        for (replace, succeed) in [(false, true), (false, false), (true, true), (true, false)] {
+            let initial_stopped = Arc::new(AtomicBool::new(false));
+            let replacement_stopped = Arc::new(AtomicBool::new(false));
+            let services = RuntimeWiring::build_stage_services(
+                &test_workspace_path(),
+                NetworkConfig::default(),
+                &tokio::runtime::Handle::current(),
+                &mut HeadlessResources::default(),
+                |admission, _| {
+                    AudioMixer::new_with_test_stream(admission, || Stream {
+                        stopped: initial_stopped.clone(),
+                        succeed: replace || succeed,
+                    })
+                },
+            )
+            .unwrap();
+            let lifecycle = services.desktop_audio_lifecycle.unwrap();
+            if replace {
+                lifecycle
+                    .replace_output_with(|admission, _| {
+                        AudioMixer::new_with_test_stream(Some(admission), || Stream {
+                            stopped: replacement_stopped.clone(),
+                            succeed,
+                        })
+                    })
+                    .unwrap();
+                assert!(initial_stopped.load(Ordering::Acquire));
+            }
+
+            lifecycle.begin_retirement();
+            assert_eq!(lifecycle.wait_for_retirement().await, succeed);
+            assert_eq!(lifecycle.wait_for_retirement().await, succeed);
+            assert!(initial_stopped.load(Ordering::Acquire));
+            assert_eq!(replacement_stopped.load(Ordering::Acquire), replace);
+        }
+    }
+
+    #[cfg(feature = "audio-hardware")]
+    #[tokio::test]
+    async fn desktop_audio_retirement_joins_losing_capture_and_output_replacement() {
+        struct FailedStop(Option<tokio::sync::oneshot::Sender<()>>);
+
+        impl crate::audio::NativeStream for FailedStop {
+            fn stop_confirmed(&self) -> bool {
+                false
+            }
+        }
+
+        impl Drop for FailedStop {
+            fn drop(&mut self) {
+                let _ = self.0.take().unwrap().send(());
+            }
+        }
+
+        let services = RuntimeWiring::build_stage_services(
+            &test_workspace_path(),
+            NetworkConfig::default(),
+            &tokio::runtime::Handle::current(),
+            &mut HeadlessResources::default(),
+            |_, _| Ok(AudioMixer::new_test(48_000)),
+        )
+        .unwrap();
+        struct NormalStream;
+        impl crate::audio::NativeStream for NormalStream {}
+
+        let lifecycle = services.desktop_audio_lifecycle.unwrap();
+        services
+            .audio_capture
+            .start_with_test_stream(|| NormalStream)
+            .unwrap();
+        assert!(services.audio_capture.is_running());
+        services.audio_capture.on_ptt_press();
+        assert!(services.audio_capture.is_active());
+        services.audio_capture.stop();
+        assert!(!services.audio_capture.is_running());
+        lifecycle
+            .replace_output_with(|_, _| Ok(AudioMixer::new_test(44_100)))
+            .unwrap();
+        assert_eq!(services.audio_mixer.lock().device_sample_rate(), 44_100);
+
+        let (capture_entered, capture_started) = tokio::sync::oneshot::channel();
+        let (resume_capture, hold_capture) = std::sync::mpsc::channel();
+        let (capture_released, released_capture) = tokio::sync::oneshot::channel();
+        let capture = services.audio_capture.clone();
+        let capture_task = tokio::task::spawn_blocking(move || {
+            capture.start_with_test_stream(|| {
+                capture_entered.send(()).unwrap();
+                hold_capture.recv().unwrap();
+                FailedStop(Some(capture_released))
+            })
+        });
+
+        let (mixer_entered, mixer_started) = tokio::sync::oneshot::channel();
+        let (resume_mixer, hold_mixer) = std::sync::mpsc::channel();
+        let (resume_drain, hold_drain) = std::sync::mpsc::channel();
+        let (mixer_released, released_mixer) = tokio::sync::oneshot::channel();
+        let output = lifecycle.clone();
+        let replacement = tokio::task::spawn_blocking(move || {
+            output.replace_output_with(|_, _| {
+                mixer_entered.send(()).unwrap();
+                hold_mixer.recv().unwrap();
+                let (mut mixer, writer) = AudioMixer::new_test(48_000);
+                mixer.set_resources_for_test(
+                    FailedStop(Some(mixer_released)),
+                    std::thread::spawn(move || {
+                        hold_drain.recv().unwrap();
+                        panic!("replacement drain join fixture");
+                    }),
+                );
+                Ok((mixer, writer))
+            })
+        });
+
+        capture_started.await.unwrap();
+        mixer_started.await.unwrap();
+        lifecycle.begin_retirement();
+        assert!(!services.audio_capture.allows_capture());
+        assert!(services.audio_capture.on_ptt_press().is_empty());
+        assert!(!services.audio_capture.is_active());
+        assert!(
+            tokio::time::timeout(Duration::ZERO, lifecycle.wait_for_retirement())
+                .await
+                .is_err()
+        );
+        lifecycle.begin_retirement();
+
+        resume_capture.send(()).unwrap();
+        released_capture.await.unwrap();
+        assert!(capture_task.await.unwrap().is_err());
+        resume_mixer.send(()).unwrap();
+        released_mixer.await.unwrap();
+        assert_eq!(services.audio_mixer.lock().device_sample_rate(), 44_100);
+        assert!(
+            tokio::time::timeout(Duration::ZERO, lifecycle.wait_for_retirement())
+                .await
+                .is_err()
+        );
+        resume_drain.send(()).unwrap();
+        assert!(replacement.await.unwrap().is_err());
+        assert!(!lifecycle.wait_for_retirement().await);
+        assert!(!lifecycle.wait_for_retirement().await);
+        assert!(lifecycle
+            .replace_output_with(|_, _| panic!("retired mixer was constructed"))
+            .is_err());
+    }
+
+    #[cfg(feature = "audio-hardware")]
+    #[tokio::test]
+    async fn application_mixer_stops_during_startup_and_reports_failed_drain() {
+        struct DropSignal(Option<tokio::sync::oneshot::Sender<()>>);
+
+        impl crate::audio::NativeStream for DropSignal {}
+
+        impl Drop for DropSignal {
+            fn drop(&mut self) {
+                if let Some(signal) = self.0.take() {
+                    let _ = signal.send(());
+                }
+            }
+        }
+
+        let (admission, quit) = crate::application::HeadlessAdmission::startup_for_test();
+        let (release_probe, held_probe) = tokio::sync::oneshot::channel();
+        let (released, released_stream) = tokio::sync::oneshot::channel();
+        let (release_drain, held_drain) = std::sync::mpsc::channel();
+        let mut resources = HeadlessResources {
+            admission: Some(admission),
+            ..HeadlessResources::default()
+        };
+        let services = RuntimeWiring::build_stage_services(
+            &test_workspace_path(),
+            NetworkConfig::default(),
+            &tokio::runtime::Handle::current(),
+            &mut resources,
+            |admission, _| {
+                assert!(admission.unwrap().allows_startup_acquisition());
+                let (mut mixer, writer) = AudioMixer::new_test(48_000);
+                let drain = std::thread::spawn(move || {
+                    held_drain.recv().unwrap();
+                    panic!("mixer drain join fixture");
+                });
+                mixer.set_resources_for_test(DropSignal(Some(released)), drain);
+                Ok((mixer, writer))
+            },
+        )
+        .expect("services stage accepts substitute mixer");
+        let mixer = services.audio_mixer.clone();
+        let mut retirement = tokio::spawn(async move {
+            held_probe.await.unwrap();
+            let complete = resources.retire().await;
+            drop(services);
+            complete
+        });
+
+        quit();
+        tokio::time::timeout(Duration::from_secs(2), released_stream)
+            .await
+            .expect("mixer must stop while the startup probe is held")
+            .expect("mixer stop must release its owned stream");
+        assert!(
+            mixer.try_lock().is_some(),
+            "held drain must not lock the mixer"
+        );
+        release_probe.send(()).unwrap();
+        let pending = tokio::time::timeout(Duration::from_millis(50), &mut retirement).await;
+        release_drain.send(()).unwrap();
+        assert!(pending.is_err(), "retirement must wait for the held drain");
+        assert!(
+            !retirement.await.unwrap(),
+            "the failed drain must be reported"
+        );
+    }
+
+    #[test]
+    fn application_retiring_speech_pipeline_never_serves_and_retains_join() {
+        let rt = test_runtime();
+        let workspace = test_workspace_path();
+        let private = tempfile::tempdir().expect("private speech environment");
+        let env_file = private.path().join(".env");
+        std::fs::write(&env_file, "").expect("empty private environment");
+        let capture = Arc::new(AudioCapture::new());
+        let mut resources = HeadlessResources {
+            headless: true,
+            admission: Some(crate::application::HeadlessAdmission::retiring_for_test()),
+            ..HeadlessResources::default()
+        };
+        let pipeline = RuntimeWiring::build_stage_speech_pipeline(
+            rt.handle(),
+            &workspace.join("contracts/intents"),
+            &workspace,
+            &capture,
+            None,
+            &env_file,
+            &mut resources,
+        )
+        .expect("construct speech adapter with closed admission");
+        assert!(resources.acquired_speech.is_some());
+        rt.block_on(async {
+            assert!(matches!(
+                pipeline.speech_handle.health_check().await,
+                Err(SpeechError::ActorOffline)
+            ));
+            drop(pipeline);
+            assert!(resources.retire().await);
+        });
     }
 
     #[test]

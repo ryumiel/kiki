@@ -69,9 +69,6 @@ enum ControlCommand {
     HealthCheck {
         reply: oneshot::Sender<BackendHealthStatus>,
     },
-    Shutdown {
-        reply: oneshot::Sender<()>,
-    },
 }
 
 pub struct SpeechHandle {
@@ -81,6 +78,8 @@ pub struct SpeechHandle {
     terminal_rx: watch::Receiver<Option<SessionTerminalEvent>>,
     session_active: Arc<AtomicBool>,
     worker: Mutex<Option<JoinHandle<()>>>,
+    stop: watch::Sender<bool>,
+    retirement: watch::Sender<Option<bool>>,
 }
 
 impl SpeechHandle {
@@ -90,6 +89,24 @@ impl SpeechHandle {
         session_timeout: Duration,
         audio_rx_16k: mpsc::Receiver<Vec<i16>>,
     ) -> Self {
+        Self::new_with_admission(
+            orchestrator,
+            grammar_manager,
+            session_timeout,
+            audio_rx_16k,
+            Arc::new(|| true),
+        )
+    }
+
+    /// Start the actor only if its application still admits activation.
+    pub fn new_with_admission(
+        orchestrator: RecognitionOrchestrator,
+        grammar_manager: Arc<GrammarManager>,
+        session_timeout: Duration,
+        audio_rx_16k: mpsc::Receiver<Vec<i16>>,
+        allows_activation: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Self {
+        let (stop, stopping) = watch::channel(false);
         let (control_tx, control_rx) = mpsc::channel(32);
         let (audio_tx, audio_rx) = mpsc::channel(256);
         let (partial_tx, partial_rx) = watch::channel::<Option<String>>(None);
@@ -104,6 +121,9 @@ impl SpeechHandle {
                     .enable_all()
                     .build()
                     .expect("failed to build speech actor runtime");
+                if !allows_activation() {
+                    return;
+                }
                 runtime.block_on(run_actor(
                     orchestrator,
                     grammar_manager,
@@ -114,6 +134,8 @@ impl SpeechHandle {
                     terminal_tx,
                     session_active_for_actor,
                     session_timeout,
+                    stopping,
+                    allows_activation,
                 ));
             })
             .expect("failed to spawn speech actor thread");
@@ -125,6 +147,8 @@ impl SpeechHandle {
             terminal_rx,
             session_active,
             worker: Mutex::new(Some(worker)),
+            stop,
+            retirement: watch::channel(None).0,
         }
     }
 
@@ -247,28 +271,31 @@ impl SpeechHandle {
     }
 
     pub async fn shutdown(&self) {
-        let (reply_tx, reply_rx) = oneshot::channel();
-        if self
-            .control_tx
-            .send(ControlCommand::Shutdown { reply: reply_tx })
-            .await
-            .is_ok()
+        let _ = self.shutdown_confirmed().await;
+    }
+
+    /// Stop once and observe the actor join. Dropping this future only drops
+    /// the observation after the first poll has transferred the join handle.
+    pub async fn shutdown_confirmed(&self) -> bool {
+        let mut result = self.retirement.subscribe();
         {
-            let _ = reply_rx.await;
+            let mut worker = self
+                .worker
+                .lock()
+                .expect("speech worker handle lock poisoned");
+            if let Some(handle) = worker.take() {
+                self.stop.send_replace(true);
+                let retirement = self.retirement.clone();
+                tokio::task::spawn_blocking(move || {
+                    retirement.send_replace(Some(handle.join().is_ok()));
+                });
+            }
         }
-
-        let handle = if let Ok(mut guard) = self.worker.lock() {
-            guard.take()
-        } else {
-            None
-        };
-
-        if let Some(handle) = handle {
-            let _ = tokio::task::spawn_blocking(move || {
-                let _ = handle.join();
-            })
-            .await;
-        }
+        let confirmed = result
+            .wait_for(Option::is_some)
+            .await
+            .is_ok_and(|outcome| *outcome == Some(true));
+        confirmed
     }
 }
 
@@ -332,6 +359,8 @@ async fn run_actor(
     terminal_tx: watch::Sender<Option<SessionTerminalEvent>>,
     session_active: Arc<AtomicBool>,
     session_timeout: Duration,
+    mut stopping: watch::Receiver<bool>,
+    allows_activation: Arc<dyn Fn() -> bool + Send + Sync>,
 ) {
     debug_assert!(
         tokio::runtime::Handle::current().runtime_flavor()
@@ -354,7 +383,9 @@ async fn run_actor(
             .unwrap_or_else(|| tokio::time::Instant::now() + Duration::from_secs(86400));
 
         tokio::select! {
+            _ = async { let _ = stopping.wait_for(|stopped| *stopped).await; } => break,
             Some(command) = control_rx.recv() => {
+                if *stopping.borrow() || !allows_activation() { break; }
                 match command {
                     ControlCommand::Press { context, reply } => {
                         let outcome = if let Some(radio_start) = build_radio_session_start_config(
@@ -472,20 +503,15 @@ async fn run_actor(
                         let status = orchestrator.check_backend_health().await;
                         let _ = reply.send(status);
                     }
-                    ControlCommand::Shutdown { reply } => {
-                        session_active.store(false, Ordering::SeqCst);
-                        orchestrator.abort_active_session_async().await;
-                        let _ = partial_tx.send(None);
-                        let _ = reply.send(());
-                        break;
-                    }
                 }
             }
             Some(samples) = audio_rx.recv() => {
+                if *stopping.borrow() || !allows_activation() { break; }
                 if !session_active.load(Ordering::SeqCst) { continue; }
                 orchestrator.on_audio_chunk_24k_only(&samples).await;
             }
             Some(samples) = audio_rx_16k.recv() => {
+                if *stopping.borrow() || !allows_activation() { break; }
                 if !session_active.load(Ordering::SeqCst) {
                     continue;
                 }
@@ -494,6 +520,7 @@ async fn run_actor(
                 let _ = partial_tx.send(latest_partial);
             }
             _ = sleep_until(timeout_instant), if timeout_deadline.is_some() => {
+                if *stopping.borrow() || !allows_activation() { break; }
                 // Race guard: only finalize if the session is still active.
                 // If Release already arrived and set session_active=false,
                 // swap returns false and we skip finalization (no double-finalize).
@@ -524,6 +551,9 @@ async fn run_actor(
             else => break,
         }
     }
+    session_active.store(false, Ordering::SeqCst);
+    orchestrator.abort_active_session_async().await;
+    let _ = partial_tx.send(None);
 }
 
 #[cfg(test)]
@@ -541,6 +571,48 @@ mod tests {
     use crate::RecognitionResult;
     use crate::{RecipientClass, RecognitionOutcome, RecognizerBackend, SessionConfig};
     use kiki_core::world_model_types::RadioContext;
+
+    fn handle_with_worker(worker: super::JoinHandle<()>) -> super::SpeechHandle {
+        let (control_tx, _) = super::mpsc::channel(1);
+        let (audio_tx, _) = super::mpsc::channel(1);
+        super::SpeechHandle {
+            control_tx,
+            audio_tx,
+            partial_rx: super::watch::channel(None).1,
+            terminal_rx: super::watch::channel(None).1,
+            session_active: Default::default(),
+            worker: Mutex::new(Some(worker)),
+            stop: super::watch::channel(false).0,
+            retirement: super::watch::channel(None).0,
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_confirmed_retains_join_after_observer_timeout() {
+        let (release, held) = std::sync::mpsc::channel();
+        let handle = handle_with_worker(std::thread::spawn(move || held.recv().unwrap()));
+        assert!(
+            tokio::time::timeout(Duration::ZERO, handle.shutdown_confirmed())
+                .await
+                .is_err()
+        );
+        assert!(*handle.stop.borrow());
+        assert!(handle.worker.lock().unwrap().is_none());
+        assert!(handle.retirement.borrow().is_none());
+
+        release.send(()).unwrap();
+        let (first, second) =
+            tokio::join!(handle.shutdown_confirmed(), handle.shutdown_confirmed());
+        assert!(first && second);
+    }
+
+    #[tokio::test]
+    async fn shutdown_confirmed_reports_failed_join_to_every_observer() {
+        let handle = handle_with_worker(std::thread::spawn(|| panic!("speech worker fixture")));
+        let (first, second) =
+            tokio::join!(handle.shutdown_confirmed(), handle.shutdown_confirmed());
+        assert!(!first && !second);
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn push_audio_without_session_returns_no_session() {

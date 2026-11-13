@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:kiki:frontend-activation:v1",
+  "title": "Frontend activation v1",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/descriptor"
+    },
+    {
+      "$ref": "#/$defs/request"
+    },
+    {
+      "$ref": "#/$defs/reply"
+    }
+  ],
+  "$defs": {
+    "uuid": {
+      "type": "string",
+      "minLength": 36,
+      "maxLength": 36,
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "credential": {
+      "type": "string",
+      "minLength": 73,
+      "maxLength": 73,
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\\.[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "dev", "ino"],
+      "properties": {
+        "kind": {
+          "const": "darwin"
+        },
+        "dev": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "ino": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "descriptor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format_version",
+        "process_nonce",
+        "credential",
+        "directory_identity",
+        "endpoint_identity"
+      ],
+      "properties": {
+        "format_version": {
+          "const": 1
+        },
+        "process_nonce": {
+          "$ref": "#/$defs/uuid"
+        },
+        "credential": {
+          "$ref": "#/$defs/credential"
+        },
+        "directory_identity": {
+          "$ref": "#/$defs/identity"
+        },
+        "endpoint_identity": {
+          "$ref": "#/$defs/identity"
+        }
+      }
+    },
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "protocol",
+        "request_id",
+        "process_nonce",
+        "type",
+        "credential"
+      ],
+      "properties": {
+        "protocol": {
+          "const": "frontend-activation-v1"
+        },
+        "request_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "process_nonce": {
+          "$ref": "#/$defs/uuid"
+        },
+        "type": {
+          "const": "show"
+        },
+        "credential": {
+          "$ref": "#/$defs/credential"
+        }
+      }
+    },
+    "reply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol", "request_id", "process_nonce", "type", "status"],
+      "properties": {
+        "protocol": {
+          "const": "frontend-activation-v1"
+        },
+        "request_id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "process_nonce": {
+          "$ref": "#/$defs/uuid"
+        },
+        "type": {
+          "const": "result"
+        },
+        "status": {
+          "enum": ["shown", "unavailable"]
+        }
+      }
+    }
+  }
+}

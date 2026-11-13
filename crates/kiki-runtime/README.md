@@ -12,6 +12,8 @@ This crate exists so `kiki-desktop` and `kiki-headless` can share one runtime la
 - `runtime::RuntimeHandles` — task handles and shared state returned when the runtime starts.
 - `wiring::RuntimeWiring` — Tauri-free subsystem construction shared by desktop and headless.
 - `application::HeadlessApplication` — normal headless startup, readiness, and aggregate retirement.
+- `RuntimeWiring::desktop_audio_lifecycle` — Desktop capture and output admission,
+  serialized output replacement, and a shared confirmed retirement result.
 - `event_bus::RuntimeEventBus` — runtime event sink abstraction.
 - `events::{ConnectivitySnapshot, FlightContextSnapshot, build_*_snapshot}` — runtime-owned snapshot builders for the domain-scoped event channels (`connectivity-changed`, `comms-changed`, `flight-context-changed`) and matching desktop hydration commands; `kiki-desktop` converts them into ts-rs-derived owned wire payloads per [ADR-020](../../docs/adr/contract-source-of-truth.md).
 - `ux_events::UxEventSink` — UI event abstraction for desktop and headless integrations.
@@ -68,6 +70,20 @@ Focused owner tests run with `cargo test -p kiki-runtime --no-default-features c
 
 `CoreRuntime` owns checklist action execution after Core-Rio request validation. It uses current observed DCS-BIOS values plus existing DCS freshness to evaluate the landing gear predicate. When the existing connectivity window expires, it clears receipt provenance before parsing resumed traffic while preserving the cockpit memory snapshot; only complete frames received after reconnection can restore checklist evidence. It emits changed checklist cards through the existing overlay broadcast and reconciles each checklist episode from evaluated telemetry or an accepted action's current phase. It never issues a DCS command for a checklist action.
 
+## Headless audio lifetime
+
+Headless capture and the startup mixer check the application owner's admission
+before stream construction and before calling CPAL's explicit start operation.
+Some native backends start the device during construction, so the input callback
+discards samples and the output callback produces silence until the owner
+admits the stream. If Quit wins during acquisition, the adapter releases the
+late stream and joins its drain. The headless owner retains the acquired mixer
+through partial startup and includes capture and mixer drain joins in the
+retirement result. On macOS, headless adapters ask CPAL to stop the device
+explicitly so an AudioUnit stop error counts as incomplete retirement. They
+still release the stream and join the drain. CPAL hides the native disposal
+status.
+
 ## Features and Boundaries
 
 - Default features: `audio-hardware`, `gamepad`, `vosk-recognition`.
@@ -99,3 +115,15 @@ cargo check -p kiki-runtime --no-default-features
 - [docs/adr/headless-core-composition.md](../../docs/adr/headless-core-composition.md)
 - [crates/kiki-desktop/src/README.md](../kiki-desktop/src/README.md)
 - [crates/kiki-headless/src/main.rs](../kiki-headless/src/main.rs)
+
+### Desktop audio retirement
+
+Desktop Quit closes Runtime's capture and output admission before waiting.
+Runtime serializes output replacement with cleanup and keeps native constructors
+outside the admission decision. A replacement that loses admission is stopped
+without publishing its mixer or sound effects. Runtime joins both capture and
+output drains and retains cleanup through observer timeout or cancellation.
+
+On macOS, CPAL's explicit pause reports the synchronous native stream stop
+result. CPAL keeps the native disposal result internal. On other platforms,
+Runtime observes stream disposal without a Rust unwind and drain completion.

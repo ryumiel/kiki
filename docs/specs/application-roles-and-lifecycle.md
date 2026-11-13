@@ -36,6 +36,20 @@ Frontend launch activates Frontend. Unproven ownership fails visibly before
 allocation. Existing headless operation retains its established uses; this is
 not a headless product-host migration or new daemon.
 
+The macOS [Frontend activation adapter](../../crates/kiki-runtime/src/application/frontend_activation.rs)
+uses a protected per-user namespace outside the data root. A primary holds
+exclusive custody through confirmed cleanup. A secondary can request only
+Show over a same-user local socket using the
+[private activation contract](../../contracts/frontend-activation.schema.json).
+It can wait for setup within the Show deadline. A successful response confirms
+the presentation callback succeeded. Physical focus requires separate
+observation. Ambiguous custody blocks startup. Offline recovery requires free
+custody, matching captured paths and a refused connection to the fixed endpoint.
+
+Runtime subprocess tests exercise the adapter and its callback seam. The
+Frontend launch target owns app-thread dispatch and the command entry for
+offline recovery. The native adapter reports unsupported on Linux and Windows.
+
 ### APP-02 — One configuration authority
 
 The existing [AppPaths](../../crates/kiki-core/src/paths.rs) resolves storage.

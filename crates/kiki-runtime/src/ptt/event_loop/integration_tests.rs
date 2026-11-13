@@ -9,6 +9,50 @@ use super::test_support::{
 use kiki_speech::RecognitionOutcome;
 use std::time::Duration;
 
+#[cfg(feature = "audio-hardware")]
+#[tokio::test]
+async fn desktop_quit_joins_ptt_and_bridge_without_publishing_held_preroll() {
+    let (ctx, handles) = make_test_context();
+    setup_comms_for_jester(&ctx).await;
+    let gate = Arc::new(crate::audio::DesktopAdmission::default());
+    let (control, mut controls) = tokio::sync::mpsc::channel(4);
+    let (chunks, _chunk_rx) = tokio::sync::mpsc::channel(4);
+    let writer = tokio::spawn(std::future::pending());
+    let writer_status = writer.abort_handle();
+    {
+        let mut bridge = ctx.bridge_client.lock().await;
+        bridge.set_desktop_audio_admission(gate.clone());
+        bridge.install_writer(control, chunks, writer);
+    }
+
+    let (preroll, held_preroll) = tokio::sync::oneshot::channel();
+    handles.audio_source.set_preroll_checkpoint(move || {
+        preroll.send(()).unwrap();
+    });
+    let world = ctx.world_model.clone();
+    let world_guard = world.write().await;
+    let speech = ctx.speech_handle.clone();
+    let events = ctx.ptt_handler.get_event_tx();
+    let (quit, retiring) = watch::channel(false);
+    let ptt = tokio::spawn(run_desktop_ptt_event_loop(ctx, retiring));
+    events
+        .send(PttEvent::Pressed(PttTxSlot::TX1))
+        .await
+        .unwrap();
+    held_preroll.await.unwrap();
+
+    assert!(gate.close());
+    quit.send_replace(true);
+    assert!(tokio::time::timeout(Duration::from_secs(2), ptt)
+        .await
+        .unwrap()
+        .unwrap());
+    drop(world_guard);
+    assert!(writer_status.is_finished());
+    assert!(controls.try_recv().is_err());
+    assert!(speech.shutdown_confirmed().await);
+}
+
 #[tokio::test]
 async fn application_retiring_ptt_dispatch_does_not_start_capture() {
     let (ctx, handles) = make_test_context();
@@ -30,6 +74,58 @@ async fn application_retiring_ptt_dispatch_does_not_start_capture() {
     assert!(!running, "headless PTT started capture after Quit");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn application_ptt_acquisition_does_not_hold_the_tokio_worker() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let (ctx, handles) = make_test_context();
+    let (admission, quit) = HeadlessAdmission::ready_for_test();
+    let (entered, started) = tokio::sync::oneshot::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    let acquisition_finished = Arc::new(AtomicBool::new(false));
+    handles.audio_source.set_before_start({
+        let acquisition_finished = acquisition_finished.clone();
+        move || {
+            entered.send(()).unwrap();
+            let _ = held.recv_timeout(Duration::from_secs(2));
+            acquisition_finished.store(true, Ordering::Release);
+        }
+    });
+    let ptt = tokio::spawn(async move {
+        let dispatcher = make_dispatcher(&ctx);
+        let mut state = PttMutableState::default();
+        dispatch_event(
+            &ctx,
+            &dispatcher,
+            PttEvent::Pressed(PttTxSlot::TX1),
+            &mut state,
+            Some(&admission),
+        )
+        .await;
+        ctx.speech_handle.shutdown().await;
+        state.active_session.is_none() && !state.headless_press_admitted
+    });
+    tokio::time::timeout(Duration::from_secs(1), started)
+        .await
+        .expect("PTT must request capture")
+        .unwrap();
+    quit();
+    let worker_progress = tokio::time::timeout(
+        Duration::from_secs(1),
+        tokio::spawn(async { tokio::time::sleep(Duration::from_millis(1)).await }),
+    )
+    .await;
+    let held_during_progress = !acquisition_finished.load(Ordering::Acquire);
+    let _ = release.send(());
+
+    assert!(matches!(worker_progress, Ok(Ok(()))));
+    assert!(
+        held_during_progress,
+        "capture must not delay the Tokio clock"
+    );
+    assert!(ptt.await.unwrap(), "retired PTT press must not proceed");
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn single_begin_emission_per_press_sequence() {
     let (ctx, handles) = make_test_context();
@@ -37,7 +133,7 @@ async fn single_begin_emission_per_press_sequence() {
     let dispatcher = make_dispatcher(&ctx);
     let mut state = PttMutableState::default();
 
-    press::handle_pressed(&ctx, PttTxSlot::TX1, &mut state).await;
+    press::handle_pressed(&ctx, PttTxSlot::TX1, &mut state, None).await;
     release::handle_released(&ctx, &dispatcher, PttTxSlot::TX1, &mut state).await;
 
     let session_events: Vec<_> = handles
@@ -115,7 +211,7 @@ async fn timeout_before_release_ordering() {
     let dispatcher = make_dispatcher(&ctx);
     let mut state = PttMutableState::default();
 
-    press::handle_pressed(&ctx, PttTxSlot::TX1, &mut state).await;
+    press::handle_pressed(&ctx, PttTxSlot::TX1, &mut state, None).await;
     let terminal_state = state
         .active_session
         .as_ref()
@@ -156,7 +252,7 @@ async fn release_before_timeout_ordering() {
     let dispatcher = make_dispatcher(&ctx);
     let mut state = PttMutableState::default();
 
-    press::handle_pressed(&ctx, PttTxSlot::TX1, &mut state).await;
+    press::handle_pressed(&ctx, PttTxSlot::TX1, &mut state, None).await;
     let terminal_state = state
         .active_session
         .as_ref()
@@ -197,7 +293,7 @@ async fn exactly_once_completion_semantics_under_repeated_release() {
     let dispatcher = make_dispatcher(&ctx);
     let mut state = PttMutableState::default();
 
-    press::handle_pressed(&ctx, PttTxSlot::TX1, &mut state).await;
+    press::handle_pressed(&ctx, PttTxSlot::TX1, &mut state, None).await;
     release::handle_released(&ctx, &dispatcher, PttTxSlot::TX1, &mut state).await;
     release::handle_released(&ctx, &dispatcher, PttTxSlot::TX1, &mut state).await;
 
@@ -229,7 +325,7 @@ async fn blocked_dispatch_emits_tool_blocked_on_action_outcome_channel() {
     let dispatcher = make_dispatcher(&ctx);
     let mut state = PttMutableState::default();
 
-    press::handle_pressed(&ctx, PttTxSlot::TX1, &mut state).await;
+    press::handle_pressed(&ctx, PttTxSlot::TX1, &mut state, None).await;
     release::handle_released(&ctx, &dispatcher, PttTxSlot::TX1, &mut state).await;
 
     let events = handles.event_sink.events();
@@ -259,7 +355,7 @@ async fn blocked_flow_orders_final_before_blocked() {
     let dispatcher = make_dispatcher(&ctx);
     let mut state = PttMutableState::default();
 
-    press::handle_pressed(&ctx, PttTxSlot::TX1, &mut state).await;
+    press::handle_pressed(&ctx, PttTxSlot::TX1, &mut state, None).await;
     release::handle_released(&ctx, &dispatcher, PttTxSlot::TX1, &mut state).await;
 
     let events = handles.event_sink.events();
@@ -288,7 +384,7 @@ async fn emits_voice_session_channel_events_for_local_ptt_flow() {
     let dispatcher = make_dispatcher(&ctx);
     let mut state = PttMutableState::default();
 
-    press::handle_pressed(&ctx, PttTxSlot::TX1, &mut state).await;
+    press::handle_pressed(&ctx, PttTxSlot::TX1, &mut state, None).await;
     release::handle_released(&ctx, &dispatcher, PttTxSlot::TX1, &mut state).await;
 
     let events = handles.event_sink.events();
@@ -317,7 +413,7 @@ async fn recognition_final_precedes_action_outcome_on_new_channels() {
     let dispatcher = make_dispatcher(&ctx);
     let mut state = PttMutableState::default();
 
-    press::handle_pressed(&ctx, PttTxSlot::TX1, &mut state).await;
+    press::handle_pressed(&ctx, PttTxSlot::TX1, &mut state, None).await;
     release::handle_released(&ctx, &dispatcher, PttTxSlot::TX1, &mut state).await;
 
     let events = handles.event_sink.events();
@@ -353,7 +449,7 @@ async fn partials_emit_on_voice_session_channel() {
     let dispatcher = make_dispatcher(&ctx);
     let mut state = PttMutableState::default();
 
-    press::handle_pressed(&ctx, PttTxSlot::TX1, &mut state).await;
+    press::handle_pressed(&ctx, PttTxSlot::TX1, &mut state, None).await;
     for _ in 0..4 {
         let _ = handles.audio_chunk_16k_tx.send(vec![2000; 640]).await;
     }
@@ -387,7 +483,7 @@ async fn partials_stop_after_session_end() {
     let dispatcher = make_dispatcher(&ctx);
     let mut state = PttMutableState::default();
 
-    press::handle_pressed(&ctx, PttTxSlot::TX1, &mut state).await;
+    press::handle_pressed(&ctx, PttTxSlot::TX1, &mut state, None).await;
     assert!(state.active_session.is_some());
 
     release::handle_released(&ctx, &dispatcher, PttTxSlot::TX1, &mut state).await;
