@@ -87,9 +87,9 @@ widgets → compute zone placements → publish a coherent SHM frame when a slot
 `Payload(OverlayPayload)` or `UpdateSettings(VrSettings)`.
 
 - The Runtime adapter owns the command handle and its forwarding tasks. Tauri
-  registers the adapter in `VrHandleState` before opening forwarding and serving
-  overlay commands. Headless forwarding also checks the application owner at
-  each handoff.
+  registers the adapter in `VrHandleState` before starting the native overlay
+  or opening forwarding. Headless native startup waits for Ready, and
+  forwarding checks the application owner at each handoff.
 - `update_vr_preview` Tauri command is `#[cfg(windows)]`-gated; non-Windows returns an error
   string. Two `#[cfg]` variants avoids needing `VrHandleState` type on non-Windows.
 - `PreviewProcess(Mutex<Option<std::process::Child>>)` tracks the preview binary PID

@@ -65,7 +65,7 @@ fn live_desktop_training_driver() {
     let pcm_root = pcm_root.canonicalize().expect("canonical PCM root");
     let path = PathBuf::from(&endpoint);
     assert!(path.is_absolute(), "absolute private endpoint");
-    let snapshot = Arc::new(Mutex::new(ClientSnapshot {
+    let snapshot = Arc::new(SnapshotSource::new(ClientSnapshot {
         endpoint,
         service_ready: false,
         authorized: false,

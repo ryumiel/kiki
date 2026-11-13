@@ -11,7 +11,11 @@ const labels: Record<Entry["role"], string> = {
 };
 
 /** The transport owns retention; this view only anchors retained entry IDs. */
-export function ClientTranscript({ entries }: { entries: Entry[] }) {
+export function ClientTranscript({
+  entries,
+}: {
+  entries: Entry[] | undefined;
+}) {
   const content = useRef<HTMLIonContentElement>(null);
   const messages = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLElement | null>(null);
@@ -20,7 +24,7 @@ export function ClientTranscript({ entries }: { entries: Entry[] }) {
   const programmedTop = useRef<number | null>(null);
   const [paused, setPaused] = useState(false);
   const [evicted, setEvicted] = useState(false);
-  // Polling creates new arrays even when every retained entry is unchanged.
+  // State reads can create new arrays even when retained entries are unchanged.
   const signature = JSON.stringify(entries);
   const layout = useRef<() => void>(() => {});
 
@@ -99,7 +103,7 @@ export function ClientTranscript({ entries }: { entries: Entry[] }) {
       scroller.current = null;
     };
   }, []);
-  // Content identity, not snapshot polling, triggers restoration.
+  // Entry content determines when to restore the reading position.
   // biome-ignore lint/correctness/useExhaustiveDependencies: signature tracks rendered entry content
   useLayoutEffect(() => {
     layout.current();
@@ -155,7 +159,7 @@ export function ClientTranscript({ entries }: { entries: Entry[] }) {
       >
         <div className="client-messages" ref={messages}>
           <h2 className="client-sr-only">Transcript</h2>
-          {entries.length ? (
+          {entries?.length ? (
             entries.map((entry) => (
               <article
                 key={entry.id}
@@ -168,7 +172,9 @@ export function ClientTranscript({ entries }: { entries: Entry[] }) {
             ))
           ) : (
             <p className="client-empty">
-              No transcript. Start a session to begin a conversation.
+              {entries
+                ? "No transcript. Start a session to begin a conversation."
+                : "Transcript is unavailable."}
             </p>
           )}
         </div>

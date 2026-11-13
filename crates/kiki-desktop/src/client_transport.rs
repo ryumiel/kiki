@@ -1,6 +1,7 @@
 //! One attachment and its device owner. The UI only exchanges bounded commands
 //! and snapshots with this worker; no provider or service process lives here.
 use crate::client::{ClientSnapshot, ConversationMode, TranscriptEntry, TranscriptRole};
+use crate::client_state::SnapshotSource;
 use crate::error::{DesktopCommandError, DesktopErrorCode};
 use crate::native_client::{self, Decoder, Direction};
 use crate::native_media::{DeviceMedia, FinalAudio};
@@ -164,14 +165,14 @@ pub(crate) struct ClientTransport {
     pub(crate) stopped: Arc<AtomicBool>,
     join: Mutex<Option<thread::JoinHandle<bool>>>,
     cleanup_failed: Arc<AtomicBool>,
-    snapshot: Arc<Mutex<ClientSnapshot>>,
+    snapshot: Arc<SnapshotSource>,
     owned: Arc<Mutex<OwnedEffects>>,
 }
 
 impl ClientTransport {
     pub(crate) fn try_spawn(
         path: impl Into<Endpoint>,
-        snapshot: Arc<Mutex<ClientSnapshot>>,
+        snapshot: Arc<SnapshotSource>,
     ) -> std::io::Result<Self> {
         let path = path.into();
         let (tx, rx) = mpsc::sync_channel(32);
@@ -206,11 +207,11 @@ impl ClientTransport {
         })
     }
     #[cfg(any(target_os = "macos", test))]
-    pub(crate) fn spawn(path: impl Into<Endpoint>, snapshot: Arc<Mutex<ClientSnapshot>>) -> Self {
+    pub(crate) fn spawn(path: impl Into<Endpoint>, snapshot: Arc<SnapshotSource>) -> Self {
         Self::try_spawn(path, snapshot).expect("native client worker")
     }
     #[cfg(test)]
-    pub(crate) fn finished_for_test(snapshot: Arc<Mutex<ClientSnapshot>>) -> Self {
+    pub(crate) fn finished_for_test(snapshot: Arc<SnapshotSource>) -> Self {
         // Run the actual worker shutdown path without connecting or creating media.
         let (tx, rx) = mpsc::sync_channel(32);
         let (end_tx, end_rx) = mpsc::sync_channel(1);
@@ -248,6 +249,10 @@ impl ClientTransport {
     pub(crate) fn test_set_endpoint(&self, endpoint: &str) {
         update_snapshot(&self.snapshot, |s| s.endpoint = endpoint.into());
     }
+    pub(crate) fn snapshot_source(&self) -> &SnapshotSource {
+        &self.snapshot
+    }
+
     pub(crate) fn snapshot(&self) -> ClientSnapshot {
         self.snapshot.lock().clone()
     }
@@ -319,17 +324,9 @@ impl ClientTransport {
             return None;
         }
         self.stop();
-        update_snapshot(&self.snapshot, |snapshot| {
-            snapshot.operation_active = false;
-            snapshot.ptt_pressed = false;
-            snapshot.service_ready = false;
-            snapshot.authorized = false;
-            snapshot.provider_ready = false;
-            snapshot.core_ready = false;
-            snapshot.input_ready = false;
-            snapshot.output_ready = false;
-            Some(snapshot.clone())
-        })
+        let mut snapshot = self.snapshot.lock();
+        snapshot.revoke_attachment();
+        Some(snapshot.clone())
     }
     pub(crate) fn end_now(&self) {
         self.urgent_end.store(true, Ordering::Release);
@@ -402,7 +399,7 @@ fn fresh_effect_id() -> String {
 }
 
 fn update_snapshot<R>(
-    snapshot: &Mutex<ClientSnapshot>,
+    snapshot: &SnapshotSource,
     update: impl FnOnce(&mut ClientSnapshot) -> R,
 ) -> R {
     update(&mut snapshot.lock())
@@ -471,7 +468,7 @@ struct Upload {
 
 struct Worker {
     endpoint: Endpoint,
-    snapshot: Arc<Mutex<ClientSnapshot>>,
+    snapshot: Arc<SnapshotSource>,
     attempt_id: String,
     rx: mpsc::Receiver<Command>,
     end_rx: mpsc::Receiver<Command>,
@@ -554,7 +551,7 @@ fn run_owned(worker: &mut Worker, failure: &AtomicBool, quarantine: impl FnOnce(
 impl Worker {
     fn new(
         path: impl Into<Endpoint>,
-        snapshot: Arc<Mutex<ClientSnapshot>>,
+        snapshot: Arc<SnapshotSource>,
         rx: mpsc::Receiver<Command>,
         end_rx: mpsc::Receiver<Command>,
         urgent_end: Arc<AtomicBool>,
@@ -2826,21 +2823,9 @@ impl Worker {
         self.stopped.store(true, Ordering::Release);
         // Revoke the public attachment projection before cleanup or socket loss.
         {
-            update_snapshot(&self.snapshot, |s| {
-                s.service_ready = false;
-                s.authorized = false;
-                s.provider_ready = false;
-                s.core_ready = false;
-                s.conversation_mode = None;
-                s.core_applicable = None;
-                s.input_ready = false;
-                s.output_ready = false;
-                s.recovery = reason.into();
-                s.operation_active = false;
-                s.ptt_pressed = false;
-                s.transcript.clear();
-                s.observed_actions.clear();
-            });
+            let mut s = self.snapshot.lock();
+            s.revoke_attachment();
+            s.recovery = reason.into();
         }
         self.hello = false;
         self.mode = None;
@@ -3059,8 +3044,8 @@ mod tests {
 
     const OP: &str = "0123456789abcdef0123456789abcdef";
 
-    fn snapshot(path: &Path) -> Arc<Mutex<ClientSnapshot>> {
-        Arc::new(Mutex::new(ClientSnapshot {
+    fn snapshot(path: &Path) -> Arc<SnapshotSource> {
+        Arc::new(SnapshotSource::new(ClientSnapshot {
             endpoint: path.display().to_string(),
             service_ready: false,
             authorized: false,
@@ -3246,7 +3231,7 @@ mod tests {
             .write_all(&native_client::encode(Direction::Server, &value).unwrap())
             .unwrap();
     }
-    fn wait_ready(state: &Arc<Mutex<ClientSnapshot>>) {
+    fn wait_ready(state: &Arc<SnapshotSource>) {
         let until = Instant::now() + Duration::from_secs(2);
         while Instant::now() < until {
             if state.lock().recovery.contains("Start is available") {

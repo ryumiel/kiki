@@ -43,6 +43,8 @@ use crate::SessionOwner;
 use crate::WiringError;
 use kiki_api::world_model::{ActiveTx, WorldModel};
 use kiki_core::config_registry::NetworkConfig;
+#[cfg(windows)]
+use kiki_core::context::FlightPhase;
 use kiki_core::intents::catalog::IntentCatalog;
 use kiki_speech::actor::SpeechHandle;
 use kiki_speech::grammar::{GrammarManager, GrammarTokens};
@@ -602,6 +604,23 @@ fn forward_vr_work(
         admission.forward_vr_work(work);
     } else {
         work();
+    }
+}
+
+#[cfg(windows)]
+fn forward_vr_phase(
+    forwarding: &watch::Receiver<VrForwarding>,
+    admission: Option<&crate::application::HeadlessAdmission>,
+    phases: &watch::Sender<FlightPhase>,
+    last_phase: &mut FlightPhase,
+    phase: FlightPhase,
+) {
+    if phase != *last_phase {
+        forward_vr_work(forwarding, admission, || {
+            if phases.send(phase).is_ok() {
+                *last_phase = phase;
+            }
+        });
     }
 }
 
@@ -1522,7 +1541,32 @@ impl RuntimeWiring {
         };
         let (phase_tx, phase_rx) = watch::channel(initial_phase);
 
-        let vr_handle = Arc::new(kiki_vr::VrOverlayHandle::new(vr_settings, Some(phase_rx)));
+        let vr_handle = if initial_forwarding == VrForwarding::Active {
+            kiki_vr::VrOverlayHandle::new(vr_settings, Some(phase_rx))
+        } else {
+            let (start, startup) = std::sync::mpsc::channel();
+            let mut registration = forwarding.subscribe();
+            let mut startup_admission = admission.clone();
+            spawn_service(&self.rt, &mut tasks, async move {
+                if let Some(admission) = &mut startup_admission {
+                    if !admission.wait_until_ready().await {
+                        return;
+                    }
+                }
+                if registration
+                    .wait_for(|state| *state != VrForwarding::Pending)
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                forward_vr_work(&registration, startup_admission.as_ref(), || {
+                    let _ = start.send(());
+                });
+            });
+            kiki_vr::VrOverlayHandle::new_gated(vr_settings, Some(phase_rx), startup)
+        };
+        let vr_handle = Arc::new(vr_handle);
 
         // Spawn a task to feed phase changes from the world model into the watch channel.
         let world_model_for_phase = self.world_model.clone();
@@ -1546,12 +1590,13 @@ impl RuntimeWiring {
                     let wm = world_model_for_phase.read().await;
                     wm.snapshot_v2.derived.phase
                 };
-                if phase != last_phase {
-                    last_phase = phase;
-                    forward_vr_work(&phase_forwarding, phase_admission.as_ref(), || {
-                        let _ = phase_tx.send(phase);
-                    });
-                }
+                forward_vr_phase(
+                    &phase_forwarding,
+                    phase_admission.as_ref(),
+                    &phase_tx,
+                    &mut last_phase,
+                    phase,
+                );
             }
         });
 
@@ -3233,6 +3278,24 @@ mod tests {
                 .unwrap()
                 .unwrap());
         });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn vr_phase_retries_a_steady_transition_after_activation() {
+        let (gate, forwarding) = watch::channel(VrForwarding::Pending);
+        let mut last_phase = FlightPhase::Startup;
+        let (phases, latest_phase) = watch::channel(last_phase);
+        let next = FlightPhase::Enroute;
+
+        forward_vr_phase(&forwarding, None, &phases, &mut last_phase, next);
+        assert_eq!(last_phase, FlightPhase::Startup);
+        assert_eq!(*latest_phase.borrow(), FlightPhase::Startup);
+
+        gate.send_replace(VrForwarding::Active);
+        forward_vr_phase(&forwarding, None, &phases, &mut last_phase, next);
+        assert_eq!(*latest_phase.borrow(), next);
+        assert_eq!(last_phase, next);
     }
 
     #[cfg(windows)]

@@ -4,6 +4,7 @@
 //! This handle spawns a dedicated thread to manage VrOverlay and communicates
 //! via bounded mpsc channel, allowing VrOverlay to be used from async contexts.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -46,6 +47,7 @@ fn handle_command(vr_overlay: &mut VrOverlay, command: VrCommand, rx: &mpsc::Rec
 pub struct VrOverlayHandle {
     /// Sender for VR commands. Send+Sync. Bounded to 64 messages.
     tx: Mutex<Option<mpsc::SyncSender<VrCommand>>>,
+    stopping: Arc<AtomicBool>,
     /// Thread handle. Joined after disconnecting the command channel.
     thread: Option<JoinHandle<()>>,
     /// Latest health status, written by VR thread on each tick.
@@ -84,6 +86,7 @@ mod send_full_tests {
         let (tx, _rx) = mpsc::sync_channel::<VrCommand>(1);
         let handle = VrOverlayHandle {
             tx: Mutex::new(Some(tx)),
+            stopping: Arc::new(AtomicBool::new(false)),
             thread: None,
             health: Arc::new(Mutex::new(HealthCache::default())),
         };
@@ -148,8 +151,39 @@ impl VrOverlayHandle {
         settings: &VrSettings,
         phase_rx: Option<tokio::sync::watch::Receiver<FlightPhase>>,
     ) -> Self {
-        let settings = settings.clone();
+        Self::spawn_worker(
+            phase_rx,
+            None,
+            {
+                let settings = settings.clone();
+                move || VrOverlay::with_settings(&settings)
+            },
+            || {},
+        )
+    }
 
+    /// Wait for application admission before constructing the native overlay.
+    /// Dropping the start sender or requesting stop cancels pending construction.
+    pub fn new_gated(
+        settings: &VrSettings,
+        phase_rx: Option<tokio::sync::watch::Receiver<FlightPhase>>,
+        start: mpsc::Receiver<()>,
+    ) -> Self {
+        let settings = settings.clone();
+        Self::spawn_worker(
+            phase_rx,
+            Some(start),
+            move || VrOverlay::with_settings(&settings),
+            || {},
+        )
+    }
+
+    fn spawn_worker(
+        phase_rx: Option<tokio::sync::watch::Receiver<FlightPhase>>,
+        start: Option<mpsc::Receiver<()>>,
+        construct: impl FnOnce() -> VrOverlay + Send + 'static,
+        before_exit: impl FnOnce() + Send + 'static,
+    ) -> Self {
         // Bounded channel: 64 matches broadcast channel capacity;
         // ~16s of stall at 250ms ticks before drops
         let (tx, rx) = mpsc::sync_channel::<VrCommand>(64);
@@ -157,8 +191,25 @@ impl VrOverlayHandle {
         let health = Arc::new(Mutex::new(HealthCache::default()));
         let health_writer = Arc::clone(&health);
 
+        let stopping = Arc::new(AtomicBool::new(false));
+        let worker_stopping = stopping.clone();
         let thread = std::thread::spawn(move || {
-            let mut vr_overlay = VrOverlay::with_settings(&settings);
+            if let Some(start) = start {
+                loop {
+                    if worker_stopping.load(Ordering::Acquire) {
+                        return;
+                    }
+                    match start.recv_timeout(Duration::from_millis(50)) {
+                        Ok(()) => break,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    }
+                }
+                if worker_stopping.load(Ordering::Acquire) {
+                    return;
+                }
+            }
+            let mut vr_overlay = construct();
             let mut last_tick = std::time::Instant::now();
             let mut last_phase: Option<FlightPhase> = None;
 
@@ -205,10 +256,12 @@ impl VrOverlayHandle {
                     }
                 }
             }
+            before_exit();
         });
 
         Self {
             tx: Mutex::new(Some(tx)),
+            stopping,
             thread: Some(thread),
             health,
         }
@@ -254,6 +307,7 @@ impl VrOverlayHandle {
 impl VrOverlayHandle {
     /// Close command admission and wake the worker. Safe to call repeatedly.
     pub fn request_stop(&self) {
+        self.stopping.store(true, Ordering::Release);
         drop(self.tx.lock().expect("VR command sender lock").take());
     }
 
@@ -285,6 +339,78 @@ mod shutdown_tests {
     use super::*;
 
     #[test]
+    fn dropping_start_signal_skips_native_construction() {
+        let (start, gate) = mpsc::channel();
+        let handle = VrOverlayHandle::spawn_worker(
+            None,
+            Some(gate),
+            || panic!("native construction was not admitted"),
+            || {},
+        );
+        drop(start);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let worker = handle.thread.as_ref().unwrap();
+        while !worker.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            worker.is_finished(),
+            "dropping the gate must wake the worker"
+        );
+        assert!(handle.join().is_ok());
+    }
+
+    #[test]
+    fn stop_before_start_skips_native_construction() {
+        let (start, gate) = mpsc::channel();
+        let handle = VrOverlayHandle::spawn_worker(
+            None,
+            Some(gate),
+            || panic!("retirement won before startup"),
+            || {},
+        );
+        handle.request_stop();
+        let _ = start.send(());
+        assert!(handle.join().is_ok());
+    }
+
+    #[test]
+    fn gated_worker_join_waits_for_native_completion() {
+        let (start, gate) = mpsc::channel();
+        let (constructed, construction) = mpsc::channel();
+        let (exiting, exit_entered) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        let handle = VrOverlayHandle::spawn_worker(
+            None,
+            Some(gate),
+            move || {
+                constructed.send(()).unwrap();
+                VrOverlay::default()
+            },
+            move || {
+                exiting.send(()).unwrap();
+                released.recv_timeout(Duration::from_secs(5)).unwrap();
+            },
+        );
+        assert!(matches!(
+            construction.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        start.send(()).unwrap();
+        construction.recv_timeout(Duration::from_secs(2)).unwrap();
+        handle.request_stop();
+        handle.request_stop();
+        let (joined, completion) = mpsc::channel();
+        let joiner = std::thread::spawn(move || joined.send(handle.join().is_ok()).unwrap());
+        exit_entered.recv_timeout(Duration::from_secs(2)).unwrap();
+        let pending = completion.recv_timeout(Duration::from_millis(50));
+        release.send(()).unwrap();
+        assert!(matches!(pending, Err(mpsc::RecvTimeoutError::Timeout)));
+        assert!(completion.recv_timeout(Duration::from_secs(2)).unwrap());
+        joiner.join().unwrap();
+    }
+
+    #[test]
     fn stop_rejects_new_commands_and_join_reports_worker_panic() {
         let (tx, rx) = mpsc::sync_channel(1);
         let thread = std::thread::spawn(move || {
@@ -296,6 +422,7 @@ mod shutdown_tests {
         });
         let handle = VrOverlayHandle {
             tx: Mutex::new(Some(tx)),
+            stopping: Arc::new(AtomicBool::new(false)),
             thread: Some(thread),
             health: Arc::new(Mutex::new(HealthCache::default())),
         };
@@ -323,6 +450,7 @@ mod shutdown_tests {
         });
         let handle = VrOverlayHandle {
             tx: Mutex::new(Some(tx)),
+            stopping: Arc::new(AtomicBool::new(false)),
             thread: Some(thread),
             health: Arc::new(Mutex::new(HealthCache::default())),
         };

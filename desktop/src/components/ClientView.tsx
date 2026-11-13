@@ -18,7 +18,13 @@ import {
 } from "@ionic/react";
 import "@ionic/react/css/core.css";
 import "./ClientView.css";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   type BootstrapSnapshot,
   beginOwnedEffect,
@@ -26,10 +32,13 @@ import {
   cleanupOwnedEffect,
   connectClient,
   endClient,
-  getClientSnapshot,
   reserveOwnedEffect,
   selectClientDevice,
 } from "../core/deploymentApi";
+import {
+  nativeClientProjection,
+  nativeStateObservation,
+} from "../core/nativeStateObservation";
 import { AudioStatusPanel } from "./AudioStatusPanel";
 import { ClientTranscript } from "./ClientTranscript";
 import { DeploymentSettings } from "./DeploymentSettings";
@@ -40,7 +49,8 @@ type VoiceIntent = {
   reservation: Promise<string>;
   feedbackId: number;
   beginSubmitted: boolean;
-  firstRefreshAfterAdmission?: number;
+  cancelRefresh?: () => void;
+  observedAdmission?: boolean;
 };
 
 export function ClientView({
@@ -50,16 +60,24 @@ export function ClientView({
   bootstrap: BootstrapSnapshot;
   onBootstrap: (next: BootstrapSnapshot) => void;
 }) {
-  const [client, setClient] = useState<ClientSnapshot | null>(null);
+  const { envelope, paused, unavailable } = useSyncExternalStore(
+    nativeClientProjection.subscribe,
+    nativeClientProjection.getState,
+  );
+  const client = paused ? null : (envelope?.snapshot ?? null);
+  const transcriptSource =
+    envelope &&
+    JSON.stringify([
+      envelope.identity.target_id,
+      envelope.identity.worker_instance_id,
+      envelope.identity.rio_attachment_id,
+    ]);
   const [endpoint, setEndpoint] = useState<string | null>(null);
   const [connecting, setConnecting] = useState(false);
   const [settings, setSettings] = useState(false);
   const [pressing, setPressing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const refreshId = useRef(0);
-  const refreshBusy = useRef(false);
   const commandId = useRef(0);
-  const stateEpoch = useRef(0);
   const mounted = useRef(true);
   const startIntent = useRef<VoiceIntent | null>(null);
   const pressIntent = useRef<VoiceIntent | null>(null);
@@ -69,6 +87,7 @@ export function ClientView({
     const intent = slot.current;
     if (!intent) return;
     slot.current = null;
+    intent.cancelRefresh?.();
     if (mounted.current) {
       if (kind === "press") setPressing(false);
       else setStarting(false);
@@ -103,7 +122,15 @@ export function ClientView({
       .then(() => {
         if (kind === "start" && slot.current === intent) {
           // A read already in flight may describe the state before admission.
-          intent.firstRefreshAfterAdmission = refreshId.current + 1;
+          intent.cancelRefresh = nativeStateObservation.refresh((snapshot) => {
+            if (startIntent.current !== intent) return;
+            if (snapshot.operation_active) {
+              intent.observedAdmission = true;
+              setStarting(false);
+            } else {
+              cancelIntent("start");
+            }
+          });
         }
       })
       .catch((cause) => {
@@ -115,49 +142,31 @@ export function ClientView({
       });
   }
   useEffect(() => {
-    let active = true;
     mounted.current = true;
-    const refresh = () => {
-      if (refreshBusy.current) return;
-      refreshBusy.current = true;
-      const current = ++refreshId.current;
-      const epoch = stateEpoch.current;
-      void getClientSnapshot()
-        .then((snapshot) => {
-          if (
-            active &&
-            current === refreshId.current &&
-            epoch === stateEpoch.current
-          ) {
-            const firstRefresh =
-              startIntent.current?.firstRefreshAfterAdmission;
-            if (firstRefresh !== undefined && current >= firstRefresh) {
-              if (snapshot.operation_active) setStarting(false);
-              else cancelIntent("start");
-            }
-            setClient(snapshot);
-          }
-        })
-        .catch((e) => {
-          if (active && current === refreshId.current) setError(String(e));
-        })
-        .finally(() => {
-          refreshBusy.current = false;
-        });
-    };
-    refresh();
-    const timer = window.setInterval(refresh, 200);
+    nativeStateObservation.setEligible(!document.hidden && document.hasFocus());
     const release = () => cancelIntent("press");
-    window.addEventListener("blur", release);
-    document.addEventListener("visibilitychange", release);
+    const blur = () => {
+      release();
+      nativeStateObservation.setEligible(false);
+    };
+    const focus = () => {
+      nativeStateObservation.setEligible(!document.hidden);
+      nativeStateObservation.retry();
+    };
+    const visibility = () => {
+      if (document.hidden) blur();
+      else focus();
+    };
+    window.addEventListener("blur", blur);
+    window.addEventListener("focus", focus);
+    document.addEventListener("visibilitychange", visibility);
     return () => {
-      active = false;
       mounted.current = false;
-      refreshId.current++;
       commandId.current++;
-      window.clearInterval(timer);
-      window.removeEventListener("blur", release);
-      document.removeEventListener("visibilitychange", release);
+      nativeStateObservation.setEligible(false);
+      window.removeEventListener("blur", blur);
+      window.removeEventListener("focus", focus);
+      document.removeEventListener("visibilitychange", visibility);
       release();
       cancelIntent("start");
     };
@@ -166,14 +175,9 @@ export function ClientView({
     const current = ++commandId.current;
     try {
       setError(null);
-      const snapshot = await action();
-      if (mounted.current && current === commandId.current) {
-        stateEpoch.current++;
-        setClient(snapshot);
-      }
+      await action();
     } catch (e) {
       if (mounted.current && current === commandId.current) {
-        stateEpoch.current++;
         setError(String(e));
       }
     }
@@ -182,6 +186,15 @@ export function ClientView({
     if (pressed) beginIntent("press");
     else cancelIntent("press");
   }
+  useEffect(() => {
+    if (
+      startIntent.current?.observedAdmission &&
+      client &&
+      !client.operation_active
+    ) {
+      cancelIntent("start");
+    }
+  }, [client, cancelIntent]);
   const mode =
     client?.service_ready &&
     client.authorized &&
@@ -234,7 +247,14 @@ export function ClientView({
           : "Unknown";
   const recovery = (
     <div className="client-recovery" role="status">
-      {client?.recovery ?? "Checking client state…"}
+      {unavailable ??
+        (paused ? "Native state observation paused." : client?.recovery) ??
+        "Checking client state…"}
+      {unavailable && (
+        <IonButton onClick={() => nativeStateObservation.retry()}>
+          Retry
+        </IonButton>
+      )}
       {restartRequired && (
         <span> Restart Kiki to apply the saved deployment mode.</span>
       )}
@@ -276,6 +296,8 @@ export function ClientView({
             className="client-connect"
             onSubmit={(event) => {
               event.preventDefault();
+              const connectSettled = nativeStateObservation.beginConnect();
+              if (!connectSettled) return;
               // Settle the old utterance before Connect can fail while retaining
               // that attachment. Do not erase the only release bookkeeping.
               ptt(false);
@@ -283,7 +305,10 @@ export function ClientView({
               setConnecting(true);
               void run(() =>
                 connectClient(endpoint ?? client?.endpoint ?? ""),
-              ).finally(() => setConnecting(false));
+              ).finally(() => {
+                connectSettled();
+                if (mounted.current) setConnecting(false);
+              });
             }}
           >
             <label htmlFor="rio-endpoint">Rio Host</label>
@@ -311,7 +336,10 @@ export function ClientView({
             </p>
           )}
         </IonHeader>
-        <ClientTranscript entries={client?.transcript ?? []} />
+        <ClientTranscript
+          key={transcriptSource ?? "unobserved"}
+          entries={envelope?.snapshot.transcript}
+        />
         <IonFooter>
           <div className="client-controls">
             <div className="client-session-controls">
@@ -322,7 +350,7 @@ export function ClientView({
               >
                 Start
               </IonButton>
-              <IonButton fill="outline" disabled={!client} onClick={end}>
+              <IonButton fill="outline" disabled={connecting} onClick={end}>
                 End
               </IonButton>
               <IonButton
