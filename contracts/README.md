@@ -25,9 +25,9 @@ describes admission and cleanup.
 
 `client.rs` also owns `NativeStateIdentity`, `NativeStateSubscription`,
 `NativeStateEnvelope` and `NativeStateInvalidation`, registered through the same
-ts-rs roots. These define the intended native UI handoff and preserve the existing
-ClientSnapshot shape. The worker does not yet publish them. The
-[administration/state guide](../docs/ipc/integration-admin.md#state-handoff-and-recovery)
+ts-rs roots. The native Tauri observation bridge uses these DTOs and preserves
+the existing ClientSnapshot shape. The
+[administration/state guide](../docs/ipc/integration-admin.md#native-desktop-and-mobile-observation)
 owns ordering, source replacement and invalidation semantics; these DTOs do not
 change the Rio protocol or authorize media.
 

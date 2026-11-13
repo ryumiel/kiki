@@ -4,6 +4,8 @@ mod audio_status;
 #[cfg(target_os = "ios")]
 mod client;
 #[cfg(target_os = "ios")]
+mod client_state;
+#[cfg(target_os = "ios")]
 mod client_transport;
 #[cfg(all(test, target_os = "ios"))]
 mod contract_exports;
@@ -21,6 +23,9 @@ mod native_media;
 #[tauri::mobile_entry_point]
 pub fn run() {
     tauri::Builder::default()
+        .manage(client_state::DocumentGate::default())
+        .on_page_load(client_state::page_load)
+        .on_window_event(client_state::window_event)
         .setup(|app| {
             use tauri::Manager;
             let path = app.path().app_config_dir()?.join("rio-endpoint.txt");
@@ -34,6 +39,9 @@ pub fn run() {
             get_bootstrap,
             audio_status::get_audio_status,
             client::get_client_snapshot,
+            client::subscribe_native_state,
+            client::read_native_state,
+            client::unsubscribe_native_state,
             client::client_connect,
             client::client_start,
             client::client_owned_effect,

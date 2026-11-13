@@ -3,10 +3,9 @@ import type { ClientSnapshot } from "./ClientSnapshot";
 import type { NativeStateIdentity } from "./NativeStateIdentity";
 
 /**
- * Complete current native UI state at one serialized owner revision. Snapshot,
- * change-triggered notification and command-return projections share this shape.
- * Revisions compare only under identical identity; exhaustion retires identity
- * before another publication. Existing ClientSnapshot remains unchanged.
+ * Current native UI state at one serialized owner revision. Subscription
+ * reads use this shape. Revisions compare only under identical
+ * identity. Exhaustion retires the identity before another publication.
  */
 export type NativeStateEnvelope = {
   identity: NativeStateIdentity;

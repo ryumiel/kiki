@@ -1,13 +1,16 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { useSyncExternalStore } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import type { NativeOwnedEffectRequest } from "../contracts/NativeOwnedEffectRequest";
+import type { NativeStateIdentity } from "../contracts/NativeStateIdentity";
 import type { ClientSnapshot } from "../core/deploymentApi";
 
 vi.mock("@ionic/react", () => import("./ionicMock"));
@@ -20,11 +23,77 @@ vi.stubGlobal(
 );
 
 const invoke = vi.hoisted(() => vi.fn());
-vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+const observationCalls: Array<[string, Record<string, unknown> | undefined]> =
+  [];
+let identity: NativeStateIdentity | undefined;
+let generation = 0;
+let revision = 0;
+let holdUnsubscribe: Promise<void> | undefined;
 
-afterEach(() => {
+function invalidate() {
+  if (identity)
+    window.dispatchEvent(
+      new CustomEvent("native-state-dirty", { detail: { identity } }),
+    );
+}
+
+vi.mock("@tauri-apps/api/webviewWindow", () => ({
+  getCurrentWebviewWindow: () => ({ label: "main" }),
+}));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: async (command: string, args?: Record<string, unknown>) => {
+    if (
+      [
+        "subscribe_native_state",
+        "read_native_state",
+        "unsubscribe_native_state",
+      ].includes(command)
+    ) {
+      observationCalls.push([command, args]);
+    }
+    if (command === "subscribe_native_state") {
+      if (identity) throw new Error("already subscribed");
+      const id = String(++generation);
+      identity = {
+        target_id: "target",
+        worker_instance_id: "worker",
+        rio_attachment_id: "attachment",
+        connection_id: id,
+        subscription_id: id,
+      };
+      return { identity };
+    }
+    if (command === "unsubscribe_native_state") {
+      if (!identity || args?.subscriptionId !== identity.subscription_id)
+        throw new Error("unexpected unsubscribe identity");
+      await holdUnsubscribe;
+      identity = undefined;
+      return;
+    }
+    if (command === "read_native_state") {
+      if (!identity || args?.subscriptionId !== identity.subscription_id)
+        throw new Error("unexpected read identity");
+      const source = identity;
+      const snapshot = await invoke(command, args);
+      return { identity: source, revision: ++revision, snapshot };
+    }
+    const result = await invoke(command, args);
+    if (command.startsWith("client_")) invalidate();
+    return result;
+  },
+}));
+
+beforeEach(() => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+});
+
+afterEach(async () => {
   cleanup();
+  await new Promise((resolve) => setTimeout(resolve, 0));
   invoke.mockReset();
+  holdUnsubscribe = undefined;
+  observationCalls.length = 0;
+  vi.restoreAllMocks();
 });
 
 const bootstrap = {
@@ -60,6 +129,75 @@ const client = {
 };
 
 describe("deployment composition", () => {
+  it("starts only when foregrounded and resumes after visibility without focus", async () => {
+    vi.mocked(document.hasFocus).mockReturnValue(false);
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "get_bootstrap") return bootstrap;
+      if (command === "read_native_state") return client;
+      throw new Error(`unexpected command: ${command}`);
+    });
+    render(<App />);
+    await screen.findByRole("heading", { name: "Rio client" });
+    await waitFor(() => expect(document.hasFocus).toHaveBeenCalled());
+    expect(invoke.mock.calls.map(([name]) => name)).toEqual(["get_bootstrap"]);
+    fireEvent.focus(window);
+    await screen.findByText(client.recovery);
+
+    hidden.mockReturnValue(true);
+    fireEvent(document, new Event("visibilitychange"));
+    expect(screen.queryByText(client.recovery)).toBeNull();
+    hidden.mockReturnValue(false);
+    await act(async () => {
+      fireEvent(document, new Event("visibilitychange"));
+    });
+    expect(await screen.findByText(client.recovery)).toBeDefined();
+    expect(
+      invoke.mock.calls.filter(([name]) => name === "read_native_state"),
+    ).toHaveLength(2);
+  });
+
+  it("keeps the transcript reading position while the same source is paused", async () => {
+    const snapshot: ClientSnapshot = {
+      ...client,
+      transcript: [{ id: "retained", role: "rio", text: "Retained message" }],
+    };
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "get_bootstrap") return bootstrap;
+      if (command === "read_native_state") return snapshot;
+      throw new Error(`unexpected command: ${command}`);
+    });
+    render(<App />);
+    await screen.findByText("Retained message");
+    const scroll = await screen.findByRole("region", {
+      name: "Conversation transcript",
+    });
+    Object.defineProperties(scroll, {
+      scrollHeight: { value: 1_000 },
+      clientHeight: { value: 100 },
+    });
+    scroll.scrollTop = 100;
+    fireEvent.scroll(scroll);
+    expect(
+      screen.getByRole("button", { name: "Jump to latest" }),
+    ).toBeDefined();
+
+    fireEvent.blur(window);
+    expect(screen.getByText("Retained message")).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "Jump to latest" }),
+    ).toBeDefined();
+    fireEvent.focus(window);
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([name]) => name === "read_native_state"),
+      ).toHaveLength(2),
+    );
+    expect(
+      screen.getByRole("button", { name: "Jump to latest" }),
+    ).toBeDefined();
+  });
+
   it("connects a configured mobile Host idle and never starts on permission or recovery", async () => {
     const idle: ClientSnapshot = {
       ...client,
@@ -78,7 +216,7 @@ describe("deployment composition", () => {
           ...bootstrap,
           config_path: "ios-client-only",
         });
-      if (command === "get_client_snapshot") return Promise.resolve(snapshot);
+      if (command === "read_native_state") return Promise.resolve(snapshot);
       if (command === "client_connect") {
         snapshot = idle;
         return Promise.resolve(snapshot);
@@ -86,7 +224,8 @@ describe("deployment composition", () => {
       throw new Error(`unexpected command: ${command}`);
     });
     render(<App />);
-    const endpoint = await screen.findByLabelText("Rio Host");
+    await screen.findByText(client.recovery);
+    const endpoint = screen.getByLabelText("Rio Host");
     fireEvent.change(endpoint, { target: { value: idle.endpoint } });
     fireEvent.click(screen.getByRole("button", { name: "Connect / Recover" }));
     await waitFor(() =>
@@ -99,16 +238,9 @@ describe("deployment composition", () => {
         screen.getByRole("button", { name: "Start" }).hasAttribute("disabled"),
       ).toBe(false),
     );
-    // The worker retains the new attachment for subsequent status polls.
-    const pollsAfterConnect = invoke.mock.calls.filter(
-      ([name]) => name === "get_client_snapshot",
-    ).length;
-    await waitFor(() =>
-      expect(
-        invoke.mock.calls.filter(([name]) => name === "get_client_snapshot")
-          .length,
-      ).toBeGreaterThan(pollsAfterConnect),
-    );
+    expect(
+      invoke.mock.calls.filter(([name]) => name === "read_native_state"),
+    ).toHaveLength(2);
     expect(
       screen.getByRole("button", { name: "Start" }).hasAttribute("disabled"),
     ).toBe(false);
@@ -139,7 +271,7 @@ describe("deployment composition", () => {
     invoke.mockImplementation(
       (command: string, args?: { request: NativeOwnedEffectRequest }) => {
         if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-        if (command === "get_client_snapshot") return Promise.resolve(active);
+        if (command === "read_native_state") return Promise.resolve(active);
         if (command === "client_owned_effect") {
           const request = args?.request;
           if (request?.action === "reserve")
@@ -184,7 +316,7 @@ describe("deployment composition", () => {
   it("presents endpoint admission/storage errors and leaves Start unavailable", async () => {
     invoke.mockImplementation((command: string) => {
       if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-      if (command === "get_client_snapshot") return Promise.resolve(client);
+      if (command === "read_native_state") return Promise.resolve(client);
       if (command === "client_connect")
         return Promise.reject({
           message: "Cannot save endpoint configuration",
@@ -226,7 +358,7 @@ describe("deployment composition", () => {
   ])("shows actionable recovery without resuming or launching services", async (service, media, recovery) => {
     invoke.mockImplementation((command: string) => {
       if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-      if (command === "get_client_snapshot")
+      if (command === "read_native_state")
         return Promise.resolve({
           ...client,
           service_ready: service,
@@ -249,7 +381,7 @@ describe("deployment composition", () => {
     ).toBe(!(service && media));
     expect(invoke.mock.calls.map(([name]) => name)).toEqual([
       "get_bootstrap",
-      "get_client_snapshot",
+      "read_native_state",
     ]);
   });
 
@@ -271,7 +403,7 @@ describe("deployment composition", () => {
     };
     invoke.mockImplementation((command: string) => {
       if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-      if (command === "get_client_snapshot") return Promise.resolve(ready);
+      if (command === "read_native_state") return Promise.resolve(ready);
       throw new Error(`unexpected command: ${command}`);
     });
     render(<App />);
@@ -294,7 +426,7 @@ describe("deployment composition", () => {
     expect(screen.getByRole("heading", { name: "Transcript" })).toBeDefined();
     expect(invoke.mock.calls.map(([name]) => name)).toEqual([
       "get_bootstrap",
-      "get_client_snapshot",
+      "read_native_state",
     ]);
   });
 
@@ -311,7 +443,7 @@ describe("deployment composition", () => {
   ])("never infers usable General from unknown or invalid attachment %j", async (projection) => {
     invoke.mockImplementation((command: string) => {
       if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-      if (command === "get_client_snapshot")
+      if (command === "read_native_state")
         return Promise.resolve({
           ...client,
           service_ready: true,
@@ -351,7 +483,7 @@ describe("deployment composition", () => {
     invoke.mockImplementation(
       (command: string, args?: { request: NativeOwnedEffectRequest }) => {
         if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-        if (command === "get_client_snapshot")
+        if (command === "read_native_state")
           return Promise.resolve({ ...current });
         if (command === "client_owned_effect") {
           const request = args?.request;
@@ -409,6 +541,7 @@ describe("deployment composition", () => {
       recovery:
         "Rio is unavailable; start the separately configured native Rio service",
     };
+    invalidate();
     expect(await screen.findByText(/Rio is unavailable/)).toBeDefined();
     current = {
       ...current,
@@ -418,6 +551,7 @@ describe("deployment composition", () => {
       core_applicable: false,
       recovery: "Rio media ready; Start is available",
     };
+    invalidate();
     expect(await screen.findByText(/Rio media ready/)).toBeDefined();
     expect(
       invoke.mock.calls.filter(
@@ -435,7 +569,7 @@ describe("deployment composition", () => {
       invoke.mock.calls.every(([name]) =>
         [
           "get_bootstrap",
-          "get_client_snapshot",
+          "read_native_state",
           "client_owned_effect",
           "client_end",
         ].includes(name),
@@ -450,7 +584,7 @@ describe("deployment composition", () => {
   ] as const)("gates General controls on %s", async (field) => {
     invoke.mockImplementation((command: string) => {
       if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-      if (command === "get_client_snapshot")
+      if (command === "read_native_state")
         return Promise.resolve({
           ...client,
           service_ready: true,
@@ -479,7 +613,7 @@ describe("deployment composition", () => {
   it("routes client mode without invoking Core hydration and shows denial reasons", async () => {
     invoke.mockImplementation((command: string) => {
       if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-      if (command === "get_client_snapshot") return Promise.resolve(client);
+      if (command === "read_native_state") return Promise.resolve(client);
       throw new Error(`unexpected command: ${command}`);
     });
     render(<App />);
@@ -494,7 +628,7 @@ describe("deployment composition", () => {
     expect(screen.getByText(/Core and Rio runtime controls/)).toBeDefined();
     expect(invoke.mock.calls.map(([name]) => name)).toEqual([
       "get_bootstrap",
-      "get_client_snapshot",
+      "read_native_state",
     ]);
   });
 
@@ -512,7 +646,7 @@ describe("deployment composition", () => {
   it("retains running mode and restart notice after mode save", async () => {
     invoke.mockImplementation((command: string) => {
       if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-      if (command === "get_client_snapshot") return Promise.resolve(client);
+      if (command === "read_native_state") return Promise.resolve(client);
       if (command === "save_deployment_mode")
         return Promise.resolve({
           ...bootstrap,
@@ -534,7 +668,7 @@ describe("deployment composition", () => {
     expect(screen.getByRole("heading", { name: "Rio client" })).toBeDefined();
     expect(invoke.mock.calls.map(([name]) => name)).toEqual([
       "get_bootstrap",
-      "get_client_snapshot",
+      "read_native_state",
       "save_deployment_mode",
     ]);
   });
@@ -558,7 +692,7 @@ describe("deployment composition", () => {
     invoke.mockImplementation(
       (command: string, args?: { request: NativeOwnedEffectRequest }) => {
         if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-        if (command === "get_client_snapshot") return Promise.resolve(ready);
+        if (command === "read_native_state") return Promise.resolve(ready);
         if (command === "client_owned_effect") {
           if (args?.request.action === "reserve")
             return Promise.resolve({ token: "start-1" });
@@ -588,7 +722,7 @@ describe("deployment composition", () => {
     invoke.mockImplementation(
       (command: string, args?: { request: NativeOwnedEffectRequest }) => {
         if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-        if (command === "get_client_snapshot") {
+        if (command === "read_native_state") {
           return Promise.resolve({
             ...client,
             service_ready: true,
@@ -635,6 +769,7 @@ describe("deployment composition", () => {
       "Rio cleanup unconfirmed",
     );
     active = false;
+    invalidate();
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("client_owned_effect", {
         request: { action: "cleanup", token: "admitted-start" },
@@ -642,12 +777,12 @@ describe("deployment composition", () => {
     );
   });
 
-  it("allows another Start when the admitted operation retires between polls", async () => {
+  it("allows another Start when the admitted operation retires before its post-acknowledgement read", async () => {
     let generation = 0;
     invoke.mockImplementation(
       (command: string, args?: { request: NativeOwnedEffectRequest }) => {
         if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-        if (command === "get_client_snapshot") {
+        if (command === "read_native_state") {
           return Promise.resolve({
             ...client,
             service_ready: true,
@@ -700,7 +835,7 @@ describe("deployment composition", () => {
     invoke.mockImplementation(
       (command: string, args?: { request: NativeOwnedEffectRequest }) => {
         if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-        if (command === "get_client_snapshot") return Promise.resolve(active);
+        if (command === "read_native_state") return Promise.resolve(active);
         if (command === "client_owned_effect") {
           return Promise.resolve(
             args?.request.action === "reserve" ? { token: "press-1" } : null,
@@ -741,7 +876,7 @@ describe("deployment composition", () => {
     invoke.mockImplementation(
       (command: string, args?: { request: NativeOwnedEffectRequest }) => {
         if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-        if (command === "get_client_snapshot") return Promise.resolve(active);
+        if (command === "read_native_state") return Promise.resolve(active);
         if (command === "client_owned_effect") {
           return Promise.resolve(
             args?.request.action === "reserve" ? { token: "press-1" } : null,
@@ -789,7 +924,7 @@ describe("deployment composition", () => {
     invoke.mockImplementation(
       (command: string, args?: { request: NativeOwnedEffectRequest }) => {
         if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-        if (command === "get_client_snapshot") return Promise.resolve(active);
+        if (command === "read_native_state") return Promise.resolve(active);
         if (command === "client_owned_effect") {
           if (args?.request.action === "reserve")
             return Promise.resolve({ token: "press-1" });
@@ -824,7 +959,7 @@ describe("deployment composition", () => {
     let healthy = true;
     invoke.mockImplementation((command: string) => {
       if (command === "get_bootstrap") return Promise.resolve(bootstrap);
-      if (command === "get_client_snapshot")
+      if (command === "read_native_state")
         return Promise.resolve(
           healthy
             ? {
@@ -844,10 +979,11 @@ describe("deployment composition", () => {
     render(<App />);
     expect(await screen.findByText(/Rio media ready/)).toBeDefined();
     healthy = false;
+    invalidate();
     expect(await screen.findByText(/Rio heartbeat timed out/)).toBeDefined();
     expect(
       invoke.mock.calls.every(([name]) =>
-        ["get_bootstrap", "get_client_snapshot"].includes(name),
+        ["get_bootstrap", "read_native_state"].includes(name),
       ),
     ).toBe(true);
   });
@@ -865,7 +1001,7 @@ it.each([
   invoke.mockImplementation(async (command: string) => {
     if (command === "get_bootstrap")
       return { ...bootstrap, restart_required: restart };
-    if (command === "get_client_snapshot")
+    if (command === "read_native_state")
       return {
         ...client,
         operation_active: active,
@@ -900,4 +1036,191 @@ it.each([
   }
   fireEvent.click(screen.getByRole("button", { name: "Done" }));
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("binds DOM cleanup and commands to the realm across remount", async () => {
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "get_bootstrap") return bootstrap;
+    if (command === "read_native_state") return client;
+    throw new Error(`unexpected command: ${command}`);
+  });
+  const add = vi.spyOn(window, "addEventListener");
+  const remove = vi.spyOn(window, "removeEventListener");
+  const view = render(<App />);
+  await screen.findByText(client.recovery);
+  const descriptor = Object.getOwnPropertyDescriptor(
+    window,
+    "__KIKI_NATIVE_STATE_DOCUMENT_ID__",
+  )!;
+  const documentId = descriptor.get!();
+  expect(documentId).toMatch(/^[0-9a-f]{32}$/);
+  expect(descriptor.configurable).toBe(false);
+  const oldIdentity = identity!;
+  view.unmount();
+  await waitFor(() =>
+    expect(
+      observationCalls.some(
+        ([command]) => command === "unsubscribe_native_state",
+      ),
+    ).toBe(true),
+  );
+  const listener = add.mock.calls.find(
+    ([name]) => name === "native-state-dirty",
+  )![1];
+  expect(remove).toHaveBeenCalledWith("native-state-dirty", listener);
+  render(<App />);
+  await screen.findByText(client.recovery);
+  expect(descriptor.get!()).toBe(documentId);
+  const before = observationCalls.length;
+  window.dispatchEvent(
+    new CustomEvent("native-state-dirty", {
+      detail: { identity: oldIdentity },
+    }),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect(observationCalls).toHaveLength(before);
+  for (const [, args] of observationCalls)
+    expect(args?.documentId).toBe(documentId);
+});
+
+it("joins old cleanup across module re-evaluation before admitting a successor", async () => {
+  let nextRecovery = client.recovery;
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "get_bootstrap") return bootstrap;
+    if (command === "read_native_state")
+      return { ...client, recovery: nextRecovery };
+    throw new Error(`unexpected command: ${command}`);
+  });
+  let release!: () => void;
+  holdUnsubscribe = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const add = vi.spyOn(window, "addEventListener");
+  const remove = vi.spyOn(window, "removeEventListener");
+  const first = render(<App />);
+  await screen.findByText(client.recovery);
+  const firstSubscription = identity?.subscription_id;
+  const documentId = (
+    window as Window & { __KIKI_NATIVE_STATE_DOCUMENT_ID__?: string }
+  ).__KIKI_NATIVE_STATE_DOCUMENT_ID__;
+  const oldListener = add.mock.calls.find(
+    ([name]) => name === "native-state-dirty",
+  )?.[1];
+  first.unmount();
+  await waitFor(() =>
+    expect(
+      observationCalls.some(([name]) => name === "unsubscribe_native_state"),
+    ).toBe(true),
+  );
+  expect(remove).toHaveBeenCalledWith("native-state-dirty", oldListener);
+  const unsubscribe = observationCalls.find(
+    ([name]) => name === "unsubscribe_native_state",
+  )?.[1];
+  expect(unsubscribe).toEqual({
+    documentId,
+    subscriptionId: firstSubscription,
+  });
+
+  const original = await import("../core/nativeStateObservation");
+  vi.resetModules();
+  const reloaded = await import("../core/nativeStateObservation");
+  expect(reloaded.nativeStateObservation).toBe(original.nativeStateObservation);
+  expect(reloaded.nativeClientProjection).toBe(original.nativeClientProjection);
+  function RefreshedConsumer() {
+    const { envelope } = useSyncExternalStore(
+      reloaded.nativeClientProjection.subscribe,
+      reloaded.nativeClientProjection.getState,
+    );
+    return <div>{envelope?.snapshot.recovery}</div>;
+  }
+  render(<RefreshedConsumer />);
+  nextRecovery = "Fresh successor projection";
+  expect(add.mock.calls.filter(([name]) => name === "pagehide")).toHaveLength(
+    0,
+  );
+  reloaded.nativeStateObservation.setEligible(true);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(
+    observationCalls.filter(([name]) => name === "subscribe_native_state"),
+  ).toHaveLength(1);
+  release();
+  await waitFor(() =>
+    expect(
+      observationCalls.filter(([name]) => name === "subscribe_native_state"),
+    ).toHaveLength(2),
+  );
+  expect(
+    observationCalls
+      .filter(([name]) => name === "subscribe_native_state")
+      .map(([, args]) => args),
+  ).toEqual([{ documentId }, { documentId }]);
+  const secondSubscription = identity?.subscription_id;
+  expect(secondSubscription).not.toBe(firstSubscription);
+  await waitFor(() =>
+    expect(
+      observationCalls.some(
+        ([name, args]) =>
+          name === "read_native_state" &&
+          args?.subscriptionId === secondSubscription,
+      ),
+    ).toBe(true),
+  );
+  expect(await screen.findByText("Fresh successor projection")).toBeDefined();
+  const reads = observationCalls
+    .filter(([name]) => name === "read_native_state")
+    .map(([, args]) => args);
+  expect(reads).toContainEqual({
+    documentId,
+    subscriptionId: firstSubscription,
+  });
+  expect(reads).toContainEqual({
+    documentId,
+    subscriptionId: secondSubscription,
+  });
+  reloaded.nativeStateObservation.setEligible(false);
+  await waitFor(() =>
+    expect(
+      observationCalls.filter(([name]) => name === "unsubscribe_native_state"),
+    ).toHaveLength(2),
+  );
+  expect(
+    observationCalls.filter(
+      ([name]) => name === "unsubscribe_native_state",
+    )[1][1],
+  ).toEqual({ documentId, subscriptionId: secondSubscription });
+});
+
+it("parks a cached realm and suppresses focus and retry reentry", async () => {
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "get_bootstrap") return bootstrap;
+    if (command === "read_native_state") return client;
+    throw new Error(`unexpected command: ${command}`);
+  });
+  render(<App />);
+  await screen.findByText(client.recovery);
+  window.dispatchEvent(
+    new PageTransitionEvent("pagehide", { persisted: true }),
+  );
+  await waitFor(() =>
+    expect(
+      observationCalls.some(
+        ([command]) => command === "unsubscribe_native_state",
+      ),
+    ).toBe(true),
+  );
+  expect(
+    Object.getOwnPropertyDescriptor(
+      window,
+      "__KIKI_NATIVE_STATE_DOCUMENT_ID__",
+    )!.get!(),
+  ).toBeUndefined();
+  const before = observationCalls.length;
+  fireEvent.focus(window);
+  fireEvent(document, new Event("visibilitychange"));
+  const { nativeStateObservation } = await import(
+    "../core/nativeStateObservation"
+  );
+  nativeStateObservation.retry();
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect(observationCalls).toHaveLength(before);
 });

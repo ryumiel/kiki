@@ -1,7 +1,7 @@
 //! The selected destination is configuration, never voice authority.
 use std::path::PathBuf;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(crate) enum Endpoint {
     Unix(PathBuf),
     Tcp(std::net::SocketAddr),
