@@ -344,7 +344,10 @@ function initializeDocumentIdentity() {
 initializeDocumentIdentity();
 type DocumentGetter = (() => string | undefined) & {
   isParked?: () => boolean;
-  owner?: ReturnType<typeof createNativeStateObservation>;
+  owner?: {
+    observation: ReturnType<typeof createNativeStateObservation>;
+    projection: typeof nativeClientStore;
+  };
 };
 const documentGetter = Object.getOwnPropertyDescriptor(window, DOCUMENT_ID)
   ?.get as DocumentGetter | undefined;
@@ -363,46 +366,53 @@ const unavailableTransport: NativeObservationTransport = {
 };
 
 function createDocumentObservation() {
-  return createNativeStateObservation(unavailableTransport, nativeClientStore, {
-    isParked: isDocumentParked,
-    createAttempt: () => {
-      const documentId = (window as DocumentWindow)[DOCUMENT_ID];
-      if (!documentId || !/^[0-9a-f]{32}$/.test(documentId)) {
-        throw new Error("Native document identity unavailable");
-      }
-      return {
-        listen: async (receive) => {
-          const handler = (event: Event) => {
-            if ((window as DocumentWindow)[DOCUMENT_ID] !== documentId) return;
-            receive(
-              (event as CustomEvent<NativeStateInvalidation>).detail.identity,
-            );
-          };
-          window.addEventListener("native-state-dirty", handler);
-          return () =>
-            window.removeEventListener("native-state-dirty", handler);
-        },
-        subscribe: () =>
-          invokeCommand("subscribe_native_state", { documentId }),
-        read: (subscriptionId) =>
-          invokeCommand("read_native_state", { documentId, subscriptionId }),
-        unsubscribe: (subscriptionId) =>
-          invokeCommand("unsubscribe_native_state", {
-            documentId,
-            subscriptionId,
-          }),
-      };
+  const observation = createNativeStateObservation(
+    unavailableTransport,
+    nativeClientStore,
+    {
+      isParked: isDocumentParked,
+      createAttempt: () => {
+        const documentId = (window as DocumentWindow)[DOCUMENT_ID];
+        if (!documentId || !/^[0-9a-f]{32}$/.test(documentId)) {
+          throw new Error("Native document identity unavailable");
+        }
+        return {
+          listen: async (receive) => {
+            const handler = (event: Event) => {
+              if ((window as DocumentWindow)[DOCUMENT_ID] !== documentId)
+                return;
+              receive(
+                (event as CustomEvent<NativeStateInvalidation>).detail.identity,
+              );
+            };
+            window.addEventListener("native-state-dirty", handler);
+            return () =>
+              window.removeEventListener("native-state-dirty", handler);
+          },
+          subscribe: () =>
+            invokeCommand("subscribe_native_state", { documentId }),
+          read: (subscriptionId) =>
+            invokeCommand("read_native_state", { documentId, subscriptionId }),
+          unsubscribe: (subscriptionId) =>
+            invokeCommand("unsubscribe_native_state", {
+              documentId,
+              subscriptionId,
+            }),
+        };
+      },
     },
-  });
+  );
+  return { observation, projection: nativeClientStore };
 }
 
 // The document getter owns the coordinator as well as the nonce. Module
 // re-evaluation must join an in-flight cleanup instead of admitting a rival.
-export const nativeStateObservation =
-  documentGetter?.owner ?? createDocumentObservation();
+const owner = documentGetter?.owner ?? createDocumentObservation();
+export const nativeStateObservation = owner.observation;
+export const nativeClientProjection = owner.projection;
 if (documentGetter && !documentGetter.owner) {
   Object.defineProperty(documentGetter, "owner", {
-    value: nativeStateObservation,
+    value: owner,
   });
   window.addEventListener("pagehide", (event) => {
     if (event.persisted) nativeStateObservation.setEligible(false);

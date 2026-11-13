@@ -35,8 +35,10 @@ import {
   reserveOwnedEffect,
   selectClientDevice,
 } from "../core/deploymentApi";
-import { nativeStateObservation } from "../core/nativeStateObservation";
-import { nativeClientStore } from "../stores/nativeClientStore";
+import {
+  nativeClientProjection,
+  nativeStateObservation,
+} from "../core/nativeStateObservation";
 import { AudioStatusPanel } from "./AudioStatusPanel";
 import { ClientTranscript } from "./ClientTranscript";
 import { DeploymentSettings } from "./DeploymentSettings";
@@ -59,8 +61,8 @@ export function ClientView({
   onBootstrap: (next: BootstrapSnapshot) => void;
 }) {
   const { envelope, paused, unavailable } = useSyncExternalStore(
-    nativeClientStore.subscribe,
-    nativeClientStore.getState,
+    nativeClientProjection.subscribe,
+    nativeClientProjection.getState,
   );
   const client = paused ? null : (envelope?.snapshot ?? null);
   const transcriptSource =

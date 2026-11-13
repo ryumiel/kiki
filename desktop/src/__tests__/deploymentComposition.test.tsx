@@ -6,6 +6,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import { useSyncExternalStore } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import type { NativeOwnedEffectRequest } from "../contracts/NativeOwnedEffectRequest";
@@ -1083,9 +1084,11 @@ it("binds DOM cleanup and commands to the realm across remount", async () => {
 });
 
 it("joins old cleanup across module re-evaluation before admitting a successor", async () => {
+  let nextRecovery = client.recovery;
   invoke.mockImplementation(async (command: string) => {
     if (command === "get_bootstrap") return bootstrap;
-    if (command === "read_native_state") return client;
+    if (command === "read_native_state")
+      return { ...client, recovery: nextRecovery };
     throw new Error(`unexpected command: ${command}`);
   });
   let release!: () => void;
@@ -1122,6 +1125,16 @@ it("joins old cleanup across module re-evaluation before admitting a successor",
   vi.resetModules();
   const reloaded = await import("../core/nativeStateObservation");
   expect(reloaded.nativeStateObservation).toBe(original.nativeStateObservation);
+  expect(reloaded.nativeClientProjection).toBe(original.nativeClientProjection);
+  function RefreshedConsumer() {
+    const { envelope } = useSyncExternalStore(
+      reloaded.nativeClientProjection.subscribe,
+      reloaded.nativeClientProjection.getState,
+    );
+    return <div>{envelope?.snapshot.recovery}</div>;
+  }
+  render(<RefreshedConsumer />);
+  nextRecovery = "Fresh successor projection";
   expect(add.mock.calls.filter(([name]) => name === "pagehide")).toHaveLength(
     0,
   );
@@ -1152,6 +1165,7 @@ it("joins old cleanup across module re-evaluation before admitting a successor",
       ),
     ).toBe(true),
   );
+  expect(await screen.findByText("Fresh successor projection")).toBeDefined();
   const reads = observationCalls
     .filter(([name]) => name === "read_native_state")
     .map(([, args]) => args);
