@@ -109,16 +109,18 @@ pub fn update_vr_preview(
 ) -> Result<(), DesktopCommandError> {
     state
         .wiring
-        .with_application_vr(|vr| vr.send(kiki_vr::handle::VrCommand::UpdateSettings(settings)))
+        .with_application_vr(|vr| {
+            vr.send(kiki_vr::handle::VrCommand::UpdateSettings(settings))
+                .map_err(|error| {
+                    DesktopCommandError::state(
+                        DesktopErrorCode::SendVrSettings,
+                        format!("Failed to send VR settings: {error}"),
+                    )
+                })
+        })
         .ok_or_else(|| {
             DesktopCommandError::state(DesktopErrorCode::SendVrSettings, "VR is retiring")
         })?
-        .map_err(|e| {
-            DesktopCommandError::state(
-                DesktopErrorCode::SendVrSettings,
-                format!("Failed to send VR settings: {}", e),
-            )
-        })
 }
 
 #[cfg(not(windows))]
