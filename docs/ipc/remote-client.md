@@ -423,6 +423,61 @@ mode/readiness, Start/PTT/End, playback accounting, competition, malformed/overs
 input, stale identities, bounded loss/pressure and fresh recovery. Fixture media
 does not establish physical audio.
 
+### Shared shell on macOS and iOS
+
+Use the repository-pinned toolchain and install the root, desktop and Rio
+dependencies. Run the software preparation checks and record their result for
+the candidate. The native scenarios also require an unlocked Mac session, an
+owned Simulator and a debug app built from the candidate under test.
+
+```bash
+npm run validate:macos-preparation
+cargo build --locked -p kiki-desktop --bin kiki-desktop
+bash scripts/apple-shell-probe/run.sh "$PWD/target/debug/kiki-desktop"
+```
+
+Pass the executable from your actual target directory if Cargo uses an override.
+The [macOS probe](../../scripts/apple-shell-probe/run.sh) owns its Rio gateway,
+local frontend server, app and data directory. It runs the normal shell in
+WKWebView and inserts its timing hook in Vite's test-only transform around the
+real IPC call. It holds a read **reply at the consumer** while the gateway
+publishes two later revisions. Compare the hold timestamps in `web.log` with
+the transcript sends in `host.log`. The final marker and exact large transcript
+must render on the original subscription, and only one read may be in flight.
+The probe records that the idle Rio Client requests neither an operation nor
+PTT before explicit Start. It checks cancellation before Begin and explicit
+recovery. macOS audio status does not expose allocation metadata. The
+[Integration role coverage](../../desktop/src/__tests__/deploymentComposition.test.tsx)
+checks the passive Integration surface separately. The Reserve and Begin
+times are observations in milliseconds under the existing command budgets.
+
+For iOS, install the candidate's packaged Simulator app. Use an owned,
+booted Simulator with microphone access and run the
+[connected lifecycle probe](../../scripts/apple-shell-probe/ios-run.sh):
+
+```bash
+bash scripts/apple-shell-probe/ios-run.sh "$KIKI_UI_SIMULATOR"
+```
+
+The probe uses LLDB to submit Connect and click Start in the shipped WebView.
+It then switches to Settings and back using Simulator app activation.
+Expect the same PID, a disconnected and inactive shell, and no additional
+TCP connection, `hello`, `start`, `ptt_press` or `ptt_release` at the fixture
+Host. An End can appear as the existing attachment retires. The probe terminates its
+app instances, stops the Host, and reports the output directory. Shut down
+the owned Simulator. Retain the commit, build hashes, OS/runtime, toolchain,
+commands, outputs and teardown with the qualification record.
+
+On candidate `906f7894`, macOS WKWebView rendered 19-byte and 12,170-byte
+fixture replies and converged to the final marker under one subscription.
+The iPhone 17 Simulator (iOS 26.5, Xcode 27.1) kept the same PID across an
+OS background/foreground transition while a General operation was active.
+The Host recorded retirement and no new handshake, Start or PTT. The separate
+cold-launch and reload hydration stall remains tracked in
+[#565](https://github.com/ryumiel/kiki/issues/565). Simulator coverage is limited
+to software and fixture behavior. Physical-device qualification is tracked in
+[#530](https://github.com/ryumiel/kiki/issues/530).
+
 ### iOS software verification
 
 The [backend test procedure](../../crates/kiki-desktop/src/README.md#ios-client-and-native-media)
