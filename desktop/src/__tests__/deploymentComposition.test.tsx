@@ -30,6 +30,7 @@ let identity: NativeStateIdentity | undefined;
 let generation = 0;
 let revision = 0;
 let attachmentEpoch = 1;
+let attachmentId: string | null = "attachment";
 let holdUnsubscribe: Promise<void> | undefined;
 
 function invalidate() {
@@ -59,7 +60,7 @@ vi.mock("@tauri-apps/api/core", () => ({
       identity = {
         target_id: "target",
         worker_instance_id: "worker",
-        rio_attachment_id: "attachment",
+        rio_attachment_id: attachmentId,
         connection_id: `${id}:${attachmentEpoch}`,
         subscription_id: id,
       };
@@ -96,6 +97,7 @@ afterEach(async () => {
   invoke.mockReset();
   holdUnsubscribe = undefined;
   attachmentEpoch = 1;
+  attachmentId = "attachment";
   observationCalls.length = 0;
   vi.restoreAllMocks();
 });
@@ -1166,6 +1168,43 @@ describe("deployment composition", () => {
     );
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByText("Source 2")).toBeDefined();
+  });
+
+  it("ignores an outgoing End error after a coalesced attachment change while paused", async () => {
+    attachmentId = null;
+    let rejectEnd: (cause: Error) => void = () => {};
+    invoke.mockImplementation(async (command) => {
+      if (command === "get_bootstrap") return bootstrap;
+      if (command === "read_native_state")
+        return {
+          ...client,
+          recovery: `Source epoch ${attachmentEpoch}`,
+        };
+      if (command === "client_end")
+        return new Promise((_resolve, reject) => {
+          rejectEnd = reject;
+        });
+      throw new Error(`unexpected command: ${command}`);
+    });
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    render(<App />);
+    await screen.findByText("Source epoch 1");
+    fireEvent.click(screen.getByRole("button", { name: "End" }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("client_end", undefined),
+    );
+    hidden.mockReturnValue(true);
+    fireEvent(document, new Event("visibilitychange"));
+    await waitFor(() => expect(identity).toBeUndefined());
+    // Native attach and detach can coalesce while unsubscribed. The selected
+    // worker stays the same and both observations report a null attachment.
+    attachmentEpoch++;
+    hidden.mockReturnValue(false);
+    fireEvent(document, new Event("visibilitychange"));
+    await screen.findByText("Source epoch 2");
+    await act(async () => rejectEnd(new Error("Retired source End failure")));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("Source epoch 2")).toBeDefined();
   });
 
   it("does not report transmission before PTT admission and clears a rejected request", async () => {
