@@ -20,7 +20,16 @@ pub(crate) struct Selection {
     available: bool,
     last_view: Option<View>,
     #[serde(skip)]
-    settings_open: bool,
+    settings_session: Option<Uuid>,
+}
+
+impl Selection {
+    fn settings_target(&self, session: Uuid) -> Result<Option<Uuid>, &'static str> {
+        if self.settings_session != Some(session) {
+            return Err("Open Frontend Settings before selecting Integration");
+        }
+        Ok(self.selected_target_id)
+    }
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -46,7 +55,7 @@ impl FrontendPreferences {
                 revision: 0,
                 available: true,
                 last_view: Some(prefs.presentation.last_view),
-                settings_open: false,
+                settings_session: None,
             });
         let initial = preferences.map_or(
             InitialPreferences {
@@ -110,11 +119,23 @@ impl FrontendPreferences {
         storage.replace(&bytes).map_err(unavailable)
     }
 
-    fn select(&self) -> Result<SelectionResult, &'static str> {
+    fn open_settings(&self) -> Uuid {
         let mut current = self.current.lock();
-        if !current.settings_open {
-            return Err("Open Frontend Settings before selecting Integration");
+        let session = Uuid::new_v4();
+        current.settings_session = Some(session);
+        session
+    }
+
+    fn close_settings(&self, session: Uuid) {
+        let mut current = self.current.lock();
+        if current.settings_session == Some(session) {
+            current.settings_session = None;
         }
+    }
+
+    fn select(&self, session: Uuid) -> Result<SelectionResult, &'static str> {
+        let mut current = self.current.lock();
+        let previous_target = current.settings_target(session)?;
         let target = kiki_runtime::application::integration::local_target(&self.paths)
             .map_err(|_| "Local Integration target is unavailable")?;
         let unavailable = |_| "Local Integration target is unavailable";
@@ -127,7 +148,7 @@ impl FrontendPreferences {
         if target != confirmed {
             return Err("Local Integration target changed");
         }
-        let changed = current.selected_target_id != Some(target);
+        let changed = previous_target != Some(target);
         let revision = if changed {
             current
                 .revision
@@ -147,7 +168,11 @@ impl FrontendPreferences {
             revision,
             available: true,
             last_view: current.last_view,
-            settings_open: current.settings_open && !changed,
+            settings_session: if changed {
+                None
+            } else {
+                current.settings_session
+            },
         };
         Ok(SelectionResult {
             selected: true,
@@ -170,28 +195,88 @@ pub(crate) fn save_frontend_view(
 }
 
 #[tauri::command]
-pub(crate) fn frontend_settings_visibility(state: State<'_, FrontendPreferences>, visible: bool) {
-    state.current.lock().settings_open = visible;
+pub(crate) fn open_frontend_settings(state: State<'_, FrontendPreferences>) -> Uuid {
+    state.open_settings()
+}
+
+#[tauri::command]
+pub(crate) fn close_frontend_settings(state: State<'_, FrontendPreferences>, session: Uuid) {
+    state.close_settings(session);
 }
 
 #[tauri::command]
 pub(crate) fn select_local_integration_target(
     state: State<'_, FrontendPreferences>,
+    session: Uuid,
 ) -> Result<SelectionResult, &'static str> {
-    state.select()
+    state.select(session)
 }
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
-    use kiki_core::paths::AppMode;
-    use kiki_runtime::{
-        application::identity::{run_stopped_identity_action, IdentityAction},
-        configuration::ConfigurationOwner,
+    use kiki_core::{
+        configuration_storage::{IdentityRecord, IdentityRecordRead, IdentityRoot},
+        paths::AppMode,
+    };
+    use kiki_runtime::application::{
+        identity::{run_stopped_identity_action, IdentityAction},
+        integration::{IntegrationAdmission, IntegrationHost},
     };
 
-    #[test]
-    fn bootstrap_selects_committed_target_under_separate_lock_and_reselects_after_rekey() {
+    use serde_json::{json, Value};
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        net::UnixStream,
+    };
+
+    fn credential(paths: &AppPaths) -> String {
+        let root = IdentityRoot::inspect(&paths.root).unwrap().unwrap();
+        let IdentityRecordRead::Bytes(bytes) = root.read(IdentityRecord::Credential).unwrap()
+        else {
+            panic!("expected a committed credential");
+        };
+        let record: Value = serde_json::from_slice(&bytes).unwrap();
+        record["secret"].as_str().unwrap().to_owned()
+    }
+
+    async fn attach(endpoint: &std::path::Path, target: Uuid, credential: &str) -> Value {
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            let stream = UnixStream::connect(endpoint).await.unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut hello = serde_json::to_vec(&json!({
+                "type": "hello",
+                "request_id": "hello",
+                "protocol": "integration-admin",
+                "version": 1,
+                "role": "frontend",
+                "target_id": target,
+                "credential": credential,
+            }))
+            .unwrap();
+            hello.push(b'\n');
+            stream.write_all(&hello).await.unwrap();
+            let mut line = String::new();
+            stream.read_line(&mut line).await.unwrap();
+            serde_json::from_str(&line).unwrap()
+        })
+        .await
+        .unwrap()
+    }
+
+    async fn admit(paths: &AppPaths) -> IntegrationHost {
+        let IntegrationAdmission::Primary(host) =
+            IntegrationHost::admit(paths, || Box::pin(async { true }))
+                .await
+                .unwrap()
+        else {
+            panic!("expected primary Integration");
+        };
+        host
+    }
+
+    #[tokio::test]
+    async fn bootstrap_selects_committed_target_under_separate_lock_and_reselects_after_rekey() {
         let directory = tempfile::Builder::new()
             .prefix(".k549prefs")
             .tempdir_in(std::env::var_os("HOME").unwrap())
@@ -210,18 +295,31 @@ mod tests {
         let (preferences, _) = FrontendPreferences::load(paths.clone());
         assert!(preferences.current.lock().selected_target_id.is_none());
         assert!(!paths.config.exists());
-        let (integration, _) = ConfigurationOwner::open_integration(&paths).unwrap();
+        let integration = admit(&paths).await;
+        let endpoint = paths.integration_admin_endpoint();
+        let original_credential = credential(&paths);
         let original = kiki_runtime::application::integration::local_target(&paths).unwrap();
 
-        preferences.current.lock().settings_open = true;
-        let selected = preferences.select().unwrap();
+        let first = preferences.open_settings();
+        let selected = preferences.select(first).unwrap();
         assert!(selected.selected && selected.changed);
         let current = *preferences.current.lock();
         assert_eq!(current.selected_target_id, Some(original));
         assert_eq!(current.revision, 1);
-        assert!(preferences.select().is_err());
-        preferences.current.lock().settings_open = true;
-        assert!(!preferences.select().unwrap().changed);
+        assert!(preferences.select(first).is_err());
+        let reopened = preferences.open_settings();
+        preferences.close_settings(first);
+        assert!(!preferences.select(reopened).unwrap().changed);
+        let target = preferences
+            .current
+            .lock()
+            .settings_target(reopened)
+            .unwrap()
+            .unwrap();
+        let attached = attach(&endpoint, target, &original_credential).await;
+        assert_eq!(attached["type"], "hello_reply");
+        assert_eq!(attached["target_id"], json!(original));
+        assert!(integration.retire().await);
         drop(integration);
 
         let replacement = run_stopped_identity_action(
@@ -231,14 +329,32 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(preferences.select().unwrap().changed);
+        let integration = admit(&paths).await;
+        assert!(preferences.select(reopened).unwrap().changed);
         let selected = *preferences.current.lock();
         assert_eq!(selected.selected_target_id, Some(replacement));
         assert_eq!(selected.revision, 2);
+        let current = preferences.open_settings();
+        preferences.close_settings(reopened);
+        assert!(preferences.select(reopened).is_err());
+        assert!(!preferences.select(current).unwrap().changed);
+        let target = preferences
+            .current
+            .lock()
+            .settings_target(current)
+            .unwrap()
+            .unwrap();
+        let attached = attach(&endpoint, target, &credential(&paths)).await;
+        assert_eq!(attached["type"], "hello_reply");
+        assert_eq!(attached["target_id"], json!(replacement));
+        let stale = attach(&endpoint, original, &original_credential).await;
+        assert_eq!(stale["type"], "error");
+        assert_eq!(stale["code"], "target_mismatch");
+        assert!(integration.retire().await);
         let file = paths.config.join("frontend.json");
         let malformed = br#"{"format_version":1,"format_version":2}"#;
         std::fs::write(&file, malformed).unwrap();
-        assert!(preferences.select().is_err());
+        assert!(preferences.select(current).is_err());
         assert_eq!(std::fs::read(file).unwrap(), malformed);
     }
 }

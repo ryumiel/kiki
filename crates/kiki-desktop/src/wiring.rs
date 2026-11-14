@@ -104,10 +104,10 @@ impl RuntimeEventBus for TauriEventBus {
 pub(crate) fn start_application(
     app: &tauri::AppHandle,
     host: &kiki_runtime::application::integration::IntegrationHost,
-    network: kiki_core::config_registry::NetworkConfig,
 ) -> Result<Arc<DesktopApplication>, kiki_runtime::IntegrationAdminError> {
     host.start(
-        network,
+        // Product Integration derives network settings from its guarded owner.
+        Default::default(),
         Arc::new(crate::ux_events::TauriEventSink(app.clone())),
         Arc::new(TauriEventBus(app.clone())),
     )

@@ -63,8 +63,6 @@ use kiki_runtime::WorldModel;
 use parking_lot::Mutex;
 use ptt::{PttBinding, PttHandler, PttTxSlot};
 use settings::PttBindingConfig;
-#[cfg(test)]
-use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -238,13 +236,6 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         .build(app)?;
 
     Ok(())
-}
-
-fn local_network(
-    mode: Option<DeploymentMode>,
-    resolve: impl FnOnce() -> kiki_core::config_registry::NetworkConfig,
-) -> Option<kiki_core::config_registry::NetworkConfig> {
-    (mode == Some(DeploymentMode::LocalRuntime)).then(resolve)
 }
 
 #[cfg(all(debug_assertions, windows))]
@@ -795,10 +786,6 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
             log_native_startup_receipt(NativeStartupStage::SetupReached, app.config());
             #[cfg(all(debug_assertions, windows))]
             schedule_native_profile_receipt(app);
-            let network = local_network(
-                deployment_mode,
-                kiki_core::bootstrap::resolve_network_config,
-            );
             #[cfg(target_os = "macos")]
             {
                 let handle = app.handle().clone();
@@ -846,7 +833,6 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
             let application = wiring::start_application(
                 app.handle(),
                 integration_setup.as_deref().expect("admitted Integration"),
-                network.expect("local deployment resolves network"),
             )?;
             app.manage(integration_setup.clone().expect("admitted Integration"));
             show.send_replace(Some(app.handle().clone()));
@@ -908,7 +894,8 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
                 client::client_select_device,
                 frontend_preferences::get_frontend_selection,
                 frontend_preferences::save_frontend_view,
-                frontend_preferences::frontend_settings_visibility,
+                frontend_preferences::open_frontend_settings,
+                frontend_preferences::close_frontend_settings,
                 frontend_preferences::select_local_integration_target,
                 settings::get_settings,
                 settings::configuration_read,
@@ -996,7 +983,8 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
                         | "client_select_device"
                         | "get_frontend_selection"
                         | "save_frontend_view"
-                        | "frontend_settings_visibility"
+                        | "open_frontend_settings"
+                        | "close_frontend_settings"
                         | "select_local_integration_target"
                 );
                 let denied = (mode == Some(DeploymentMode::LocalRuntime) && client_only)
@@ -1183,29 +1171,6 @@ mod tests {
         apply_ptt_binding_to_settings(&mut settings, PttTxSlot::TX2, None);
 
         assert!(!settings.ptt.bindings.contains_key(&PttTxSlot::TX2));
-    }
-
-    #[test]
-    fn client_admission_skips_network_resolution_even_with_occupied_port() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let network = kiki_core::config_registry::NetworkConfig {
-            ws_port: port,
-            ..Default::default()
-        };
-        let mut resolved = false;
-        assert!(local_network(Some(DeploymentMode::RioClient), || {
-            resolved = true;
-            network.clone()
-        })
-        .is_none());
-        assert!(!resolved);
-        assert_eq!(
-            local_network(Some(DeploymentMode::LocalRuntime), || network)
-                .unwrap()
-                .ws_port,
-            port,
-        );
     }
 
     #[cfg(all(debug_assertions, windows))]

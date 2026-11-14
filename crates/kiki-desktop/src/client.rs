@@ -819,7 +819,8 @@ pub fn command_allowed(command: &str, has_client: bool) -> bool {
         | "client_select_device"
         | "get_frontend_selection"
         | "save_frontend_view"
-        | "frontend_settings_visibility"
+        | "open_frontend_settings"
+        | "close_frontend_settings"
         | "select_local_integration_target" => has_client,
         _ => false,
     }

@@ -31,11 +31,12 @@ import {
   beginOwnedEffect,
   type ClientSnapshot,
   cleanupOwnedEffect,
+  closeFrontendSettings,
   endClient,
+  openFrontendSettings,
   reserveOwnedEffect,
   selectClientDevice,
   selectLocalIntegrationTarget,
-  setFrontendSettingsVisibility,
 } from "../core/deploymentApi";
 import {
   nativeClientProjection,
@@ -105,29 +106,47 @@ export function ClientView({
   const transcriptSource = attachmentIdentity(envelope);
   const [endpoint, setEndpoint] = useState<string | null>(null);
   const connecting = connection.pending;
-  const [settings, setSettings] = useState(false);
+  const [settings, setSettings] = useState<string | null>(null);
+  const settingsOpening = useRef(false);
+  const settingsGeneration = useRef(0);
   const [selection, setSelection] = useState<string | null>(null);
   const frontendPreferences = /(^|[\\/])frontend\.json$/.test(
     bootstrap.config_path,
   );
-  function showSettings(visible: boolean) {
-    if (frontendPreferences) {
-      void setFrontendSettingsVisibility(visible)
-        .then(() => setSettings(visible))
-        .catch((error) => setSelection(String(error)));
-    } else {
-      setSettings(visible);
+  async function openSettings() {
+    if (settings || settingsOpening.current) return;
+    settingsOpening.current = true;
+    try {
+      setSettings(
+        frontendPreferences
+          ? await openFrontendSettings()
+          : String(++settingsGeneration.current),
+      );
+    } catch (error) {
+      setSelection(String(error));
+    } finally {
+      settingsOpening.current = false;
     }
   }
-  async function selectLocalIntegration() {
+  function closeSettings(session: string | null) {
+    if (!session) return;
+    setSettings((current) => (current === session ? null : current));
+    if (frontendPreferences) {
+      void closeFrontendSettings(session).catch((error) =>
+        setSelection(String(error)),
+      );
+    }
+  }
+  async function selectLocalIntegration(session: string | null) {
+    if (!session) return;
     try {
-      const result = await selectLocalIntegrationTarget();
+      const result = await selectLocalIntegrationTarget(session);
       setSelection(
         result.selected
           ? "Local Integration selected."
           : "Local Integration unavailable.",
       );
-      if (result.changed) setSettings(false);
+      if (result.changed) closeSettings(session);
     } catch (error) {
       setSelection(String(error));
     }
@@ -357,7 +376,7 @@ export function ClientView({
               <IonButton
                 onClick={() => {
                   void cancelIntent("press");
-                  showSettings(true);
+                  void openSettings();
                 }}
               >
                 Settings
@@ -481,14 +500,17 @@ export function ClientView({
         <IonModal
           className="client-shell client-settings"
           aria-label="Conversation settings"
-          isOpen={settings}
-          onDidDismiss={() => showSettings(false)}
+          key={settings ?? "settings-closed"}
+          isOpen={settings !== null}
+          onDidDismiss={() => closeSettings(settings)}
         >
           <IonHeader>
             <IonToolbar>
               <IonTitle>Conversation settings</IonTitle>
               <IonButtons slot="end">
-                <IonButton onClick={() => showSettings(false)}>Done</IonButton>
+                <IonButton onClick={() => closeSettings(settings)}>
+                  Done
+                </IonButton>
               </IonButtons>
             </IonToolbar>
           </IonHeader>
@@ -593,7 +615,9 @@ export function ClientView({
               ) : null}
               {frontendPreferences && (
                 <section aria-label="Integration">
-                  <IonButton onClick={() => void selectLocalIntegration()}>
+                  <IonButton
+                    onClick={() => void selectLocalIntegration(settings)}
+                  >
                     Select local Integration
                   </IonButton>
                   {selection && <p role="status">{selection}</p>}

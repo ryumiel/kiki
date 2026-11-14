@@ -166,9 +166,9 @@ mod tests {
     use kiki_api::integration_admin::{AdminClient, Endpoint, ObservationStatus};
     use kiki_core::paths::AppMode;
     use serde_json::{json, Value};
-    use std::{fs, net::SocketAddr, os::unix::fs::DirBuilderExt, time::Duration};
+    use std::{fs, os::unix::fs::DirBuilderExt, time::Duration};
 
-    fn fixture() -> (tempfile::TempDir, AppPaths) {
+    pub(super) fn fixture() -> (tempfile::TempDir, AppPaths) {
         let home = std::env::var_os("HOME").expect("native home");
         let directory = tempfile::Builder::new()
             .prefix(".k549")
@@ -280,18 +280,21 @@ mod tests {
                     .create(&hook_path)
                     .unwrap();
             });
-        let available = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let SocketAddr::V4(address) = available.local_addr().unwrap() else {
-            unreachable!()
-        };
-        drop(available);
+        // Hold the actual configured port. Any listener acquisition before
+        // configuration admission would report a bind error instead.
+        let initial = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let initial_port = initial.local_addr().unwrap().port();
+        let control_reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let control_port = control_reservation.local_addr().unwrap().port();
+        fs::write(
+            paths.env_file(),
+            format!("CORE_HTTP_PORT={initial_port}\nCORE_WS_PORT={control_port}\n"),
+        )
+        .unwrap();
+        drop(control_reservation);
         let application = host
             .start(
-                NetworkConfig {
-                    http_port: address.port(),
-                    ws_port: 0,
-                    ..NetworkConfig::default()
-                },
+                NetworkConfig::default(),
                 Arc::new(crate::headless::NullUxEventSink),
                 Arc::new(crate::event_bus::LoggingEventBus),
             )
@@ -303,7 +306,6 @@ mod tests {
             "{startup:?}"
         );
         assert!(!application.ready());
-        assert!(std::net::TcpListener::bind(address).is_ok());
         let bytes = fs::read(&displaced).unwrap();
         assert_ne!(bytes, legacy);
         assert_eq!(
@@ -323,7 +325,8 @@ mod tests {
             .unwrap();
         assert_eq!(repair["resource"], "runtime_environment");
         let mut document = repair["document"].clone();
-        document["core.http-port"] = json!(address.port().to_string());
+        let repaired = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        document["core.http-port"] = json!(repaired.local_addr().unwrap().port().to_string());
         let updated = client
             .request(
                 "settings_update",
@@ -344,6 +347,25 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(restored["document"]["dcs"]["auto_detect"], false);
+        let mut state = application.0.current.lock().state.subscribe();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            state.wait_for(|state| state.retirement == Some(HeadlessRetirement::Complete)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        drop(initial);
+        application.restart().unwrap();
+        let restarted = application.startup().await;
+        assert!(
+            matches!(&restarted, HeadlessStartup::Failed(error)
+                if matches!(error.as_ref(), HeadlessStartupError::Bind { endpoint: "HTTP", source }
+                    if source.kind() == std::io::ErrorKind::AddrInUse)),
+            "{restarted:?}"
+        );
+        drop(repaired);
+
         assert_eq!(
             application.quit().wait().await,
             HeadlessRetirement::Complete
