@@ -6,6 +6,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import "@testing-library/jest-dom/vitest";
 import { useSyncExternalStore } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
@@ -85,6 +86,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 beforeEach(() => {
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
 });
 
 afterEach(async () => {
@@ -144,6 +146,7 @@ describe("deployment composition", () => {
     fireEvent.focus(window);
     await screen.findByText(client.recovery);
 
+    fireEvent.blur(window);
     hidden.mockReturnValue(true);
     fireEvent(document, new Event("visibilitychange"));
     expect(screen.queryByText(client.recovery)).toBeNull();
@@ -151,6 +154,7 @@ describe("deployment composition", () => {
     await act(async () => {
       fireEvent(document, new Event("visibilitychange"));
     });
+    fireEvent.focus(window);
     expect(await screen.findByText(client.recovery)).toBeDefined();
     expect(
       invoke.mock.calls.filter(([name]) => name === "read_native_state"),
@@ -311,6 +315,106 @@ describe("deployment composition", () => {
       ]),
     );
     expect(active.ptt_pressed).toBe(false);
+  });
+
+  it("keeps a pending Connect and its failure across remount after a visible cleanup failure", async () => {
+    let rejectConnect!: (cause: Error) => void;
+    const connectOutcome = new Promise<never>((_, reject) => {
+      rejectConnect = reject;
+    });
+    const active = {
+      ...client,
+      service_ready: true,
+      authorized: true,
+      provider_ready: true,
+      input_ready: true,
+      output_ready: true,
+      conversation_mode: "general",
+      core_applicable: false,
+      operation_active: true,
+    };
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "get_bootstrap") return bootstrap;
+      if (command === "read_native_state") return active;
+      if (command === "client_connect") return connectOutcome;
+      if (command === "client_owned_effect") {
+        switch (args?.request.action) {
+          case "reserve":
+            return { token: "captured" };
+          case "begin":
+            return null;
+          case "cleanup":
+            throw new Error("Press cleanup unconfirmed");
+        }
+      }
+      throw new Error(`unexpected command: ${command}`);
+    });
+    const first = render(<App />);
+    const ptt = await screen.findByRole("button", { name: "PTT" });
+    await waitFor(() => expect(ptt.hasAttribute("disabled")).toBe(false));
+    fireEvent.keyDown(ptt, { key: " " });
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("client_owned_effect", {
+        request: { action: "begin", token: "captured" },
+      }),
+    );
+    fireEvent.keyUp(ptt, { key: " " });
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Press cleanup unconfirmed",
+    );
+    const form = screen.getByLabelText("Rio Host").closest("form");
+    if (!form) throw new Error("Missing Rio Host form");
+    fireEvent.submit(form);
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("client_connect", {
+        endpoint: active.endpoint,
+      }),
+    );
+    first.unmount();
+    render(<App />);
+    expect(
+      await screen.findByRole("button", { name: "Connecting…" }),
+    ).toBeDisabled();
+    fireEvent.focus(window);
+    const { nativeStateObservation } = await import(
+      "../core/nativeStateObservation"
+    );
+    nativeStateObservation.retry();
+    expect(
+      observationCalls.filter(([name]) => name === "subscribe_native_state"),
+    ).toHaveLength(1);
+    rejectConnect(new Error("Previous client is still retiring"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Previous client is still retiring",
+    );
+    await waitFor(() =>
+      expect(
+        observationCalls.filter(([name]) => name === "subscribe_native_state"),
+      ).toHaveLength(2),
+    );
+    expect(
+      invoke.mock.calls.filter(([name]) => name === "client_connect"),
+    ).toHaveLength(1);
+  });
+
+  it("leaves native voice untouched while browsing passive DCS on Windows", async () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    invoke.mockResolvedValueOnce(bootstrap);
+    render(<App />);
+    expect(
+      await screen.findByRole("heading", { name: "DCS observation" }),
+    ).toBeDefined();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Native conversation" }),
+    );
+    expect(
+      await screen.findByRole("heading", {
+        name: "Native conversation unavailable",
+      }),
+    ).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "DCS observation" }));
+    expect(observationCalls).toHaveLength(0);
+    expect(invoke.mock.calls).toEqual([["get_bootstrap", undefined]]);
   });
 
   it("presents endpoint admission/storage errors and leaves Start unavailable", async () => {
@@ -708,6 +812,7 @@ describe("deployment composition", () => {
     const start = await screen.findByRole("button", { name: "Start" });
     await waitFor(() => expect(start.hasAttribute("disabled")).toBe(false));
     fireEvent.click(start);
+    expect(screen.getByRole("button", { name: "Starting…" })).toBeDisabled();
     await new Promise((resolve) => setTimeout(resolve, 260));
     rejectStart(new Error("Rio not_ready: configure_native_provider"));
     expect(await screen.findByRole("alert")).toHaveProperty(
@@ -905,6 +1010,70 @@ describe("deployment composition", () => {
         { action: "reserve", effect: "press" },
         { action: "cleanup", token: "press-1" },
       ]),
+    );
+  });
+
+  it("releases the captured key on window blur and admits only a fresh gesture after focus", async () => {
+    let rejectOldCleanup: (cause: Error) => void = () => {};
+    let token = 0;
+    const active = {
+      ...client,
+      service_ready: true,
+      authorized: true,
+      provider_ready: true,
+      input_ready: true,
+      output_ready: true,
+      conversation_mode: "general",
+      core_applicable: false,
+      operation_active: true,
+    };
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "get_bootstrap") return bootstrap;
+      if (command === "read_native_state") return active;
+      if (command === "client_owned_effect") {
+        const request = args?.request;
+        if (request.action === "reserve") return { token: String(++token) };
+        if (request.action === "cleanup" && request.token === "1") {
+          return new Promise((_resolve, reject) => {
+            rejectOldCleanup = reject;
+          });
+        }
+        return null;
+      }
+      throw new Error(`unexpected command: ${command}`);
+    });
+    const effects = () =>
+      invoke.mock.calls
+        .filter(([name]) => name === "client_owned_effect")
+        .map(([, args]) => args?.request);
+    render(<App />);
+    const ptt = await screen.findByRole("button", { name: "PTT" });
+    await waitFor(() => expect(ptt).toBeEnabled());
+    fireEvent.keyDown(ptt, { key: " " });
+    await waitFor(() =>
+      expect(effects()).toContainEqual({ action: "begin", token: "1" }),
+    );
+    fireEvent.blur(window);
+    await waitFor(() =>
+      expect(effects()).toContainEqual({ action: "cleanup", token: "1" }),
+    );
+    fireEvent.focus(window);
+    await waitFor(() => expect(ptt).toBeEnabled());
+    fireEvent.keyDown(ptt, { key: " ", repeat: true });
+    expect(token).toBe(1);
+    fireEvent.keyDown(ptt, { key: "Enter" });
+    await waitFor(() =>
+      expect(effects()).toContainEqual({ action: "begin", token: "2" }),
+    );
+    fireEvent.keyUp(ptt, { key: " " });
+    await act(async () =>
+      rejectOldCleanup(new Error("Obsolete cleanup failure")),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(effects()).not.toContainEqual({ action: "cleanup", token: "2" });
+    fireEvent.keyUp(ptt, { key: "Enter" });
+    await waitFor(() =>
+      expect(effects()).toContainEqual({ action: "cleanup", token: "2" }),
     );
   });
 

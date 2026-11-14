@@ -74,6 +74,12 @@ Do not implement hot composition swapping. Until restart, the current mode remai
 visible and in force. Missing configuration keeps existing local-runtime behavior;
 invalid mode/configuration fails visibly without starting another composition.
 
+The shared navigation keeps Runtime tools in local-runtime mode and the
+conversation screen in supported Rio client mode. **DCS observation** shows
+transport availability. Opening it leaves native attachment and media alone.
+Platforms without native media show an unavailable state and retain access to
+deployment settings in Rio client mode.
+
 Client mode uses Ionic React for a bounded conversation screen. Start/End and
 hold-to-talk remain below the independently scrolling transcript; mode, session
 status and recovery stay above it. Settings contains device selection, endpoint,
@@ -83,8 +89,13 @@ Session controls stay on the conversation screen. Device labels use system-provi
 names while selections retain stable IDs; unavailable names fall back to IDs.
 Device selection is
 disabled during an operation or pending deployment restart.
-ClientView reads native readiness, devices and conversation state through the
-[document observation bridge](../docs/ipc/integration-admin.md#native-desktop-and-mobile-observation).
+The app enables the
+[document observation bridge](../docs/ipc/integration-admin.md#native-desktop-and-mobile-observation)
+while the conversation screen is visible and foregrounded. Blur and navigation
+release the captured push-to-talk gesture. Returning to a visible document
+resumes observation even before a focus event. Connect / Recover stays pending
+across a view remount until the native command confirms its outcome. The
+coordinator then resumes eligible reads without replaying voice commands.
 
 
 Pilot messages align right; Rio/Tower messages align left. Instructor messages
