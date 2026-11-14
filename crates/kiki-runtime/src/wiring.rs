@@ -608,6 +608,15 @@ fn forward_vr_work(
 }
 
 #[cfg(windows)]
+fn admits_native_vr_work(
+    registration: &watch::Receiver<VrForwarding>,
+    admission: Option<&crate::application::HeadlessAdmission>,
+) -> bool {
+    let registration = registration.borrow();
+    *registration == VrForwarding::Active && admission.is_none_or(|owner| owner.allows_work())
+}
+
+#[cfg(windows)]
 fn forward_vr_phase(
     forwarding: &watch::Receiver<VrForwarding>,
     admission: Option<&crate::application::HeadlessAdmission>,
@@ -1587,15 +1596,14 @@ impl RuntimeWiring {
                     let _ = start.send(());
                 });
             });
+            let native_registration = forwarding.subscribe();
             let native_admission = admission.clone();
             gated_worker(
                 vr_settings,
                 phase_rx,
                 startup,
                 Box::new(move || {
-                    native_admission
-                        .as_ref()
-                        .is_none_or(|owner| owner.allows_work())
+                    admits_native_vr_work(&native_registration, native_admission.as_ref())
                 }),
             )
         };
@@ -3311,6 +3319,18 @@ mod tests {
                 .unwrap()
                 .unwrap());
         });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn desktop_retirement_revokes_queued_native_start() {
+        let (forwarding, registration) = watch::channel(VrForwarding::Active);
+        let (start, queued) = std::sync::mpsc::channel();
+        start.send(()).unwrap();
+        // Desktop closes the adapter fence before requesting native stop.
+        forwarding.send_replace(VrForwarding::Retiring);
+        queued.recv().unwrap();
+        assert!(!admits_native_vr_work(&registration, None));
     }
 
     #[cfg(windows)]
