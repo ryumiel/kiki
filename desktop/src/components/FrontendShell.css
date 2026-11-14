@@ -1,0 +1,42 @@
+.frontend-shell {
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  background: #111a26;
+  color: #e5edf5;
+}
+.frontend-navigation {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid #52677b;
+}
+.frontend-navigation button {
+  padding: 8px;
+  color: inherit;
+  background: #172230;
+  border: 1px solid #52677b;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.frontend-navigation button[aria-current="page"] {
+  background: #243c53;
+  border-color: #82b9ec;
+}
+.frontend-surface {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+.frontend-surface[hidden] {
+  display: none;
+}
+.frontend-surface > .app-layout {
+  height: 100%;
+}
+.frontend-observation {
+  padding: 24px;
+  overflow: auto;
+}
