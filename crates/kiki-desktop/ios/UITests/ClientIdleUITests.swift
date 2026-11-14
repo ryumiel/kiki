@@ -53,7 +53,7 @@ final class ClientIdleUITests: XCTestCase {
 
     func testConnectedForegroundDoesNotResumeOperation() throws {
         continueAfterFailure = false
-        let endpoint = try configuredEndpoint()
+        _ = try configuredEndpoint()
         let app = XCUIApplication(bundleIdentifier: "com.kiki.desktop")
         app.activate()
 
@@ -62,7 +62,16 @@ final class ClientIdleUITests: XCTestCase {
         XCUIDevice.shared.press(.home)
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
         app.activate()
-        try connectGeneralIdle(app, endpoint: endpoint)
+        try requireIdle(app)
+        // The owned simulator is seeded with the fixture endpoint. The Host's
+        // hello confirms the destination without relying on truncated AX text.
+        let connect = app.buttons["Connect / Recover"].firstMatch
+        XCTAssertTrue(connect.isEnabled && connect.isHittable)
+        connect.tap()
+        try settlePermissions(app, allowLAN: true, requireLANPrompt: false)
+        try waitUntil("General fixture ready after Connect") {
+            app.staticTexts["General"].exists && app.staticTexts["Ready to start"].exists
+        }
         try startGeneral(app)
         print("KIKI_UI_PHASE CONNECTED_BEFORE_BACKGROUND")
 

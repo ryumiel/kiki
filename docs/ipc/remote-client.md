@@ -456,7 +456,19 @@ counter with the pinned Node version from the repository root:
 (cd rio && node -r ts-node/register ../scripts/apple-shell-probe/host.cjs)
 ```
 
-Use its loopback endpoint for `TEST_RUNNER_KIKI_UI_ENDPOINT` and select
+On the owned Simulator, seed the app's saved endpoint before launching so
+the runner can use the normal Connect button without relying on simulated
+keyboard focus. Set `KIKI_UI_SIMULATOR` to the owned Simulator ID and
+`KIKI_UI_ENDPOINT` to the fixture's reported loopback endpoint.
+
+```bash
+app_data=$(xcrun simctl get_app_container "$KIKI_UI_SIMULATOR" com.kiki.desktop data)
+app_config="$app_data/Library/Application Support/com.kiki.desktop"
+mkdir -p "$app_config"
+printf '%s' "$KIKI_UI_ENDPOINT" >"$app_config/rio-endpoint.txt"
+```
+
+Pass the same endpoint for `TEST_RUNNER_KIKI_UI_ENDPOINT` and select
 `-only-testing:KikiClientUITests/ClientIdleUITests/testConnectedForegroundDoesNotResumeOperation`.
 Grant the app and Simulator Host permissions required by the fixture. Record
 the app PID and the Host command log on either side of the runner's foreground
