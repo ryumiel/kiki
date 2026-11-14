@@ -190,7 +190,13 @@ pub async fn claim_or_notify() -> Admission {
 
 async fn admit(ns: io::Result<Namespace>, deadline: Instant) -> Result<Admission, Failure> {
     let ns = ns.map_err(|_| Failure::Namespace)?;
-    match ns.claim(true).map_err(|_| Failure::Custody)? {
+    match ns.claim(true).map_err(|error| {
+        log::debug!(
+            "Frontend activation lock refused ({:?})",
+            error.raw_os_error()
+        );
+        Failure::Custody
+    })? {
         Claim::Held(lock) => {
             let (paths, listener, descriptor) = OwnedPaths::publish(ns, lock)?;
             let (setup, setup_rx) = watch::channel(None);

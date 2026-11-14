@@ -103,11 +103,10 @@ impl RuntimeEventBus for TauriEventBus {
 
 pub(crate) fn start_application(
     app: &tauri::AppHandle,
-    configuration: Arc<kiki_runtime::configuration::ConfigurationOwner>,
+    host: &kiki_runtime::application::integration::IntegrationHost,
     network: kiki_core::config_registry::NetworkConfig,
-) -> DesktopApplication {
-    DesktopApplication::start(
-        configuration,
+) -> Arc<DesktopApplication> {
+    host.start(
         network,
         Arc::new(crate::ux_events::TauriEventSink(app.clone())),
         Arc::new(TauriEventBus(app.clone())),

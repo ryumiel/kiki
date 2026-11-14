@@ -50,40 +50,22 @@ The [remote guide](../docs/ipc/remote-client.md) owns optional TCP destination
 configuration, Mac invocation, plaintext trust and its separate acoustic
 qualification record. The default remains private Unix.
 
-The existing Rust/Tauri desktop is Kiki's first native Rio client under
-[ADR-021](../docs/adr/conversation-provider-and-core-simulation.md). The
-independent composition reads `desktop-client.json` before local Core port
-checks and `RuntimeWiring`. Its Rust worker attaches to the selected Unix/TCP
-endpoint, applies Unix trust checks only for Unix, checks protocol version,
-then drives admitted PTT capture and
-measured playback through the bounded CPAL device owner.
+The Rust/Tauri Frontend is Kiki's first native Rio client under
+[ADR-021](../docs/adr/conversation-provider-and-core-simulation.md). Its Rust
+worker attaches to the selected Unix or TCP endpoint, checks protocol version
+and drives explicitly admitted PTT capture and playback. Start either product
+with the commands in [Application Roles and Lifecycle](../docs/specs/application-roles-and-lifecycle.md#app-01--explicit-roles-and-activation).
 
-The Rust client layer owns device selection, microphone permission/capture, PTT,
-client control/media transport, playback and progress reporting. The React/Tauri
-frontend owns session controls, transcripts, connectivity and action feedback.
-Reuse existing audio/device components where suitable without starting the full
-runtime merely to obtain them. Neither layer owns provider sessions or cockpit
-validation: Rio and Core retain those responsibilities.
-
-Select `local_runtime` (existing default) or `rio_client` before network checks
-or RuntimeWiring construction. Store the choice as `deployment_mode` in a small
-`desktop-client.json` file in the resolved Kiki config directory; this bootstrap
-setting must not depend on Core state/settings hydration. Changing mode in Settings
-ends the operation, releases device/connection resources and requires app restart.
-Do not implement hot composition swapping. Until restart, the current mode remains
-visible and in force. Missing configuration keeps existing local-runtime behavior;
-invalid mode/configuration fails visibly without starting another composition.
-
-The shared navigation keeps Runtime tools in local-runtime mode and the
-conversation screen in supported Rio client mode. **DCS observation** shows
-transport availability without acquiring a native attachment or media.
-Platforms without native media show an unavailable state and retain access to
-deployment settings in Rio client mode.
+The Rust client owns device selection, microphone capture, PTT and media
+transport. The React/Tauri frontend owns session controls, transcripts,
+connectivity and action feedback. Rio owns provider sessions and Core owns
+cockpit validation. **DCS observation** shows transport availability without
+acquiring a conversation attachment or media.
 
 Client mode uses Ionic React for a bounded conversation screen. Start/End and
 hold-to-talk remain below the independently scrolling transcript; mode, session
 status and recovery stay above it. Settings contains device selection, endpoint,
-readiness details, deployment configuration and DCS observed-action feedback.
+readiness details, local Integration selection and DCS observed-action feedback.
 Done closes Settings; recovery information remains visible in its footer.
 Session controls stay on the conversation screen. Device labels use system-provided
 names while selections retain stable IDs; unavailable names fall back to IDs.

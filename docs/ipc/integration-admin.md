@@ -127,6 +127,21 @@ Quit, restart or lease acquisition after reconnect. A fresh read may reconcile
 current state but cannot attribute a commit merely because values match.
 Explicit user action is required to retry an unresolved effect.
 
+### Integration product administration
+
+On macOS the host binds the protected endpoint at
+`<root>/runtime/integration-admin/integration.sock` before admitting flight or
+editable repair. A shorter protected `KIKI_DATA_DIR` is required when the
+native socket pathname exceeds its limit. Windows and Linux use local
+Integration settings and root custody.
+
+Clients can hydrate `configuration_application` together with `operations`
+through the existing snapshot protocol. The application domain starts with a
+current empty collection and forwards revisioned, per-field application
+results from the configuration owner. It contains no settings documents or
+credentials. Direct Integration repair uses the same revision and credential
+checks as authenticated administration.
+
 ## State handoff and recovery
 
 Backend owners remain authoritative; Zustand stores are shared UI projections.

@@ -227,6 +227,11 @@ impl DocumentGate {
         );
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn close(&self) {
+        self.advance(false, true);
+    }
+
     async fn current(&self) -> Result<u64, DesktopCommandError> {
         let mut changes = self.changed.subscribe();
         let wait = async {

@@ -1,5 +1,5 @@
 use super::{
-    endpoint::{check_peer, Credential, Endpoint},
+    endpoint::{check_peer, BoundEndpoint, Credential, Endpoint},
     projection::Queue,
     wire::{read_frame, validate, write_frame},
     AdminError, DomainReply, Identity, Limits, Projection, ProjectionOwner, Request,
@@ -85,42 +85,88 @@ impl AdminServer {
             projections,
         })
     }
+    pub fn bind(self) -> Result<BoundAdminServer, AdminError> {
+        let endpoint = self.endpoint.bind()?;
+        Ok(BoundAdminServer {
+            server: self,
+            endpoint,
+            instance: uuid::Uuid::new_v4().to_string(),
+        })
+    }
+
+    pub async fn serve(self, shutdown: watch::Receiver<bool>) -> Result<(), AdminError> {
+        self.bind()?.serve(shutdown).await
+    }
+}
+
+/// A protected listener and the exact incarnation it will advertise.
+pub struct BoundAdminServer {
+    server: AdminServer,
+    endpoint: BoundEndpoint,
+    instance: String,
+}
+impl BoundAdminServer {
+    pub fn instance_id(&self) -> &str {
+        &self.instance
+    }
+
+    /// Stops attachments before confirming removal of the owned socket.
     pub async fn serve(self, mut shutdown: watch::Receiver<bool>) -> Result<(), AdminError> {
-        let bound = self.endpoint.bind()?;
-        let server = Arc::new(self);
-        let instance = uuid::Uuid::new_v4().to_string();
+        let Self {
+            server,
+            mut endpoint,
+            instance,
+        } = self;
+        let server = Arc::new(server);
         // This is a host resource guard, not a new negotiated protocol setting.
         let permits = Arc::new(Semaphore::new(8));
         let mut attachments = JoinSet::new();
-        loop {
+        let readers = Arc::new(Semaphore::new(8));
+        let result = loop {
             if *shutdown.borrow() {
-                break;
+                break Ok(());
             }
             tokio::select! {
-                result=bound.listener.accept()=>{
-                    let (stream, _) = result?;
+                biased;
+                _=shutdown.changed()=>break Ok(()),
+                result=endpoint.listener.accept()=>{
+                    let (stream, _) = match result {
+                        Ok(accepted) => accepted,
+                        Err(error) => break Err(error.into()),
+                    };
                     if check_peer(&stream).is_err() {
                         continue;
                     }
                     if let Ok(permit) = permits.clone().try_acquire_owned() {
                         let server = server.clone();
                         let instance = instance.clone();
+                        let readers = readers.clone();
                         attachments.spawn(async move {
                             let _permit = permit;
-                            let _ = server.attach(stream, instance).await;
+                            let _ = server.attach(stream, instance, readers).await;
                         });
                     }
                 }
-                _=shutdown.changed()=>break,
                 Some(_)=attachments.join_next()=>{}
             }
-        }
+        };
         attachments.abort_all();
         while attachments.join_next().await.is_some() {}
-        drop(bound);
-        Ok(())
+        let _readers = readers
+            .acquire_many(8)
+            .await
+            .map_err(|_| AdminError::Unavailable)?;
+        endpoint.retire()?;
+        result
     }
-    async fn attach(&self, stream: UnixStream, instance: String) -> Result<(), AdminError> {
+}
+impl AdminServer {
+    async fn attach(
+        &self,
+        stream: UnixStream,
+        instance: String,
+        readers: Arc<Semaphore>,
+    ) -> Result<(), AdminError> {
         let limits = Limits::default();
         let (reader, mut writer) = stream.into_split();
         let mut reader = BufReader::new(reader);
@@ -169,7 +215,10 @@ impl AdminServer {
         let mut pending: FuturesUnordered<BoxFuture<'static, (String, Value)>> =
             FuturesUnordered::new();
         let mut ids = HashSet::new();
-        let mut reading = super::wire::Reader::start(reader, true);
+        let read_permit = readers
+            .try_acquire_owned()
+            .map_err(|_| AdminError::Overflow)?;
+        let mut reading = super::wire::Reader::start_tracked(reader, true, Some(read_permit));
         loop {
             tokio::select! {
                 frame=reading.next()=>{
@@ -478,7 +527,11 @@ mod tests {
         )
         .unwrap();
         let (client, stream) = UnixStream::pair().unwrap();
-        let mut task = tokio::spawn(async move { server.attach(stream, "instance".into()).await });
+        let mut task = tokio::spawn(async move {
+            server
+                .attach(stream, "instance".into(), Arc::new(Semaphore::new(1)))
+                .await
+        });
         let (reader, mut writer) = client.into_split();
         let mut reader = BufReader::new(reader);
         let limits = Limits::default();
@@ -691,8 +744,11 @@ mod tests {
             )
             .unwrap();
             let (client, stream) = UnixStream::pair().unwrap();
-            let mut task =
-                tokio::spawn(async move { server.attach(stream, "instance".into()).await });
+            let mut task = tokio::spawn(async move {
+                server
+                    .attach(stream, "instance".into(), Arc::new(Semaphore::new(1)))
+                    .await
+            });
             let (reader, mut writer) = client.into_split();
             let mut reader = BufReader::new(reader);
             let limits = Limits::default();

@@ -15,7 +15,7 @@ pub use client::{AdminClient, Observation, ObservationStatus};
 pub use endpoint::{Credential, Endpoint};
 pub use projection::{Identity, Projection, ProjectionOwner};
 #[cfg(target_os = "macos")]
-pub use server::{AdminOwner, AdminServer};
+pub use server::{AdminOwner, AdminServer, BoundAdminServer};
 pub use wire::{AdminError, DomainReply, Limits, Request};
 
 /// Local administration has no network fallback or unqualified Unix portability claim.

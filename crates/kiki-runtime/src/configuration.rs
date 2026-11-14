@@ -578,6 +578,10 @@ impl ConfigurationOwner {
         }
     }
     #[cfg(test)]
+    pub(crate) fn after_migration_replace_for_test(&self, hook: impl FnOnce() + Send + 'static) {
+        *self.after_migration_replace.lock() = Some(Box::new(hook));
+    }
+    #[cfg(test)]
     pub(crate) fn fixture() -> Self {
         let temp = tempfile::tempdir().unwrap();
         let mut owner = Self::open(temp.path()).unwrap();

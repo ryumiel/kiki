@@ -156,14 +156,27 @@ impl ClientState {
         state
     }
     #[cfg(target_os = "macos")]
-    pub fn attached(endpoint: String) -> Self {
-        Self::attached_configured(
+    pub(crate) fn attached_with_preferences(
+        endpoint: String,
+        preferences: crate::frontend_preferences::InitialPreferences,
+    ) -> Self {
+        Self::attach_with_devices(
             endpoint,
             std::env::var_os("KIKI_RIO_CLIENT_ENDPOINT").as_deref(),
+            Some(preferences),
         )
     }
-    #[cfg(target_os = "macos")]
+
+    #[cfg(all(target_os = "macos", test))]
     fn attached_configured(endpoint: String, configured: Option<&std::ffi::OsStr>) -> Self {
+        Self::attach_with_devices(endpoint, configured, None)
+    }
+    #[cfg(target_os = "macos")]
+    fn attach_with_devices(
+        endpoint: String,
+        configured: Option<&std::ffi::OsStr>,
+        preferences: Option<crate::frontend_preferences::InitialPreferences>,
+    ) -> Self {
         let selected = Endpoint::select(PathBuf::from(&endpoint), configured);
         let selected = match selected {
             Ok(selected) => selected,
@@ -178,6 +191,18 @@ impl ClientState {
         let state = Self::unavailable(selected.label());
         {
             let mut snapshot = state.inner.lock();
+            if let Some(preferences) = preferences {
+                if let Some(input) = preferences.input {
+                    snapshot.selected_input =
+                        snapshot.available_inputs.contains(&input).then_some(input);
+                }
+                if let Some(output) = preferences.output {
+                    snapshot.selected_output = snapshot
+                        .available_outputs
+                        .contains(&output)
+                        .then_some(output);
+                }
+            }
             snapshot.recovery = "Checking the configured Rio endpoint".into();
             snapshot.input_ready = false;
             snapshot.output_ready = false;
@@ -347,6 +372,14 @@ impl ClientState {
         s.ptt_pressed = false;
         s.clone()
     }
+    #[cfg(target_os = "macos")]
+    pub(crate) fn cleanup_complete(&self) -> bool {
+        self.transport
+            .lock()
+            .as_ref()
+            .is_none_or(|transport| transport.cleanup_complete())
+    }
+
     #[cfg(not(target_os = "ios"))]
     pub fn close_for_restart(&self) {
         #[cfg(target_os = "macos")]
@@ -737,6 +770,7 @@ pub async fn client_ptt(
 ) -> Result<ClientSnapshot, DesktopCommandError> {
     state.ptt_attached(pressed).await
 }
+#[cfg(target_os = "ios")]
 #[tauri::command]
 pub async fn client_select_device(
     kind: String,
@@ -744,6 +778,24 @@ pub async fn client_select_device(
     state: State<'_, ClientState>,
 ) -> Result<ClientSnapshot, DesktopCommandError> {
     state.select_attached(kind, name).await
+}
+
+#[cfg(not(target_os = "ios"))]
+#[tauri::command]
+pub async fn client_select_device(
+    kind: String,
+    name: String,
+    state: State<'_, ClientState>,
+    preferences: State<'_, crate::frontend_preferences::FrontendPreferences>,
+) -> Result<ClientSnapshot, DesktopCommandError> {
+    let snapshot = state.select_attached(kind, name).await?;
+    preferences
+        .save_devices(
+            snapshot.selected_input.clone(),
+            snapshot.selected_output.clone(),
+        )
+        .map_err(|error| DesktopCommandError::state(DesktopErrorCode::DeploymentConfig, error))?;
+    Ok(snapshot)
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -764,7 +816,9 @@ pub fn command_allowed(command: &str, has_client: bool) -> bool {
         | "client_start"
         | "client_end"
         | "client_ptt"
-        | "client_select_device" => has_client,
+        | "client_select_device"
+        | "get_frontend_selection"
+        | "select_local_integration_target" => has_client,
         _ => false,
     }
 }

@@ -17,7 +17,7 @@ use identity_unix::UnixIdentityRoot as NativeIdentityRoot;
 use identity_windows::WindowsIdentityRoot as NativeIdentityRoot;
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-const IDENTITY_ENDPOINT: &str = "runtime/integration-admin/integration.sock";
+use crate::paths::INTEGRATION_ADMIN_ENDPOINT as IDENTITY_ENDPOINT;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 const IDENTITY_RECORD_LIMIT: usize = 16 * 1024;
 
@@ -281,6 +281,18 @@ fn open_private_recovery(path: &Path) -> Result<Option<File>, StorageError> {
     Ok(Some(file))
 }
 
+pub struct FrontendPreferenceStorage(ExclusiveConfigurationRoot);
+
+impl FrontendPreferenceStorage {
+    pub fn read(&self) -> Result<Option<Vec<u8>>, StorageError> {
+        self.0.read(Path::new("config/frontend.json"))
+    }
+
+    pub fn replace(&self, bytes: &[u8]) -> Result<(), StorageError> {
+        self.0.replace(Path::new("config/frontend.json"), bytes)
+    }
+}
+
 impl ExclusiveConfigurationRoot {
     pub fn try_acquire(root: &Path) -> Result<Self, StorageError> {
         fs::create_dir_all(root).map_err(StorageError::Io)?;
@@ -304,6 +316,47 @@ impl ExclusiveConfigurationRoot {
             .map_err(StorageError::Io)?;
         protection::validate_existing(&path)?;
         Self::from_lock(root, lock)
+    }
+
+    pub fn read_frontend_preferences(root: &Path) -> Result<Option<Vec<u8>>, StorageError> {
+        let root = if root.is_absolute() {
+            root.to_owned()
+        } else {
+            std::env::current_dir()
+                .map_err(StorageError::Io)?
+                .join(root)
+        };
+        protection::validate_inspection_ancestry(&root)?;
+        read_regular(&root, Path::new("config/frontend.json"))
+    }
+
+    /// Frontend owns only its preference file and a separate lock namespace.
+    pub fn frontend_preferences(root: &Path) -> Result<FrontendPreferenceStorage, StorageError> {
+        let root = if root.is_absolute() {
+            root.to_owned()
+        } else {
+            std::env::current_dir()
+                .map_err(StorageError::Io)?
+                .join(root)
+        };
+        protection::validate_inspection_ancestry(&root)?;
+        fs::create_dir_all(&root).map_err(StorageError::Io)?;
+        let root = root.canonicalize().map_err(StorageError::Io)?;
+        protection::validate_namespace(&root)?;
+        let config = guarded_path(&root, Path::new("config/frontend.json"))?;
+        fs::create_dir_all(config.parent().ok_or(StorageError::UnsafePath)?)
+            .map_err(StorageError::Io)?;
+        let lock_path = guarded_path(&root, Path::new("config/.frontend-preferences.lock"))?;
+        if fs::symlink_metadata(&lock_path).is_ok_and(|metadata| !metadata.is_file()) {
+            return Err(StorageError::UnsafePath);
+        }
+        let lock = private_options()
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .map_err(StorageError::Io)?;
+        protection::validate_existing(&lock_path)?;
+        Ok(FrontendPreferenceStorage(Self::from_lock(root, lock)?))
     }
 
     fn from_lock(root: PathBuf, lock: File) -> Result<Self, StorageError> {

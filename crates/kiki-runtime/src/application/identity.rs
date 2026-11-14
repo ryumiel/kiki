@@ -227,6 +227,11 @@ pub fn inspect_identity(paths: &AppPaths) -> Result<IdentityInspection, Identity
     })
 }
 
+pub(crate) fn committed_identity(paths: &AppPaths) -> Result<CommittedIdentity, IdentityError> {
+    let root = IdentityRoot::inspect(&paths.root)?.ok_or(IdentityError::Unadmitted)?;
+    Pair::read(&root)?.committed(&root)
+}
+
 /// Ordinary Integration admission. The product owner supplies its existing
 /// exclusive configuration-root guard under its serialized resource admission.
 pub(crate) fn admit_identity(

@@ -28,3 +28,10 @@ export const selectClientDevice = (kind: "input" | "output", name: string) =>
 
 export const connectClient = (endpoint: string) =>
   invokeCommand<ClientSnapshot>("client_connect", { endpoint });
+
+export const selectLocalIntegrationTarget = () =>
+  invokeCommand<{ selected: boolean; changed: boolean }>(
+    "select_local_integration_target",
+  );
+export const restartIntegrationRuntime = () =>
+  invokeCommand<void>("start_core");

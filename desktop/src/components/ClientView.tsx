@@ -34,6 +34,7 @@ import {
   endClient,
   reserveOwnedEffect,
   selectClientDevice,
+  selectLocalIntegrationTarget,
 } from "../core/deploymentApi";
 import {
   nativeClientProjection,
@@ -104,6 +105,23 @@ export function ClientView({
   const [endpoint, setEndpoint] = useState<string | null>(null);
   const connecting = connection.pending;
   const [settings, setSettings] = useState(false);
+  const [selection, setSelection] = useState<string | null>(null);
+  const frontendPreferences = /(^|[\\/])frontend\.json$/.test(
+    bootstrap.config_path,
+  );
+  async function selectLocalIntegration() {
+    try {
+      const result = await selectLocalIntegrationTarget();
+      setSelection(
+        result.selected
+          ? "Local Integration selected."
+          : "Local Integration unavailable.",
+      );
+      if (result.changed) setSettings(false);
+    } catch (error) {
+      setSelection(String(error));
+    }
+  }
   const [pressing, setPressing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const commandId = useRef(0);
@@ -563,12 +581,21 @@ export function ClientView({
                   </pre>
                 </section>
               ) : null}
-              {bootstrap.config_path !== "ios-client-only" && (
-                <DeploymentSettings
-                  bootstrap={bootstrap}
-                  onChange={onBootstrap}
-                />
+              {frontendPreferences && (
+                <section aria-label="Integration">
+                  <IonButton onClick={() => void selectLocalIntegration()}>
+                    Select local Integration
+                  </IonButton>
+                  {selection && <p role="status">{selection}</p>}
+                </section>
               )}
+              {!frontendPreferences &&
+                bootstrap.config_path !== "ios-client-only" && (
+                  <DeploymentSettings
+                    bootstrap={bootstrap}
+                    onChange={onBootstrap}
+                  />
+                )}
               <p>
                 Core and Rio runtime controls, patching, local capture, VR and
                 intent testing are unavailable in Rio client mode.

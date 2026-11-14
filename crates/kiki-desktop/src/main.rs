@@ -4,6 +4,7 @@
 mod audio;
 mod audio_status;
 mod bootstrap;
+#[cfg(test)]
 mod bootstrap_file;
 mod bridge;
 mod client;
@@ -16,6 +17,7 @@ mod contract_exports;
 mod env_config;
 mod error;
 mod events;
+mod frontend_preferences;
 #[cfg(target_os = "macos")]
 mod macos_quit;
 #[cfg(any(target_os = "macos", test))]
@@ -46,9 +48,12 @@ mod ux_events;
 mod wiring;
 
 use audio::{AudioCapture, AudioMixer};
-use bootstrap::{BootstrapState, DeploymentMode};
+use bootstrap::{ApplicationRole, BootstrapState, DeploymentMode};
 use bridge::stream::BridgeClient;
-use kiki_runtime::application::{DesktopApplication, HeadlessRetirement};
+use kiki_runtime::application::{
+    integration::{IntegrationAdmission, IntegrationHost},
+    DesktopApplication, HeadlessRetirement,
+};
 use kiki_runtime::audio::DesktopAudioLifecycle;
 use kiki_runtime::ptt::AircraftPttStore;
 use kiki_runtime::runtime::CoreRuntime;
@@ -106,7 +111,7 @@ pub(crate) struct AppState {
 }
 
 struct DesktopRuntime {
-    application: DesktopApplication,
+    application: Arc<DesktopApplication>,
     commands: Mutex<Option<Arc<AppState>>>,
 }
 
@@ -653,17 +658,17 @@ fn configure_debug_webviews(config: &mut tauri::utils::config::Config) {
     }
 }
 
-fn desktop_context() -> tauri::Context<tauri::Wry> {
-    let context = tauri::generate_context!();
-
-    #[cfg(all(debug_assertions, windows))]
-    {
-        let mut context = context;
-        configure_debug_webviews(context.config_mut());
-        context
+fn desktop_context(role: ApplicationRole) -> tauri::Context<tauri::Wry> {
+    let mut context = tauri::generate_context!();
+    let (identifier, title) = role.presentation();
+    let config = context.config_mut();
+    config.identifier = identifier.into();
+    config.product_name = Some(title.into());
+    for window in &mut config.app.windows {
+        window.title = title.into();
     }
-
-    #[cfg(not(all(debug_assertions, windows)))]
+    #[cfg(all(debug_assertions, windows))]
+    configure_debug_webviews(config);
     context
 }
 
@@ -688,25 +693,85 @@ fn show_shutdown_status(app: &AppHandle, message: &str) {
     }
 }
 
-fn main() {
-    kiki_runtime::logging::init_logging();
-    let bootstrap = BootstrapState::load();
-    let deployment_mode = bootstrap.mode();
-    let client_endpoint = bootstrap.snapshot.lock().config_path.clone();
-    let client_endpoint = std::path::Path::new(&client_endpoint)
-        .parent()
-        .and_then(|p| p.parent())
-        .map(client::endpoint)
-        .unwrap_or_else(|| "unavailable".into());
+fn main() -> std::process::ExitCode {
+    match run_product() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Kiki startup refused: {error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
 
-    // Create a tokio runtime context so `Handle::current()` works inside
-    // Tauri's `setup` callback, which runs on the main thread outside any
-    // async executor.  The guard keeps the context active for the app lifetime.
-    let rt = tokio::runtime::Runtime::new().expect("Failed to create tokio runtime");
-    let _rt_guard = rt.enter();
+fn run_product() -> Result<(), Box<dyn std::error::Error>> {
+    use kiki_runtime::application::frontend_activation::{
+        claim_or_notify, recover_stale, FrontendActivationAdmission,
+    };
+    let role = ApplicationRole::from_target(env!("CARGO_BIN_NAME"))
+        .ok_or("unknown desktop application role")?;
+    kiki_runtime::logging::init_logging();
+    let runtime = tokio::runtime::Runtime::new()?;
+    // Complete synchronous launch admission before entering the runtime for Tauri setup.
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if role == ApplicationRole::Frontend && args == ["--recover-stale-activation"] {
+        runtime.block_on(recover_stale())?;
+        return Ok(());
+    }
+    let frontend = if role == ApplicationRole::Frontend {
+        match runtime.block_on(claim_or_notify()) {
+            FrontendActivationAdmission::Primary(guard) => Some(guard),
+            FrontendActivationAdmission::ActivatedExisting => return Ok(()),
+            FrontendActivationAdmission::Unproven(error) => return Err(error.into()),
+        }
+    } else {
+        None
+    };
+    let paths = kiki_core::paths::AppPaths::resolve()?;
+    let (show, show_receiver) = tokio::sync::watch::channel(None::<tauri::AppHandle>);
+    let integration = if role == ApplicationRole::Integration {
+        let show_request = move || -> futures_util::future::BoxFuture<'static, bool> {
+            let mut receiver = show_receiver.clone();
+            Box::pin(async move {
+                let app = match receiver.wait_for(|app| app.is_some()).await {
+                    Ok(app) => app.as_ref().expect("provided app").clone(),
+                    Err(_) => return false,
+                };
+                let (reply, shown) = tokio::sync::oneshot::channel();
+                let target = app.clone();
+                if app
+                    .run_on_main_thread(move || {
+                        if !reply.is_closed() {
+                            let _ = reply.send(commands::process::show_main_window(&target));
+                        }
+                    })
+                    .is_err()
+                {
+                    return false;
+                }
+                shown.await.unwrap_or(false)
+            })
+        };
+        match runtime.block_on(IntegrationHost::admit(&paths, show_request))? {
+            IntegrationAdmission::ActivatedExisting => return Ok(()),
+            IntegrationAdmission::Primary(host) => Some(Arc::new(host)),
+        }
+    } else {
+        None
+    };
+    let integration_setup = integration.clone();
+    let _runtime_context = runtime.enter();
+    let bootstrap = BootstrapState::fixed(role, &paths);
+    let deployment_mode = Some(role.mode());
+    let client_endpoint = client::endpoint(&paths.root);
+    #[cfg(target_os = "macos")]
+    let frontend = Arc::new(Mutex::new(frontend));
+    #[cfg(target_os = "macos")]
+    let frontend_setup = Arc::clone(&frontend);
+    #[cfg(not(target_os = "macos"))]
+    let _ = frontend;
 
     let builder = tauri::Builder::default();
-    #[cfg(windows)]
+    #[cfg(any(target_os = "macos", windows))]
     let builder = builder.on_window_event(|window, event| {
         if let tauri::WindowEvent::CloseRequested { api, .. } = event {
             if window.label() == "main" && window.try_state::<DesktopRuntime>().is_some() {
@@ -734,19 +799,6 @@ fn main() {
                 deployment_mode,
                 kiki_core::bootstrap::resolve_network_config,
             );
-            if deployment_mode != Some(DeploymentMode::LocalRuntime) {
-                if deployment_mode == Some(DeploymentMode::RioClient) {
-                    #[cfg(target_os = "macos")]
-                    app.manage(client::ClientState::attached(client_endpoint.clone()));
-                    #[cfg(not(target_os = "macos"))]
-                    app.manage(client::ClientState::unavailable(client_endpoint.clone()));
-                }
-                if let Some(window) = app.get_webview_window("main") {
-                    window.show()?;
-                    window.set_focus()?;
-                }
-                return Ok(());
-            }
             #[cfg(target_os = "macos")]
             {
                 let handle = app.handle().clone();
@@ -755,16 +807,48 @@ fn main() {
                     handle.exit(0);
                 })?;
             }
-
-            let configuration = kiki_runtime::configuration::ConfigurationOwner::current()
-                .map_err(|error| {
-                    std::io::Error::other(format!("Configuration unavailable: {}", error.code))
-                })?;
+            if deployment_mode != Some(DeploymentMode::LocalRuntime) {
+                if deployment_mode == Some(DeploymentMode::RioClient) {
+                    let (preferences, initial) =
+                        frontend_preferences::FrontendPreferences::load(paths);
+                    app.manage(preferences);
+                    #[cfg(target_os = "macos")]
+                    app.manage(client::ClientState::attached_with_preferences(
+                        client_endpoint.clone(),
+                        initial,
+                    ));
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        let _ = (initial.input, initial.output);
+                        app.manage(client::ClientState::unavailable(client_endpoint.clone()));
+                    }
+                }
+                if let Some(window) = app.get_webview_window("main") {
+                    window.show()?;
+                    window.set_focus()?;
+                }
+                #[cfg(target_os = "macos")]
+                if let Some(guard) = frontend_setup.lock().as_mut() {
+                    let handle = app.handle().clone();
+                    if !guard.set_show_dispatcher(move |request| {
+                        let app = handle.clone();
+                        let _ = handle.run_on_main_thread(move || {
+                            request.run(|| commands::process::show_main_window(&app));
+                        });
+                    }) {
+                        return Err(
+                            std::io::Error::other("Frontend Show dispatch unavailable").into()
+                        );
+                    }
+                }
+                return Ok(());
+            }
             let application = wiring::start_application(
                 app.handle(),
-                configuration,
+                integration_setup.as_deref().expect("admitted Integration"),
                 network.expect("local deployment resolves network"),
             );
+            show.send_replace(Some(app.handle().clone()));
             app.manage(DesktopRuntime {
                 application,
                 commands: Mutex::new(None),
@@ -802,6 +886,8 @@ fn main() {
 
             #[cfg(windows)]
             setup_tray(app.handle())?;
+            #[cfg(target_os = "macos")]
+            commands::process::show_main_window(app.handle());
             Ok(())
         })
         .invoke_handler({
@@ -819,6 +905,8 @@ fn main() {
                 client::client_end,
                 client::client_ptt,
                 client::client_select_device,
+                frontend_preferences::get_frontend_selection,
+                frontend_preferences::select_local_integration_target,
                 settings::get_settings,
                 settings::configuration_read,
                 settings::configuration_update,
@@ -903,6 +991,8 @@ fn main() {
                         | "client_end"
                         | "client_ptt"
                         | "client_select_device"
+                        | "get_frontend_selection"
+                        | "select_local_integration_target"
                 );
                 let denied = (mode == Some(DeploymentMode::LocalRuntime) && client_only)
                     || (mode != Some(DeploymentMode::LocalRuntime)
@@ -921,12 +1011,11 @@ fn main() {
             }
         })
         .build({
-            let context = desktop_context();
+            let context = desktop_context(role);
             #[cfg(all(debug_assertions, windows))]
             log_native_startup_receipt(NativeStartupStage::Preconstruction, context.config());
             context
-        })
-        .expect("error while building tauri application");
+        })?;
 
     let shutdown_started = AtomicBool::new(false);
     let exit_ready = Arc::new(AtomicBool::new(false));
@@ -941,6 +1030,37 @@ fn main() {
             return;
         }
         let Some(state) = app_handle.try_state::<DesktopRuntime>() else {
+            #[cfg(target_os = "macos")]
+            if role == ApplicationRole::Frontend {
+                api.prevent_exit();
+                if shutdown_started.swap(true, Ordering::AcqRel) {
+                    return;
+                }
+                let guard = frontend.lock().take().expect("primary Frontend custody");
+                guard.fence();
+                close_rio_client(app_handle);
+                if app_handle.state::<client::ClientState>().cleanup_complete() {
+                    let app = app_handle.clone();
+                    let exit_ready = exit_ready.clone();
+                    app.state::<client_state::DocumentGate>().close();
+                    tauri::async_runtime::spawn(async move {
+                        app.state::<client::ClientState>()
+                            .retire_stale(app.state::<client_state::DocumentGate>().inner())
+                            .await;
+                        match guard.finish().await {
+                            Ok(()) => {
+                                exit_ready.store(true, Ordering::Release);
+                                app.exit(code.unwrap_or(0));
+                            }
+                            Err(error) => log::error!("[shutdown] {error}"),
+                        }
+                    });
+                } else {
+                    *frontend.lock() = Some(guard);
+                    log::error!("[shutdown] Frontend native cleanup unconfirmed");
+                }
+                return;
+            }
             if !shutdown_started.swap(true, Ordering::AcqRel) {
                 close_rio_client(app_handle);
             }
@@ -956,8 +1076,15 @@ fn main() {
         close_rio_client(app_handle);
         let app = app_handle.clone();
         let exit_ready = exit_ready.clone();
+        let integration = integration.clone().expect("admitted Integration");
         tauri::async_runtime::spawn(async move {
-            let result = quit.wait().await;
+            let endpoint =
+                tokio::time::timeout(std::time::Duration::from_secs(5), integration.retire());
+            let (result, endpoint) = tokio::join!(quit.wait(), endpoint);
+            if !matches!(endpoint, Ok(true)) {
+                log::error!("[shutdown] Integration administration retirement unconfirmed");
+                return;
+            }
             if result == HeadlessRetirement::Complete {
                 log::info!("[shutdown] Desktop retirement confirmed");
                 exit_ready.store(true, Ordering::Release);
@@ -982,6 +1109,7 @@ fn main() {
             }
         });
     });
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1069,7 +1197,7 @@ mod tests {
     #[cfg(all(debug_assertions, windows))]
     #[test]
     fn debug_context_configures_webview2_remote_debugging_programmatically() {
-        let context = desktop_context();
+        let context = desktop_context(ApplicationRole::Integration);
 
         assert!(!context.config().app.windows.is_empty());
         assert!(context.config().app.windows.iter().all(|window| {

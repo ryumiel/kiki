@@ -1,6 +1,9 @@
 import type React from "react";
-import { useEffect, useRef } from "react";
-import type { BootstrapSnapshot } from "../../core/deploymentApi";
+import { useEffect, useRef, useState } from "react";
+import {
+  type BootstrapSnapshot,
+  restartIntegrationRuntime,
+} from "../../core/deploymentApi";
 import { directSettingsHost } from "../../core/settingsHost";
 import { useUiStore } from "../../stores/uiStore";
 import { DeploymentSettings } from "../DeploymentSettings";
@@ -18,6 +21,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 }) => {
   const settingsScrollTarget = useUiStore((s) => s.settingsScrollTarget);
   const setSettingsScrollTarget = useUiStore((s) => s.setSettingsScrollTarget);
+  const [restartResult, setRestartResult] = useState<string | null>(null);
+  const [restarting, setRestarting] = useState(false);
+  async function restartRuntime() {
+    setRestarting(true);
+    try {
+      await restartIntegrationRuntime();
+      setRestartResult("Runtime startup requested.");
+    } catch (error) {
+      setRestartResult(String(error));
+    } finally {
+      setRestarting(false);
+    }
+  }
+
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -31,9 +48,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   return (
     <div className="tab-content settings-view" ref={containerRef}>
-      {bootstrap && onBootstrap && (
-        <DeploymentSettings bootstrap={bootstrap} onChange={onBootstrap} />
-      )}
+      {bootstrap &&
+        onBootstrap &&
+        !bootstrap.config_path.endsWith("/settings.json") &&
+        !bootstrap.config_path.endsWith("\\settings.json") && (
+          <DeploymentSettings bootstrap={bootstrap} onChange={onBootstrap} />
+        )}
+      <button
+        type="button"
+        disabled={restarting}
+        onClick={() => void restartRuntime()}
+      >
+        Restart runtime
+      </button>
+      {restartResult && <p role="status">{restartResult}</p>}
       <SettingsModule adapter={directSettingsHost} />
     </div>
   );
