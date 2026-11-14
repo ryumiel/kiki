@@ -12,11 +12,17 @@ use kiki_api::integration_admin::{
     ProjectionOwner, Request,
 };
 use kiki_core::paths::AppPaths;
+use nix::libc;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use std::{
-    fs,
-    os::unix::fs::{DirBuilderExt, MetadataExt},
+    ffi::{CStr, CString},
+    fs::{self, File},
+    io,
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::{ffi::OsStrExt, fs::MetadataExt},
+    },
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -63,11 +69,59 @@ pub(super) async fn show_existing(paths: &AppPaths) -> Result<bool, AdminError> 
     .map_err(|_| AdminError::Timeout)?
 }
 
-// Track directory creation separately from the transport's socket ownership.
+struct EndpointDirectory<'a> {
+    path: &'a Path,
+    file: File,
+    created: bool,
+}
+
+impl EndpointDirectory<'_> {
+    fn confirm(&self) -> Result<(), AdminError> {
+        let observed = Endpoint::open_protected_ancestor(self.path)
+            .map_err(|_| AdminError::CleanupUnconfirmed)?
+            .metadata()
+            .map_err(|_| AdminError::CleanupUnconfirmed)?;
+        let held = self
+            .file
+            .metadata()
+            .map_err(|_| AdminError::CleanupUnconfirmed)?;
+        if observed.dev() != held.dev() || observed.ino() != held.ino() {
+            return Err(AdminError::CleanupUnconfirmed);
+        }
+        if self.created && held.mode() & 0o077 != 0 {
+            return Err(AdminError::CleanupUnconfirmed);
+        }
+        Ok(())
+    }
+}
+
+fn directory_name(path: &Path) -> Result<CString, AdminError> {
+    CString::new(path.file_name().ok_or(AdminError::Security)?.as_bytes())
+        .map_err(|_| AdminError::Security)
+}
+
+fn open_directory(parent: &File, name: &CStr) -> io::Result<File> {
+    // SAFETY: the parent owns the fd and name is a NUL-terminated basename.
+    let fd = unsafe {
+        libc::openat(
+            parent.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: openat returned a new owned descriptor.
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+// Hold the root and each protected child before making a deeper change. The
+// transport separately owns the socket and its bind receipt.
 struct EndpointAcquisition<'a> {
     owner: &'a ProductOwner,
-    root: &'a Path,
-    created: Vec<(&'a Path, fs::Metadata)>,
+    root: EndpointDirectory<'a>,
+    directories: Vec<EndpointDirectory<'a>>,
 }
 
 impl<'a> EndpointAcquisition<'a> {
@@ -75,67 +129,94 @@ impl<'a> EndpointAcquisition<'a> {
         let root = endpoint.ancestors().nth(3).ok_or(AdminError::Security)?;
         let acquisition = Self {
             owner,
-            root,
-            created: Vec::new(),
+            root: EndpointDirectory {
+                path: root,
+                file: Endpoint::open_protected_ancestor(root)?,
+                created: false,
+            },
+            directories: Vec::new(),
         };
         acquisition.confirm()?;
         Ok(acquisition)
     }
 
+    fn parent(&self) -> &EndpointDirectory<'a> {
+        self.directories.last().unwrap_or(&self.root)
+    }
+
     fn create_directory(&mut self, path: &'a Path) -> Result<(), AdminError> {
-        self.confirm_created()?;
-        match fs::DirBuilder::new().mode(0o700).create(path) {
-            Ok(()) => {
-                let metadata =
-                    fs::symlink_metadata(path).map_err(|_| AdminError::CleanupUnconfirmed)?;
-                let root =
-                    fs::symlink_metadata(self.root).map_err(|_| AdminError::CleanupUnconfirmed)?;
-                if !metadata.is_dir()
-                    || metadata.uid() != root.uid()
-                    || metadata.mode() & 0o077 != 0
+        self.confirm()?;
+        let parent = self.parent();
+        if path.parent() != Some(parent.path) {
+            return Err(AdminError::Security);
+        }
+        let name = directory_name(path)?;
+        // SAFETY: parent owns the directory fd and name is its immediate child.
+        let created = match unsafe { libc::mkdirat(parent.file.as_raw_fd(), name.as_ptr(), 0o700) }
+        {
+            0 => true,
+            _ => {
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::AlreadyExists {
+                    return Err(error.into());
+                }
+                false
+            }
+        };
+        let directory = (|| {
+            let file = open_directory(&parent.file, &name)?;
+            let protected = Endpoint::open_protected_ancestor(path)?.metadata()?;
+            let held = file.metadata()?;
+            if protected.dev() != held.dev() || protected.ino() != held.ino() {
+                return Err(AdminError::CleanupUnconfirmed);
+            }
+            if created && (held.uid() != parent.file.metadata()?.uid() || held.mode() & 0o077 != 0)
+            {
+                return Err(AdminError::CleanupUnconfirmed);
+            }
+            Ok(EndpointDirectory {
+                path,
+                file,
+                created,
+            })
+        })();
+        match directory {
+            Ok(directory) => {
+                self.directories.push(directory);
+                self.confirm()
+            }
+            Err(_) if created => Err(AdminError::CleanupUnconfirmed),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn reconcile(&mut self) -> Result<(), AdminError> {
+        self.confirm()?;
+        while let Some(directory) = self.directories.pop() {
+            if directory.created {
+                let name =
+                    directory_name(directory.path).map_err(|_| AdminError::CleanupUnconfirmed)?;
+                self.confirm()?;
+                directory.confirm()?;
+                let parent = &self.parent().file;
+                let linked = open_directory(parent, &name)
+                    .and_then(|file| file.metadata())
+                    .map_err(|_| AdminError::CleanupUnconfirmed)?;
+                let held = directory
+                    .file
+                    .metadata()
+                    .map_err(|_| AdminError::CleanupUnconfirmed)?;
+                if linked.dev() != held.dev() || linked.ino() != held.ino() {
+                    return Err(AdminError::CleanupUnconfirmed);
+                }
+                // SAFETY: the held parent owns the fd; name is the proven immediate child
+                // and AT_REMOVEDIR refuses non-directories and nonempty directories.
+                if unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) }
+                    != 0
                 {
                     return Err(AdminError::CleanupUnconfirmed);
                 }
-                self.created.push((path, metadata));
-                Ok(())
             }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                if fs::symlink_metadata(path)?.is_dir() {
-                    Ok(())
-                } else {
-                    Err(AdminError::Security)
-                }
-            }
-            Err(error) => Err(error.into()),
-        }
-    }
-
-    fn confirm_directory(path: &Path, expected: &fs::Metadata) -> Result<(), AdminError> {
-        let observed = fs::symlink_metadata(path).map_err(|_| AdminError::CleanupUnconfirmed)?;
-        if !observed.is_dir()
-            || observed.dev() != expected.dev()
-            || observed.ino() != expected.ino()
-            || observed.uid() != expected.uid()
-            || observed.mode() & 0o077 != 0
-        {
-            return Err(AdminError::CleanupUnconfirmed);
-        }
-        Ok(())
-    }
-
-    fn confirm_created(&self) -> Result<(), AdminError> {
-        self.confirm()?;
-        for (path, metadata) in &self.created {
-            Self::confirm_directory(path, metadata)?;
-        }
-        Ok(())
-    }
-
-    fn reconcile(&self) -> Result<(), AdminError> {
-        for (path, metadata) in self.created.iter().rev() {
-            self.confirm()?;
-            Self::confirm_directory(path, metadata)?;
-            fs::remove_dir(path).map_err(|_| AdminError::CleanupUnconfirmed)?;
         }
         self.confirm()
     }
@@ -143,8 +224,13 @@ impl<'a> EndpointAcquisition<'a> {
     fn confirm(&self) -> Result<(), AdminError> {
         self.owner
             .configuration
-            .verify_integration_custody(self.root)
-            .map_err(|_| AdminError::CleanupUnconfirmed)
+            .verify_integration_custody(self.root.path)
+            .map_err(|_| AdminError::CleanupUnconfirmed)?;
+        self.root.confirm()?;
+        for directory in &self.directories {
+            directory.confirm()?;
+        }
+        Ok(())
     }
 }
 
@@ -187,7 +273,7 @@ impl Administration {
         let bound = (|| {
             acquisition.create_directory(runtime)?;
             acquisition.create_directory(directory)?;
-            acquisition.confirm_created()?;
+            acquisition.confirm()?;
             let endpoint = Endpoint::new(directory)?;
             AdminServer::new(
                 endpoint,
@@ -208,7 +294,7 @@ impl Administration {
                 return Err(error);
             }
         };
-        acquisition.confirm_created()?;
+        acquisition.confirm()?;
         log::info!("[administration] protected listener bound");
         let (shutdown, stop) = watch::channel(false);
         let (result, retirement) = watch::channel(None);
@@ -501,6 +587,7 @@ fn object(value: Value) -> Map<String, Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
     #[test]
     fn endpoint_acquisition_reconciles_only_its_proven_directory_effects() {
@@ -543,5 +630,28 @@ mod tests {
         ));
         assert!(child.is_dir());
         assert!(displaced.is_dir());
+
+        let mut acquisition = EndpointAcquisition::new(&owner, &endpoint).unwrap();
+        acquisition.create_directory(&paths.runtime).unwrap();
+        let moved_runtime = paths.root.join("displaced-runtime");
+        fs::rename(&paths.runtime, &moved_runtime).unwrap();
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&paths.runtime)
+            .unwrap();
+        assert!(matches!(
+            acquisition.create_directory(child),
+            Err(AdminError::CleanupUnconfirmed)
+        ));
+        assert!(!child.exists());
+        assert!(moved_runtime.join("integration-admin").is_dir());
+
+        fs::set_permissions(&paths.runtime, fs::Permissions::from_mode(0o777)).unwrap();
+        let mut acquisition = EndpointAcquisition::new(&owner, &endpoint).unwrap();
+        assert!(matches!(
+            acquisition.create_directory(&paths.runtime),
+            Err(AdminError::Security)
+        ));
+        assert!(!child.exists());
     }
 }

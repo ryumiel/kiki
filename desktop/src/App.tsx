@@ -287,6 +287,7 @@ function NativeConversation({
       bootstrap={bootstrap}
       onBootstrap={onBootstrap}
       eligible={eligible}
+      surfaceVisible={visible}
       connection={connection}
       onConnect={connect}
       retryObservation={nativeStateObservation.retry}

@@ -335,6 +335,8 @@ pub(crate) fn page_load(webview: &Webview, payload: &tauri::webview::PageLoadPay
         url.scheme() == "tauri" && url.host_str() == Some("localhost") && url.port().is_none()
     };
     app.state::<DocumentGate>().advance(dev || protocol, false);
+    #[cfg(not(target_os = "ios"))]
+    crate::frontend_preferences::retire_settings(app);
     schedule_retirement(app.clone());
 }
 
@@ -342,6 +344,8 @@ pub(crate) fn window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
     if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
         let app = window.app_handle();
         app.state::<DocumentGate>().advance(false, true);
+        #[cfg(not(target_os = "ios"))]
+        crate::frontend_preferences::retire_settings(app);
         schedule_retirement(app.clone());
     }
 }

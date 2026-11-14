@@ -5,21 +5,20 @@ use kiki_core::{
 };
 use parking_lot::Mutex;
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, Manager, State, WebviewWindow};
 use uuid::Uuid;
 
 pub(crate) struct FrontendPreferences {
     paths: AppPaths,
     current: Mutex<Selection>,
+    pub(crate) device_selection: tokio::sync::Mutex<()>,
 }
 
-#[derive(Clone, Copy, Default, Serialize)]
-pub(crate) struct Selection {
+#[derive(Clone, Copy, Default)]
+struct Selection {
     selected_target_id: Option<Uuid>,
     revision: u64,
-    available: bool,
     last_view: Option<View>,
-    #[serde(skip)]
     settings_session: Option<Uuid>,
 }
 
@@ -53,7 +52,6 @@ impl FrontendPreferences {
             .map_or_else(Selection::default, |prefs| Selection {
                 selected_target_id: prefs.selected_target_id,
                 revision: 0,
-                available: true,
                 last_view: Some(prefs.presentation.last_view),
                 settings_session: None,
             });
@@ -71,6 +69,7 @@ impl FrontendPreferences {
             Self {
                 paths,
                 current: Mutex::new(current),
+                device_selection: tokio::sync::Mutex::new(()),
             },
             initial,
         )
@@ -78,6 +77,9 @@ impl FrontendPreferences {
 
     pub(crate) fn save_view(&self, view: View) -> Result<(), &'static str> {
         let mut current = self.current.lock();
+        if matches!(view, View::Observation) {
+            current.settings_session = None;
+        }
         let storage = ExclusiveConfigurationRoot::frontend_preferences(&self.paths.root)
             .map_err(|_| "Frontend preferences could not be saved")?;
         let bytes = storage
@@ -126,6 +128,10 @@ impl FrontendPreferences {
         session
     }
 
+    fn retire_settings(&self) {
+        self.current.lock().settings_session = None;
+    }
+
     fn close_settings(&self, session: Uuid) {
         let mut current = self.current.lock();
         if current.settings_session == Some(session) {
@@ -166,7 +172,6 @@ impl FrontendPreferences {
         *current = Selection {
             selected_target_id: Some(target),
             revision,
-            available: true,
             last_view: current.last_view,
             settings_session: if changed {
                 None
@@ -181,9 +186,22 @@ impl FrontendPreferences {
     }
 }
 
+#[derive(Serialize)]
+pub(crate) struct Presentation {
+    last_view: Option<View>,
+}
+
+pub(crate) fn retire_settings(app: &AppHandle) {
+    if let Some(preferences) = app.try_state::<FrontendPreferences>() {
+        preferences.retire_settings();
+    }
+}
+
 #[tauri::command]
-pub(crate) fn get_frontend_selection(state: State<'_, FrontendPreferences>) -> Selection {
-    *state.current.lock()
+pub(crate) fn get_frontend_selection(state: State<'_, FrontendPreferences>) -> Presentation {
+    Presentation {
+        last_view: state.current.lock().last_view,
+    }
 }
 
 #[tauri::command]
@@ -194,9 +212,20 @@ pub(crate) fn save_frontend_view(
     state.save_view(view)
 }
 
+fn require_settings_window(window: &WebviewWindow) -> Result<(), &'static str> {
+    if window.label() != "main" || !window.is_visible().unwrap_or(false) {
+        return Err("Frontend Settings is hidden");
+    }
+    Ok(())
+}
+
 #[tauri::command]
-pub(crate) fn open_frontend_settings(state: State<'_, FrontendPreferences>) -> Uuid {
-    state.open_settings()
+pub(crate) fn open_frontend_settings(
+    state: State<'_, FrontendPreferences>,
+    window: WebviewWindow,
+) -> Result<Uuid, &'static str> {
+    require_settings_window(&window)?;
+    Ok(state.open_settings())
 }
 
 #[tauri::command]
@@ -208,7 +237,9 @@ pub(crate) fn close_frontend_settings(state: State<'_, FrontendPreferences>, ses
 pub(crate) fn select_local_integration_target(
     state: State<'_, FrontendPreferences>,
     session: Uuid,
+    window: WebviewWindow,
 ) -> Result<SelectionResult, &'static str> {
+    require_settings_window(&window)?;
     state.select(session)
 }
 
@@ -307,7 +338,15 @@ mod tests {
         assert_eq!(current.selected_target_id, Some(original));
         assert_eq!(current.revision, 1);
         assert!(preferences.select(first).is_err());
+        let hidden = preferences.open_settings();
+        preferences.save_view(View::Observation).unwrap();
+        assert!(preferences.select(hidden).is_err());
+        let replaced = preferences.open_settings();
+        preferences.retire_settings();
+        assert!(preferences.select(replaced).is_err());
         let reopened = preferences.open_settings();
+        preferences.close_settings(hidden);
+        preferences.close_settings(replaced);
         preferences.close_settings(first);
         assert!(!preferences.select(reopened).unwrap().changed);
         let target = preferences

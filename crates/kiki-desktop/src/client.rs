@@ -788,6 +788,7 @@ pub async fn client_select_device(
     state: State<'_, ClientState>,
     preferences: State<'_, crate::frontend_preferences::FrontendPreferences>,
 ) -> Result<ClientSnapshot, DesktopCommandError> {
+    let _selection = preferences.device_selection.lock().await;
     let snapshot = state.select_attached(kind, name).await?;
     preferences
         .save_devices(

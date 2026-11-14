@@ -13,22 +13,21 @@ Kiki-authored external-system integration notes are indexed from
 
 ## System Overview
 
-### Intended application-role transition
+### Application roles
 
-The approved [application-role decision](../adr/application-roles-and-local-administration.md)
-separates common Frontend presentation, runtime-owning DCS Integration and Rio.
-The [behavior spec](../specs/application-roles-and-lifecycle.md) owns target
-settings/lifecycle/support behavior; [local administration](../ipc/integration-admin.md)
-owns the future adapter and state handoff. The current composition below remains
-implemented: this baseline adds definitions, not new app binaries or a transport.
-Implementing changes update current topology when they land. Core domain/DCS
-adapter ownership and existing headless uses remain intact.
+The [application-role decision](../adr/application-roles-and-local-administration.md)
+separates Frontend presentation, DCS Integration and Rio. The `kiki-frontend`
+entrypoint owns the shared shell and native conversation. The `kiki-integration`
+entrypoint owns the configuration writer, settings repair and flight runtime.
+macOS also exposes the authenticated [local administration](../ipc/integration-admin.md)
+endpoint. The [behavior spec](../specs/application-roles-and-lifecycle.md)
+owns platform support, settings and lifecycle behavior.
 
 The system follows a **domain crates + runtime wrappers** architecture with a separate AI orchestration service:
 
 1. **Domain and API crates** (`kiki-core`, `kiki-dcs`, `kiki-speech`, `kiki-api`) - Authoritative local logic, telemetry/domain adapters, speech grammars, unified state shaping, and contract-bound HTTP/SSE surfaces.
 2. **Platform runtime** (`crates/kiki-runtime/`) - Long-lived supervisor for audio, PTT, speech wiring, DCS/VAICOM ingest, overlay broadcast bootstrap, settings, and bridge services. Compiles without Tauri. Used by both desktop and headless wrappers.
-3. **Wrappers and operator entry points** (`kiki-desktop`, `kiki-headless`, `kiki-tools`) - Tauri desktop shell, client-only iOS entry, headless runtime host, and CLI/ops tools.
+3. **Wrappers and operator entry points** (`kiki-desktop`, `kiki-headless`, `kiki-tools`) - Fixed Tauri Frontend and Integration targets, client-only iOS entry, headless runtime host, and CLI/ops tools.
 4. **Rio** (`rio/`) - Node/TypeScript service handling voice-agent orchestration, AI fallback, and Core IPC.
 
 On Windows, `kiki-runtime` bootstraps a typed overlay broadcast, the desktop app subscribes to it, and `kiki-vr` provides a Send+Sync `VrOverlayHandle` that renders overlay payloads on a dedicated thread. `kiki-vr` translates `kiki-core` overlay contracts into atlas updates via `kiki-vr-compositor` and publishes them to named shared memory for the OpenXR API layer (`openxr-layer/`).
@@ -50,7 +49,7 @@ Selected crates with cross-module architectural significance:
 | `kiki-dcs` | DCS-BIOS, DCS Lua, and VAICOM domain adapters and protocol types | `kiki-core` |
 | `kiki-speech` | Speech actor, grammars, recipient resolution, recognizer orchestration | `kiki-core` |
 | `kiki-runtime` | Runtime supervisor: ingest tasks, audio, PTT, bridge, settings, overlay bootstrap | `kiki-core`, `kiki-dcs`, `kiki-speech`, `kiki-api`, `kiki-vr` (Windows) |
-| `kiki-desktop` (Tauri) | Desktop runtime shell; client-only iOS library entry | Desktop: `kiki-runtime`, `kiki-core`, `kiki-api`, `kiki-dcs`, `kiki-speech`, `kiki-vr` (Windows); iOS: Tauri and shared client codec/worker |
+| `kiki-desktop` (Tauri) | Desktop Frontend and Integration; client-only iOS library entry | Desktop: `kiki-runtime`, `kiki-core`, `kiki-tools`, `kiki-vr` (Windows); iOS: Tauri and shared client codec/worker |
 | `kiki-headless` | Headless binary — full runtime without desktop UI | `kiki-runtime`, `kiki-core` |
 | `kiki-vr` | VR overlay handle, bridge, settings, profiles | `kiki-core`, `kiki-vr-compositor` |
 | `kiki-vr-compositor` | Atlas rendering, zone layout, shared memory | None |

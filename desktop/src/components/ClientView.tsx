@@ -82,6 +82,7 @@ export function ClientView({
   bootstrap,
   onBootstrap,
   eligible,
+  surfaceVisible,
   connection,
   onConnect,
   retryObservation,
@@ -90,6 +91,7 @@ export function ClientView({
   bootstrap: BootstrapSnapshot;
   onBootstrap: (next: BootstrapSnapshot) => void;
   eligible: boolean;
+  surfaceVisible: boolean;
   connection: { pending: boolean; error: string | null };
   onConnect: (
     endpoint: string,
@@ -114,7 +116,13 @@ export function ClientView({
     bootstrap.config_path,
   );
   async function openSettings() {
-    if (settings || settingsOpening.current) return;
+    if (
+      !surfaceVisible ||
+      document.hidden ||
+      settings ||
+      settingsOpening.current
+    )
+      return;
     settingsOpening.current = true;
     try {
       setSettings(
@@ -128,15 +136,35 @@ export function ClientView({
       settingsOpening.current = false;
     }
   }
-  function closeSettings(session: string | null) {
-    if (!session) return;
-    setSettings((current) => (current === session ? null : current));
-    if (frontendPreferences) {
-      void closeFrontendSettings(session).catch((error) =>
-        setSelection(String(error)),
-      );
+  const closeSettings = useCallback(
+    (session: string | null) => {
+      if (!session) return;
+      setSettings((current) => (current === session ? null : current));
+      if (frontendPreferences) {
+        void closeFrontendSettings(session).catch((error) =>
+          setSelection(String(error)),
+        );
+      }
+    },
+    [frontendPreferences],
+  );
+  useEffect(() => {
+    if (!settings) return;
+    const retire = () => closeSettings(settings);
+    const onVisibilityChange = () => {
+      if (document.hidden) retire();
+    };
+    if (!surfaceVisible || document.hidden) {
+      retire();
+      return;
     }
-  }
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("pagehide", retire);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("pagehide", retire);
+    };
+  }, [closeSettings, settings, surfaceVisible]);
   async function selectLocalIntegration(session: string | null) {
     if (!session) return;
     try {

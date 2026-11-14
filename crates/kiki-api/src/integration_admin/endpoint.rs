@@ -73,7 +73,7 @@ fn uid() -> u32 {
     // SAFETY: geteuid has no pointer or lifetime preconditions.
     unsafe { libc::geteuid() }
 }
-fn secure_root(path: &Path) -> Result<File, AdminError> {
+fn secure_directory(path: &Path, private: bool) -> Result<File, AdminError> {
     if !path.is_absolute() {
         return Err(AdminError::Security);
     }
@@ -108,11 +108,15 @@ fn secure_root(path: &Path) -> Result<File, AdminError> {
         saw = true;
     }
     let meta = directory.metadata()?;
-    if !saw || meta.uid() != uid() || meta.mode() & 0o077 != 0 {
+    if !saw || (private && (meta.uid() != uid() || meta.mode() & 0o077 != 0)) {
         return Err(AdminError::Security);
     }
     Ok(directory)
 }
+fn secure_root(path: &Path) -> Result<File, AdminError> {
+    secure_directory(path, true)
+}
+
 /// A separate Integration credential. Debug deliberately never exposes its contents.
 pub struct Credential(String);
 impl Credential {
@@ -162,6 +166,11 @@ pub struct Endpoint {
     path: PathBuf,
 }
 impl Endpoint {
+    /// Hold a protected ancestor before creating an endpoint directory under it.
+    pub fn open_protected_ancestor(path: &Path) -> Result<File, AdminError> {
+        secure_directory(path, false)
+    }
+
     pub fn new(root: &Path) -> Result<Self, AdminError> {
         let path = root.join("integration.sock");
         Self::check_path_length(&path)?;

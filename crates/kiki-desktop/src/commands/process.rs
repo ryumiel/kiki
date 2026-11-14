@@ -15,6 +15,7 @@ pub(crate) fn show_main_window(app: &AppHandle) -> bool {
 
 #[tauri::command]
 pub fn hide_window(app: AppHandle) {
+    crate::frontend_preferences::retire_settings(&app);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
     }
