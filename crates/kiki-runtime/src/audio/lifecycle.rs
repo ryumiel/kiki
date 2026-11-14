@@ -19,6 +19,7 @@ pub(crate) enum AudioAdmission {
 pub(crate) struct DesktopAdmission {
     decision: Mutex<()>,
     open: Arc<AtomicBool>,
+    application: Option<HeadlessAdmission>,
 }
 
 impl Default for DesktopAdmission {
@@ -26,11 +27,29 @@ impl Default for DesktopAdmission {
         Self {
             decision: Mutex::new(()),
             open: Arc::new(AtomicBool::new(true)),
+            application: None,
         }
     }
 }
 
 impl DesktopAdmission {
+    pub(crate) fn new(application: Option<HeadlessAdmission>) -> Self {
+        Self {
+            application,
+            ..Self::default()
+        }
+    }
+
+    fn allow<T>(&self, during_startup: bool, operation: impl FnOnce() -> T) -> Option<T> {
+        if !self.open.load(Ordering::Acquire) {
+            return None;
+        }
+        match &self.application {
+            Some(application) => application.allow_desktop_audio(during_startup, operation),
+            None => Some(operation()),
+        }
+    }
+
     pub(crate) fn close(&self) -> bool {
         let _decision = self.decision.lock();
         self.open.swap(false, Ordering::AcqRel)
@@ -38,7 +57,7 @@ impl DesktopAdmission {
 
     pub(crate) fn publish<T>(&self, operation: impl FnOnce() -> T) -> Option<T> {
         let _decision = self.decision.lock();
-        self.open.load(Ordering::Acquire).then(operation)
+        self.allow(false, operation)
     }
 }
 
@@ -53,14 +72,14 @@ impl AudioAdmission {
     pub(crate) fn allows_work(&self) -> bool {
         match self {
             Self::Headless(owner) => owner.allows_work(),
-            Self::Desktop(owner) => owner.open.load(Ordering::Acquire),
+            Self::Desktop(owner) => owner.allow(false, || ()).is_some(),
         }
     }
 
     pub(crate) fn allows_startup_acquisition(&self) -> bool {
         match self {
             Self::Headless(owner) => owner.allows_startup_acquisition(),
-            Self::Desktop(owner) => owner.open.load(Ordering::Acquire),
+            Self::Desktop(owner) => owner.allow(true, || ()).is_some(),
         }
     }
 
@@ -69,11 +88,9 @@ impl AudioAdmission {
             Self::Headless(owner) => owner.admit_audio_callback(active, during_startup),
             Self::Desktop(owner) => {
                 let _decision = owner.decision.lock();
-                let open = owner.open.load(Ordering::Acquire);
-                if open {
-                    active.store(true, Ordering::Release);
-                }
-                open
+                owner
+                    .allow(during_startup, || active.store(true, Ordering::Release))
+                    .is_some()
             }
         }
     }
@@ -225,13 +242,11 @@ impl DesktopAudioLifecycle {
             let mut bank = self.0.sfx.lock();
             let mut mixer = self.0.mixer.lock();
             self.0.writer.swap_state_with(|current| {
-                let _decision = self.0.gate.decision.lock();
-                if !self.0.gate.open.load(Ordering::Acquire) {
-                    return None;
-                }
-                std::mem::swap(&mut *mixer, &mut candidate);
-                std::mem::swap(&mut *bank, &mut sfx);
-                Some(std::mem::replace(current, writer))
+                self.0.gate.publish(|| {
+                    std::mem::swap(&mut *mixer, &mut candidate);
+                    std::mem::swap(&mut *bank, &mut sfx);
+                    std::mem::replace(current, writer)
+                })
             })
         };
         replacement.cleanup_failed |= !candidate.stop_confirmed();

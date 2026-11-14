@@ -269,7 +269,7 @@ requires operator coordination.
 
 ### Core Runtime
 - `start_core()` — N/A (core auto-starts in setup)
-- `stop_core()` — Signal core shutdown
+- `stop_core()` — Fence and retire the embedded runtime
 - `get_core_health()` → JSON health status
 - `get_core_state()` → Unified world model snapshot
 - `get_connectivity()` -> `ConnectivityChangedPayload` — Current connectivity snapshot
@@ -325,7 +325,7 @@ requires operator coordination.
   - `test_recognition.rs` — recognition-fixture and intent-test commands
   - `session_events.rs` — session event surfaces for the frontend
   - `diagnostics.rs` — frontend error logging command
-- **`wiring.rs`** — `wire_tauri()` adapter that attaches `kiki_runtime::wiring::RuntimeWiring` to Tauri.
+- **`wiring.rs`** — Adapts `DesktopApplication` to Tauri startup, commands, and events.
 - **`ux_events.rs`** — Tauri implementation of the runtime UX event sink.
 - **`overlay_bridge.rs`** — helper for emitting overlay-trigger events to the frontend.
 - **`events.rs`** — ts-rs-derived wire-format payloads for the three domain-scoped Tauri events (`connectivity-changed`, `comms-changed`, `flight-context-changed`) emitted from `wiring.rs` and returned by the matching hydration commands. ts-rs derives are confined to this crate per [ADR-020](../../../docs/adr/contract-source-of-truth.md).

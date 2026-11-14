@@ -1,7 +1,6 @@
 use crate::error::{DesktopCommandError, DesktopErrorCode};
-use crate::AppState;
+use crate::RuntimeState;
 use std::io::{BufRead, BufReader};
-use tauri::State;
 
 /// A single session event returned by `get_session_events`.
 ///
@@ -37,7 +36,7 @@ pub struct SessionEventDto {
 ///   results to a single session file. `None` queries all sessions.
 #[tauri::command]
 pub fn get_session_events(
-    state: State<AppState>,
+    state: RuntimeState,
     filter: Option<String>,
     search: Option<String>,
     offset: u32,

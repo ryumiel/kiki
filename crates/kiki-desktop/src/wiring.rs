@@ -1,12 +1,13 @@
 //! Thin launcher wrapper around `kiki_runtime::wiring::RuntimeWiring`.
 //!
 //! This module provides the Tauri-specific `TauriEventBus` implementation and
-//! the `wire_tauri()` function that connects the platform runtime to Tauri's
+//! the startup adapter that connects the platform runtime to Tauri's
 //! AppHandle for UI event forwarding.
 
 use crate::audio::{AudioLane, SfxBank, SfxId};
 use crate::events::{CommsChangedPayload, ConnectivityChangedPayload, FlightContextChangedPayload};
-use crate::{AppState, PreviewProcess};
+use crate::{AppState, DesktopRuntime};
+use kiki_runtime::application::{DesktopApplication, HeadlessStartup};
 use kiki_runtime::audio::AudioMixer;
 use kiki_runtime::event_bus::{RuntimeEvent, RuntimeEventBus};
 use kiki_runtime::ux_events::UxEventSink;
@@ -100,83 +101,110 @@ impl RuntimeEventBus for TauriEventBus {
     }
 }
 
-// ── wire_tauri ─────────────────────────────────────────────────────
+pub(crate) fn start_application(
+    app: &tauri::AppHandle,
+    configuration: Arc<kiki_runtime::configuration::ConfigurationOwner>,
+    network: kiki_core::config_registry::NetworkConfig,
+) -> DesktopApplication {
+    DesktopApplication::start(
+        configuration,
+        network,
+        Arc::new(crate::ux_events::TauriEventSink(app.clone())),
+        Arc::new(TauriEventBus(app.clone())),
+    )
+}
 
-/// Stage UI_ATTACH — connect platform RuntimeWiring to Tauri's AppHandle.
-///
-/// Delegates subsystem init to `kiki_runtime::wiring::RuntimeWiring` and
-/// adds only the Tauri-specific pieces: event bus, captured-binding forwarding,
-/// heartbeat, startup speech error emission, and AppState registration.
-pub(crate) fn wire_tauri(wiring: RuntimeWiring, app: &mut tauri::App) {
-    // Restore saved PTT bindings + audio volumes
-    wiring.restore_settings();
+pub(crate) fn observe_startup(app: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let runtime = app.state::<DesktopRuntime>();
+        observe_generations(runtime.application.observe_generations(), || {
+            let app = app.clone();
+            async move { observe_generation(&app, app.state::<DesktopRuntime>().inner()).await }
+        })
+        .await;
+    });
+}
 
-    // Wire VR overlay (Windows only)
-    #[cfg(windows)]
-    {
-        let vr = wiring.wire_vr_owned();
-        if app.manage(crate::VrHandleState(Mutex::new(Some(vr)))) {
-            let state = app.state::<crate::VrHandleState>();
-            if let Some(vr) = state.0.lock().as_ref() {
-                vr.activate();
-            };
+async fn observe_generations<F: std::future::Future<Output = ()>>(
+    mut generations: tokio::sync::watch::Receiver<bool>,
+    mut observe: impl FnMut() -> F,
+) {
+    loop {
+        if *generations.borrow_and_update() {
+            break;
+        }
+        let changed = tokio::select! {
+            biased;
+            changed = generations.changed() => changed,
+            () = observe() => generations.changed().await,
+        };
+        if changed.is_err() {
+            break;
         }
     }
+}
 
-    // Build Tauri-specific trait impls
-    let event_sink: Arc<dyn UxEventSink> =
-        Arc::new(crate::ux_events::TauriEventSink(app.handle().clone()));
-    let event_bus: Arc<dyn RuntimeEventBus> = Arc::new(TauriEventBus(app.handle().clone()));
-
-    // Start platform services (PTT loop, joystick, WS connect, event bus consumers)
-    wiring.start_services(event_sink, event_bus);
-
-    // Emit startup speech error if detected
-    if let Some(msg) = wiring.startup_speech_error_for_ui() {
-        emit_startup_speech_error(
-            app,
-            &wiring.overlay_tx,
-            &wiring.sfx_bank,
-            &wiring.audio_mixer,
-            &msg,
-        );
-    }
-
-    // Tauri-specific: forward captured PTT binding notifications
-    {
-        let mut captured_rx = wiring.ptt_handler.subscribe_captured_binding();
-        let app_for_captured = app.handle().clone();
-        tauri::async_runtime::spawn(async move {
-            while let Ok(captured) = captured_rx.recv().await {
-                if let Err(e) = app_for_captured.emit("ptt-binding-captured", &captured) {
-                    log::warn!("[Tauri] Failed to emit ptt-binding-captured event: {e}");
-                }
+async fn observe_generation(app: &tauri::AppHandle, runtime: &DesktopRuntime) {
+    match runtime.application.startup().await {
+        HeadlessStartup::Ready => {
+            let Some(wiring) = runtime.application.wiring() else {
+                return;
+            };
+            log::info!("Desktop runtime ready");
+            if let Some(msg) = wiring.startup_speech_error_for_ui() {
+                emit_startup_speech_error(
+                    app,
+                    &wiring.overlay_tx,
+                    &wiring.sfx_bank,
+                    &wiring.audio_mixer,
+                    &msg,
+                );
             }
-        });
-    }
 
-    // Tauri-specific: core heartbeat (10s interval, shutdown-aware)
-    {
-        const HEARTBEAT_INTERVAL_SECS: u64 = 10;
-        let handle_hb = app.handle().clone();
-        let mut shutdown_rx = wiring.shutdown_tx.subscribe();
-        tauri::async_runtime::spawn(async move {
+            let mut captured_rx = wiring.ptt_handler.subscribe_captured_binding();
+            let mut shutdown_rx = wiring.shutdown_tx.subscribe();
+            if !runtime
+                .application
+                .wiring()
+                .is_some_and(|current| Arc::ptr_eq(&current, &wiring))
+            {
+                return;
+            }
+            drop(wiring);
+            let mut heartbeat = tokio::time::interval_at(
+                tokio::time::Instant::now() + Duration::from_secs(10),
+                Duration::from_secs(10),
+            );
             loop {
                 tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_secs(HEARTBEAT_INTERVAL_SECS)) => {
-                        let _ = handle_hb.emit("core-heartbeat", serde_json::Value::Null);
-                    }
+                    biased;
                     _ = shutdown_rx.recv() => break,
+                    captured = captured_rx.recv() => match captured {
+                        Ok(captured) => { let _ = app.emit("ptt-binding-captured", &captured); }
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    },
+                    _ = heartbeat.tick() => {
+                        let _ = app.emit("core-heartbeat", serde_json::Value::Null);
+                    }
                 }
             }
-        });
+        }
+        HeadlessStartup::Failed(error) => {
+            log::error!("Desktop runtime startup failed: {error}");
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+            }
+        }
+        HeadlessStartup::Retiring => {}
     }
+}
 
-    // Register AppState
-    app.manage(AppState {
+pub(crate) fn command_state(wiring: Arc<RuntimeWiring>) -> AppState {
+    AppState {
+        wiring: wiring.clone(),
         configuration_owner: wiring.configuration_owner.clone(),
         process_manager: wiring.process_manager.clone(),
-        shutdown_tx: wiring.shutdown_tx.clone(),
         audio_capture: wiring.audio_capture.clone(),
         audio_mixer: wiring.audio_mixer.clone(),
         audio_lifecycle: wiring
@@ -196,19 +224,17 @@ pub(crate) fn wire_tauri(wiring: RuntimeWiring, app: &mut tauri::App) {
         test_recognition_operation: tokio::sync::Mutex::new(()),
         workspace_path: wiring.workspace_path.clone(),
         aircraft_ptt_store: wiring.aircraft_ptt_store.clone(),
-    });
-    app.manage(PreviewProcess(Mutex::new(None)));
+    }
 }
 
 fn emit_startup_speech_error(
-    app: &tauri::App,
+    app: &tauri::AppHandle,
     overlay_tx: &broadcast::Sender<kiki_runtime::OverlayPayload>,
     sfx_bank: &Arc<Mutex<SfxBank>>,
     audio_mixer: &Arc<Mutex<AudioMixer>>,
     msg: &str,
 ) {
-    let event_sink: Arc<dyn UxEventSink> =
-        Arc::new(crate::ux_events::TauriEventSink(app.handle().clone()));
+    let event_sink: Arc<dyn UxEventSink> = Arc::new(crate::ux_events::TauriEventSink(app.clone()));
     event_sink.emit_overlay(msg, Some(10_000));
 
     let _ = overlay_tx.send(kiki_runtime::OverlayPayload::Subtitle {
@@ -226,6 +252,36 @@ fn emit_startup_speech_error(
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn observers_attach_after_failed_startup_and_stop_on_quit() {
+        let (generation, changes) = tokio::sync::watch::channel(false);
+        let (attempt, mut observations) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(async move {
+            let mut count = 0;
+            super::observe_generations(changes, move || {
+                count += 1;
+                let observed = count;
+                let attempt = attempt.clone();
+                async move {
+                    attempt.send(observed).unwrap();
+                    if observed > 1 {
+                        std::future::pending::<()>().await;
+                    }
+                }
+            })
+            .await;
+        });
+        tokio::time::timeout(Duration::from_secs(3), async {
+            assert_eq!(observations.recv().await, Some(1));
+            generation.send_modify(|_| {});
+            assert_eq!(observations.recv().await, Some(2));
+            generation.send_replace(true);
+            task.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
 
     #[tokio::test]
     async fn heartbeat_emits_and_stops_on_shutdown() {

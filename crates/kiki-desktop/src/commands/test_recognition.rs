@@ -1,11 +1,11 @@
 use crate::error::{DesktopCommandError, DesktopErrorCode};
-use crate::AppState;
+use crate::RuntimeState;
 use crate::SessionOwner;
 use kiki_runtime::audio::AudioSource;
 use kiki_runtime::{CallabilityEntry, IntentEntry, RecipientClass, RecognitionResult};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter};
 use tokio::sync::{Mutex, MutexGuard};
 
 #[derive(serde::Serialize, Clone)]
@@ -17,18 +17,18 @@ pub struct TestRecognitionResult {
 }
 
 #[tauri::command]
-pub fn list_recipient_classes(state: State<AppState>) -> Vec<RecipientClass> {
+pub fn list_recipient_classes(state: RuntimeState) -> Vec<RecipientClass> {
     state.intent_catalog.loaded_classes()
 }
 
 #[tauri::command]
-pub fn list_intents_for_class(state: State<AppState>, class: RecipientClass) -> Vec<IntentEntry> {
+pub fn list_intents_for_class(state: RuntimeState, class: RecipientClass) -> Vec<IntentEntry> {
     state.intent_catalog.intents_for_class(class).to_vec()
 }
 
 #[tauri::command]
 pub async fn list_capabilities(
-    state: State<'_, AppState>,
+    state: RuntimeState,
     class: Option<RecipientClass>,
 ) -> Result<Vec<CallabilityEntry>, DesktopCommandError> {
     let validation_ctx = {
@@ -42,7 +42,7 @@ pub async fn list_capabilities(
 
 #[tauri::command]
 pub async fn start_test_recognition(
-    state: State<'_, AppState>,
+    state: RuntimeState,
     app: AppHandle,
     class: RecipientClass,
 ) -> Result<(), DesktopCommandError> {
@@ -211,7 +211,7 @@ async fn await_current_capture<'a, T>(
 
 #[tauri::command]
 pub async fn stop_test_recognition(
-    state: State<'_, AppState>,
+    state: RuntimeState,
 ) -> Result<TestRecognitionResult, DesktopCommandError> {
     let _operation = state.test_recognition_operation.lock().await;
     let class = {
@@ -302,7 +302,7 @@ pub(crate) struct WavFixture {
 /// Scans `test-data/speech-fixtures/` for files whose stem starts with the
 /// lowercase class prefix (e.g. "atc_" for ATC).
 #[tauri::command]
-pub fn list_wav_fixtures(state: State<AppState>, class: RecipientClass) -> Vec<WavFixture> {
+pub fn list_wav_fixtures(state: RuntimeState, class: RecipientClass) -> Vec<WavFixture> {
     let fixtures_dir = state
         .workspace_path
         .join("test-data")
@@ -346,7 +346,7 @@ pub fn list_wav_fixtures(state: State<AppState>, class: RecipientClass) -> Vec<W
 /// and returns the recognition result synchronously (no microphone needed).
 #[tauri::command]
 pub async fn test_recognition_with_wav(
-    state: State<'_, AppState>,
+    state: RuntimeState,
     class: RecipientClass,
     fixture_name: String,
 ) -> Result<TestRecognitionResult, DesktopCommandError> {

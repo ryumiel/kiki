@@ -83,7 +83,11 @@ async fn run_normal() -> anyhow::Result<RunOutcome> {
         startup = application.startup() => match startup {
             HeadlessStartup::Ready if application.ready() => {
                 log::info!("Headless mode ready. Press Ctrl+C to stop.");
-                stop.await.map_err(anyhow::Error::from)
+                tokio::select! {
+                    signal = stop.as_mut() => signal.map_err(anyhow::Error::from),
+                    failure = application.runtime_failure() => failure
+                        .map_or(Ok(()), |error| Err(anyhow::Error::new(error))),
+                }
             }
             HeadlessStartup::Ready => Err(anyhow::anyhow!("Critical Core listener unavailable")),
             HeadlessStartup::Failed(error) => Err(anyhow::Error::new(error)),

@@ -1,7 +1,4 @@
 #[cfg(not(target_os = "ios"))]
-use std::io;
-
-#[cfg(not(target_os = "ios"))]
 use kiki_runtime::{RuntimeError, WiringError};
 use serde::Serialize;
 use ts_rs::TS;
@@ -206,42 +203,6 @@ impl From<WiringError> for DesktopCommandError {
 }
 
 #[cfg(not(target_os = "ios"))]
-#[derive(Debug, thiserror::Error)]
-pub enum DesktopBootstrapError {
-    #[error("{host}:{port} already in use. Is another instance running?")]
-    PortInUse { host: String, port: u16 },
-
-    #[error("{host}:{port} unavailable")]
-    PortUnavailable {
-        host: String,
-        port: u16,
-        source: io::Error,
-    },
-
-    #[error("{0}")]
-    Wiring(#[from] WiringError),
-}
-
-#[cfg(not(target_os = "ios"))]
-impl From<DesktopBootstrapError> for io::Error {
-    fn from(error: DesktopBootstrapError) -> Self {
-        match error {
-            error @ DesktopBootstrapError::PortInUse { .. } => {
-                io::Error::new(io::ErrorKind::AddrInUse, error)
-            }
-            DesktopBootstrapError::PortUnavailable { host, port, source } => {
-                let kind = source.kind();
-                io::Error::new(
-                    kind,
-                    DesktopBootstrapError::PortUnavailable { host, port, source },
-                )
-            }
-            error @ DesktopBootstrapError::Wiring(_) => io::Error::other(error),
-        }
-    }
-}
-
-#[cfg(not(target_os = "ios"))]
 fn process_error_code(error: &kiki_runtime::ProcessError) -> DesktopErrorCode {
     use kiki_runtime::ProcessError;
     match error {
@@ -389,31 +350,6 @@ mod tests {
         assert_eq!(obj["kind"], "runtime");
         assert_eq!(obj["code"], "rio_already_running");
         assert_eq!(obj["message"], "rio already running");
-    }
-
-    #[test]
-    fn bootstrap_error_to_io_error_preserves_kind_and_message() {
-        let addr_in_use = io::Error::from(DesktopBootstrapError::PortInUse {
-            host: "0.0.0.0".to_string(),
-            port: 7200,
-        });
-        assert_eq!(addr_in_use.kind(), io::ErrorKind::AddrInUse);
-        let msg = addr_in_use.to_string();
-        assert!(msg.contains("Is another instance running?"));
-        // The host is part of the message — otherwise an operator who set
-        // a non-loopback `CORE_BIND_ADDR` could not tell which address
-        // failed preflight.
-        assert!(msg.contains("0.0.0.0:7200"));
-
-        let unavailable = io::Error::from(DesktopBootstrapError::PortUnavailable {
-            host: "192.168.1.50".to_string(),
-            port: 7201,
-            source: io::Error::new(io::ErrorKind::PermissionDenied, "permission denied"),
-        });
-        assert_eq!(unavailable.kind(), io::ErrorKind::PermissionDenied);
-        let msg = unavailable.to_string();
-        assert!(msg.contains("192.168.1.50:7201"));
-        assert!(msg.contains("unavailable"));
     }
 
     #[test]

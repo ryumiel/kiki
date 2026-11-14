@@ -192,10 +192,14 @@ children, then exits. It does not kill externally launched Rio or undo already
 dispatched Core actions. There is one explicit Rio supervisor; neither app adopts
 another owner's service implicitly.
 
-Partial startup publishes failed/unavailable services and releases allocations
-from failed initialization. A safe degraded settings shell may remain while
-runtime is unavailable. Unsafe storage/endpoint ownership aborts before dependent
-startup. Shutdown failure is visible and cannot be reported as graceful success.
+Normal runtime launch publishes Ready only after binding the HTTP and Core
+control listeners and checking critical Core availability at the same lifecycle
+decision that fences retirement. Startup failure publishes an unavailable
+runtime and retires the resources already acquired. The configuration owner
+remains available for repair. An explicit application restart may acquire a new
+runtime after confirmed flight retirement, while application Quit permanently
+closes restart admission. Unsafe storage or endpoint ownership aborts before
+dependent startup. Shutdown failure remains visible.
 
 ### APP-05 — Temporary settings actions
 

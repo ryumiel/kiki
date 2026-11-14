@@ -79,6 +79,7 @@ struct UnixGroup {
 pub struct ProcessManager {
     operation: Mutex<()>,
     retiring: Mutex<bool>,
+    application: Option<crate::application::HeadlessAdmission>,
     #[cfg(test)]
     before_spawn: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     #[cfg(all(unix, test))]
@@ -170,6 +171,7 @@ impl ProcessManager {
         Ok(Self {
             operation: Mutex::new(()),
             retiring: Mutex::new(false),
+            application: None,
             #[cfg(test)]
             before_spawn: Mutex::new(None),
             #[cfg(all(unix, test))]
@@ -213,6 +215,22 @@ impl ProcessManager {
         Ok(())
     }
 
+    pub(crate) fn set_application_admission(
+        &mut self,
+        admission: crate::application::HeadlessAdmission,
+    ) {
+        self.application = Some(admission);
+    }
+
+    // The caller holds Rio's retirement lock. Hold the application decision
+    // through the short operation that can release or publish the child.
+    fn with_launch_admission<T>(&self, effect: impl FnOnce() -> T) -> Option<T> {
+        match &self.application {
+            Some(application) => application.with_ready(effect),
+            None => Some(effect()),
+        }
+    }
+
     pub fn start_rio(&self) -> Result<(), RuntimeError> {
         let _operation = self.operation.try_lock().map_err(|error| match error {
             std::sync::TryLockError::WouldBlock => ProcessError::RioAlreadyRunning,
@@ -220,7 +238,7 @@ impl ProcessManager {
                 ProcessError::ProcessLockPoisoned("Rio operation")
             }
         })?;
-        if self.is_retiring() {
+        if self.is_retiring() || self.with_launch_admission(|| ()).is_none() {
             return Err(Self::retiring_error());
         }
         {
@@ -413,7 +431,8 @@ impl ProcessManager {
                 if *retiring {
                     return Err(std::io::Error::from_raw_os_error(nix::libc::ECANCELED));
                 }
-                parent.write_all(&[1])
+                self.with_launch_admission(|| parent.write_all(&[1]))
+                    .unwrap_or_else(|| Err(std::io::Error::from_raw_os_error(nix::libc::ECANCELED)))
             });
             #[cfg(test)]
             if let Some(hook) = self.after_permission_sent.lock().unwrap().take() {
@@ -481,11 +500,17 @@ impl ProcessManager {
         if *retiring {
             return Err(Self::retiring_error());
         }
-        #[cfg(windows)]
-        child.resume().map_err(|error| {
-            ProcessError::ProcessJobObject(format!("failed to resume contained Rio child: {error}"))
-        })?;
-        self.set_cleanup_state(ProcessState::Running);
+        self.with_launch_admission(|| -> Result<(), RuntimeError> {
+            #[cfg(windows)]
+            child.resume().map_err(|error| {
+                ProcessError::ProcessJobObject(format!(
+                    "failed to resume contained Rio child: {error}"
+                ))
+            })?;
+            self.set_cleanup_state(ProcessState::Running);
+            Ok(())
+        })
+        .ok_or_else(Self::retiring_error)??;
         drop(retiring);
         log::info!("[Supervisor] Started Rio with PID {pid}");
         Ok(())

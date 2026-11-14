@@ -1409,7 +1409,11 @@ impl CoreRuntime {
         let control_admission = admission.clone();
         let ws_token = ipc_token.clone();
         let ws_network = network.clone();
+        let control_guard = control_admission
+            .as_ref()
+            .map(HeadlessAdmission::critical_listener);
         let control = tokio::spawn(async move {
+            let _guard = control_guard;
             if let Some(listener) = control_listener {
                 if let Some(mut admission) = control_admission {
                     if !admission.wait_until_ready().await {
@@ -1455,7 +1459,9 @@ impl CoreRuntime {
         let http_rio_connected = rio_connected.clone();
         let http_shutdown = shutdown_rx.resubscribe();
         let http_token = ipc_token.clone();
+        let http_guard = admission.as_ref().map(HeadlessAdmission::critical_listener);
         let http = tokio::spawn(async move {
+            let _guard = http_guard;
             if let Some(listener) = http_listener {
                 if let Some(mut admission) = admission {
                     if !admission.wait_until_ready().await {

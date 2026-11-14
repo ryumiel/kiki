@@ -12,61 +12,18 @@ holds no socket or media authority. End, mode change and quit signal local
 media revocation before remote cleanup; the worker retains bounded shutdown
 ownership and reports cleanup failures through recovery state.
 
-The local-runtime branch remains:
+The local-runtime branch resolves one `NetworkConfig` and retains the
+configuration owner during Tauri setup. `DesktopApplication::start` schedules
+runtime acquisition on Tokio and passes the desktop UX and event adapters to
+the shared lifecycle. The blocking acquisition worker builds the Runtime wiring
+and returns the startup outcome to the lifecycle owner.
 
-```text
-main()
-    ↓ (resolves NetworkConfig via kiki_core::bootstrap::resolve_network_config)
-kiki_runtime::wiring::RuntimeWiring::new(rt, network)
-    ├─ constructs reusable runtime subsystems
-    ├─ starts CoreRuntime and shared world-model state
-    └─ returns handles for desktop attachment
-
-crate::wiring::wire_tauri(app)
-    ├─ restore settings
-    ├─ optionally wire VR (Windows)
-    ├─ attach Tauri UX sink + event bus
-    ├─ start runtime services
-    ├─ forward captured-binding notifications and heartbeat events
-    └─ register AppState / PreviewProcess for Tauri commands
-
-Tauri commands
-    ├─ call runtime-backed services through AppState
-    ├─ expose desktop-only helpers (env editing, preview launch, window/tray actions)
-    └─ surface runtime state to the frontend
-```
-
-## RuntimeWiring Initialization Dependency Graph
-
-`RuntimeWiring::new` constructs every subsystem in a specific order (~200 lines).
-This is inherent complexity — many subsystems, many Arc clones — but the
-constructor runs exactly once at startup.
-
-The full stage dependency DAG and ordering invariants are documented in the
-`RuntimeWiring::new` doc comment in [`wiring.rs`](wiring.rs). That is the
-single source of truth — consult it when modifying initialization order.
-
-## Runtime Wiring Stages (Canonical)
-
-Source of truth for canonical stage labels: `wiring.rs`.
-
-| Stage Label | Owner Boundary |
-|---|---|
-| Stage BOOTSTRAP — Runtime Bootstrap | `RuntimeWiring::new` |
-| Stage CONTEXT — Workspace and Model Context | `RuntimeWiring::new` |
-| Stage SERVICES — Independent Device and Process Services | `RuntimeWiring::new` |
-| Stage SPEECH_PIPELINE — Speech Recognition Pipeline | `RuntimeWiring::new` |
-| Stage SPEECH_HEALTH — Speech Health Gate | `RuntimeWiring::new` |
-| Stage INTEGRATION — Cross-Service Integration | `RuntimeWiring::new` |
-
-**Design choice:** The dependency graph is documented via phase comments and a
-doc-comment DAG rather than a builder pattern. A builder would add indirection
-and an "uninitialized" intermediate state for what is a linear, run-once
-construction path. The real need is clarity, not abstraction.
-
-`wire_tauri()` is a desktop adapter layered on top of the canonical runtime
-stages above; it is intentionally not part of the runtime crate's canonical
-stage table.
+Tauri flight commands borrow the current ready generation through
+`RuntimeState`. Configuration commands use the retained configuration owner
+while startup is pending or has failed. Desktop-only preview and window helpers
+remain in Tauri. The desktop adapter forwards captured bindings and heartbeat
+events from the ready runtime. [Runtime architecture](../../kiki-runtime/architecture.md)
+owns the shared wiring stages.
 
 ## Key Design Decisions
 
@@ -239,7 +196,7 @@ if should_connect {
 
 | Thread/Task                              | Purpose                                 | Sync Primitives                                    |
 |------------------------------------------|-----------------------------------------|----------------------------------------------------|
-| Main thread (Tauri setup)                | App init, `RuntimeWiring::new` + `wire_tauri()` | Tokio runtime enter guard                   |
+| Main thread (Tauri setup)                | Register `DesktopApplication` and Tauri adapters | Tokio runtime enter guard                   |
 | PTT event loop (async task)              | PTT press/release orchestration         | TokioMutex<BridgeClient>, RwLock<WorldModel>, parking_lot::Mutex<SessionOwner> |
 | Bridge writer (async task)               | Exclusive WebSocket write half          | mpsc channels                                      |
 | Audio capture drain (dedicated thread)   | Resamples + distributes chunks (24kHz/16kHz) | parking_lot::Mutex, ring buffer                |
