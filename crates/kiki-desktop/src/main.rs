@@ -69,7 +69,7 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Manager, RunEvent,
 };
-use tokio::sync::{broadcast, Mutex as TokioMutex, RwLock};
+use tokio::sync::{Mutex as TokioMutex, RwLock};
 
 pub(crate) use kiki_runtime::SessionOwner;
 
@@ -77,7 +77,6 @@ pub(crate) struct AppState {
     wiring: Arc<kiki_runtime::wiring::RuntimeWiring>,
     pub(crate) configuration_owner: Arc<kiki_runtime::configuration::ConfigurationOwner>,
     pub(crate) process_manager: Arc<ProcessManager>,
-    pub(crate) shutdown_tx: broadcast::Sender<()>,
     pub(crate) audio_capture: Arc<AudioCapture>,
     pub(crate) audio_mixer: Arc<Mutex<AudioMixer>>,
     pub(crate) audio_lifecycle: DesktopAudioLifecycle,
@@ -666,17 +665,6 @@ fn desktop_context() -> tauri::Context<tauri::Wry> {
 
     #[cfg(not(all(debug_assertions, windows)))]
     context
-}
-
-#[allow(dead_code)]
-fn coordinate_shutdown(app: &AppHandle) {
-    if let Some(state) = app.try_state::<AppState>() {
-        let _ = state.shutdown_tx.send(());
-        let _ = state.process_manager.stop_rio();
-    }
-    if let Some(client) = app.try_state::<client::ClientState>() {
-        client.end();
-    }
 }
 
 fn close_rio_client(app: &AppHandle) {

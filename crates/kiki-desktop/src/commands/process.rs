@@ -27,13 +27,16 @@ pub fn start_core() -> Result<(), DesktopCommandError> {
 }
 
 #[tauri::command]
-pub fn stop_core(state: RuntimeState) -> Result<(), DesktopCommandError> {
-    state.shutdown_tx.send(()).map(|_| ()).map_err(|error| {
+pub fn stop_core(app: AppHandle) -> Result<(), DesktopCommandError> {
+    let state = app.try_state::<crate::DesktopRuntime>().ok_or_else(|| {
         DesktopCommandError::state(
-            DesktopErrorCode::CoreShutdownSignal,
-            format!("Failed to signal core shutdown: {}", error),
+            DesktopErrorCode::CommandUnavailable,
+            "Local runtime is unavailable",
         )
-    })
+    })?;
+    state.application.stop_runtime();
+    state.commands.lock().take();
+    Ok(())
 }
 
 #[tauri::command]

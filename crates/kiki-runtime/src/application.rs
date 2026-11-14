@@ -314,7 +314,7 @@ impl Application {
         let mut current = self.current.lock();
         {
             let state = current.state.borrow();
-            if state.quit_at.is_some() {
+            if *self.generation.borrow() {
                 return Err(RuntimeRestartError::Quitting);
             }
             if state.retirement != Some(HeadlessRetirement::Complete) {
@@ -436,6 +436,12 @@ impl DesktopApplication {
 
     pub fn quit(&self) -> QuitObservation {
         self.0.quit()
+    }
+
+    /// Close admission for the current runtime and begin its retirement.
+    /// The application can restart after that retirement is confirmed.
+    pub fn stop_runtime(&self) {
+        request_quit(&self.0.current.lock(), QUIT_WAIT);
     }
 
     /// Subscribe to replacement attempts and application Quit. Each update
@@ -1087,12 +1093,27 @@ mod tests {
                 .unwrap()
                 .unwrap();
                 assert!(response.starts_with("HTTP/1.1 200"));
+                if desktop {
+                    let application = DesktopApplication(application);
+                    application.stop_runtime();
+                    assert!(!application.ready());
+                    assert!(application.wiring().is_none());
+                    let mut state = application.0.current.lock().state.subscribe();
+                    state.wait_for(|state| state.retirement.is_some()).await.unwrap();
+                    assert!(TcpListener::bind(addr).await.is_ok());
+                    application.restart().unwrap();
+                    assert!(matches!(application.startup().await, HeadlessStartup::Ready));
+                    let quit = application.quit();
+                    assert_eq!(application.restart(), Err(RuntimeRestartError::Quitting));
+                    assert_eq!(quit.wait().await, HeadlessRetirement::Complete);
+                    return;
+                }
                 let quit = application.quit();
                 assert_eq!(application.restart(), Err(RuntimeRestartError::Quitting));
                 assert_eq!(quit.wait().await, HeadlessRetirement::Complete);
                 assert!(TcpListener::bind(addr).await.is_ok());
                 };
-                tokio::time::timeout(Duration::from_secs(20), restart_and_retire)
+                tokio::time::timeout(Duration::from_secs(45), restart_and_retire)
                     .await
                     .expect("launcher restart and retirement deadline");
             });

@@ -205,7 +205,6 @@ pub(crate) fn command_state(wiring: Arc<RuntimeWiring>) -> AppState {
         wiring: wiring.clone(),
         configuration_owner: wiring.configuration_owner.clone(),
         process_manager: wiring.process_manager.clone(),
-        shutdown_tx: wiring.shutdown_tx.clone(),
         audio_capture: wiring.audio_capture.clone(),
         audio_mixer: wiring.audio_mixer.clone(),
         audio_lifecycle: wiring

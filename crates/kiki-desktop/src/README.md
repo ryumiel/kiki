@@ -269,7 +269,7 @@ requires operator coordination.
 
 ### Core Runtime
 - `start_core()` — N/A (core auto-starts in setup)
-- `stop_core()` — Signal core shutdown
+- `stop_core()` — Fence and retire the embedded runtime
 - `get_core_health()` → JSON health status
 - `get_core_state()` → Unified world model snapshot
 - `get_connectivity()` -> `ConnectivityChangedPayload` — Current connectivity snapshot
