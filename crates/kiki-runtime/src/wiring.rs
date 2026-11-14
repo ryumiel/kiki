@@ -1018,7 +1018,6 @@ impl RuntimeWiring {
             bootstrap.network,
             #[cfg(feature = "audio-hardware")]
             &rt,
-            #[cfg(feature = "audio-hardware")]
             resources,
             #[cfg(feature = "audio-hardware")]
             |admission, cleanup_failed| {
@@ -1246,7 +1245,7 @@ impl RuntimeWiring {
         workspace_path: &Path,
         network: NetworkConfig,
         #[cfg(feature = "audio-hardware")] rt: &tokio::runtime::Handle,
-        #[cfg(feature = "audio-hardware")] resources: &mut HeadlessResources,
+        resources: &mut HeadlessResources,
         #[cfg(feature = "audio-hardware")] acquire_mixer: impl FnOnce(
             Option<&AudioAdmission>,
             &mut bool,
