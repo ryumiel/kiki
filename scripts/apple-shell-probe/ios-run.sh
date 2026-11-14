@@ -39,7 +39,7 @@ rg -q '"type":"hello"' "$r/host.log"
 eval_webview start "(()=>{const button=[...document.querySelectorAll('ion-button')].find(e=>e.textContent.trim()==='Start');if(button&&!button.disabled)button.click();})();true"
 probe="(()=>{const owner=Object.getOwnPropertyDescriptor(window,'__KIKI_NATIVE_STATE_DOCUMENT_ID__').get.owner;const s=owner.projection.getState().envelope?.snapshot;document.title=JSON.stringify({visible:document.visibilityState,status:document.querySelector('.client-status')?.textContent,ready:s?.service_ready,active:s?.operation_active,ptt:s?.ptt_pressed});})();true"
 eval_webview before "$probe"
-rg 'Session active' "$r/before-value.log"
+jq -e '.visible == "visible" and .ready == true and .active == true and .ptt == false' "$r/before-title.txt"
 cp "$r/host.log" "$r/before-host.log"
 xcrun simctl launch "$sid" com.apple.Preferences >"$r/background.log"
 sleep 3
@@ -47,7 +47,7 @@ xcrun simctl launch "$sid" com.kiki.desktop >"$r/resume.log"
 test "$(awk '{print $2}' "$r/resume.log")" = "$pid"
 sleep 3
 eval_webview after "$probe"
-rg 'Disconnected' "$r/after-value.log"
+jq -e '.visible == "visible" and .ready == false and .active == false and .ptt == false' "$r/after-title.txt"
 cp "$r/host.log" "$r/after-host.log"
 counts() {
   jq -Rsc '[

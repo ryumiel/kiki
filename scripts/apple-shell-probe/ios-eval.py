@@ -11,3 +11,10 @@ script.write_text(template[:start] + '@' + json.dumps(js, ensure_ascii=False) + 
 for action, path in [('write', script), ('value', value)]:
     with (root / f'{label}-{action}.log').open('w') as out:
         subprocess.run(['xcrun', 'lldb', '-b', '-p', pid, '-s', str(path)], stdout=out, stderr=subprocess.STDOUT, check=True, timeout=20)
+
+with (root / f"{label}-value.log").open() as log:
+    for line in log:
+        if "(NSString *)" in line or "(__NSCFString *)" in line:
+            value = json.loads(line[line.index('"'):].strip())
+            (root / f"{label}-title.txt").write_text(value)
+            break
