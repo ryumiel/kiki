@@ -806,8 +806,10 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
                     ));
                     #[cfg(not(target_os = "macos"))]
                     {
-                        let _ = (initial.input, initial.output);
-                        app.manage(client::ClientState::unavailable(client_endpoint.clone()));
+                        let _ = (initial.loaded, initial.input, initial.output);
+                        app.manage(client::ClientState::unavailable(
+                            client_endpoint.display().to_string(),
+                        ));
                     }
                 }
                 if let Some(window) = app.get_webview_window("main") {

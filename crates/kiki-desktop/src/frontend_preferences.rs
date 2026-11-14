@@ -1,17 +1,18 @@
 use kiki_core::{
     configuration_storage::ExclusiveConfigurationRoot,
-    frontend_preferences::{decode, View},
+    frontend_preferences::{decode, Preferences, View},
     paths::AppPaths,
 };
 use parking_lot::Mutex;
 use serde::Serialize;
+use std::sync::Arc;
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 use uuid::Uuid;
 
 pub(crate) struct FrontendPreferences {
     paths: AppPaths,
     current: Mutex<Selection>,
-    pub(crate) device_selection: tokio::sync::Mutex<()>,
+    pub(crate) device_selection: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -37,16 +38,16 @@ pub(crate) struct SelectionResult {
     changed: bool,
 }
 
+#[derive(Default)]
 pub(crate) struct InitialPreferences {
+    pub(crate) loaded: bool,
     pub(crate) input: Option<String>,
     pub(crate) output: Option<String>,
 }
 
 impl FrontendPreferences {
     pub(crate) fn load(paths: AppPaths) -> (Self, InitialPreferences) {
-        let preferences = ExclusiveConfigurationRoot::read_frontend_preferences(&paths.root)
-            .ok()
-            .and_then(|bytes| decode(bytes.as_deref()).ok());
+        let preferences = Self::read_preferences(&paths);
         let current = preferences
             .as_ref()
             .map_or_else(Selection::default, |prefs| Selection {
@@ -55,23 +56,35 @@ impl FrontendPreferences {
                 last_view: Some(prefs.presentation.last_view),
                 settings_session: None,
             });
-        let initial = preferences.map_or(
-            InitialPreferences {
-                input: None,
-                output: None,
-            },
-            |prefs| InitialPreferences {
-                input: prefs.input_device,
-                output: prefs.output_device,
-            },
-        );
+        let initial = Self::initial_devices(preferences);
         (
             Self {
                 paths,
                 current: Mutex::new(current),
-                device_selection: tokio::sync::Mutex::new(()),
+                device_selection: Arc::new(tokio::sync::Mutex::new(())),
             },
             initial,
+        )
+    }
+
+    fn read_preferences(paths: &AppPaths) -> Option<Preferences> {
+        let bytes = ExclusiveConfigurationRoot::read_frontend_preferences(&paths.root).ok()??;
+        decode(Some(&bytes)).ok()
+    }
+
+    fn initial_devices(preferences: Option<Preferences>) -> InitialPreferences {
+        preferences.map_or_else(InitialPreferences::default, |prefs| InitialPreferences {
+            loaded: true,
+            input: prefs.input_device,
+            output: prefs.output_device,
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn connect_preferences(&self) -> (std::path::PathBuf, InitialPreferences) {
+        (
+            crate::client::endpoint(&self.paths.root),
+            Self::initial_devices(Self::read_preferences(&self.paths)),
         )
     }
 
@@ -96,29 +109,28 @@ impl FrontendPreferences {
         Ok(())
     }
 
-    pub(crate) fn save_devices(
+    pub(crate) fn save_device(
         &self,
-        input: Option<String>,
-        output: Option<String>,
+        input: bool,
+        selected: Option<String>,
     ) -> Result<(), &'static str> {
         let _current = self.current.lock();
-        let unavailable = |_| "Frontend preferences could not be saved";
+        let unavailable = "Frontend preferences could not be saved";
         let storage = ExclusiveConfigurationRoot::frontend_preferences(&self.paths.root)
-            .map_err(unavailable)?;
-        let bytes = storage.read().map_err(unavailable)?;
+            .map_err(|_| unavailable)?;
+        let bytes = storage.read().map_err(|_| unavailable)?;
         let mut preferences = decode(bytes.as_deref())?;
-        if (
-            preferences.input_device.as_ref(),
-            preferences.output_device.as_ref(),
-        ) == (input.as_ref(), output.as_ref())
-        {
+        let device = if input {
+            &mut preferences.input_device
+        } else {
+            &mut preferences.output_device
+        };
+        if *device == selected {
             return Ok(());
         }
-        preferences.input_device = input;
-        preferences.output_device = output;
-        let bytes = serde_json::to_vec_pretty(&preferences)
-            .map_err(|_| "Frontend preferences could not be saved")?;
-        storage.replace(&bytes).map_err(unavailable)
+        *device = selected;
+        let bytes = serde_json::to_vec_pretty(&preferences).map_err(|_| unavailable)?;
+        storage.replace(&bytes).map_err(|_| unavailable)
     }
 
     fn open_settings(&self) -> Uuid {
@@ -326,6 +338,22 @@ mod tests {
         let (preferences, _) = FrontendPreferences::load(paths.clone());
         assert!(preferences.current.lock().selected_target_id.is_none());
         assert!(!paths.config.exists());
+        let (_, first_run) = preferences.connect_preferences();
+        assert!(!first_run.loaded);
+        preferences
+            .save_device(true, Some("input-b".into()))
+            .unwrap();
+        preferences
+            .save_device(false, Some("output-b".into()))
+            .unwrap();
+        preferences
+            .save_device(true, Some("input-c".into()))
+            .unwrap();
+        let (_, saved) = preferences.connect_preferences();
+        assert!(saved.loaded);
+        assert_eq!(saved.input.as_deref(), Some("input-c"));
+        assert_eq!(saved.output.as_deref(), Some("output-b"));
+
         let integration = admit(&paths).await;
         let endpoint = paths.integration_admin_endpoint();
         let original_credential = credential(&paths);

@@ -33,6 +33,11 @@ explains the Rust/Swift ownership and focused test commands.
 
 ## Rio client mode
 
+On macOS, a Frontend with no readable preferences waits for **Connect /
+Recover** before preparing native conversation media. The product's local Rio
+socket and a configured numeric TCP endpoint both support explicit connection.
+Connect / Recover reapplies the saved device choices that are still available.
+
 The client displays the conversation mode bound by Rio through the
 [native-client contract](../docs/ipc/native-client.md). General and Training display Core
 actions as not applicable and hides DCS observed-action feedback; DCS retains
