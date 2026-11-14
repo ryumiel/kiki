@@ -48,7 +48,7 @@ mod wiring;
 use audio::{AudioCapture, AudioMixer};
 use bootstrap::{BootstrapState, DeploymentMode};
 use bridge::stream::BridgeClient;
-use error::DesktopBootstrapError;
+use kiki_runtime::application::{DesktopApplication, HeadlessRetirement};
 use kiki_runtime::audio::DesktopAudioLifecycle;
 use kiki_runtime::ptt::AircraftPttStore;
 use kiki_runtime::runtime::CoreRuntime;
@@ -58,6 +58,7 @@ use kiki_runtime::WorldModel;
 use parking_lot::Mutex;
 use ptt::{PttBinding, PttHandler, PttTxSlot};
 use settings::PttBindingConfig;
+#[cfg(test)]
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -73,6 +74,7 @@ use tokio::sync::{broadcast, Mutex as TokioMutex, RwLock};
 pub(crate) use kiki_runtime::SessionOwner;
 
 pub(crate) struct AppState {
+    wiring: Arc<kiki_runtime::wiring::RuntimeWiring>,
     pub(crate) configuration_owner: Arc<kiki_runtime::configuration::ConfigurationOwner>,
     pub(crate) process_manager: Arc<ProcessManager>,
     pub(crate) shutdown_tx: broadcast::Sender<()>,
@@ -104,8 +106,58 @@ pub(crate) struct AppState {
     pub(crate) aircraft_ptt_store: Arc<AircraftPttStore>,
 }
 
-#[cfg(windows)]
-pub(crate) struct VrHandleState(pub(crate) Mutex<Option<kiki_runtime::wiring::VrRuntimeResources>>);
+struct DesktopRuntime {
+    application: DesktopApplication,
+    commands: Mutex<Option<Arc<AppState>>>,
+}
+
+impl DesktopRuntime {
+    fn command_state(&self) -> Result<Arc<AppState>, error::DesktopCommandError> {
+        let mut commands = self.commands.lock();
+        let Some(wiring) = self.application.wiring() else {
+            *commands = None;
+            return Err(error::DesktopCommandError::state(
+                error::DesktopErrorCode::CommandUnavailable,
+                "Local runtime is unavailable",
+            ));
+        };
+        if !commands
+            .as_ref()
+            .is_some_and(|state| Arc::ptr_eq(&state.wiring, &wiring))
+        {
+            *commands = Some(Arc::new(wiring::command_state(wiring)));
+        }
+        Ok(commands.as_ref().expect("ready command state").clone())
+    }
+}
+
+pub(crate) struct RuntimeState(Arc<AppState>);
+
+impl std::ops::Deref for RuntimeState {
+    type Target = AppState;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<'de, R: tauri::Runtime> tauri::ipc::CommandArg<'de, R> for RuntimeState {
+    fn from_command(
+        command: tauri::ipc::CommandItem<'de, R>,
+    ) -> Result<Self, tauri::ipc::InvokeError> {
+        let runtime = command.message.webview_ref().try_state::<DesktopRuntime>();
+        runtime
+            .ok_or_else(|| {
+                error::DesktopCommandError::state(
+                    error::DesktopErrorCode::CommandUnavailable,
+                    "Local runtime is unavailable",
+                )
+            })?
+            .command_state()
+            .map(Self)
+            .map_err(Into::into)
+    }
+}
 
 pub(crate) struct PreviewProcess(pub(crate) Mutex<Option<std::process::Child>>);
 
@@ -184,37 +236,11 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-fn ensure_tcp_port_available(host: &str, port: u16) -> Result<(), DesktopBootstrapError> {
-    match TcpListener::bind((host, port)) {
-        Ok(listener) => {
-            drop(listener);
-            Ok(())
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => {
-            Err(DesktopBootstrapError::PortInUse {
-                host: host.to_string(),
-                port,
-            })
-        }
-        Err(source) => Err(DesktopBootstrapError::PortUnavailable {
-            host: host.to_string(),
-            port,
-            source,
-        }),
-    }
-}
-
-fn admit_local_network(
+fn local_network(
     mode: Option<DeploymentMode>,
     resolve: impl FnOnce() -> kiki_core::config_registry::NetworkConfig,
-) -> Result<Option<kiki_core::config_registry::NetworkConfig>, DesktopBootstrapError> {
-    if mode != Some(DeploymentMode::LocalRuntime) {
-        return Ok(None);
-    }
-    let network = resolve();
-    ensure_tcp_port_available(&network.bind_host, network.ws_port)?;
-    ensure_tcp_port_available(&network.bind_host, network.http_port)?;
-    Ok(Some(network))
+) -> Option<kiki_core::config_registry::NetworkConfig> {
+    (mode == Some(DeploymentMode::LocalRuntime)).then(resolve)
 }
 
 #[cfg(all(debug_assertions, windows))]
@@ -695,7 +721,7 @@ fn main() {
     #[cfg(windows)]
     let builder = builder.on_window_event(|window, event| {
         if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-            if window.label() == "main" && window.try_state::<AppState>().is_some() {
+            if window.label() == "main" && window.try_state::<DesktopRuntime>().is_some() {
                 api.prevent_close();
                 if let Err(error) = window.hide() {
                     log::warn!("[window] Failed to hide the Runtime window: {error}");
@@ -716,11 +742,10 @@ fn main() {
             log_native_startup_receipt(NativeStartupStage::SetupReached, app.config());
             #[cfg(all(debug_assertions, windows))]
             schedule_native_profile_receipt(app);
-            let preflight_network = admit_local_network(
+            let network = local_network(
                 deployment_mode,
                 kiki_core::bootstrap::resolve_network_config,
-            )
-            .map_err(std::io::Error::from)?;
+            );
             if deployment_mode != Some(DeploymentMode::LocalRuntime) {
                 if deployment_mode == Some(DeploymentMode::RioClient) {
                     #[cfg(target_os = "macos")]
@@ -734,11 +759,6 @@ fn main() {
                 }
                 return Ok(());
             }
-            // Resolve the single process-scoped NetworkConfig at the edge.
-            // Threaded downstream into `RuntimeWiring::new` so every listener
-            // and handshake in this process observes the same bind address and
-            // ports.
-            let preflight_network = preflight_network.expect("local mode has preflight network");
             #[cfg(target_os = "macos")]
             {
                 let handle = app.handle().clone();
@@ -748,11 +768,21 @@ fn main() {
                 })?;
             }
 
-            let rt = tokio::runtime::Handle::current();
-            let wiring = kiki_runtime::wiring::RuntimeWiring::new(rt, preflight_network)
-                .map_err(DesktopBootstrapError::from)
-                .map_err(std::io::Error::from)?;
-            wiring::wire_tauri(wiring, app);
+            let configuration = kiki_runtime::configuration::ConfigurationOwner::current()
+                .map_err(|error| {
+                    std::io::Error::other(format!("Configuration unavailable: {}", error.code))
+                })?;
+            let application = wiring::start_application(
+                app.handle(),
+                configuration,
+                network.expect("local deployment resolves network"),
+            );
+            app.manage(DesktopRuntime {
+                application,
+                commands: Mutex::new(None),
+            });
+            app.manage(PreviewProcess(Mutex::new(None)));
+            wiring::observe_startup(app.handle().clone());
 
             // On Linux: handle tray setup with fallback for environments without system tray
             #[cfg(target_os = "linux")]
@@ -922,7 +952,7 @@ fn main() {
         if exit_ready.load(Ordering::Acquire) {
             return;
         }
-        let Some(state) = app_handle.try_state::<AppState>() else {
+        let Some(state) = app_handle.try_state::<DesktopRuntime>() else {
             if !shutdown_started.swap(true, Ordering::AcqRel) {
                 close_rio_client(app_handle);
             }
@@ -933,82 +963,34 @@ fn main() {
             return;
         }
 
-        let audio = state.audio_lifecycle.clone();
-        audio.begin_retirement();
-        let rio = Arc::clone(&state.process_manager);
-        rio.begin_retirement();
-        log::info!("[shutdown] Desktop Quit closed audio and Rio admission");
-        #[cfg(windows)]
-        let vr = app_handle.try_state::<VrHandleState>().and_then(|state| {
-            let mut owned = state.0.lock();
-            if let Some(vr) = owned.as_ref() {
-                vr.request_stop();
-            }
-            owned.take()
-        });
+        let quit = state.application.quit();
+        state.commands.lock().take();
         close_rio_client(app_handle);
-        if let Err(error) = state.shutdown_tx.send(()) {
-            log::warn!("[shutdown] failed to signal core shutdown: {error}");
-        }
-        let speech = Arc::clone(&state.speech_handle);
         let app = app_handle.clone();
         let exit_ready = exit_ready.clone();
         tauri::async_runtime::spawn(async move {
-            let cleanup = async {
-                let rio_stop = tauri::async_runtime::spawn_blocking(move || rio.stop_rio());
-                let vr_stop = async {
-                    #[cfg(windows)]
-                    if let Some(vr) = vr {
-                        return vr.retire().await;
-                    }
-                    true
-                };
-                let (audio, speech, rio, vr) = tokio::join!(
-                    audio.wait_for_retirement(),
-                    speech.shutdown_confirmed(),
-                    rio_stop,
-                    vr_stop,
-                );
-                if !audio {
-                    log::warn!("[shutdown] audio retirement incomplete");
-                }
-                if !speech {
-                    log::warn!("[shutdown] speech retirement incomplete");
-                }
-                let rio = match rio {
-                    Ok(Ok(())) => true,
-                    Ok(Err(error)) => {
-                        log::warn!("[shutdown] Rio retirement incomplete: {error}");
-                        false
-                    }
-                    Err(error) => {
-                        log::warn!("[shutdown] Rio retirement worker failed: {error}");
-                        false
-                    }
-                };
-                if !vr {
-                    log::warn!("[shutdown] VR retirement incomplete");
-                }
-                audio && speech && rio && vr
-            };
-            tokio::pin!(cleanup);
-            let complete =
-                match tokio::time::timeout(std::time::Duration::from_secs(5), &mut cleanup).await {
-                    Ok(complete) => complete,
-                    Err(_) => {
-                        log::warn!("[shutdown] retirement still pending after Quit deadline");
-                        #[cfg(windows)]
-                        show_shutdown_status(&app, "Kiki — Shutdown incomplete, still stopping");
-                        cleanup.await
-                    }
-                };
-            if complete {
+            let result = quit.wait().await;
+            if result == HeadlessRetirement::Complete {
                 log::info!("[shutdown] Desktop retirement confirmed");
                 exit_ready.store(true, Ordering::Release);
                 app.exit(code.unwrap_or(0));
             } else {
+                log::warn!("[shutdown] Desktop retirement unconfirmed");
                 #[cfg(windows)]
-                show_shutdown_status(&app, "Kiki — Shutdown failed");
+                show_shutdown_status(&app, "Kiki — Shutdown incomplete");
+                let result = app
+                    .state::<DesktopRuntime>()
+                    .application
+                    .quit()
+                    .wait_for_completion()
+                    .await;
+                if result == HeadlessRetirement::Complete {
+                    exit_ready.store(true, Ordering::Release);
+                    app.exit(code.unwrap_or(0));
+                } else {
+                    #[cfg(windows)]
+                    show_shutdown_status(&app, "Kiki — Shutdown failed");
+                }
             }
         });
     });
@@ -1082,17 +1064,18 @@ mod tests {
             ..Default::default()
         };
         let mut resolved = false;
-        assert!(admit_local_network(Some(DeploymentMode::RioClient), || {
+        assert!(local_network(Some(DeploymentMode::RioClient), || {
             resolved = true;
             network.clone()
         })
-        .unwrap()
         .is_none());
         assert!(!resolved);
-        assert!(matches!(
-            admit_local_network(Some(DeploymentMode::LocalRuntime), || network),
-            Err(DesktopBootstrapError::PortInUse { .. })
-        ));
+        assert_eq!(
+            local_network(Some(DeploymentMode::LocalRuntime), || network)
+                .unwrap()
+                .ws_port,
+            port,
+        );
     }
 
     #[cfg(all(debug_assertions, windows))]

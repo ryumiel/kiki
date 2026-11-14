@@ -516,6 +516,7 @@ pub(crate) struct HeadlessResources {
     core: Option<CoreResources>,
     services: Vec<JoinHandle<()>>,
     headless: bool,
+    desktop: bool,
     admission: Option<crate::application::HeadlessAdmission>,
     acquired_speech: Option<Arc<SpeechHandle>>,
     #[cfg(feature = "audio-hardware")]
@@ -524,7 +525,9 @@ pub(crate) struct HeadlessResources {
     mixer_stop: Option<JoinHandle<bool>>,
     ptt: Option<JoinHandle<bool>>,
     joystick: Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>,
-    wiring: Option<RuntimeWiring>,
+    wiring: Option<Arc<RuntimeWiring>>,
+    #[cfg(feature = "audio-hardware")]
+    desktop_mixer: Option<Arc<Mutex<AudioMixer>>>,
     #[cfg(windows)]
     vr: Option<VrRuntimeResources>,
 }
@@ -647,12 +650,14 @@ impl HeadlessResources {
         network: NetworkConfig,
         configuration: Arc<crate::configuration::ConfigurationOwner>,
         listeners: CriticalListeners,
+        desktop: Option<crate::application::DesktopAdapters>,
     ) -> Result<(), WiringError> {
-        self.headless = true;
+        self.headless = desktop.is_none();
+        self.desktop = desktop.is_some();
         let admission = listeners.admission.clone();
         self.admission = Some(admission.clone());
         let wiring = RuntimeWiring::build(rt, network, configuration, Some(listeners), self)?;
-        self.wiring = Some(wiring);
+        self.wiring = Some(Arc::new(wiring));
         let wiring = self.wiring.as_ref().expect("wiring just acquired");
         wiring.rt.block_on(async {
             wiring
@@ -664,23 +669,36 @@ impl HeadlessResources {
         wiring.restore_settings();
         #[cfg(windows)]
         if admission.allows_startup_acquisition() {
-            self.vr
-                .insert(
-                    wiring.wire_vr_with_admission(Some(admission.clone()), VrForwarding::Pending),
-                )
-                .activate();
+            let vr = wiring.wire_vr_with_admission(Some(admission.clone()), VrForwarding::Pending);
+            vr.activate();
+            if self.desktop {
+                *wiring.application_vr.lock() = Some(vr);
+            } else {
+                self.vr = Some(vr);
+            }
         }
+        let (sink, bus): (Arc<dyn UxEventSink>, Arc<dyn RuntimeEventBus>) = match desktop {
+            Some(desktop) => (desktop.sink, desktop.bus),
+            None => (
+                Arc::new(crate::headless::NullUxEventSink),
+                Arc::new(crate::event_bus::LoggingEventBus),
+            ),
+        };
         wiring.start_services_tracked(
-            Arc::new(crate::headless::NullUxEventSink),
-            Arc::new(crate::event_bus::LoggingEventBus),
+            sink,
+            bus,
             &mut self.services,
             &mut self.joystick,
-            Some((admission, &mut self.ptt)),
+            self.headless.then_some((admission, &mut self.ptt)),
         );
         if let Some(message) = wiring.startup_speech_error_for_ui() {
             log::warn!("Speech pipeline warning: {message}");
         }
         Ok(())
+    }
+
+    pub(crate) fn desktop_wiring(&self) -> Option<Arc<RuntimeWiring>> {
+        self.wiring.as_ref().filter(|_| self.desktop).cloned()
     }
 
     pub(crate) fn critical_tasks(&self) -> Option<[AbortHandle; 2]> {
@@ -693,7 +711,9 @@ impl HeadlessResources {
 
     #[cfg(feature = "audio-hardware")]
     fn track_mixer(&mut self, rt: &tokio::runtime::Handle, mixer: Arc<Mutex<AudioMixer>>) {
-        if let Some(mut admission) = self.admission.clone() {
+        if self.desktop {
+            self.desktop_mixer = Some(mixer);
+        } else if let Some(mut admission) = self.admission.clone() {
             self.mixer_stop = Some(rt.spawn(async move {
                 admission.wait_for_device_retirement().await;
                 matches!(
@@ -720,15 +740,19 @@ impl HeadlessResources {
             audio_cleanup_failed,
             #[cfg(feature = "audio-hardware")]
             mixer_stop,
+            #[cfg(feature = "audio-hardware")]
+            desktop_mixer,
             #[cfg(windows)]
             vr,
             ..
         } = self;
         #[cfg(windows)]
-        let vr_retirement = vr.map(|vr| {
-            vr.request_stop();
-            tokio::spawn(vr.retire())
-        });
+        let vr_retirement = vr
+            .or_else(|| wiring.as_ref()?.application_vr.lock().take())
+            .map(|vr| {
+                vr.request_stop();
+                tokio::spawn(vr.retire())
+            });
         if let Some(wiring) = &wiring {
             wiring.configuration_owner.clear_application_handler();
         }
@@ -748,10 +772,21 @@ impl HeadlessResources {
             .or_else(|| wiring.as_ref().map(|wiring| wiring.speech_handle.clone()))
             .map(|speech| tokio::spawn(async move { speech.shutdown_confirmed().await }));
         #[cfg(feature = "audio-hardware")]
-        let capture_stop = wiring.as_ref().map(|wiring| {
-            let capture = wiring.audio_capture.clone();
-            tokio::task::spawn_blocking(move || capture.stop_confirmed())
-        });
+        let desktop_audio = wiring
+            .as_ref()
+            .and_then(|wiring| wiring.desktop_audio_lifecycle.clone());
+        #[cfg(feature = "audio-hardware")]
+        if let Some(audio) = &desktop_audio {
+            audio.begin_retirement();
+        }
+        #[cfg(feature = "audio-hardware")]
+        let capture_stop = wiring
+            .as_ref()
+            .filter(|_| desktop_audio.is_none())
+            .map(|wiring| {
+                let capture = wiring.audio_capture.clone();
+                tokio::task::spawn_blocking(move || capture.stop_confirmed())
+            });
         let mut complete = match ptt {
             Some(task) => matches!(task.await, Ok(true)),
             None => true,
@@ -783,6 +818,18 @@ impl HeadlessResources {
         #[cfg(feature = "audio-hardware")]
         {
             complete &= !audio_cleanup_failed;
+            if let Some(audio) = desktop_audio {
+                complete &= audio.wait_for_retirement().await;
+            } else if let Some(mixer) = desktop_mixer {
+                complete &= matches!(
+                    tokio::task::spawn_blocking(move || {
+                        let stop = mixer.lock().take_stop();
+                        stop.finish()
+                    })
+                    .await,
+                    Ok(true)
+                );
+            }
             if let Some(stop) = capture_stop {
                 complete &= matches!(stop.await, Ok(true));
             }
@@ -816,6 +863,8 @@ impl HeadlessResources {
 /// optionally `wire_vr()`, then `start_services()` to connect the
 /// remaining UI-dependent pieces.
 pub struct RuntimeWiring {
+    #[cfg(windows)]
+    application_vr: Mutex<Option<VrRuntimeResources>>,
     #[cfg(feature = "audio-hardware")]
     pub desktop_audio_lifecycle: Option<DesktopAudioLifecycle>,
     pub configuration_owner: Arc<crate::configuration::ConfigurationOwner>,
@@ -1062,6 +1111,8 @@ impl RuntimeWiring {
         }
 
         Ok(RuntimeWiring {
+            #[cfg(windows)]
+            application_vr: Mutex::new(None),
             #[cfg(feature = "audio-hardware")]
             desktop_audio_lifecycle: services.desktop_audio_lifecycle,
             configuration_owner,
@@ -1218,17 +1269,18 @@ impl RuntimeWiring {
         >,
     ) -> Result<ServicesStageOutputs, WiringError> {
         #[cfg(feature = "audio-hardware")]
-        let desktop_gate = resources
-            .admission
-            .is_none()
-            .then(|| Arc::new(DesktopAdmission::default()));
+        let desktop_gate = (!resources.headless)
+            .then(|| Arc::new(DesktopAdmission::new(resources.admission.clone())));
         #[cfg(feature = "audio-hardware")]
-        let admission = resources
-            .admission
+        let admission = desktop_gate
             .clone()
-            .map(AudioAdmission::Headless)
-            .or_else(|| desktop_gate.clone().map(AudioAdmission::Desktop));
-        let process_manager = Arc::new(ProcessManager::new(workspace_path.to_path_buf(), network)?);
+            .map(AudioAdmission::Desktop)
+            .or_else(|| resources.admission.clone().map(AudioAdmission::Headless));
+        let mut process_manager = ProcessManager::new(workspace_path.to_path_buf(), network)?;
+        if let Some(admission) = resources.admission.clone() {
+            process_manager.set_application_admission(admission);
+        }
+        let process_manager = Arc::new(process_manager);
         #[cfg(feature = "audio-hardware")]
         let audio_capture = Arc::new(
             admission
@@ -1300,7 +1352,11 @@ impl RuntimeWiring {
         spawn_service(
             rt,
             &mut resources.services,
-            run_fallback_requests(fallback_rx, fallback_sender, resources.headless),
+            run_fallback_requests(
+                fallback_rx,
+                fallback_sender,
+                resources.admission.is_some() || resources.headless,
+            ),
         );
 
         let saved_settings = crate::settings::get_settings().unwrap_or_else(|error| {
@@ -1365,7 +1421,7 @@ impl RuntimeWiring {
                 audio_rx_16k,
             ),
         });
-        if resources.headless {
+        if resources.admission.is_some() || resources.headless {
             resources.acquired_speech = Some(speech_handle.clone());
         }
 
@@ -1500,6 +1556,17 @@ impl RuntimeWiring {
             }
             Err(error) => log::warn!("[Runtime] Could not read current startup settings: {error}"),
         }
+    }
+
+    #[cfg(windows)]
+    pub fn with_application_vr<T>(
+        &self,
+        use_overlay: impl FnOnce(&kiki_vr::VrOverlayHandle) -> T,
+    ) -> Option<T> {
+        self.application_vr
+            .lock()
+            .as_ref()
+            .map(|vr| use_overlay(vr.overlay()))
     }
 
     /// Wire the VR overlay (Windows only).
@@ -3304,7 +3371,7 @@ mod tests {
                 .await
                 .install_writer(control, audio, writer);
             let resources = HeadlessResources {
-                wiring: Some(wiring),
+                wiring: Some(Arc::new(wiring)),
                 ..Default::default()
             };
             let mut retirement = tokio::spawn(resources.retire());
@@ -3426,7 +3493,7 @@ mod tests {
         vr.activate();
         HeadlessResources {
             vr: Some(vr),
-            wiring: Some(wiring),
+            wiring: Some(Arc::new(wiring)),
             ..Default::default()
         }
     }
@@ -3469,6 +3536,8 @@ mod tests {
             broadcast::channel::<kiki_api::UnifiedStateResponse>(TEST_WORLD_STATE_CAPACITY);
 
         RuntimeWiring {
+            #[cfg(windows)]
+            application_vr: Mutex::new(None),
             #[cfg(feature = "audio-hardware")]
             desktop_audio_lifecycle: None,
             configuration_owner: Arc::new(crate::configuration::ConfigurationOwner::fixture()),

@@ -11,15 +11,18 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use tokio::net::TcpListener;
-use tokio::sync::{watch, Notify};
+use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
 use crate::configuration::ConfigurationOwner;
+use crate::event_bus::RuntimeEventBus;
 use crate::runtime::CriticalListeners;
 use crate::supervisor::ProcessManager;
-use crate::wiring::HeadlessResources;
+use crate::ux_events::UxEventSink;
+use crate::wiring::{HeadlessResources, RuntimeWiring};
 use kiki_core::config_registry::NetworkConfig;
+use parking_lot::Mutex;
 
 const QUIT_WAIT: Duration = Duration::from_secs(5);
 
@@ -33,9 +36,9 @@ pub enum HeadlessStartupError {
     },
     #[error(transparent)]
     Wiring(#[from] crate::WiringError),
-    #[error("headless startup worker failed")]
+    #[error("runtime startup worker failed")]
     Worker,
-    #[error("a critical Core listener stopped during startup")]
+    #[error("a critical Core listener stopped")]
     CoreUnavailable,
 }
 
@@ -56,6 +59,8 @@ pub enum HeadlessRetirement {
 struct State {
     startup: Option<HeadlessStartup>,
     critical: Option<[AbortHandle; 2]>,
+    critical_stopped: bool,
+    wiring: Option<Arc<RuntimeWiring>>,
     quit_at: Option<Instant>,
     retirement: Option<HeadlessRetirement>,
 }
@@ -63,32 +68,52 @@ struct State {
 struct Owner {
     // The watch sender serializes the decision and the published observation.
     state: watch::Sender<State>,
-    quit: Notify,
 }
 
 /// Internal view of the owner's admission decision for Core.
 #[derive(Clone)]
-pub(crate) struct HeadlessAdmission(watch::Receiver<State>);
+pub(crate) struct HeadlessAdmission(watch::Receiver<State>, watch::Sender<State>);
+
+/// Registers a critical listener's terminal event even when its task unwinds
+/// or is cancelled before its first poll.
+pub(crate) struct CriticalListenerGuard(watch::Sender<State>);
+
+impl Drop for CriticalListenerGuard {
+    fn drop(&mut self) {
+        self.0.send_if_modified(|state| {
+            if state.quit_at.is_some() || state.critical_stopped {
+                return false;
+            }
+            state.critical_stopped = true;
+            state.wiring = None;
+            if matches!(state.startup, Some(HeadlessStartup::Ready)) {
+                state.startup = Some(HeadlessStartup::Failed(Arc::new(
+                    HeadlessStartupError::CoreUnavailable,
+                )));
+            }
+            true
+        });
+    }
+}
 
 impl HeadlessAdmission {
     #[cfg(test)]
     pub(crate) fn retiring_for_test() -> Self {
-        Self(
-            watch::channel(State {
-                quit_at: Some(Instant::now()),
-                ..State::default()
-            })
-            .1,
-        )
+        let (state, admission) = watch::channel(State {
+            quit_at: Some(Instant::now()),
+            ..State::default()
+        });
+        Self(admission, state)
     }
 
     #[cfg(all(test, feature = "audio-hardware"))]
     pub(crate) fn startup_for_test() -> (Self, impl FnOnce()) {
         let (state, admission) = watch::channel(State::default());
+        let sender = state.clone();
         let quit = move || {
-            state.send_modify(|current| current.quit_at = Some(Instant::now()));
+            sender.send_modify(|current| current.quit_at = Some(Instant::now()));
         };
-        (Self(admission), quit)
+        (Self(admission, state), quit)
     }
 
     #[cfg(test)]
@@ -100,11 +125,16 @@ impl HeadlessAdmission {
             critical: Some([critical.clone(), critical]),
             ..State::default()
         });
+        let sender = state.clone();
         let quit = move || {
-            state.send_modify(|current| current.quit_at = Some(Instant::now()));
+            sender.send_modify(|current| current.quit_at = Some(Instant::now()));
             task.abort();
         };
-        (Self(admission), quit)
+        (Self(admission, state), quit)
+    }
+
+    pub(crate) fn critical_listener(&self) -> CriticalListenerGuard {
+        CriticalListenerGuard(self.1.clone())
     }
 
     pub(crate) async fn wait_until_ready(&mut self) -> bool {
@@ -119,7 +149,9 @@ impl HeadlessAdmission {
         let _ = self
             .0
             .wait_for(|state| {
-                state.quit_at.is_some() || matches!(state.startup, Some(HeadlessStartup::Failed(_)))
+                state.quit_at.is_some()
+                    || state.critical_stopped
+                    || matches!(state.startup, Some(HeadlessStartup::Failed(_)))
             })
             .await;
     }
@@ -127,7 +159,7 @@ impl HeadlessAdmission {
     #[cfg(any(windows, feature = "audio-hardware"))]
     pub(crate) fn allows_startup_acquisition(&self) -> bool {
         let state = self.0.borrow();
-        state.quit_at.is_none() && state.startup.is_none()
+        state.quit_at.is_none() && !state.critical_stopped && state.startup.is_none()
     }
 
     #[cfg(feature = "audio-hardware")]
@@ -138,7 +170,7 @@ impl HeadlessAdmission {
     ) -> bool {
         let state = self.0.borrow();
         let admitted = if during_startup {
-            state.quit_at.is_none() && state.startup.is_none()
+            state.quit_at.is_none() && !state.critical_stopped && state.startup.is_none()
         } else {
             ready(&state)
         };
@@ -150,7 +182,26 @@ impl HeadlessAdmission {
 
     pub(crate) fn allows_speech_acquisition(&self) -> bool {
         let state = self.0.borrow();
-        state.quit_at.is_none() && !matches!(state.startup, Some(HeadlessStartup::Failed(_)))
+        state.quit_at.is_none()
+            && !state.critical_stopped
+            && !matches!(state.startup, Some(HeadlessStartup::Failed(_)))
+    }
+
+    #[cfg(feature = "audio-hardware")]
+    pub(crate) fn allow_desktop_audio<T>(
+        &self,
+        during_startup: bool,
+        effect: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let state = self.0.borrow();
+        let starting =
+            state.quit_at.is_none() && !state.critical_stopped && state.startup.is_none();
+        (ready(&state) || (during_startup && starting)).then(effect)
+    }
+
+    pub(crate) fn with_ready<T>(&self, effect: impl FnOnce() -> T) -> Option<T> {
+        let state = self.0.borrow();
+        ready(&state).then(effect)
     }
 
     pub(crate) fn allows_work(&self) -> bool {
@@ -168,68 +219,122 @@ impl HeadlessAdmission {
     }
 }
 
-/// Owns configuration custody and observes one headless runtime's lifecycle.
-pub struct HeadlessApplication {
-    owner: Arc<Owner>,
-    _configuration: Arc<ConfigurationOwner>,
-    _unconfirmed_rio: Arc<OnceLock<Arc<ProcessManager>>>,
+/// Why an explicit request could not admit a fresh runtime.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum RuntimeRestartError {
+    #[error("application Quit has started")]
+    Quitting,
+    #[error("runtime retirement has not been confirmed")]
+    RetirementUnconfirmed,
 }
 
-impl HeadlessApplication {
-    /// Reserve the aggregate acquisition before scheduling it on the active runtime.
-    /// The returned handle is available immediately, including during startup.
-    pub fn start(configuration: Arc<ConfigurationOwner>, network: NetworkConfig) -> Self {
-        let startup_configuration = configuration.clone();
-        let retirement_configuration = configuration.clone();
-        let unconfirmed_rio = Arc::new(OnceLock::new());
-        let rio_custody = Arc::clone(&unconfirmed_rio);
+#[derive(Clone)]
+pub(crate) struct DesktopAdapters {
+    pub sink: Arc<dyn UxEventSink>,
+    pub bus: Arc<dyn RuntimeEventBus>,
+}
+
+struct Application {
+    current: Mutex<Arc<Owner>>,
+    executor: tokio::runtime::Handle,
+    configuration: Arc<ConfigurationOwner>,
+    network: NetworkConfig,
+    desktop: Option<DesktopAdapters>,
+    rio_custody: Arc<OnceLock<Arc<ProcessManager>>>,
+}
+
+impl Application {
+    fn start(
+        configuration: Arc<ConfigurationOwner>,
+        network: NetworkConfig,
+        desktop: Option<DesktopAdapters>,
+    ) -> Self {
+        let executor = tokio::runtime::Handle::current();
+        let rio_custody = Arc::new(OnceLock::new());
+        let current = Self::launch(&executor, &configuration, &network, &desktop, &rio_custody);
         Self {
-            owner: supervise(
-                move |admission| acquire(startup_configuration, network, admission),
-                move |resources, deadline| async move {
-                    let rio = resources.rio_supervisor().cloned();
-                    let stop_rio = rio.as_ref().map(|manager| {
-                        manager.begin_retirement();
-                        let manager = Arc::clone(manager);
-                        tokio::task::spawn_blocking(move || manager.stop_until(deadline.into_std()))
-                    });
-                    let resources_complete = resources.retire().await;
-                    let rio_complete = match stop_rio {
-                        Some(stop) => match stop.await {
-                            Ok(Ok(())) => true,
-                            Ok(Err(error)) => {
-                                log::warn!("[shutdown] Rio retirement incomplete: {error}");
-                                false
-                            }
-                            Err(error) => {
-                                log::warn!("[shutdown] Rio retirement worker failed: {error}");
-                                false
-                            }
-                        },
-                        None => true,
-                    };
-                    if let Some(manager) = rio.filter(|_| !rio_complete) {
-                        // Retain the child and containment through process exit.
-                        let _ = rio_custody.set(manager);
-                    }
-                    drop(retirement_configuration);
-                    resources_complete && rio_complete
-                },
-            ),
-            _configuration: configuration,
-            _unconfirmed_rio: unconfirmed_rio,
+            current: Mutex::new(current),
+            executor,
+            configuration,
+            network,
+            desktop,
+            rio_custody,
         }
     }
 
-    /// Decide readiness at the lifecycle gate. An earlier observation of Ready
-    /// cannot authorize a later action after Quit closes admission.
-    pub fn ready(&self) -> bool {
-        ready(&self.owner.state.borrow())
+    fn launch(
+        executor: &tokio::runtime::Handle,
+        configuration: &Arc<ConfigurationOwner>,
+        network: &NetworkConfig,
+        desktop: &Option<DesktopAdapters>,
+        rio_custody: &Arc<OnceLock<Arc<ProcessManager>>>,
+    ) -> Arc<Owner> {
+        let startup_configuration = configuration.clone();
+        let retirement_configuration = configuration.clone();
+        let network = network.clone();
+        let desktop = desktop.clone();
+        let rio_custody = rio_custody.clone();
+        supervise_on(
+            executor,
+            move |admission| acquire(startup_configuration, network, admission, desktop),
+            move |resources, deadline| async move {
+                let rio = resources.rio_supervisor().cloned();
+                let stop_rio = rio.as_ref().map(|manager| {
+                    manager.begin_retirement();
+                    let manager = Arc::clone(manager);
+                    tokio::task::spawn_blocking(move || manager.stop_until(deadline.into_std()))
+                });
+                let resources_complete = resources.retire().await;
+                let rio_complete = match stop_rio {
+                    Some(stop) => match stop.await {
+                        Ok(Ok(())) => true,
+                        Ok(Err(error)) => {
+                            log::warn!("[shutdown] Rio retirement incomplete: {error}");
+                            false
+                        }
+                        Err(error) => {
+                            log::warn!("[shutdown] Rio retirement worker failed: {error}");
+                            false
+                        }
+                    },
+                    None => true,
+                };
+                if let Some(manager) = rio.filter(|_| !rio_complete) {
+                    let _ = rio_custody.set(manager);
+                }
+                drop(retirement_configuration);
+                resources_complete && rio_complete
+            },
+        )
     }
 
-    /// Observe the startup result. Use `ready` for a current admission decision.
-    pub async fn startup(&self) -> HeadlessStartup {
-        let mut state = self.owner.state.subscribe();
+    fn restart(&self) -> Result<(), RuntimeRestartError> {
+        let mut current = self.current.lock();
+        {
+            let state = current.state.borrow();
+            if state.quit_at.is_some() {
+                return Err(RuntimeRestartError::Quitting);
+            }
+            if state.retirement != Some(HeadlessRetirement::Complete) {
+                return Err(RuntimeRestartError::RetirementUnconfirmed);
+            }
+        }
+        *current = Self::launch(
+            &self.executor,
+            &self.configuration,
+            &self.network,
+            &self.desktop,
+            &self.rio_custody,
+        );
+        Ok(())
+    }
+
+    fn ready(&self) -> bool {
+        ready(&self.current.lock().state.borrow())
+    }
+
+    async fn startup(&self) -> HeadlessStartup {
+        let mut state = self.current.lock().state.subscribe();
         loop {
             {
                 let current = state.borrow_and_update();
@@ -247,10 +352,95 @@ impl HeadlessApplication {
         }
     }
 
-    /// Fence admission immediately, even if the returned observation is dropped
-    /// before its first poll.
+    fn quit(&self) -> QuitObservation {
+        request_quit(&self.current.lock(), QUIT_WAIT)
+    }
+}
+
+/// Owns configuration custody and supervises the headless runtime.
+pub struct HeadlessApplication(Application);
+
+impl HeadlessApplication {
+    pub fn start(configuration: Arc<ConfigurationOwner>, network: NetworkConfig) -> Self {
+        Self(Application::start(configuration, network, None))
+    }
+
+    /// Begin a fresh attempt after confirmed retirement.
+    pub fn restart(&self) -> Result<(), RuntimeRestartError> {
+        self.0.restart()
+    }
+
+    pub fn ready(&self) -> bool {
+        self.0.ready()
+    }
+
+    pub async fn startup(&self) -> HeadlessStartup {
+        self.0.startup().await
+    }
+
+    /// Observe loss of the running generation's critical Core services.
+    pub async fn runtime_failure(&self) -> Option<Arc<HeadlessStartupError>> {
+        let mut observation = self.0.current.lock().state.subscribe();
+        let state = observation
+            .wait_for(|state| {
+                state.quit_at.is_some() || matches!(state.startup, Some(HeadlessStartup::Failed(_)))
+            })
+            .await
+            .ok()?;
+        match &state.startup {
+            Some(HeadlessStartup::Failed(error)) => Some(error.clone()),
+            _ => None,
+        }
+    }
+
     pub fn quit(&self) -> QuitObservation {
-        request_quit(&self.owner, QUIT_WAIT)
+        self.0.quit()
+    }
+}
+
+/// Owns configuration custody and supervises the desktop runtime.
+pub struct DesktopApplication(Application);
+
+impl DesktopApplication {
+    pub fn start(
+        configuration: Arc<ConfigurationOwner>,
+        network: NetworkConfig,
+        sink: Arc<dyn UxEventSink>,
+        bus: Arc<dyn RuntimeEventBus>,
+    ) -> Self {
+        Self(Application::start(
+            configuration,
+            network,
+            Some(DesktopAdapters { sink, bus }),
+        ))
+    }
+
+    /// Begin a fresh attempt after confirmed retirement.
+    pub fn restart(&self) -> Result<(), RuntimeRestartError> {
+        self.0.restart()
+    }
+
+    pub fn ready(&self) -> bool {
+        self.0.ready()
+    }
+
+    pub async fn startup(&self) -> HeadlessStartup {
+        self.0.startup().await
+    }
+
+    pub fn quit(&self) -> QuitObservation {
+        self.0.quit()
+    }
+
+    /// Capture the ready generation for a native command.
+    pub fn wiring(&self) -> Option<Arc<RuntimeWiring>> {
+        let current = self.0.current.lock();
+        let state = current.state.borrow();
+        if ready(&state) {
+            state.wiring.clone()
+        } else {
+            None
+        }
     }
 }
 
@@ -260,19 +450,22 @@ pub struct QuitObservation {
 }
 
 impl QuitObservation {
-    pub async fn wait(mut self) -> HeadlessRetirement {
-        let observed = tokio::time::timeout_at(self.deadline, async {
-            loop {
-                if let Some(result) = self.state.borrow_and_update().retirement {
-                    return result;
-                }
-                if self.state.changed().await.is_err() {
-                    return HeadlessRetirement::Incomplete;
-                }
+    pub async fn wait(self) -> HeadlessRetirement {
+        tokio::time::timeout_at(self.deadline, self.wait_for_completion())
+            .await
+            .unwrap_or(HeadlessRetirement::Incomplete)
+    }
+
+    /// Observe final cleanup independently of the bounded Quit wait.
+    pub async fn wait_for_completion(mut self) -> HeadlessRetirement {
+        loop {
+            if let Some(result) = self.state.borrow_and_update().retirement {
+                return result;
             }
-        })
-        .await;
-        observed.unwrap_or(HeadlessRetirement::Incomplete)
+            if self.state.changed().await.is_err() {
+                return HeadlessRetirement::Incomplete;
+            }
+        }
     }
 }
 
@@ -289,28 +482,41 @@ fn critical_available(critical: Option<&[AbortHandle; 2]>) -> bool {
 fn request_quit(owner: &Owner, wait: Duration) -> QuitObservation {
     let state = owner.state.subscribe();
     let mut deadline = Instant::now() + wait;
-    let first_quit = owner.state.send_if_modified(|state| {
+    owner.state.send_if_modified(|state| {
         if let Some(existing) = state.quit_at {
             deadline = existing;
             false
         } else {
             state.quit_at = Some(deadline);
+            state.wiring = None;
             true
         }
     });
-    if first_quit {
-        owner.quit.notify_one();
-    }
     QuitObservation { state, deadline }
 }
 
 struct Acquired<R> {
     resources: R,
+    wiring: Option<Arc<RuntimeWiring>>,
     critical: Option<[AbortHandle; 2]>,
     result: Result<(), HeadlessStartupError>,
 }
 
+#[cfg(test)]
 fn supervise<R, Acquire, Retire>(
+    acquire: impl FnOnce(HeadlessAdmission) -> Acquire + Send + 'static,
+    retire: impl FnOnce(R, Instant) -> Retire + Send + 'static,
+) -> Arc<Owner>
+where
+    R: Send + 'static,
+    Acquire: Future<Output = Acquired<R>> + Send,
+    Retire: Future<Output = bool> + Send,
+{
+    supervise_on(&tokio::runtime::Handle::current(), acquire, retire)
+}
+
+fn supervise_on<R, Acquire, Retire>(
+    executor: &tokio::runtime::Handle,
     acquire: impl FnOnce(HeadlessAdmission) -> Acquire + Send + 'static,
     retire: impl FnOnce(R, Instant) -> Retire + Send + 'static,
 ) -> Arc<Owner>
@@ -321,31 +527,31 @@ where
 {
     let owner = Arc::new(Owner {
         state: watch::channel(State::default()).0,
-        quit: Notify::new(),
     });
     let worker = owner.clone();
-    tokio::spawn(async move {
-        let acquired = acquire(HeadlessAdmission(worker.state.subscribe())).await;
-        let mut wait_for_quit = false;
+    executor.spawn(async move {
+        let mut observation = worker.state.subscribe();
+        let acquired = acquire(HeadlessAdmission(observation.clone(), worker.state.clone())).await;
         worker.state.send_modify(|state| {
-            let result = acquired.result.and_then(|()| {
-                critical_available(acquired.critical.as_ref())
-                    .then_some(())
-                    .ok_or(HeadlessStartupError::CoreUnavailable)
-            });
-            state.startup = Some(match result {
-                Ok(()) if state.quit_at.is_none() => {
-                    wait_for_quit = true;
+            state.startup = Some(match acquired.result {
+                Ok(()) if state.quit_at.is_some() => HeadlessStartup::Retiring,
+                Ok(())
+                    if !state.critical_stopped
+                        && critical_available(acquired.critical.as_ref()) =>
+                {
                     state.critical = acquired.critical;
+                    state.wiring = acquired.wiring;
                     HeadlessStartup::Ready
                 }
-                Ok(()) => HeadlessStartup::Retiring,
+                Ok(()) => HeadlessStartup::Failed(Arc::new(HeadlessStartupError::CoreUnavailable)),
                 Err(error) => HeadlessStartup::Failed(Arc::new(error)),
             });
         });
-        if wait_for_quit {
-            worker.quit.notified().await;
-        }
+        let _ = observation
+            .wait_for(|state| {
+                state.quit_at.is_some() || matches!(state.startup, Some(HeadlessStartup::Failed(_)))
+            })
+            .await;
         let deadline = worker
             .state
             .borrow()
@@ -367,6 +573,7 @@ async fn acquire(
     configuration: Arc<ConfigurationOwner>,
     network: NetworkConfig,
     admission: HeadlessAdmission,
+    desktop: Option<DesktopAdapters>,
 ) -> Acquired<HeadlessResources> {
     async fn bind(
         network: &NetworkConfig,
@@ -389,7 +596,7 @@ async fn acquire(
                 })?;
         if let Ok(address) = http.local_addr() {
             if !address.ip().is_loopback() {
-                log::warn!("Headless Core listeners are accessible at {}", address.ip());
+                log::warn!("Core listeners are accessible at {}", address.ip());
             }
         }
         Ok(CriticalListeners {
@@ -404,6 +611,7 @@ async fn acquire(
         Err(error) => {
             return Acquired {
                 resources: HeadlessResources::default(),
+                wiring: None,
                 critical: None,
                 result: Err(error),
             }
@@ -413,12 +621,13 @@ async fn acquire(
     tokio::task::spawn_blocking(move || {
         let mut resources = HeadlessResources::default();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            resources.start(runtime, network, configuration, listeners)
+            resources.start(runtime, network, configuration, listeners, desktop)
         }))
         .map_err(|_| HeadlessStartupError::Worker)
         .and_then(|result| result.map_err(Into::into));
         Acquired {
             critical: resources.critical_tasks(),
+            wiring: resources.desktop_wiring(),
             resources,
             result,
         }
@@ -471,6 +680,7 @@ mod tests {
                 core_started.send(()).unwrap();
                 release.await.unwrap();
                 Acquired {
+                    wiring: None,
                     resources: (stop, handles.task_handles),
                     critical: Some(critical),
                     result: Ok(()),
@@ -517,6 +727,7 @@ mod tests {
         let owner = supervise(
             |_| async move {
                 Acquired {
+                    wiring: None,
                     resources: acquired_rx.await.unwrap(),
                     critical: Some([critical.clone(), critical]),
                     result: Ok(()),
@@ -589,6 +800,7 @@ mod tests {
                     .await
                     .unwrap();
                     Acquired {
+                        wiring: None,
                         resources,
                         critical: Some([critical.clone(), critical]),
                         result: Ok(()),
@@ -647,6 +859,7 @@ mod tests {
         let owner = supervise(
             |_| async move {
                 Acquired {
+                    wiring: None,
                     resources: core,
                     critical: Some([critical.clone(), critical]),
                     result: Ok(()),
@@ -670,11 +883,88 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn critical_listener_fence_prevents_ready_even_before_task_returns() {
+        let (fenced_tx, fenced_rx) = oneshot::channel();
+        let (retired_tx, retired_rx) = oneshot::channel();
+        let owner = supervise(
+            |admission| async move {
+                let guard = admission.critical_listener();
+                let task = tokio::spawn(async move {
+                    drop(guard);
+                    fenced_tx.send(()).unwrap();
+                    std::future::pending::<()>().await;
+                });
+                fenced_rx.await.unwrap();
+                let handle = task.abort_handle();
+                assert!(!handle.is_finished());
+                Acquired {
+                    wiring: None,
+                    resources: task,
+                    critical: Some([handle.clone(), handle]),
+                    result: Ok(()),
+                }
+            },
+            |task, _| async move {
+                task.abort();
+                assert!(task.await.unwrap_err().is_cancelled());
+                retired_tx.send(()).is_ok()
+            },
+        );
+        retired_rx.await.unwrap();
+        let state = owner.state.borrow();
+        assert!(matches!(
+            &state.startup,
+            Some(HeadlessStartup::Failed(error))
+                if matches!(error.as_ref(), HeadlessStartupError::CoreUnavailable)
+        ));
+        assert!(!ready(&state));
+    }
+
+    #[tokio::test]
+    async fn critical_listener_failure_after_ready_retires_without_quit() {
+        let (exit_tx, exit_rx) = oneshot::channel();
+        let (retired_tx, retired_rx) = oneshot::channel();
+        let owner = supervise(
+            |admission| async move {
+                let guard = admission.critical_listener();
+                let task = tokio::spawn(async move {
+                    let _guard = guard;
+                    exit_rx.await.unwrap();
+                });
+                let handle = task.abort_handle();
+                Acquired {
+                    wiring: None,
+                    resources: task,
+                    critical: Some([handle.clone(), handle]),
+                    result: Ok(()),
+                }
+            },
+            |task, _| async move {
+                let joined = task.await.is_ok();
+                retired_tx.send(()).is_ok() && joined
+            },
+        );
+        let mut observation = owner.state.subscribe();
+        observation.wait_for(ready).await.unwrap();
+        exit_tx.send(()).unwrap();
+        retired_rx.await.unwrap();
+        let state = owner.state.borrow();
+        assert!(matches!(
+            &state.startup,
+            Some(HeadlessStartup::Failed(error))
+                if matches!(error.as_ref(), HeadlessStartupError::CoreUnavailable)
+        ));
+        assert!(state.quit_at.is_none());
+        assert!(!ready(&state));
+    }
+
+    #[tokio::test]
     async fn application_retires_partial_startup_without_a_quit_request() {
         let (retire_tx, retire_rx) = oneshot::channel();
         let owner = supervise(
             |_| async {
                 Acquired {
+                    wiring: None,
                     resources: "partial aggregate",
                     critical: None,
                     result: Err(HeadlessStartupError::Worker),
@@ -687,6 +977,114 @@ mod tests {
         assert!(matches!(state.startup, Some(HeadlessStartup::Failed(_))));
         assert!(state.quit_at.is_none());
         assert!(!ready(&state));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn launchers_restart_after_http_bind_failure() {
+        const CHILD: &str = "KIKI_TEST_STARTUP_RESTART_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let data = tempfile::tempdir().unwrap();
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "application::tests::launchers_restart_after_http_bind_failure",
+                ])
+                .env(CHILD, "1")
+                .env("KIKI_DATA_DIR", data.path())
+                .env("KIKI_DISABLE_JOYSTICK_LISTENER", "1")
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr),
+            );
+            return;
+        }
+
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        for desktop in [false, true] {
+            let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = occupied.local_addr().unwrap();
+            let network = NetworkConfig {
+                bind_host: "127.0.0.1".into(),
+                http_port: addr.port(),
+                ws_port: 0,
+                audio_ws_port: 0,
+                ..NetworkConfig::default()
+            };
+            let configuration = ConfigurationOwner::current().unwrap();
+            let configuration_witness = Arc::downgrade(&configuration);
+            let application = {
+                // Match Tauri setup: entered on an OS thread, outside the executor.
+                let _entered = runtime.enter();
+                if desktop {
+                    DesktopApplication::start(
+                        configuration,
+                        network,
+                        Arc::new(crate::headless::NullUxEventSink),
+                        Arc::new(crate::event_bus::LoggingEventBus),
+                    )
+                    .0
+                } else {
+                    HeadlessApplication::start(configuration, network).0
+                }
+            };
+            runtime.block_on(async {
+                let restart_and_retire = async {
+                assert!(matches!(
+                    application.startup().await,
+                    HeadlessStartup::Failed(error)
+                    if matches!(error.as_ref(), HeadlessStartupError::Bind { endpoint: "HTTP", .. })
+                ));
+                let mut state = application.current.lock().state.subscribe();
+                state
+                    .wait_for(|state| state.retirement == Some(HeadlessRetirement::Complete))
+                    .await
+                    .unwrap();
+                assert!(Arc::ptr_eq(
+                    &configuration_witness.upgrade().unwrap(),
+                    &ConfigurationOwner::active().unwrap()
+                ));
+                drop(occupied);
+                application.restart().unwrap();
+                assert_eq!(
+                    application.restart(),
+                    Err(RuntimeRestartError::RetirementUnconfirmed)
+                );
+                assert!(matches!(
+                    application.startup().await,
+                    HeadlessStartup::Ready
+                ));
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut connection = tokio::net::TcpStream::connect(addr).await.unwrap();
+                connection
+                    .write_all(
+                        b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+                    )
+                    .await
+                    .unwrap();
+                let mut response = String::new();
+                tokio::time::timeout(
+                    Duration::from_secs(3),
+                    connection.read_to_string(&mut response),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                assert!(response.starts_with("HTTP/1.1 200"));
+                let quit = application.quit();
+                assert_eq!(application.restart(), Err(RuntimeRestartError::Quitting));
+                assert_eq!(quit.wait().await, HeadlessRetirement::Complete);
+                assert!(TcpListener::bind(addr).await.is_ok());
+                };
+                tokio::time::timeout(Duration::from_secs(20), restart_and_retire)
+                    .await
+                    .expect("launcher restart and retirement deadline");
+            });
+        }
     }
 
     #[tokio::test]

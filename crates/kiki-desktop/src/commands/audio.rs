@@ -1,10 +1,9 @@
 use crate::audio::{codec::decode_ogg_opus_pcm16_mono_48khz, resample_to_device_rate, AudioLane};
 use crate::error::{DesktopCommandError, DesktopErrorCode};
-use crate::AppState;
+use crate::RuntimeState;
 use kiki_runtime::audio::OutputReplacementError;
 use std::fs::File;
 use std::path::PathBuf;
-use tauri::State;
 
 use log::info;
 
@@ -77,7 +76,7 @@ fn load_voice_sample_bytes(voice_id: &str) -> Result<Vec<u8>, DesktopCommandErro
 
 #[tauri::command]
 pub fn play_voice_sample(
-    state: State<AppState>,
+    state: RuntimeState,
     voice_id: String,
     _device_name: Option<String>,
 ) -> Result<(), DesktopCommandError> {
@@ -100,7 +99,7 @@ pub fn play_voice_sample(
 
 #[tauri::command]
 pub async fn start_audio_capture(
-    state: State<'_, AppState>,
+    state: RuntimeState,
     device_name: Option<String>,
 ) -> Result<(), DesktopCommandError> {
     let capture = state.audio_capture.clone();
@@ -119,7 +118,7 @@ pub async fn start_audio_capture(
 }
 
 #[tauri::command]
-pub async fn stop_audio_capture(state: State<'_, AppState>) -> Result<(), DesktopCommandError> {
+pub async fn stop_audio_capture(state: RuntimeState) -> Result<(), DesktopCommandError> {
     let capture = state.audio_capture.clone();
     if let Err(error) = tauri::async_runtime::spawn_blocking(move || capture.stop()).await {
         log::error!("[audio] capture stop worker failed: {error}");
@@ -128,18 +127,18 @@ pub async fn stop_audio_capture(state: State<'_, AppState>) -> Result<(), Deskto
 }
 
 #[tauri::command]
-pub fn get_audio_capture_status(state: State<AppState>) -> crate::audio::AudioCaptureStatus {
+pub fn get_audio_capture_status(state: RuntimeState) -> crate::audio::AudioCaptureStatus {
     state.audio_capture.get_status()
 }
 
 #[tauri::command]
-pub fn get_audio_input_level(state: State<AppState>) -> f32 {
+pub fn get_audio_input_level(state: RuntimeState) -> f32 {
     state.audio_capture.get_rms_level()
 }
 
 #[tauri::command]
 pub async fn set_output_device(
-    state: State<'_, AppState>,
+    state: RuntimeState,
     device_name: String,
 ) -> Result<(), DesktopCommandError> {
     info!("Set output device: {}", device_name);
@@ -167,7 +166,7 @@ pub async fn set_output_device(
 
 #[tauri::command]
 pub fn set_lane_volume(
-    state: State<AppState>,
+    state: RuntimeState,
     lane: String,
     volume: f32,
 ) -> Result<kiki_runtime::configuration::ConfigurationCommit, DesktopCommandError> {

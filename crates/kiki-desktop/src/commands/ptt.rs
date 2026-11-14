@@ -1,10 +1,9 @@
 use crate::error::{DesktopCommandError, DesktopErrorCode};
 use crate::ptt::{CapturedBinding, PttBinding, PttState, PttTxSlot};
-use crate::AppState;
+use crate::RuntimeState;
 use kiki_runtime::ptt::ptt_bindings_to_config;
 use kiki_runtime::AircraftDefinition;
 use std::time::{Duration, Instant};
-use tauri::State;
 
 #[derive(serde::Serialize, Clone)]
 pub struct SlotRecipient {
@@ -101,7 +100,7 @@ pub fn get_aircraft_tx_slots(
 
 #[tauri::command]
 pub async fn get_aircraft_ptt_bindings(
-    state: State<'_, AppState>,
+    state: RuntimeState,
     aircraft_id: String,
 ) -> Result<std::collections::HashMap<PttTxSlot, PttBinding>, DesktopCommandError> {
     let configs = state
@@ -114,13 +113,13 @@ pub async fn get_aircraft_ptt_bindings(
 }
 
 #[tauri::command]
-pub fn get_ptt_state(state: State<AppState>) -> PttState {
+pub fn get_ptt_state(state: RuntimeState) -> PttState {
     state.ptt_handler.get_state()
 }
 
 #[tauri::command]
 pub async fn get_ptt_slot_info(
-    state: State<'_, AppState>,
+    state: RuntimeState,
 ) -> Result<Vec<PttSlotInfo>, DesktopCommandError> {
     let model = state.world_model.read().await;
 
@@ -199,7 +198,7 @@ pub async fn get_ptt_slot_info(
 
 #[tauri::command]
 pub async fn set_ptt_binding(
-    state: State<'_, AppState>,
+    state: RuntimeState,
     channel: PttTxSlot,
     binding: Option<PttBinding>,
     aircraft_id: Option<String>,
@@ -249,23 +248,23 @@ pub async fn set_ptt_binding(
 }
 
 #[tauri::command]
-pub fn start_ptt_listening(state: State<AppState>, channel: PttTxSlot) {
+pub fn start_ptt_listening(state: RuntimeState, channel: PttTxSlot) {
     state.ptt_handler.start_listening(channel);
 }
 
 #[tauri::command]
-pub fn stop_ptt_listening(state: State<AppState>) {
+pub fn stop_ptt_listening(state: RuntimeState) {
     state.ptt_handler.stop_listening();
 }
 
 #[tauri::command]
-pub fn poll_captured_binding(state: State<AppState>) -> Option<CapturedBinding> {
+pub fn poll_captured_binding(state: RuntimeState) -> Option<CapturedBinding> {
     state.ptt_handler.try_get_captured_binding()
 }
 
 #[tauri::command]
 pub fn simulate_ptt(
-    state: State<AppState>,
+    state: RuntimeState,
     channel: PttTxSlot,
     pressed: bool,
 ) -> Result<(), DesktopCommandError> {
@@ -295,7 +294,7 @@ pub struct PttSmokeResult {
 
 #[tauri::command]
 pub async fn run_ptt_smoke(
-    state: State<'_, AppState>,
+    state: RuntimeState,
     channel: PttTxSlot,
     hold_ms: Option<u64>,
 ) -> Result<PttSmokeResult, DesktopCommandError> {

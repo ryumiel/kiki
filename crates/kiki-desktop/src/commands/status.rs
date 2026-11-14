@@ -1,10 +1,9 @@
 use crate::error::{DesktopCommandError, DesktopErrorCode};
 use crate::events::{CommsChangedPayload, ConnectivityChangedPayload, FlightContextChangedPayload};
-use crate::AppState;
+use crate::RuntimeState;
 use kiki_runtime::build_unified_state;
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
-use tauri::{AppHandle, Manager, State};
 
 #[derive(serde::Serialize)]
 pub struct DcsPathsResult {
@@ -27,7 +26,7 @@ pub fn detect_dcs_paths() -> DcsPathsResult {
 }
 
 #[tauri::command]
-pub fn get_core_health(_state: State<'_, AppState>) -> Result<Value, DesktopCommandError> {
+pub fn get_core_health(_state: RuntimeState) -> Result<Value, DesktopCommandError> {
     Ok(json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION")
@@ -55,7 +54,7 @@ pub async fn get_app_mode() -> Result<String, DesktopCommandError> {
 }
 
 #[tauri::command]
-pub async fn get_core_state(state: State<'_, AppState>) -> Result<Value, DesktopCommandError> {
+pub async fn get_core_state(state: RuntimeState) -> Result<Value, DesktopCommandError> {
     let world_model = state.world_model.read().await;
     let rio_connected = state.rio_connected.load(Ordering::SeqCst);
     let audio_snapshot = Some({
@@ -94,23 +93,20 @@ pub fn flight_context_payload(
 }
 
 #[tauri::command]
-pub async fn get_connectivity(app: AppHandle) -> ConnectivityChangedPayload {
-    let state = app.state::<AppState>();
+pub async fn get_connectivity(state: RuntimeState) -> ConnectivityChangedPayload {
     let world_model = state.world_model.read().await;
     let rio_connected = state.rio_connected.load(Ordering::SeqCst);
     connectivity_payload(&world_model, rio_connected)
 }
 
 #[tauri::command]
-pub async fn get_comms(app: AppHandle) -> CommsChangedPayload {
-    let state = app.state::<AppState>();
+pub async fn get_comms(state: RuntimeState) -> CommsChangedPayload {
     let world_model = state.world_model.read().await;
     comms_payload(&world_model)
 }
 
 #[tauri::command]
-pub async fn get_flight_context(app: AppHandle) -> FlightContextChangedPayload {
-    let state = app.state::<AppState>();
+pub async fn get_flight_context(state: RuntimeState) -> FlightContextChangedPayload {
     let world_model = state.world_model.read().await;
     flight_context_payload(&world_model)
 }

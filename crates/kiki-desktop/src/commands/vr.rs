@@ -104,15 +104,15 @@ pub fn stop_preview(state: State<'_, PreviewProcess>) -> Result<(), DesktopComma
 #[cfg(windows)]
 #[tauri::command]
 pub fn update_vr_preview(
-    state: State<'_, crate::VrHandleState>,
+    state: crate::RuntimeState,
     settings: kiki_vr::VrSettings,
 ) -> Result<(), DesktopCommandError> {
-    let guard = state.0.lock();
-    let vr = guard.as_ref().ok_or_else(|| {
-        DesktopCommandError::state(DesktopErrorCode::SendVrSettings, "VR is retiring")
-    })?;
-    vr.overlay()
-        .send(kiki_vr::handle::VrCommand::UpdateSettings(settings))
+    state
+        .wiring
+        .with_application_vr(|vr| vr.send(kiki_vr::handle::VrCommand::UpdateSettings(settings)))
+        .ok_or_else(|| {
+            DesktopCommandError::state(DesktopErrorCode::SendVrSettings, "VR is retiring")
+        })?
         .map_err(|e| {
             DesktopCommandError::state(
                 DesktopErrorCode::SendVrSettings,
@@ -172,12 +172,10 @@ pub fn apply_vr_profile(
 /// - `consumer_alive`: valid only when `consumer_liveness_known` is true.
 #[cfg(windows)]
 #[tauri::command]
-pub fn get_vr_health(state: State<'_, crate::VrHandleState>) -> kiki_vr::VrHealthStatus {
+pub fn get_vr_health(state: crate::RuntimeState) -> kiki_vr::VrHealthStatus {
     state
-        .0
-        .lock()
-        .as_ref()
-        .map(|vr| vr.overlay().health_status())
+        .wiring
+        .with_application_vr(|vr| vr.health_status())
         .unwrap_or_default()
 }
 
