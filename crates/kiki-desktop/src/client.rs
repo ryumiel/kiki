@@ -611,7 +611,7 @@ fn denied(message: &str) -> DesktopCommandError {
 }
 
 #[cfg(not(target_os = "ios"))]
-pub fn endpoint(root: &std::path::Path) -> PathBuf {
+pub fn endpoint(root: &std::path::Path) -> std::path::PathBuf {
     root.join("runtime/rio-client/control.sock")
 }
 
