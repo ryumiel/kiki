@@ -5,9 +5,11 @@
 ```text
 Desktop launcher / headless binary
   ↓ (resolves NetworkConfig via kiki_core::bootstrap::resolve_network_config)
-RuntimeWiring::new(rt, network)
+DesktopApplication::start / HeadlessApplication::start
+  ↓ (bind HTTP and Core control listeners)
+RuntimeWiring::build (blocking startup worker)
   ├─ Stage BOOTSTRAP
-  │   └─ CoreRuntime::start_with_runtime()
+  │   └─ CoreRuntime::start_with_listeners()
   │      ├─ core_runtime
   │      ├─ world_model
   │      ├─ overlay_tx / transcript_tx / rio_status_tx
@@ -34,7 +36,7 @@ RuntimeWiring::new(rt, network)
   ↓
 restore_settings()
   ↓
-wire_vr_owned() (Windows Desktop) / owned headless VR adapter
+Acquire owned VR resources (Windows)
   ├─ flight-phase watch channel
   ├─ overlay forwarding task
   └─ earcon projector task
@@ -44,6 +46,8 @@ start_services()
   ├─ joystick listener and bridge/background tasks
   ├─ world-model / audio / process watchers
   └─ runtime event projection into UX and event-bus sinks
+  ↓
+Lifecycle owner commits Ready or retires resources
 ```
 
 ## Ownership Boundary
@@ -63,7 +67,13 @@ owns lifecycle semantics and native source limits.
 
 ### 1. Staged startup via `RuntimeWiring`
 
-`RuntimeWiring::new(rt, network)` is the canonical construction path for every subsystem that does not require a Tauri `AppHandle`. Callers resolve a single process-scoped `NetworkConfig` via `kiki_core::bootstrap::resolve_network_config` at the process edge (desktop preflight or headless `main`) and thread it through so every listener and handshake inside the runtime sees the same snapshot. The fixed stage order keeps cross-service dependencies explicit and keeps the same startup surface available to the headless binary.
+The application lifecycle runs the same staged construction on initial launch
+and explicit restart. The launcher supplies a single process-scoped
+`NetworkConfig`. The worker binds the required endpoints and registers resources
+before the owner commits Ready. Critical listener exit and Quit share that
+decision. Runtime resources retire outside the decision lock. The
+[application lifecycle specification](../../docs/specs/application-roles-and-lifecycle.md#app-04--independent-lifetime)
+defines failure and restart behavior.
 
 ### 2. Separate audio ingress paths for recognition and fallback
 

@@ -1,23 +1,10 @@
 //! RuntimeWiring — subsystem construction and lifecycle management for kiki-runtime callers.
 //!
 //! This module owns the multi-stage initialization sequence that builds every
-//! runtime subsystem that does **not** require a Tauri `AppHandle`. The Tauri
-//! launcher calls `RuntimeWiring::new(rt, network)` inside its `setup` closure
-//! after resolving the process-scoped `NetworkConfig` via
-//! `kiki_core::bootstrap::resolve_network_config()`, then calls the thin
-//! adapter methods (`restore_settings`, `wire_vr`, `start_services`) to
-//! connect the remaining UI-dependent pieces.
+//! runtime subsystem that does not require a Tauri `AppHandle`. The desktop
+//! and headless application owners call the shared wiring stages on a blocking
+//! startup worker and retain the resources through retirement.
 //!
-//! # Stage Ordering (Canonical)
-//!
-//! | Stage Label        | Owner Boundary         |
-//! |--------------------|------------------------|
-//! | BOOTSTRAP          | `RuntimeWiring::new`   |
-//! | CONTEXT            | `RuntimeWiring::new`   |
-//! | SERVICES           | `RuntimeWiring::new`   |
-//! | SPEECH_PIPELINE    | `RuntimeWiring::new`   |
-//! | SPEECH_HEALTH      | `RuntimeWiring::new`   |
-//! | INTEGRATION        | `RuntimeWiring::new`   |
 
 #[cfg(windows)]
 use crate::audio::SfxId;
