@@ -444,40 +444,29 @@ real IPC call. It holds a read **reply at the consumer** while the gateway
 publishes two later revisions. Compare the hold timestamps in `web.log` with
 the transcript sends in `host.log`. The final marker and exact large transcript
 must render on the original subscription, and only one read may be in flight.
-The probe records passive observation before explicit Start, cancellation
-before Begin, and explicit recovery. The Reserve and Begin times are
-observations in milliseconds under the existing command budgets.
+The probe records that the idle Rio Client requests neither an operation nor
+PTT before explicit Start. It checks cancellation before Begin and explicit
+recovery. macOS audio status does not expose allocation metadata. The
+[Integration role coverage](../../desktop/src/__tests__/deploymentComposition.test.tsx)
+checks the passive Integration surface separately. The Reserve and Begin
+times are observations in milliseconds under the existing command budgets.
 
-For iOS, install the candidate's packaged Simulator app and follow the
-[standalone XCUITest procedure](#native-xcuitest-driver). Start the command
-counter with the pinned Node version from the repository root:
-
-```bash
-(cd rio && node -r ts-node/register ../scripts/apple-shell-probe/host.cjs)
-```
-
-On the owned Simulator, seed the app's saved endpoint before launching so
-the runner can use the normal Connect button without relying on simulated
-keyboard focus. Set `KIKI_UI_SIMULATOR` to the owned Simulator ID and
-`KIKI_UI_ENDPOINT` to the fixture's reported loopback endpoint.
+For iOS, install the candidate's packaged Simulator app. Use an owned,
+booted Simulator with microphone access and run the
+[connected lifecycle probe](../../scripts/apple-shell-probe/ios-run.sh):
 
 ```bash
-app_data=$(xcrun simctl get_app_container "$KIKI_UI_SIMULATOR" com.kiki.desktop data)
-app_config="$app_data/Library/Application Support/com.kiki.desktop"
-mkdir -p "$app_config"
-printf '%s' "$KIKI_UI_ENDPOINT" >"$app_config/rio-endpoint.txt"
+bash scripts/apple-shell-probe/ios-run.sh "$KIKI_UI_SIMULATOR"
 ```
 
-Pass the same endpoint for `TEST_RUNNER_KIKI_UI_ENDPOINT` and select
-`-only-testing:KikiClientUITests/ClientIdleUITests/testConnectedForegroundDoesNotResumeOperation`.
-Grant the app and Simulator Host permissions required by the fixture. Record
-the app PID and the Host command log on either side of the runner's foreground
-phases. Expect the same PID, a disconnected shell with disabled Start/PTT,
-and no additional `hello`, `start`, `ptt_press` or `ptt_release`. An End can
-appear as the existing attachment retires. Stop the owned Host and app, shut
-down the owned Simulator, and verify the listeners close. Retain the commit,
-build hashes, OS/runtime, toolchain, commands, outputs and teardown with
-the qualification record.
+The probe uses LLDB to submit Connect and click Start in the shipped WebView.
+It then switches to Settings and back using Simulator app activation.
+Expect the same PID, a disconnected and inactive shell, and no additional
+TCP connection, `hello`, `start`, `ptt_press` or `ptt_release` at the fixture
+Host. An End can appear as the existing attachment retires. The probe terminates its
+app instances, stops the Host, and reports the output directory. Shut down
+the owned Simulator. Retain the commit, build hashes, OS/runtime, toolchain,
+commands, outputs and teardown with the qualification record.
 
 On candidate `906f7894`, macOS WKWebView rendered 19-byte and 12,170-byte
 fixture replies and converged to the final marker under one subscription.

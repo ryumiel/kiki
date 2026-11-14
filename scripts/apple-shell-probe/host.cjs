@@ -3,6 +3,11 @@ const { NativeGateway } = require("../../rio/src/transport/native-gateway");
 const { startIOSHost } = require("../../rio/tests/sim/ios-host");
 const control = process.argv[2];
 let gateway;
+const accept = NativeGateway.prototype.accept;
+NativeGateway.prototype.accept = function (socket) {
+  console.log(JSON.stringify({ event: "connection" }));
+  return accept.call(this, socket);
+};
 const receive = NativeGateway.prototype.receive;
 NativeGateway.prototype.receive = function (attachment, message) {
   gateway = this;
@@ -24,7 +29,6 @@ async function run() {
     if (!control || !fs.existsSync(control)) return;
     const { kind } = JSON.parse(fs.readFileSync(control, "utf8"));
     fs.unlinkSync(control);
-    if (kind === "stop") return void close();
     const id = gateway?.session.nativeOperationId();
     if (!id) throw new Error("Fixture operation is absent");
     const send = (text) => {

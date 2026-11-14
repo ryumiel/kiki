@@ -51,38 +51,6 @@ final class ClientIdleUITests: XCTestCase {
         XCTAssertFalse(app.switches["PTT"].firstMatch.isEnabled)
     }
 
-    func testConnectedForegroundDoesNotResumeOperation() throws {
-        continueAfterFailure = false
-        _ = try configuredEndpoint()
-        let app = XCUIApplication(bundleIdentifier: "com.kiki.desktop")
-        app.activate()
-
-        // Permit the natural visibility transition used to recover observation on
-        // builds where a cold document starts unfocused.
-        XCUIDevice.shared.press(.home)
-        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
-        app.activate()
-        try requireIdle(app)
-        // The owned simulator is seeded with the fixture endpoint. The Host's
-        // hello confirms the destination without relying on truncated AX text.
-        let connect = app.buttons["Connect / Recover"].firstMatch
-        XCTAssertTrue(connect.isEnabled && connect.isHittable)
-        connect.tap()
-        try settlePermissions(app, allowLAN: true, requireLANPrompt: false)
-        try waitUntil("General fixture ready after Connect") {
-            app.staticTexts["General"].exists && app.staticTexts["Ready to start"].exists
-        }
-        try startGeneral(app)
-        print("KIKI_UI_PHASE CONNECTED_BEFORE_BACKGROUND")
-
-        XCUIDevice.shared.press(.home)
-        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
-        app.activate()
-        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30))
-        try requireRetiredAndEmpty(app)
-        print("KIKI_UI_PHASE DISCONNECTED_AFTER_FOREGROUND")
-    }
-
     func testLocalNetworkDenialThenExplicitRecovery() throws {
         #if targetEnvironment(simulator)
         throw XCTSkip("Local Network privacy acceptance requires a physical iPhone")

@@ -40,7 +40,16 @@ printf '%s\n' "$app" >"$r/app-pid"
 sleep 1
 osascript -e "tell application \"System Events\" to set frontmost of (first process whose unix id is $app) to true" >"$r/focus.log" 2>&1 || true
 for ((i=0;i<160;i++)); do
-  if rg -q '"event":"pass"' "$r/web.log"; then exit 0; fi
+  if rg -q '"event":"pass"' "$r/web.log"; then
+    jq -Ren --rawfile web "$r/web.log" --rawfile host "$r/host.log" '
+      ($web | split("\n") | map(fromjson?)) as $events |
+      ($events | map(select(.event == "hold_started")) | first.at) as $start |
+      ($events | map(select(.event == "held")) | first.at) as $end |
+      ($host | split("\n") | map(fromjson? | select(.event == "transcript_sent" and .kind == "burst"))) as $burst |
+      ($burst | length) == 2 and all($burst[]; .at >= $start and .at <= $end)
+    ' >/dev/null
+    exit 0
+  fi
   if rg -q '"event":"fail"' "$r/web.log"; then tail -12 "$r/web.log"; exit 1; fi
   kill -0 "$app"
   sleep .25
