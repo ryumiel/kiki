@@ -333,12 +333,20 @@ impl Application {
     }
 
     fn restart(&self) -> Result<(), RuntimeRestartError> {
+        self.restart_retired(None)
+    }
+
+    fn restart_retired(&self, previous: Option<&Arc<Owner>>) -> Result<(), RuntimeRestartError> {
         let mut current = self.current.lock();
+        if *self.generation.borrow() {
+            return Err(RuntimeRestartError::Quitting);
+        }
+        if previous.is_some_and(|previous| !Arc::ptr_eq(previous, &current)) {
+            // A concurrent restart already replaced the same retired attempt.
+            return Ok(());
+        }
         {
             let state = current.state.borrow();
-            if *self.generation.borrow() {
-                return Err(RuntimeRestartError::Quitting);
-            }
             if state.retirement != Some(HeadlessRetirement::Complete) {
                 return Err(RuntimeRestartError::RetirementUnconfirmed);
             }
@@ -475,6 +483,21 @@ impl DesktopApplication {
 
     pub fn quit(&self) -> QuitObservation {
         self.0.quit()
+    }
+
+    /// Retire the current flight attempt before starting its replacement.
+    pub async fn restart_runtime(&self) -> Result<(), RuntimeRestartError> {
+        let (previous, retirement) = {
+            let current = self.0.current.lock();
+            if *self.0.generation.borrow() {
+                return Err(RuntimeRestartError::Quitting);
+            }
+            (current.clone(), request_quit(&current, QUIT_WAIT))
+        };
+        if retirement.wait().await != HeadlessRetirement::Complete {
+            return Err(RuntimeRestartError::RetirementUnconfirmed);
+        }
+        self.0.restart_retired(Some(&previous))
     }
 
     /// Close admission for the current runtime and begin its retirement.

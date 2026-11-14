@@ -1061,7 +1061,9 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
                     });
                 } else {
                     *frontend.lock() = Some(guard);
-                    log::error!("[shutdown] Frontend native cleanup unconfirmed");
+                    // Release the request so a later Quit can join a finished worker.
+                    shutdown_started.store(false, Ordering::Release);
+                    log::error!("[shutdown] Frontend native cleanup unconfirmed; retry Quit");
                 }
                 return;
             }

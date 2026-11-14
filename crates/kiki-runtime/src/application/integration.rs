@@ -356,7 +356,7 @@ mod tests {
         .unwrap()
         .unwrap();
         drop(initial);
-        application.restart().unwrap();
+        application.restart_runtime().await.unwrap();
         let restarted = application.startup().await;
         assert!(
             matches!(&restarted, HeadlessStartup::Failed(error)
@@ -372,6 +372,89 @@ mod tests {
         );
         assert!(host.retire().await);
         assert!(!paths.integration_admin_endpoint().exists());
+    }
+
+    #[tokio::test]
+    async fn integration_restart_waits_for_active_flight_retirement() {
+        use crate::application::{supervise, Acquired, Application};
+
+        let (_directory, paths) = fixture();
+        let host = admit(&paths).await;
+        let http = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let control = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        fs::write(
+            paths.env_file(),
+            format!(
+                "CORE_HTTP_PORT={}\nCORE_WS_PORT={}\n",
+                http.local_addr().unwrap().port(),
+                control.local_addr().unwrap().port(),
+            ),
+        )
+        .unwrap();
+        drop(control);
+        let (retiring, retiring_receipt) = tokio::sync::oneshot::channel();
+        let (finish_retirement, finish_receipt) = tokio::sync::oneshot::channel();
+        let flight = tokio::spawn(std::future::pending::<()>());
+        let previous = supervise(
+            |_| async move {
+                Acquired {
+                    critical: Some([flight.abort_handle(), flight.abort_handle()]),
+                    resources: flight,
+                    wiring: None,
+                    result: Ok(()),
+                }
+            },
+            |flight, _| async move {
+                retiring.send(()).unwrap();
+                finish_receipt.await.unwrap();
+                flight.abort();
+                flight.await.unwrap_err().is_cancelled()
+            },
+        );
+        let application = Arc::new(DesktopApplication(Application {
+            current: parking_lot::Mutex::new(previous.clone()),
+            generation: tokio::sync::watch::channel(false).0,
+            executor: tokio::runtime::Handle::current(),
+            configuration: host.configuration.clone(),
+            network: NetworkConfig::default(),
+            desktop: None,
+            integration: true,
+            rio_custody: Arc::new(std::sync::OnceLock::new()),
+        }));
+        assert!(matches!(
+            application.startup().await,
+            HeadlessStartup::Ready
+        ));
+        let restart = tokio::spawn({
+            let application = application.clone();
+            async move { application.restart_runtime().await }
+        });
+        tokio::time::timeout(Duration::from_secs(3), retiring_receipt)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!application.ready());
+        assert!(Arc::ptr_eq(&previous, &application.0.current.lock()));
+        assert!(!restart.is_finished());
+        finish_retirement.send(()).unwrap();
+        restart.await.unwrap().unwrap();
+        assert!(!Arc::ptr_eq(&previous, &application.0.current.lock()));
+        assert!(matches!(
+            application.startup().await,
+            HeadlessStartup::Failed(error)
+                if matches!(error.as_ref(), HeadlessStartupError::Bind { endpoint: "HTTP", .. })
+        ));
+
+        let client = attach(&paths, None).await.unwrap();
+        assert!(client
+            .request("settings_read", json!({"resource":"runtime_environment"}))
+            .await
+            .is_ok());
+        assert_eq!(
+            application.quit().wait().await,
+            HeadlessRetirement::Complete
+        );
+        assert!(host.retire().await);
     }
 
     #[tokio::test]

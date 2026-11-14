@@ -22,9 +22,10 @@ pub fn hide_window(app: AppHandle) {
 }
 
 #[tauri::command]
-pub fn start_core(app: AppHandle) -> Result<(), DesktopCommandError> {
+pub async fn start_core(app: AppHandle) -> Result<(), DesktopCommandError> {
     let state = app.state::<crate::DesktopRuntime>();
-    state.application.restart().map_err(|error| {
+    state.commands.lock().take();
+    state.application.restart_runtime().await.map_err(|error| {
         DesktopCommandError::state(DesktopErrorCode::CoreEmbedded, error.to_string())
     })
 }
