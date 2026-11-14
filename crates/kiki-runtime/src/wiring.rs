@@ -3769,6 +3769,39 @@ mod tests {
 
     #[cfg(feature = "audio-hardware")]
     #[tokio::test]
+    async fn desktop_output_replacement_cannot_publish_after_application_fence() {
+        use crate::application::HeadlessAdmission;
+
+        let (admission, fence) = HeadlessAdmission::ready_for_test();
+        let mut resources = HeadlessResources {
+            admission: Some(admission),
+            desktop: true,
+            ..HeadlessResources::default()
+        };
+        let services = RuntimeWiring::build_stage_services(
+            &test_workspace_path(),
+            NetworkConfig::default(),
+            &tokio::runtime::Handle::current(),
+            &mut resources,
+            |_, _| Ok(AudioMixer::new_test(48_000)),
+        )
+        .unwrap();
+        let lifecycle = services.desktop_audio_lifecycle.unwrap();
+        let result = lifecycle.replace_output_with(|_, _| {
+            fence();
+            Ok(AudioMixer::new_test(44_100))
+        });
+        assert!(matches!(
+            result,
+            Err(crate::audio::OutputReplacementError::Device(_))
+        ));
+        assert_eq!(services.audio_mixer.lock().device_sample_rate(), 48_000);
+        lifecycle.begin_retirement();
+        assert!(lifecycle.wait_for_retirement().await);
+    }
+
+    #[cfg(feature = "audio-hardware")]
+    #[tokio::test]
     async fn desktop_audio_retirement_joins_losing_capture_and_output_replacement() {
         struct FailedStop(Option<tokio::sync::oneshot::Sender<()>>);
 

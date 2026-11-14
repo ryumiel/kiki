@@ -242,13 +242,11 @@ impl DesktopAudioLifecycle {
             let mut bank = self.0.sfx.lock();
             let mut mixer = self.0.mixer.lock();
             self.0.writer.swap_state_with(|current| {
-                let _decision = self.0.gate.decision.lock();
-                if !self.0.gate.open.load(Ordering::Acquire) {
-                    return None;
-                }
-                std::mem::swap(&mut *mixer, &mut candidate);
-                std::mem::swap(&mut *bank, &mut sfx);
-                Some(std::mem::replace(current, writer))
+                self.0.gate.publish(|| {
+                    std::mem::swap(&mut *mixer, &mut candidate);
+                    std::mem::swap(&mut *bank, &mut sfx);
+                    std::mem::replace(current, writer)
+                })
             })
         };
         replacement.cleanup_failed |= !candidate.stop_confirmed();

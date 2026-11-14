@@ -117,53 +117,87 @@ pub(crate) fn start_application(
 pub(crate) fn observe_startup(app: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
         let runtime = app.state::<DesktopRuntime>();
-        match runtime.application.startup().await {
-            HeadlessStartup::Ready => {
-                let Some(wiring) = runtime.application.wiring() else {
-                    return;
-                };
-                log::info!("Desktop runtime ready");
-                if let Some(msg) = wiring.startup_speech_error_for_ui() {
-                    emit_startup_speech_error(
-                        &app,
-                        &wiring.overlay_tx,
-                        &wiring.sfx_bank,
-                        &wiring.audio_mixer,
-                        &msg,
-                    );
-                }
+        observe_generations(runtime.application.observe_generations(), || {
+            let app = app.clone();
+            async move { observe_generation(&app, app.state::<DesktopRuntime>().inner()).await }
+        })
+        .await;
+    });
+}
 
-                let mut captured_rx = wiring.ptt_handler.subscribe_captured_binding();
-                let mut shutdown_rx = wiring.shutdown_tx.subscribe();
-                drop(wiring);
-                let mut heartbeat = tokio::time::interval_at(
-                    tokio::time::Instant::now() + Duration::from_secs(10),
-                    Duration::from_secs(10),
+async fn observe_generations<F: std::future::Future<Output = ()>>(
+    mut generations: tokio::sync::watch::Receiver<bool>,
+    mut observe: impl FnMut() -> F,
+) {
+    loop {
+        if *generations.borrow_and_update() {
+            break;
+        }
+        let changed = tokio::select! {
+            biased;
+            changed = generations.changed() => changed,
+            () = observe() => generations.changed().await,
+        };
+        if changed.is_err() {
+            break;
+        }
+    }
+}
+
+async fn observe_generation(app: &tauri::AppHandle, runtime: &DesktopRuntime) {
+    match runtime.application.startup().await {
+        HeadlessStartup::Ready => {
+            let Some(wiring) = runtime.application.wiring() else {
+                return;
+            };
+            log::info!("Desktop runtime ready");
+            if let Some(msg) = wiring.startup_speech_error_for_ui() {
+                emit_startup_speech_error(
+                    app,
+                    &wiring.overlay_tx,
+                    &wiring.sfx_bank,
+                    &wiring.audio_mixer,
+                    &msg,
                 );
-                while runtime.application.ready() {
-                    tokio::select! {
-                        biased;
-                        _ = shutdown_rx.recv() => break,
-                        captured = captured_rx.recv() => {
-                            if let Ok(captured) = captured {
-                                let _ = app.emit("ptt-binding-captured", &captured);
-                            }
-                        }
-                        _ = heartbeat.tick() => {
-                            let _ = app.emit("core-heartbeat", serde_json::Value::Null);
-                        }
+            }
+
+            let mut captured_rx = wiring.ptt_handler.subscribe_captured_binding();
+            let mut shutdown_rx = wiring.shutdown_tx.subscribe();
+            if !runtime
+                .application
+                .wiring()
+                .is_some_and(|current| Arc::ptr_eq(&current, &wiring))
+            {
+                return;
+            }
+            drop(wiring);
+            let mut heartbeat = tokio::time::interval_at(
+                tokio::time::Instant::now() + Duration::from_secs(10),
+                Duration::from_secs(10),
+            );
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = shutdown_rx.recv() => break,
+                    captured = captured_rx.recv() => match captured {
+                        Ok(captured) => { let _ = app.emit("ptt-binding-captured", &captured); }
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    },
+                    _ = heartbeat.tick() => {
+                        let _ = app.emit("core-heartbeat", serde_json::Value::Null);
                     }
                 }
             }
-            HeadlessStartup::Failed(error) => {
-                log::error!("Desktop runtime startup failed: {error}");
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.show();
-                }
-            }
-            HeadlessStartup::Retiring => {}
         }
-    });
+        HeadlessStartup::Failed(error) => {
+            log::error!("Desktop runtime startup failed: {error}");
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+            }
+        }
+        HeadlessStartup::Retiring => {}
+    }
 }
 
 pub(crate) fn command_state(wiring: Arc<RuntimeWiring>) -> AppState {
@@ -219,6 +253,36 @@ fn emit_startup_speech_error(
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn observers_attach_after_failed_startup_and_stop_on_quit() {
+        let (generation, changes) = tokio::sync::watch::channel(false);
+        let (attempt, mut observations) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(async move {
+            let mut count = 0;
+            super::observe_generations(changes, move || {
+                count += 1;
+                let observed = count;
+                let attempt = attempt.clone();
+                async move {
+                    attempt.send(observed).unwrap();
+                    if observed > 1 {
+                        std::future::pending::<()>().await;
+                    }
+                }
+            })
+            .await;
+        });
+        tokio::time::timeout(Duration::from_secs(3), async {
+            assert_eq!(observations.recv().await, Some(1));
+            generation.send_modify(|_| {});
+            assert_eq!(observations.recv().await, Some(2));
+            generation.send_replace(true);
+            task.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
 
     #[tokio::test]
     async fn heartbeat_emits_and_stops_on_shutdown() {

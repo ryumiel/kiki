@@ -236,6 +236,7 @@ pub(crate) struct DesktopAdapters {
 
 struct Application {
     current: Mutex<Arc<Owner>>,
+    generation: watch::Sender<bool>,
     executor: tokio::runtime::Handle,
     configuration: Arc<ConfigurationOwner>,
     network: NetworkConfig,
@@ -254,6 +255,7 @@ impl Application {
         let current = Self::launch(&executor, &configuration, &network, &desktop, &rio_custody);
         Self {
             current: Mutex::new(current),
+            generation: watch::channel(false).0,
             executor,
             configuration,
             network,
@@ -326,6 +328,7 @@ impl Application {
             &self.desktop,
             &self.rio_custody,
         );
+        self.generation.send_modify(|_| {});
         Ok(())
     }
 
@@ -353,7 +356,10 @@ impl Application {
     }
 
     fn quit(&self) -> QuitObservation {
-        request_quit(&self.current.lock(), QUIT_WAIT)
+        let current = self.current.lock();
+        let quit = request_quit(&current, QUIT_WAIT);
+        self.generation.send_replace(true);
+        quit
     }
 }
 
@@ -430,6 +436,12 @@ impl DesktopApplication {
 
     pub fn quit(&self) -> QuitObservation {
         self.0.quit()
+    }
+
+    /// Subscribe to replacement attempts and application Quit. Each update
+    /// with a false value identifies a new attempt. True indicates Quit.
+    pub fn observe_generations(&self) -> watch::Receiver<bool> {
+        self.0.generation.subscribe()
     }
 
     /// Capture the ready generation for a native command.
