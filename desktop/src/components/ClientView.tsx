@@ -165,11 +165,7 @@ export function ClientView({
         await beginOwnedEffect(token);
       })
       .then(() => {
-        if (
-          kind === "start" &&
-          slot.current === intent &&
-          sourceIsCurrent(source)
-        ) {
+        if (kind === "start" && slot.current === intent) {
           // A read already in flight may describe the state before admission.
           intent.cancelRefresh = nativeStateObservation.refresh((snapshot) => {
             if (startIntent.current !== intent || !sourceIsCurrent(source))
@@ -216,7 +212,9 @@ export function ClientView({
   }, [cancelIntent]);
   const lastSource = useRef(transcriptSource);
   useEffect(() => {
-    if (lastSource.current === transcriptSource) return;
+    // Missing observations do not establish that the native operation retired.
+    if (transcriptSource === null || lastSource.current === transcriptSource)
+      return;
     lastSource.current = transcriptSource;
     commandId.current++;
     setError(null);

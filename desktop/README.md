@@ -76,7 +76,7 @@ invalid mode/configuration fails visibly without starting another composition.
 
 The shared navigation keeps Runtime tools in local-runtime mode and the
 conversation screen in supported Rio client mode. **DCS observation** shows
-transport availability. Opening it leaves native attachment and media alone.
+transport availability without acquiring a native attachment or media.
 Platforms without native media show an unavailable state and retain access to
 deployment settings in Rio client mode.
 
@@ -92,7 +92,9 @@ disabled during an operation or pending deployment restart.
 The app enables the
 [document observation bridge](../docs/ipc/integration-admin.md#native-desktop-and-mobile-observation)
 while the conversation screen is visible and foregrounded. Blur and navigation
-release the captured push-to-talk gesture. Returning to a visible document
+release the captured push-to-talk gesture. Temporary observation failure also
+releases held PTT and preserves the active session until the native source or
+operation changes, or the user explicitly ends it. Returning to a visible document
 resumes observation even before a focus event. Connect / Recover stays pending
 across a view remount until the native command confirms its outcome. The
 coordinator then resumes eligible reads without replaying voice commands.

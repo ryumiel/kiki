@@ -1103,6 +1103,84 @@ describe("deployment composition", () => {
     );
   });
 
+  it("releases PTT on observation failure and retains Start until a replacement is confirmed", async () => {
+    let active = false;
+    let failRead = false;
+    const effects: NativeOwnedEffectRequest[] = [];
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "get_bootstrap") return bootstrap;
+      if (command === "read_native_state") {
+        if (failRead) throw new Error("Temporary state read failure");
+        return {
+          ...client,
+          service_ready: true,
+          authorized: true,
+          input_ready: true,
+          output_ready: true,
+          provider_ready: active,
+          operation_active: active,
+          operation_generation: Number(active),
+          conversation_mode: "general",
+          core_applicable: false,
+          recovery: `Source epoch ${attachmentEpoch}`,
+        };
+      }
+      if (command === "client_owned_effect") {
+        const request: NativeOwnedEffectRequest = args.request;
+        effects.push(request);
+        if (request.action === "reserve") return { token: request.effect };
+        if (request.action === "begin" && request.token === "start")
+          active = true;
+        if (request.action === "cleanup" && request.token === "start")
+          active = false;
+        return null;
+      }
+      throw new Error(`unexpected command: ${command}`);
+    });
+    const startCleanup = { action: "cleanup", token: "start" };
+    render(<App />);
+    await screen.findByText("Source epoch 1");
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await screen.findByText("Session active");
+    const ptt = screen.getByRole("button", { name: "PTT" });
+    fireEvent.keyDown(ptt, { key: " " });
+    await waitFor(() =>
+      expect(effects).toContainEqual({ action: "begin", token: "press" }),
+    );
+
+    failRead = true;
+    invalidate();
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    await waitFor(() =>
+      expect(effects).toContainEqual({ action: "cleanup", token: "press" }),
+    );
+    expect(effects).not.toContainEqual(startCleanup);
+
+    failRead = false;
+    fireEvent.click(retry);
+    await screen.findByText("Session active");
+    expect(effects).not.toContainEqual(startCleanup);
+    expect(effects.filter(({ action }) => action === "reserve")).toHaveLength(
+      2,
+    );
+
+    attachmentEpoch++;
+    if (!identity) throw new Error("Missing active observation");
+    identity = {
+      ...identity,
+      connection_id: `${identity.subscription_id}:${attachmentEpoch}`,
+    };
+    invalidate();
+    await screen.findByText("Source epoch 2");
+    await waitFor(() =>
+      expect(
+        effects.filter(
+          (effect) => effect.action === "cleanup" && effect.token === "start",
+        ),
+      ).toEqual([startCleanup]),
+    );
+  });
+
   it("cleans the outgoing press and hides its delayed error when the attachment epoch changes", async () => {
     let rejectCleanup: (cause: Error) => void = () => {};
     const active = {
