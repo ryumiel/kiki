@@ -3,6 +3,9 @@ name = "kiki-vr"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+test-support = []
+
 [dependencies]
 kiki-core = { path = "../kiki-core" }
 kiki-vr-compositor = { path = "../kiki-vr-compositor" }

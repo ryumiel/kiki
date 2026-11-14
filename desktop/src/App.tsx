@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { ClientView } from "./components/ClientView";
 import { DeploymentSettings } from "./components/DeploymentSettings";
 import { ErrorBoundary } from "./components/ErrorBoundary";
+import { FrontendShell } from "./components/FrontendShell";
 import { IntentTestingTab } from "./components/intents/IntentTestingTab";
 import { GlobalHeader } from "./components/layout/GlobalHeader";
 import { GlobalStatusBar } from "./components/layout/GlobalStatusBar";
@@ -20,7 +21,12 @@ import { SystemHealthView } from "./components/views/SystemHealthView";
 import { TelemetryView } from "./components/views/TelemetryView";
 import { TranscriptView } from "./components/views/TranscriptView";
 import { VoiceHudView } from "./components/views/VoiceHudView";
-import { type BootstrapSnapshot, getBootstrap } from "./core/deploymentApi";
+import {
+  type BootstrapSnapshot,
+  connectClient,
+  getBootstrap,
+} from "./core/deploymentApi";
+import { nativeStateObservation } from "./core/nativeStateObservation";
 import * as processApi from "./core/processApi";
 import { useConnectionStore } from "./stores/connectionStore";
 import { useSessionStore } from "./stores/sessionStore";
@@ -202,6 +208,92 @@ function RuntimeApp({
   );
 }
 
+// Connect outlives a mounted view. Only its confirmed native outcome releases
+// the coordinator, and the successor can display that same result.
+let connectState = { pending: false, error: null as string | null };
+const connectListeners = new Set<() => void>();
+function publishConnect(pending: boolean, error: string | null = null) {
+  connectState = { pending, error };
+  for (const listener of connectListeners) listener();
+}
+function subscribeConnect(listener: () => void) {
+  connectListeners.add(listener);
+  return () => {
+    connectListeners.delete(listener);
+  };
+}
+async function connect(endpoint: string, release: () => Promise<unknown>) {
+  const settled = nativeStateObservation.beginConnect();
+  if (!settled) return;
+  publishConnect(true);
+  let error: string | null = null;
+  try {
+    // Exact cleanup can fail while the native worker still owns retirement.
+    // Connect itself confirms whether the old transport can be replaced.
+    await release().catch(() => {});
+    await connectClient(endpoint);
+  } catch (cause) {
+    error = String(cause);
+  } finally {
+    settled();
+    publishConnect(false, error);
+  }
+}
+
+function NativeConversation({
+  bootstrap,
+  onBootstrap,
+  visible,
+}: {
+  bootstrap: BootstrapSnapshot;
+  onBootstrap: (next: BootstrapSnapshot) => void;
+  visible: boolean;
+}) {
+  const [foreground, setForeground] = useState(
+    () => !document.hidden && document.hasFocus(),
+  );
+  const eligible = visible && foreground;
+  const connection = useSyncExternalStore(subscribeConnect, () => connectState);
+  useEffect(() => {
+    const blur = () => setForeground(false);
+    const focus = () => {
+      setForeground(!document.hidden);
+      if (visible && !document.hidden) nativeStateObservation.retry();
+    };
+    let wasHidden = document.hidden;
+    const visibility = () => {
+      const hidden = document.hidden;
+      if (hidden || wasHidden) setForeground(!hidden);
+      wasHidden = hidden;
+    };
+    window.addEventListener("blur", blur);
+    window.addEventListener("focus", focus);
+    document.addEventListener("visibilitychange", visibility);
+    return () => {
+      window.removeEventListener("blur", blur);
+      window.removeEventListener("focus", focus);
+      document.removeEventListener("visibilitychange", visibility);
+    };
+  }, [visible]);
+  useEffect(() => {
+    nativeStateObservation.setEligible(eligible);
+    return () => nativeStateObservation.setEligible(false);
+  }, [eligible]);
+  return (
+    <ClientView
+      bootstrap={bootstrap}
+      onBootstrap={onBootstrap}
+      eligible={eligible}
+      connection={connection}
+      onConnect={connect}
+      retryObservation={nativeStateObservation.retry}
+      clearConnectError={() => {
+        if (!connectState.pending && connectState.error) publishConnect(false);
+      }}
+    />
+  );
+}
+
 function App() {
   const [bootstrap, setBootstrap] = useState<BootstrapSnapshot | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -235,9 +327,41 @@ function App() {
         <DeploymentSettings bootstrap={bootstrap} onChange={setBootstrap} />
       </main>
     );
-  if (bootstrap.current_mode === "rio_client")
-    return <ClientView bootstrap={bootstrap} onBootstrap={setBootstrap} />;
-  return <RuntimeApp bootstrap={bootstrap} onBootstrap={setBootstrap} />;
+  const clientMode = bootstrap.current_mode === "rio_client";
+  const appleClient =
+    bootstrap.config_path === "ios-client-only" ||
+    /^(Mac|iPhone|iPad|iPod)/.test(navigator.platform);
+  const native =
+    clientMode && appleClient
+      ? { kind: "configured" as const }
+      : {
+          kind: "unavailable" as const,
+          reason: appleClient
+            ? "Native conversation requires Rio client mode."
+            : "Native conversation is unavailable on this platform.",
+        };
+  return (
+    <FrontendShell
+      native={native}
+      conversation={(visible) => (
+        <NativeConversation
+          bootstrap={bootstrap}
+          onBootstrap={setBootstrap}
+          visible={visible}
+        />
+      )}
+      unavailableSettings={
+        clientMode && !appleClient ? (
+          <DeploymentSettings bootstrap={bootstrap} onChange={setBootstrap} />
+        ) : undefined
+      }
+      runtimeTools={
+        clientMode ? undefined : (
+          <RuntimeApp bootstrap={bootstrap} onBootstrap={setBootstrap} />
+        )
+      }
+    />
+  );
 }
 
 export default App;

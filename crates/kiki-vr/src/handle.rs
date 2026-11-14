@@ -23,19 +23,27 @@ pub enum VrCommand {
     UpdatePhase(FlightPhase),
 }
 
-fn handle_command(vr_overlay: &mut VrOverlay, command: VrCommand, rx: &mpsc::Receiver<VrCommand>) {
+fn handle_command(
+    vr_overlay: &mut VrOverlay,
+    command: VrCommand,
+    rx: &mpsc::Receiver<VrCommand>,
+    retired: impl Fn() -> bool,
+) {
     match command {
         VrCommand::Payload(payload) => vr_overlay.update(payload),
         VrCommand::UpdatePhase(phase) => vr_overlay.update_phase(phase),
         VrCommand::UpdateSettings(mut latest_settings) => {
-            while let Ok(cmd) = rx.try_recv() {
+            while !retired() {
+                let Ok(cmd) = rx.try_recv() else { break };
                 match cmd {
                     VrCommand::UpdateSettings(newer) => latest_settings = newer,
                     VrCommand::Payload(payload) => vr_overlay.update(payload),
                     VrCommand::UpdatePhase(phase) => vr_overlay.update_phase(phase),
                 }
             }
-            vr_overlay.update_settings(latest_settings);
+            if !retired() {
+                vr_overlay.update_settings(latest_settings);
+            }
         }
     }
 }
@@ -154,35 +162,61 @@ impl VrOverlayHandle {
         Self::spawn_worker(
             phase_rx,
             None,
+            || true,
             {
                 let settings = settings.clone();
                 move || VrOverlay::with_settings(&settings)
             },
-            || {},
+            |_| {},
         )
     }
 
     /// Wait for application admission before constructing the native overlay.
     /// Dropping the start sender or requesting stop cancels pending construction.
+    /// The predicate checks current application admission at native entry and
+    /// before processing work. It must release any owner lock before returning.
     pub fn new_gated(
         settings: &VrSettings,
         phase_rx: Option<tokio::sync::watch::Receiver<FlightPhase>>,
         start: mpsc::Receiver<()>,
+        admits_work: impl Fn() -> bool + Send + 'static,
     ) -> Self {
         let settings = settings.clone();
         Self::spawn_worker(
             phase_rx,
             Some(start),
+            admits_work,
             move || VrOverlay::with_settings(&settings),
-            || {},
+            |_| {},
+        )
+    }
+
+    /// Construct the normal gated worker and hold its thread at exit for a test.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn new_gated_with_exit_barrier(
+        settings: &VrSettings,
+        phase_rx: Option<tokio::sync::watch::Receiver<FlightPhase>>,
+        start: mpsc::Receiver<()>,
+        admits_work: impl Fn() -> bool + Send + 'static,
+        before_exit: impl FnOnce() + Send + 'static,
+    ) -> Self {
+        let settings = settings.clone();
+        Self::spawn_worker(
+            phase_rx,
+            Some(start),
+            admits_work,
+            move || VrOverlay::with_settings(&settings),
+            move |_| before_exit(),
         )
     }
 
     fn spawn_worker(
         phase_rx: Option<tokio::sync::watch::Receiver<FlightPhase>>,
         start: Option<mpsc::Receiver<()>>,
+        admits_work: impl Fn() -> bool + Send + 'static,
         construct: impl FnOnce() -> VrOverlay + Send + 'static,
-        before_exit: impl FnOnce() + Send + 'static,
+        before_exit: impl FnOnce(&mpsc::Receiver<VrCommand>) + Send + 'static,
     ) -> Self {
         // Bounded channel: 64 matches broadcast channel capacity;
         // ~16s of stall at 250ms ticks before drops
@@ -194,18 +228,25 @@ impl VrOverlayHandle {
         let stopping = Arc::new(AtomicBool::new(false));
         let worker_stopping = stopping.clone();
         let thread = std::thread::spawn(move || {
+            let gated = start.is_some();
+            let retired = || gated && (worker_stopping.load(Ordering::Acquire) || !admits_work());
             if let Some(start) = start {
                 loop {
                     if worker_stopping.load(Ordering::Acquire) {
+                        before_exit(&rx);
                         return;
                     }
                     match start.recv_timeout(Duration::from_millis(50)) {
                         Ok(()) => break,
-                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            before_exit(&rx);
+                            return;
+                        }
                         Err(mpsc::RecvTimeoutError::Timeout) => {}
                     }
                 }
-                if worker_stopping.load(Ordering::Acquire) {
+                if retired() {
+                    before_exit(&rx);
                     return;
                 }
             }
@@ -213,7 +254,7 @@ impl VrOverlayHandle {
             let mut last_tick = std::time::Instant::now();
             let mut last_phase: Option<FlightPhase> = None;
 
-            loop {
+            while !retired() {
                 // Poll phase watch receiver (lock-free borrow, zero overhead)
                 if let Some(ref phase_receiver) = phase_rx {
                     let current = *phase_receiver.borrow();
@@ -226,10 +267,14 @@ impl VrOverlayHandle {
                 // Block on recv_timeout(50ms) to avoid busy-waiting
                 match rx.recv_timeout(Duration::from_millis(50)) {
                     Ok(command) => {
-                        handle_command(&mut vr_overlay, command, &rx);
+                        if retired() {
+                            break;
+                        }
+                        handle_command(&mut vr_overlay, command, &rx, retired);
                         // Drain remaining messages to preserve throughput
-                        while let Ok(command) = rx.try_recv() {
-                            handle_command(&mut vr_overlay, command, &rx);
+                        while !retired() {
+                            let Ok(command) = rx.try_recv() else { break };
+                            handle_command(&mut vr_overlay, command, &rx, retired);
                         }
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -237,15 +282,16 @@ impl VrOverlayHandle {
                     }
                     Err(mpsc::RecvTimeoutError::Disconnected) => {
                         // Channel disconnected; drain remaining and exit
-                        while let Ok(command) = rx.try_recv() {
-                            handle_command(&mut vr_overlay, command, &rx);
+                        while !retired() {
+                            let Ok(command) = rx.try_recv() else { break };
+                            handle_command(&mut vr_overlay, command, &rx, retired);
                         }
                         break;
                     }
                 }
 
                 // Tick every 250ms; update health status
-                if last_tick.elapsed() >= Duration::from_millis(250) {
+                if !retired() && last_tick.elapsed() >= Duration::from_millis(250) {
                     vr_overlay.tick();
                     last_tick = std::time::Instant::now();
 
@@ -256,7 +302,7 @@ impl VrOverlayHandle {
                     }
                 }
             }
-            before_exit();
+            before_exit(&rx);
         });
 
         Self {
@@ -344,8 +390,9 @@ mod shutdown_tests {
         let handle = VrOverlayHandle::spawn_worker(
             None,
             Some(gate),
+            || true,
             || panic!("native construction was not admitted"),
-            || {},
+            |_| {},
         );
         drop(start);
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -366,11 +413,63 @@ mod shutdown_tests {
         let handle = VrOverlayHandle::spawn_worker(
             None,
             Some(gate),
+            || true,
             || panic!("retirement won before startup"),
-            || {},
+            |_| {},
         );
         handle.request_stop();
         let _ = start.send(());
+        assert!(handle.join().is_ok());
+    }
+
+    #[test]
+    fn queued_start_rechecks_application_admission() {
+        let (start, gate) = mpsc::channel();
+        start.send(()).unwrap();
+        let handle = VrOverlayHandle::spawn_worker(
+            None,
+            Some(gate),
+            || false,
+            || panic!("stale startup token admitted native construction"),
+            |_| {},
+        );
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let worker = handle.thread.as_ref().unwrap();
+        while !worker.is_finished() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(worker.is_finished());
+        assert!(handle.join().is_ok());
+    }
+
+    #[test]
+    fn retired_startup_leaves_queued_commands_unprocessed() {
+        let (start, gate) = mpsc::channel();
+        let (entered, constructing) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        let handle = VrOverlayHandle::spawn_worker(
+            None,
+            Some(gate),
+            || true,
+            move || {
+                entered.send(()).unwrap();
+                released.recv_timeout(Duration::from_secs(5)).unwrap();
+                VrOverlay::default()
+            },
+            |commands| {
+                assert!(matches!(
+                    commands.try_recv(),
+                    Ok(VrCommand::UpdatePhase(FlightPhase::Enroute))
+                ));
+            },
+        );
+        start.send(()).unwrap();
+        constructing.recv_timeout(Duration::from_secs(2)).unwrap();
+        handle
+            .send(VrCommand::UpdatePhase(FlightPhase::Enroute))
+            .unwrap();
+        handle.request_stop();
+        release.send(()).unwrap();
         assert!(handle.join().is_ok());
     }
 
@@ -383,11 +482,12 @@ mod shutdown_tests {
         let handle = VrOverlayHandle::spawn_worker(
             None,
             Some(gate),
+            || true,
             move || {
                 constructed.send(()).unwrap();
                 VrOverlay::default()
             },
-            move || {
+            move |_| {
                 exiting.send(()).unwrap();
                 released.recv_timeout(Duration::from_secs(5)).unwrap();
             },

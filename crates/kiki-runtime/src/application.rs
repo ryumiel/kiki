@@ -575,54 +575,54 @@ mod tests {
         let wiring = event_bus_test_wiring(&rt);
         rt.block_on(async {
             let (finish_acquisition, acquired) = oneshot::channel();
-            let (started, forwarding_held) = oneshot::channel();
+            let (exiting, native_exit_held) = oneshot::channel();
             let (release, join_held) = std::sync::mpsc::channel();
-            let (report, late_worker) = oneshot::channel();
-            let (retiring, retirement_entered) = oneshot::channel();
             let core = tokio::spawn(std::future::pending::<()>());
             let critical = core.abort_handle();
             let owner = supervise(
                 |admission| async move {
                     acquired.await.unwrap();
                     assert!(!admission.forward_vr_work(|| panic!("Quit admitted VR work")));
-                    let (resources, observer) = tokio::task::spawn_blocking(move || {
-                        wired_vr_retirement_fixture(wiring, admission, join_held, started)
+                    let resources = tokio::task::spawn_blocking(move || {
+                        wired_vr_retirement_fixture(wiring, admission, join_held, exiting)
                     })
                     .await
                     .unwrap();
-                    forwarding_held.await.unwrap();
-                    report.send(observer).unwrap();
                     Acquired {
                         resources,
                         critical: Some([critical.clone(), critical]),
                         result: Ok(()),
                     }
                 },
-                |resources, _| async move {
-                    retiring.send(()).unwrap();
-                    resources.retire().await
-                },
+                |resources, _| resources.retire(),
             );
 
             let first = request_quit(&owner, Duration::ZERO);
             finish_acquisition.send(()).unwrap();
             assert_eq!(first.wait().await, HeadlessRetirement::Incomplete);
-            let observer = tokio::time::timeout(Duration::from_secs(5), late_worker)
+            tokio::time::timeout(Duration::from_secs(5), native_exit_held)
                 .await
                 .unwrap()
                 .unwrap();
-            retirement_entered.await.unwrap();
             assert!(matches!(
                 owner.state.borrow().startup,
                 Some(HeadlessStartup::Retiring)
             ));
-            assert!(observer.upgrade().is_some());
             assert_eq!(
                 request_quit(&owner, QUIT_WAIT).wait().await,
                 HeadlessRetirement::Incomplete
             );
 
             let mut completion = owner.state.subscribe();
+            assert!(
+                tokio::time::timeout(
+                    Duration::from_millis(100),
+                    completion.wait_for(|state| state.retirement.is_some()),
+                )
+                .await
+                .is_err(),
+                "retirement completed while the native thread was held"
+            );
             release.send(()).unwrap();
             tokio::time::timeout(
                 Duration::from_secs(5),
@@ -635,7 +635,6 @@ mod tests {
                 request_quit(&owner, QUIT_WAIT).wait().await,
                 HeadlessRetirement::Complete
             );
-            assert!(observer.upgrade().is_none());
             core.abort();
         });
     }

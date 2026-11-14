@@ -6,6 +6,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import "@testing-library/jest-dom/vitest";
 import { useSyncExternalStore } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
@@ -28,6 +29,8 @@ const observationCalls: Array<[string, Record<string, unknown> | undefined]> =
 let identity: NativeStateIdentity | undefined;
 let generation = 0;
 let revision = 0;
+let attachmentEpoch = 1;
+let attachmentId: string | null = "attachment";
 let holdUnsubscribe: Promise<void> | undefined;
 
 function invalidate() {
@@ -57,8 +60,8 @@ vi.mock("@tauri-apps/api/core", () => ({
       identity = {
         target_id: "target",
         worker_instance_id: "worker",
-        rio_attachment_id: "attachment",
-        connection_id: id,
+        rio_attachment_id: attachmentId,
+        connection_id: `${id}:${attachmentEpoch}`,
         subscription_id: id,
       };
       return { identity };
@@ -85,6 +88,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 beforeEach(() => {
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
 });
 
 afterEach(async () => {
@@ -92,6 +96,8 @@ afterEach(async () => {
   await new Promise((resolve) => setTimeout(resolve, 0));
   invoke.mockReset();
   holdUnsubscribe = undefined;
+  attachmentEpoch = 1;
+  attachmentId = "attachment";
   observationCalls.length = 0;
   vi.restoreAllMocks();
 });
@@ -132,29 +138,53 @@ describe("deployment composition", () => {
   it("starts only when foregrounded and resumes after visibility without focus", async () => {
     vi.mocked(document.hasFocus).mockReturnValue(false);
     const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    let rejectRead: (cause: Error) => void = () => {};
+    let reads = 0;
     invoke.mockImplementation(async (command: string) => {
       if (command === "get_bootstrap") return bootstrap;
-      if (command === "read_native_state") return client;
-      throw new Error(`unexpected command: ${command}`);
+      if (command !== "read_native_state")
+        throw new Error(`unexpected command: ${command}`);
+      if (++reads === 2)
+        return new Promise((_resolve, reject) => {
+          rejectRead = reject;
+        });
+      return client;
     });
+    const starts = () =>
+      observationCalls.filter(([name]) => name === "subscribe_native_state");
     render(<App />);
     await screen.findByRole("heading", { name: "Rio client" });
-    await waitFor(() => expect(document.hasFocus).toHaveBeenCalled());
-    expect(invoke.mock.calls.map(([name]) => name)).toEqual(["get_bootstrap"]);
+    expect(starts()).toHaveLength(0);
     fireEvent.focus(window);
     await screen.findByText(client.recovery);
 
+    fireEvent.blur(window);
     hidden.mockReturnValue(true);
     fireEvent(document, new Event("visibilitychange"));
     expect(screen.queryByText(client.recovery)).toBeNull();
     hidden.mockReturnValue(false);
-    await act(async () => {
-      fireEvent(document, new Event("visibilitychange"));
-    });
-    expect(await screen.findByText(client.recovery)).toBeDefined();
-    expect(
-      invoke.mock.calls.filter(([name]) => name === "read_native_state"),
-    ).toHaveLength(2);
+    fireEvent(document, new Event("visibilitychange"));
+    await waitFor(() => expect(reads).toBe(2));
+    fireEvent.focus(window);
+    const { nativeStateObservation } = await import(
+      "../core/nativeStateObservation"
+    );
+    nativeStateObservation.retry();
+    expect(starts()).toHaveLength(2);
+    expect(reads).toBe(2);
+
+    await act(async () => rejectRead(new Error("Observation fixture failed")));
+    await screen.findByRole("button", { name: "Retry" });
+    fireEvent.focus(window);
+    await screen.findByText(client.recovery);
+    expect(starts()).toHaveLength(3);
+    expect(reads).toBe(3);
+    expect(invoke.mock.calls.map(([name]) => name)).toEqual([
+      "get_bootstrap",
+      "read_native_state",
+      "read_native_state",
+      "read_native_state",
+    ]);
   });
 
   it("keeps the transcript reading position while the same source is paused", async () => {
@@ -311,6 +341,106 @@ describe("deployment composition", () => {
       ]),
     );
     expect(active.ptt_pressed).toBe(false);
+  });
+
+  it("keeps a pending Connect and its failure across remount after a visible cleanup failure", async () => {
+    let rejectConnect!: (cause: Error) => void;
+    const connectOutcome = new Promise<never>((_, reject) => {
+      rejectConnect = reject;
+    });
+    const active = {
+      ...client,
+      service_ready: true,
+      authorized: true,
+      provider_ready: true,
+      input_ready: true,
+      output_ready: true,
+      conversation_mode: "general",
+      core_applicable: false,
+      operation_active: true,
+    };
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "get_bootstrap") return bootstrap;
+      if (command === "read_native_state") return active;
+      if (command === "client_connect") return connectOutcome;
+      if (command === "client_owned_effect") {
+        switch (args?.request.action) {
+          case "reserve":
+            return { token: "captured" };
+          case "begin":
+            return null;
+          case "cleanup":
+            throw new Error("Press cleanup unconfirmed");
+        }
+      }
+      throw new Error(`unexpected command: ${command}`);
+    });
+    const first = render(<App />);
+    const ptt = await screen.findByRole("button", { name: "PTT" });
+    await waitFor(() => expect(ptt.hasAttribute("disabled")).toBe(false));
+    fireEvent.keyDown(ptt, { key: " " });
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("client_owned_effect", {
+        request: { action: "begin", token: "captured" },
+      }),
+    );
+    fireEvent.keyUp(ptt, { key: " " });
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Press cleanup unconfirmed",
+    );
+    const form = screen.getByLabelText("Rio Host").closest("form");
+    if (!form) throw new Error("Missing Rio Host form");
+    fireEvent.submit(form);
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("client_connect", {
+        endpoint: active.endpoint,
+      }),
+    );
+    first.unmount();
+    render(<App />);
+    expect(
+      await screen.findByRole("button", { name: "Connecting…" }),
+    ).toBeDisabled();
+    fireEvent.focus(window);
+    const { nativeStateObservation } = await import(
+      "../core/nativeStateObservation"
+    );
+    nativeStateObservation.retry();
+    expect(
+      observationCalls.filter(([name]) => name === "subscribe_native_state"),
+    ).toHaveLength(1);
+    rejectConnect(new Error("Previous client is still retiring"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Previous client is still retiring",
+    );
+    await waitFor(() =>
+      expect(
+        observationCalls.filter(([name]) => name === "subscribe_native_state"),
+      ).toHaveLength(2),
+    );
+    expect(
+      invoke.mock.calls.filter(([name]) => name === "client_connect"),
+    ).toHaveLength(1);
+  });
+
+  it("leaves native voice untouched while browsing passive DCS on Windows", async () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    invoke.mockResolvedValueOnce(bootstrap);
+    render(<App />);
+    expect(
+      await screen.findByRole("heading", { name: "DCS observation" }),
+    ).toBeDefined();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Native conversation" }),
+    );
+    expect(
+      await screen.findByRole("heading", {
+        name: "Native conversation unavailable",
+      }),
+    ).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "DCS observation" }));
+    expect(observationCalls).toHaveLength(0);
+    expect(invoke.mock.calls).toEqual([["get_bootstrap", undefined]]);
   });
 
   it("presents endpoint admission/storage errors and leaves Start unavailable", async () => {
@@ -708,6 +838,7 @@ describe("deployment composition", () => {
     const start = await screen.findByRole("button", { name: "Start" });
     await waitFor(() => expect(start.hasAttribute("disabled")).toBe(false));
     fireEvent.click(start);
+    expect(screen.getByRole("button", { name: "Starting…" })).toBeDisabled();
     await new Promise((resolve) => setTimeout(resolve, 260));
     rejectStart(new Error("Rio not_ready: configure_native_provider"));
     expect(await screen.findByRole("alert")).toHaveProperty(
@@ -906,6 +1037,252 @@ describe("deployment composition", () => {
         { action: "cleanup", token: "press-1" },
       ]),
     );
+  });
+
+  it("releases the captured key on window blur and admits only a fresh gesture after focus", async () => {
+    let rejectOldCleanup: (cause: Error) => void = () => {};
+    let token = 0;
+    const active = {
+      ...client,
+      service_ready: true,
+      authorized: true,
+      provider_ready: true,
+      input_ready: true,
+      output_ready: true,
+      conversation_mode: "general",
+      core_applicable: false,
+      operation_active: true,
+    };
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "get_bootstrap") return bootstrap;
+      if (command === "read_native_state") return active;
+      if (command === "client_owned_effect") {
+        const request = args?.request;
+        if (request.action === "reserve") return { token: String(++token) };
+        if (request.action === "cleanup" && request.token === "1") {
+          return new Promise((_resolve, reject) => {
+            rejectOldCleanup = reject;
+          });
+        }
+        return null;
+      }
+      throw new Error(`unexpected command: ${command}`);
+    });
+    const effects = () =>
+      invoke.mock.calls
+        .filter(([name]) => name === "client_owned_effect")
+        .map(([, args]) => args?.request);
+    render(<App />);
+    const ptt = await screen.findByRole("button", { name: "PTT" });
+    await waitFor(() => expect(ptt).toBeEnabled());
+    fireEvent.keyDown(ptt, { key: " " });
+    await waitFor(() =>
+      expect(effects()).toContainEqual({ action: "begin", token: "1" }),
+    );
+    fireEvent.blur(window);
+    await waitFor(() =>
+      expect(effects()).toContainEqual({ action: "cleanup", token: "1" }),
+    );
+    fireEvent.focus(window);
+    await waitFor(() => expect(ptt).toBeEnabled());
+    fireEvent.keyDown(ptt, { key: " ", repeat: true });
+    expect(token).toBe(1);
+    fireEvent.keyDown(ptt, { key: "Enter" });
+    await waitFor(() =>
+      expect(effects()).toContainEqual({ action: "begin", token: "2" }),
+    );
+    fireEvent.keyUp(ptt, { key: " " });
+    await act(async () =>
+      rejectOldCleanup(new Error("Obsolete cleanup failure")),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(effects()).not.toContainEqual({ action: "cleanup", token: "2" });
+    fireEvent.keyUp(ptt, { key: "Enter" });
+    await waitFor(() =>
+      expect(effects()).toContainEqual({ action: "cleanup", token: "2" }),
+    );
+  });
+
+  it("releases PTT on observation failure and retains Start until a replacement is confirmed", async () => {
+    let active = false;
+    let failRead = false;
+    const effects: NativeOwnedEffectRequest[] = [];
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "get_bootstrap") return bootstrap;
+      if (command === "read_native_state") {
+        if (failRead) throw new Error("Temporary state read failure");
+        return {
+          ...client,
+          service_ready: true,
+          authorized: true,
+          input_ready: true,
+          output_ready: true,
+          provider_ready: active,
+          operation_active: active,
+          operation_generation: Number(active),
+          conversation_mode: "general",
+          core_applicable: false,
+          recovery: `Source epoch ${attachmentEpoch}`,
+        };
+      }
+      if (command === "client_owned_effect") {
+        const request: NativeOwnedEffectRequest = args.request;
+        effects.push(request);
+        if (request.action === "reserve") return { token: request.effect };
+        if (request.action === "begin" && request.token === "start")
+          active = true;
+        if (request.action === "cleanup" && request.token === "start")
+          active = false;
+        return null;
+      }
+      throw new Error(`unexpected command: ${command}`);
+    });
+    const startCleanup = { action: "cleanup", token: "start" };
+    render(<App />);
+    await screen.findByText("Source epoch 1");
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await screen.findByText("Session active");
+    const ptt = screen.getByRole("button", { name: "PTT" });
+    fireEvent.keyDown(ptt, { key: " " });
+    await waitFor(() =>
+      expect(effects).toContainEqual({ action: "begin", token: "press" }),
+    );
+
+    failRead = true;
+    invalidate();
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    await waitFor(() =>
+      expect(effects).toContainEqual({ action: "cleanup", token: "press" }),
+    );
+    expect(effects).not.toContainEqual(startCleanup);
+
+    failRead = false;
+    fireEvent.click(retry);
+    await screen.findByText("Session active");
+    expect(effects).not.toContainEqual(startCleanup);
+    expect(effects.filter(({ action }) => action === "reserve")).toHaveLength(
+      2,
+    );
+
+    attachmentEpoch++;
+    if (!identity) throw new Error("Missing active observation");
+    identity = {
+      ...identity,
+      connection_id: `${identity.subscription_id}:${attachmentEpoch}`,
+    };
+    invalidate();
+    await screen.findByText("Source epoch 2");
+    await waitFor(() =>
+      expect(
+        effects.filter(
+          (effect) => effect.action === "cleanup" && effect.token === "start",
+        ),
+      ).toEqual([startCleanup]),
+    );
+  });
+
+  it("cleans the outgoing press and hides its delayed error when the attachment epoch changes", async () => {
+    let rejectCleanup: (cause: Error) => void = () => {};
+    const active = {
+      ...client,
+      service_ready: true,
+      authorized: true,
+      provider_ready: true,
+      input_ready: true,
+      output_ready: true,
+      operation_active: true,
+      conversation_mode: "general",
+      core_applicable: false,
+    };
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "get_bootstrap") return bootstrap;
+      if (command === "read_native_state")
+        return {
+          ...active,
+          transcript: [
+            {
+              id: String(attachmentEpoch),
+              role: "rio",
+              text: `Source ${attachmentEpoch}`,
+            },
+          ],
+        };
+      if (command === "client_owned_effect") {
+        const request = args?.request;
+        if (request.action === "reserve") return { token: "outgoing" };
+        if (request.action === "cleanup")
+          return new Promise((_resolve, reject) => {
+            rejectCleanup = reject;
+          });
+        return null;
+      }
+      throw new Error(`unexpected command: ${command}`);
+    });
+    render(<App />);
+    await screen.findByText("Source 1");
+    const ptt = screen.getByRole("button", { name: "PTT" });
+    fireEvent.keyDown(ptt, { key: " " });
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("client_owned_effect", {
+        request: { action: "begin", token: "outgoing" },
+      }),
+    );
+    attachmentEpoch++;
+    if (!identity) throw new Error("Missing active observation");
+    identity = {
+      ...identity,
+      connection_id: `${identity.subscription_id}:${attachmentEpoch}`,
+    };
+    await act(async () => invalidate());
+    await screen.findByText("Source 2");
+    expect(screen.queryByText("Source 1")).toBeNull();
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("client_owned_effect", {
+        request: { action: "cleanup", token: "outgoing" },
+      }),
+    );
+    await act(async () =>
+      rejectCleanup(new Error("Old source retirement failed")),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("Source 2")).toBeDefined();
+  });
+
+  it("ignores an outgoing End error after a coalesced attachment change while paused", async () => {
+    attachmentId = null;
+    let rejectEnd: (cause: Error) => void = () => {};
+    invoke.mockImplementation(async (command) => {
+      if (command === "get_bootstrap") return bootstrap;
+      if (command === "read_native_state")
+        return {
+          ...client,
+          recovery: `Source epoch ${attachmentEpoch}`,
+        };
+      if (command === "client_end")
+        return new Promise((_resolve, reject) => {
+          rejectEnd = reject;
+        });
+      throw new Error(`unexpected command: ${command}`);
+    });
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    render(<App />);
+    await screen.findByText("Source epoch 1");
+    fireEvent.click(screen.getByRole("button", { name: "End" }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("client_end", undefined),
+    );
+    hidden.mockReturnValue(true);
+    fireEvent(document, new Event("visibilitychange"));
+    await waitFor(() => expect(identity).toBeUndefined());
+    // Native attach and detach can coalesce while unsubscribed. The selected
+    // worker stays the same and both observations report a null attachment.
+    attachmentEpoch++;
+    hidden.mockReturnValue(false);
+    fireEvent(document, new Event("visibilitychange"));
+    await screen.findByText("Source epoch 2");
+    await act(async () => rejectEnd(new Error("Retired source End failure")));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("Source epoch 2")).toBeDefined();
   });
 
   it("does not report transmission before PTT admission and clears a rejected request", async () => {

@@ -1529,6 +1529,29 @@ impl RuntimeWiring {
         admission: Option<crate::application::HeadlessAdmission>,
         initial_forwarding: VrForwarding,
     ) -> VrRuntimeResources {
+        self.wire_vr_with_worker(
+            vr_settings,
+            admission,
+            initial_forwarding,
+            |settings, phase, start, admits| {
+                kiki_vr::VrOverlayHandle::new_gated(settings, Some(phase), start, admits)
+            },
+        )
+    }
+
+    #[cfg(windows)]
+    fn wire_vr_with_worker(
+        &self,
+        vr_settings: &kiki_vr::VrSettings,
+        admission: Option<crate::application::HeadlessAdmission>,
+        initial_forwarding: VrForwarding,
+        gated_worker: impl FnOnce(
+            &kiki_vr::VrSettings,
+            watch::Receiver<FlightPhase>,
+            std::sync::mpsc::Receiver<()>,
+            Box<dyn Fn() -> bool + Send>,
+        ) -> kiki_vr::VrOverlayHandle,
+    ) -> VrRuntimeResources {
         let mut tasks = Vec::new();
         let (forwarding, mut phase_forwarding) = watch::channel(initial_forwarding);
         let mut overlay_forwarding = phase_forwarding.clone();
@@ -1564,7 +1587,17 @@ impl RuntimeWiring {
                     let _ = start.send(());
                 });
             });
-            kiki_vr::VrOverlayHandle::new_gated(vr_settings, Some(phase_rx), startup)
+            let native_admission = admission.clone();
+            gated_worker(
+                vr_settings,
+                phase_rx,
+                startup,
+                Box::new(move || {
+                    native_admission
+                        .as_ref()
+                        .is_none_or(|owner| owner.allows_work())
+                }),
+            )
         };
         let vr_handle = Arc::new(vr_handle);
 
@@ -3347,35 +3380,35 @@ mod tests {
         wiring: RuntimeWiring,
         admission: crate::application::HeadlessAdmission,
         release: std_mpsc::Receiver<()>,
-        started: tokio::sync::oneshot::Sender<()>,
-    ) -> (HeadlessResources, std::sync::Weak<kiki_vr::VrOverlayHandle>) {
+        exiting: tokio::sync::oneshot::Sender<()>,
+    ) -> HeadlessResources {
         let mut settings = kiki_vr::VrSettings::default();
-        // Run the real command loop without opening a live compositor mapping.
         settings.subtitle.enabled = false;
         settings.comms_card.enabled = false;
         settings.checklist.enabled = false;
-        let mut vr =
-            wiring.wire_vr_with_settings(&settings, Some(admission), VrForwarding::Pending);
-        assert!(*vr.forwarding.borrow() == VrForwarding::Pending);
-        vr.request_stop();
-        vr.activate();
-        vr.activate();
-        assert!(*vr.forwarding.borrow() == VrForwarding::Retiring);
-        let observer = Arc::downgrade(&vr.handle);
-        // A running blocking task cannot be cancelled by abort. Keep the
-        // real VR worker in the adapter while retirement awaits this task.
-        vr.tasks.push(wiring.rt.spawn_blocking(move || {
-            started.send(()).unwrap();
-            release.recv_timeout(Duration::from_secs(5)).unwrap();
-        }));
-        (
-            HeadlessResources {
-                vr: Some(vr),
-                wiring: Some(wiring),
-                ..Default::default()
+        let vr = wiring.wire_vr_with_worker(
+            &settings,
+            Some(admission),
+            VrForwarding::Pending,
+            |settings, phase, start, admits| {
+                kiki_vr::VrOverlayHandle::new_gated_with_exit_barrier(
+                    settings,
+                    Some(phase),
+                    start,
+                    admits,
+                    move || {
+                        exiting.send(()).unwrap();
+                        release.recv_timeout(Duration::from_secs(10)).unwrap();
+                    },
+                )
             },
-            observer,
-        )
+        );
+        vr.activate();
+        HeadlessResources {
+            vr: Some(vr),
+            wiring: Some(wiring),
+            ..Default::default()
+        }
     }
 
     pub(crate) fn event_bus_test_wiring(rt: &tokio::runtime::Runtime) -> RuntimeWiring {
