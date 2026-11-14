@@ -114,8 +114,13 @@ pub(crate) fn wire_tauri(wiring: RuntimeWiring, app: &mut tauri::App) {
     // Wire VR overlay (Windows only)
     #[cfg(windows)]
     {
-        let vr_handle = wiring.wire_vr();
-        app.manage(crate::VrHandleState(vr_handle));
+        let vr = wiring.wire_vr_owned();
+        if app.manage(crate::VrHandleState(Mutex::new(Some(vr)))) {
+            let state = app.state::<crate::VrHandleState>();
+            if let Some(vr) = state.0.lock().as_ref() {
+                vr.activate();
+            };
+        }
     }
 
     // Build Tauri-specific trait impls

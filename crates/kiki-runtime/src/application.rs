@@ -124,7 +124,7 @@ impl HeadlessAdmission {
             .await;
     }
 
-    #[cfg(feature = "audio-hardware")]
+    #[cfg(any(windows, feature = "audio-hardware"))]
     pub(crate) fn allows_startup_acquisition(&self) -> bool {
         let state = self.0.borrow();
         state.quit_at.is_none() && state.startup.is_none()
@@ -155,6 +155,16 @@ impl HeadlessAdmission {
 
     pub(crate) fn allows_work(&self) -> bool {
         ready(&self.0.borrow())
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn forward_vr_work(&self, forward: impl FnOnce()) -> bool {
+        let state = self.0.borrow();
+        if !ready(&state) {
+            return false;
+        }
+        forward();
+        true
     }
 }
 
@@ -551,6 +561,82 @@ mod tests {
             HeadlessRetirement::Complete,
         );
         core.abort();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn application_retirement_joins_wired_vr_worker() {
+        use crate::wiring::{event_bus_test_wiring, wired_vr_retirement_fixture};
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let wiring = event_bus_test_wiring(&rt);
+        rt.block_on(async {
+            let (finish_acquisition, acquired) = oneshot::channel();
+            let (exiting, native_exit_held) = oneshot::channel();
+            let (release, join_held) = std::sync::mpsc::channel();
+            let core = tokio::spawn(std::future::pending::<()>());
+            let critical = core.abort_handle();
+            let owner = supervise(
+                |admission| async move {
+                    acquired.await.unwrap();
+                    assert!(!admission.forward_vr_work(|| panic!("Quit admitted VR work")));
+                    let resources = tokio::task::spawn_blocking(move || {
+                        wired_vr_retirement_fixture(wiring, admission, join_held, exiting)
+                    })
+                    .await
+                    .unwrap();
+                    Acquired {
+                        resources,
+                        critical: Some([critical.clone(), critical]),
+                        result: Ok(()),
+                    }
+                },
+                |resources, _| resources.retire(),
+            );
+
+            let first = request_quit(&owner, Duration::ZERO);
+            finish_acquisition.send(()).unwrap();
+            assert_eq!(first.wait().await, HeadlessRetirement::Incomplete);
+            tokio::time::timeout(Duration::from_secs(5), native_exit_held)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(matches!(
+                owner.state.borrow().startup,
+                Some(HeadlessStartup::Retiring)
+            ));
+            assert_eq!(
+                request_quit(&owner, QUIT_WAIT).wait().await,
+                HeadlessRetirement::Incomplete
+            );
+
+            let mut completion = owner.state.subscribe();
+            assert!(
+                tokio::time::timeout(
+                    Duration::from_millis(100),
+                    completion.wait_for(|state| state.retirement.is_some()),
+                )
+                .await
+                .is_err(),
+                "retirement completed while the native thread was held"
+            );
+            release.send(()).unwrap();
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                completion.wait_for(|state| state.retirement.is_some()),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(
+                request_quit(&owner, QUIT_WAIT).wait().await,
+                HeadlessRetirement::Complete
+            );
+            core.abort();
+        });
     }
 
     #[tokio::test]

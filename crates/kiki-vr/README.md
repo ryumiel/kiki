@@ -34,7 +34,10 @@ VR Thread
 
 **Backpressure**: If the channel is full (64 messages), `send()` returns `TrySendError::Full` and the payload is dropped. At 250ms tick rate, this represents ~16 seconds of stall before any data loss.
 
-**Shutdown**: `VrOverlayHandle` implements `Drop`. Field declaration order ensures `tx` drops before `thread`, disconnecting the channel. The thread sees `RecvTimeoutError::Disconnected`, drains remaining messages, and exits. `Drop` joins the thread (ignoring panics).
+**Shutdown**: `request_stop()` closes the command channel. `join()` waits for
+the worker to exit and reports a worker panic. The gated worker discards
+queued work after retirement. The legacy worker drains it before exiting.
+`Drop` disconnects before joining as a fallback.
 
 **Health**: The handle records completed worker observations with a five-second monotonic expiry.
 Payload receipt and coherent publication are historical observations; they do not prove a consumer

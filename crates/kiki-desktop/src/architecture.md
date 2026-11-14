@@ -104,28 +104,11 @@ Grammar swap occurs in two phases:
 
 ### 4. VrOverlayHandle Isolation (Windows)
 
-VrOverlayHandle is spawned on a **dedicated thread** because:
-- COM types from `kiki_vr` are `!Send` (thread-local)
-- Main async task cannot directly call VR methods
-- Solution: dedicated `std::thread` with broadcast channel receiver
-
-```rust
-// Main task spawns VrOverlayHandle (handles its own thread)
-let vr_handle = Arc::new(kiki_vr::VrOverlayHandle::new(&vr_settings));
-
-// VR payload receiver task
-let mut overlay_rx = overlay_tx.subscribe();
-tauri::async_runtime::spawn(async move {
-    loop {
-        match overlay_rx.recv().await {
-            Ok(payload) => {
-                let _ = vr_handle.send(kiki_vr::handle::VrCommand::Payload(payload));
-            }
-            // ...
-        }
-    }
-});
-```
+The Windows application registers the owned Runtime VR adapter before opening
+its forwarding and native startup gates. The adapter keeps the COM-based
+overlay on a dedicated thread and owns the phase, payload, and earcon tasks.
+Desktop Quit closes the adapter gate and awaits the native join in the same
+cleanup operation as audio, speech, and Rio.
 
 ### 5. Non-Blocking Audio Callback
 
@@ -279,13 +262,17 @@ if should_connect {
    Runtime installs AppKit's cancellable termination callback on the existing
    Tao delegate. Menu Quit, Cmd+Q, and Dock Quit use this callback to reach
    Tauri's exit request before AppKit commits to termination.
-2. Desktop closes Runtime audio and Rio launch admission before awaiting cleanup,
-   ends the Desktop client session, and signals CoreRuntime shutdown.
+2. Desktop closes Runtime audio, Rio launch, and Windows VR command admission
+   before awaiting cleanup, ends the Desktop client session, and signals
+   CoreRuntime shutdown.
 3. Runtime joins capture and output cleanup, including a device replacement
-   already in progress. Speech and Rio retire concurrently with audio.
+   already in progress. Speech, Rio, and the Windows VR worker and its
+   forwarding tasks retire concurrently with audio.
 4. Desktop waits five seconds before logging that cleanup is still pending.
    The owned operation continues and exits only after the required results
    confirm completion. An unconfirmed result is logged and keeps the app open.
+   On Windows, the tray tooltip and window title also report pending or failed
+   shutdown. Show still opens the existing window during cleanup.
 
 ## Performance Considerations
 
