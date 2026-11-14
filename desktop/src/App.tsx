@@ -256,7 +256,10 @@ function NativeConversation({
   const connection = useSyncExternalStore(subscribeConnect, () => connectState);
   useEffect(() => {
     const blur = () => setForeground(false);
-    const focus = () => setForeground(!document.hidden);
+    const focus = () => {
+      setForeground(!document.hidden);
+      if (visible && !document.hidden) nativeStateObservation.retry();
+    };
     let wasHidden = document.hidden;
     const visibility = () => {
       const hidden = document.hidden;
@@ -271,7 +274,7 @@ function NativeConversation({
       window.removeEventListener("focus", focus);
       document.removeEventListener("visibilitychange", visibility);
     };
-  }, []);
+  }, [visible]);
   useEffect(() => {
     nativeStateObservation.setEligible(eligible);
     return () => nativeStateObservation.setEligible(false);
