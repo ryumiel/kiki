@@ -118,6 +118,15 @@ impl IdentityRoot {
         self.0.is_empty(writer)
     }
 
+    /// Check the macOS first-launch namespace while holding Integration writer custody.
+    #[cfg(target_os = "macos")]
+    pub fn allows_initial_identity(
+        &self,
+        writer: &ExclusiveConfigurationRoot,
+    ) -> Result<bool, StorageError> {
+        self.0.allows_initial_identity(writer)
+    }
+
     /// Confirm durable bindings for both records before retrying a pending commit.
     #[cfg(unix)]
     pub fn reconfirm_pair(&self, writer: &ExclusiveConfigurationRoot) -> Result<(), StorageError> {

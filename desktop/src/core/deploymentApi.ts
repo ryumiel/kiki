@@ -35,3 +35,12 @@ export const selectLocalIntegrationTarget = () =>
   );
 export const restartIntegrationRuntime = () =>
   invokeCommand<void>("start_core");
+
+export type FrontendView = "native" | "observation";
+export const getFrontendPreferences = () =>
+  invokeCommand<{ last_view: FrontendView | null }>("get_frontend_selection");
+export const saveFrontendView = (view: FrontendView) =>
+  invokeCommand<void>("save_frontend_view", { view });
+
+export const setFrontendSettingsVisibility = (visible: boolean) =>
+  invokeCommand<void>("frontend_settings_visibility", { visible });

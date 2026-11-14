@@ -847,7 +847,8 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
                 app.handle(),
                 integration_setup.as_deref().expect("admitted Integration"),
                 network.expect("local deployment resolves network"),
-            );
+            )?;
+            app.manage(integration_setup.clone().expect("admitted Integration"));
             show.send_replace(Some(app.handle().clone()));
             app.manage(DesktopRuntime {
                 application,
@@ -906,6 +907,8 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
                 client::client_ptt,
                 client::client_select_device,
                 frontend_preferences::get_frontend_selection,
+                frontend_preferences::save_frontend_view,
+                frontend_preferences::frontend_settings_visibility,
                 frontend_preferences::select_local_integration_target,
                 settings::get_settings,
                 settings::configuration_read,
@@ -992,6 +995,8 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
                         | "client_ptt"
                         | "client_select_device"
                         | "get_frontend_selection"
+                        | "save_frontend_view"
+                        | "frontend_settings_visibility"
                         | "select_local_integration_target"
                 );
                 let denied = (mode == Some(DeploymentMode::LocalRuntime) && client_only)
@@ -1000,7 +1005,16 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
                             command,
                             mode == Some(DeploymentMode::RioClient),
                         ));
-                if denied {
+                let administration_lost = !client_only
+                    && command != "show_window"
+                    && command != "hide_window"
+                    && command != "get_bootstrap"
+                    && invoke
+                        .message
+                        .webview_ref()
+                        .try_state::<Arc<IntegrationHost>>()
+                        .is_some_and(|host| !host.allows_settings());
+                if denied || administration_lost {
                     invoke.resolver.reject(error::DesktopCommandError::state(
                         error::DesktopErrorCode::CommandUnavailable,
                         format!("{command} is unavailable in this desktop composition"),

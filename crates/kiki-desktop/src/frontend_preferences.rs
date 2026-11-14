@@ -1,75 +1,12 @@
-use kiki_core::{configuration_storage::ExclusiveConfigurationRoot, paths::AppPaths};
+use kiki_core::{
+    configuration_storage::ExclusiveConfigurationRoot,
+    frontend_preferences::{decode, View},
+    paths::AppPaths,
+};
 use parking_lot::Mutex;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tauri::State;
 use uuid::Uuid;
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
-#[serde(rename_all = "kebab-case")]
-enum View {
-    Dashboard,
-    Comms,
-    VoiceHud,
-    RadioPanel,
-    ActionFeedback,
-    SystemHealth,
-    Telemetry,
-    Intents,
-    Settings,
-    #[default]
-    LaunchReadiness,
-    SessionTimeline,
-    Callability,
-}
-
-#[derive(Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Presentation {
-    last_view: View,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Preferences {
-    format_version: u8,
-    #[serde(deserialize_with = "nullable")]
-    selected_target_id: Option<Uuid>,
-    #[serde(deserialize_with = "nullable")]
-    input_device: Option<String>,
-    #[serde(deserialize_with = "nullable")]
-    output_device: Option<String>,
-    presentation: Presentation,
-}
-
-fn nullable<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
-    deserializer: D,
-) -> Result<Option<T>, D::Error> {
-    Option::<T>::deserialize(deserializer)
-}
-
-impl Default for Preferences {
-    fn default() -> Self {
-        Self {
-            format_version: 1,
-            selected_target_id: None,
-            input_device: None,
-            output_device: None,
-            presentation: Presentation::default(),
-        }
-    }
-}
-
-fn decode(bytes: Option<&[u8]>) -> Result<Preferences, &'static str> {
-    let Some(bytes) = bytes else {
-        return Ok(Preferences::default());
-    };
-    let preferences = serde_json::from_slice::<Preferences>(bytes)
-        .map_err(|_| "Frontend preferences are invalid")?;
-    if preferences.format_version != 1 {
-        return Err("Frontend preferences have an unsupported format");
-    }
-    Ok(preferences)
-}
 
 pub(crate) struct FrontendPreferences {
     paths: AppPaths,
@@ -81,6 +18,9 @@ pub(crate) struct Selection {
     selected_target_id: Option<Uuid>,
     revision: u64,
     available: bool,
+    last_view: Option<View>,
+    #[serde(skip)]
+    settings_open: bool,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -105,6 +45,8 @@ impl FrontendPreferences {
                 selected_target_id: prefs.selected_target_id,
                 revision: 0,
                 available: true,
+                last_view: Some(prefs.presentation.last_view),
+                settings_open: false,
             });
         let initial = preferences.map_or(
             InitialPreferences {
@@ -123,6 +65,24 @@ impl FrontendPreferences {
             },
             initial,
         )
+    }
+
+    pub(crate) fn save_view(&self, view: View) -> Result<(), &'static str> {
+        let mut current = self.current.lock();
+        let storage = ExclusiveConfigurationRoot::frontend_preferences(&self.paths.root)
+            .map_err(|_| "Frontend preferences could not be saved")?;
+        let bytes = storage
+            .read()
+            .map_err(|_| "Frontend preferences could not be read")?;
+        let mut preferences = decode(bytes.as_deref())?;
+        preferences.presentation.last_view = view;
+        let bytes = serde_json::to_vec_pretty(&preferences)
+            .map_err(|_| "Frontend preferences could not be saved")?;
+        storage
+            .replace(&bytes)
+            .map_err(|_| "Frontend preferences could not be saved")?;
+        current.last_view = Some(view);
+        Ok(())
     }
 
     pub(crate) fn save_devices(
@@ -152,13 +112,21 @@ impl FrontendPreferences {
 
     fn select(&self) -> Result<SelectionResult, &'static str> {
         let mut current = self.current.lock();
+        if !current.settings_open {
+            return Err("Open Frontend Settings before selecting Integration");
+        }
+        let target = kiki_runtime::application::integration::local_target(&self.paths)
+            .map_err(|_| "Local Integration target is unavailable")?;
         let unavailable = |_| "Local Integration target is unavailable";
         let storage = ExclusiveConfigurationRoot::frontend_preferences(&self.paths.root)
             .map_err(unavailable)?;
         let bytes = storage.read().map_err(unavailable)?;
         let mut preferences = decode(bytes.as_deref())?;
-        let target = kiki_runtime::application::integration::local_target(&self.paths)
+        let confirmed = kiki_runtime::application::integration::local_target(&self.paths)
             .map_err(|_| "Local Integration target is unavailable")?;
+        if target != confirmed {
+            return Err("Local Integration target changed");
+        }
         let changed = current.selected_target_id != Some(target);
         let revision = if changed {
             current
@@ -178,6 +146,8 @@ impl FrontendPreferences {
             selected_target_id: Some(target),
             revision,
             available: true,
+            last_view: current.last_view,
+            settings_open: current.settings_open && !changed,
         };
         Ok(SelectionResult {
             selected: true,
@@ -189,6 +159,19 @@ impl FrontendPreferences {
 #[tauri::command]
 pub(crate) fn get_frontend_selection(state: State<'_, FrontendPreferences>) -> Selection {
     *state.current.lock()
+}
+
+#[tauri::command]
+pub(crate) fn save_frontend_view(
+    state: State<'_, FrontendPreferences>,
+    view: View,
+) -> Result<(), &'static str> {
+    state.save_view(view)
+}
+
+#[tauri::command]
+pub(crate) fn frontend_settings_visibility(state: State<'_, FrontendPreferences>, visible: bool) {
+    state.current.lock().settings_open = visible;
 }
 
 #[tauri::command]
@@ -230,11 +213,14 @@ mod tests {
         let (integration, _) = ConfigurationOwner::open_integration(&paths).unwrap();
         let original = kiki_runtime::application::integration::local_target(&paths).unwrap();
 
+        preferences.current.lock().settings_open = true;
         let selected = preferences.select().unwrap();
         assert!(selected.selected && selected.changed);
         let current = *preferences.current.lock();
         assert_eq!(current.selected_target_id, Some(original));
         assert_eq!(current.revision, 1);
+        assert!(preferences.select().is_err());
+        preferences.current.lock().settings_open = true;
         assert!(!preferences.select().unwrap().changed);
         drop(integration);
 

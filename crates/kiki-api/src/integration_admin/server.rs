@@ -111,7 +111,16 @@ impl BoundAdminServer {
     }
 
     /// Stops attachments before confirming removal of the owned socket.
-    pub async fn serve(self, mut shutdown: watch::Receiver<bool>) -> Result<(), AdminError> {
+    pub async fn serve(self, shutdown: watch::Receiver<bool>) -> Result<(), AdminError> {
+        self.serve_with_fence(shutdown, || {}).await
+    }
+
+    /// Fence the product before attachment and endpoint cleanup on terminal paths.
+    pub async fn serve_with_fence(
+        self,
+        mut shutdown: watch::Receiver<bool>,
+        fence: impl FnOnce(),
+    ) -> Result<(), AdminError> {
         let Self {
             server,
             mut endpoint,
@@ -150,6 +159,7 @@ impl BoundAdminServer {
                 Some(_)=attachments.join_next()=>{}
             }
         };
+        fence();
         attachments.abort_all();
         while attachments.join_next().await.is_some() {}
         let _readers = readers

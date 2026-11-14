@@ -184,9 +184,23 @@ impl Endpoint {
     pub(crate) fn bind(&self) -> Result<BoundEndpoint, AdminError> {
         let directory = secure_root(self.path.parent().ok_or(AdminError::Security)?)?;
         // Bind is exclusive. Existing sockets/files are never unlinked as stale.
-        let listener = UnixListener::bind(&self.path)?;
-        let meta = std::fs::symlink_metadata(&self.path)?;
-        let bound = BoundEndpoint {
+        let listener = match UnixListener::bind(&self.path) {
+            Ok(listener) => listener,
+            Err(error) => {
+                let proven_absent = match std::fs::symlink_metadata(&self.path) {
+                    Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+                    Ok(_) => false,
+                };
+                return Err(if proven_absent {
+                    error.into()
+                } else {
+                    AdminError::CleanupUnconfirmed
+                });
+            }
+        };
+        let meta =
+            std::fs::symlink_metadata(&self.path).map_err(|_| AdminError::CleanupUnconfirmed)?;
+        let mut bound = BoundEndpoint {
             listener,
             path: self.path.clone(),
             dev: meta.dev(),
@@ -194,10 +208,17 @@ impl Endpoint {
             directory,
             retired: false,
         };
-        bound.verify()?;
-        std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o600))?;
-        if bound.verify()?.mode() & 0o077 != 0 {
-            return Err(AdminError::Security);
+        let protected = (|| {
+            bound.verify()?;
+            std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o600))?;
+            if bound.verify()?.mode() & 0o077 != 0 {
+                return Err(AdminError::Security);
+            }
+            Ok(())
+        })();
+        if let Err(error) = protected {
+            bound.retire().map_err(|_| AdminError::CleanupUnconfirmed)?;
+            return Err(error);
         }
         Ok(bound)
     }

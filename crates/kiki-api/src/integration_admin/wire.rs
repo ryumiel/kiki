@@ -16,6 +16,8 @@ pub enum AdminError {
         "local administration endpoint path is too long; select a shorter protected KIKI_DATA_DIR"
     )]
     EndpointPathLength,
+    #[error("administration endpoint cleanup could not be confirmed")]
+    CleanupUnconfirmed,
     #[error("invalid administration frame")]
     InvalidFrame,
     #[error("administration attachment overflow")]

@@ -501,6 +501,7 @@ struct SpeechPipelineStageOutputs {
 #[derive(Default)]
 pub(crate) struct HeadlessResources {
     integration: bool,
+    pub(crate) admitted_model: Option<String>,
     core: Option<CoreResources>,
     services: Vec<JoinHandle<()>>,
     headless: bool,
@@ -1062,23 +1063,22 @@ impl RuntimeWiring {
         )?;
 
         // ── Stage SPEECH_PIPELINE — Speech Recognition Pipeline ─────
+        let model = resources.admitted_model.take().map_or_else(
+            || kiki_speech::resolve_model_path(&context.workspace_path, &env_file),
+            |model| kiki_speech::resolve_model_location(&context.workspace_path, model),
+        );
         let speech_pipeline = Self::build_stage_speech_pipeline(
             &rt,
             &context.intent_dir,
-            &context.workspace_path,
             &services.audio_capture,
             bootstrap.ipc_token.clone(),
-            (&env_file, settings.as_ref()),
+            (&model, settings.as_ref()),
             resources,
         )?;
 
         // ── Stage SPEECH_HEALTH — Speech Health Gate ────────────────
-        let startup_speech_error = Self::build_stage_speech_health(
-            &rt,
-            &context.workspace_path,
-            &speech_pipeline.speech_handle,
-            &env_file,
-        );
+        let startup_speech_error =
+            Self::build_stage_speech_health(&rt, &speech_pipeline.speech_handle, &model);
 
         // ── Stage INTEGRATION — Cross-Service Integration ───────────
         let bridge_client = Self::build_stage_integration(
@@ -1365,13 +1365,12 @@ impl RuntimeWiring {
     fn build_stage_speech_pipeline(
         rt: &tokio::runtime::Handle,
         intent_dir: &Path,
-        workspace_path: &Path,
         audio_capture: &Arc<AudioCapture>,
         ipc_token: Option<Arc<str>>,
-        configuration: (&Path, Option<&crate::settings::Settings>),
+        configuration: (&str, Option<&crate::settings::Settings>),
         resources: &mut HeadlessResources,
     ) -> Result<SpeechPipelineStageOutputs, WiringError> {
-        let (env_file, settings) = configuration;
+        let (model_path, settings) = configuration;
         let catalog = Arc::new(IntentCatalog::load(intent_dir)?);
         let intent_catalog = Arc::clone(&catalog);
         let tokens = GrammarTokens::load(intent_dir)?;
@@ -1410,12 +1409,13 @@ impl RuntimeWiring {
                 as Arc<dyn Fn() -> bool + Send + Sync>
         });
         let backend = match &speech_admission {
-            Some(allows) => kiki_speech::create_default_backend_with_admission(
-                workspace_path,
-                env_file,
+            Some(allows) => kiki_speech::create_backend_for_model_with_admission(
+                model_path.to_owned(),
                 allows.clone(),
             ),
-            None => kiki_speech::create_default_backend(workspace_path, env_file),
+            None => Box::new(kiki_speech::worker::VoskInProcess::new(
+                model_path.to_owned(),
+            )),
         };
         let orchestrator = RecognitionOrchestrator::with_resolver(
             catalog,
@@ -1469,12 +1469,10 @@ impl RuntimeWiring {
 
     fn build_stage_speech_health(
         rt: &tokio::runtime::Handle,
-        workspace_path: &Path,
         speech_handle: &Arc<SpeechHandle>,
-        env_file: &Path,
+        model_path: &str,
     ) -> Option<String> {
-        let model_path = kiki_speech::resolve_model_path(workspace_path, env_file);
-        let preflight_error = kiki_speech::vosk_preflight::validate_vosk_prerequisites(&model_path)
+        let preflight_error = kiki_speech::vosk_preflight::validate_vosk_prerequisites(model_path)
             .err()
             .map(|e| e.to_string());
         if let Some(ref error) = preflight_error {
@@ -4044,10 +4042,12 @@ mod tests {
         let pipeline = RuntimeWiring::build_stage_speech_pipeline(
             rt.handle(),
             &workspace.join("contracts/intents"),
-            &workspace,
             &capture,
             None,
-            (&env_file, None),
+            (
+                &kiki_speech::resolve_model_path(&workspace, &env_file),
+                None,
+            ),
             &mut resources,
         )
         .expect("construct speech adapter with closed admission");
@@ -4075,10 +4075,12 @@ mod tests {
         let pipeline = RuntimeWiring::build_stage_speech_pipeline(
             rt.handle(),
             &workspace.join("contracts/intents"),
-            &workspace,
             &capture,
             None,
-            (&env_file, None),
+            (
+                &kiki_speech::resolve_model_path(&workspace, &env_file),
+                None,
+            ),
             &mut HeadlessResources::default(),
         )
         .expect("disabled local capture must not prevent runtime startup");

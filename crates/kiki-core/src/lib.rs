@@ -14,6 +14,7 @@ pub mod control_catalog;
 pub mod dotenv;
 pub mod error;
 pub mod frequency;
+pub mod frontend_preferences;
 pub mod gauges;
 pub mod intents;
 pub mod ipc_token;

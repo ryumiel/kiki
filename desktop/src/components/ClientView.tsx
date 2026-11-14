@@ -35,6 +35,7 @@ import {
   reserveOwnedEffect,
   selectClientDevice,
   selectLocalIntegrationTarget,
+  setFrontendSettingsVisibility,
 } from "../core/deploymentApi";
 import {
   nativeClientProjection,
@@ -109,6 +110,15 @@ export function ClientView({
   const frontendPreferences = /(^|[\\/])frontend\.json$/.test(
     bootstrap.config_path,
   );
+  function showSettings(visible: boolean) {
+    if (frontendPreferences) {
+      void setFrontendSettingsVisibility(visible)
+        .then(() => setSettings(visible))
+        .catch((error) => setSelection(String(error)));
+    } else {
+      setSettings(visible);
+    }
+  }
   async function selectLocalIntegration() {
     try {
       const result = await selectLocalIntegrationTarget();
@@ -347,7 +357,7 @@ export function ClientView({
               <IonButton
                 onClick={() => {
                   void cancelIntent("press");
-                  setSettings(true);
+                  showSettings(true);
                 }}
               >
                 Settings
@@ -472,13 +482,13 @@ export function ClientView({
           className="client-shell client-settings"
           aria-label="Conversation settings"
           isOpen={settings}
-          onDidDismiss={() => setSettings(false)}
+          onDidDismiss={() => showSettings(false)}
         >
           <IonHeader>
             <IonToolbar>
               <IonTitle>Conversation settings</IonTitle>
               <IonButtons slot="end">
-                <IonButton onClick={() => setSettings(false)}>Done</IonButton>
+                <IonButton onClick={() => showSettings(false)}>Done</IonButton>
               </IonButtons>
             </IonToolbar>
           </IonHeader>

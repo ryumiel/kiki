@@ -160,7 +160,6 @@ impl HeadlessAdmission {
             .await;
     }
 
-    #[cfg(any(windows, feature = "audio-hardware"))]
     pub(crate) fn allows_startup_acquisition(&self) -> bool {
         let state = self.0.borrow();
         state.quit_at.is_none() && !state.critical_stopped && state.startup.is_none()
@@ -666,23 +665,27 @@ async fn acquire(
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-    if integration {
+    let (network, model_input) = if integration {
         let owner = configuration.clone();
-        let admitted = tokio::task::spawn_blocking(move || integration::validate_resources(&owner))
+        match tokio::task::spawn_blocking(move || integration::validate_resources(&owner))
             .await
-            .unwrap_or(Err(HeadlessStartupError::Worker));
-        if let Err(error) = admitted {
-            return Acquired {
-                resources: HeadlessResources::default(),
-                wiring: None,
-                critical: None,
-                result: Err(error),
-            };
+            .unwrap_or(Err(HeadlessStartupError::Worker))
+        {
+            Ok((network, model)) => (network, Some(model)),
+            Err(error) => {
+                return Acquired {
+                    resources: HeadlessResources::default(),
+                    wiring: None,
+                    critical: None,
+                    result: Err(error),
+                }
+            }
         }
-    }
+    } else {
+        (network, None)
+    };
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-    let _ = integration;
-
+    let model_input = None;
     if !admission.allows_startup_acquisition() {
         return Acquired {
             resources: HeadlessResources::default(),
@@ -705,6 +708,7 @@ async fn acquire(
     let runtime = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || {
         let mut resources = HeadlessResources::default();
+        resources.admitted_model = model_input;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             resources.start(
                 runtime,

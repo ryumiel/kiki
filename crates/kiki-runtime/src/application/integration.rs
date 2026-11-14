@@ -1,7 +1,7 @@
 //! Product admission, configuration repair, and flight lifetime for Integration.
 use super::{identity, DesktopApplication, HeadlessStartupError};
 use crate::{
-    configuration::{ConfigurationOwner, ConfigurationResource},
+    configuration::{ConfigurationDocument, ConfigurationOwner, ConfigurationResource},
     event_bus::RuntimeEventBus,
     ux_events::UxEventSink,
 };
@@ -39,8 +39,21 @@ impl IntegrationHost {
 
         let (configuration, identity) = ConfigurationOwner::open_integration(paths)?;
         #[cfg(target_os = "macos")]
-        let administration =
-            administration::Administration::bind(paths, configuration.clone(), identity, show)?;
+        let administration = match administration::Administration::bind(
+            paths,
+            configuration.clone(),
+            identity,
+            show,
+        ) {
+            Ok(administration) => administration,
+            Err(kiki_api::integration_admin::AdminError::CleanupUnconfirmed) => {
+                // A failed startup exits with an error. Keep the root writer
+                // held through process exit when endpoint custody is uncertain.
+                quarantine_configuration(configuration);
+                return Err(kiki_api::integration_admin::AdminError::CleanupUnconfirmed.into());
+            }
+            Err(error) => return Err(error.into()),
+        };
         #[cfg(not(target_os = "macos"))]
         let _ = (identity, show);
 
@@ -56,16 +69,34 @@ impl IntegrationHost {
         network: NetworkConfig,
         sink: Arc<dyn UxEventSink>,
         bus: Arc<dyn RuntimeEventBus>,
-    ) -> Arc<DesktopApplication> {
-        let application = Arc::new(DesktopApplication::start_integration(
-            self.configuration.clone(),
-            network,
-            sink,
-            bus,
-        ));
+    ) -> Result<Arc<DesktopApplication>, kiki_api::integration_admin::AdminError> {
+        let start = || {
+            Arc::new(DesktopApplication::start_integration(
+                self.configuration.clone(),
+                network,
+                sink,
+                bus,
+            ))
+        };
         #[cfg(target_os = "macos")]
-        self.administration.set_application(&application);
-        application
+        {
+            self.administration.start_application(start)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Ok(start())
+        }
+    }
+
+    pub fn allows_settings(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.administration.allows_settings()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            true
+        }
     }
 
     /// Fence administration immediately and confirm owned task/socket retirement.
@@ -81,10 +112,21 @@ impl IntegrationHost {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn quarantine_configuration(configuration: Arc<ConfigurationOwner>) {
+    static QUARANTINE: std::sync::OnceLock<parking_lot::Mutex<Vec<Arc<ConfigurationOwner>>>> =
+        std::sync::OnceLock::new();
+    QUARANTINE
+        .get_or_init(Default::default)
+        .lock()
+        .push(configuration);
+}
+
 pub(super) fn validate_resources(
     configuration: &ConfigurationOwner,
-) -> Result<(), HeadlessStartupError> {
+) -> Result<(NetworkConfig, String), HeadlessStartupError> {
     let migration = configuration.prepare_migration();
+    let mut network = None;
     for entry in migration.resources {
         let result = configuration.read(entry.resource.clone());
         if matches!(
@@ -98,14 +140,20 @@ pub(super) fn validate_resources(
             // A malformed aircraft profile stays visible and leaves its PTT unbound.
             continue;
         }
-        result.map_err(|error| HeadlessStartupError::Configuration(error.code))?;
+        let snapshot = result.map_err(|error| HeadlessStartupError::Configuration(error.code))?;
+        if let ConfigurationDocument::RuntimeEnvironment(values) = snapshot.document {
+            network = Some((
+                NetworkConfig::from_admitted_environment(&values),
+                kiki_core::config_registry::admitted_vosk_model_path(&values),
+            ));
+        }
         if entry.status == "blocked" {
             return Err(HeadlessStartupError::Configuration(
                 entry.code.unwrap_or_else(|| "unavailable".into()),
             ));
         }
     }
-    Ok(())
+    network.ok_or_else(|| HeadlessStartupError::Configuration("unavailable".into()))
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -152,6 +200,52 @@ mod tests {
         host
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn integration_bootstrap_initializes_after_frontend_preferences() {
+        for (retain_preferences, retain_lock) in [(true, true), (true, false), (false, true)] {
+            let (_directory, paths) = fixture();
+            let storage =
+                kiki_core::configuration_storage::ExclusiveConfigurationRoot::frontend_preferences(
+                    &paths.root,
+                )
+                .unwrap();
+            let document =
+                serde_json::to_vec(&kiki_core::frontend_preferences::Preferences::default())
+                    .unwrap();
+            if retain_preferences {
+                storage.replace(&document).unwrap();
+            }
+            drop(storage);
+            let lock = paths.config.join(".frontend-preferences.lock");
+            if !retain_lock {
+                fs::remove_file(&lock).unwrap();
+            }
+            let paths_for_race = paths.clone();
+            let overlapping = tokio::spawn(async move {
+                IntegrationHost::admit(&paths_for_race, || Box::pin(async { true }))
+                    .await
+                    .ok()
+            });
+            let also = IntegrationHost::admit(&paths, || Box::pin(async { true }))
+                .await
+                .ok();
+            let leaders: Vec<_> = [also, overlapping.await.unwrap()]
+                .into_iter()
+                .filter_map(|launch| match launch {
+                    Some(IntegrationAdmission::Primary(host)) => Some(host),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(leaders.len(), 1);
+            assert_eq!(lock.exists(), retain_lock);
+            assert_eq!(
+                kiki_core::configuration_storage::ExclusiveConfigurationRoot::read_frontend_preferences(&paths.root).unwrap(),
+                retain_preferences.then_some(document),
+            );
+            assert!(leaders[0].retire().await);
+        }
+    }
+
     async fn attach(
         paths: &AppPaths,
         target: Option<Uuid>,
@@ -191,15 +285,17 @@ mod tests {
             unreachable!()
         };
         drop(available);
-        let application = host.start(
-            NetworkConfig {
-                http_port: address.port(),
-                ws_port: 0,
-                ..NetworkConfig::default()
-            },
-            Arc::new(crate::headless::NullUxEventSink),
-            Arc::new(crate::event_bus::LoggingEventBus),
-        );
+        let application = host
+            .start(
+                NetworkConfig {
+                    http_port: address.port(),
+                    ws_port: 0,
+                    ..NetworkConfig::default()
+                },
+                Arc::new(crate::headless::NullUxEventSink),
+                Arc::new(crate::event_bus::LoggingEventBus),
+            )
+            .unwrap();
         let startup = application.startup().await;
         assert!(
             matches!(&startup, HeadlessStartup::Failed(error)
@@ -226,6 +322,21 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(repair["resource"], "runtime_environment");
+        let mut document = repair["document"].clone();
+        document["core.http-port"] = json!(address.port().to_string());
+        let updated = client
+            .request(
+                "settings_update",
+                json!({
+                    "resource": "runtime_environment",
+                    "expected_revision": repair["revision"],
+                    "document": document,
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated["results"][0]["status"], "committed");
+        assert!(!application.ready());
         fs::remove_dir(&path).unwrap();
         fs::rename(displaced, path).unwrap();
         let restored = client

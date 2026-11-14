@@ -284,7 +284,13 @@ pub trait RecognizerBackend: Send + Sync + 'static {
 /// If the resolved path is relative and doesn't exist relative to CWD, it is
 /// joined with `workspace_path`.
 pub fn resolve_model_path(workspace_path: &std::path::Path, env_file: &std::path::Path) -> String {
-    let model_rel = kiki_core::config_registry::resolve_vosk_model_path(env_file);
+    resolve_model_location(
+        workspace_path,
+        kiki_core::config_registry::resolve_vosk_model_path(env_file),
+    )
+}
+
+pub fn resolve_model_location(workspace_path: &std::path::Path, model_rel: String) -> String {
     if std::path::Path::new(&model_rel).is_absolute() || std::path::Path::new(&model_rel).exists() {
         model_rel
     } else {
@@ -316,7 +322,16 @@ pub fn create_default_backend_with_admission(
     env_file: &std::path::Path,
     allows_activation: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
 ) -> Box<dyn RecognizerBackend> {
-    let model_path = resolve_model_path(workspace_path, env_file);
+    create_backend_for_model_with_admission(
+        resolve_model_path(workspace_path, env_file),
+        allows_activation,
+    )
+}
+
+pub fn create_backend_for_model_with_admission(
+    model_path: String,
+    allows_activation: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
+) -> Box<dyn RecognizerBackend> {
     Box::new(worker::VoskInProcess::new_with_admission(
         model_path,
         allows_activation,

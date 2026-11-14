@@ -556,6 +556,14 @@ impl ConfigurationOwner {
         Ok((owner, identity))
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn verify_integration_custody(&self, root: &Path) -> Result<(), ConfigurationError> {
+        let observed = kiki_core::configuration_storage::IdentityRoot::inspect(root)?
+            .ok_or_else(|| ConfigurationError::new("unavailable"))?;
+        observed.verify_custody(&self.storage)?;
+        Ok(())
+    }
+
     fn from_storage(storage: ExclusiveConfigurationRoot) -> Self {
         Self {
             storage,

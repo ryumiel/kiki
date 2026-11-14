@@ -78,6 +78,29 @@ fn create_private_directory(path: &Path) -> Result<(), AdminError> {
     }
 }
 
+// Register the fixed acquisition against the already-held root before touching
+// its directory or socket path. Recheck custody at the bind receipt boundary.
+struct EndpointAcquisition<'a> {
+    owner: &'a ProductOwner,
+    root: &'a Path,
+}
+
+impl<'a> EndpointAcquisition<'a> {
+    fn new(owner: &'a ProductOwner, endpoint: &'a Path) -> Result<Self, AdminError> {
+        let root = endpoint.ancestors().nth(3).ok_or(AdminError::Security)?;
+        let ledger = Self { owner, root };
+        ledger.confirm()?;
+        Ok(ledger)
+    }
+
+    fn confirm(&self) -> Result<(), AdminError> {
+        self.owner
+            .configuration
+            .verify_integration_custody(self.root)
+            .map_err(|_| AdminError::CleanupUnconfirmed)
+    }
+}
+
 pub(super) struct Administration {
     owner: Arc<ProductOwner>,
     shutdown: watch::Sender<bool>,
@@ -111,6 +134,7 @@ impl Administration {
             object(json!({"operations": [], "availability": "retained"})),
         )?;
 
+        let acquisition = EndpointAcquisition::new(&owner, &endpoint)?;
         let directory = endpoint.parent().ok_or(AdminError::Security)?;
         let runtime = directory.parent().ok_or(AdminError::Security)?;
         create_private_directory(runtime)?;
@@ -126,6 +150,7 @@ impl Administration {
             projections.clone(),
         )?
         .bind()?;
+        acquisition.confirm()?;
         log::info!("[administration] protected listener bound");
         let (shutdown, stop) = watch::channel(false);
         let (result, retirement) = watch::channel(None);
@@ -133,8 +158,11 @@ impl Administration {
         let (terminal, terminal_stop) = watch::channel(false);
         let worker = tokio::spawn(async move {
             let server_stop = terminal.clone();
+            let server_owner = worker_owner.clone();
             let server = async move {
-                let served = bound.serve(terminal_stop.clone()).await;
+                let served = bound
+                    .serve_with_fence(terminal_stop, || server_owner.fence())
+                    .await;
                 server_stop.send_replace(true);
                 served
             };
@@ -154,6 +182,7 @@ impl Administration {
             };
             let forwarder = async {
                 let forwarded = forwarder.await;
+                worker_owner.fence();
                 terminal.send_replace(true);
                 forwarded
             };
@@ -162,12 +191,6 @@ impl Administration {
                 results = &mut pair => results,
                 () = work => pair.await,
             };
-            worker_owner.retiring.store(true, Ordering::Release);
-            if let Some(application) = worker_owner.application.lock().upgrade() {
-                if served.is_err() || forwarded.is_err() {
-                    let _retirement = application.quit();
-                }
-            }
             result.send_replace(Some(served.is_ok() && forwarded.is_ok()));
         });
         Ok(Self {
@@ -178,12 +201,25 @@ impl Administration {
         })
     }
 
-    pub(super) fn set_application(&self, application: &Arc<DesktopApplication>) {
-        *self.owner.application.lock() = Arc::downgrade(application);
+    pub(super) fn start_application(
+        &self,
+        start: impl FnOnce() -> Arc<DesktopApplication>,
+    ) -> Result<Arc<DesktopApplication>, AdminError> {
+        let mut registered = self.owner.application.lock();
+        if self.owner.retiring.load(Ordering::Acquire) {
+            return Err(AdminError::Unavailable);
+        }
+        let application = start();
+        *registered = Arc::downgrade(&application);
+        Ok(application)
+    }
+
+    pub(super) fn allows_settings(&self) -> bool {
+        !self.owner.retiring.load(Ordering::Acquire)
     }
 
     pub(super) async fn retire(&self) -> bool {
-        self.owner.retiring.store(true, Ordering::Release);
+        self.owner.fence();
         self.shutdown.send_replace(true);
         let mut result = self.retirement.clone();
         result
@@ -288,6 +324,14 @@ impl AdminOwner for ProductOwner {
 }
 
 impl ProductOwner {
+    fn fence(&self) {
+        let registered = self.application.lock();
+        self.retiring.store(true, Ordering::Release);
+        if let Some(application) = registered.upgrade() {
+            let _ = application.quit();
+        }
+    }
+
     fn configuration_request(
         &self,
         operation: &str,

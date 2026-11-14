@@ -657,27 +657,30 @@ const DEFAULT_VOSK_MODEL_PATH: &str = "third_party/vosk-model-small-en-us-0.15";
 /// stays generic over type so the registry remains the single source of truth for
 /// the env_var name and default value.
 pub fn resolve_env_value(env_file: &Path, dot_key: &str) -> Option<String> {
+    resolve_layered_env_value(dot_key, |key| {
+        let variable = dot_key_to_env_var(key)?;
+        crate::dotenv::get_env_value(env_file, variable)
+            .ok()
+            .flatten()
+    })
+}
+
+fn resolve_layered_env_value(
+    dot_key: &str,
+    stored: impl FnOnce(&str) -> Option<String>,
+) -> Option<String> {
     let desc = find_key(dot_key)?;
     let env_var = desc.env_var?;
-
-    // 1. Process environment takes precedence
     if let Ok(value) = std::env::var(env_var) {
         let trimmed = value.trim();
         if !trimmed.is_empty() {
             return Some(trimmed.to_string());
         }
     }
-
-    // 2. .env file value
-    if let Ok(Some(value)) = crate::dotenv::get_env_value(env_file, env_var) {
-        let trimmed = value.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_string());
-        }
-    }
-
-    // 3. Default value from descriptor
-    desc.default_value.map(|s| s.to_string())
+    stored(dot_key)
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .or_else(|| desc.default_value.map(str::to_owned))
 }
 
 /// Resolve the Vosk model path, reading process env, then .env file, then default.
@@ -688,6 +691,16 @@ pub fn resolve_env_value(env_file: &Path, dot_key: &str) -> Option<String> {
 pub fn resolve_vosk_model_path(env_file: &Path) -> String {
     resolve_env_value(env_file, "speech.vosk-model-path")
         .unwrap_or_else(|| DEFAULT_VOSK_MODEL_PATH.to_string())
+}
+
+/// Resolve the Vosk model from the same validated startup document as Core.
+pub fn admitted_vosk_model_path(
+    values: &std::collections::BTreeMap<String, Option<String>>,
+) -> String {
+    resolve_layered_env_value("speech.vosk-model-path", |key| {
+        values.get(key).cloned().flatten()
+    })
+    .unwrap_or_else(|| DEFAULT_VOSK_MODEL_PATH.to_owned())
 }
 
 /// Resolved network configuration for Core HTTP and WS listeners.
@@ -812,6 +825,19 @@ impl NetworkConfig {
             }
         };
 
+        Self::from_resolved(|key| resolve_env_value(env_path, key))
+    }
+
+    /// Resolve network inputs from a configuration owner's validated document.
+    pub fn from_admitted_environment(
+        values: &std::collections::BTreeMap<String, Option<String>>,
+    ) -> Self {
+        Self::from_resolved(|key| {
+            resolve_layered_env_value(key, |key| values.get(key).cloned().flatten())
+        })
+    }
+
+    fn from_resolved(resolve: impl Fn(&str) -> Option<String>) -> Self {
         let Self {
             bind_host: def_bind,
             ws_port: def_ws,
@@ -820,11 +846,15 @@ impl NetworkConfig {
             capability_stream_enabled: def_cap,
         } = Self::default();
         Self {
-            bind_host: parse_bind_host(env_path, def_bind),
-            ws_port: parse_port(env_path, "core.ws-port", def_ws),
-            http_port: parse_port(env_path, "core.http-port", def_http),
-            audio_ws_port: parse_port(env_path, "core.audio-ws-port", def_audio),
-            capability_stream_enabled: resolve_env_value(env_path, "core.enable-capability-stream")
+            bind_host: parse_bind_host(resolve("core.bind-addr"), def_bind),
+            ws_port: parse_resolved_port(resolve("core.ws-port"), "core.ws-port", def_ws),
+            http_port: parse_resolved_port(resolve("core.http-port"), "core.http-port", def_http),
+            audio_ws_port: parse_resolved_port(
+                resolve("core.audio-ws-port"),
+                "core.audio-ws-port",
+                def_audio,
+            ),
+            capability_stream_enabled: resolve("core.enable-capability-stream")
                 .map(|v| parse_permissive_bool(&v))
                 .unwrap_or(def_cap),
         }
@@ -860,8 +890,8 @@ fn parse_permissive_bool(value: &str) -> bool {
 /// bracketed `[host]:port` form downstream. Hostnames (including
 /// `localhost`) are rejected because `SocketAddr` binding does not resolve
 /// DNS. Operators must use an IPv4 literal.
-fn parse_bind_host(env_file: &Path, fallback: String) -> String {
-    let Some(raw) = resolve_env_value(env_file, "core.bind-addr") else {
+fn parse_bind_host(value: Option<String>, fallback: String) -> String {
+    let Some(raw) = value else {
         return fallback;
     };
     match Ipv4Addr::from_str(&raw) {
@@ -885,8 +915,8 @@ fn parse_bind_host(env_file: &Path, fallback: String) -> String {
 /// back to `fallback` and emit a `log::warn!` identifying the key, the
 /// rejected raw value, the reason, and the fallback so mis-configurations
 /// are diagnosable instead of silent.
-fn parse_port(env_file: &Path, dot_key: &str, fallback: u16) -> u16 {
-    let Some(raw) = resolve_env_value(env_file, dot_key) else {
+fn parse_resolved_port(value: Option<String>, dot_key: &str, fallback: u16) -> u16 {
+    let Some(raw) = value else {
         return fallback;
     };
     let Ok(parsed) = raw.parse::<u64>() else {
@@ -1899,7 +1929,14 @@ mod tests {
         let _guard = EnvVarGuard::set("CORE_BIND_ADDR", "8080");
         let missing = unique_missing_env_path("parse-port-non-int");
         assert!(!missing.exists());
-        assert_eq!(parse_port(&missing, "core.bind-addr", 4242), 4242);
+        assert_eq!(
+            parse_resolved_port(
+                resolve_env_value(&missing, "core.bind-addr"),
+                "core.bind-addr",
+                4242
+            ),
+            4242
+        );
     }
 
     #[test]
@@ -1910,6 +1947,13 @@ mod tests {
         // to a parseable integer.
         let missing = unique_missing_env_path("parse-port-unknown");
         assert!(!missing.exists());
-        assert_eq!(parse_port(&missing, "nonexistent.port", 4242), 4242);
+        assert_eq!(
+            parse_resolved_port(
+                resolve_env_value(&missing, "nonexistent.port"),
+                "nonexistent.port",
+                4242
+            ),
+            4242
+        );
     }
 }
