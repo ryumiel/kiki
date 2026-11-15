@@ -62,7 +62,7 @@ export function createNativeStateObservation(
   let eligible = false;
   let connecting = false;
   let cleanupFailed = false;
-  let needsRetry = false;
+  let recovery: { message: string; queued: boolean } | undefined;
   let replacements = 0;
   let lastReplacement = -Infinity;
   let active: AbortController | undefined;
@@ -76,9 +76,9 @@ export function createNativeStateObservation(
   }
 
   function fail(message: string) {
-    needsRetry = true;
-    store.clear(message);
+    recovery = { message, queued: recovery?.queued ?? false };
     stop();
+    store.clear(message);
   }
 
   function start() {
@@ -86,7 +86,7 @@ export function createNativeStateObservation(
       !eligible ||
       connecting ||
       cleanupFailed ||
-      needsRetry ||
+      (recovery && !recovery.queued) ||
       active ||
       options.isParked?.()
     )
@@ -94,6 +94,10 @@ export function createNativeStateObservation(
     const lifetime = new AbortController();
     const { signal } = lifetime;
     active = lifetime;
+    if (recovery) {
+      recovery = undefined;
+      store.clear();
+    }
     void observe(signal).finally(() => {
       active = undefined;
       start();
@@ -242,14 +246,23 @@ export function createNativeStateObservation(
     }
   }
 
+  function canRequestAttempt() {
+    return (
+      eligible &&
+      !connecting &&
+      !cleanupFailed &&
+      !options.isParked?.() &&
+      (!active || active.signal.aborted)
+    );
+  }
+
   function retry() {
-    if (
-      options.isParked?.() ||
-      cleanupFailed ||
-      (active && !active.signal.aborted)
-    )
-      return;
-    needsRetry = false;
+    if (!canRequestAttempt()) return;
+    if (recovery && !recovery.queued) {
+      recovery.queued = true;
+      // Keep the failure visible while the previous attempt owns cleanup.
+      if (active) store.clear(recovery.message);
+    }
     replacements = 0;
     start();
   }
@@ -265,6 +278,7 @@ export function createNativeStateObservation(
         if (!cleanupFailed) store.pause();
       }
     },
+    canRetry: () => !!recovery && !recovery.queued && canRequestAttempt(),
     retry,
     refresh(onRead: NonNullable<typeof afterRead>) {
       afterRead = onRead;
