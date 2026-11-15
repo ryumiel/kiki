@@ -143,16 +143,17 @@ function launch(name, root, logName = name, overrides = {}) {
   const binary = realpathSync(join(bins, name));
   const log = join(diagnostics, `${logName}.log`);
   const fd = openSync(log, "wx", 0o600);
-  const { HOME, PATH, TMPDIR } = process.env;
+  const { PATH, TMPDIR } = process.env;
   const child = { binary, log, root, exit: undefined };
   try {
     child.process = spawn(binary, [], {
       cwd: workspace,
       env: {
-        HOME,
+        HOME: fixture,
         PATH,
         TMPDIR,
         KIKI_DATA_DIR: root,
+        KIKI_DISABLE_JOYSTICK_LISTENER: "1",
         RUST_LOG: "info",
         ...overrides,
       },
@@ -202,6 +203,33 @@ async function quit(child, cleaningUp = false) {
   assert.equal(result.status, 0, result.stderr || String(result.error));
   await until("normal AppKit exit", () => child.exit, undefined, cleaningUp);
   assert.deepEqual(child.exit, { code: 0, signal: null });
+}
+
+// Darwin lsof gives a socket's device ID and the peer ID as ->0x...
+// Match the Frontend client to the accepted Integration socket by both fields.
+function unixSockets(child) {
+  const result = spawnSync(
+    "/usr/sbin/lsof",
+    ["-nP", "-a", "-p", String(child.process.pid), "-U", "-Ffdn"],
+    { encoding: "utf8", timeout: 2000 },
+  );
+  assert.equal(result.status, 0, result.stderr || String(result.error));
+  const sockets = [];
+  for (const line of result.stdout.split("\n")) {
+    if (line.startsWith("f")) sockets.push({});
+    if (line.startsWith("d")) sockets.at(-1).id = line.slice(1);
+    if (line.startsWith("n")) sockets.at(-1).name = line.slice(1);
+  }
+  return sockets;
+}
+
+function settingsPeers(owner, client) {
+  const candidates = new Set(
+    unixSockets(owner)
+      .filter((file) => file.name === socket)
+      .map((file) => `->${file.id}`),
+  );
+  return unixSockets(client).filter((file) => candidates.has(file.name));
 }
 
 async function health(port) {
@@ -300,13 +328,35 @@ try {
   await close(repair);
   await step(frontend, "repair", client, repairedPort);
   assert(!(await health(repairedPort)), "Repair alone started flight");
+  assert(
+    !readFileSync(owner.log, "utf8").includes("Desktop runtime ready"),
+    "Runtime published readiness before explicit restart",
+  );
   await step(integration, "restart", owner);
   await until("restarted Core health", () => health(repairedPort), owner);
 
+  const peers = settingsPeers(owner, client);
+  assert.equal(peers.length, 1, "Expected one Frontend settings connection");
+  const [retired] = peers;
+  assert.match(retired.id, /^0x[\da-f]+$/i);
   await step(frontend, "close", client, repairedPort);
+  await until(
+    "closed Frontend settings socket pair",
+    () =>
+      !unixSockets(client).some((file) => file.id === retired.id) &&
+      !unixSockets(owner).some((file) => `->${file.id}` === retired.name),
+    client,
+  );
+  console.log(JSON.stringify({ event: "settings-socket-retired" }));
   assert(
     await health(repairedPort),
     "Settings close interrupted Integration flight",
+  );
+  await step(frontend, "reopen", client);
+  assert.equal(
+    settingsPeers(owner, client).length,
+    1,
+    "Missing successor socket",
   );
   await quit(client);
   assert.equal(owner.exit, undefined, "Frontend Quit exited Integration");
@@ -316,6 +366,12 @@ try {
   );
 
   await quit(owner);
+  const runtimeLog = readFileSync(owner.log, "utf8");
+  assert.equal(runtimeLog.split("Desktop runtime ready").length - 1, 1);
+  assert.equal(
+    runtimeLog.split("Desktop runtime startup failed:").length - 1,
+    1,
+  );
   assert(
     !existsSync(socket),
     "Integration Quit left its administration socket",

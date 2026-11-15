@@ -4,6 +4,7 @@ const envResource = { resource: "runtime_environment" };
 let generation = 0;
 let presentation;
 let attachment;
+let retired;
 
 function check(condition, label) {
   if (!condition) throw new Error(label);
@@ -105,16 +106,14 @@ const steps = {
     ]) {
       await rejects(action({ action: "acquire", kind }), "unsupported");
     }
-    const retired = attachment.session_id;
-    const disconnected = invoke("wait_settings_disconnect", {
-      session: retired,
-    });
+    retired = attachment.session_id;
     await invoke("close_frontend_settings", { session: presentation });
-    await disconnected;
     await rejects(
       action({ action: "read", resource: envResource }, retired),
       "unavailable",
     );
+  },
+  async reopen() {
     await open();
     check(
       attachment.session_id !== retired,
