@@ -1,0 +1,657 @@
+use super::identity::{self, IdentityAdmission};
+use crate::{
+    application::DesktopApplication,
+    configuration::{
+        ConfigurationCommit, ConfigurationError, ConfigurationOwner, ConfigurationProjection,
+        ConfigurationResource, ConfigurationUpdate,
+    },
+};
+use futures_util::future::BoxFuture;
+use kiki_api::integration_admin::{
+    AdminClient, AdminError, AdminOwner, AdminServer, DomainReply, Endpoint, Limits,
+    ProjectionOwner, Request,
+};
+use kiki_core::paths::AppPaths;
+use nix::libc;
+use parking_lot::Mutex;
+use serde_json::{json, Map, Value};
+use std::{
+    ffi::{CStr, CString},
+    fs::{self, File},
+    io,
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::{ffi::OsStrExt, fs::MetadataExt},
+    },
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Weak,
+    },
+    time::Duration,
+};
+use tokio::{sync::watch, task::JoinHandle};
+
+const APPLICATION: &str = "configuration_application";
+const OPERATIONS: &str = "operations";
+
+fn locator(paths: &AppPaths) -> Result<PathBuf, AdminError> {
+    let endpoint = paths.integration_admin_endpoint();
+    Endpoint::check_path_length(&endpoint)?;
+    Ok(endpoint)
+}
+
+pub(super) async fn show_existing(paths: &AppPaths) -> Result<bool, AdminError> {
+    let endpoint = locator(paths)?;
+    match fs::symlink_metadata(&endpoint) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+        Ok(_) => {}
+    }
+    let identity = identity::committed_identity(paths).map_err(|_| AdminError::Security)?;
+    let credential = identity
+        .admin_credential()
+        .map_err(|_| AdminError::Security)?;
+    let endpoint = Endpoint::new(endpoint.parent().ok_or(AdminError::Security)?)?;
+    let deadline = Duration::from_millis(Limits::default().request_timeout_ms);
+    tokio::time::timeout(deadline, async {
+        let client = AdminClient::connect(
+            &endpoint,
+            &identity.target_id.to_string(),
+            &credential,
+            vec![],
+        )
+        .await?;
+        client.request("show", json!({})).await?;
+        Ok(true)
+    })
+    .await
+    .map_err(|_| AdminError::Timeout)?
+}
+
+struct EndpointDirectory<'a> {
+    path: &'a Path,
+    file: File,
+    created: bool,
+}
+
+impl EndpointDirectory<'_> {
+    fn confirm(&self) -> Result<(), AdminError> {
+        let observed = Endpoint::open_protected_ancestor(self.path)
+            .map_err(|_| AdminError::CleanupUnconfirmed)?
+            .metadata()
+            .map_err(|_| AdminError::CleanupUnconfirmed)?;
+        let held = self
+            .file
+            .metadata()
+            .map_err(|_| AdminError::CleanupUnconfirmed)?;
+        if observed.dev() != held.dev() || observed.ino() != held.ino() {
+            return Err(AdminError::CleanupUnconfirmed);
+        }
+        if self.created && held.mode() & 0o077 != 0 {
+            return Err(AdminError::CleanupUnconfirmed);
+        }
+        Ok(())
+    }
+}
+
+fn directory_name(path: &Path) -> Result<CString, AdminError> {
+    CString::new(path.file_name().ok_or(AdminError::Security)?.as_bytes())
+        .map_err(|_| AdminError::Security)
+}
+
+fn open_directory(parent: &File, name: &CStr) -> io::Result<File> {
+    // SAFETY: the parent owns the fd and name is a NUL-terminated basename.
+    let fd = unsafe {
+        libc::openat(
+            parent.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: openat returned a new owned descriptor.
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+// Hold the root and each protected child before making a deeper change. The
+// transport separately owns the socket and its bind receipt.
+struct EndpointAcquisition<'a> {
+    owner: &'a ProductOwner,
+    root: EndpointDirectory<'a>,
+    directories: Vec<EndpointDirectory<'a>>,
+}
+
+impl<'a> EndpointAcquisition<'a> {
+    fn new(owner: &'a ProductOwner, endpoint: &'a Path) -> Result<Self, AdminError> {
+        let root = endpoint.ancestors().nth(3).ok_or(AdminError::Security)?;
+        let acquisition = Self {
+            owner,
+            root: EndpointDirectory {
+                path: root,
+                file: Endpoint::open_protected_ancestor(root)?,
+                created: false,
+            },
+            directories: Vec::new(),
+        };
+        acquisition.confirm()?;
+        Ok(acquisition)
+    }
+
+    fn parent(&self) -> &EndpointDirectory<'a> {
+        self.directories.last().unwrap_or(&self.root)
+    }
+
+    fn create_directory(&mut self, path: &'a Path) -> Result<(), AdminError> {
+        self.confirm()?;
+        let parent = self.parent();
+        if path.parent() != Some(parent.path) {
+            return Err(AdminError::Security);
+        }
+        let name = directory_name(path)?;
+        // SAFETY: parent owns the directory fd and name is its immediate child.
+        let created = match unsafe { libc::mkdirat(parent.file.as_raw_fd(), name.as_ptr(), 0o700) }
+        {
+            0 => true,
+            _ => {
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::AlreadyExists {
+                    return Err(error.into());
+                }
+                false
+            }
+        };
+        let directory = (|| {
+            let file = open_directory(&parent.file, &name)?;
+            let protected = Endpoint::open_protected_ancestor(path)?.metadata()?;
+            let held = file.metadata()?;
+            if protected.dev() != held.dev() || protected.ino() != held.ino() {
+                return Err(AdminError::CleanupUnconfirmed);
+            }
+            if created && (held.uid() != parent.file.metadata()?.uid() || held.mode() & 0o077 != 0)
+            {
+                return Err(AdminError::CleanupUnconfirmed);
+            }
+            Ok(EndpointDirectory {
+                path,
+                file,
+                created,
+            })
+        })();
+        match directory {
+            Ok(directory) => {
+                self.directories.push(directory);
+                self.confirm()
+            }
+            Err(_) if created => Err(AdminError::CleanupUnconfirmed),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn reconcile(&mut self) -> Result<(), AdminError> {
+        self.confirm()?;
+        while let Some(directory) = self.directories.pop() {
+            if directory.created {
+                let name =
+                    directory_name(directory.path).map_err(|_| AdminError::CleanupUnconfirmed)?;
+                self.confirm()?;
+                directory.confirm()?;
+                let parent = &self.parent().file;
+                let linked = open_directory(parent, &name)
+                    .and_then(|file| file.metadata())
+                    .map_err(|_| AdminError::CleanupUnconfirmed)?;
+                let held = directory
+                    .file
+                    .metadata()
+                    .map_err(|_| AdminError::CleanupUnconfirmed)?;
+                if linked.dev() != held.dev() || linked.ino() != held.ino() {
+                    return Err(AdminError::CleanupUnconfirmed);
+                }
+                // SAFETY: the held parent owns the fd; name is the proven immediate child
+                // and AT_REMOVEDIR refuses non-directories and nonempty directories.
+                if unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) }
+                    != 0
+                {
+                    return Err(AdminError::CleanupUnconfirmed);
+                }
+            }
+        }
+        self.confirm()
+    }
+
+    fn confirm(&self) -> Result<(), AdminError> {
+        self.owner
+            .configuration
+            .verify_integration_custody(self.root.path)
+            .map_err(|_| AdminError::CleanupUnconfirmed)?;
+        self.root.confirm()?;
+        for directory in &self.directories {
+            directory.confirm()?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) struct Administration {
+    owner: Arc<ProductOwner>,
+    shutdown: watch::Sender<bool>,
+    retirement: watch::Receiver<Option<bool>>,
+    _worker: JoinHandle<()>,
+}
+
+impl Administration {
+    pub(super) fn bind(
+        paths: &AppPaths,
+        configuration: Arc<ConfigurationOwner>,
+        identity: IdentityAdmission,
+        show: impl Fn() -> BoxFuture<'static, bool> + Send + Sync + 'static,
+    ) -> Result<Self, AdminError> {
+        let endpoint = locator(paths)?;
+        let IdentityAdmission::Committed(identity) = identity else {
+            return Err(AdminError::Security);
+        };
+        let owner = Arc::new(ProductOwner {
+            configuration,
+            show: Box::new(show),
+            application: Mutex::new(Weak::new()),
+            retiring: AtomicBool::new(false),
+        });
+        let (snapshot, changes) = owner.configuration.observe();
+        let projections = ProjectionOwner::new();
+        publish(&projections, &snapshot)?;
+        projections.publish(
+            OPERATIONS,
+            None,
+            object(json!({"operations": [], "availability": "retained"})),
+        )?;
+
+        let mut acquisition = EndpointAcquisition::new(&owner, &endpoint)?;
+        let directory = endpoint.parent().ok_or(AdminError::Security)?;
+        let runtime = directory.parent().ok_or(AdminError::Security)?;
+        let bound = (|| {
+            acquisition.create_directory(runtime)?;
+            acquisition.create_directory(directory)?;
+            acquisition.confirm()?;
+            let endpoint = Endpoint::new(directory)?;
+            AdminServer::new(
+                endpoint,
+                identity.target_id.to_string(),
+                identity
+                    .admin_credential()
+                    .map_err(|_| AdminError::Security)?,
+                owner.clone(),
+                projections.clone(),
+            )?
+            .bind()
+        })();
+        let bound = match bound {
+            Ok(bound) => bound,
+            Err(AdminError::CleanupUnconfirmed) => return Err(AdminError::CleanupUnconfirmed),
+            Err(error) => {
+                acquisition.reconcile()?;
+                return Err(error);
+            }
+        };
+        acquisition.confirm()?;
+        log::info!("[administration] protected listener bound");
+        let (shutdown, stop) = watch::channel(false);
+        let (result, retirement) = watch::channel(None);
+        let worker_owner = owner.clone();
+        let (terminal, terminal_stop) = watch::channel(false);
+        let worker = tokio::spawn(async move {
+            let server_stop = terminal.clone();
+            let server_owner = worker_owner.clone();
+            let server = async move {
+                let served = bound
+                    .serve_with_fence(terminal_stop, || server_owner.fence())
+                    .await;
+                server_stop.send_replace(true);
+                served
+            };
+            let forwarder = forward(
+                worker_owner.configuration.clone(),
+                projections,
+                snapshot.revision,
+                changes,
+                terminal.subscribe(),
+            );
+            let work = async {
+                let mut stop = stop;
+                if !*stop.borrow() {
+                    let _ = stop.changed().await;
+                }
+                terminal.send_replace(true);
+            };
+            let forwarder = async {
+                let forwarded = forwarder.await;
+                worker_owner.fence();
+                terminal.send_replace(true);
+                forwarded
+            };
+            let mut pair = std::pin::pin!(async { tokio::join!(server, forwarder) });
+            let (served, forwarded) = tokio::select! {
+                results = &mut pair => results,
+                () = work => pair.await,
+            };
+            result.send_replace(Some(served.is_ok() && forwarded.is_ok()));
+        });
+        Ok(Self {
+            owner,
+            shutdown,
+            retirement,
+            _worker: worker,
+        })
+    }
+
+    pub(super) fn start_application(
+        &self,
+        start: impl FnOnce() -> Arc<DesktopApplication>,
+    ) -> Result<Arc<DesktopApplication>, AdminError> {
+        let mut registered = self.owner.application.lock();
+        if self.owner.retiring.load(Ordering::Acquire) {
+            return Err(AdminError::Unavailable);
+        }
+        let application = start();
+        *registered = Arc::downgrade(&application);
+        Ok(application)
+    }
+
+    pub(super) fn allows_settings(&self) -> bool {
+        !self.owner.retiring.load(Ordering::Acquire)
+    }
+
+    pub(super) async fn retire(&self) -> bool {
+        self.owner.fence();
+        self.shutdown.send_replace(true);
+        let mut result = self.retirement.clone();
+        result
+            .wait_for(Option::is_some)
+            .await
+            .is_ok_and(|value| *value == Some(true))
+    }
+}
+
+async fn forward(
+    owner: Arc<ConfigurationOwner>,
+    projections: ProjectionOwner,
+    mut revision: u32,
+    mut changes: tokio::sync::broadcast::Receiver<ConfigurationProjection>,
+    mut shutdown: watch::Receiver<bool>,
+) -> Result<(), AdminError> {
+    loop {
+        if *shutdown.borrow() {
+            return Ok(());
+        }
+        let snapshot = tokio::select! {
+            biased;
+            _ = shutdown.changed() => return Ok(()),
+            change = changes.recv() => match change {
+                Ok(snapshot) => snapshot,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    let (snapshot, receiver) = owner.observe();
+                    changes = receiver;
+                    snapshot
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return Err(AdminError::Unavailable),
+            },
+        };
+        if snapshot.revision > revision {
+            publish(&projections, &snapshot)?;
+            revision = snapshot.revision;
+        }
+    }
+}
+
+fn publish(
+    projections: &ProjectionOwner,
+    snapshot: &ConfigurationProjection,
+) -> Result<(), AdminError> {
+    projections.publish(
+        APPLICATION,
+        None,
+        object(json!({"applications": snapshot.applications})),
+    )?;
+    Ok(())
+}
+
+struct ProductOwner {
+    configuration: Arc<ConfigurationOwner>,
+    show: Box<dyn Fn() -> BoxFuture<'static, bool> + Send + Sync>,
+    application: Mutex<Weak<DesktopApplication>>,
+    retiring: AtomicBool,
+}
+
+impl AdminOwner for ProductOwner {
+    fn capabilities(&self) -> Vec<String> {
+        [
+            "show",
+            "settings_read",
+            "settings_update",
+            "credential_status",
+            "credential_replace",
+            "credential_remove",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+    }
+
+    fn runtime(&self) -> (Option<String>, bool) {
+        self.application
+            .lock()
+            .upgrade()
+            .and_then(|application| application.wiring())
+            .map_or((None, false), |wiring| {
+                let instance = wiring
+                    .world_model
+                    .try_read()
+                    .ok()
+                    .map(|model| model.context.lifecycle.core_instance_id.clone());
+                (instance, true)
+            })
+    }
+
+    fn handle(&self, request: Request) -> BoxFuture<'_, Result<DomainReply, AdminError>> {
+        Box::pin(async move {
+            if self.retiring.load(Ordering::Acquire) {
+                return Err(AdminError::Rejected("shutting_down".into()));
+            }
+            match request.operation() {
+                "show" if (self.show)().await => Ok(reply("ack", json!({"operation": "show"}))),
+                "show" => Err(AdminError::Unavailable),
+                op => self.configuration_request(op, request.value()),
+            }
+        })
+    }
+}
+
+impl ProductOwner {
+    fn fence(&self) {
+        let registered = self.application.lock();
+        self.retiring.store(true, Ordering::Release);
+        if let Some(application) = registered.upgrade() {
+            let _ = application.quit();
+        }
+    }
+
+    fn configuration_request(
+        &self,
+        operation: &str,
+        request: &Value,
+    ) -> Result<DomainReply, AdminError> {
+        let owner = &self.configuration;
+        match operation {
+            "settings_read" => {
+                let snapshot = owner.read(resource(request)?).map_err(rejected)?;
+                let mut data = object(json!(snapshot.resource));
+                data.insert("revision".into(), json!(snapshot.revision));
+                data.insert("document".into(), json!(snapshot.document)["value"].clone());
+                Ok(DomainReply::new("settings_reply", data))
+            }
+            "settings_update" => {
+                let resource = resource(request)?;
+                let document = serde_json::from_value(json!({
+                    "kind": request["resource"],
+                    "value": request["document"]
+                }))
+                .map_err(|_| AdminError::InvalidFrame)?;
+                let commit = owner.update(ConfigurationUpdate {
+                    resource,
+                    document,
+                    expected_revision: string(request, "expected_revision")?.into(),
+                });
+                Ok(reply(
+                    "mutation_reply",
+                    json!({"results": [commit_summary(commit)]}),
+                ))
+            }
+            "credential_status" | "credential_replace" | "credential_remove" => {
+                let key = string(request, "key")?;
+                if operation != "credential_status" {
+                    let value = if operation == "credential_replace" {
+                        Some(string(request, "value")?)
+                    } else {
+                        None
+                    };
+                    let result =
+                        owner.credential(key, string(request, "expected_revision")?.into(), value);
+                    if let Some(error) = result.error {
+                        return Err(rejected(error));
+                    }
+                }
+                let status = owner.credential_status(key).map_err(rejected)?;
+                Ok(reply(
+                    "credential_reply",
+                    json!({
+                        "revision": status.revision,
+                        "status": { "key": status.key, "configured": status.configured, "available": status.available }
+                    }),
+                ))
+            }
+            _ => Err(AdminError::Rejected("unsupported".into())),
+        }
+    }
+}
+
+fn resource(request: &Value) -> Result<ConfigurationResource, AdminError> {
+    match string(request, "resource")? {
+        "runtime_settings" => Ok(ConfigurationResource::RuntimeSettings),
+        "runtime_environment" => Ok(ConfigurationResource::RuntimeEnvironment),
+        "aircraft_bindings" => Ok(ConfigurationResource::AircraftBindings {
+            resource_key: string(request, "resource_key")?.into(),
+        }),
+        _ => Err(AdminError::InvalidFrame),
+    }
+}
+
+fn string<'a>(request: &'a Value, name: &str) -> Result<&'a str, AdminError> {
+    request[name].as_str().ok_or(AdminError::InvalidFrame)
+}
+
+fn error_code(error: &ConfigurationError) -> &str {
+    match error.code.as_str() {
+        "invalid_request" | "stale_revision" | "busy" | "unavailable" | "persistence_failed"
+        | "apply_failed" => &error.code,
+        _ => "unavailable",
+    }
+}
+
+fn rejected(error: ConfigurationError) -> AdminError {
+    AdminError::Rejected(error_code(&error).into())
+}
+
+fn commit_summary(commit: ConfigurationCommit) -> Value {
+    let mut data = object(json!(commit.resource));
+    data.extend(object(json!({
+        "status": commit.status,
+        "revision": commit.revision,
+        "application": commit.application,
+        "error": commit.error.as_ref().map(error_code),
+    })));
+    Value::Object(data)
+}
+
+fn reply(kind: &str, payload: Value) -> DomainReply {
+    DomainReply::new(kind, object(payload))
+}
+
+fn object(value: Value) -> Map<String, Value> {
+    match value {
+        Value::Object(object) => object,
+        _ => unreachable!("administration payloads are objects"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+    #[test]
+    fn endpoint_acquisition_reconciles_only_its_proven_directory_effects() {
+        let (_fixture, paths) = super::super::tests::fixture();
+        let (configuration, _) = ConfigurationOwner::open_integration(&paths).unwrap();
+        let owner = ProductOwner {
+            configuration,
+            show: Box::new(|| Box::pin(async { false })),
+            application: Mutex::new(Weak::new()),
+            retiring: AtomicBool::new(false),
+        };
+        let endpoint = paths.integration_admin_endpoint();
+        let child = endpoint.parent().unwrap();
+        assert!(!paths.runtime.exists());
+
+        let mut acquisition = EndpointAcquisition::new(&owner, &endpoint).unwrap();
+        acquisition.create_directory(&paths.runtime).unwrap();
+        acquisition.reconcile().unwrap();
+        assert!(!paths.runtime.exists());
+
+        let mut acquisition = EndpointAcquisition::new(&owner, &endpoint).unwrap();
+        acquisition.create_directory(&paths.runtime).unwrap();
+        acquisition.create_directory(child).unwrap();
+        acquisition.reconcile().unwrap();
+        assert!(!paths.runtime.exists());
+
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&paths.runtime)
+            .unwrap();
+        let mut acquisition = EndpointAcquisition::new(&owner, &endpoint).unwrap();
+        acquisition.create_directory(&paths.runtime).unwrap();
+        acquisition.create_directory(child).unwrap();
+        let displaced = paths.runtime.join("displaced");
+        fs::rename(child, &displaced).unwrap();
+        fs::DirBuilder::new().mode(0o700).create(child).unwrap();
+        assert!(matches!(
+            acquisition.reconcile(),
+            Err(AdminError::CleanupUnconfirmed)
+        ));
+        assert!(child.is_dir());
+        assert!(displaced.is_dir());
+
+        let mut acquisition = EndpointAcquisition::new(&owner, &endpoint).unwrap();
+        acquisition.create_directory(&paths.runtime).unwrap();
+        let moved_runtime = paths.root.join("displaced-runtime");
+        fs::rename(&paths.runtime, &moved_runtime).unwrap();
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&paths.runtime)
+            .unwrap();
+        assert!(matches!(
+            acquisition.create_directory(child),
+            Err(AdminError::CleanupUnconfirmed)
+        ));
+        assert!(!child.exists());
+        assert!(moved_runtime.join("integration-admin").is_dir());
+
+        fs::set_permissions(&paths.runtime, fs::Permissions::from_mode(0o777)).unwrap();
+        let mut acquisition = EndpointAcquisition::new(&owner, &endpoint).unwrap();
+        assert!(matches!(
+            acquisition.create_directory(&paths.runtime),
+            Err(AdminError::Security)
+        ));
+        assert!(!child.exists());
+    }
+}

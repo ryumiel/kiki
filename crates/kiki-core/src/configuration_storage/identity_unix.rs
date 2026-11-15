@@ -370,6 +370,40 @@ impl UnixIdentityRoot {
         Ok(empty)
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn allows_initial_identity(
+        &self,
+        writer: &ExclusiveConfigurationRoot,
+    ) -> Result<bool, StorageError> {
+        self.verify_custody(writer)?;
+        let directory = self.directory();
+        let before = binding(&directory.file, &directory.path)?;
+        let config = self.config(false)?;
+        for entry in io_result(fs::read_dir(&directory.path))? {
+            let name = io_result(entry)?.file_name();
+            if name == LOCK || (name == "config" && config.is_some()) {
+                continue;
+            }
+            if name == "config" {
+                return Err(StorageError::UnsafePath);
+            }
+            let Some(child) = directory.child(&name)? else {
+                return Err(StorageError::UnsafePath);
+            };
+            if !empty_directory(&child, false, 1)? {
+                return Ok(false);
+            }
+        }
+        if let Some(config) = config {
+            if !frontend_only_config(&config)? {
+                return Ok(false);
+            }
+        }
+        confirm_unchanged(directory, &before)?;
+        self.verify_custody(writer)?;
+        Ok(true)
+    }
+
     fn sync_parent_bindings(
         &self,
         writer: &ExclusiveConfigurationRoot,
@@ -582,6 +616,70 @@ fn validate_record(file: &File, path: &Path) -> Result<(), StorageError> {
         return Err(StorageError::UnsafePath);
     }
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn confirm_unchanged(directory: &Directory, before: &Metadata) -> Result<(), StorageError> {
+    let after = binding(&directory.file, &directory.path)?;
+    if !same_version(before, &after) {
+        return Err(StorageError::UnsafePath);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn same_version(before: &Metadata, after: &Metadata) -> bool {
+    same_object(before, after)
+        && before.nlink() == after.nlink()
+        && before.len() == after.len()
+        && (before.mtime(), before.mtime_nsec()) == (after.mtime(), after.mtime_nsec())
+        && (before.ctime(), before.ctime_nsec()) == (after.ctime(), after.ctime_nsec())
+}
+
+#[cfg(target_os = "macos")]
+fn frontend_only_config(config: &Directory) -> Result<bool, StorageError> {
+    // Limit admission reads, including when a file grows after it is opened.
+    const PREFERENCES_LIMIT: u64 = 1024 * 1024;
+    let before = binding(&config.file, &config.path)?;
+    let mut observed = Vec::new();
+    for entry in io_result(fs::read_dir(&config.path))? {
+        let name = io_result(entry)?.file_name();
+        let limit = match name.to_str() {
+            Some("frontend.json") => PREFERENCES_LIMIT,
+            Some(".frontend-preferences.lock") => 0,
+            _ => {
+                let Some(child) = config.child(&name)? else {
+                    return Err(StorageError::UnsafePath);
+                };
+                if !empty_directory(&child, false, 2)? {
+                    return Ok(false);
+                }
+                continue;
+            }
+        };
+        let path = config.path.join(&name);
+        let file = io_result(open_name(&config.file, &native_name(&name)?, 0))?;
+        validate_record(&file, &path)?;
+        let metadata = binding(&file, &path)?;
+        let mut bytes = Vec::new();
+        io_result((&file).take(limit + 1).read_to_end(&mut bytes))?;
+        if bytes.len() as u64 > limit {
+            return Ok(false);
+        }
+        if limit != 0 && crate::frontend_preferences::decode(Some(&bytes)).is_err() {
+            return Ok(false);
+        }
+        observed.push((file, path, metadata));
+    }
+    for (file, path, metadata) in observed {
+        validate_record(&file, &path)?;
+        if !same_version(&metadata, &binding(&file, &path)?) {
+            return Err(StorageError::UnsafePath);
+        }
+    }
+    confirm_unchanged(config, &before)?;
+    config.verify_private()?;
+    Ok(true)
 }
 
 fn empty_directory(directory: &Directory, root: bool, depth: usize) -> Result<bool, StorageError> {

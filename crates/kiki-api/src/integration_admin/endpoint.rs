@@ -73,7 +73,7 @@ fn uid() -> u32 {
     // SAFETY: geteuid has no pointer or lifetime preconditions.
     unsafe { libc::geteuid() }
 }
-fn secure_root(path: &Path) -> Result<File, AdminError> {
+fn secure_directory(path: &Path, private: bool) -> Result<File, AdminError> {
     if !path.is_absolute() {
         return Err(AdminError::Security);
     }
@@ -108,11 +108,15 @@ fn secure_root(path: &Path) -> Result<File, AdminError> {
         saw = true;
     }
     let meta = directory.metadata()?;
-    if !saw || meta.uid() != uid() || meta.mode() & 0o077 != 0 {
+    if !saw || (private && (meta.uid() != uid() || meta.mode() & 0o077 != 0)) {
         return Err(AdminError::Security);
     }
     Ok(directory)
 }
+fn secure_root(path: &Path) -> Result<File, AdminError> {
+    secure_directory(path, true)
+}
+
 /// A separate Integration credential. Debug deliberately never exposes its contents.
 pub struct Credential(String);
 impl Credential {
@@ -162,11 +166,26 @@ pub struct Endpoint {
     path: PathBuf,
 }
 impl Endpoint {
+    /// Hold a protected ancestor before creating an endpoint directory under it.
+    pub fn open_protected_ancestor(path: &Path) -> Result<File, AdminError> {
+        secure_directory(path, false)
+    }
+
     pub fn new(root: &Path) -> Result<Self, AdminError> {
+        let path = root.join("integration.sock");
+        Self::check_path_length(&path)?;
         let _directory = secure_root(root)?;
-        Ok(Self {
-            path: root.join("integration.sock"),
-        })
+        Ok(Self { path })
+    }
+
+    /// Validates the final native pathname before attempting bind or connect.
+    pub fn check_path_length(path: &Path) -> Result<(), AdminError> {
+        // SAFETY: a zero-filled sockaddr_un is valid; only its array capacity is used.
+        let address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+        if path.as_os_str().as_bytes().len() >= address.sun_path.len() {
+            return Err(AdminError::EndpointPathLength);
+        }
+        Ok(())
     }
     pub fn path(&self) -> &Path {
         &self.path
@@ -174,16 +193,43 @@ impl Endpoint {
     pub(crate) fn bind(&self) -> Result<BoundEndpoint, AdminError> {
         let directory = secure_root(self.path.parent().ok_or(AdminError::Security)?)?;
         // Bind is exclusive. Existing sockets/files are never unlinked as stale.
-        let listener = UnixListener::bind(&self.path)?;
-        std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o600))?;
-        let meta = std::fs::symlink_metadata(&self.path)?;
-        Ok(BoundEndpoint {
+        let listener = match UnixListener::bind(&self.path) {
+            Ok(listener) => listener,
+            Err(error) => {
+                let proven_absent = match std::fs::symlink_metadata(&self.path) {
+                    Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+                    Ok(_) => false,
+                };
+                return Err(if proven_absent {
+                    error.into()
+                } else {
+                    AdminError::CleanupUnconfirmed
+                });
+            }
+        };
+        let meta =
+            std::fs::symlink_metadata(&self.path).map_err(|_| AdminError::CleanupUnconfirmed)?;
+        let mut bound = BoundEndpoint {
             listener,
             path: self.path.clone(),
             dev: meta.dev(),
             ino: meta.ino(),
             directory,
-        })
+            retired: false,
+        };
+        let protected = (|| {
+            bound.verify()?;
+            std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o600))?;
+            if bound.verify()?.mode() & 0o077 != 0 {
+                return Err(AdminError::Security);
+            }
+            Ok(())
+        })();
+        if let Err(error) = protected {
+            bound.retire().map_err(|_| AdminError::CleanupUnconfirmed)?;
+            return Err(error);
+        }
+        Ok(bound)
     }
     pub(crate) async fn connect(&self) -> Result<UnixStream, AdminError> {
         let _root = secure_root(self.path.parent().ok_or(AdminError::Security)?)?;
@@ -213,19 +259,45 @@ pub(crate) struct BoundEndpoint {
     dev: u64,
     ino: u64,
     directory: File,
+    retired: bool,
 }
+impl BoundEndpoint {
+    fn verify(&self) -> Result<std::fs::Metadata, AdminError> {
+        use std::os::unix::fs::FileTypeExt;
+
+        let directory = secure_root(self.path.parent().ok_or(AdminError::Security)?)?;
+        let current = directory.metadata()?;
+        let owned = self.directory.metadata()?;
+        let socket = std::fs::symlink_metadata(&self.path)?;
+        if (current.dev(), current.ino()) != (owned.dev(), owned.ino())
+            || (socket.dev(), socket.ino()) != (self.dev, self.ino)
+            || !socket.file_type().is_socket()
+            || socket.uid() != uid()
+        {
+            return Err(AdminError::Security);
+        }
+        Ok(socket)
+    }
+
+    pub(crate) fn retire(&mut self) -> Result<(), AdminError> {
+        if self.retired {
+            return Ok(());
+        }
+        self.verify()?;
+        // SAFETY: the directory descriptor is pinned and the fixed leaf is NUL-terminated.
+        let result =
+            unsafe { libc::unlinkat(self.directory.as_raw_fd(), c"integration.sock".as_ptr(), 0) };
+        if result != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        self.retired = true;
+        Ok(())
+    }
+}
+
 impl Drop for BoundEndpoint {
     fn drop(&mut self) {
-        // unlinkat keeps cleanup bound to the directory descriptor validated at bind.
-        if let Ok(meta) = std::fs::symlink_metadata(&self.path) {
-            if meta.dev() == self.dev && meta.ino() == self.ino {
-                let name = c"integration.sock";
-                // SAFETY: directory is still open; the fixed leaf is NUL-terminated and inode checked.
-                unsafe {
-                    libc::unlinkat(self.directory.as_raw_fd(), name.as_ptr(), 0);
-                }
-            }
-        }
+        let _ = self.retire();
     }
 }
 

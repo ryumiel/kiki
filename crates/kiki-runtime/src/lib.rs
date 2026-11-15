@@ -30,6 +30,7 @@ pub use error::{AudioError, BridgeError, ProcessError, RuntimeError, SettingsErr
 
 // -- Re-exports for downstream consumers --
 pub use kiki_api::build_unified_state;
+pub use kiki_api::integration_admin::AdminError as IntegrationAdminError;
 pub use kiki_api::world_model::WorldModel;
 // Re-exports so kiki-desktop can name these as `kiki_runtime::...`
 // without taking a kiki-api dep (preserves the dep graph

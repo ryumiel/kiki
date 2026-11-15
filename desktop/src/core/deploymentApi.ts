@@ -28,3 +28,22 @@ export const selectClientDevice = (kind: "input" | "output", name: string) =>
 
 export const connectClient = (endpoint: string) =>
   invokeCommand<ClientSnapshot>("client_connect", { endpoint });
+
+export const selectLocalIntegrationTarget = (session: string) =>
+  invokeCommand<{ selected: boolean; changed: boolean }>(
+    "select_local_integration_target",
+    { session },
+  );
+export const restartIntegrationRuntime = () =>
+  invokeCommand<void>("start_core");
+
+export type FrontendView = "native" | "observation";
+export const getFrontendPreferences = () =>
+  invokeCommand<{ last_view: FrontendView | null }>("get_frontend_selection");
+export const saveFrontendView = (view: FrontendView) =>
+  invokeCommand<void>("save_frontend_view", { view });
+
+export const openFrontendSettings = () =>
+  invokeCommand<string>("open_frontend_settings");
+export const closeFrontendSettings = (session: string) =>
+  invokeCommand<void>("close_frontend_settings", { session });

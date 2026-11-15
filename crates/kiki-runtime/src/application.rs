@@ -1,6 +1,8 @@
 //! Application lifecycle custody.
 
 pub mod frontend_activation;
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub mod integration;
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub mod identity;
@@ -36,6 +38,8 @@ pub enum HeadlessStartupError {
     },
     #[error(transparent)]
     Wiring(#[from] crate::WiringError),
+    #[error("required configuration unavailable ({0})")]
+    Configuration(String),
     #[error("runtime startup worker failed")]
     Worker,
     #[error("a critical Core listener stopped")]
@@ -156,7 +160,6 @@ impl HeadlessAdmission {
             .await;
     }
 
-    #[cfg(any(windows, feature = "audio-hardware"))]
     pub(crate) fn allows_startup_acquisition(&self) -> bool {
         let state = self.0.borrow();
         state.quit_at.is_none() && !state.critical_stopped && state.startup.is_none()
@@ -241,6 +244,7 @@ struct Application {
     configuration: Arc<ConfigurationOwner>,
     network: NetworkConfig,
     desktop: Option<DesktopAdapters>,
+    integration: bool,
     rio_custody: Arc<OnceLock<Arc<ProcessManager>>>,
 }
 
@@ -249,10 +253,18 @@ impl Application {
         configuration: Arc<ConfigurationOwner>,
         network: NetworkConfig,
         desktop: Option<DesktopAdapters>,
+        integration: bool,
     ) -> Self {
         let executor = tokio::runtime::Handle::current();
         let rio_custody = Arc::new(OnceLock::new());
-        let current = Self::launch(&executor, &configuration, &network, &desktop, &rio_custody);
+        let current = Self::launch(
+            &executor,
+            &configuration,
+            &network,
+            &desktop,
+            integration,
+            &rio_custody,
+        );
         Self {
             current: Mutex::new(current),
             generation: watch::channel(false).0,
@@ -260,6 +272,7 @@ impl Application {
             configuration,
             network,
             desktop,
+            integration,
             rio_custody,
         }
     }
@@ -269,6 +282,7 @@ impl Application {
         configuration: &Arc<ConfigurationOwner>,
         network: &NetworkConfig,
         desktop: &Option<DesktopAdapters>,
+        integration: bool,
         rio_custody: &Arc<OnceLock<Arc<ProcessManager>>>,
     ) -> Arc<Owner> {
         let startup_configuration = configuration.clone();
@@ -278,7 +292,15 @@ impl Application {
         let rio_custody = rio_custody.clone();
         supervise_on(
             executor,
-            move |admission| acquire(startup_configuration, network, admission, desktop),
+            move |admission| {
+                acquire(
+                    startup_configuration,
+                    network,
+                    admission,
+                    desktop,
+                    integration,
+                )
+            },
             move |resources, deadline| async move {
                 let rio = resources.rio_supervisor().cloned();
                 let stop_rio = rio.as_ref().map(|manager| {
@@ -311,12 +333,20 @@ impl Application {
     }
 
     fn restart(&self) -> Result<(), RuntimeRestartError> {
+        self.restart_retired(None)
+    }
+
+    fn restart_retired(&self, previous: Option<&Arc<Owner>>) -> Result<(), RuntimeRestartError> {
         let mut current = self.current.lock();
+        if *self.generation.borrow() {
+            return Err(RuntimeRestartError::Quitting);
+        }
+        if previous.is_some_and(|previous| !Arc::ptr_eq(previous, &current)) {
+            // A concurrent restart already replaced the same retired attempt.
+            return Ok(());
+        }
         {
             let state = current.state.borrow();
-            if *self.generation.borrow() {
-                return Err(RuntimeRestartError::Quitting);
-            }
             if state.retirement != Some(HeadlessRetirement::Complete) {
                 return Err(RuntimeRestartError::RetirementUnconfirmed);
             }
@@ -326,6 +356,7 @@ impl Application {
             &self.configuration,
             &self.network,
             &self.desktop,
+            self.integration,
             &self.rio_custody,
         );
         self.generation.send_modify(|_| {});
@@ -368,7 +399,7 @@ pub struct HeadlessApplication(Application);
 
 impl HeadlessApplication {
     pub fn start(configuration: Arc<ConfigurationOwner>, network: NetworkConfig) -> Self {
-        Self(Application::start(configuration, network, None))
+        Self(Application::start(configuration, network, None, false))
     }
 
     /// Begin a fresh attempt after confirmed retirement.
@@ -418,6 +449,22 @@ impl DesktopApplication {
             configuration,
             network,
             Some(DesktopAdapters { sink, bus }),
+            false,
+        ))
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    fn start_integration(
+        configuration: Arc<ConfigurationOwner>,
+        network: NetworkConfig,
+        sink: Arc<dyn UxEventSink>,
+        bus: Arc<dyn RuntimeEventBus>,
+    ) -> Self {
+        Self(Application::start(
+            configuration,
+            network,
+            Some(DesktopAdapters { sink, bus }),
+            true,
         ))
     }
 
@@ -436,6 +483,21 @@ impl DesktopApplication {
 
     pub fn quit(&self) -> QuitObservation {
         self.0.quit()
+    }
+
+    /// Retire the current flight attempt before starting its replacement.
+    pub async fn restart_runtime(&self) -> Result<(), RuntimeRestartError> {
+        let (previous, retirement) = {
+            let current = self.0.current.lock();
+            if *self.0.generation.borrow() {
+                return Err(RuntimeRestartError::Quitting);
+            }
+            (current.clone(), request_quit(&current, QUIT_WAIT))
+        };
+        if retirement.wait().await != HeadlessRetirement::Complete {
+            return Err(RuntimeRestartError::RetirementUnconfirmed);
+        }
+        self.0.restart_retired(Some(&previous))
     }
 
     /// Close admission for the current runtime and begin its retirement.
@@ -592,6 +654,7 @@ async fn acquire(
     network: NetworkConfig,
     admission: HeadlessAdmission,
     desktop: Option<DesktopAdapters>,
+    integration: bool,
 ) -> Acquired<HeadlessResources> {
     async fn bind(
         network: &NetworkConfig,
@@ -624,6 +687,36 @@ async fn acquire(
         })
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    let (network, model_input) = if integration {
+        let owner = configuration.clone();
+        match tokio::task::spawn_blocking(move || integration::validate_resources(&owner))
+            .await
+            .unwrap_or(Err(HeadlessStartupError::Worker))
+        {
+            Ok((network, model)) => (network, Some(model)),
+            Err(error) => {
+                return Acquired {
+                    resources: HeadlessResources::default(),
+                    wiring: None,
+                    critical: None,
+                    result: Err(error),
+                }
+            }
+        }
+    } else {
+        (network, None)
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    let model_input = None;
+    if !admission.allows_startup_acquisition() {
+        return Acquired {
+            resources: HeadlessResources::default(),
+            wiring: None,
+            critical: None,
+            result: Ok(()),
+        };
+    }
     let listeners = match bind(&network, admission).await {
         Ok(listeners) => listeners,
         Err(error) => {
@@ -638,8 +731,16 @@ async fn acquire(
     let runtime = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || {
         let mut resources = HeadlessResources::default();
+        resources.admitted_model = model_input;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            resources.start(runtime, network, configuration, listeners, desktop)
+            resources.start(
+                runtime,
+                network,
+                configuration,
+                listeners,
+                desktop,
+                integration,
+            )
         }))
         .map_err(|_| HeadlessStartupError::Worker)
         .and_then(|result| result.map_err(Into::into));

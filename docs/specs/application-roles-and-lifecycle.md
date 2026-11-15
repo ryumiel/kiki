@@ -16,12 +16,13 @@ the full Setup/Flying/Review redesign are outside this baseline.
 
 ### APP-01 — Explicit roles and activation
 
-The intended development entrypoints are
-`cargo run -p kiki-desktop --bin kiki-frontend` and
-`cargo run -p kiki-desktop --bin kiki-integration`. They are target commands,
-not commands currently shipped by this baseline. Frontend retains application
-identity `com.kiki.desktop`; Integration uses `com.kiki.integration`. Rio retains
-its existing service entrypoint in [Rio's runbook](../../rio/README.md).
+For debug launches, start the desktop Vite server with
+`npm --prefix desktop run dev` in a separate terminal. Launch Frontend with `cargo run -p kiki-desktop --bin kiki-frontend` and
+Integration with `cargo run -p kiki-desktop --bin kiki-integration`. The
+`kiki-desktop` target is a fixed Integration compatibility alias. Frontend
+uses application identity `com.kiki.desktop`. Integration uses
+`com.kiki.integration`. Rio retains its entrypoint in
+[Rio's runbook](../../rio/README.md).
 
 Frontend fixes its role before loading configuration or allocating services.
 Missing, old, corrupt or unsupported Frontend settings cannot select LocalRuntime
@@ -46,9 +47,10 @@ the presentation callback succeeded. Physical focus requires separate
 observation. Ambiguous custody blocks startup. Offline recovery requires free
 custody, matching captured paths and a refused connection to the fixed endpoint.
 
-Runtime subprocess tests exercise the adapter and its callback seam. The
-Frontend launch target owns app-thread dispatch and the command entry for
-offline recovery. The native adapter reports unsupported on Linux and Windows.
+The Frontend target dispatches Show on the app thread. For offline recovery,
+run `kiki-frontend --recover-stale-activation` after the primary exits. The
+command completes without constructing the app. Frontend activation is
+currently available on macOS.
 
 ### APP-02 — One configuration authority
 
@@ -165,6 +167,16 @@ relocation requires deliberate reset and reattachment even when current
 observations still match. Native identity observations describe the current
 root and cannot establish its history.
 
+On macOS, automatic first-time initialization requires both identity records
+and the fixed administration endpoint to be absent. The guarded root may
+already contain either or both Frontend-owned files at the immediate paths
+`config/frontend.json` and `config/.frontend-preferences.lock`. Under held
+Integration writer custody, Core checks for a valid preference document and
+an empty lock file. Each present file must be readable, protected, owned by
+the current user, regular and single-linked. Core checks the held root and
+config directory and refuses swapped paths, symlinks, unexpected files and
+indeterminate observations. Initialization preserves both Frontend files.
+
 Where Windows or Linux does not support the administration transport, local
 operation can proceed under held configuration custody when guarded
 inspection proves both identity records absent. An inaccessible record
@@ -196,9 +208,9 @@ Normal runtime launch publishes Ready only after binding the HTTP and Core
 control listeners and checking critical Core availability at the same lifecycle
 decision that fences retirement. Startup failure publishes an unavailable
 runtime and retires the resources already acquired. The configuration owner
-remains available for repair. An explicit application restart may acquire a new
-runtime after confirmed flight retirement, while application Quit permanently
-closes restart admission. Unsafe storage or endpoint ownership aborts before
+remains available for repair after supported endpoint admission. **Restart
+runtime** in Integration Settings requests a fresh runtime after confirmed
+flight retirement. Application Quit permanently closes restart admission. Unsafe storage or endpoint ownership aborts before
 dependent startup. Shutdown failure remains visible.
 
 ### APP-05 — Temporary settings actions

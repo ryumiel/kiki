@@ -24,7 +24,10 @@ import { VoiceHudView } from "./components/views/VoiceHudView";
 import {
   type BootstrapSnapshot,
   connectClient,
+  type FrontendView,
   getBootstrap,
+  getFrontendPreferences,
+  saveFrontendView,
 } from "./core/deploymentApi";
 import { nativeStateObservation } from "./core/nativeStateObservation";
 import * as processApi from "./core/processApi";
@@ -284,6 +287,7 @@ function NativeConversation({
       bootstrap={bootstrap}
       onBootstrap={onBootstrap}
       eligible={eligible}
+      surfaceVisible={visible}
       connection={connection}
       onConnect={connect}
       retryObservation={nativeStateObservation.retry}
@@ -295,6 +299,7 @@ function NativeConversation({
 }
 
 function App() {
+  const [frontendView, setFrontendView] = useState<FrontendView | null>();
   const [bootstrap, setBootstrap] = useState<BootstrapSnapshot | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   useEffect(() => {
@@ -310,6 +315,23 @@ function App() {
       active = false;
     };
   }, []);
+  const fixedFrontend = /(^|[\\/])frontend\.json$/.test(
+    bootstrap?.config_path ?? "",
+  );
+  useEffect(() => {
+    if (!fixedFrontend) return;
+    let active = true;
+    getFrontendPreferences()
+      .then((preferences) => {
+        if (active) setFrontendView(preferences.last_view);
+      })
+      .catch(() => {
+        if (active) setFrontendView(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [fixedFrontend]);
   if (loadError)
     return (
       <main role="alert">
@@ -317,7 +339,8 @@ function App() {
         configuration and restart Kiki.
       </main>
     );
-  if (!bootstrap) return <main>Loading desktop configuration…</main>;
+  if (!bootstrap || (fixedFrontend && frontendView === undefined))
+    return <main>Loading desktop configuration…</main>;
   if (bootstrap.error || !bootstrap.current_mode)
     return (
       <main role="alert">
@@ -343,6 +366,8 @@ function App() {
   return (
     <FrontendShell
       native={native}
+      initialView={frontendView ?? undefined}
+      onViewChange={fixedFrontend ? saveFrontendView : undefined}
       conversation={(visible) => (
         <NativeConversation
           bootstrap={bootstrap}

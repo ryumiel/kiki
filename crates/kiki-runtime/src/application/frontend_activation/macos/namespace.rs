@@ -366,7 +366,15 @@ impl Namespace {
     pub fn claim(&self, create: bool) -> io::Result<Claim> {
         self.confirm_directory()?;
         let flags = libc::O_RDWR | if create { libc::O_CREAT } else { 0 };
-        let file = open(self.fd(), LOCK, flags)?;
+        let file = match open(self.fd(), LOCK, flags) {
+            Err(error) if create && error.kind() == io::ErrorKind::NotFound => {
+                // Darwin can return ENOENT from O_CREAT when another cold
+                // launcher is publishing the same lock name.
+                self.confirm_directory()?;
+                open(self.fd(), LOCK, libc::O_RDWR)?
+            }
+            result => result?,
+        };
         self.check_file(LOCK, &file)?;
         let result = sys(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) });
         self.confirm_directory()?;
@@ -474,7 +482,13 @@ impl OwnedPaths {
         match owned.start() {
             Ok((listener, descriptor)) => Ok((owned, listener, descriptor)),
             Err(_) if owned.cleanup().is_err() => Err(Failure::CleanupUnconfirmed),
-            Err(_) => Err(Failure::Custody),
+            Err(error) => {
+                log::debug!(
+                    "Frontend activation publication refused ({:?})",
+                    error.raw_os_error()
+                );
+                Err(Failure::Custody)
+            }
         }
     }
 

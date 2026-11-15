@@ -5,25 +5,29 @@ use tauri::{AppHandle, Manager};
 
 #[tauri::command]
 pub fn show_window(app: AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
-        let _ = window.set_focus();
-    }
+    show_main_window(&app);
+}
+
+pub(crate) fn show_main_window(app: &AppHandle) -> bool {
+    app.get_webview_window("main")
+        .is_some_and(|window| window.show().and_then(|()| window.set_focus()).is_ok())
 }
 
 #[tauri::command]
 pub fn hide_window(app: AppHandle) {
+    crate::frontend_preferences::retire_settings(&app);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
     }
 }
 
 #[tauri::command]
-pub fn start_core() -> Result<(), DesktopCommandError> {
-    Err(DesktopCommandError::state(
-        DesktopErrorCode::CoreEmbedded,
-        "Core is embedded and starts automatically",
-    ))
+pub async fn start_core(app: AppHandle) -> Result<(), DesktopCommandError> {
+    let state = app.state::<crate::DesktopRuntime>();
+    state.commands.lock().take();
+    state.application.restart_runtime().await.map_err(|error| {
+        DesktopCommandError::state(DesktopErrorCode::CoreEmbedded, error.to_string())
+    })
 }
 
 #[tauri::command]

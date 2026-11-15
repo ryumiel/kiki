@@ -309,12 +309,11 @@ RIO_CLOUD_SOURCE=native_client RIO_PROVIDER=openai RIO_CONVERSATION_MODE=general
 RIO_CLIENT_TRANSPORT=tcp RIO_REMOTE_LISTEN=127.0.0.1:7202 npm --prefix rio run dev
 ```
 
-In Kiki Settings select `rio_client`, then restart as required by
-[desktop composition](../../desktop/README.md#rio-client-mode). Launch the client
-from a second terminal so it inherits the destination:
+Launch the fixed-role Frontend from a second terminal so it inherits the
+destination. Run the desktop Vite server first when using the debug target.
 
 ```bash
-KIKI_RIO_CLIENT_ENDPOINT=tcp://127.0.0.1:7202 npm exec --prefix desktop -- tauri dev
+KIKI_RIO_CLIENT_ENDPOINT=tcp://127.0.0.1:7202 cargo run -p kiki-desktop --bin kiki-frontend
 ```
 
 Select real microphone/output devices and grant microphone access. Confirm Rio's

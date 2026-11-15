@@ -227,6 +227,11 @@ pub fn inspect_identity(paths: &AppPaths) -> Result<IdentityInspection, Identity
     })
 }
 
+pub(crate) fn committed_identity(paths: &AppPaths) -> Result<CommittedIdentity, IdentityError> {
+    let root = IdentityRoot::inspect(&paths.root)?.ok_or(IdentityError::Unadmitted)?;
+    Pair::read(&root)?.committed(&root)
+}
+
 /// Ordinary Integration admission. The product owner supplies its existing
 /// exclusive configuration-root guard under its serialized resource admission.
 pub(crate) fn admit_identity(
@@ -248,13 +253,22 @@ fn admit_for_host(
         IdentityStatus::Committed => Ok(IdentityAdmission::Committed(pair.committed(root)?)),
         IdentityStatus::Absent if !remote_supported => Ok(IdentityAdmission::UnmarkedLocal),
         #[cfg(target_os = "macos")]
-        IdentityStatus::Absent if root.is_empty(writer)? => {
+        IdentityStatus::Absent => {
             if !root.endpoint_absent()? {
                 return Err(IdentityError::Endpoint);
             }
+            let mut first_publication = true;
             Ok(IdentityAdmission::Committed(fresh_identity(
                 root,
-                |record, bytes| root.publish(writer, record, bytes).map_err(Into::into),
+                |record, bytes| {
+                    if first_publication {
+                        if !root.allows_initial_identity(writer)? {
+                            return Err(IdentityError::Unadmitted);
+                        }
+                        first_publication = false;
+                    }
+                    root.publish(writer, record, bytes).map_err(Into::into)
+                },
             )?))
         }
         _ => Err(IdentityError::Unadmitted),
@@ -870,6 +884,88 @@ mod tests {
             admit_existing(&paths, &writer),
             Ok(IdentityAdmission::Committed(_))
         ));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn ordinary_initialization_refuses_unsafe_frontend_files() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        for case in [
+            "malformed",
+            "unknown",
+            "hardlink",
+            "symlink",
+            "public",
+            "nonempty-lock",
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let paths = fixture(temp.path().canonicalize().unwrap().join("data"));
+            let storage = ExclusiveConfigurationRoot::frontend_preferences(&paths.root).unwrap();
+            let valid =
+                serde_json::to_vec(&kiki_core::frontend_preferences::Preferences::default())
+                    .unwrap();
+            storage.replace(&valid).unwrap();
+            drop(storage);
+            let path = paths.config.join("frontend.json");
+            let lock = paths.config.join(".frontend-preferences.lock");
+            match case {
+                "malformed" => fs::write(&path, br#"{"format_version":2}"#).unwrap(),
+                "unknown" => fs::write(paths.config.join("other"), b"retained").unwrap(),
+                "hardlink" => fs::hard_link(&path, temp.path().join("frontend-link")).unwrap(),
+                "symlink" => {
+                    fs::remove_file(&path).unwrap();
+                    symlink(&lock, &path).unwrap();
+                }
+                "public" => fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap(),
+                "nonempty-lock" => fs::write(&lock, b"unexpected").unwrap(),
+                _ => unreachable!(),
+            }
+            let writer = ExclusiveConfigurationRoot::try_acquire(&paths.root).unwrap();
+            assert!(admit_existing(&paths, &writer).is_err(), "{case}");
+            assert_eq!(
+                inspect_identity(&paths).unwrap().status,
+                IdentityStatus::Absent,
+                "{case}"
+            );
+            assert!(fs::symlink_metadata(&path).is_ok(), "{case}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn frontend_first_interrupted_pair_requires_explicit_finish() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = fixture(temp.path().canonicalize().unwrap());
+        let storage = ExclusiveConfigurationRoot::frontend_preferences(&paths.root).unwrap();
+        let preferences =
+            serde_json::to_vec(&kiki_core::frontend_preferences::Preferences::default()).unwrap();
+        storage.replace(&preferences).unwrap();
+        drop(storage);
+        let (root, writer) = IdentityRoot::acquire(&paths.root).unwrap();
+        assert!(root.allows_initial_identity(&writer).unwrap());
+        let mut writes = 0;
+        assert!(fresh_identity(&root, |record, bytes| {
+            root.publish(&writer, record, bytes)?;
+            writes += 1;
+            if writes == 2 {
+                return Err(IdentityError::Storage);
+            }
+            Ok(())
+        })
+        .is_err());
+        let pending = inspect_identity(&paths).unwrap();
+        assert_eq!(pending.status, IdentityStatus::Pending);
+        assert!(admit_for_host(&root, &writer, true).is_err());
+        drop(writer);
+        drop(root);
+        assert_eq!(
+            Some(run_stopped_identity_action(&paths, IdentityAction::FinishPending).unwrap()),
+            pending.observed_target
+        );
+        assert_eq!(
+            fs::read(paths.config.join("frontend.json")).unwrap(),
+            preferences
+        );
     }
 
     #[cfg(windows)]

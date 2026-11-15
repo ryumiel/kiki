@@ -268,7 +268,7 @@ requires operator coordination.
   diagnostics](../../../docs/arch/vr-system.md#6-health-diagnostics).
 
 ### Core Runtime
-- `start_core()` — N/A (core auto-starts in setup)
+- `start_core()` requests a fresh Integration runtime after confirmed flight retirement.
 - `stop_core()` — Fence and retire the embedded runtime
 - `get_core_health()` → JSON health status
 - `get_core_state()` → Unified world model snapshot
@@ -305,7 +305,7 @@ requires operator coordination.
 ## Sub-Modules
 
 - **`audio.rs`** — re-export shim for `kiki_runtime::audio` plus Tauri device-enumeration commands and local voice-sample playback wrapper.
-- **`bootstrap.rs`** — strict `desktop-client.json` reader and restart-based mode persistence before local runtime construction.
+- **`bootstrap.rs`** selects fixed product role and presentation from the Cargo target.
 - **`bootstrap_file.rs`** — private std-only filesystem read decision used by bootstrap: only a confirmed missing path returns absence; dangling links, unreadable paths and invalid UTF-8 remain errors. The standalone [source test root](../../../scripts/bootstrap-file-tests.rs) tests this production module without Tauri. Its Linux coverage stops at that read decision; it does not execute `BootstrapState` parsing, projection or persistence. The existing full bootstrap tests remain in `bootstrap.rs` for desktop test runs.
 - **`client.rs`** — existing snapshot shape, Tauri commands and deployment command allowlist.
 - **`client_transport.rs`** — private attachment worker: endpoint trust, hello, command deadlines, bounded writer, media admission, lifecycle and outcome projection.

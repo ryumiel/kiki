@@ -500,6 +500,8 @@ struct SpeechPipelineStageOutputs {
 
 #[derive(Default)]
 pub(crate) struct HeadlessResources {
+    integration: bool,
+    pub(crate) admitted_model: Option<String>,
     core: Option<CoreResources>,
     services: Vec<JoinHandle<()>>,
     headless: bool,
@@ -630,6 +632,19 @@ struct CoreResources {
     token_dir: Option<PathBuf>,
 }
 
+fn read_startup_settings(
+    owner: &crate::configuration::ConfigurationOwner,
+) -> Result<crate::settings::Settings, WiringError> {
+    use crate::configuration::{ConfigurationDocument, ConfigurationResource};
+    let snapshot = owner
+        .read(ConfigurationResource::RuntimeSettings)
+        .map_err(|error| crate::RuntimeError::Settings(error.settings()))?;
+    match snapshot.document {
+        ConfigurationDocument::RuntimeSettings(settings) => Ok(*settings),
+        _ => unreachable!("runtime settings resource"),
+    }
+}
+
 impl HeadlessResources {
     pub(crate) fn start(
         &mut self,
@@ -638,11 +653,13 @@ impl HeadlessResources {
         configuration: Arc<crate::configuration::ConfigurationOwner>,
         listeners: CriticalListeners,
         desktop: Option<crate::application::DesktopAdapters>,
+        integration: bool,
     ) -> Result<(), WiringError> {
         self.headless = desktop.is_none();
         self.desktop = desktop.is_some();
         let admission = listeners.admission.clone();
         self.admission = Some(admission.clone());
+        self.integration = integration;
         let wiring = RuntimeWiring::build(rt, network, configuration, Some(listeners), self)?;
         self.wiring = Some(Arc::new(wiring));
         let wiring = self.wiring.as_ref().expect("wiring just acquired");
@@ -653,10 +670,25 @@ impl HeadlessResources {
                 .await
                 .set_headless_admission(admission.clone());
         });
-        wiring.restore_settings();
+        if integration {
+            wiring
+                .restore_settings_result()
+                .map_err(|error| crate::RuntimeError::Settings(error.settings()))?;
+        } else {
+            wiring.restore_settings();
+        }
         #[cfg(windows)]
         if admission.allows_startup_acquisition() {
-            let vr = wiring.wire_vr_with_admission(Some(admission.clone()), VrForwarding::Pending);
+            let vr = if integration {
+                let settings = read_startup_settings(&wiring.configuration_owner)?;
+                wiring.wire_vr_with_settings(
+                    &settings.vr.into(),
+                    Some(admission.clone()),
+                    VrForwarding::Pending,
+                )
+            } else {
+                wiring.wire_vr_with_admission(Some(admission.clone()), VrForwarding::Pending)
+            };
             vr.activate();
             if self.desktop {
                 *wiring.application_vr.lock() = Some(vr);
@@ -1000,6 +1032,10 @@ impl RuntimeWiring {
             .unwrap_or_else(|| std::path::PathBuf::from(".env"));
         let session_dir = app_paths.as_ref().map(|p| p.sessions.clone());
         let data_dir = app_paths.as_ref().map(|p| p.root.clone());
+        let settings = resources
+            .integration
+            .then(|| read_startup_settings(&configuration_owner))
+            .transpose()?;
         let bootstrap = Self::build_stage_bootstrap(
             &rt,
             session_dir.clone(),
@@ -1007,6 +1043,7 @@ impl RuntimeWiring {
             network,
             listeners,
             &mut resources.core,
+            settings.as_ref(),
         );
 
         // ── Stage CONTEXT — Workspace and Model Context ─────────────
@@ -1026,23 +1063,22 @@ impl RuntimeWiring {
         )?;
 
         // ── Stage SPEECH_PIPELINE — Speech Recognition Pipeline ─────
+        let model = resources.admitted_model.take().map_or_else(
+            || kiki_speech::resolve_model_path(&context.workspace_path, &env_file),
+            |model| kiki_speech::resolve_model_location(&context.workspace_path, model),
+        );
         let speech_pipeline = Self::build_stage_speech_pipeline(
             &rt,
             &context.intent_dir,
-            &context.workspace_path,
             &services.audio_capture,
             bootstrap.ipc_token.clone(),
-            &env_file,
+            (&model, settings.as_ref()),
             resources,
         )?;
 
         // ── Stage SPEECH_HEALTH — Speech Health Gate ────────────────
-        let startup_speech_error = Self::build_stage_speech_health(
-            &rt,
-            &context.workspace_path,
-            &speech_pipeline.speech_handle,
-            &env_file,
-        );
+        let startup_speech_error =
+            Self::build_stage_speech_health(&rt, &speech_pipeline.speech_handle, &model);
 
         // ── Stage INTEGRATION — Cross-Service Integration ───────────
         let bridge_client = Self::build_stage_integration(
@@ -1141,14 +1177,20 @@ impl RuntimeWiring {
         network: NetworkConfig,
         listeners: Option<CriticalListeners>,
         resources: &mut Option<CoreResources>,
+        settings: Option<&crate::settings::Settings>,
     ) -> BootstrapStageOutputs {
         let (shutdown_tx, shutdown_rx) = broadcast::channel(1);
         let (dcs_bios_dir, dcs_install_dir) = {
-            let settings = match crate::settings::get_settings() {
-                Ok(s) => Some(s),
-                Err(e) => {
-                    log::warn!("Failed to load settings for DCS-BIOS resolution: {e}");
-                    None
+            let compatibility_settings;
+            let settings = match settings {
+                Some(settings) => Some(settings),
+                None => {
+                    compatibility_settings = crate::settings::get_settings()
+                        .inspect_err(|error| {
+                            log::warn!("Failed to load settings for DCS-BIOS resolution: {error}")
+                        })
+                        .ok();
+                    compatibility_settings.as_ref()
                 }
             };
             let (saved_games_path, auto_detect) = settings
@@ -1156,7 +1198,9 @@ impl RuntimeWiring {
                 .map(|s| (s.dcs.saved_games_path.clone(), s.dcs.auto_detect))
                 .unwrap_or((None, true));
             let bios = kiki_dcs::resolve_dcs_bios_dir(saved_games_path.as_deref(), auto_detect);
-            let install = settings.and_then(|s| s.dcs.install_path).map(Into::into);
+            let install = settings
+                .and_then(|s| s.dcs.install_path.as_ref())
+                .map(Into::into);
             (bios, install)
         };
         let (runtime_handles, critical) = rt.block_on(async {
@@ -1321,12 +1365,12 @@ impl RuntimeWiring {
     fn build_stage_speech_pipeline(
         rt: &tokio::runtime::Handle,
         intent_dir: &Path,
-        workspace_path: &Path,
         audio_capture: &Arc<AudioCapture>,
         ipc_token: Option<Arc<str>>,
-        env_file: &Path,
+        configuration: (&str, Option<&crate::settings::Settings>),
         resources: &mut HeadlessResources,
     ) -> Result<SpeechPipelineStageOutputs, WiringError> {
+        let (model_path, settings) = configuration;
         let catalog = Arc::new(IntentCatalog::load(intent_dir)?);
         let intent_catalog = Arc::clone(&catalog);
         let tokens = GrammarTokens::load(intent_dir)?;
@@ -1345,28 +1389,33 @@ impl RuntimeWiring {
             ),
         );
 
-        let saved_settings = crate::settings::get_settings().unwrap_or_else(|error| {
-            log::warn!(
-                "[settings] failed to load settings; using defaults: {}",
-                error
-            );
-            crate::settings::Settings::default()
-        });
-
+        let compatibility_settings;
+        let saved_settings = match settings {
+            Some(settings) => settings,
+            None => {
+                compatibility_settings = crate::settings::get_settings()
+                    .inspect_err(|error| {
+                        log::warn!("[settings] failed to load settings; using defaults: {error}")
+                    })
+                    .unwrap_or_default();
+                &compatibility_settings
+            }
+        };
         let confidence_threshold =
-            crate::settings::resolve_speech_confidence_threshold(&saved_settings);
+            crate::settings::resolve_speech_confidence_threshold(saved_settings);
 
         let speech_admission = resources.admission.clone().map(|admission| {
             Arc::new(move || admission.allows_speech_acquisition())
                 as Arc<dyn Fn() -> bool + Send + Sync>
         });
         let backend = match &speech_admission {
-            Some(allows) => kiki_speech::create_default_backend_with_admission(
-                workspace_path,
-                env_file,
+            Some(allows) => kiki_speech::create_backend_for_model_with_admission(
+                model_path.to_owned(),
                 allows.clone(),
             ),
-            None => kiki_speech::create_default_backend(workspace_path, env_file),
+            None => Box::new(kiki_speech::worker::VoskInProcess::new(
+                model_path.to_owned(),
+            )),
         };
         let orchestrator = RecognitionOrchestrator::with_resolver(
             catalog,
@@ -1378,7 +1427,7 @@ impl RuntimeWiring {
         );
 
         let session_timeout_secs =
-            crate::settings::resolve_speech_session_timeout_secs(&saved_settings);
+            crate::settings::resolve_speech_session_timeout_secs(saved_settings);
         #[cfg(feature = "audio-hardware")]
         let audio_rx_16k = audio_capture
             .take_chunk_receiver_16k()
@@ -1420,12 +1469,10 @@ impl RuntimeWiring {
 
     fn build_stage_speech_health(
         rt: &tokio::runtime::Handle,
-        workspace_path: &Path,
         speech_handle: &Arc<SpeechHandle>,
-        env_file: &Path,
+        model_path: &str,
     ) -> Option<String> {
-        let model_path = kiki_speech::resolve_model_path(workspace_path, env_file);
-        let preflight_error = kiki_speech::vosk_preflight::validate_vosk_prerequisites(&model_path)
+        let preflight_error = kiki_speech::vosk_preflight::validate_vosk_prerequisites(model_path)
             .err()
             .map(|e| e.to_string());
         if let Some(ref error) = preflight_error {
@@ -1522,26 +1569,29 @@ impl RuntimeWiring {
 
     /// Restores live settings from the configuration owner's current revision.
     pub fn restore_settings(&self) {
+        if let Err(error) = self.restore_settings_result() {
+            log::warn!("[Runtime] Could not read current startup settings: {error}");
+        }
+    }
+
+    fn restore_settings_result(&self) -> Result<(), crate::configuration::ConfigurationError> {
         use crate::configuration::ConfigurationApplication;
 
         let mut startup_ptt_revision = self.startup_ptt_revision.lock();
         *startup_ptt_revision = None;
-        match self.configuration_owner.restore_runtime_settings() {
-            Ok(result) => {
-                for field in result.fields {
-                    if field.is_pending_startup_ptt() {
-                        startup_ptt_revision.clone_from(&result.revision);
-                    }
-                    if field.application == ConfigurationApplication::ApplyFailed {
-                        log::warn!(
-                            "[Runtime] Startup settings application failed for {}",
-                            field.key
-                        );
-                    }
-                }
+        let result = self.configuration_owner.restore_runtime_settings()?;
+        for field in result.fields {
+            if field.is_pending_startup_ptt() {
+                startup_ptt_revision.clone_from(&result.revision);
             }
-            Err(error) => log::warn!("[Runtime] Could not read current startup settings: {error}"),
+            if field.application == ConfigurationApplication::ApplyFailed {
+                log::warn!(
+                    "[Runtime] Startup settings application failed for {}",
+                    field.key
+                );
+            }
         }
+        Ok(())
     }
 
     #[cfg(windows)]
@@ -3992,10 +4042,12 @@ mod tests {
         let pipeline = RuntimeWiring::build_stage_speech_pipeline(
             rt.handle(),
             &workspace.join("contracts/intents"),
-            &workspace,
             &capture,
             None,
-            &env_file,
+            (
+                &kiki_speech::resolve_model_path(&workspace, &env_file),
+                None,
+            ),
             &mut resources,
         )
         .expect("construct speech adapter with closed admission");
@@ -4023,10 +4075,12 @@ mod tests {
         let pipeline = RuntimeWiring::build_stage_speech_pipeline(
             rt.handle(),
             &workspace.join("contracts/intents"),
-            &workspace,
             &capture,
             None,
-            &env_file,
+            (
+                &kiki_speech::resolve_model_path(&workspace, &env_file),
+                None,
+            ),
             &mut HeadlessResources::default(),
         )
         .expect("disabled local capture must not prevent runtime startup");
@@ -4478,6 +4532,7 @@ mod tests {
             threaded.clone(),
             None,
             &mut None,
+            None,
         );
 
         assert_eq!(

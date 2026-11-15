@@ -13,6 +13,36 @@ use std::{
 use tauri::{AppHandle, Manager, State};
 use ts_rs::TS;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ApplicationRole {
+    Frontend,
+    Integration,
+}
+
+impl ApplicationRole {
+    pub(crate) fn from_target(target: &str) -> Option<Self> {
+        match target {
+            "kiki-frontend" => Some(Self::Frontend),
+            "kiki-integration" | "kiki-desktop" => Some(Self::Integration),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn presentation(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Frontend => ("com.kiki.desktop", "Kiki"),
+            Self::Integration => ("com.kiki.integration", "Kiki Integration"),
+        }
+    }
+
+    pub(crate) fn mode(self) -> DeploymentMode {
+        match self {
+            Self::Frontend => DeploymentMode::RioClient,
+            Self::Integration => DeploymentMode::LocalRuntime,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum DeploymentMode {
@@ -39,19 +69,29 @@ pub struct BootstrapSnapshot {
 pub struct BootstrapState {
     pub snapshot: Mutex<BootstrapSnapshot>,
     path: PathBuf,
+    fixed: bool,
 }
 
 impl BootstrapState {
-    pub fn load() -> Self {
-        match kiki_core::paths::AppPaths::resolve() {
-            Ok(paths) => Self::at(paths.config.join("desktop-client.json")),
-            Err(error) => Self::error(
-                PathBuf::from("desktop-client.json"),
-                format!("cannot resolve Kiki data directory: {error}"),
-            ),
+    pub(crate) fn fixed(role: ApplicationRole, paths: &kiki_core::paths::AppPaths) -> Self {
+        let path = match role {
+            ApplicationRole::Frontend => paths.config.join("frontend.json"),
+            ApplicationRole::Integration => paths.settings_file(),
+        };
+        Self {
+            snapshot: Mutex::new(BootstrapSnapshot {
+                current_mode: Some(role.mode()),
+                pending_restart_mode: None,
+                restart_required: false,
+                error: None,
+                config_path: path.display().to_string(),
+            }),
+            path,
+            fixed: true,
         }
     }
 
+    #[cfg(test)]
     fn error(path: PathBuf, message: String) -> Self {
         Self {
             snapshot: Mutex::new(BootstrapSnapshot {
@@ -65,9 +105,11 @@ impl BootstrapState {
                 config_path: path.display().to_string(),
             }),
             path,
+            fixed: false,
         }
     }
 
+    #[cfg(test)]
     pub fn at(path: PathBuf) -> Self {
         match read_mode(&path) {
             Ok(mode) => Self {
@@ -79,6 +121,7 @@ impl BootstrapState {
                     config_path: path.display().to_string(),
                 }),
                 path,
+                fixed: false,
             },
             Err(error) => Self::error(path, error.to_string()),
         }
@@ -93,6 +136,12 @@ impl BootstrapState {
         mode: DeploymentMode,
         client: Option<&ClientState>,
     ) -> Result<BootstrapSnapshot, DesktopCommandError> {
+        if self.fixed {
+            return Err(DesktopCommandError::state(
+                DesktopErrorCode::DeploymentConfig,
+                "Application role is fixed by the launch target",
+            ));
+        }
         let mut snapshot = self.snapshot.lock();
         let current = snapshot.current_mode.ok_or_else(|| {
             DesktopCommandError::state(
@@ -119,6 +168,7 @@ impl BootstrapState {
     }
 }
 
+#[cfg(test)]
 fn read_mode(path: &Path) -> io::Result<DeploymentMode> {
     let contents = match crate::bootstrap_file::read_config_text(path)? {
         Some(contents) => contents,

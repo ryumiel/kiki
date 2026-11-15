@@ -156,15 +156,28 @@ impl ClientState {
         state
     }
     #[cfg(target_os = "macos")]
-    pub fn attached(endpoint: String) -> Self {
-        Self::attached_configured(
+    pub(crate) fn attached_with_preferences(
+        endpoint: PathBuf,
+        preferences: crate::frontend_preferences::InitialPreferences,
+    ) -> Self {
+        Self::attach_with_devices(
             endpoint,
             std::env::var_os("KIKI_RIO_CLIENT_ENDPOINT").as_deref(),
+            Some(preferences),
         )
     }
-    #[cfg(target_os = "macos")]
+
+    #[cfg(all(target_os = "macos", test))]
     fn attached_configured(endpoint: String, configured: Option<&std::ffi::OsStr>) -> Self {
-        let selected = Endpoint::select(PathBuf::from(&endpoint), configured);
+        Self::attach_with_devices(endpoint.into(), configured, None)
+    }
+    #[cfg(target_os = "macos")]
+    fn attach_with_devices(
+        endpoint: PathBuf,
+        configured: Option<&std::ffi::OsStr>,
+        preferences: Option<crate::frontend_preferences::InitialPreferences>,
+    ) -> Self {
+        let selected = Endpoint::select(endpoint, configured);
         let selected = match selected {
             Ok(selected) => selected,
             Err(reason) => {
@@ -175,9 +188,19 @@ impl ClientState {
                 return state;
             }
         };
+        if preferences.as_ref().is_some_and(|prefs| !prefs.loaded) {
+            let state = Self::with_inventory(selected.label(), vec![], vec![]);
+            state.inner.lock().recovery =
+                "Select Connect / Recover to prepare native conversation".into();
+            state.inner.set_target(state.target_id(&selected));
+            return state;
+        }
         let state = Self::unavailable(selected.label());
         {
             let mut snapshot = state.inner.lock();
+            if let Some(preferences) = preferences {
+                Self::apply_device_preferences(&mut snapshot, preferences);
+            }
             snapshot.recovery = "Checking the configured Rio endpoint".into();
             snapshot.input_ready = false;
             snapshot.output_ready = false;
@@ -189,6 +212,22 @@ impl ClientState {
         )));
         state
     }
+    #[cfg(target_os = "macos")]
+    fn apply_device_preferences(
+        snapshot: &mut ClientSnapshot,
+        preferences: crate::frontend_preferences::InitialPreferences,
+    ) {
+        if let Some(input) = preferences.input {
+            snapshot.selected_input = snapshot.available_inputs.contains(&input).then_some(input);
+        }
+        if let Some(output) = preferences.output {
+            snapshot.selected_output = snapshot
+                .available_outputs
+                .contains(&output)
+                .then_some(output);
+        }
+    }
+
     fn with_inventory(endpoint: String, inputs: Vec<String>, outputs: Vec<String>) -> Self {
         let device_names = crate::native_media::device_names(&inputs, &outputs);
         let selected_input = inputs.first().cloned();
@@ -257,9 +296,22 @@ impl ClientState {
         &self,
         endpoint: &str,
         path: &std::path::Path,
+        #[cfg(target_os = "macos")] frontend: Option<(
+            PathBuf,
+            crate::frontend_preferences::InitialPreferences,
+        )>,
     ) -> Result<ClientSnapshot, DesktopCommandError> {
-        let selected = Endpoint::select(PathBuf::new(), Some(std::ffi::OsStr::new(endpoint)))
-            .map_err(|_| denied("Invalid Rio Host: use tcp://192.168.1.20:7202 or tcp://[::1]:7202 with a numeric address and nonzero port"))?;
+        #[cfg(target_os = "macos")]
+        let local = frontend.as_ref().and_then(|(path, _)| {
+            (path.to_string_lossy() == endpoint).then(|| Endpoint::Unix(path.clone()))
+        });
+        #[cfg(target_os = "ios")]
+        let local = None;
+        let selected = match local {
+            Some(selected) => selected,
+            None => Endpoint::select(PathBuf::new(), Some(std::ffi::OsStr::new(endpoint)))
+                .map_err(|_| denied("Invalid Rio Host: use tcp://192.168.1.20:7202 or tcp://[::1]:7202 with a numeric address and nonzero port"))?,
+        };
         let _change = self.connection_change.lock();
         // Keep the old worker reachable for exact Cleanup while Connect joins it.
         let owner = self.transport.lock().clone();
@@ -297,6 +349,10 @@ impl ClientState {
         );
         {
             let mut snapshot = fresh.inner.lock();
+            #[cfg(target_os = "macos")]
+            if let Some((_, preferences)) = frontend {
+                Self::apply_device_preferences(&mut snapshot, preferences);
+            }
             snapshot.input_ready = false;
             snapshot.output_ready = false;
             snapshot.recovery =
@@ -347,6 +403,14 @@ impl ClientState {
         s.ptt_pressed = false;
         s.clone()
     }
+    #[cfg(target_os = "macos")]
+    pub(crate) fn cleanup_complete(&self) -> bool {
+        self.transport
+            .lock()
+            .as_ref()
+            .is_none_or(|transport| transport.cleanup_complete())
+    }
+
     #[cfg(not(target_os = "ios"))]
     pub fn close_for_restart(&self) {
         #[cfg(target_os = "macos")]
@@ -547,10 +611,8 @@ fn denied(message: &str) -> DesktopCommandError {
 }
 
 #[cfg(not(target_os = "ios"))]
-pub fn endpoint(root: &std::path::Path) -> String {
+pub fn endpoint(root: &std::path::Path) -> std::path::PathBuf {
     root.join("runtime/rio-client/control.sock")
-        .display()
-        .to_string()
 }
 
 #[tauri::command]
@@ -609,8 +671,21 @@ pub async fn client_connect(
         .app_config_dir()
         .map_err(|_| denied("Cannot resolve endpoint configuration"))?
         .join("rio-endpoint.txt");
+    #[cfg(target_os = "macos")]
+    let (selection, preferred) = {
+        let preferences = app.state::<crate::frontend_preferences::FrontendPreferences>();
+        let selection = preferences.device_selection.clone().lock_owned().await;
+        (selection, Some(preferences.connect_preferences()))
+    };
     tauri::async_runtime::spawn_blocking(move || {
-        app.state::<ClientState>().connect(&endpoint, &path)
+        #[cfg(target_os = "macos")]
+        let _selection = selection;
+        app.state::<ClientState>().connect(
+            &endpoint,
+            &path,
+            #[cfg(target_os = "macos")]
+            preferred,
+        )
     })
     .await
     .map_err(|_| denied("Endpoint setup failed"))?
@@ -737,6 +812,7 @@ pub async fn client_ptt(
 ) -> Result<ClientSnapshot, DesktopCommandError> {
     state.ptt_attached(pressed).await
 }
+#[cfg(target_os = "ios")]
 #[tauri::command]
 pub async fn client_select_device(
     kind: String,
@@ -744,6 +820,32 @@ pub async fn client_select_device(
     state: State<'_, ClientState>,
 ) -> Result<ClientSnapshot, DesktopCommandError> {
     state.select_attached(kind, name).await
+}
+
+#[cfg(not(target_os = "ios"))]
+#[tauri::command]
+pub async fn client_select_device(
+    kind: String,
+    name: String,
+    state: State<'_, ClientState>,
+    preferences: State<'_, crate::frontend_preferences::FrontendPreferences>,
+) -> Result<ClientSnapshot, DesktopCommandError> {
+    let input = match kind.as_str() {
+        "input" => true,
+        "output" => false,
+        _ => return Err(denied("Invalid native device kind")),
+    };
+    let _selection = preferences.device_selection.lock().await;
+    let snapshot = state.select_attached(kind, name).await?;
+    let selected = if input {
+        &snapshot.selected_input
+    } else {
+        &snapshot.selected_output
+    };
+    preferences
+        .save_device(input, selected.clone())
+        .map_err(|error| DesktopCommandError::state(DesktopErrorCode::DeploymentConfig, error))?;
+    Ok(snapshot)
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -764,7 +866,12 @@ pub fn command_allowed(command: &str, has_client: bool) -> bool {
         | "client_start"
         | "client_end"
         | "client_ptt"
-        | "client_select_device" => has_client,
+        | "client_select_device"
+        | "get_frontend_selection"
+        | "save_frontend_view"
+        | "open_frontend_settings"
+        | "close_frontend_settings"
+        | "select_local_integration_target" => has_client,
         _ => false,
     }
 }
@@ -869,6 +976,14 @@ mod tests {
     #[test]
     fn connect_validates_before_storage_and_preserves_current_worker_on_failure() {
         let state = ClientState::with_inventory("original".into(), vec![], vec![]);
+        let connect = |endpoint: &str, path: &std::path::Path| {
+            state.connect(
+                endpoint,
+                path,
+                #[cfg(target_os = "macos")]
+                None,
+            )
+        };
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("endpoint.txt");
         std::fs::write(&path, "original configuration").unwrap();
@@ -882,7 +997,7 @@ mod tests {
             "tcp://user@127.0.0.1:7202",
             "/tmp/control.sock",
         ] {
-            let error = state.connect(invalid, &path).unwrap_err();
+            let error = connect(invalid, &path).unwrap_err();
             assert!(!error.message.contains("KIKI_RIO_CLIENT_ENDPOINT"));
             assert!(!error.message.contains("Unix"));
             assert!(error.message.contains("numeric") && error.message.contains("nonzero port"));
@@ -895,17 +1010,57 @@ mod tests {
         }
         let obstruction = root.path().join("file");
         std::fs::write(&obstruction, "not a directory").unwrap();
-        assert!(state
-            .connect("tcp://127.0.0.1:7202", &obstruction.join("endpoint"))
-            .is_err());
+        assert!(connect("tcp://127.0.0.1:7202", &obstruction.join("endpoint")).is_err());
         assert!(state.transport.lock().is_none());
         assert_eq!(state.snapshot().endpoint, "original");
         state.inner.lock().restart_required = true;
-        assert!(state.connect("tcp://127.0.0.1:7202", &path).is_err());
+        assert!(connect("tcp://127.0.0.1:7202", &path).is_err());
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             "original configuration"
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn frontend_with_no_preferences_waits_for_explicit_connection() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let endpoint = format!("tcp://{}", listener.local_addr().unwrap());
+        let state = ClientState::attach_with_devices(
+            "unused".into(),
+            Some(std::ffi::OsStr::new(&endpoint)),
+            Some(Default::default()),
+        );
+        assert_eq!(state.snapshot().endpoint, endpoint);
+        assert!(state.transport.lock().is_none());
+        assert!(!state.snapshot().input_ready);
+        assert!(!state.snapshot().output_ready);
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn frontend_applies_both_saved_devices_to_a_replacement_inventory() {
+        let state = ClientState::with_inventory(
+            "configured".into(),
+            vec!["input-a".into(), "input-b".into()],
+            vec!["output-a".into(), "output-b".into()],
+        );
+        let mut snapshot = state.inner.lock();
+        ClientState::apply_device_preferences(
+            &mut snapshot,
+            crate::frontend_preferences::InitialPreferences {
+                loaded: true,
+                input: Some("input-b".into()),
+                output: Some("output-b".into()),
+            },
+        );
+        assert_eq!(snapshot.selected_input.as_deref(), Some("input-b"));
+        assert_eq!(snapshot.selected_output.as_deref(), Some("output-b"));
     }
 
     #[cfg(target_os = "macos")]
@@ -950,7 +1105,7 @@ mod tests {
                 }
             });
             state
-                .connect(&endpoint, &root.path().join("endpoint.txt"))
+                .connect(&endpoint, &root.path().join("endpoint.txt"), None)
                 .unwrap();
             receive
                 .recv_timeout(std::time::Duration::from_secs(4))

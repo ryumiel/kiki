@@ -31,9 +31,12 @@ import {
   beginOwnedEffect,
   type ClientSnapshot,
   cleanupOwnedEffect,
+  closeFrontendSettings,
   endClient,
+  openFrontendSettings,
   reserveOwnedEffect,
   selectClientDevice,
+  selectLocalIntegrationTarget,
 } from "../core/deploymentApi";
 import {
   nativeClientProjection,
@@ -79,6 +82,7 @@ export function ClientView({
   bootstrap,
   onBootstrap,
   eligible,
+  surfaceVisible,
   connection,
   onConnect,
   retryObservation,
@@ -87,6 +91,7 @@ export function ClientView({
   bootstrap: BootstrapSnapshot;
   onBootstrap: (next: BootstrapSnapshot) => void;
   eligible: boolean;
+  surfaceVisible: boolean;
   connection: { pending: boolean; error: string | null };
   onConnect: (
     endpoint: string,
@@ -103,7 +108,77 @@ export function ClientView({
   const transcriptSource = attachmentIdentity(envelope);
   const [endpoint, setEndpoint] = useState<string | null>(null);
   const connecting = connection.pending;
-  const [settings, setSettings] = useState(false);
+  const [settings, setSettings] = useState<string | null>(null);
+  const settingsOpening = useRef(false);
+  const settingsGeneration = useRef(0);
+  const [selection, setSelection] = useState<string | null>(null);
+  const frontendPreferences = /(^|[\\/])frontend\.json$/.test(
+    bootstrap.config_path,
+  );
+  async function openSettings() {
+    if (
+      !surfaceVisible ||
+      document.hidden ||
+      settings ||
+      settingsOpening.current
+    )
+      return;
+    settingsOpening.current = true;
+    try {
+      setSettings(
+        frontendPreferences
+          ? await openFrontendSettings()
+          : String(++settingsGeneration.current),
+      );
+    } catch (error) {
+      setSelection(String(error));
+    } finally {
+      settingsOpening.current = false;
+    }
+  }
+  const closeSettings = useCallback(
+    (session: string | null) => {
+      if (!session) return;
+      setSettings((current) => (current === session ? null : current));
+      if (frontendPreferences) {
+        void closeFrontendSettings(session).catch((error) =>
+          setSelection(String(error)),
+        );
+      }
+    },
+    [frontendPreferences],
+  );
+  useEffect(() => {
+    if (!settings) return;
+    const retire = () => closeSettings(settings);
+    const onVisibilityChange = () => {
+      if (document.hidden) retire();
+    };
+    if (!surfaceVisible || document.hidden) {
+      retire();
+      return;
+    }
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("pagehide", retire);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("pagehide", retire);
+    };
+  }, [closeSettings, settings, surfaceVisible]);
+  async function selectLocalIntegration(session: string | null) {
+    if (!session) return;
+    try {
+      const result = await selectLocalIntegrationTarget(session);
+      setSelection(
+        result.selected
+          ? "Local Integration selected."
+          : "Local Integration unavailable.",
+      );
+      if (result.changed) closeSettings(session);
+    } catch (error) {
+      setSelection(String(error));
+    }
+  }
   const [pressing, setPressing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const commandId = useRef(0);
@@ -329,7 +404,7 @@ export function ClientView({
               <IonButton
                 onClick={() => {
                   void cancelIntent("press");
-                  setSettings(true);
+                  void openSettings();
                 }}
               >
                 Settings
@@ -453,14 +528,17 @@ export function ClientView({
         <IonModal
           className="client-shell client-settings"
           aria-label="Conversation settings"
-          isOpen={settings}
-          onDidDismiss={() => setSettings(false)}
+          key={settings ?? "settings-closed"}
+          isOpen={settings !== null}
+          onDidDismiss={() => closeSettings(settings)}
         >
           <IonHeader>
             <IonToolbar>
               <IonTitle>Conversation settings</IonTitle>
               <IonButtons slot="end">
-                <IonButton onClick={() => setSettings(false)}>Done</IonButton>
+                <IonButton onClick={() => closeSettings(settings)}>
+                  Done
+                </IonButton>
               </IonButtons>
             </IonToolbar>
           </IonHeader>
@@ -563,12 +641,23 @@ export function ClientView({
                   </pre>
                 </section>
               ) : null}
-              {bootstrap.config_path !== "ios-client-only" && (
-                <DeploymentSettings
-                  bootstrap={bootstrap}
-                  onChange={onBootstrap}
-                />
+              {frontendPreferences && (
+                <section aria-label="Integration">
+                  <IonButton
+                    onClick={() => void selectLocalIntegration(settings)}
+                  >
+                    Select local Integration
+                  </IonButton>
+                  {selection && <p role="status">{selection}</p>}
+                </section>
               )}
+              {!frontendPreferences &&
+                bootstrap.config_path !== "ios-client-only" && (
+                  <DeploymentSettings
+                    bootstrap={bootstrap}
+                    onChange={onBootstrap}
+                  />
+                )}
               <p>
                 Core and Rio runtime controls, patching, local capture, VR and
                 intent testing are unavailable in Rio client mode.

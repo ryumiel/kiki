@@ -12,7 +12,7 @@ broader qualification remains limited to the observations recorded below.
 
 A pilot needs a native Kiki client that can start, speak, interrupt and end a
 conversation while reporting cockpit actions truthfully. This specification owns
-that observable behavior for Kiki's desktop client mode and future compatible
+that observable behavior for Kiki Frontend's native conversation and future compatible
 clients. Kiki's existing Rust/Tauri desktop is the first implementation target;
 Airbridge is not a delivery or acceptance dependency.
 [ADR-021](../adr/conversation-provider-and-core-simulation.md) owns the decision;
@@ -57,7 +57,7 @@ Rio grants input only after provider configuration acknowledgement and client me
 readiness. A rejected PTT press receives an explicit result. Core synchronization and
 authenticated control readiness gate tool execution independently: voice readiness
 cannot imply cockpit action readiness. Client, Rio, provider and Core health must be
-distinguishable. Desktop client mode opens no provider session and receives no
+distinguishable. Frontend opens no provider session and receives no
 provider credentials.
 
 ### NC-02 — Client ownership and authorization
@@ -183,27 +183,22 @@ or silently dropping control. Queue sizes, held-PTT/final-frame deadlines, loss 
 provider close and ledger retention bounds must be selected and tested before shipment.
 This specification sets no unmeasured latency guarantee.
 
-### NC-08 — Desktop deployment mode and service ownership
+### NC-08 — Frontend and service ownership
 
-The desktop offers an explicit client mode that attaches to a configured Rio service
-without requiring local Core/runtime startup, its ports, DCS installation or a local
-Rio supervisor. It remains usable as a client when Core runs on another host. An
-unavailable Rio produces connection recovery guidance, not an implicit switch to
-local-runtime mode or a second provider session.
+The desktop Frontend attaches to a configured Rio service without requiring local
+Core or runtime startup, its ports, a DCS installation or a local Rio supervisor.
+It remains usable as a client when Core runs on another host. If Rio is unavailable,
+display connection recovery guidance and keep the Frontend role.
 
 The client window and session controls must be reachable on the declared platform.
 Desktop client controls display Rio session, provider, client-device and Core-action
-readiness without depending on a local Core bootstrap or its settings/state stores.
-Local-runtime-only controls are unavailable in client mode with an explicit reason;
-they must not accidentally invoke local process management, patching or simulation.
-The existing local-runtime mode retains its current behavior.
+readiness without depending on a local Core bootstrap or its settings and state
+stores. Runtime controls belong to the separately launched Integration product.
 
-End or quitting client mode closes the client operation, capture and playback; it
-does not stop the Rio service or Core processes. Switching deployment mode closes the active operation and releases client resources,
-then requires a desktop restart. Any service management
-uses explicitly selected process ownership, never inferred ownership of a remote
-service. The [desktop owner](../../desktop/README.md#rio-client-mode) defines the
-startup setting and visible mode controls.
+End or quitting Frontend closes the client operation, capture and playback. Rio
+and Core retain their own lifetimes. Any service management uses explicitly
+selected process ownership. See the [application roles spec](application-roles-and-lifecycle.md)
+and [desktop launch guide](../../desktop/README.md#rio-client-mode).
 
 ## Contract authority and implementation boundaries
 
@@ -248,8 +243,8 @@ fault injection first; real devices/provider qualification is a separate authori
 
 | Scenario | Required observable result | Requirements |
 | --- | --- | --- |
-| Client mode with no local Core, occupied local Core ports or remote Core | Visible client/session controls; no local runtime/DCS startup or implicit Rio supervision; unavailable-service recovery without mode fallback | NC-01, NC-08 |
-| Client End, quit or deployment-mode change | Local media released and old operation closed; no stop/restart of external Rio/Core; no inherited session authority | NC-05, NC-08 |
+| Frontend with no local Core, occupied local Core ports or remote Core | Visible client/session controls; no local runtime/DCS startup or implicit Rio supervision; unavailable-service recovery in Frontend | NC-01, NC-08 |
+| Frontend End or quit | Local media released and old operation closed; no stop/restart of external Rio/Core; no inherited session authority | NC-05, NC-08 |
 | Launch, connect, Ready, Start, End, fresh Start | Useful unavailable-service recovery; Ready captures nothing; no duplicate session; fresh generation without process surgery | NC-01, NC-05, NC-07 |
 | Second client, stale attachment, wrong socket permissions/owner, incompatible version | Explicit rejection; no unauthorized input, output ownership or tool dispatch | NC-02 |
 | Duplicate release, noncontiguous media, missing final frame, empty input, held PTT | At most one complete commit; bounded abort/idle; no partial or replayed turn | NC-03 |

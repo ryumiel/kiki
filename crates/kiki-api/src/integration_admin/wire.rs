@@ -12,6 +12,12 @@ pub enum AdminError {
     Unavailable,
     #[error("local endpoint security check failed")]
     Security,
+    #[error(
+        "local administration endpoint path is too long; select a shorter protected KIKI_DATA_DIR"
+    )]
+    EndpointPathLength,
+    #[error("administration endpoint cleanup could not be confirmed")]
+    CleanupUnconfirmed,
     #[error("invalid administration frame")]
     InvalidFrame,
     #[error("administration attachment overflow")]
@@ -184,10 +190,19 @@ impl Reader {
         reader: R,
         client: bool,
     ) -> Self {
+        Self::start_tracked(reader, client, None)
+    }
+
+    pub(crate) fn start_tracked<R: tokio::io::AsyncRead + Send + Unpin + 'static>(
+        reader: R,
+        client: bool,
+        live: Option<tokio::sync::OwnedSemaphorePermit>,
+    ) -> Self {
         let limits = Limits::default();
         let (tx, frames) = tokio::sync::mpsc::channel(limits.max_queued_frames);
         let budget = std::sync::Arc::new(tokio::sync::Semaphore::new(limits.max_queued_bytes));
         let task = tokio::spawn(async move {
+            let _live = live;
             let mut reader = tokio::io::BufReader::new(reader);
             loop {
                 let value = read_frame(&mut reader, &limits, client).await;

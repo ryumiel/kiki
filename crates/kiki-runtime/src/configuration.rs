@@ -556,6 +556,14 @@ impl ConfigurationOwner {
         Ok((owner, identity))
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn verify_integration_custody(&self, root: &Path) -> Result<(), ConfigurationError> {
+        let observed = kiki_core::configuration_storage::IdentityRoot::inspect(root)?
+            .ok_or_else(|| ConfigurationError::new("unavailable"))?;
+        observed.verify_custody(&self.storage)?;
+        Ok(())
+    }
+
     fn from_storage(storage: ExclusiveConfigurationRoot) -> Self {
         Self {
             storage,
@@ -576,6 +584,10 @@ impl ConfigurationOwner {
             #[cfg(test)]
             _fixture: None,
         }
+    }
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn after_migration_replace_for_test(&self, hook: impl FnOnce() + Send + 'static) {
+        *self.after_migration_replace.lock() = Some(Box::new(hook));
     }
     #[cfg(test)]
     pub(crate) fn fixture() -> Self {

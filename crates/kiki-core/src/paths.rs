@@ -1,6 +1,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+pub(crate) const INTEGRATION_ADMIN_ENDPOINT: &str = "runtime/integration-admin/integration.sock";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AppMode {
     Dev,
@@ -66,6 +68,10 @@ impl AppPaths {
 
     pub fn aircraft_dir(&self, aircraft_id: &str) -> PathBuf {
         self.root.join("aircraft").join(aircraft_id)
+    }
+
+    pub fn integration_admin_endpoint(&self) -> PathBuf {
+        self.root.join(INTEGRATION_ADMIN_ENDPOINT)
     }
 
     pub fn settings_file(&self) -> PathBuf {
