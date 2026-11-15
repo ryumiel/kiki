@@ -1,9 +1,8 @@
 #[cfg(target_os = "macos")]
 use crate::{
-    application::settings_session::{parse_id, SettingsLease},
+    application::settings_session::{parse_id, SettingsLease, SettingsRead},
     configuration::{
-        ConfigurationApplication, ConfigurationCommit, ConfigurationResource,
-        ConfigurationSnapshot, CredentialStatus,
+        ConfigurationApplication, ConfigurationCommit, ConfigurationResource, CredentialStatus,
     },
 };
 use crate::{
@@ -203,11 +202,11 @@ async fn request(
                 return Err(unavailable());
             }
             let document = parse(json!({"kind":reply["resource"],"value":reply["document"]}))?;
-            Ok(Outcome::Read(ConfigurationSnapshot {
+            Ok(Outcome::Read(SettingsRead {
                 resource,
                 revision: parse(reply["revision"].clone())?,
                 document,
-                defaults: false,
+                defaults: None,
             }))
         }
         Action::Update { update } => {

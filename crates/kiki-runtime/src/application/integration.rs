@@ -335,6 +335,45 @@ mod tests {
             .await
             .unwrap();
         let session = Uuid::parse_str(&view.session_id).unwrap();
+        let aircraft = ConfigurationResource::AircraftBindings {
+            resource_key: "F-14".into(),
+        };
+        let read_aircraft = || {
+            frontend.request(
+                session,
+                SettingsAction::Read {
+                    resource: aircraft.clone(),
+                },
+            )
+        };
+        let SettingsOutcome::Read(absent) = read_aircraft().await.unwrap() else {
+            panic!("expected aircraft defaults");
+        };
+        assert_eq!(absent.defaults, None);
+        let SettingsOutcome::Commit(saved_aircraft) = frontend
+            .request(
+                session,
+                SettingsAction::Update {
+                    update: ConfigurationUpdate {
+                        resource: aircraft.clone(),
+                        expected_revision: absent.revision,
+                        document: absent.document.clone(),
+                    },
+                },
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected a confirmed aircraft save");
+        };
+        assert_eq!(saved_aircraft.status, "committed");
+        let SettingsOutcome::Read(persisted) = read_aircraft().await.unwrap() else {
+            panic!("expected saved aircraft bindings");
+        };
+        assert_eq!(persisted.defaults, None);
+        assert_eq!(json!(persisted.document), json!(absent.document));
+        assert_eq!(Some(persisted.revision), saved_aircraft.revision);
+
         let resource = ConfigurationResource::RuntimeSettings;
         let observer = attach(&paths, None).await.unwrap();
 

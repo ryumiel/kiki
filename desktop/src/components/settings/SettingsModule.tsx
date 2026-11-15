@@ -2,8 +2,8 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { ConfigurationCommit } from "../../contracts/ConfigurationCommit";
 import type { ConfigurationDocument } from "../../contracts/ConfigurationDocument";
 import type { ConfigurationResource } from "../../contracts/ConfigurationResource";
-import type { ConfigurationSnapshot } from "../../contracts/ConfigurationSnapshot";
 import type { CredentialStatus } from "../../contracts/CredentialStatus";
+import type { SettingsRead } from "../../contracts/SettingsRead";
 import type { SettingsOperations } from "../../core/settingsHost";
 
 type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
@@ -214,7 +214,7 @@ function ResourceEditor({
   title: string;
   resource: ConfigurationResource;
 }) {
-  const [snapshot, setSnapshot] = useState<ConfigurationSnapshot | null>(null);
+  const [snapshot, setSnapshot] = useState<SettingsRead | null>(null);
   const [draft, setDraft] = useState<ConfigurationDocument | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ConfigurationCommit | null>(null);
@@ -361,7 +361,7 @@ function ResourceEditor({
       }
     >
       <h3>{title}</h3>
-      {snapshot?.defaults && (
+      {snapshot?.defaults === true && (
         <p>Defaults — no saved configuration exists yet.</p>
       )}
       {error && <p role="alert">{error}</p>}

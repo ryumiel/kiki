@@ -152,8 +152,11 @@ preview until an isolated lease owner is supplied, preserving normal flight.
 
 ### APP-03 — Safe defaults and recoverability
 
-Absent settings show labelled role-safe defaults. Supported older settings have
-one migration owner and recoverable retained input. Corrupt/newer unsupported
+Integration labels role-safe defaults when the local owner confirms that no
+settings have been saved for the resource. The remote Frontend omits storage
+provenance labels when the settings reply supplies no such evidence. Explicit
+saves still show the confirmed outcome in both presentations. Supported older
+settings have one migration owner and recoverable retained input. Corrupt/newer unsupported
 settings remain intact and block affected writes rather than being overwritten
 with defaults. Recovery identifies the authoritative copy and handles superseded
 sensitive copies without intentional credential duplication or silent reader

@@ -1,17 +1,17 @@
 import type { ConfigurationCommit } from "../contracts/ConfigurationCommit";
 import type { ConfigurationResource } from "../contracts/ConfigurationResource";
-import type { ConfigurationSnapshot } from "../contracts/ConfigurationSnapshot";
 import type { ConfigurationUpdate } from "../contracts/ConfigurationUpdate";
 import type { CredentialStatus } from "../contracts/CredentialStatus";
 import type { SettingsAction } from "../contracts/SettingsAction";
 import type { SettingsLease } from "../contracts/SettingsLease";
 import type { SettingsOutcome } from "../contracts/SettingsOutcome";
+import type { SettingsRead } from "../contracts/SettingsRead";
 import type { SettingsSession } from "../contracts/SettingsSession";
 import type { TemporarySettingsKind } from "../contracts/TemporarySettingsKind";
 import { invokeCommand } from "./invoke";
 
 export interface SettingsOperations {
-  read(resource: ConfigurationResource): Promise<ConfigurationSnapshot>;
+  read(resource: ConfigurationResource): Promise<SettingsRead>;
   update(update: ConfigurationUpdate): Promise<ConfigurationCommit>;
   applicationState(): Promise<ConfigurationCommit[]>;
   applicationDetail?(

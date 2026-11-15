@@ -565,8 +565,8 @@ async fn expired(deadline: &mut watch::Receiver<Option<Instant>>) {
 }
 
 use crate::configuration::{
-    ConfigurationCommit, ConfigurationError, ConfigurationOwner, ConfigurationResource,
-    ConfigurationSnapshot, ConfigurationUpdate, CredentialStatus,
+    ConfigurationCommit, ConfigurationDocument, ConfigurationError, ConfigurationOwner,
+    ConfigurationResource, ConfigurationSnapshot, ConfigurationUpdate, CredentialStatus,
 };
 
 #[derive(Deserialize)]
@@ -607,11 +607,32 @@ pub enum SettingsAction {
     },
 }
 
+/// A scoped settings read carries provenance only when the owner supplies it.
+#[derive(Serialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
+pub struct SettingsRead {
+    pub resource: ConfigurationResource,
+    pub revision: String,
+    pub document: ConfigurationDocument,
+    pub defaults: Option<bool>,
+}
+
+impl From<ConfigurationSnapshot> for SettingsRead {
+    fn from(snapshot: ConfigurationSnapshot) -> Self {
+        Self {
+            resource: snapshot.resource,
+            revision: snapshot.revision,
+            document: snapshot.document,
+            defaults: Some(snapshot.defaults),
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(tag = "result", content = "value", rename_all = "snake_case")]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 pub enum SettingsOutcome {
-    Read(ConfigurationSnapshot),
+    Read(SettingsRead),
     Commit(ConfigurationCommit),
     ApplicationState(Vec<ConfigurationCommit>),
     CredentialStatus(CredentialStatus),
@@ -669,7 +690,7 @@ impl SettingsSessionOwner {
         }
         let scope = SessionScope::Local(session);
         Ok(match action {
-            Action::Read { resource } => Outcome::Read(config.read(resource)?),
+            Action::Read { resource } => Outcome::Read(config.read(resource)?.into()),
             Action::Update { update } => Outcome::Commit(config.update(update)),
             Action::ApplicationState { resource, revision } => {
                 let commits = config
