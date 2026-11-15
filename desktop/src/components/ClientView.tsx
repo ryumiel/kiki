@@ -199,7 +199,15 @@ export function ClientView({
     }
   }
   const [pressing, setPressing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [commandError, setError] = useState<
+    string | { message: string; source: string } | null
+  >(null);
+  const error =
+    typeof commandError === "string"
+      ? commandError
+      : commandError && commandError.source === transcriptSource
+        ? commandError.message
+        : null;
   const commandId = useRef(0);
   const mounted = useRef(true);
   const startIntent = useRef<VoiceIntent | null>(null);
@@ -315,7 +323,10 @@ export function ClientView({
     void cancelIntent("press");
     void cancelIntent("start");
   }, [transcriptSource, cancelIntent]);
-  async function run(action: () => Promise<ClientSnapshot>) {
+  async function run(
+    action: () => Promise<ClientSnapshot>,
+    { retainAcrossObservationClear = false } = {},
+  ) {
     const current = ++commandId.current;
     const source = transcriptSource;
     try {
@@ -323,11 +334,15 @@ export function ClientView({
       setError(null);
       await action();
     } catch (e) {
-      if (
-        mounted.current &&
-        current === commandId.current &&
-        sourceIsCurrent(source)
-      ) {
+      if (!mounted.current || current !== commandId.current) return;
+      if (retainAcrossObservationClear && source !== null) {
+        const observed = attachmentIdentity(
+          nativeClientProjection.getState().envelope,
+        );
+        if (observed === null || observed === source) {
+          setError({ message: String(e), source });
+        }
+      } else if (sourceIsCurrent(source)) {
         setError(String(e));
       }
     }
@@ -398,7 +413,12 @@ export function ClientView({
       {unavailable ??
         (paused ? "Native state observation paused." : client?.recovery) ??
         "Checking client state…"}
-      {unavailable && <IonButton onClick={retryObservation}>Retry</IonButton>}
+      {unavailable &&
+        eligible &&
+        !connecting &&
+        nativeStateObservation.canRetry() && (
+          <IonButton onClick={retryObservation}>Retry</IonButton>
+        )}
       {restartRequired && (
         <span> Restart Kiki to apply the saved deployment mode.</span>
       )}
@@ -409,7 +429,7 @@ export function ClientView({
     // Once Begin is submitted, the legacy End owns this click's acknowledgement.
     // Cancel an earlier reservation so a late token cannot dispatch Begin.
     if (!startIntent.current?.beginSubmitted) void cancelIntent("start");
-    void run(endClient);
+    void run(endClient, { retainAcrossObservationClear: true });
   };
   return (
     <IonApp className="client-shell">

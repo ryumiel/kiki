@@ -242,13 +242,12 @@ export function createNativeStateObservation(
     }
   }
 
+  function canRetry() {
+    return !cleanupFailed && !options.isParked?.();
+  }
+
   function retry() {
-    if (
-      options.isParked?.() ||
-      cleanupFailed ||
-      (active && !active.signal.aborted)
-    )
-      return;
+    if (!canRetry() || (active && !active.signal.aborted)) return;
     needsRetry = false;
     replacements = 0;
     start();
@@ -265,6 +264,7 @@ export function createNativeStateObservation(
         if (!cleanupFailed) store.pause();
       }
     },
+    canRetry,
     retry,
     refresh(onRead: NonNullable<typeof afterRead>) {
       afterRead = onRead;

@@ -85,9 +85,12 @@ The app enables the
 while the conversation screen is visible and foregrounded. Blur and navigation
 release the captured push-to-talk gesture. Temporary observation failure also
 releases held PTT and preserves the active session until the native source or
-operation changes, or the user explicitly ends it. Returning to a visible document
-resumes observation even before a focus event. Connect / Recover stays pending
-across a view remount until the native command confirms its outcome. The
+operation changes, or the user explicitly ends it. Retry resumes recoverable
+observation failures. If subscription removal fails, the app asks the user to
+restart Kiki. An End rejection remains available when observation recovers the
+same source and is cleared when a different source is confirmed. Returning to a
+visible document resumes observation even before a focus event. Connect / Recover
+stays pending across a view remount until the native command confirms its outcome. The
 coordinator then resumes eligible reads without replaying voice commands.
 
 

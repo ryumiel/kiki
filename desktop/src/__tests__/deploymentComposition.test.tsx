@@ -1248,6 +1248,54 @@ describe("deployment composition", () => {
     expect(screen.getByText("Source 2")).toBeDefined();
   });
 
+  it("restores an End rejection after same-source observation recovery", async () => {
+    let failRead = false;
+    let rejectEnd: (cause: Error) => void = () => {};
+    invoke.mockImplementation(async (command) => {
+      if (command === "get_bootstrap") return bootstrap;
+      if (command === "read_native_state") {
+        if (failRead) throw new Error("Temporary state read failure");
+        return { ...client, recovery: `Source epoch ${attachmentEpoch}` };
+      }
+      if (command === "client_end")
+        return new Promise((_resolve, reject) => {
+          rejectEnd = reject;
+        });
+      throw new Error(`unexpected command: ${command}`);
+    });
+    render(<App />);
+    await screen.findByText("Source epoch 1");
+    fireEvent.click(screen.getByRole("button", { name: "End" }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("client_end", undefined),
+    );
+
+    failRead = true;
+    invalidate();
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    await act(async () => rejectEnd(new Error("Rio cleanup unconfirmed")));
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    failRead = false;
+    fireEvent.click(retry);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Rio cleanup unconfirmed",
+    );
+
+    attachmentEpoch++;
+    if (!identity) throw new Error("Missing active observation");
+    identity = {
+      ...identity,
+      connection_id: `${identity.subscription_id}:${attachmentEpoch}`,
+    };
+    invalidate();
+    await screen.findByText("Source epoch 2");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(
+      invoke.mock.calls.filter(([command]) => command === "client_end"),
+    ).toHaveLength(1);
+  });
+
   it("ignores an outgoing End error after a coalesced attachment change while paused", async () => {
     attachmentId = null;
     let rejectEnd: (cause: Error) => void = () => {};
