@@ -246,10 +246,14 @@ Integration administration has its own persisted target identity.
 Native publication coalesces state writes and permits one outstanding hint
 between reads. The coordinator keeps one read pending and remembers an
 invalidation during that read. It uses the refresh count and interval in the
-profile. Hiding or blurring the view pauses observation. The view keeps its
-transcript reading position while controls await fresh state. Returning to a
-visible view can resume observation without a separate focus event. Retry
-and focus share a pending start. A successor waits for in-flight Connect,
+profile. Hiding the document or leaving the conversation view pauses
+observation. On iOS, a visible conversation document starts or resumes
+observation on launch, reload or foreground return even without DOM focus.
+On desktop, window blur also pauses observation. Window focus or a return
+from a hidden document can resume it. Held push-to-talk release on blur
+is independent of observation eligibility. The view keeps its transcript
+reading position while controls await fresh state. Retry and focus share a
+pending start. A successor waits for in-flight Connect,
 `unsubscribe_native_state({ documentId, subscriptionId })` completion and actual DOM
 listener removal. Each attempt captures its document ID for all commands and
 callbacks. A committed replacement retires its former native observation; stale

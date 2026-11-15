@@ -135,6 +135,36 @@ const client = {
 };
 
 describe("deployment composition", () => {
+  it("observes a visible iOS document at launch and after foregrounding without focus", async () => {
+    vi.mocked(document.hasFocus).mockReturnValue(false);
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "get_bootstrap")
+        return { ...bootstrap, config_path: "ios-client-only" };
+      if (command === "read_native_state") return client;
+      throw new Error(`unexpected command: ${command}`);
+    });
+
+    render(<App />);
+    await screen.findByText(client.recovery);
+
+    fireEvent.blur(window);
+    expect(screen.getByText(client.recovery)).toBeVisible();
+    hidden.mockReturnValue(true);
+    fireEvent(document, new Event("visibilitychange"));
+    expect(screen.queryByText(client.recovery)).toBeNull();
+    await waitFor(() => expect(identity).toBeUndefined());
+
+    hidden.mockReturnValue(false);
+    fireEvent(document, new Event("visibilitychange"));
+    await screen.findByText(client.recovery);
+    expect(invoke.mock.calls.map(([name]) => name)).toEqual([
+      "get_bootstrap",
+      "read_native_state",
+      "read_native_state",
+    ]);
+  });
+
   it("starts only when foregrounded and resumes after visibility without focus", async () => {
     vi.mocked(document.hasFocus).mockReturnValue(false);
     const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
