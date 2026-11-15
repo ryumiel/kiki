@@ -174,7 +174,10 @@ type PrepareDevice = dyn Fn(TemporarySettingsKind) -> Result<Box<dyn TemporaryDe
 pub(super) enum SessionScope {
     Local(Uuid),
     #[cfg(any(target_os = "macos", test))]
-    Remote(Identity),
+    Remote {
+        identity: Identity,
+        admission: Uuid,
+    },
 }
 
 struct Operation {
@@ -192,7 +195,7 @@ struct Operation {
 struct State {
     local: ViewGate<()>,
     #[cfg(any(target_os = "macos", test))]
-    remote: HashMap<String, Identity>,
+    remote: HashMap<String, SessionScope>,
     operations: HashMap<Uuid, Operation>,
     stopped: bool,
     application: Weak<super::DesktopApplication>,
@@ -217,9 +220,7 @@ impl Default for SettingsSessionOwner {
 impl State {
     fn runtime_identity(&self) -> Option<String> {
         let application = self.application.upgrade()?;
-        let wiring = application.wiring()?;
-        let world = wiring.world_model.try_read().ok()?;
-        Some(world.context.lifecycle.core_instance_id.clone())
+        Some(application.wiring()?.runtime_instance_id.clone())
     }
 
     fn active(&self, scope: &SessionScope) -> bool {
@@ -227,8 +228,8 @@ impl State {
             && match scope {
                 SessionScope::Local(id) => self.local.get(*id).is_some(),
                 #[cfg(any(target_os = "macos", test))]
-                SessionScope::Remote(identity) => {
-                    self.remote.get(&identity.connection_id) == Some(identity)
+                SessionScope::Remote { identity, .. } => {
+                    self.remote.get(&identity.connection_id) == Some(scope)
                 }
             }
     }
@@ -284,24 +285,35 @@ impl SettingsSessionOwner {
     }
 
     #[cfg(any(target_os = "macos", test))]
-    pub(super) fn attach(&self, identity: &Identity) -> Result<(), SettingsSessionCode> {
+    pub(super) fn attach(
+        &self,
+        identity: &Identity,
+        admission: Uuid,
+    ) -> Result<(), SettingsSessionCode> {
         let mut state = self.state.lock();
         if state.stopped || state.remote.contains_key(&identity.connection_id) {
             return Err(SettingsSessionCode::Unavailable);
         }
-        state
-            .remote
-            .insert(identity.connection_id.clone(), identity.clone());
+        state.remote.insert(
+            identity.connection_id.clone(),
+            SessionScope::Remote {
+                identity: identity.clone(),
+                admission,
+            },
+        );
         Ok(())
     }
 
     #[cfg(any(target_os = "macos", test))]
-    pub(super) fn detach(&self, identity: &Identity) {
+    pub(super) fn detach(&self, identity: &Identity, admission: Uuid) {
         let mut state = self.state.lock();
-        if state.remote.get(&identity.connection_id) == Some(identity) {
+        let retired = SessionScope::Remote {
+            identity: identity.clone(),
+            admission,
+        };
+        if state.remote.get(&identity.connection_id) == Some(&retired) {
             state.remote.remove(&identity.connection_id);
-            state
-                .fence(|scope| matches!(scope, SessionScope::Remote(active) if active == identity));
+            state.fence(|scope| scope == &retired);
         }
     }
 
@@ -803,32 +815,43 @@ mod lease_tests {
             ..Probe::default()
         });
         let owner = fixture(probe.clone());
-        let mut remote = Identity {
+        let remote = Identity {
             target_id: "target".into(),
             instance_id: "admin".into(),
             connection_id: "connection".into(),
             subscription_id: "first".into(),
         };
-        owner.attach(&remote).unwrap();
+        let admission = Uuid::new_v4();
+        owner.attach(&remote, admission).unwrap();
         let kind = TemporarySettingsKind::VrPreview;
         probe.proceed.notify_one();
-        let scope = SessionScope::Remote(remote.clone());
+        let scope = SessionScope::Remote {
+            identity: remote.clone(),
+            admission,
+        };
         let lease = owner.acquire(scope.clone(), kind).await.unwrap();
         let id = Uuid::parse_str(&lease.lease_id).unwrap();
 
-        remote.subscription_id = "other".into();
-        owner.detach(&remote);
+        let successor = Uuid::new_v4();
+        owner.detach(&remote, successor);
         assert!(owner.renew(&scope, id).is_ok());
-        let SessionScope::Remote(old) = &scope else {
-            unreachable!()
-        };
-        owner.detach(old);
+        owner.detach(&remote, admission);
         assert!(owner.renew(&scope, id).is_err());
         cleaned(&probe, 1).await;
-        owner.attach(&remote).unwrap();
+        owner.attach(&remote, successor).unwrap();
+        assert_eq!(
+            owner.acquire(scope, kind).await.unwrap_err(),
+            SettingsSessionCode::Unavailable
+        );
         assert_eq!(
             owner
-                .acquire(SessionScope::Remote(remote), kind)
+                .acquire(
+                    SessionScope::Remote {
+                        identity: remote,
+                        admission: successor
+                    },
+                    kind
+                )
                 .await
                 .unwrap_err(),
             SettingsSessionCode::CleanupUnconfirmed

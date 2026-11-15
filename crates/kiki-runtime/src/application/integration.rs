@@ -256,7 +256,12 @@ mod tests {
             return;
         };
         let paths = paths_at(root.into());
-        assert!(paths.root.join("joined-fixture").is_file());
+        assert!(paths
+            .root
+            .parent()
+            .unwrap()
+            .join("joined-fixture")
+            .is_file());
         let host = admit(&paths).await;
         host.configuration
             .set_application_handler(Arc::new(|_, _, fields| {
@@ -288,8 +293,11 @@ mod tests {
         use std::process::Stdio;
         use tokio::io::AsyncWriteExt;
 
-        let (_directory, paths) = fixture();
-        fs::write(paths.root.join("joined-fixture"), []).unwrap();
+        let (directory, _) = fixture();
+        fs::write(directory.path().join("joined-fixture"), []).unwrap();
+        let root = directory.path().join("run");
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        let paths = paths_at(root);
         let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -388,6 +396,22 @@ mod tests {
                 .iter()
                 .any(|field| field.application == expected));
         }
+        let SettingsOutcome::Commit(rejected) = frontend
+            .request(
+                session,
+                SettingsAction::RemoveCredential {
+                    key: "xai.api-key".into(),
+                    expected_revision: Uuid::new_v4().to_string(),
+                },
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected a typed credential rejection");
+        };
+        assert_eq!(rejected.status, "rejected");
+        assert_eq!(rejected.error.unwrap().code, "stale_revision");
+
         let unsupported = frontend
             .request(
                 session,

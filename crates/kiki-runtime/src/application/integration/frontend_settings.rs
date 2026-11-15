@@ -278,23 +278,29 @@ async fn request(
             expected_revision,
             value,
         } => {
-            let reply = submit(
-                "credential_replace",
-                json!({"key":key,"expected_revision":expected_revision,"value":value}),
-            )
-            .await?;
-            Ok(Outcome::Commit(credential_commit(&key, reply)?))
+            let result = client
+                .request(
+                    "credential_replace",
+                    json!({
+                        "key":key, "expected_revision":expected_revision, "value":value,
+                    }),
+                )
+                .await;
+            Ok(Outcome::Commit(credential_mutation_result(&key, result)?))
         }
         Action::RemoveCredential {
             key,
             expected_revision,
         } => {
-            let reply = submit(
-                "credential_remove",
-                json!({"key":key,"expected_revision":expected_revision}),
-            )
-            .await?;
-            Ok(Outcome::Commit(credential_commit(&key, reply)?))
+            let result = client
+                .request(
+                    "credential_remove",
+                    json!({
+                        "key":key, "expected_revision":expected_revision,
+                    }),
+                )
+                .await;
+            Ok(Outcome::Commit(credential_mutation_result(&key, result)?))
         }
         Action::Acquire { kind } => {
             let reply = submit(
@@ -339,6 +345,25 @@ fn credential(key: &str, value: Value) -> Result<CredentialStatus, Configuration
     }
     status["revision"] = value["revision"].clone();
     parse(status)
+}
+
+#[cfg(target_os = "macos")]
+fn credential_mutation_result(
+    key: &str,
+    reply: Result<Value, AdminError>,
+) -> Result<ConfigurationCommit, ConfigurationError> {
+    match reply {
+        Ok(value) => credential_commit(key, value),
+        Err(rejected @ AdminError::Rejected(_)) => Ok(ConfigurationCommit {
+            resource: ConfigurationResource::RuntimeEnvironment,
+            status: "rejected".into(),
+            revision: None,
+            application: ConfigurationApplication::NotApplicable,
+            error: Some(error(rejected)),
+            fields: Vec::new(),
+        }),
+        Err(other) => Err(error(other)),
+    }
 }
 
 #[cfg(target_os = "macos")]

@@ -13,6 +13,7 @@ use tokio::{
     sync::{watch, Semaphore},
     task::JoinSet,
 };
+use uuid::Uuid;
 
 /// Domain validators and side effects remain in the owning configuration/runtime layer.
 /// Implementations return promptly or admit long work with operation_admitted.
@@ -25,8 +26,16 @@ pub trait AdminOwner: Send + Sync + 'static {
     fn admit_subscription(&self) -> Result<(), AdminError> {
         Ok(())
     }
-    fn admit_subscription_identity(&self, _identity: &Identity) -> Result<(), AdminError> {
+    fn admit_subscription_identity(
+        &self,
+        _identity: &Identity,
+        _admission: Uuid,
+    ) -> Result<(), AdminError> {
         self.admit_subscription()
+    }
+
+    fn retire_subscription_identity(&self, identity: &Identity, _admission: Uuid) {
+        self.subscription_retired(identity);
     }
 
     fn snapshot<'a>(
@@ -44,6 +53,7 @@ pub trait AdminOwner: Send + Sync + 'static {
     fn handle_lease(
         &self,
         _identity: Identity,
+        _admission: Uuid,
         _request: Request,
     ) -> BoxFuture<'_, Result<DomainReply, AdminError>> {
         Box::pin(async { Err(AdminError::Rejected("unsupported".into())) })
@@ -59,12 +69,14 @@ impl Drop for ConnectionGuard {
     }
 }
 struct SubscriptionRetirement {
+    admission: Uuid,
     identity: Identity,
     owner: Arc<dyn AdminOwner>,
 }
 impl Drop for SubscriptionRetirement {
     fn drop(&mut self) {
-        self.owner.subscription_retired(&self.identity);
+        self.owner
+            .retire_subscription_identity(&self.identity, self.admission);
     }
 }
 struct Subscription {
@@ -354,15 +366,15 @@ impl AdminServer {
                             }));
                         }
                         op if capabilities.iter().any(|c| c == op) => {
-                            let lease_identity = if matches!(op, "lease_acquire" | "lease_renew" | "lease_release") {
-                                let identity = subscription.as_ref().map(|s| &s.retirement.identity);
-                                let Some(identity) = identity.filter(|identity| {
-                                    op != "lease_acquire" || v["subscription_id"] == identity.subscription_id
+                            let lease_authority = if matches!(op, "lease_acquire" | "lease_renew" | "lease_release") {
+                                let authority = subscription.as_ref().map(|s| &s.retirement);
+                                let Some(authority) = authority.filter(|authority| {
+                                    op != "lease_acquire" || v["subscription_id"] == authority.identity.subscription_id
                                 }) else {
                                     write_frame(&mut writer, &error(&base, &id, "unavailable"), &limits, false).await?;
                                     continue;
                                 };
-                                Some(identity.clone())
+                                Some((authority.identity.clone(), authority.admission))
                             } else {
                                 None
                             };
@@ -375,8 +387,8 @@ impl AdminServer {
                             let base = base.clone();
                             let timeout = limits.request_timeout();
                             pending.push(Box::pin(async move {
-                                let work = match lease_identity {
-                                    Some(identity) => owner.handle_lease(identity, request),
+                                let work = match lease_authority {
+                                    Some((identity, admission)) => owner.handle_lease(identity, admission, request),
                                     None => owner.handle(request),
                                 };
                                 let result = tokio::time::timeout(timeout, work).await;
@@ -423,11 +435,16 @@ async fn start_subscription<W: tokio::io::AsyncWrite + Unpin>(
     identity: Identity,
 ) -> Result<Option<Subscription>, AdminError> {
     let retirement_owner = owner.clone();
-    if owner.admit_subscription_identity(&identity).is_err() {
+    let admission = Uuid::new_v4();
+    if owner
+        .admit_subscription_identity(&identity, admission)
+        .is_err()
+    {
         write_frame(writer, &error(base, id, "unavailable"), limits, false).await?;
         return Ok(None);
     }
     let retirement = SubscriptionRetirement {
+        admission,
         identity,
         owner: retirement_owner,
     };

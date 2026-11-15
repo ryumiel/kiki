@@ -477,30 +477,35 @@ impl AdminOwner for ProductOwner {
             .upgrade()
             .and_then(|application| application.wiring())
             .map_or((None, false), |wiring| {
-                let instance = wiring
-                    .world_model
-                    .try_read()
-                    .ok()
-                    .map(|model| model.context.lifecycle.core_instance_id.clone());
-                (instance, true)
+                (Some(wiring.runtime_instance_id.clone()), true)
             })
     }
 
-    fn admit_subscription_identity(&self, identity: &Identity) -> Result<(), AdminError> {
-        self.settings.attach(identity).map_err(lease_error)
+    fn admit_subscription_identity(
+        &self,
+        identity: &Identity,
+        admission: Uuid,
+    ) -> Result<(), AdminError> {
+        self.settings
+            .attach(identity, admission)
+            .map_err(lease_error)
     }
 
-    fn subscription_retired(&self, identity: &Identity) {
-        self.settings.detach(identity);
+    fn retire_subscription_identity(&self, identity: &Identity, admission: Uuid) {
+        self.settings.detach(identity, admission);
     }
 
     fn handle_lease(
         &self,
         identity: Identity,
+        admission: Uuid,
         request: Request,
     ) -> BoxFuture<'_, Result<DomainReply, AdminError>> {
         Box::pin(async move {
-            let scope = SessionScope::Remote(identity);
+            let scope = SessionScope::Remote {
+                identity,
+                admission,
+            };
             let lease_id = || {
                 Uuid::parse_str(string(request.value(), "lease_id")?)
                     .map_err(|_| AdminError::InvalidFrame)

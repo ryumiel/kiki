@@ -191,9 +191,10 @@ async fn observe_generation(app: &tauri::AppHandle, runtime: &DesktopRuntime) {
         }
         HeadlessStartup::Failed(error) => {
             log::error!("Desktop runtime startup failed: {error}");
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-            }
+            let target = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                crate::commands::process::set_main_visibility(&target, true);
+            });
         }
         HeadlessStartup::Retiring => {}
     }

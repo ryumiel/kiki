@@ -251,8 +251,10 @@ The Frontend resolves the selected target from native preferences and reads
 the committed identity in Runtime. It connects a dedicated admin client to
 the fixed protected endpoint and waits for the matching `subscription_ready`
 reply. `hello_reply` establishes attachment context. It conveys no live
-lease authority. The server dispatches leases with its admitted subscription
-identity. Unsubscribe confirms transport retirement, while the settings owner
+lease authority. The server dispatches leases with the admitted subscription
+identity and a distinct internal admission ID. Each admission gets a fresh ID
+even when the peer reuses a subscription name. Unsubscribe confirms transport
+retirement, while the settings owner
 fences and cleans up device work separately.
 
 The main window emits `settings-presentation-visibility` after successful

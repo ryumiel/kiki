@@ -1,9 +1,10 @@
-import { mockIPC } from "@tauri-apps/api/mocks";
+import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 
 /** Presentation-only, disconnected runtime. Never models native execution. */
 export function installBrowserState() {
   const unexpected: string[] = [];
   Object.assign(window, { __KIKI_E2E_UNEXPECTED_COMMANDS__: unexpected });
+  mockWindows("main");
   mockIPC(
     (command, args) => {
       switch (command) {
