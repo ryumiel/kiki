@@ -32,7 +32,7 @@ The current desktop view layout and ownership boundaries are documented in
 
 ## State Ownership Model
 
-### Intended common Frontend ownership
+### Common Frontend ownership
 
 The approved [application-role decision](../adr/application-roles-and-local-administration.md)
 assigns presentation and explicitly selected native sessions to Frontend, runtime
@@ -40,10 +40,11 @@ and runtime settings to Integration, and conversations/providers to Rio. Shared
 Zustand stores project authoritative source state; independent app processes do
 not share store memory. One subscription owner per source supplies all views.
 The [state handoff](../ipc/integration-admin.md#state-handoff-and-recovery)
-defines snapshot/event/command-return order and bounded recovery. Native DTOs and
-administration envelopes are definitions; the bridge and two-process transport
-are not implemented by this baseline. Current stores/transports below retain
-their existing behavior until implementing changes update them.
+defines snapshot/event/command-return order and bounded recovery. On macOS, the Frontend can observe a selected local Integration through the
+authenticated common client. The native bridge owns one observation attachment
+per Frontend document. A separate Zustand projection supplies the DCS views
+across navigation without attaching to the native conversation, Core or Rio.
+The in-process runtime views still use the Tauri stores described below.
 
 UI state is intentionally split by transport ownership, domain ownership, and local UI concerns:
 
@@ -72,6 +73,22 @@ This split matches the launcher store structure under `desktop/src/stores/`:
   `get_core_state` and `world-model-changed` for Telemetry/raw state inspection and the temporary
   Dashboard weight-on-wheels BIOS exception. It is not synthesized from domain stores and is not the
   pilot-facing lifecycle or domain owner.
+
+### Frontend DCS feature map
+
+| Runtime surface | Frontend view and operation | Integration controls and Windows verification |
+| --- | --- | --- |
+| Dashboard, launch readiness, header and source indicators | Status reads readiness, source health, flight phase and PTT through `dcs_observation`. Retry attaches to the selected target and hydrates again. | Start/Stop Rio, runtime restart and ordinary capture stay with the runtime host. |
+| Radio Panel | Status reuses the mission, player, radio and contact presentation with projected comms data. | DCS radio and input hardware behavior remain Windows qualifications. |
+| Comms, Voice HUD, Action Feedback and Session Timeline | Conversation and history displays bounded live transcript, voice and action entries. Captured radio uses the current ledger and `history` for retained coverage. Traced action history uses the current session log. Search, category filters and export are local. | Developer PTT stays in the runtime host. Unavailable legacy recovery is tracked separately from [#277](https://github.com/ryumiel/kiki/issues/277). |
+| Telemetry and System Health | Diagnostics displays process/audio status and bounded raw telemetry with inspect/copy controls. | Verify actual audio, devices and VR health on Windows. |
+| Callability and Intent Testing | Diagnostics uses projected callability entries for class and text filtering. | Recognition by device or WAV and intent test execution stay in the runtime-host developer view. |
+| Runtime, environment and aircraft settings | The native conversation Settings presentation reuses the same Integration settings module. It uses the existing settings and application-state operations with revision checks. Target selection is explicit. | Device list/test, binding capture, preview, runtime application and qualified Windows binding go to [#527](https://github.com/ryumiel/kiki/issues/527). |
+| Credentials and temporary settings actions | Settings uses status/replace/remove for the legacy runtime credential. Temporary controls remain disabled in this presentation until a supported isolated owner is available. | Provider credentials stay with Rio. Actual device cleanup and qualified Windows lease behavior go to [#527](https://github.com/ryumiel/kiki/issues/527). |
+
+The Frontend reports stale or disconnected state and clears fields that no longer
+have a current source. Navigation preserves the selected attachment. Only an
+explicit Retry or target selection opens a fresh observation after failure.
 
 ## Transport Surfaces
 

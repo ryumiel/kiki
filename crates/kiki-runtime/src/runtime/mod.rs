@@ -1086,6 +1086,11 @@ impl CoreRuntime {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn current_session_reader(&self) -> Option<std::fs::File> {
+        self.logger.current_session_reader()
+    }
+
     pub fn resolve_capabilities(
         &self,
         validation_ctx: &ToolValidationContext,

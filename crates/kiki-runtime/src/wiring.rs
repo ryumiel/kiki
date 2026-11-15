@@ -704,6 +704,12 @@ impl HeadlessResources {
                 Arc::new(crate::event_bus::LoggingEventBus),
             ),
         };
+        #[cfg(target_os = "macos")]
+        let (sink, bus) = if integration {
+            wiring.observation.adapters(sink, bus)
+        } else {
+            (sink, bus)
+        };
         wiring.start_services_tracked(
             sink,
             bus,
@@ -884,6 +890,8 @@ impl HeadlessResources {
 /// remaining UI-dependent pieces.
 pub struct RuntimeWiring {
     pub(crate) runtime_instance_id: String,
+    #[cfg(target_os = "macos")]
+    pub(crate) observation: Arc<crate::application::integration::observation::Activity>,
     #[cfg(windows)]
     application_vr: Mutex<Option<VrRuntimeResources>>,
     #[cfg(feature = "audio-hardware")]
@@ -1136,6 +1144,8 @@ impl RuntimeWiring {
 
         Ok(RuntimeWiring {
             runtime_instance_id: bootstrap.runtime_instance_id,
+            #[cfg(target_os = "macos")]
+            observation: Arc::new(Default::default()),
             #[cfg(windows)]
             application_vr: Mutex::new(None),
             #[cfg(feature = "audio-hardware")]
@@ -3579,6 +3589,8 @@ mod tests {
 
         RuntimeWiring {
             runtime_instance_id,
+            #[cfg(target_os = "macos")]
+            observation: Arc::new(Default::default()),
             #[cfg(windows)]
             application_vr: Mutex::new(None),
             #[cfg(feature = "audio-hardware")]

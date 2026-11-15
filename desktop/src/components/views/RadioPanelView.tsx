@@ -1,4 +1,5 @@
 import type React from "react";
+import type { CommsChangedPayload } from "../../contracts/CommsChangedPayload";
 import { useFlightStore } from "../../stores/flightStore";
 
 /**
@@ -6,6 +7,10 @@ import { useFlightStore } from "../../stores/flightStore";
  */
 export const RadioPanelView: React.FC = () => {
   const comms = useFlightStore((s) => s.comms);
+  return <RadioPanel comms={comms} />;
+};
+
+export function RadioPanel({ comms }: { comms: CommsChangedPayload | null }) {
   const radios = comms?.radios ?? [];
   const recipients = comms?.recipients ?? {};
 
@@ -133,4 +138,4 @@ export const RadioPanelView: React.FC = () => {
       </div>
     </div>
   );
-};
+}

@@ -184,6 +184,40 @@ the runtime. Existing native Connect/Start/PTT admission remains separate under
 [native behavior](../specs/native-client-voice-session.md). iOS shared state does
 not imply local Integration administration.
 
+### Frontend DCS observation on macOS
+
+The product owner publishes the `dcs_observation` domain through the same
+revision owner as settings. It carries runtime readiness, focused status,
+flight, comms, audio, process, PTT and callability data, plus bounded activity
+and raw telemetry. The initial domain exists when the runtime is unavailable.
+A replacement retires the old runtime identity. The owner coalesces existing
+runtime event notifications into complete observations and omits raw telemetry
+when it exceeds the observation budget. It assembles live transcript deltas by
+speaker before retaining whole entries. An empty final keeps the accumulated
+text. Oversize messages retain a bounded prefix with an ellipsis.
+
+The `history` operation accepts `radio`, `transcript` and `actions` as source
+selectors. Radio returns the latest retained page for the current mission
+with the existing Core instance and radio record IDs as the entry identity.
+Coverage is unknown or truncated for that lookup and the reply carries no
+pagination token. The actions query reads a bounded tail from the current session's held log
+descriptor. It reconciles traced tool events with live outcomes using trace,
+intent and outcome together. It reports unknown or truncated coverage and
+omits records without that identity. Legacy transcript recovery reports
+unavailable.
+
+`observe_frontend_dcs` starts one native observation with the committed selected
+target from Frontend preferences. Its channel sends one small notification
+until `read_frontend_dcs` reads the latest pending state and history. The
+Frontend keeps at most one read outstanding. A `state` message carries
+status, runtime identity and the current projection. A `history` message carries the
+runtime, Core and mission identities captured for the lookup. The native
+bridge and UI discard mismatched results. The window must prove its current
+document identity before starting or stopping an observation. `stop_frontend_dcs` retires its
+attempt. Replacement, target selection, document retirement and Quit fence
+earlier callbacks. The native bridge only uses snapshot, subscription and
+history requests. Settings and leases use the independent settings path.
+
 ### Native desktop and mobile observation
 
 The native snapshot owner publishes an atomic view of the selected client

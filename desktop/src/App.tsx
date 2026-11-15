@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { ClientView } from "./components/ClientView";
+import { DcsObservationView } from "./components/DcsObservationView";
 import { DeploymentSettings } from "./components/DeploymentSettings";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { FrontendShell } from "./components/FrontendShell";
@@ -21,6 +22,11 @@ import { SystemHealthView } from "./components/views/SystemHealthView";
 import { TelemetryView } from "./components/views/TelemetryView";
 import { TranscriptView } from "./components/views/TranscriptView";
 import { VoiceHudView } from "./components/views/VoiceHudView";
+import {
+  integrationTargetChanged,
+  refreshDcsTarget,
+  retireDcsDocument,
+} from "./core/dcsObservation";
 import {
   type BootstrapSnapshot,
   connectClient,
@@ -338,6 +344,18 @@ function App() {
       active = false;
     };
   }, [fixedFrontend]);
+  const canObserveDcs =
+    fixedFrontend && bootstrap?.current_mode === "rio_client";
+  useEffect(() => {
+    if (!canObserveDcs) return;
+    window.addEventListener(integrationTargetChanged, refreshDcsTarget);
+    window.addEventListener("pagehide", retireDcsDocument);
+    return () => {
+      window.removeEventListener(integrationTargetChanged, refreshDcsTarget);
+      window.removeEventListener("pagehide", retireDcsDocument);
+      retireDcsDocument();
+    };
+  }, [canObserveDcs]);
   if (loadError)
     return (
       <main role="alert">
@@ -372,6 +390,7 @@ function App() {
   return (
     <FrontendShell
       native={native}
+      observation={canObserveDcs ? <DcsObservationView /> : undefined}
       initialView={frontendView ?? undefined}
       onViewChange={fixedFrontend ? saveFrontendView : undefined}
       conversation={(visible) => (

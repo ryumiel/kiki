@@ -215,6 +215,34 @@ impl DocumentGate {
         Ok(state.epoch)
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) async fn verify_frontend_document(
+        &self,
+        window: &Webview,
+        id: Option<String>,
+    ) -> Result<u64, DesktopCommandError> {
+        let nonce = valid_document_id(id)?;
+        if window.label() != "main" {
+            return Err(unavailable("Frontend document is unavailable"));
+        }
+        let epoch = self.current().await?;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let tx = Mutex::new(Some(tx));
+        window
+            .eval_with_callback(
+                "window === window.top ? window.__KIKI_NATIVE_STATE_DOCUMENT_ID__ : null",
+                move |result| {
+                    if let Some(tx) = tx.lock().take() {
+                        let _ = tx.send(result);
+                    }
+                },
+            )
+            .map_err(|_| unavailable("Frontend document verification failed"))?;
+        verify_callback(rx, &nonce).await?;
+        check_epoch(&self.state.lock(), epoch, &nonce)?;
+        Ok(epoch)
+    }
+
     fn advance(&self, trusted: bool, close: bool) {
         let mut gate = self.state.lock();
         if gate.closed {
@@ -344,6 +372,8 @@ pub(crate) fn page_load(webview: &Webview, payload: &tauri::webview::PageLoadPay
         url.scheme() == "tauri" && url.host_str() == Some("localhost") && url.port().is_none()
     };
     app.state::<DocumentGate>().advance(dev || protocol, false);
+    #[cfg(target_os = "macos")]
+    crate::frontend_preferences::retire_observation(app);
     #[cfg(not(target_os = "ios"))]
     crate::settings::retire_active_view(app);
     schedule_retirement(app.clone());
@@ -353,6 +383,8 @@ pub(crate) fn window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
     if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
         let app = window.app_handle();
         app.state::<DocumentGate>().advance(false, true);
+        #[cfg(target_os = "macos")]
+        crate::frontend_preferences::retire_observation(app);
         #[cfg(not(target_os = "ios"))]
         crate::settings::retire_active_view(app);
         schedule_retirement(app.clone());

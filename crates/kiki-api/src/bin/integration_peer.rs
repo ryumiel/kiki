@@ -130,6 +130,15 @@ mod peer {
                         if self.mode=="delayed_reply" {tokio::time::sleep(Duration::from_millis(300)).await;self.projections.publish("devices",Some("substitute-runtime".into()),json!({"count":count+1}).as_object().unwrap().clone())?;tokio::time::sleep(Duration::from_millis(200)).await;}
                         Ok(DomainReply::new("ack",json!({"operation":"show"}).as_object().unwrap().clone()))
                     }
+                    "history" if self.mode == "dcs_observation" => {
+                        let entries = if request.value()["source"] == "radio" {
+                            json!([{"source":"fixture-core","id":"1","data":{"text":"Captured radio"}}])
+                        } else {
+                            json!([])
+                        };
+                        let availability = if entries.as_array().is_some_and(|entries| entries.is_empty()) {"unavailable"} else {"unknown"};
+                        Ok(DomainReply::new("history_reply",json!({"history":{"entries":entries,"availability":availability,"retained_from":null,"retained_to":null},"next_cursor":null}).as_object().unwrap().clone()))
+                    }
                     "history"=>Ok(DomainReply::new("history_reply",json!({"history":{"entries":[],"availability":"unknown","retained_from":null,"retained_to":null},"next_cursor":null}).as_object().unwrap().clone())),
                     _=>Err(AdminError::Rejected("unsupported".into())),
                 }
@@ -148,6 +157,36 @@ mod peer {
             Some("substitute-runtime".into()),
             json!({"count":0}).as_object().unwrap().clone(),
         )?;
+        if mode == "dcs_observation" {
+            let domain = "dcs_observation";
+            let runtime = Some("substitute-runtime".into());
+            projections.publish(
+                domain,
+                runtime.clone(),
+                json!({"runtime_ready":true,"flight":{"phase":"parked"}})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            )?;
+            let publisher = projections.clone();
+            let root = root.to_owned();
+            tokio::spawn(async move {
+                loop {
+                    if root.join("publish-dcs-transition").is_file() {
+                        let _ = publisher.publish(
+                            domain,
+                            runtime,
+                            json!({"runtime_ready":true,"flight":{"phase":"taxi"}})
+                                .as_object()
+                                .unwrap()
+                                .clone(),
+                        );
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            });
+        }
         if mode == "multi_domain_restart" {
             projections.publish(
                 "other",

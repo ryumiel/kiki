@@ -16,8 +16,45 @@ use uuid::Uuid;
 pub(crate) struct FrontendPreferences {
     paths: AppPaths,
     current: Mutex<Selection>,
+    #[cfg(target_os = "macos")]
+    observation: tokio::sync::watch::Sender<Option<Uuid>>,
+    #[cfg(target_os = "macos")]
+    observation_order: Mutex<(u64, u32)>,
+    #[cfg(target_os = "macos")]
+    observation_connection: tokio::sync::Mutex<()>,
+    #[cfg(target_os = "macos")]
+    observation_delivery: Mutex<ObservationDelivery>,
     pub(crate) settings: Arc<FrontendSettings>,
     pub(crate) device_selection: Arc<tokio::sync::Mutex<()>>,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct ObservationDelivery {
+    state: Option<serde_json::Value>,
+    history: Option<serde_json::Value>,
+    hinted: bool,
+}
+
+#[cfg(target_os = "macos")]
+impl ObservationDelivery {
+    fn enqueue(&mut self, value: serde_json::Value) -> bool {
+        if value["kind"] == "history" {
+            self.history = Some(value);
+        } else {
+            self.state = Some(value);
+        }
+        !std::mem::replace(&mut self.hinted, true)
+    }
+
+    fn read(&mut self) -> Vec<serde_json::Value> {
+        self.hinted = false;
+        self.state
+            .take()
+            .into_iter()
+            .chain(self.history.take())
+            .collect()
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -72,6 +109,14 @@ impl FrontendPreferences {
             Self {
                 paths,
                 current: Mutex::new(current),
+                #[cfg(target_os = "macos")]
+                observation: tokio::sync::watch::channel(None).0,
+                #[cfg(target_os = "macos")]
+                observation_order: Mutex::new((0, 0)),
+                #[cfg(target_os = "macos")]
+                observation_connection: tokio::sync::Mutex::new(()),
+                #[cfg(target_os = "macos")]
+                observation_delivery: Mutex::new(ObservationDelivery::default()),
                 settings: Arc::new(FrontendSettings::default()),
                 device_selection: Arc::new(tokio::sync::Mutex::new(())),
             },
@@ -183,6 +228,7 @@ impl FrontendPreferences {
         current.quitting = true;
         current.settings_session = None;
         self.settings.fence_quit();
+        self.observation.send_replace(None);
     }
 
     fn close_settings(&self, session: Uuid) {
@@ -239,6 +285,8 @@ impl FrontendPreferences {
             storage.replace(&bytes).map_err(unavailable)?;
         }
         if changed {
+            #[cfg(target_os = "macos")]
+            self.observation.send_replace(None);
             self.retire_selection(&mut current);
         }
         *current = Selection {
@@ -260,6 +308,19 @@ impl FrontendPreferences {
 #[derive(Serialize)]
 pub(crate) struct Presentation {
     last_view: Option<View>,
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn retire_observation(app: &AppHandle) {
+    if let Some(state) = app.try_state::<FrontendPreferences>() {
+        let _selection = state.current.lock();
+        let epoch = app
+            .state::<crate::client_state::DocumentGate>()
+            .settings_epoch();
+        if epoch.is_err() || epoch.is_ok_and(|epoch| state.observation_order.lock().0 < epoch) {
+            state.observation.send_replace(None);
+        }
+    }
 }
 
 pub(crate) fn retire_settings(app: &AppHandle) {
@@ -364,6 +425,22 @@ mod tests {
         io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
         net::UnixStream,
     };
+
+    #[test]
+    fn observation_delivery_keeps_one_hint_and_replaces_pending_state() {
+        let mut delivery = ObservationDelivery::default();
+        assert!(delivery.enqueue(json!({"kind":"state","revision":1})));
+        assert!(!delivery.enqueue(json!({"kind":"state","revision":2})));
+        assert!(!delivery.enqueue(json!({"kind":"history","entries":[1]})));
+        assert_eq!(
+            delivery.read(),
+            [
+                json!({"kind":"state","revision":2}),
+                json!({"kind":"history","entries":[1]})
+            ]
+        );
+        assert!(delivery.enqueue(json!({"kind":"state","revision":3})));
+    }
 
     fn credential(paths: &AppPaths) -> String {
         let root = IdentityRoot::inspect(&paths.root).unwrap().unwrap();
@@ -519,4 +596,126 @@ mod tests {
         assert!(preferences.select(current).is_err());
         assert_eq!(std::fs::read(file).unwrap(), malformed);
     }
+}
+
+#[tauri::command]
+pub(crate) async fn observe_frontend_dcs(
+    state: State<'_, FrontendPreferences>,
+    window: tauri::Webview,
+    document_id: Option<String>,
+    token: Uuid,
+    attempt: u32,
+    channel: tauri::ipc::Channel<()>,
+) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        use crate::client_state::DocumentGate;
+        let document = window
+            .state::<DocumentGate>()
+            .verify_frontend_document(&window, document_id)
+            .await
+            .map_err(|error| error.to_string())?;
+        let (target, selection) = {
+            let current = state.current.lock();
+            if current.quitting {
+                return Err("Frontend is shutting down.".into());
+            }
+            if window.state::<DocumentGate>().settings_epoch() != Ok(document) {
+                return Err("DCS observation document has retired.".into());
+            }
+            let target = current
+                .selected_target_id
+                .ok_or("Select local Integration in Settings.")?;
+            let mut order = state.observation_order.lock();
+            if (document, attempt) <= *order {
+                return Err("DCS observation attempt has retired.".into());
+            }
+            *order = (document, attempt);
+            *state.observation_delivery.lock() = ObservationDelivery::default();
+            state.observation.send_replace(Some(token));
+            (target, state.observation.subscribe())
+        };
+        let _connection = state.observation_connection.lock().await;
+        let result = kiki_runtime::application::integration::observe_dcs(
+            &state.paths,
+            target,
+            selection.clone(),
+            token,
+            |value| {
+                let _selected = state.current.lock();
+                if *selection.borrow() != Some(token)
+                    || window.state::<DocumentGate>().settings_epoch() != Ok(document)
+                {
+                    return false;
+                }
+                !state.observation_delivery.lock().enqueue(value) || channel.send(()).is_ok()
+            },
+        )
+        .await;
+        let _selection = state.current.lock();
+        if *state.observation.borrow() == Some(token) {
+            state.observation.send_replace(None);
+            *state.observation_delivery.lock() = ObservationDelivery::default();
+        }
+        result
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (state, window, document_id, token, attempt, channel);
+        Err("Local Integration observation is unavailable on this platform.".into())
+    }
+}
+
+#[tauri::command]
+pub(crate) fn read_frontend_dcs(
+    state: State<'_, FrontendPreferences>,
+    window: tauri::Webview,
+    token: Uuid,
+) -> Result<Vec<serde_json::Value>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let _selection = state.current.lock();
+        let document = state.observation_order.lock().0;
+        if window.label() == "main"
+            && window
+                .state::<crate::client_state::DocumentGate>()
+                .settings_epoch()
+                == Ok(document)
+            && *state.observation.borrow() == Some(token)
+        {
+            return Ok(state.observation_delivery.lock().read());
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (state, window, token);
+    Err("DCS observation has retired.".into())
+}
+
+#[tauri::command]
+pub(crate) async fn stop_frontend_dcs(
+    state: State<'_, FrontendPreferences>,
+    window: tauri::Webview,
+    document_id: Option<String>,
+    token: Uuid,
+    attempt: u32,
+) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let gate = window.state::<crate::client_state::DocumentGate>();
+        if let Ok(document) = gate.verify_frontend_document(&window, document_id).await {
+            let _selection = state.current.lock();
+            if gate.settings_epoch() != Ok(document) {
+                return Ok(());
+            }
+            let mut order = state.observation_order.lock();
+            *order = (*order).max((document, attempt));
+            if *state.observation.borrow() == Some(token) {
+                state.observation.send_replace(None);
+                *state.observation_delivery.lock() = ObservationDelivery::default();
+            }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (state, window, document_id, token, attempt);
+    Ok(())
 }

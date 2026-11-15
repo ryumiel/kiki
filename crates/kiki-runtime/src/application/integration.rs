@@ -17,6 +17,12 @@ use uuid::Uuid;
 
 #[cfg(target_os = "macos")]
 mod administration;
+#[cfg(target_os = "macos")]
+mod frontend_observation;
+#[cfg(target_os = "macos")]
+pub(crate) mod observation;
+#[cfg(target_os = "macos")]
+pub use frontend_observation::observe_dcs;
 mod frontend_settings;
 pub use frontend_settings::FrontendSettings;
 
@@ -548,6 +554,45 @@ mod tests {
             );
             assert!(leaders[0].retire().await);
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn product_dcs_observation_is_passive_while_runtime_is_unavailable() {
+        use serde_json::json;
+        use std::time::Duration;
+        use tokio::{sync::watch, time::timeout};
+
+        let (_fixture, paths) = fixture();
+        let host = admit(&paths).await;
+        let target = local_target(&paths).unwrap();
+        let token = Uuid::new_v4();
+        let (selection, selected) = watch::channel(Some(token));
+        timeout(
+            Duration::from_secs(5),
+            observe_dcs(&paths, target, selected, token, |message| {
+                if message["status"] == "current" {
+                    assert_eq!(message["state"]["runtime_ready"], false);
+                    assert!(message["runtime"].is_null());
+                    selection.send_replace(None);
+                }
+                true
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let client = attach(&paths, Some(target)).await.unwrap();
+        let history = client
+            .request(
+                "history",
+                json!({"source":"radio","cursor":null,"limit":40}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(history["history"]["availability"], "unavailable");
+        assert_eq!(client.attachment()["runtime_ready"], false);
+        client.close().await.unwrap();
+        assert!(host.retire().await);
     }
 
     async fn attach(

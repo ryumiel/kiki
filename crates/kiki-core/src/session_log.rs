@@ -38,6 +38,15 @@ impl SessionLog {
         })
     }
 
+    /// A read handle for this owner's current session only.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn reader(&self) -> io::Result<File> {
+        self.file
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .try_clone()
+    }
+
     /// Append a single event as a JSON line.
     pub fn append(&self, event: &SessionEvent) -> io::Result<()> {
         let json = serde_json::to_string(event)
@@ -53,6 +62,7 @@ impl SessionLog {
 fn open_unique(dir: &Path, base_name: &str) -> io::Result<File> {
     let primary = dir.join(format!("{base_name}.jsonl"));
     match OpenOptions::new()
+        .read(true)
         .write(true)
         .create_new(true)
         .open(&primary)
@@ -65,7 +75,12 @@ fn open_unique(dir: &Path, base_name: &str) -> io::Result<File> {
     // Collision fallback: append counter suffix
     for i in 1u32..=9 {
         let path: PathBuf = dir.join(format!("{base_name}-{i}.jsonl"));
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
+        match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
             Ok(f) => return Ok(f),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),

@@ -4,6 +4,7 @@ import type { DeploymentMode } from "../contracts/DeploymentMode";
 import type { NativeOwnedEffectKind } from "../contracts/NativeOwnedEffectKind";
 import type { NativeOwnedEffectRequest } from "../contracts/NativeOwnedEffectRequest";
 import type { NativeOwnedEffectReservation } from "../contracts/NativeOwnedEffectReservation";
+import { integrationTargetChanged } from "./dcsObservation";
 import { invokeCommand } from "./invoke";
 
 export type { BootstrapSnapshot, ClientSnapshot, DeploymentMode };
@@ -33,7 +34,11 @@ export const selectLocalIntegrationTarget = (session: string) =>
   invokeCommand<{ selected: boolean; changed: boolean }>(
     "select_local_integration_target",
     { session },
-  );
+  ).then((result) => {
+    if (result.changed)
+      window.dispatchEvent(new Event(integrationTargetChanged));
+    return result;
+  });
 export const restartIntegrationRuntime = () =>
   invokeCommand<void>("start_core");
 

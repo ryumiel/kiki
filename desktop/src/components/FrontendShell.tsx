@@ -10,6 +10,7 @@ export type NativeCapability =
 export function FrontendShell({
   native,
   conversation,
+  observation,
   runtimeTools,
   unavailableSettings,
   initialView,
@@ -17,6 +18,7 @@ export function FrontendShell({
 }: {
   native: NativeCapability;
   conversation: (visible: boolean) => ReactNode;
+  observation?: ReactNode;
   runtimeTools?: (visible: boolean) => ReactNode;
   unavailableSettings?: ReactNode;
   initialView?: FrontendView;
@@ -70,7 +72,11 @@ export function FrontendShell({
       {page === "observation" && (
         <main className="frontend-observation">
           <h1>DCS observation</h1>
-          <p role="status">DCS observation transport is not available yet.</p>
+          {observation ?? (
+            <p role="status">
+              Local Integration observation is unavailable in this host.
+            </p>
+          )}
           {nativeSelected && native.kind === "configured" && (
             <p>
               An explicitly started native session keeps its own lifetime.

@@ -349,6 +349,9 @@ type DocumentGetter = (() => string | undefined) & {
     projection: typeof nativeClientStore;
   };
 };
+export const currentNativeDocumentId = () =>
+  (window as DocumentWindow)[DOCUMENT_ID];
+
 const documentGetter = Object.getOwnPropertyDescriptor(window, DOCUMENT_ID)
   ?.get as DocumentGetter | undefined;
 const isDocumentParked = () => documentGetter?.isParked?.() ?? false;
@@ -372,7 +375,7 @@ function createDocumentObservation() {
     {
       isParked: isDocumentParked,
       createAttempt: () => {
-        const documentId = (window as DocumentWindow)[DOCUMENT_ID];
+        const documentId = currentNativeDocumentId();
         if (!documentId || !/^[0-9a-f]{32}$/.test(documentId)) {
           throw new Error("Native document identity unavailable");
         }
