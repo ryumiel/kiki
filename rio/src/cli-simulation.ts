@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createInterface } from "node:readline";
 import { CONTRACT_VERSION } from "./contracts/index";
 import { DeterministicProvider } from "./conversation/deterministic";
@@ -32,14 +33,17 @@ for (const [value, scheme] of [
 const core = new RioCoordinator(controlUrl, { token, requestTimeoutMs: 500 });
 const state = new CoreStateClient(stateUrl, { token });
 let provider = new DeterministicProvider(true);
-// One tool command is awaited at a time. Keep coordinator settlement visible
-// even if the conversation withdraws that result from the retired binding.
-let dispatch: {
+type DispatchObservation = {
   sent: boolean;
   outcome: InternalToolResponse["outcome"];
   reason: InternalToolResponse["blocked_reason"];
   bindingRetired: boolean;
-} | null = null;
+};
+// The text command may leave its own async proposal in flight. Only a request
+// descended from this explicit tool command may write that command's receipt.
+const toolReceipt = new AsyncLocalStorage<{
+  dispatch: DispatchObservation | null;
+}>();
 const observedBinding = () =>
   state.isSynchronized() ? state.getState().context?.binding : null;
 const output = (value: unknown) =>
@@ -53,6 +57,9 @@ const conversation = new ConversationSession(
           executed: false,
           blocked_reason: "CORE_UNAVAILABLE" as const,
         };
+      const receipt = toolReceipt.getStore();
+      if (!receipt) return core.sendToolRequest(intent, args, hooks);
+
       let sentTrace: string | undefined;
       const binding = hooks?.expectedContext;
       let bindingWasCurrent = false;
@@ -68,7 +75,7 @@ const conversation = new ConversationSession(
           },
         },
       );
-      dispatch = {
+      receipt.dispatch = {
         sent: sentTrace !== undefined && response.trace_id === sentTrace,
         outcome: response.outcome,
         reason: response.blocked_reason,
@@ -159,13 +166,15 @@ async function main() {
       // observations are captured before the provider can dispatch it.
       if (!conversation.press({ channel: null }) || !conversation.release())
         throw new Error("Simulation provider could not start a tool turn");
-      dispatch = null;
-      const result = await provider.propose(command.proposal);
+      const receipt = { dispatch: null };
+      const result = await toolReceipt.run(receipt, () =>
+        provider.propose(command.proposal),
+      );
       output({
         event: "result",
         callId: command.proposal.callId,
         result: result ? JSON.parse(result.output) : null,
-        dispatch,
+        dispatch: receipt.dispatch,
       });
     } else throw new Error(`Unknown op: ${command.op}`);
     output({
