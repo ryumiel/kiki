@@ -205,15 +205,15 @@ impl FrontendSettings {
         let mut views = self.views.lock();
         #[cfg(target_os = "macos")]
         views.cancel_pending(generation);
-        drop(match generation {
+        let _ = match generation {
             Some(generation) => views.gate.retire(generation),
             None => views.gate.hide(),
-        });
+        };
     }
 
     pub fn close_settings_session(&self, id: Uuid) {
         let mut views = self.views.lock();
-        drop(views.gate.close(id));
+        let _ = views.gate.close(id);
     }
 
     #[cfg(target_os = "macos")]
