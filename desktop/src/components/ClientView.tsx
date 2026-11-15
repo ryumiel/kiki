@@ -328,7 +328,9 @@ export function ClientView({
     { retainAcrossObservationClear = false } = {},
   ) {
     const current = ++commandId.current;
-    const source = transcriptSource;
+    const source = retainAcrossObservationClear
+      ? (transcriptSource ?? lastSource.current)
+      : transcriptSource;
     try {
       clearConnectError();
       setError(null);

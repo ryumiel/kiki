@@ -77,8 +77,8 @@ export function createNativeStateObservation(
 
   function fail(message: string) {
     needsRetry = true;
-    store.clear(message);
     stop();
+    store.clear(message);
   }
 
   function start() {
@@ -243,13 +243,21 @@ export function createNativeStateObservation(
   }
 
   function canRetry() {
-    return !cleanupFailed && !options.isParked?.();
+    return (
+      eligible &&
+      !connecting &&
+      !cleanupFailed &&
+      !options.isParked?.() &&
+      (!active || active.signal.aborted)
+    );
   }
 
   function retry() {
-    if (!canRetry() || (active && !active.signal.aborted)) return;
+    if (!canRetry()) return;
+    const recovering = needsRetry;
     needsRetry = false;
     replacements = 0;
+    if (recovering) store.clear();
     start();
   }
 

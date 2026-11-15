@@ -1296,6 +1296,51 @@ describe("deployment composition", () => {
     ).toHaveLength(1);
   });
 
+  it("keeps End feedback for a click during the clear and hides Retry while recovering", async () => {
+    let failRead = false;
+    let recoveryRead: Promise<void> | undefined;
+    let finishRecovery = () => {};
+    let rejectEnd: (cause: Error) => void = () => {};
+    invoke.mockImplementation(async (command) => {
+      if (command === "get_bootstrap") return bootstrap;
+      if (command === "read_native_state") {
+        if (failRead) throw new Error("Temporary state read failure");
+        await recoveryRead;
+        return client;
+      }
+      if (command === "client_end")
+        return new Promise((_resolve, reject) => {
+          rejectEnd = reject;
+        });
+      throw new Error(`unexpected command: ${command}`);
+    });
+    render(<App />);
+    await screen.findByText(client.recovery);
+
+    failRead = true;
+    invalidate();
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    fireEvent.click(screen.getByRole("button", { name: "End" }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("client_end", undefined),
+    );
+
+    failRead = false;
+    recoveryRead = new Promise<void>((resolve) => {
+      finishRecovery = resolve;
+    });
+    fireEvent.click(retry);
+    await screen.findByText("Checking client state…");
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    await act(async () => finishRecovery());
+    await screen.findByText(client.recovery);
+
+    await act(async () => rejectEnd(new Error("Rio cleanup unconfirmed")));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Rio cleanup unconfirmed",
+    );
+  });
+
   it("ignores an outgoing End error after a coalesced attachment change while paused", async () => {
     attachmentId = null;
     let rejectEnd: (cause: Error) => void = () => {};
