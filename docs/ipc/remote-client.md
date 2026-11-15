@@ -471,11 +471,14 @@ On candidate `906f7894`, macOS WKWebView rendered 19-byte and 12,170-byte
 fixture replies and converged to the final marker under one subscription.
 The iPhone 17 Simulator (iOS 26.5, Xcode 27.1) kept the same PID across an
 OS background/foreground transition while a General operation was active.
-The Host recorded retirement and no new handshake, Start or PTT. The separate
-cold-launch and reload hydration stall remains tracked in
-[#565](https://github.com/ryumiel/kiki/issues/565). Simulator coverage is limited
-to software and fixture behavior. Physical-device qualification is tracked in
-[#530](https://github.com/ryumiel/kiki/issues/530).
+The Host recorded retirement and no new handshake, Start or PTT.
+
+The [#565](https://github.com/ryumiel/kiki/issues/565) Simulator run verified
+passive hydration on cold launch, foreground return, and document reload with
+the WebView visible and unfocused. Reload replaced the native document ID
+and the successor rejected reads using the retired subscription. Simulator
+coverage is limited to software and fixture behavior. Physical-device
+qualification is tracked in [#530](https://github.com/ryumiel/kiki/issues/530).
 
 ### iOS software verification
 
