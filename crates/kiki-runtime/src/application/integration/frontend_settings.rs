@@ -229,9 +229,14 @@ impl FrontendSettings {
     #[cfg(target_os = "macos")]
     pub async fn wait_for_local_retirement(&self) -> bool {
         let mut retirement = self.retirement.subscribe();
-        let deadline = std::time::Duration::from_millis(
+        let request_timeout = std::time::Duration::from_millis(
             kiki_api::integration_admin::Limits::default().request_timeout_ms,
         );
+        // The coordinator can finish an in-flight write and then attempt
+        // unsubscribe. Leave time after both windows to join its reader.
+        let deadline = request_timeout
+            .saturating_mul(2)
+            .saturating_add(std::time::Duration::from_secs(1));
         let result =
             tokio::time::timeout(deadline, retirement.wait_for(|status| status.pending == 0)).await;
         match result {
@@ -615,6 +620,76 @@ mod tests {
             receipt: None,
         });
         assert!(!settings.wait_for_local_retirement().await);
+    }
+
+    #[tokio::test]
+    async fn quit_confirms_local_retirement_when_the_peer_never_acknowledges() {
+        use kiki_api::integration_admin::{Credential, Endpoint};
+        use std::os::unix::fs::PermissionsExt;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::UnixListener;
+
+        let (_directory, paths) = super::super::tests::fixture();
+        std::fs::set_permissions(&paths.root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let endpoint = Endpoint::new(&paths.root).unwrap();
+        let listener = UnixListener::bind(endpoint.path()).unwrap();
+        std::fs::set_permissions(endpoint.path(), std::fs::Permissions::from_mode(0o600)).unwrap();
+        let peer = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (reader, mut writer) = stream.into_split();
+            let mut lines = BufReader::new(reader).lines();
+            let hello: Value =
+                serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            let response = json!({
+                "type": "hello_reply", "request_id": hello["request_id"],
+                "protocol": "integration-admin", "version": 1, "target_id": "target",
+                "instance_id": "instance", "connection_id": "connection",
+                "runtime_instance_id": null, "runtime_ready": false,
+                "capabilities": ["subscribe", "unsubscribe"]
+            });
+            writer
+                .write_all(format!("{response}\n").as_bytes())
+                .await
+                .unwrap();
+            let subscribe: Value =
+                serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            assert_eq!(subscribe["type"], "subscribe");
+            let ready = json!({
+                "type": "subscription_ready", "request_id": subscribe["request_id"],
+                "identity": {
+                    "target_id": "target", "instance_id": "instance",
+                    "connection_id": "connection", "subscription_id": subscribe["subscription_id"],
+                }
+            });
+            writer
+                .write_all(format!("{ready}\n").as_bytes())
+                .await
+                .unwrap();
+
+            // Keep the writer alive but send nothing while the client waits for an ack.
+            let mut unsubscribed = false;
+            while let Some(line) = lines.next_line().await.unwrap() {
+                let request: Value = serde_json::from_str(&line).unwrap();
+                unsubscribed |= request["type"] == "unsubscribe";
+            }
+            assert!(unsubscribed);
+            drop(writer);
+        });
+        let settings = FrontendSettings::default();
+        let credential = Credential::from_native("test-fixture".into()).unwrap();
+        settings
+            .open_with(
+                1,
+                AdminClient::connect(&endpoint, "target", &credential, vec![]),
+            )
+            .await
+            .unwrap();
+
+        tokio::time::pause();
+        settings.fence_quit();
+        assert!(settings.wait_for_local_retirement().await);
+        assert!(settings.retirement.borrow().remote_unconfirmed);
+        peer.await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]
