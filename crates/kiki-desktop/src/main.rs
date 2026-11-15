@@ -921,6 +921,7 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
                 frontend_preferences::open_frontend_settings,
                 frontend_preferences::close_frontend_settings,
                 frontend_preferences::select_local_integration_target,
+                settings::get_settings_presentation_visibility,
                 settings::open_settings_session,
                 settings::retire_settings_view,
                 settings::close_settings_session,

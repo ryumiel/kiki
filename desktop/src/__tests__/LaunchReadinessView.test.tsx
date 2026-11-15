@@ -24,13 +24,14 @@ vi.mock("@tauri-apps/api/window", () => ({
     hide: vi.fn(),
     minimize: vi.fn(),
     listen: async () => () => {},
-    isVisible: async () => true,
   }),
 }));
 
 vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tauri-apps/api/core")>()),
   invoke: async (command: string) => {
+    if (command === "get_settings_presentation_visibility")
+      return { visible: true, revision: 0 };
     if (command === "open_settings_session") return openSettings();
     if (command === "retire_settings_view") return;
     throw new Error("Unavailable in the Launch Readiness fixture");

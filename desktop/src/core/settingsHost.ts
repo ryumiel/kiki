@@ -5,6 +5,7 @@ import type { CredentialStatus } from "../contracts/CredentialStatus";
 import type { SettingsAction } from "../contracts/SettingsAction";
 import type { SettingsLease } from "../contracts/SettingsLease";
 import type { SettingsOutcome } from "../contracts/SettingsOutcome";
+import type { SettingsPresentationVisibility } from "../contracts/SettingsPresentationVisibility";
 import type { SettingsRead } from "../contracts/SettingsRead";
 import type { SettingsSession } from "../contracts/SettingsSession";
 import type { TemporarySettingsKind } from "../contracts/TemporarySettingsKind";
@@ -31,7 +32,10 @@ export interface SettingsOperations {
 }
 
 export interface SettingsHostAdapter extends SettingsOperations {
-  openSession(viewGeneration: number): Promise<SettingsSession>;
+  openSession(
+    viewGeneration: number,
+    presentationRevision: number,
+  ): Promise<SettingsSession>;
   retireSettingsView(viewGeneration: number): Promise<void>;
   closeSession(sessionId: string): Promise<void>;
   acquireTemporary(
@@ -43,8 +47,15 @@ export interface SettingsHostAdapter extends SettingsOperations {
 }
 
 export const settingsLifecycle = {
-  openSession: (viewGeneration: number) =>
-    invokeCommand<SettingsSession>("open_settings_session", { viewGeneration }),
+  getPresentationVisibility: () =>
+    invokeCommand<SettingsPresentationVisibility>(
+      "get_settings_presentation_visibility",
+    ),
+  openSession: (viewGeneration: number, presentationRevision: number) =>
+    invokeCommand<SettingsSession>("open_settings_session", {
+      viewGeneration,
+      presentationRevision,
+    }),
   retireSettingsView: (viewGeneration: number) =>
     invokeCommand<void>("retire_settings_view", { viewGeneration }),
   closeSession: (sessionId: string) =>

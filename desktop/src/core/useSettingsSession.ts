@@ -57,26 +57,24 @@ export function useSettingsSession(
     let observed = -1;
     let dispose: (() => void) | undefined;
     setVisibility(null);
+    function accept(payload: SettingsPresentationVisibility) {
+      if (!mounted || payload.revision <= observed) return;
+      const previouslyObserved = observed >= 0;
+      observed = payload.revision;
+      if (previouslyObserved || !payload.visible) retire();
+      setVisibility(payload);
+    }
     async function observe() {
       const window = getCurrentWindow();
       dispose = await window.listen<SettingsPresentationVisibility>(
         "settings-presentation-visibility",
-        ({ payload }) => {
-          if (!mounted || payload.revision <= observed) return;
-          observed = payload.revision;
-          if (!payload.visible) retire();
-          setVisibility(payload);
-        },
+        ({ payload }) => accept(payload),
       );
       if (!mounted) {
         dispose();
         return;
       }
-      const revisionAtSample = observed;
-      const visible = await window.isVisible();
-      if (mounted && observed === revisionAtSample && observed === -1) {
-        setVisibility({ visible, revision: 0 });
-      }
+      accept(await settingsLifecycle.getPresentationVisibility());
     }
     void observe().catch(() => {
       if (mounted && observed === -1) {
@@ -93,6 +91,7 @@ export function useSettingsSession(
   useEffect(() => {
     if (!enabled || !active || !visibility?.visible || openingSuspended?.())
       return;
+    const presentationRevision = visibility.revision;
     const opening: View = {
       generation: nextViewGeneration(),
       presentation: null,
@@ -105,12 +104,18 @@ export function useSettingsSession(
     const isCurrent = () => current.current === opening;
     async function establish() {
       if (frontend) {
-        const presentation = await openFrontendSettings(opening.generation);
+        const presentation = await openFrontendSettings(
+          opening.generation,
+          presentationRevision,
+        );
         if (!isCurrent()) return;
         opening.presentation = presentation;
         setView({ ...opening });
       }
-      const session = await settingsLifecycle.openSession(opening.generation);
+      const session = await settingsLifecycle.openSession(
+        opening.generation,
+        presentationRevision,
+      );
       if (!isCurrent()) {
         await settingsLifecycle.closeSession(session.session_id);
         return;

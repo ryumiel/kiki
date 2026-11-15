@@ -283,17 +283,36 @@ pub(crate) fn save_frontend_view(
     state.save_view(view)
 }
 
-pub(crate) fn require_settings_window(window: &WebviewWindow) -> Result<(u32, u64), &'static str> {
+pub(crate) fn settings_window_snapshot(
+    window: &WebviewWindow,
+) -> Result<(crate::settings::SettingsPresentationVisibility, u64), &'static str> {
     let revision = window.state::<crate::commands::process::PresentationRevision>();
     let document = window.state::<crate::client_state::DocumentGate>();
     let identity = (revision.current(), document.settings_epoch()?);
-    if window.label() != "main"
-        || revision.window_visibility(window) != Some(true)
-        || identity != (revision.current(), document.settings_epoch()?)
-    {
-        return Err("Settings is hidden");
+    if window.label() != "main" {
+        return Err("Settings window is unavailable");
     }
-    Ok(identity)
+    let visible = revision
+        .window_visibility(window)
+        .ok_or("Settings visibility is unavailable")?;
+    if identity != (revision.current(), document.settings_epoch()?) {
+        return Err("Settings presentation has changed");
+    }
+    Ok((
+        crate::settings::SettingsPresentationVisibility {
+            visible,
+            revision: identity.0,
+        },
+        identity.1,
+    ))
+}
+
+pub(crate) fn require_settings_window(
+    window: &WebviewWindow,
+    expected_revision: Option<u32>,
+) -> Result<(u32, u64), &'static str> {
+    let (visibility, document) = settings_window_snapshot(window)?;
+    Ok((visibility.admit(expected_revision)?, document))
 }
 
 #[tauri::command]
@@ -301,10 +320,12 @@ pub(crate) fn open_frontend_settings(
     state: State<'_, FrontendPreferences>,
     window: WebviewWindow,
     view_generation: u32,
+    presentation_revision: u32,
 ) -> Result<Uuid, &'static str> {
-    let presentation = require_settings_window(&window)?;
+    let expected_revision = Some(presentation_revision);
+    let presentation = require_settings_window(&window, expected_revision)?;
     let session = state.open_settings(view_generation)?;
-    if require_settings_window(&window) != Ok(presentation) {
+    if require_settings_window(&window, expected_revision) != Ok(presentation) {
         state.retire_settings(Some(view_generation));
         return Err("Frontend Settings presentation has retired");
     }
@@ -322,7 +343,7 @@ pub(crate) fn select_local_integration_target(
     session: Uuid,
     window: WebviewWindow,
 ) -> Result<SelectionResult, &'static str> {
-    require_settings_window(&window)?;
+    require_settings_window(&window, None)?;
     state.select(session)
 }
 

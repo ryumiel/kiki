@@ -171,6 +171,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn settings_admission_is_bound_to_one_visible_revision() {
+        use crate::settings::SettingsPresentationVisibility;
+
+        let mut transition = VisibilityTransition::default();
+        let initial = SettingsPresentationVisibility {
+            visible: true,
+            revision: transition.observe(Some(false), true).unwrap(),
+        };
+        let hidden = SettingsPresentationVisibility {
+            visible: false,
+            revision: transition.observe(None, false).unwrap(),
+        };
+        let successor = SettingsPresentationVisibility {
+            visible: true,
+            revision: transition.observe(None, true).unwrap(),
+        };
+        assert_eq!(initial.admit(Some(initial.revision)), Ok(initial.revision));
+        assert!(hidden.admit(Some(hidden.revision)).is_err());
+        assert!(successor.admit(Some(initial.revision)).is_err());
+        assert_eq!(
+            successor.admit(Some(successor.revision)),
+            Ok(successor.revision)
+        );
+    }
+
+    #[test]
     fn application_visibility_changes_share_the_window_revision() {
         let mut transition = VisibilityTransition::default();
         assert_eq!(transition.observe(Some(false), true), Some(1));

@@ -20,6 +20,8 @@ export function installBrowserState() {
           };
         case "plugin:window|is_visible":
           return true;
+        case "get_settings_presentation_visibility":
+          return { visible: true, revision: 0 };
         case "open_settings_session":
           return {
             session_id: "browser-settings",

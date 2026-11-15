@@ -33,7 +33,6 @@ vi.mock("@tauri-apps/api/window", () => ({
         if (native.listening === listener) native.listening = undefined;
       };
     },
-    isVisible: native.visible,
   }),
 }));
 vi.mock("../core/nativeStateObservation", () => {
@@ -127,6 +126,8 @@ function replies(open: (generation: number) => Promise<unknown>) {
           };
         case "get_frontend_selection":
           return { last_view: "native" };
+        case "get_settings_presentation_visibility":
+          return native.visible();
         case "open_frontend_settings":
           return `grant-${args.viewGeneration}`;
         case "select_local_integration_target":
@@ -162,7 +163,7 @@ function changeVisibility(visible: boolean, revision: number) {
 beforeEach(() => {
   vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
   vi.spyOn(document, "hidden", "get").mockReturnValue(false);
-  native.visible.mockResolvedValue(true);
+  native.visible.mockResolvedValue({ visible: true, revision: 0 });
 });
 
 afterEach(() => {
@@ -189,7 +190,9 @@ it("retires an externally dismissed Frontend view before its ready session arriv
   const [opening] = callArgs("open_settings_session");
   fireEvent.click(screen.getByRole("button", { name: "Dismiss modal" }));
   await waitFor(() =>
-    expect(callArgs("retire_settings_view")).toContainEqual(opening),
+    expect(callArgs("retire_settings_view")).toContainEqual({
+      viewGeneration: opening.viewGeneration,
+    }),
   );
   expect(screen.queryByRole("dialog")).toBeNull();
   await act(async () => late({ session_id: "late", temporary: "unsupported" }));
@@ -237,7 +240,9 @@ it("reopens the mounted modal on native show and retires only the disconnected g
   const [first] = callArgs("open_settings_session");
   changeVisibility(false, 2);
   await waitFor(() =>
-    expect(callArgs("retire_settings_view")).toContainEqual(first),
+    expect(callArgs("retire_settings_view")).toContainEqual({
+      viewGeneration: first.viewGeneration,
+    }),
   );
   expect(screen.getByRole("dialog")).toBeVisible();
   expect(screen.queryByRole("button", { name: "Capture test" })).toBeNull();
@@ -252,7 +257,9 @@ it("reopens the mounted modal on native show and retires only the disconnected g
   expect(
     await screen.findByText(/Local Integration disconnected/),
   ).toBeVisible();
-  expect(callArgs("retire_settings_view")).toContainEqual(second);
+  expect(callArgs("retire_settings_view")).toContainEqual({
+    viewGeneration: second.viewGeneration,
+  });
   expect(callArgs("open_settings_session")).toHaveLength(2);
 });
 
@@ -268,7 +275,9 @@ it("retains the mounted Integration tab and opens a fresh view after native show
   changeVisibility(false, 7);
   expect(screen.getByRole("button", { name: "Restart runtime" })).toBeVisible();
   await waitFor(() =>
-    expect(callArgs("retire_settings_view")).toContainEqual(first),
+    expect(callArgs("retire_settings_view")).toContainEqual({
+      viewGeneration: first.viewGeneration,
+    }),
   );
   expect(screen.queryByRole("button", { name: "Capture test" })).toBeNull();
   changeVisibility(true, 8);
@@ -423,7 +432,9 @@ it.each([
   const [first] = callArgs("open_settings_session");
   changeVisibility(false, 2);
   changeVisibility(true, 3);
-  expect(callArgs("retire_settings_view")).toContainEqual(first);
+  expect(callArgs("retire_settings_view")).toContainEqual({
+    viewGeneration: first.viewGeneration,
+  });
   expect(callArgs("open_settings_session")).toHaveLength(1);
 
   await act(async () => settle());
@@ -454,5 +465,71 @@ it("retains the session when the initial visibility sample fails after a native 
   await screen.findByRole("button", { name: "Capture test" });
   await act(async () => rejectSample(new Error("Stale visibility sample")));
   expect(screen.getByRole("button", { name: "Capture test" })).toBeDisabled();
+  expect(callArgs("retire_settings_view")).toEqual([]);
+});
+
+it.each([
+  false,
+  true,
+])("closes a late session in isolation after native hide and show (Frontend: %s)", async (frontend) => {
+  let late!: (value: unknown) => void;
+  const open = vi
+    .fn()
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          late = resolve;
+        }),
+    )
+    .mockResolvedValue({ session_id: "successor", temporary: "unsupported" });
+  native.visible.mockResolvedValue({ visible: true, revision: 4 });
+  replies(open);
+  if (frontend) {
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  } else {
+    render(<SettingsView active onRioRestart={async () => {}} />);
+  }
+  await waitFor(() => expect(open).toHaveBeenCalledTimes(1));
+  changeVisibility(false, 5);
+  changeVisibility(true, 6);
+  await screen.findByRole("button", { name: "Capture test" });
+
+  const [first, successor] = callArgs("open_settings_session");
+  expect(first.presentationRevision).toBe(4);
+  expect(successor.presentationRevision).toBe(6);
+  expect(successor.viewGeneration).toBeGreaterThan(first.viewGeneration);
+  expect(callArgs("open_frontend_settings")).toEqual(
+    frontend ? [first, successor] : [],
+  );
+  await act(async () => late({ session_id: "late", temporary: "unsupported" }));
+  expect(callArgs("close_settings_session")).toEqual([{ session: "late" }]);
+  expect(callArgs("retire_settings_view")).toEqual([
+    { viewGeneration: first.viewGeneration },
+  ]);
+  expect(screen.getByRole("button", { name: "Capture test" })).toBeDisabled();
+});
+
+it.each([
+  false,
+  true,
+])("ignores a stale initial visibility reply (visible: %s)", async (visible) => {
+  let sample!: (value: SettingsPresentationVisibility) => void;
+  native.visible.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        sample = resolve;
+      }),
+  );
+  replies(async () => ({ session_id: "current", temporary: "unsupported" }));
+  render(<SettingsView active onRioRestart={async () => {}} />);
+  await waitFor(() => expect(native.visible).toHaveBeenCalled());
+  changeVisibility(false, 8);
+  changeVisibility(true, 9);
+  await screen.findByRole("button", { name: "Capture test" });
+  await act(async () => sample({ visible, revision: 7 }));
+  expect(callArgs("open_settings_session")).toEqual([
+    expect.objectContaining({ presentationRevision: 9 }),
+  ]);
   expect(callArgs("retire_settings_view")).toEqual([]);
 });

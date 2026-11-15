@@ -262,9 +262,11 @@ unsubscribe remains a distinct result when local ownership has ended.
 The main window emits `settings-presentation-visibility` after successful
 show or hide. On macOS, AppKit application hide and unhide feed the same
 visibility state, including the application menu's Hide action. A hide retires
-the native view before publication. React consumes
-the event with revisions and takes its initial visibility sample after
-subscribing. Each newly visible settings view gets a fresh generation. The
+the native view before publication. React subscribes to the event before
+calling `get_settings_presentation_visibility` and applies only increasing
+revisions. Each newly visible settings view gets a fresh generation. Both
+desktop open commands carry `presentationRevision`, which must match native
+visibility at admission and before the command returns a ready session. The
 local selection grant authorizes only explicit target selection and remains
 usable when the settings attachment is unavailable.
 
