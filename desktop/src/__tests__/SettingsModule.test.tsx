@@ -15,7 +15,7 @@ import {
 import type { ConfigurationCommit } from "../contracts/ConfigurationCommit";
 import type { ConfigurationSnapshot } from "../contracts/ConfigurationSnapshot";
 import type { Settings } from "../contracts/Settings";
-import type { SettingsHostAdapter } from "../core/settingsHost";
+import type { SettingsOperations } from "../core/settingsHost";
 
 const zone = {
   enabled: true,
@@ -70,7 +70,7 @@ const defaults: Settings = {
 function fixture() {
   let settings = structuredClone(defaults),
     revision = 1;
-  const adapter: SettingsHostAdapter = {
+  const adapter: SettingsOperations = {
     read: vi.fn(async (resource) => {
       if (resource.resource === "runtime_settings")
         return {
@@ -423,4 +423,36 @@ describe("shared settings hosts", () => {
     );
     expect(vi.mocked(f.adapter.update)).toHaveBeenCalledTimes(1);
   });
+});
+
+it.each([
+  { defaults: true, label: true, host: IntegrationSettingsHost },
+  { defaults: false, label: false, host: IntegrationSettingsHost },
+  { defaults: null, label: false, host: FrontendSettingsHost },
+])("shows a defaults label only for confirmed absence ($defaults)", async ({
+  defaults,
+  label,
+  host: Host,
+}) => {
+  const { adapter } = fixture();
+  const read = adapter.read;
+  adapter.read = async (resource) => {
+    const snapshot = await read(resource);
+    return resource.resource === "aircraft_bindings"
+      ? { ...snapshot, defaults }
+      : snapshot;
+  };
+  render(<Host adapter={adapter} />);
+  const aircraft = within(
+    screen.getByRole("region", { name: "Aircraft PTT bindings" }),
+  );
+  await waitFor(() =>
+    expect(
+      aircraft.getByRole("button", { name: "Save Aircraft PTT bindings" }),
+    ).toHaveProperty("disabled", false),
+  );
+  expect(
+    aircraft.queryByText(/no saved configuration exists yet/) !== null,
+  ).toBe(label);
+  expect(aircraft.queryByText(/^Saved\./)).toBeNull();
 });

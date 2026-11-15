@@ -3,6 +3,10 @@ use kiki_core::{
     frontend_preferences::{decode, Preferences, View},
     paths::AppPaths,
 };
+use kiki_runtime::application::{
+    integration::FrontendSettings,
+    settings_session::{SettingsSession, SettingsSessionCode},
+};
 use parking_lot::Mutex;
 use serde::Serialize;
 use std::sync::Arc;
@@ -12,6 +16,7 @@ use uuid::Uuid;
 pub(crate) struct FrontendPreferences {
     paths: AppPaths,
     current: Mutex<Selection>,
+    pub(crate) settings: Arc<FrontendSettings>,
     pub(crate) device_selection: Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -21,6 +26,9 @@ struct Selection {
     revision: u64,
     last_view: Option<View>,
     settings_session: Option<Uuid>,
+    settings_generation: u32,
+    retired_through: u32,
+    quitting: bool,
 }
 
 impl Selection {
@@ -55,12 +63,16 @@ impl FrontendPreferences {
                 revision: 0,
                 last_view: Some(prefs.presentation.last_view),
                 settings_session: None,
+                settings_generation: 0,
+                retired_through: 0,
+                quitting: false,
             });
         let initial = Self::initial_devices(preferences);
         (
             Self {
                 paths,
                 current: Mutex::new(current),
+                settings: Arc::new(FrontendSettings::default()),
                 device_selection: Arc::new(tokio::sync::Mutex::new(())),
             },
             initial,
@@ -91,7 +103,7 @@ impl FrontendPreferences {
     pub(crate) fn save_view(&self, view: View) -> Result<(), &'static str> {
         let mut current = self.current.lock();
         if matches!(view, View::Observation) {
-            current.settings_session = None;
+            self.retire_selection(&mut current);
         }
         let storage = ExclusiveConfigurationRoot::frontend_preferences(&self.paths.root)
             .map_err(|_| "Frontend preferences could not be saved")?;
@@ -133,22 +145,67 @@ impl FrontendPreferences {
         storage.replace(&bytes).map_err(|_| unavailable)
     }
 
-    fn open_settings(&self) -> Uuid {
+    fn open_settings(&self, generation: u32) -> Result<Uuid, &'static str> {
         let mut current = self.current.lock();
+        if current.quitting
+            || generation <= current.settings_generation.max(current.retired_through)
+        {
+            return Err("Frontend Settings presentation has retired");
+        }
+        self.retire_selection(&mut current);
+        current.settings_generation = generation;
         let session = Uuid::new_v4();
         current.settings_session = Some(session);
-        session
+        Ok(session)
     }
 
-    fn retire_settings(&self) {
-        self.current.lock().settings_session = None;
+    fn retire_selection(&self, current: &mut Selection) {
+        self.settings
+            .retire_settings_view(Some(current.settings_generation));
+        current.settings_session = None;
+    }
+
+    pub(crate) fn retire_settings(&self, generation: Option<u32>) {
+        let mut current = self.current.lock();
+        if let Some(generation) = generation {
+            current.retired_through = current.retired_through.max(generation);
+            if generation != current.settings_generation {
+                self.settings.retire_settings_view(Some(generation));
+                return;
+            }
+        }
+        self.retire_selection(&mut current);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn fence_settings_for_quit(&self) {
+        let mut current = self.current.lock();
+        current.quitting = true;
+        current.settings_session = None;
+        self.settings.fence_quit();
     }
 
     fn close_settings(&self, session: Uuid) {
         let mut current = self.current.lock();
         if current.settings_session == Some(session) {
-            current.settings_session = None;
+            self.retire_selection(&mut current);
         }
+    }
+
+    pub(crate) async fn open_attachment(
+        &self,
+        generation: u32,
+    ) -> Result<SettingsSession, SettingsSessionCode> {
+        let target = {
+            let current = self.current.lock();
+            if generation != current.settings_generation || current.settings_session.is_none() {
+                return Err(SettingsSessionCode::Unavailable);
+            }
+            current.selected_target_id
+        };
+        self.settings
+            .open_frontend_settings(&self.paths, target, generation)
+            .await
     }
 
     fn select(&self, session: Uuid) -> Result<SelectionResult, &'static str> {
@@ -181,15 +238,17 @@ impl FrontendPreferences {
                 .map_err(|_| "Frontend preferences could not be saved")?;
             storage.replace(&bytes).map_err(unavailable)?;
         }
+        if changed {
+            self.retire_selection(&mut current);
+        }
         *current = Selection {
             selected_target_id: Some(target),
             revision,
             last_view: current.last_view,
-            settings_session: if changed {
-                None
-            } else {
-                current.settings_session
-            },
+            settings_session: current.settings_session,
+            settings_generation: current.settings_generation,
+            retired_through: current.retired_through,
+            quitting: current.quitting,
         };
         Ok(SelectionResult {
             selected: true,
@@ -205,7 +264,7 @@ pub(crate) struct Presentation {
 
 pub(crate) fn retire_settings(app: &AppHandle) {
     if let Some(preferences) = app.try_state::<FrontendPreferences>() {
-        preferences.retire_settings();
+        preferences.retire_settings(None);
     }
 }
 
@@ -224,20 +283,53 @@ pub(crate) fn save_frontend_view(
     state.save_view(view)
 }
 
-fn require_settings_window(window: &WebviewWindow) -> Result<(), &'static str> {
-    if window.label() != "main" || !window.is_visible().unwrap_or(false) {
-        return Err("Frontend Settings is hidden");
+pub(crate) fn settings_window_snapshot(
+    window: &WebviewWindow,
+) -> Result<(crate::settings::SettingsPresentationVisibility, u64), &'static str> {
+    let revision = window.state::<crate::commands::process::PresentationRevision>();
+    let document = window.state::<crate::client_state::DocumentGate>();
+    let identity = (revision.current(), document.settings_epoch()?);
+    if window.label() != "main" {
+        return Err("Settings window is unavailable");
     }
-    Ok(())
+    let visible = revision
+        .window_visibility(window)
+        .ok_or("Settings visibility is unavailable")?;
+    if identity != (revision.current(), document.settings_epoch()?) {
+        return Err("Settings presentation has changed");
+    }
+    Ok((
+        crate::settings::SettingsPresentationVisibility {
+            visible,
+            revision: identity.0,
+        },
+        identity.1,
+    ))
+}
+
+pub(crate) fn require_settings_window(
+    window: &WebviewWindow,
+    expected_revision: Option<u32>,
+) -> Result<(u32, u64), &'static str> {
+    let (visibility, document) = settings_window_snapshot(window)?;
+    Ok((visibility.admit(expected_revision)?, document))
 }
 
 #[tauri::command]
 pub(crate) fn open_frontend_settings(
     state: State<'_, FrontendPreferences>,
     window: WebviewWindow,
+    view_generation: u32,
+    presentation_revision: u32,
 ) -> Result<Uuid, &'static str> {
-    require_settings_window(&window)?;
-    Ok(state.open_settings())
+    let expected_revision = Some(presentation_revision);
+    let presentation = require_settings_window(&window, expected_revision)?;
+    let session = state.open_settings(view_generation)?;
+    if require_settings_window(&window, expected_revision) != Ok(presentation) {
+        state.retire_settings(Some(view_generation));
+        return Err("Frontend Settings presentation has retired");
+    }
+    Ok(session)
 }
 
 #[tauri::command]
@@ -251,7 +343,7 @@ pub(crate) fn select_local_integration_target(
     session: Uuid,
     window: WebviewWindow,
 ) -> Result<SelectionResult, &'static str> {
-    require_settings_window(&window)?;
+    require_settings_window(&window, None)?;
     state.select(session)
 }
 
@@ -359,20 +451,21 @@ mod tests {
         let original_credential = credential(&paths);
         let original = kiki_runtime::application::integration::local_target(&paths).unwrap();
 
-        let first = preferences.open_settings();
+        let first = preferences.open_settings(1).unwrap();
+        assert!(preferences.open_attachment(1).await.is_err());
         let selected = preferences.select(first).unwrap();
         assert!(selected.selected && selected.changed);
         let current = *preferences.current.lock();
         assert_eq!(current.selected_target_id, Some(original));
         assert_eq!(current.revision, 1);
         assert!(preferences.select(first).is_err());
-        let hidden = preferences.open_settings();
+        let hidden = preferences.open_settings(2).unwrap();
         preferences.save_view(View::Observation).unwrap();
         assert!(preferences.select(hidden).is_err());
-        let replaced = preferences.open_settings();
-        preferences.retire_settings();
+        let replaced = preferences.open_settings(3).unwrap();
+        preferences.retire_settings(None);
         assert!(preferences.select(replaced).is_err());
-        let reopened = preferences.open_settings();
+        let reopened = preferences.open_settings(4).unwrap();
         preferences.close_settings(hidden);
         preferences.close_settings(replaced);
         preferences.close_settings(first);
@@ -383,6 +476,8 @@ mod tests {
             .settings_target(reopened)
             .unwrap()
             .unwrap();
+        let session = preferences.open_attachment(4).await.unwrap();
+        assert_ne!(session.session_id, reopened.to_string());
         let attached = attach(&endpoint, target, &original_credential).await;
         assert_eq!(attached["type"], "hello_reply");
         assert_eq!(attached["target_id"], json!(original));
@@ -401,7 +496,7 @@ mod tests {
         let selected = *preferences.current.lock();
         assert_eq!(selected.selected_target_id, Some(replacement));
         assert_eq!(selected.revision, 2);
-        let current = preferences.open_settings();
+        let current = preferences.open_settings(5).unwrap();
         preferences.close_settings(reopened);
         assert!(preferences.select(reopened).is_err());
         assert!(!preferences.select(current).unwrap().changed);

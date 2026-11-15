@@ -1,6 +1,9 @@
 use super::identity::{self, IdentityAdmission};
 use crate::{
-    application::DesktopApplication,
+    application::{
+        settings_session::{SessionScope, SettingsSessionCode, SettingsSessionOwner},
+        DesktopApplication,
+    },
     configuration::{
         ConfigurationCommit, ConfigurationError, ConfigurationOwner, ConfigurationProjection,
         ConfigurationResource, ConfigurationUpdate,
@@ -8,7 +11,7 @@ use crate::{
 };
 use futures_util::future::BoxFuture;
 use kiki_api::integration_admin::{
-    AdminClient, AdminError, AdminOwner, AdminServer, DomainReply, Endpoint, Limits,
+    AdminClient, AdminError, AdminOwner, AdminServer, DomainReply, Endpoint, Identity, Limits,
     ProjectionOwner, Request,
 };
 use kiki_core::paths::AppPaths;
@@ -31,6 +34,7 @@ use std::{
     time::Duration,
 };
 use tokio::{sync::watch, task::JoinHandle};
+use uuid::Uuid;
 
 const APPLICATION: &str = "configuration_application";
 const OPERATIONS: &str = "operations";
@@ -67,6 +71,29 @@ pub(super) async fn show_existing(paths: &AppPaths) -> Result<bool, AdminError> 
     })
     .await
     .map_err(|_| AdminError::Timeout)?
+}
+
+pub(super) async fn connect_settings(
+    paths: &AppPaths,
+    selected: Option<Uuid>,
+) -> Result<AdminClient, AdminError> {
+    let target = selected.ok_or(AdminError::Security)?;
+    let endpoint = locator(paths)?;
+    let identity = identity::committed_identity(paths).map_err(|_| AdminError::Security)?;
+    if identity.target_id != target {
+        return Err(AdminError::Security);
+    }
+    let credential = identity
+        .admin_credential()
+        .map_err(|_| AdminError::Security)?;
+    let endpoint = Endpoint::new(endpoint.parent().ok_or(AdminError::Security)?)?;
+    AdminClient::connect(
+        &endpoint,
+        &target.to_string(),
+        &credential,
+        vec![OPERATIONS.into(), APPLICATION.into()],
+    )
+    .await
 }
 
 struct EndpointDirectory<'a> {
@@ -245,6 +272,7 @@ impl Administration {
     pub(super) fn bind(
         paths: &AppPaths,
         configuration: Arc<ConfigurationOwner>,
+        settings: Arc<SettingsSessionOwner>,
         identity: IdentityAdmission,
         show: impl Fn() -> BoxFuture<'static, bool> + Send + Sync + 'static,
     ) -> Result<Self, AdminError> {
@@ -254,6 +282,7 @@ impl Administration {
         };
         let owner = Arc::new(ProductOwner {
             configuration,
+            settings,
             show: Box::new(show),
             application: Mutex::new(Weak::new()),
             retiring: AtomicBool::new(false),
@@ -418,6 +447,7 @@ fn publish(
 
 struct ProductOwner {
     configuration: Arc<ConfigurationOwner>,
+    settings: Arc<SettingsSessionOwner>,
     show: Box<dyn Fn() -> BoxFuture<'static, bool> + Send + Sync>,
     application: Mutex<Weak<DesktopApplication>>,
     retiring: AtomicBool,
@@ -432,6 +462,9 @@ impl AdminOwner for ProductOwner {
             "credential_status",
             "credential_replace",
             "credential_remove",
+            "lease_acquire",
+            "lease_renew",
+            "lease_release",
         ]
         .into_iter()
         .map(str::to_owned)
@@ -444,13 +477,58 @@ impl AdminOwner for ProductOwner {
             .upgrade()
             .and_then(|application| application.wiring())
             .map_or((None, false), |wiring| {
-                let instance = wiring
-                    .world_model
-                    .try_read()
-                    .ok()
-                    .map(|model| model.context.lifecycle.core_instance_id.clone());
-                (instance, true)
+                (Some(wiring.runtime_instance_id.clone()), true)
             })
+    }
+
+    fn admit_subscription_identity(
+        &self,
+        identity: &Identity,
+        admission: Uuid,
+    ) -> Result<(), AdminError> {
+        self.settings
+            .attach(identity, admission)
+            .map_err(lease_error)
+    }
+
+    fn retire_subscription_identity(&self, identity: &Identity, admission: Uuid) {
+        self.settings.detach(identity, admission);
+    }
+
+    fn handle_lease(
+        &self,
+        identity: Identity,
+        admission: Uuid,
+        request: Request,
+    ) -> BoxFuture<'_, Result<DomainReply, AdminError>> {
+        Box::pin(async move {
+            let scope = SessionScope::Remote {
+                identity,
+                admission,
+            };
+            let lease_id = || {
+                Uuid::parse_str(string(request.value(), "lease_id")?)
+                    .map_err(|_| AdminError::InvalidFrame)
+            };
+            let lease = match request.operation() {
+                "lease_acquire" => {
+                    let kind = serde_json::from_value(request.value()["kind"].clone())
+                        .map_err(|_| AdminError::InvalidFrame)?;
+                    self.settings.acquire(scope, kind).await
+                }
+                "lease_renew" => self.settings.renew(&scope, lease_id()?),
+                "lease_release" => {
+                    self.settings
+                        .release(&scope, lease_id()?)
+                        .await
+                        .map_err(lease_error)?;
+                    return Ok(reply("ack", json!({"operation":"lease_release"})));
+                }
+                _ => return Err(AdminError::Rejected("unsupported".into())),
+            }
+            .map_err(lease_error)?;
+            Ok(reply("lease_reply", json!(lease)))
+        })
     }
 
     fn handle(&self, request: Request) -> BoxFuture<'_, Result<DomainReply, AdminError>> {
@@ -469,9 +547,13 @@ impl AdminOwner for ProductOwner {
 
 impl ProductOwner {
     fn fence(&self) {
-        let registered = self.application.lock();
-        self.retiring.store(true, Ordering::Release);
-        if let Some(application) = registered.upgrade() {
+        let application = {
+            let registered = self.application.lock();
+            self.retiring.store(true, Ordering::Release);
+            registered.upgrade()
+        };
+        self.settings.stop();
+        if let Some(application) = application {
             let _ = application.quit();
         }
     }
@@ -520,6 +602,14 @@ impl ProductOwner {
                     if let Some(error) = result.error {
                         return Err(rejected(error));
                     }
+                    let revision = result.revision.ok_or(AdminError::Unavailable)?;
+                    return Ok(reply(
+                        "credential_reply",
+                        json!({
+                            "revision": revision,
+                            "status": {"key":key, "configured":value.is_some(), "available":true}
+                        }),
+                    ));
                 }
                 let status = owner.credential_status(key).map_err(rejected)?;
                 Ok(reply(
@@ -556,6 +646,18 @@ fn error_code(error: &ConfigurationError) -> &str {
         | "apply_failed" => &error.code,
         _ => "unavailable",
     }
+}
+
+fn lease_error(code: SettingsSessionCode) -> AdminError {
+    AdminError::Rejected(
+        match code {
+            SettingsSessionCode::Unsupported => "unsupported",
+            SettingsSessionCode::Unavailable => "unavailable",
+            SettingsSessionCode::Busy => "busy",
+            SettingsSessionCode::CleanupUnconfirmed => "apply_failed",
+        }
+        .into(),
+    )
 }
 
 fn rejected(error: ConfigurationError) -> AdminError {
@@ -595,6 +697,7 @@ mod tests {
         let (configuration, _) = ConfigurationOwner::open_integration(&paths).unwrap();
         let owner = ProductOwner {
             configuration,
+            settings: Arc::new(SettingsSessionOwner::default()),
             show: Box::new(|| Box::pin(async { false })),
             application: Mutex::new(Weak::new()),
             retiring: AtomicBool::new(false),

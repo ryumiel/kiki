@@ -462,6 +462,7 @@ async fn watch_flight_context(
 // ── Internal stage output structs ───────────────────────────────────────────
 
 struct BootstrapStageOutputs {
+    runtime_instance_id: String,
     shutdown_tx: broadcast::Sender<()>,
     core_runtime: Arc<RwLock<CoreRuntime>>,
     world_model: Arc<RwLock<WorldModel>>,
@@ -882,6 +883,7 @@ impl HeadlessResources {
 /// optionally `wire_vr()`, then `start_services()` to connect the
 /// remaining UI-dependent pieces.
 pub struct RuntimeWiring {
+    pub(crate) runtime_instance_id: String,
     #[cfg(windows)]
     application_vr: Mutex<Option<VrRuntimeResources>>,
     #[cfg(feature = "audio-hardware")]
@@ -1133,6 +1135,7 @@ impl RuntimeWiring {
         }
 
         Ok(RuntimeWiring {
+            runtime_instance_id: bootstrap.runtime_instance_id,
             #[cfg(windows)]
             application_vr: Mutex::new(None),
             #[cfg(feature = "audio-hardware")]
@@ -1226,6 +1229,7 @@ impl RuntimeWiring {
         });
 
         BootstrapStageOutputs {
+            runtime_instance_id: runtime_handles.runtime_instance_id,
             shutdown_tx,
             core_runtime: runtime_handles.core_runtime,
             world_model: runtime_handles.world_model,
@@ -3549,7 +3553,9 @@ mod tests {
             None,
             None,
         )));
-        let world_model = Arc::new(RwLock::new(WorldModel::default()));
+        let world_model = WorldModel::default();
+        let runtime_instance_id = world_model.context.lifecycle.core_instance_id.clone();
+        let world_model = Arc::new(RwLock::new(world_model));
         let rio_connected = Arc::new(AtomicBool::new(false));
         let workspace_path = test_workspace_path();
         let audio_capture = Arc::new(AudioCapture::new());
@@ -3572,6 +3578,7 @@ mod tests {
             broadcast::channel::<kiki_api::UnifiedStateResponse>(TEST_WORLD_STATE_CAPACITY);
 
         RuntimeWiring {
+            runtime_instance_id,
             #[cfg(windows)]
             application_vr: Mutex::new(None),
             #[cfg(feature = "audio-hardware")]

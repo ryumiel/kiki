@@ -1,23 +1,126 @@
 use crate::error::{DesktopCommandError, DesktopErrorCode};
 use crate::supervisor::ProcessStatus;
 use crate::RuntimeState;
-use tauri::{AppHandle, Manager};
+use parking_lot::Mutex;
+#[cfg(target_os = "macos")]
+use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+
+#[derive(Default)]
+pub(crate) struct PresentationRevision {
+    transition: Mutex<VisibilityTransition>,
+    #[cfg(target_os = "macos")]
+    application_hidden: AtomicBool,
+}
+
+#[derive(Default)]
+struct VisibilityTransition {
+    visible: Option<bool>,
+    revision: u32,
+}
+
+impl VisibilityTransition {
+    fn observe(&mut self, previous: Option<bool>, visible: bool) -> Option<u32> {
+        let last = self.visible.or(previous);
+        self.visible = Some(visible);
+        if last == Some(visible) {
+            return None;
+        }
+        self.revision = self.revision.checked_add(1)?;
+        Some(self.revision)
+    }
+}
+
+impl PresentationRevision {
+    pub(crate) fn current(&self) -> u32 {
+        self.transition.lock().revision
+    }
+
+    pub(crate) fn window_visibility(&self, window: &WebviewWindow) -> Option<bool> {
+        #[cfg(target_os = "macos")]
+        if self.application_hidden.load(Ordering::Acquire) {
+            return Some(false);
+        }
+        window.is_visible().ok()
+    }
+}
 
 #[tauri::command]
 pub fn show_window(app: AppHandle) {
-    show_main_window(&app);
+    let target = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        show_main_window(&target);
+    });
 }
 
 pub(crate) fn show_main_window(app: &AppHandle) -> bool {
-    app.get_webview_window("main")
-        .is_some_and(|window| window.show().and_then(|()| window.set_focus()).is_ok())
+    set_main_visibility(app, true)
+        && app
+            .get_webview_window("main")
+            .is_some_and(|window| window.set_focus().is_ok())
 }
 
 #[tauri::command]
 pub fn hide_window(app: AppHandle) {
-    crate::frontend_preferences::retire_settings(&app);
+    let target = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        set_main_visibility(&target, false);
+    });
+}
+
+pub(crate) fn set_main_visibility(app: &AppHandle, visible: bool) -> bool {
+    let Some(window) = app.get_webview_window("main") else {
+        return false;
+    };
+    let state = app.state::<PresentationRevision>();
+    let previous = state.window_visibility(&window);
+    let result = if visible {
+        let _ = window.unminimize();
+        window.show()
+    } else {
+        window.hide()
+    };
+    if result.is_err() {
+        return false;
+    }
+    let observed = state.window_visibility(&window);
+    if !visible && observed != Some(false) {
+        crate::settings::retire_active_view(app);
+    }
+    if let Some(observed) = observed {
+        observe_visibility(app, &window, previous, observed);
+    }
+    true
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn application_visibility_changed(app: &AppHandle, visible: bool) {
+    let state = app.state::<PresentationRevision>();
+    state.application_hidden.store(!visible, Ordering::Release);
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.hide();
+        if let Some(observed) = state.window_visibility(&window) {
+            observe_visibility(app, &window, None, observed);
+        }
+    }
+}
+
+fn observe_visibility(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    previous: Option<bool>,
+    visible: bool,
+) {
+    if !visible {
+        crate::settings::retire_active_view(app);
+    }
+    let state = app.state::<PresentationRevision>();
+    let transition = state.transition.lock().observe(previous, visible);
+    if let Some(revision) = transition {
+        let _ = window.emit_to(
+            "main",
+            "settings-presentation-visibility",
+            crate::settings::SettingsPresentationVisibility { visible, revision },
+        );
     }
 }
 
@@ -61,4 +164,45 @@ pub async fn restart_rio(state: RuntimeState) -> Result<(), DesktopCommandError>
 #[tauri::command]
 pub fn get_process_status(state: RuntimeState) -> Vec<ProcessStatus> {
     state.process_manager.get_status()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_admission_is_bound_to_one_visible_revision() {
+        use crate::settings::SettingsPresentationVisibility;
+
+        let mut transition = VisibilityTransition::default();
+        let initial = SettingsPresentationVisibility {
+            visible: true,
+            revision: transition.observe(Some(false), true).unwrap(),
+        };
+        let hidden = SettingsPresentationVisibility {
+            visible: false,
+            revision: transition.observe(None, false).unwrap(),
+        };
+        let successor = SettingsPresentationVisibility {
+            visible: true,
+            revision: transition.observe(None, true).unwrap(),
+        };
+        assert_eq!(initial.admit(Some(initial.revision)), Ok(initial.revision));
+        assert!(hidden.admit(Some(hidden.revision)).is_err());
+        assert!(successor.admit(Some(initial.revision)).is_err());
+        assert_eq!(
+            successor.admit(Some(successor.revision)),
+            Ok(successor.revision)
+        );
+    }
+
+    #[test]
+    fn application_visibility_changes_share_the_window_revision() {
+        let mut transition = VisibilityTransition::default();
+        assert_eq!(transition.observe(Some(false), true), Some(1));
+        assert_eq!(transition.observe(None, false), Some(2));
+        assert_eq!(transition.observe(Some(false), false), None);
+        assert_eq!(transition.observe(None, true), Some(3));
+        assert_eq!(transition.observe(Some(true), true), None);
+    }
 }

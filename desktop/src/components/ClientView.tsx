@@ -31,9 +31,7 @@ import {
   beginOwnedEffect,
   type ClientSnapshot,
   cleanupOwnedEffect,
-  closeFrontendSettings,
   endClient,
-  openFrontendSettings,
   reserveOwnedEffect,
   selectClientDevice,
   selectLocalIntegrationTarget,
@@ -42,9 +40,11 @@ import {
   nativeClientProjection,
   nativeStateObservation,
 } from "../core/nativeStateObservation";
+import { useSettingsSession } from "../core/useSettingsSession";
 import { AudioStatusPanel } from "./AudioStatusPanel";
 import { ClientTranscript } from "./ClientTranscript";
 import { DeploymentSettings } from "./DeploymentSettings";
+import { FrontendSettingsHost } from "./settings/SettingsModule";
 
 setupIonicReact();
 
@@ -83,6 +83,7 @@ export function ClientView({
   onBootstrap,
   eligible,
   surfaceVisible,
+  desktopFrontend,
   connection,
   onConnect,
   retryObservation,
@@ -92,6 +93,7 @@ export function ClientView({
   onBootstrap: (next: BootstrapSnapshot) => void;
   eligible: boolean;
   surfaceVisible: boolean;
+  desktopFrontend: boolean;
   connection: { pending: boolean; error: string | null };
   onConnect: (
     endpoint: string,
@@ -108,75 +110,92 @@ export function ClientView({
   const transcriptSource = attachmentIdentity(envelope);
   const [endpoint, setEndpoint] = useState<string | null>(null);
   const connecting = connection.pending;
-  const [settings, setSettings] = useState<string | null>(null);
-  const settingsOpening = useRef(false);
-  const settingsGeneration = useRef(0);
+  const [settings, setSettings] = useState<number | null>(null);
+  const [dismissing, setDismissing] = useState<number | null>(null);
+  const settingsOpening = useRef<number | null>(null);
+  const modalGeneration = useRef(0);
   const [selection, setSelection] = useState<string | null>(null);
-  const frontendPreferences = /(^|[\\/])frontend\.json$/.test(
-    bootstrap.config_path,
+  const selectionInFlight = useRef<number | null>(null);
+  const openingSuspended = useCallback(
+    () =>
+      settings === null ||
+      settingsOpening.current !== settings ||
+      selectionInFlight.current === settings,
+    [settings],
   );
-  async function openSettings() {
+  const { view, retire, resume } = useSettingsSession(
+    settings !== null && dismissing !== settings && surfaceVisible,
+    true,
+    desktopFrontend,
+    openingSuspended,
+  );
+
+  function openSettings() {
     if (
       !surfaceVisible ||
       document.hidden ||
-      settings ||
-      settingsOpening.current
+      settingsOpening.current !== null ||
+      settings !== null
     )
       return;
-    settingsOpening.current = true;
-    try {
-      setSettings(
-        frontendPreferences
-          ? await openFrontendSettings()
-          : String(++settingsGeneration.current),
-      );
-    } catch (error) {
-      setSelection(String(error));
-    } finally {
-      settingsOpening.current = false;
-    }
+    const next = ++modalGeneration.current;
+    settingsOpening.current = next;
+    setSettings(next);
   }
+
   const closeSettings = useCallback(
-    (session: string | null) => {
-      if (!session) return;
-      setSettings((current) => (current === session ? null : current));
-      if (frontendPreferences) {
-        void closeFrontendSettings(session).catch((error) =>
-          setSelection(String(error)),
-        );
-      }
-    },
-    [frontendPreferences],
-  );
-  useEffect(() => {
-    if (!settings) return;
-    const retire = () => closeSettings(settings);
-    const onVisibilityChange = () => {
-      if (document.hidden) retire();
-    };
-    if (!surfaceVisible || document.hidden) {
+    (presentation: number | null) => {
+      if (presentation === null || settingsOpening.current !== presentation)
+        return;
+      settingsOpening.current = null;
       retire();
-      return;
-    }
+      setDismissing(presentation);
+    },
+    [retire],
+  );
+
+  useEffect(() => {
+    if (settings === null) return;
+    if (!surfaceVisible) closeSettings(settings);
+    if (desktopFrontend) return;
+    const onVisibilityChange = () => {
+      if (document.hidden) closeSettings(settings);
+    };
+    const onPageHide = () => closeSettings(settings);
+    onVisibilityChange();
     document.addEventListener("visibilitychange", onVisibilityChange);
-    window.addEventListener("pagehide", retire);
+    window.addEventListener("pagehide", onPageHide);
     return () => {
       document.removeEventListener("visibilitychange", onVisibilityChange);
-      window.removeEventListener("pagehide", retire);
+      window.removeEventListener("pagehide", onPageHide);
     };
-  }, [closeSettings, settings, surfaceVisible]);
-  async function selectLocalIntegration(session: string | null) {
-    if (!session) return;
+  }, [closeSettings, desktopFrontend, settings, surfaceVisible]);
+
+  async function selectLocalIntegration(
+    presentation: number | null,
+    grant: string | null,
+  ) {
+    if (presentation === null || !grant || selectionInFlight.current !== null)
+      return;
+    selectionInFlight.current = presentation;
+    setSelection("Selecting local Integration…");
     try {
-      const result = await selectLocalIntegrationTarget(session);
+      const result = await selectLocalIntegrationTarget(grant);
+      if (settingsOpening.current !== presentation) return;
       setSelection(
         result.selected
           ? "Local Integration selected."
           : "Local Integration unavailable.",
       );
-      if (result.changed) closeSettings(session);
+      if (result.changed) closeSettings(presentation);
     } catch (error) {
-      setSelection(String(error));
+      if (settingsOpening.current === presentation) {
+        setSelection(String(error));
+        closeSettings(presentation);
+      }
+    } finally {
+      selectionInFlight.current = null;
+      if (settingsOpening.current !== null) resume();
     }
   }
   const [pressing, setPressing] = useState(false);
@@ -529,8 +548,12 @@ export function ClientView({
           className="client-shell client-settings"
           aria-label="Conversation settings"
           key={settings ?? "settings-closed"}
-          isOpen={settings !== null}
-          onDidDismiss={() => closeSettings(settings)}
+          isOpen={settings !== null && dismissing !== settings}
+          onWillDismiss={() => closeSettings(settings)}
+          onDidDismiss={() => {
+            setSettings((current) => (current === settings ? null : current));
+            setDismissing((current) => (current === settings ? null : current));
+          }}
         >
           <IonHeader>
             <IonToolbar>
@@ -641,17 +664,27 @@ export function ClientView({
                   </pre>
                 </section>
               ) : null}
-              {frontendPreferences && (
+              {desktopFrontend && (
                 <section aria-label="Integration">
                   <IonButton
-                    onClick={() => void selectLocalIntegration(settings)}
+                    disabled={!view?.presentation}
+                    onClick={() =>
+                      void selectLocalIntegration(
+                        settings,
+                        view?.presentation ?? null,
+                      )
+                    }
                   >
                     Select local Integration
                   </IonButton>
                   {selection && <p role="status">{selection}</p>}
+                  {view?.error && <p role="status">{view.error}</p>}
+                  {view?.adapter && (
+                    <FrontendSettingsHost adapter={view.adapter} />
+                  )}
                 </section>
               )}
-              {!frontendPreferences &&
+              {!desktopFrontend &&
                 bootstrap.config_path !== "ios-client-only" && (
                   <DeploymentSettings
                     bootstrap={bootstrap}

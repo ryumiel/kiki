@@ -224,11 +224,9 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 if let Some(window) = app.get_webview_window("main") {
                     let is_visible = window.is_visible().unwrap_or(false);
                     if is_visible {
-                        let _ = window.hide();
+                        commands::process::set_main_visibility(app, false);
                     } else {
-                        let _ = window.unminimize();
-                        let _ = window.show();
-                        let _ = window.set_focus();
+                        commands::process::show_main_window(app);
                     }
                 }
             }
@@ -786,8 +784,8 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
         if let tauri::WindowEvent::CloseRequested { api, .. } = event {
             if window.label() == "main" && window.try_state::<DesktopRuntime>().is_some() {
                 api.prevent_close();
-                if let Err(error) = window.hide() {
-                    log::warn!("[window] Failed to hide the Runtime window: {error}");
+                if !commands::process::set_main_visibility(window.app_handle(), false) {
+                    log::warn!("[window] Failed to hide the Runtime window");
                 }
             }
         }
@@ -795,6 +793,7 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
 
     let app = builder
         .manage(client_state::DocumentGate::default())
+        .manage(commands::process::PresentationRevision::default())
         .on_page_load(client_state::page_load)
         .on_window_event(client_state::window_event)
         .plugin(tauri_plugin_opener::init())
@@ -808,10 +807,16 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
             #[cfg(target_os = "macos")]
             {
                 let handle = app.handle().clone();
-                macos_quit::install(move || {
-                    log::debug!("[shutdown] AppKit requested Quit");
-                    handle.exit(0);
-                })?;
+                let visibility = handle.clone();
+                macos_quit::install(
+                    move || {
+                        log::debug!("[shutdown] AppKit requested Quit");
+                        handle.exit(0);
+                    },
+                    move |visible| {
+                        commands::process::application_visibility_changed(&visibility, visible)
+                    },
+                )?;
             }
             if deployment_mode != Some(DeploymentMode::LocalRuntime) {
                 if deployment_mode == Some(DeploymentMode::RioClient) {
@@ -831,9 +836,10 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
                         ));
                     }
                 }
-                if let Some(window) = app.get_webview_window("main") {
-                    window.show()?;
-                    window.set_focus()?;
+                if app.get_webview_window("main").is_some()
+                    && !commands::process::show_main_window(app.handle())
+                {
+                    return Err(std::io::Error::other("Frontend window could not be shown").into());
                 }
                 #[cfg(target_os = "macos")]
                 if let Some(guard) = frontend_setup.lock().as_mut() {
@@ -885,10 +891,7 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
                 };
 
                 if !tray_functional {
-                    if let Some(window) = app.get_webview_window("main") {
-                        let _ = window.show();
-                        let _ = window.set_focus();
-                    }
+                    commands::process::show_main_window(app.handle());
                 }
             }
 
@@ -918,6 +921,12 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
                 frontend_preferences::open_frontend_settings,
                 frontend_preferences::close_frontend_settings,
                 frontend_preferences::select_local_integration_target,
+                settings::get_settings_presentation_visibility,
+                settings::open_settings_session,
+                settings::retire_settings_view,
+                settings::close_settings_session,
+                settings::wait_settings_disconnect,
+                settings::settings_action,
                 settings::get_settings,
                 settings::configuration_read,
                 settings::configuration_update,
@@ -1040,7 +1049,7 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
             context
         })?;
 
-    let shutdown_started = AtomicBool::new(false);
+    let shutdown_started = Arc::new(AtomicBool::new(false));
     let exit_ready = Arc::new(AtomicBool::new(false));
     app.run(move |app_handle, event| {
         if matches!(event, RunEvent::Exit) && !shutdown_started.swap(true, Ordering::AcqRel) {
@@ -1056,6 +1065,9 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
             #[cfg(target_os = "macos")]
             if role == ApplicationRole::Frontend {
                 api.prevent_exit();
+                let preferences = app_handle.state::<frontend_preferences::FrontendPreferences>();
+                preferences.fence_settings_for_quit();
+                let settings = preferences.settings.clone();
                 if let Some(guard) =
                     retire_frontend_for_exit(&frontend, &shutdown_started, |guard| {
                         guard.fence();
@@ -1071,11 +1083,19 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
                 {
                     let app = app_handle.clone();
                     let exit_ready = exit_ready.clone();
+                    let shutdown_started = shutdown_started.clone();
+                    let frontend = frontend.clone();
                     app.state::<client_state::DocumentGate>().close();
                     tauri::async_runtime::spawn(async move {
                         app.state::<client::ClientState>()
                             .retire_stale(app.state::<client_state::DocumentGate>().inner())
                             .await;
+                        if !settings.wait_for_local_retirement().await {
+                            log::error!("[shutdown] Frontend Settings local cleanup unconfirmed; retry Quit");
+                            *frontend.lock() = Some(guard);
+                            shutdown_started.store(false, Ordering::Release);
+                            return;
+                        }
                         match guard.finish().await {
                             Ok(()) => {
                                 exit_ready.store(true, Ordering::Release);
@@ -1097,6 +1117,7 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
             return;
         }
 
+        crate::settings::retire_active_view(app_handle);
         let quit = state.application.quit();
         state.commands.lock().take();
         close_rio_client(app_handle);

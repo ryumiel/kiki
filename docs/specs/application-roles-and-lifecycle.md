@@ -152,8 +152,11 @@ preview until an isolated lease owner is supplied, preserving normal flight.
 
 ### APP-03 — Safe defaults and recoverability
 
-Absent settings show labelled role-safe defaults. Supported older settings have
-one migration owner and recoverable retained input. Corrupt/newer unsupported
+Integration labels role-safe defaults when the local owner confirms that no
+settings have been saved for the resource. The remote Frontend omits storage
+provenance labels when the settings reply supplies no such evidence. Explicit
+saves still show the confirmed outcome in both presentations. Supported older
+settings have one migration owner and recoverable retained input. Corrupt/newer unsupported
 settings remain intact and block affected writes rather than being overwritten
 with defaults. Recovery identifies the authoritative copy and handles superseded
 sensitive copies without intentional credential duplication or silent reader
@@ -222,6 +225,19 @@ Cancel, settings dismissal/hide, disconnect, expiry and Quit initiate immediate
 cleanup. If cleanup cannot be confirmed within its bound, quarantine the resource,
 prevent reacquisition and expose failure. Owner failure retires lease identities;
 unconfirmed shutdown never supplies cleanup success.
+
+Desktop Integration Settings opens a local owner session. Desktop Frontend
+Settings opens an independent authenticated subscription to the selected
+Integration. A first-run Frontend can select the local Integration from a
+visible Settings presentation before it has a ready attachment. Selecting a
+different target closes the presentation and requires an explicit reopen. A
+presentation awaiting the selection result cannot reopen automatically on
+show. An uncertain result also requires an explicit reopen.
+
+Window hide retires settings work even when the presentation stays mounted. A
+later show may open a fresh settings session for a presentation that is still
+open. Dismissal and disconnect retire only the affected session. Reopening
+reloads current settings and never repeats an interrupted edit or device action.
 
 Conflicting flight media returns busy. Temporary actions cannot suspend flight,
 start normal flight capture, synthesize flight PTT, or stop native Rio sessions.

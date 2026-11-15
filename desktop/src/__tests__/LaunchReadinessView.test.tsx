@@ -1,4 +1,11 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LaunchReadinessView } from "../components/views/LaunchReadinessView";
 import type { ConnectivityChangedPayload } from "../contracts/ConnectivityChangedPayload";
@@ -10,9 +17,25 @@ import { useFlightStore } from "../stores/flightStore";
 import type { AudioHealthPayload } from "../stores/types";
 import { useUiStore } from "../stores/uiStore";
 
-// Mock Tauri window API
+const openSettings = vi.hoisted(() => vi.fn());
+
 vi.mock("@tauri-apps/api/window", () => ({
-  getCurrentWindow: () => ({ hide: vi.fn(), minimize: vi.fn() }),
+  getCurrentWindow: () => ({
+    hide: vi.fn(),
+    minimize: vi.fn(),
+    listen: async () => () => {},
+  }),
+}));
+
+vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tauri-apps/api/core")>()),
+  invoke: async (command: string) => {
+    if (command === "get_settings_presentation_visibility")
+      return { visible: true, revision: 0 };
+    if (command === "open_settings_session") return openSettings();
+    if (command === "retire_settings_view") return;
+    throw new Error("Unavailable in the Launch Readiness fixture");
+  },
 }));
 
 // Mock VR API (unavailable in tests)
@@ -337,20 +360,39 @@ describe("LaunchReadinessView — mic test button", () => {
 
 describe("SettingsView — scroll-to behavior", () => {
   it("scrolls to settings section when settingsScrollTarget is set", async () => {
-    // Mock getElementById
+    let ready!: (session: unknown) => void;
+    openSettings.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          ready = resolve;
+        }),
+    );
     const mockEl = document.createElement("div");
     mockEl.scrollIntoView = vi.fn();
     const getSpy = vi.spyOn(document, "getElementById").mockReturnValue(mockEl);
 
-    const { SettingsView } = await import("../components/views/SettingsView");
-    useUiStore.setState({ settingsScrollTarget: "audio" });
+    try {
+      const { SettingsView } = await import("../components/views/SettingsView");
+      useUiStore.setState({
+        settingsScrollTarget: "audio",
+        setSettingsScrollTarget:
+          useUiStore.getInitialState().setSettingsScrollTarget,
+      });
+      render(<SettingsView active onRioRestart={async () => {}} />);
 
-    render(<SettingsView onRioRestart={async () => {}} />);
+      await waitFor(() => expect(openSettings).toHaveBeenCalled());
+      expect(useUiStore.getState().settingsScrollTarget).toBe("audio");
+      expect(mockEl.scrollIntoView).not.toHaveBeenCalled();
 
-    await new Promise((r) => setTimeout(r, 50));
-    expect(getSpy).toHaveBeenCalledWith("settings-audio");
-    expect(mockEl.scrollIntoView).toHaveBeenCalled();
-    getSpy.mockRestore();
+      await act(async () =>
+        ready({ session_id: "direct", temporary: "unsupported" }),
+      );
+      expect(getSpy).toHaveBeenCalledWith("settings-audio");
+      expect(mockEl.scrollIntoView).toHaveBeenCalledOnce();
+      expect(useUiStore.getState().settingsScrollTarget).toBeNull();
+    } finally {
+      getSpy.mockRestore();
+    }
     expect(document.getElementById("settings-audio")).not.toBeNull();
     expect(document.getElementById("settings-ptt")).not.toBeNull();
     expect(document.getElementById("settings-rio")).not.toBeNull();

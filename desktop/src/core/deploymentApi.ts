@@ -43,7 +43,13 @@ export const getFrontendPreferences = () =>
 export const saveFrontendView = (view: FrontendView) =>
   invokeCommand<void>("save_frontend_view", { view });
 
-export const openFrontendSettings = () =>
-  invokeCommand<string>("open_frontend_settings");
+export const openFrontendSettings = (
+  viewGeneration: number,
+  presentationRevision: number,
+) =>
+  invokeCommand<string>("open_frontend_settings", {
+    viewGeneration,
+    presentationRevision,
+  });
 export const closeFrontendSettings = (session: string) =>
   invokeCommand<void>("close_frontend_settings", { session });

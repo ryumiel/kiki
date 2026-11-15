@@ -233,6 +233,11 @@ impl Reader {
         });
         Self { frames, task }
     }
+    pub(crate) async fn stop(&mut self) {
+        self.task.abort();
+        let _ = (&mut self.task).await;
+    }
+
     pub(crate) async fn next(&mut self) -> Result<Value, AdminError> {
         self.frames.recv().await.ok_or(AdminError::Unavailable)?.0
     }

@@ -156,17 +156,18 @@ acoustic timing, or physical cause; missing evidence remains unknown.
 
 ## Shared Integration settings
 
-[SettingsModule](src/components/settings/SettingsModule.tsx) is the static
-implementation rendered by Frontend and Integration host fixtures. Its injected
-[SettingsHostAdapter](src/core/settingsHost.ts) carries generated runtime-owned
-types. The direct adapter uses `configuration_read`, `configuration_update`,
-`configuration_application_state` and explicit credential-status/replace/remove
-commands. Local transport supplies the equivalent adapter; UI code does not own
-files or copy Rio provider credentials.
+[SettingsModule](src/components/settings/SettingsModule.tsx) renders in the
+Integration Settings tab and the desktop Frontend Settings modal after the
+host confirms a session. Its injected
+[SettingsHostAdapter](src/core/settingsHost.ts) uses the generated Runtime
+types. The tab talks to the local owner. The modal uses its own authenticated
+administration attachment. See the
+[administration guide](../docs/ipc/integration-admin.md#temporary-resources-and-lifecycle)
+for visibility, attachment and retirement behavior.
 
 Each resource loads independently. A missing owner or partial resource failure
 retains the shell and other usable sections, while dependent controls remain
-disabled. Defaults are labelled. Every draft retains its read revision; stale
+disabled. Direct reads label defaults when reported by the local owner. Every draft retains its read revision; stale
 rejection preserves the draft and requires explicit reload/review/resubmission.
 A lost reply means unknown outcome and never automatic replay. Saved, applied,
 restart-required and failed application are separate, including mixed field

@@ -2,9 +2,9 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { ConfigurationCommit } from "../../contracts/ConfigurationCommit";
 import type { ConfigurationDocument } from "../../contracts/ConfigurationDocument";
 import type { ConfigurationResource } from "../../contracts/ConfigurationResource";
-import type { ConfigurationSnapshot } from "../../contracts/ConfigurationSnapshot";
 import type { CredentialStatus } from "../../contracts/CredentialStatus";
-import type { SettingsHostAdapter } from "../../core/settingsHost";
+import type { SettingsRead } from "../../contracts/SettingsRead";
+import type { SettingsOperations } from "../../core/settingsHost";
 
 type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 const sections: { title: string; resource: ConfigurationResource }[] = [
@@ -210,11 +210,11 @@ function ResourceEditor({
   title,
   resource,
 }: {
-  adapter: SettingsHostAdapter;
+  adapter: SettingsOperations;
   title: string;
   resource: ConfigurationResource;
 }) {
-  const [snapshot, setSnapshot] = useState<ConfigurationSnapshot | null>(null);
+  const [snapshot, setSnapshot] = useState<SettingsRead | null>(null);
   const [draft, setDraft] = useState<ConfigurationDocument | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ConfigurationCommit | null>(null);
@@ -241,12 +241,18 @@ function ResourceEditor({
       setError(null);
       setResult(null);
       setReloadRequired(false);
-      void adapter
-        .applicationState()
+      void (
+        adapter.applicationDetail?.(resource, next.revision) ??
+        adapter.applicationState()
+      )
         .then((results) => {
           if (mounted.current && request === generation.current)
             setResult(
-              results.find((r) => r.revision === next.revision) ?? null,
+              results.find(
+                (r) =>
+                  sameResource(r.resource, resource) &&
+                  r.revision === next.revision,
+              ) ?? null,
             );
         })
         .catch(() => {});
@@ -303,6 +309,32 @@ function ResourceEditor({
           document: draft,
           defaults: false,
         });
+        if (!next.fields.length) {
+          void (
+            source.applicationDetail?.(resource, next.revision) ??
+            source.applicationState()
+          )
+            .then((details) => {
+              if (
+                mounted.current &&
+                request === generation.current &&
+                latestAdapter.current === source
+              ) {
+                const detail = details.find(
+                  (entry) =>
+                    sameResource(entry.resource, resource) &&
+                    entry.revision === next.revision,
+                );
+                if (detail)
+                  setResult({
+                    ...next,
+                    application: detail.application,
+                    fields: detail.fields,
+                  });
+              }
+            })
+            .catch(() => {});
+        }
       }
     } catch {
       if (mounted.current && request === generation.current) {
@@ -329,7 +361,7 @@ function ResourceEditor({
       }
     >
       <h3>{title}</h3>
-      {snapshot?.defaults && (
+      {snapshot?.defaults === true && (
         <p>Defaults — no saved configuration exists yet.</p>
       )}
       {error && <p role="alert">{error}</p>}
@@ -376,7 +408,7 @@ function ResourceEditor({
   );
 }
 
-function LegacyCredential({ adapter }: { adapter: SettingsHostAdapter }) {
+function LegacyCredential({ adapter }: { adapter: SettingsOperations }) {
   const [status, setStatus] = useState<CredentialStatus | null>(null);
   const [value, setValue] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -482,7 +514,7 @@ function LegacyCredential({ adapter }: { adapter: SettingsHostAdapter }) {
 }
 
 /** Both hosts render this implementation. Native effects are adapter capabilities. */
-export function SettingsModule({ adapter }: { adapter: SettingsHostAdapter }) {
+export function SettingsModule({ adapter }: { adapter: SettingsOperations }) {
   return (
     <div className="settings-module">
       <h2>Settings</h2>
@@ -515,14 +547,14 @@ export function SettingsModule({ adapter }: { adapter: SettingsHostAdapter }) {
 export function IntegrationSettingsHost({
   adapter,
 }: {
-  adapter: SettingsHostAdapter;
+  adapter: SettingsOperations;
 }) {
   return <SettingsModule adapter={adapter} />;
 }
 export function FrontendSettingsHost({
   adapter,
 }: {
-  adapter: SettingsHostAdapter;
+  adapter: SettingsOperations;
 }) {
   return <SettingsModule adapter={adapter} />;
 }

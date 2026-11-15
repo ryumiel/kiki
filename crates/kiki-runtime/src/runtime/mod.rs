@@ -276,6 +276,7 @@ pub(crate) struct CriticalListeners {
 }
 
 pub struct RuntimeHandles {
+    pub(crate) runtime_instance_id: String,
     pub core_runtime: Arc<RwLock<CoreRuntime>>,
     pub world_model: Arc<RwLock<WorldModel>>,
     pub task_handles: Vec<JoinHandle<()>>,
@@ -1209,7 +1210,9 @@ impl CoreRuntime {
                     .configure_reconstruction(bios_root, dcs_root);
             }
         }
-        let world_model = Arc::new(RwLock::new(WorldModel::default()));
+        let world_model = WorldModel::default();
+        let runtime_instance_id = world_model.context.lifecycle.core_instance_id.clone();
+        let world_model = Arc::new(RwLock::new(world_model));
         runtime.write().await.context_fence =
             Some(world_model.read().await.context.dispatch_fence.clone());
         world_model.write().await.snapshot_v2.gauges =
@@ -1518,6 +1521,7 @@ impl CoreRuntime {
 
         (
             RuntimeHandles {
+                runtime_instance_id,
                 core_runtime: runtime,
                 world_model,
                 task_handles: handles,

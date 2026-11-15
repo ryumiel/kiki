@@ -206,6 +206,15 @@ impl Default for DocumentGate {
 }
 
 impl DocumentGate {
+    #[cfg(not(target_os = "ios"))]
+    pub(crate) fn settings_epoch(&self) -> Result<u64, &'static str> {
+        let state = self.state.lock();
+        if state.closed || !state.trusted {
+            return Err("Settings document is unavailable");
+        }
+        Ok(state.epoch)
+    }
+
     fn advance(&self, trusted: bool, close: bool) {
         let mut gate = self.state.lock();
         if gate.closed {
@@ -336,7 +345,7 @@ pub(crate) fn page_load(webview: &Webview, payload: &tauri::webview::PageLoadPay
     };
     app.state::<DocumentGate>().advance(dev || protocol, false);
     #[cfg(not(target_os = "ios"))]
-    crate::frontend_preferences::retire_settings(app);
+    crate::settings::retire_active_view(app);
     schedule_retirement(app.clone());
 }
 
@@ -345,7 +354,7 @@ pub(crate) fn window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
         let app = window.app_handle();
         app.state::<DocumentGate>().advance(false, true);
         #[cfg(not(target_os = "ios"))]
-        crate::frontend_preferences::retire_settings(app);
+        crate::settings::retire_active_view(app);
         schedule_retirement(app.clone());
     }
 }

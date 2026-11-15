@@ -246,6 +246,30 @@ releases only leased resources; unconfirmed cleanup quarantines them. Applied VR
 settings and ordinary flight resources are independent. Current live-handle VR
 commands must not be assumed to implement isolated temporary preview.
 
+The desktop settings bridge registers each view generation before connecting.
+The Frontend resolves the selected target from native preferences and reads
+the committed identity in Runtime. It connects a dedicated admin client to
+the fixed protected endpoint and waits for the matching `subscription_ready`
+reply. `hello_reply` establishes attachment context. It conveys no live
+lease authority. The server dispatches leases with the admitted subscription
+identity and a distinct internal admission ID. Each admission gets a fresh ID
+even when the peer reuses a subscription name. Unsubscribe confirms transport
+retirement, while the settings owner
+fences and cleans up device work separately. Frontend Quit fences new
+opens and joins bounded local transport retirement. An unconfirmed remote
+unsubscribe remains a distinct result when local ownership has ended.
+
+The main window emits `settings-presentation-visibility` after successful
+show or hide. On macOS, AppKit application hide and unhide feed the same
+visibility state, including the application menu's Hide action. A hide retires
+the native view before publication. React subscribes to the event before
+calling `get_settings_presentation_visibility` and applies only increasing
+revisions. Each newly visible settings view gets a fresh generation. Both
+desktop open commands carry `presentationRevision`, which must match native
+visibility at admission and before the command returns a ready session. The
+local selection grant authorizes only explicit target selection and remains
+usable when the settings attachment is unavailable.
+
 Show observes/activates; window close hides; explicit user-initiated authorized
 Quit stops only Integration-owned resources. The
 [lifecycle requirements](../specs/application-roles-and-lifecycle.md#app-04--independent-lifetime)
