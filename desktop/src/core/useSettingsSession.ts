@@ -54,11 +54,11 @@ export function useSettingsSession(
   useEffect(() => {
     if (!enabled) return;
     let mounted = true;
+    let observed = -1;
     let dispose: (() => void) | undefined;
     setVisibility(null);
     async function observe() {
       const window = getCurrentWindow();
-      let observed = -1;
       dispose = await window.listen<SettingsPresentationVisibility>(
         "settings-presentation-visibility",
         ({ payload }) => {
@@ -79,7 +79,7 @@ export function useSettingsSession(
       }
     }
     void observe().catch(() => {
-      if (mounted) {
+      if (mounted && observed === -1) {
         retire();
         setVisibility({ visible: false, revision: 0 });
       }

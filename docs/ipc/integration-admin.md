@@ -258,7 +258,9 @@ retirement, while the settings owner
 fences and cleans up device work separately.
 
 The main window emits `settings-presentation-visibility` after successful
-show or hide. A hide retires the native view before publication. React consumes
+show or hide. On macOS, AppKit application hide and unhide feed the same
+visibility state, including the application menu's Hide action. A hide retires
+the native view before publication. React consumes
 the event with revisions and takes its initial visibility sample after
 subscribing. Each newly visible settings view gets a fresh generation. The
 local selection grant authorizes only explicit target selection and remains

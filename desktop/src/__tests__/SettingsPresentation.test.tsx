@@ -435,3 +435,24 @@ it.each([
   await screen.findByRole("button", { name: "Capture test" });
   expect(callArgs("open_settings_session")).toHaveLength(2);
 });
+
+it("retains the session when the initial visibility sample fails after a native show", async () => {
+  let rejectSample!: (error: Error) => void;
+  native.visible.mockImplementation(
+    () =>
+      new Promise((_resolve, reject) => {
+        rejectSample = reject;
+      }),
+  );
+  replies(async () => ({
+    session_id: "visible-after-show",
+    temporary: "unsupported",
+  }));
+  render(<SettingsView active onRioRestart={async () => {}} />);
+  await waitFor(() => expect(native.visible).toHaveBeenCalled());
+  changeVisibility(true, 1);
+  await screen.findByRole("button", { name: "Capture test" });
+  await act(async () => rejectSample(new Error("Stale visibility sample")));
+  expect(screen.getByRole("button", { name: "Capture test" })).toBeDisabled();
+  expect(callArgs("retire_settings_view")).toEqual([]);
+});

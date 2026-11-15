@@ -807,10 +807,16 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
             #[cfg(target_os = "macos")]
             {
                 let handle = app.handle().clone();
-                macos_quit::install(move || {
-                    log::debug!("[shutdown] AppKit requested Quit");
-                    handle.exit(0);
-                })?;
+                let visibility = handle.clone();
+                macos_quit::install(
+                    move || {
+                        log::debug!("[shutdown] AppKit requested Quit");
+                        handle.exit(0);
+                    },
+                    move |visible| {
+                        commands::process::application_visibility_changed(&visibility, visible)
+                    },
+                )?;
             }
             if deployment_mode != Some(DeploymentMode::LocalRuntime) {
                 if deployment_mode == Some(DeploymentMode::RioClient) {

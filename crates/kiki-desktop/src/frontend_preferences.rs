@@ -275,7 +275,7 @@ pub(crate) fn require_settings_window(window: &WebviewWindow) -> Result<(u32, u6
     let document = window.state::<crate::client_state::DocumentGate>();
     let identity = (revision.current(), document.settings_epoch()?);
     if window.label() != "main"
-        || !window.is_visible().unwrap_or(false)
+        || revision.window_visibility(window) != Some(true)
         || identity != (revision.current(), document.settings_epoch()?)
     {
         return Err("Settings is hidden");
