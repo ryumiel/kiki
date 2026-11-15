@@ -11,6 +11,7 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import App from "../App";
 import { SettingsView } from "../components/views/SettingsView";
+import type { SettingsAction } from "../contracts/SettingsAction";
 import type { SettingsPresentationVisibility } from "../contracts/SettingsPresentationVisibility";
 
 type VisibilityHandler = (event: {
@@ -275,4 +276,113 @@ it("retains the mounted Integration tab and opens a fresh view after native show
   const [, second] = callArgs("open_settings_session");
   expect(second.viewGeneration).toBeGreaterThan(first.viewGeneration);
   expect(callArgs("wait_settings_disconnect")).toEqual([]);
+});
+
+it.each([
+  false,
+  true,
+])("keeps Frontend save and checks the resource and revision of delayed detail (%s)", async (includeMatching) => {
+  replies(async () => ({
+    session_id: "frontend-ready",
+    temporary: "unsupported",
+  }));
+  const fallback = native.invoke.getMockImplementation();
+  let publishDetail!: (value: unknown) => void;
+  const resource = { resource: "runtime_environment" };
+  const commit = {
+    resource,
+    status: "committed",
+    revision: "saved",
+    application: "apply_failed",
+    error: null,
+    fields: [],
+  };
+  native.invoke.mockImplementation(
+    async (command: string, args: { action?: SettingsAction }) => {
+      if (command !== "settings_action") return fallback?.(command, args);
+      const action = args.action;
+      if (
+        action?.action === "read" &&
+        action.resource.resource === "runtime_environment"
+      ) {
+        return {
+          result: "read",
+          value: {
+            resource,
+            revision: "initial",
+            defaults: false,
+            document: {
+              kind: "runtime_environment",
+              value: { KIKI_RIO_PORT: "7202" },
+            },
+          },
+        };
+      }
+      if (action?.action === "application_state") {
+        if (action.revision === "saved") {
+          return new Promise((resolve) => {
+            publishDetail = resolve;
+          });
+        }
+        return { result: "application_state", value: [] };
+      }
+      if (action?.action === "update")
+        return { result: "commit", value: commit };
+      throw new Error("Resource unavailable in the editor fixture");
+    },
+  );
+
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  const input = await screen.findByLabelText("KIKI_RIO_PORT");
+  fireEvent.change(input, { target: { value: "7203" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save Environment" }));
+  expect(await screen.findByText("Saved. apply failed")).toBeVisible();
+  expect(callArgs("settings_action")).toContainEqual({
+    session: "frontend-ready",
+    action: { action: "application_state", resource, revision: "saved" },
+  });
+
+  const wrongField = {
+    key: "unrelated-field",
+    application: "restart_required",
+    applied_revision: null,
+  };
+  const detail = [
+    {
+      ...commit,
+      resource: { resource: "runtime_settings" },
+      fields: [wrongField],
+    },
+    { ...commit, revision: "older", fields: [wrongField] },
+  ];
+  const matching = {
+    ...commit,
+    fields: [
+      {
+        key: "KIKI_RIO_PORT",
+        application: "apply_failed",
+        applied_revision: null,
+      },
+      {
+        key: "KIKI_RIO_HOST",
+        application: "restart_required",
+        applied_revision: null,
+      },
+    ],
+  };
+  await act(async () =>
+    publishDetail({
+      result: "application_state",
+      value: includeMatching ? [...detail, matching] : detail,
+    }),
+  );
+  expect(screen.getByText("Saved. apply failed")).toBeVisible();
+  expect(screen.queryByText(/unrelated-field/)).toBeNull();
+  if (includeMatching) {
+    expect(screen.getByText("KIKI_RIO_PORT: apply failed")).toBeVisible();
+    expect(screen.getByText("KIKI_RIO_HOST: restart required")).toBeVisible();
+  } else {
+    expect(screen.queryByText("KIKI_RIO_PORT: apply failed")).toBeNull();
+  }
 });

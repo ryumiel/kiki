@@ -41,13 +41,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!settingsScrollTarget) return;
+    if (!settingsScrollTarget || !view?.adapter) return;
     const el = document.getElementById(`settings-${settingsScrollTarget}`);
-    if (el) {
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
-    }
+    if (!el) return;
+    el.scrollIntoView({ behavior: "smooth", block: "start" });
     setSettingsScrollTarget(null);
-  }, [settingsScrollTarget, setSettingsScrollTarget]);
+  }, [settingsScrollTarget, setSettingsScrollTarget, view?.adapter]);
 
   return (
     <div className="tab-content settings-view" ref={containerRef}>
