@@ -157,6 +157,37 @@ describe("native state observation", () => {
     await vi.advanceTimersByTimeAsync(0);
   });
 
+  it("keeps the cleanup timeout visible while Retry waits for unsubscribe", async () => {
+    const f = fixture();
+    const cleanup = deferred<void>();
+    const successor = deferred<ReturnType<typeof envelope>>();
+    f.transport.unsubscribe.mockReturnValueOnce(cleanup.promise);
+    f.transport.read
+      .mockRejectedValueOnce(new Error("Read failed"))
+      .mockReturnValueOnce(successor.promise);
+
+    f.observation.setEligible(true);
+    await vi.advanceTimersByTimeAsync(5_000);
+    const timeout = "Native state observation cleanup timed out";
+    expect(f.store.getState().unavailable).toBe(timeout);
+    expect(f.observation.canRetry()).toBe(true);
+    f.observation.retry();
+    expect(f.store.getState().unavailable).toBe(timeout);
+    expect(f.observation.canRetry()).toBe(false);
+    expect(f.transport.subscribe).toHaveBeenCalledTimes(1);
+
+    cleanup.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.transport.subscribe).toHaveBeenCalledTimes(2);
+    expect(f.store.getState().unavailable).toBeNull();
+    expect(f.observation.canRetry()).toBe(false);
+    successor.resolve(envelope(2));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.store.getState().envelope).toEqual(envelope(2));
+    f.observation.setEligible(false);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
   it("readmits an unavailable native subscription using its typed rejection", async () => {
     const f = fixture();
     f.transport.read.mockRejectedValueOnce(
