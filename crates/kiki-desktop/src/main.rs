@@ -670,6 +670,25 @@ fn close_rio_client(app: &AppHandle) {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn retire_frontend_for_exit<T>(
+    custody: &Mutex<Option<T>>,
+    started: &AtomicBool,
+    retire: impl FnOnce(&T) -> bool,
+) -> Option<T> {
+    if started.swap(true, Ordering::AcqRel) {
+        return None;
+    }
+    let guard = custody.lock().take().expect("primary Frontend custody");
+    if retire(&guard) {
+        return Some(guard);
+    }
+    *custody.lock() = Some(guard);
+    // A later Quit can join a worker that finished after the bounded wait.
+    started.store(false, Ordering::Release);
+    None
+}
+
 #[cfg(windows)]
 fn show_shutdown_status(app: &AppHandle, message: &str) {
     if let Some(tray) = app.tray_by_id("tray") {
@@ -1037,13 +1056,19 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
             #[cfg(target_os = "macos")]
             if role == ApplicationRole::Frontend {
                 api.prevent_exit();
-                if shutdown_started.swap(true, Ordering::AcqRel) {
-                    return;
-                }
-                let guard = frontend.lock().take().expect("primary Frontend custody");
-                guard.fence();
-                close_rio_client(app_handle);
-                if app_handle.state::<client::ClientState>().cleanup_complete() {
+                if let Some(guard) =
+                    retire_frontend_for_exit(&frontend, &shutdown_started, |guard| {
+                        guard.fence();
+                        close_rio_client(app_handle);
+                        let complete = app_handle.state::<client::ClientState>().cleanup_complete();
+                        if !complete {
+                            log::error!(
+                                "[shutdown] Frontend native cleanup unconfirmed; retry Quit"
+                            );
+                        }
+                        complete
+                    })
+                {
                     let app = app_handle.clone();
                     let exit_ready = exit_ready.clone();
                     app.state::<client_state::DocumentGate>().close();
@@ -1059,11 +1084,6 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
                             Err(error) => log::error!("[shutdown] {error}"),
                         }
                     });
-                } else {
-                    *frontend.lock() = Some(guard);
-                    // Release the request so a later Quit can join a finished worker.
-                    shutdown_started.store(false, Ordering::Release);
-                    log::error!("[shutdown] Frontend native cleanup unconfirmed; retry Quit");
                 }
                 return;
             }
@@ -1133,6 +1153,34 @@ mod tests {
             },
             display_name: format!("{} Button {}", device_name, button_code),
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn frontend_quit_retries_only_after_restoring_fenced_custody() {
+        let custody = Mutex::new(Some(std::cell::Cell::new(false)));
+        let started = AtomicBool::new(false);
+
+        let first = retire_frontend_for_exit(&custody, &started, |guard| {
+            guard.set(true);
+            assert!(custody.lock().is_none());
+            assert!(retire_frontend_for_exit(&custody, &started, |_| {
+                panic!("duplicate request entered while cleanup was active");
+            })
+            .is_none());
+            false
+        });
+        assert!(first.is_none());
+        assert!(custody.lock().as_ref().unwrap().get());
+        assert!(!started.load(Ordering::Acquire));
+
+        let finished = retire_frontend_for_exit(&custody, &started, |guard| {
+            assert!(guard.get());
+            true
+        });
+        assert!(finished.unwrap().get());
+        assert!(custody.lock().is_none());
+        assert!(started.load(Ordering::Acquire));
     }
 
     #[test]
