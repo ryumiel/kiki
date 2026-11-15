@@ -11,6 +11,47 @@ explicit simulated state/execution and does not qualify live devices or provider
 Use `npm run validate:macos-preparation` for aggregate offline preparation checks; the default
 `validate:local` continues to include native-feature tests that require a Vosk library.
 
+### macOS Frontend and Integration lifecycle
+
+Run this check from an active macOS login session with Xcode, the declared
+Node/npm versions, installed desktop dependencies, and materialized Git LFS
+assets. Leave the debug web port and the Frontend activation namespace free by
+closing any running Kiki Frontend and stopping the desktop dev server.
+
+```sh
+cargo build --locked -p kiki-desktop --no-default-features --bin kiki-frontend --bin kiki-integration
+mkdir -p .ephemeral
+node scripts/macos-product-lifecycle/run.mjs target/debug .ephemeral
+cargo test --locked -p kiki-api --test integration_admin_process
+cargo test --locked -p kiki-runtime application::settings_session::tests
+npm --prefix desktop test -- --run src/__tests__/SettingsPresentation.test.tsx
+npm run validate:macos-preparation
+```
+
+The driver launches the two debug products with a disposable target and serves
+a small probe to their WebViews. The probe invokes the products' Tauri commands.
+Frontend Settings uses the real Integration administration socket to read and
+commit a repair while Integration's HTTP bind is blocked. Integration starts
+flight only after an explicit restart. The driver checks that Frontend closes
+and reopens its settings attachment while Core stays available, and that
+Frontend Quit preserves Integration. Integration Quit removes the
+administration socket and releases the three Core listeners.
+
+The process receipts record both PIDs and their `KIKI_DATA_DIR` values. The
+independent-root control gives Frontend a second disposable root and checks
+that local target selection refuses. Successful local administration requires
+the same target root for both processes. Frontend preferences and Integration
+configuration have separate files and writers within that root. The driver
+removes the disposable roots and keeps per-process diagnostics in the requested
+output directory.
+
+The probe checks that production rejects temporary device operations. The
+Runtime suite injects temporary adapters to prove cancellation and cleanup,
+and the desktop suite checks presentation behavior for unsupported operations.
+Record the revision and platform with the run result. This macOS debug scenario
+does not qualify physical focus, live DCS or devices, Windows tray or OpenXR,
+or iOS Simulator and signed-device behavior.
+
 ## Platform qualification scope
 
 The accepted [CI platform decision](adr/ci-platform-ownership-and-merge-gates.md#platform-and-application-ownership)
