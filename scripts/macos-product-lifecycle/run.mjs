@@ -252,6 +252,14 @@ console.log(`Qualification logs: ${diagnostics}`);
 process.on("SIGINT", onInterrupt);
 process.on("SIGTERM", onInterrupt);
 try {
+  const activationSocket = join(
+    fixture,
+    "Library/Application Support/Kiki/FrontendActivation/v1/activation.sock",
+  );
+  assert(
+    Buffer.byteLength(activationSocket) < 104,
+    "Disposable HOME makes the Darwin Frontend activation socket path too long",
+  );
   const swift = spawnSync(
     "xcrun",
     [

@@ -31,8 +31,9 @@ npm run validate:macos-preparation
 The driver launches the two debug products with a disposable target and serves
 a small probe to their WebViews. The probe invokes the products' Tauri commands.
 Frontend Settings uses the real Integration administration socket to read and
-commit a repair while Integration's HTTP bind is blocked. Integration starts
-flight only after an explicit restart. The driver checks that Frontend closes
+commit a repair while Integration's HTTP bind is blocked. The driver checks
+that the repaired HTTP endpoint is unavailable, invokes explicit restart, and
+verifies that Core serves health. The driver checks that Frontend closes
 and reopens its settings attachment while Core stays available. It checks
 both ends of the closed Unix socket before reopening. Frontend Quit preserves
 Integration. Integration Quit removes the
@@ -45,7 +46,8 @@ the same target root for both processes. Frontend preferences and Integration
 configuration have separate files and writers within that root. The driver
 uses a disposable home for Frontend activation, disables joystick listening,
 and removes its roots while retaining per-process diagnostics in the requested
-output directory.
+output directory. Use a macOS test account with a short home path. The full
+activation socket path under the disposable home must fit in 103 UTF-8 bytes.
 
 The probe checks that production rejects temporary device operations. The
 Runtime suite injects temporary adapters to prove cancellation and cleanup,
