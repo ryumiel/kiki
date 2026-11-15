@@ -2,6 +2,7 @@
 use crate::{application::DesktopApplication, audio::AudioSource, wiring::RuntimeWiring};
 use crate::{
     event_bus::{RuntimeEvent, RuntimeEventBus},
+    runtime::TranscriptEvent,
     ux_events::UxEventSink,
 };
 use kiki_api::integration_admin::{AdminError, DomainReply, ProjectionOwner, Request};
@@ -23,7 +24,7 @@ pub(crate) struct Activity {
     dirty: watch::Sender<()>,
     actions: Mutex<VecDeque<Value>>,
     voice: Mutex<VecDeque<Value>>,
-    transcript: Mutex<VecDeque<Value>>,
+    transcript: Mutex<TranscriptProjection>,
 }
 
 struct Sink {
@@ -58,12 +59,120 @@ struct Bus {
 impl RuntimeEventBus for Bus {
     fn on_event(&self, event: RuntimeEvent<'_>) {
         if let RuntimeEvent::TranscriptEvent(entry) = &event {
-            if let Ok(value) = serde_json::to_value(entry) {
-                retain(&self.activity.transcript, &value);
-            }
+            self.activity.transcript.lock().record(entry);
         }
         self.activity.dirty.send_replace(());
         self.downstream.on_event(event);
+    }
+}
+
+const TRANSCRIPT_ENTRIES: usize = 24;
+const TRANSCRIPT_MESSAGE_BYTES: usize = 4096;
+const TRANSCRIPT_SPEAKER_BYTES: usize = 256;
+
+#[derive(Default, serde::Serialize)]
+#[serde(transparent)]
+struct TranscriptProjection(VecDeque<TranscriptMessage>);
+
+#[derive(serde::Serialize)]
+struct TranscriptMessage {
+    #[serde(flatten)]
+    entry: TranscriptEvent,
+    #[serde(skip)]
+    truncated: bool,
+    #[serde(skip)]
+    text_budget: usize,
+    #[serde(skip)]
+    encoded_text_bytes: usize,
+}
+
+impl TranscriptMessage {
+    fn append(&mut self, text: &str) {
+        if self.truncated {
+            return;
+        }
+        for ch in text.chars() {
+            let bytes = encoded_char_bytes(ch);
+            if self.encoded_text_bytes + bytes > self.text_budget {
+                while self.encoded_text_bytes + '…'.len_utf8() > self.text_budget {
+                    let removed = self
+                        .entry
+                        .text
+                        .pop()
+                        .expect("text exceeds remaining budget");
+                    self.encoded_text_bytes -= encoded_char_bytes(removed);
+                }
+                self.entry.text.push('…');
+                self.truncated = true;
+                break;
+            }
+            self.entry.text.push(ch);
+            self.encoded_text_bytes += bytes;
+        }
+    }
+}
+
+// Match serde_json's escaping so even control-heavy text stays within the
+// original per-entry wire budget.
+fn encoded_char_bytes(ch: char) -> usize {
+    match ch {
+        '"' | '\\' | '\u{8}' | '\u{c}' | '\n' | '\r' | '\t' => 2,
+        '\0'..='\u{1f}' => 6,
+        _ => ch.len_utf8(),
+    }
+}
+
+impl TranscriptProjection {
+    fn record(&mut self, event: &TranscriptEvent) {
+        if event
+            .speaker
+            .as_ref()
+            .is_some_and(|speaker| speaker.len() > TRANSCRIPT_SPEAKER_BYTES)
+        {
+            return;
+        }
+        let finalized = event.is_final == Some(true);
+        if !finalized && event.text.is_empty() {
+            return;
+        }
+        if let Some(message) = self.0.iter_mut().rev().find(|message| {
+            message.entry.speaker == event.speaker && message.entry.is_final != Some(true)
+        }) {
+            if finalized && !event.text.is_empty() {
+                message.entry.text.clear();
+                message.truncated = false;
+                message.encoded_text_bytes = 0;
+            }
+            message.append(&event.text);
+            message.entry.timestamp = event.timestamp;
+            message.entry.is_final = event.is_final;
+        } else if !event.text.is_empty() {
+            if self.0.len() == TRANSCRIPT_ENTRIES {
+                let oldest_final = self
+                    .0
+                    .iter()
+                    .position(|message| message.entry.is_final == Some(true));
+                self.0.remove(oldest_final.unwrap_or(0));
+            }
+            let speaker_bytes = serde_json::to_vec(&event.speaker)
+                .expect("speaker is serializable")
+                .len();
+            // Reserve the field names, quotes and maximum-width timestamp.
+            let text_budget = TRANSCRIPT_MESSAGE_BYTES - speaker_bytes - 96;
+            let mut message = TranscriptMessage {
+                entry: TranscriptEvent {
+                    text: String::new(),
+                    speaker: event.speaker.clone(),
+                    timestamp: event.timestamp,
+                    is_final: event.is_final,
+                },
+                truncated: false,
+                text_budget,
+                encoded_text_bytes: 0,
+            };
+            message.append(&event.text);
+            self.0.push_back(message);
+        }
     }
 }
 
@@ -201,7 +310,7 @@ async fn snapshot(wiring: &RuntimeWiring) -> Result<Value, AdminError> {
         "capabilities": capabilities,
         "actions": wiring.observation.actions.lock().clone(),
         "voice": wiring.observation.voice.lock().clone(),
-        "transcript": wiring.observation.transcript.lock().clone(),
+        "transcript": &*wiring.observation.transcript.lock(),
         "telemetry": unified,
     });
     let size = |value: &Value| serde_json::to_vec(value).map(|data| data.len());
@@ -404,6 +513,75 @@ fn history_reply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transcript_retains_opening_deltas_and_empty_final_as_one_message() {
+        use crate::{event_bus::LoggingEventBus, runtime::TranscriptEvent};
+        let activity = Arc::new(Activity::default());
+        let bus = Bus {
+            activity: activity.clone(),
+            downstream: Arc::new(LoggingEventBus),
+        };
+        let emit = |text: String, is_final, timestamp| {
+            bus.on_event(RuntimeEvent::TranscriptEvent(&TranscriptEvent {
+                text,
+                speaker: Some("Kiki".into()),
+                is_final: Some(is_final),
+                timestamp,
+            }));
+        };
+        for n in 0..40 {
+            emit(format!("{n} "), false, n);
+        }
+        let expected = (0..40).map(|n| format!("{n} ")).collect::<String>();
+        let snapshot = || serde_json::to_value(&*activity.transcript.lock()).unwrap();
+        assert_eq!(snapshot()[0]["text"], expected);
+        emit(String::new(), true, 40);
+        let final_entries = snapshot();
+        assert_eq!(final_entries.as_array().unwrap().len(), 1);
+        assert_eq!(final_entries[0]["text"], expected);
+        assert_eq!(final_entries[0]["is_final"], true);
+        assert_eq!(final_entries[0]["timestamp"], 40);
+    }
+
+    #[test]
+    fn transcript_eviction_keeps_pending_messages_and_caps_text_at_a_character_boundary() {
+        let mut transcript = TranscriptProjection::default();
+        let event = |speaker: &str, text: &str, finalized| TranscriptEvent {
+            text: text.into(),
+            speaker: Some(speaker.into()),
+            is_final: Some(finalized),
+            timestamp: 1,
+        };
+        transcript.record(&event("Kiki", "Opening ", false));
+        for n in 0..TRANSCRIPT_ENTRIES + 1 {
+            transcript.record(&event("Pilot", &format!("whole {n}"), true));
+        }
+        transcript.record(&event("Kiki", "delta", false));
+        assert_eq!(transcript.0.len(), TRANSCRIPT_ENTRIES);
+        assert_eq!(transcript.0[0].entry.text, "Opening delta");
+
+        let text = "飛".repeat(TRANSCRIPT_MESSAGE_BYTES);
+        transcript.record(&event("Kiki", &text, false));
+        transcript.record(&event("Kiki", "ignored suffix", false));
+        let capped = &transcript.0[0].entry.text;
+        assert!(capped.starts_with("Opening delta"));
+        assert!(capped.ends_with('…'));
+        assert!(capped.len() <= TRANSCRIPT_MESSAGE_BYTES);
+        transcript.record(&event("Kiki", "Canonical final", true));
+        assert_eq!(transcript.0[0].entry.text, "Canonical final");
+        transcript.record(&event(
+            "Pilot",
+            &"\0".repeat(TRANSCRIPT_MESSAGE_BYTES),
+            true,
+        ));
+        assert!(
+            serde_json::to_vec(transcript.0.back().unwrap())
+                .unwrap()
+                .len()
+                <= TRANSCRIPT_MESSAGE_BYTES
+        );
+    }
 
     #[test]
     fn correlates_only_persisted_actions_with_a_proven_terminal_identity() {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   type Activity,
   ensureDcsObservation,
@@ -6,10 +6,6 @@ import {
   useDcsObservation,
 } from "../core/dcsObservation";
 
-import {
-  type LogMessage,
-  updateTranscriptMessages,
-} from "../lib/transcript-dedup";
 import { CallabilityView } from "./views/CallabilityView";
 import { RadioPanel } from "./views/RadioPanelView";
 
@@ -60,14 +56,6 @@ export function DcsObservationView() {
   const actionHistory = useDcsObservation((store) => store.actionHistory);
   const [filter, setFilter] = useState("all");
   const [search, setSearch] = useState("");
-  const transcript = useMemo(
-    () =>
-      (state?.transcript ?? []).reduce<LogMessage[]>(
-        updateTranscriptMessages,
-        [],
-      ),
-    [state?.transcript],
-  );
   const actionIds = new Set((state?.actions ?? []).map(actionId));
   const activities = [
     ...(state?.voice ?? []),
@@ -79,7 +67,9 @@ export function DcsObservationView() {
   const match = (value: string) =>
     value.toLocaleLowerCase().includes(search.toLocaleLowerCase());
   const shownRadio = radio.filter((entry) => match(entry.data.text ?? ""));
-  const shownTranscript = transcript.filter((entry) => match(entry.text));
+  const shownTranscript = (state?.transcript ?? []).filter((entry) =>
+    match(entry.text),
+  );
   const shownActivities = activities.filter((entry) =>
     match(activityText(entry)),
   );
@@ -254,7 +244,7 @@ export function DcsObservationView() {
                     position,
                   ])}
                 >
-                  {entry.speaker} · {entry.text}
+                  {entry.speaker ?? "Unknown"} · {entry.text}
                 </p>
               ))}
             </>

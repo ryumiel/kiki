@@ -162,7 +162,7 @@ it("clears disconnected data and disregards retired callbacks and history", asyn
   ]);
 });
 
-it("preserves a transcript's partial text and distinguishes correlated action outcomes", async () => {
+it("displays assembled transcript text and distinguishes correlated action outcomes", async () => {
   const [emit] = mount();
   const stateMessage = state("runtime", "Parked");
   const actions = [
@@ -180,8 +180,7 @@ it("preserves a transcript's partial text and distinguishes correlated action ou
       state: {
         ...stateMessage.state,
         transcript: [
-          { speaker: "Kiki", text: "Received", timestamp: 1, is_final: false },
-          { speaker: "Kiki", text: "", timestamp: 2, is_final: true },
+          { speaker: "Kiki", text: "Received", timestamp: 2, is_final: true },
         ],
         voice: [
           {

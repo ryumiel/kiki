@@ -192,7 +192,9 @@ flight, comms, audio, process, PTT and callability data, plus bounded activity
 and raw telemetry. The initial domain exists when the runtime is unavailable.
 A replacement retires the old runtime identity. The owner coalesces existing
 runtime event notifications into complete observations and omits raw telemetry
-when it exceeds the observation budget.
+when it exceeds the observation budget. It assembles live transcript deltas by
+speaker before retaining whole entries. An empty final keeps the accumulated
+text. Oversize messages retain a bounded prefix with an ellipsis.
 
 The `history` operation accepts `radio`, `transcript` and `actions` as source
 selectors. Radio returns the latest retained page for the current mission
