@@ -23,11 +23,35 @@ use serde_json::{json, Value};
 
 #[derive(Default)]
 pub struct FrontendSettings {
-    views: Mutex<ViewGate<Attachment>>,
-    #[cfg(target_os = "macos")]
-    quitting: tokio::sync::watch::Sender<bool>,
+    views: Mutex<Views>,
     #[cfg(target_os = "macos")]
     retirement: std::sync::Arc<tokio::sync::watch::Sender<Retirement>>,
+}
+
+#[derive(Default)]
+struct Views {
+    gate: ViewGate<Attachment>,
+    #[cfg(target_os = "macos")]
+    pending: Option<PendingConnection>,
+    #[cfg(target_os = "macos")]
+    quitting: bool,
+}
+
+#[cfg(target_os = "macos")]
+struct PendingConnection {
+    generation: u32,
+    _cancel_on_drop: tokio::sync::oneshot::Sender<()>,
+}
+
+impl Views {
+    #[cfg(target_os = "macos")]
+    fn cancel_pending(&mut self, generation: Option<u32>) {
+        if self.pending.as_ref().is_some_and(|pending| {
+            generation.is_none_or(|generation| pending.generation == generation)
+        }) {
+            self.pending = None;
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -136,62 +160,68 @@ impl FrontendSettings {
         generation: u32,
         connect: impl std::future::Future<Output = Result<AdminClient, AdminError>>,
     ) -> Result<SettingsSession, SettingsSessionCode> {
-        let mut quitting = self.quitting.subscribe();
+        let (cancel_on_drop, cancelled) = tokio::sync::oneshot::channel();
         let (id, _work) = {
             let mut views = self.views.lock();
-            if *quitting.borrow() {
+            if views.quitting {
                 return Err(SettingsSessionCode::Unavailable);
             }
             let (id, previous) = views
+                .gate
                 .open(generation)
                 .ok_or(SettingsSessionCode::Unavailable)?;
+            views.pending = Some(PendingConnection {
+                generation,
+                _cancel_on_drop: cancel_on_drop,
+            });
             drop(previous);
             (id, Work::new(&self.retirement))
         };
-        let client = tokio::select! {
+        let attachment = tokio::select! {
             biased;
-            _ = quitting.wait_for(|stopped| *stopped) => return Err(SettingsSessionCode::Unavailable),
-            result = connect => result.map_err(|_| SettingsSessionCode::Unavailable)?,
+            _ = cancelled => Err(SettingsSessionCode::Unavailable),
+            result = async {
+                let client = connect.await.map_err(|_| SettingsSessionCode::Unavailable)?;
+                let connection = Connection {
+                    client,
+                    executor: tokio::runtime::Handle::current(),
+                    retirement: self.retirement.clone(),
+                };
+                let identity = connection.client.ready_identity().await
+                    .map_err(|_| SettingsSessionCode::Unavailable)?;
+                Ok(Attachment { connection, identity })
+            } => result,
         };
-        let connection = Connection {
-            client,
-            executor: tokio::runtime::Handle::current(),
-            retirement: self.retirement.clone(),
-        };
-        let identity = tokio::select! {
-            biased;
-            _ = quitting.wait_for(|stopped| *stopped) => return Err(SettingsSessionCode::Unavailable),
-            result = connection.client.ready_identity() => result.map_err(|_| SettingsSessionCode::Unavailable)?,
-        };
-        let attachment = Attachment {
-            connection,
-            identity,
-        };
-        self.views
-            .lock()
-            .publish(id, attachment)
+        let mut views = self.views.lock();
+        views.cancel_pending(Some(generation));
+        views
+            .gate
+            .publish(id, attachment?)
             .map_err(|_| SettingsSessionCode::Unavailable)?;
         Ok(SettingsSession::production(id))
     }
 
     pub fn retire_settings_view(&self, generation: Option<u32>) {
         let mut views = self.views.lock();
+        #[cfg(target_os = "macos")]
+        views.cancel_pending(generation);
         drop(match generation {
-            Some(generation) => views.retire(generation),
-            None => views.hide(),
+            Some(generation) => views.gate.retire(generation),
+            None => views.gate.hide(),
         });
     }
 
     pub fn close_settings_session(&self, id: Uuid) {
         let mut views = self.views.lock();
-        drop(views.close(id));
+        drop(views.gate.close(id));
     }
 
     #[cfg(target_os = "macos")]
     pub fn fence_quit(&self) {
         let mut views = self.views.lock();
-        self.quitting.send_replace(true);
-        drop(views.hide());
+        views.quitting = true;
+        views.cancel_pending(None);
+        drop(views.gate.hide());
     }
 
     /// Wait for local ownership only. Remote uncertainty remains an independent
@@ -227,6 +257,7 @@ impl FrontendSettings {
             let (client, identity) = self
                 .views
                 .lock()
+                .gate
                 .get(session)
                 .map(|attachment| {
                     (
@@ -236,7 +267,7 @@ impl FrontendSettings {
                 })
                 .ok_or_else(unavailable)?;
             let result = request(&client, &identity, action).await;
-            if self.views.lock().get(session).is_none() {
+            if self.views.lock().gate.get(session).is_none() {
                 return Err(unavailable());
             }
             result
@@ -254,6 +285,7 @@ impl FrontendSettings {
             let observation = self
                 .views
                 .lock()
+                .gate
                 .get(session)
                 .map(|attachment| attachment.connection.client.observation());
             if let Some(mut observation) = observation {
@@ -496,6 +528,45 @@ fn read_lease(value: Value) -> Result<SettingsLease, ConfigurationError> {
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn hiding_a_pending_view_cancels_its_connection_without_retiring_the_successor() {
+        let settings = std::sync::Arc::new(FrontendSettings::default());
+        let open = |generation| {
+            let settings = settings.clone();
+            let (started, waiting) = tokio::sync::oneshot::channel();
+            let task = tokio::spawn(async move {
+                settings
+                    .open_with(generation, async {
+                        started.send(()).unwrap();
+                        std::future::pending().await
+                    })
+                    .await
+            });
+            (task, waiting)
+        };
+        let (first, waiting) = open(1);
+        waiting.await.unwrap();
+        settings.retire_settings_view(None);
+        let (mut successor, waiting) = open(2);
+        waiting.await.unwrap();
+        settings.retire_settings_view(Some(1));
+
+        let deadline = std::time::Duration::from_secs(1);
+        assert!(matches!(
+            tokio::time::timeout(deadline, first).await,
+            Ok(Ok(Err(SettingsSessionCode::Unavailable)))
+        ));
+        assert!(tokio::time::timeout(deadline, &mut successor)
+            .await
+            .is_err());
+        settings.retire_settings_view(Some(2));
+        assert!(matches!(
+            tokio::time::timeout(deadline, successor).await,
+            Ok(Ok(Err(SettingsSessionCode::Unavailable)))
+        ));
+        assert_eq!(settings.retirement.borrow().pending, 0);
+    }
 
     #[tokio::test]
     async fn quit_fences_pending_connection_and_refuses_later_opens() {
