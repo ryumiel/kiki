@@ -263,8 +263,10 @@ function NativeConversation({
   visible: boolean;
   desktopFrontend: boolean;
 }) {
+  const iosClient = bootstrap.config_path === "ios-client-only";
+  // A visible iOS WebView can begin a new document without DOM focus.
   const [foreground, setForeground] = useState(
-    () => !document.hidden && document.hasFocus(),
+    () => !document.hidden && (iosClient || document.hasFocus()),
   );
   const eligible = visible && foreground;
   const connection = useSyncExternalStore(subscribeConnect, () => connectState);
@@ -277,18 +279,19 @@ function NativeConversation({
     let wasHidden = document.hidden;
     const visibility = () => {
       const hidden = document.hidden;
-      if (hidden || wasHidden) setForeground(!hidden);
+      if (iosClient || hidden || wasHidden) setForeground(!hidden);
       wasHidden = hidden;
     };
-    window.addEventListener("blur", blur);
+    if (!iosClient) window.addEventListener("blur", blur);
     window.addEventListener("focus", focus);
     document.addEventListener("visibilitychange", visibility);
+    if (iosClient) visibility();
     return () => {
       window.removeEventListener("blur", blur);
       window.removeEventListener("focus", focus);
       document.removeEventListener("visibilitychange", visibility);
     };
-  }, [visible]);
+  }, [iosClient, visible]);
   useEffect(() => {
     nativeStateObservation.setEligible(eligible);
     return () => nativeStateObservation.setEligible(false);
