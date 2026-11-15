@@ -46,7 +46,14 @@ type ToolOutcome = { success: boolean; outcome: string; reason?: string };
 type ScriptEvent = {
   event: string;
   op?: string;
+  callId?: string;
   synchronized?: boolean;
+  dispatch?: {
+    sent: boolean;
+    outcome: string;
+    reason: string;
+    bindingRetired: boolean;
+  } | null;
   result: ToolOutcome | null;
 };
 const resultOf = (event: ScriptEvent): ToolOutcome => {
@@ -370,14 +377,33 @@ async function scenario(name: string, expected?: string) {
     if (name === "ready") {
       mode = "delay";
       rio.send({ op: "tool", proposal: proposal("delayed") });
-      assert.equal(resultOf(await rio.wait("result")).outcome, "unknown");
-      await rio.wait("ack");
+      const delayed = await rio.wait(
+        "result",
+        (event) => event.callId === "delayed",
+      );
+      assert.equal(resultOf(delayed).outcome, "unknown");
+      assert.deepEqual(delayed.dispatch, {
+        sent: true,
+        outcome: "unknown",
+        reason: "TIMEOUT",
+        bindingRetired: false,
+      });
+      assert.equal((await rio.wait("ack")).synchronized, true);
       await delay(900);
       assert(!rio.events.some((event) => event.event === "result"));
       mode = "disconnect";
+      const beforeDisconnect = dispatches;
       rio.send({ op: "tool", proposal: proposal("lost") });
-      assert.equal(resultOf(await rio.wait("result")).outcome, "unknown");
-      await rio.wait("ack");
+      const lost = await rio.wait("result", (event) => event.callId === "lost");
+      assert.deepEqual(lost.dispatch, {
+        sent: true,
+        outcome: "unknown",
+        reason: "CORE_UNAVAILABLE",
+        bindingRetired: true,
+      });
+      assert.equal(lost.result, null);
+      assert.equal((await rio.wait("ack")).synchronized, false);
+      assert.equal(dispatches, beforeDisconnect + 1);
       mode = "normal";
       await delay(100);
       rio.send({ op: "reconnect" });

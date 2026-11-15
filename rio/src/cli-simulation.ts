@@ -1,10 +1,15 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createInterface } from "node:readline";
 import { CONTRACT_VERSION } from "./contracts/index";
 import { DeterministicProvider } from "./conversation/deterministic";
 import { qualifyMissionResult } from "./conversation/mission-query";
 import type { ProviderToolProposal } from "./conversation/provider";
 import { ConversationSession } from "./conversation/session";
-import { RioCoordinator } from "./coordinator/coordinator";
+import {
+  type InternalToolResponse,
+  RioCoordinator,
+} from "./coordinator/coordinator";
+import { playerMatches } from "./core/context";
 import { ContextQueryClient } from "./core/context-query";
 import { buildStateContextPrompt, CoreStateClient } from "./core/state-client";
 
@@ -28,18 +33,56 @@ for (const [value, scheme] of [
 const core = new RioCoordinator(controlUrl, { token, requestTimeoutMs: 500 });
 const state = new CoreStateClient(stateUrl, { token });
 let provider = new DeterministicProvider(true);
+type DispatchObservation = {
+  sent: boolean;
+  outcome: InternalToolResponse["outcome"];
+  reason: InternalToolResponse["blocked_reason"];
+  bindingRetired: boolean;
+};
+// The text command may leave its own async proposal in flight. Only a request
+// descended from this explicit tool command may write that command's receipt.
+const toolReceipt = new AsyncLocalStorage<{
+  dispatch: DispatchObservation | null;
+}>();
+const observedBinding = () =>
+  state.isSynchronized() ? state.getState().context?.binding : null;
 const output = (value: unknown) =>
   process.stdout.write(`${JSON.stringify(value)}\n`);
 const conversation = new ConversationSession(
   {
-    sendToolRequest: (intent, args, hooks) => {
+    sendToolRequest: async (intent, args, hooks) => {
       if (!state.isSynchronized())
-        return Promise.resolve({
+        return {
           version: CONTRACT_VERSION,
           executed: false,
           blocked_reason: "CORE_UNAVAILABLE" as const,
-        });
-      return core.sendToolRequest(intent, args, hooks);
+        };
+      const receipt = toolReceipt.getStore();
+      if (!receipt) return core.sendToolRequest(intent, args, hooks);
+
+      let sentTrace: string | undefined;
+      const binding = hooks?.expectedContext;
+      let bindingWasCurrent = false;
+      const response = await core.sendToolRequest(
+        intent,
+        args,
+        hooks && {
+          ...hooks,
+          onSent(traceId) {
+            sentTrace = traceId;
+            bindingWasCurrent = playerMatches(binding, observedBinding());
+            hooks.onSent(traceId);
+          },
+        },
+      );
+      receipt.dispatch = {
+        sent: sentTrace !== undefined && response.trace_id === sentTrace,
+        outcome: response.outcome,
+        reason: response.blocked_reason,
+        bindingRetired:
+          bindingWasCurrent && !playerMatches(binding, observedBinding()),
+      };
+      return response;
     },
   },
   {
@@ -56,7 +99,7 @@ const conversation = new ConversationSession(
       synchronized: state.isSynchronized(),
       capabilities: core.getCapabilityHints(),
     }),
-  () => (state.isSynchronized() ? state.getState().context?.binding : null),
+  observedBinding,
   {
     transport: new ContextQueryClient(stateUrl, token),
     snapshot: () =>
@@ -123,11 +166,15 @@ async function main() {
       // observations are captured before the provider can dispatch it.
       if (!conversation.press({ channel: null }) || !conversation.release())
         throw new Error("Simulation provider could not start a tool turn");
-      const result = await provider.propose(command.proposal);
+      const receipt = { dispatch: null };
+      const result = await toolReceipt.run(receipt, () =>
+        provider.propose(command.proposal),
+      );
       output({
         event: "result",
         callId: command.proposal.callId,
         result: result ? JSON.parse(result.output) : null,
+        dispatch: receipt.dispatch,
       });
     } else throw new Error(`Unknown op: ${command.op}`);
     output({
