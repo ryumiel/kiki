@@ -257,8 +257,8 @@ export function createNativeStateObservation(
   }
 
   function retry() {
-    if (!canRequestAttempt() || recovery?.queued) return;
-    if (recovery) {
+    if (!canRequestAttempt()) return;
+    if (recovery && !recovery.queued) {
       recovery.queued = true;
       // Keep the failure visible while the previous attempt owns cleanup.
       if (active) store.clear(recovery.message);
