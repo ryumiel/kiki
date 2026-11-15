@@ -1,24 +1,76 @@
 use crate::error::{DesktopCommandError, DesktopErrorCode};
 use crate::supervisor::ProcessStatus;
 use crate::RuntimeState;
-use tauri::{AppHandle, Manager};
+use std::sync::atomic::{AtomicU32, Ordering};
+use tauri::{AppHandle, Emitter, Manager};
+
+#[derive(Default)]
+pub(crate) struct PresentationRevision(AtomicU32);
+
+impl PresentationRevision {
+    pub(crate) fn current(&self) -> u32 {
+        self.0.load(Ordering::Acquire)
+    }
+}
 
 #[tauri::command]
 pub fn show_window(app: AppHandle) {
-    show_main_window(&app);
+    let target = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        show_main_window(&target);
+    });
 }
 
 pub(crate) fn show_main_window(app: &AppHandle) -> bool {
-    app.get_webview_window("main")
-        .is_some_and(|window| window.show().and_then(|()| window.set_focus()).is_ok())
+    set_main_visibility(app, true)
+        && app
+            .get_webview_window("main")
+            .is_some_and(|window| window.set_focus().is_ok())
 }
 
 #[tauri::command]
 pub fn hide_window(app: AppHandle) {
-    crate::frontend_preferences::retire_settings(&app);
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.hide();
+    let target = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        set_main_visibility(&target, false);
+    });
+}
+
+pub(crate) fn set_main_visibility(app: &AppHandle, visible: bool) -> bool {
+    let Some(window) = app.get_webview_window("main") else {
+        return false;
+    };
+    let previous = window.is_visible().ok();
+    let result = if visible {
+        let _ = window.unminimize();
+        window.show()
+    } else {
+        window.hide()
+    };
+    if result.is_err() {
+        return false;
     }
+    if !visible {
+        crate::settings::retire_active_view(app);
+    }
+    if previous != Some(visible) && window.is_visible().ok() == Some(visible) {
+        let revision = app.state::<PresentationRevision>().0.try_update(
+            Ordering::Release,
+            Ordering::Relaxed,
+            |value| value.checked_add(1),
+        );
+        if let Ok(previous) = revision {
+            let _ = window.emit_to(
+                "main",
+                "settings-presentation-visibility",
+                crate::settings::SettingsPresentationVisibility {
+                    visible,
+                    revision: previous + 1,
+                },
+            );
+        }
+    }
+    true
 }
 
 #[tauri::command]

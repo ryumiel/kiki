@@ -1,0 +1,365 @@
+#[cfg(target_os = "macos")]
+use crate::{
+    application::settings_session::{parse_id, SettingsLease},
+    configuration::{
+        ConfigurationApplication, ConfigurationCommit, ConfigurationResource,
+        ConfigurationSnapshot, CredentialStatus,
+    },
+};
+use crate::{
+    application::settings_session::{
+        unavailable, SettingsAction, SettingsOutcome, SettingsSession, SettingsSessionCode,
+        ViewGate,
+    },
+    configuration::ConfigurationError,
+};
+use kiki_core::paths::AppPaths;
+use parking_lot::Mutex;
+use uuid::Uuid;
+
+#[cfg(target_os = "macos")]
+use kiki_api::integration_admin::{AdminClient, AdminError, Identity, ObservationStatus};
+#[cfg(target_os = "macos")]
+use serde_json::{json, Value};
+
+#[derive(Default)]
+pub struct FrontendSettings {
+    views: Mutex<ViewGate<Attachment>>,
+}
+
+struct Attachment {
+    #[cfg(target_os = "macos")]
+    client: AdminClient,
+    #[cfg(target_os = "macos")]
+    identity: Identity,
+    #[cfg(target_os = "macos")]
+    executor: tokio::runtime::Handle,
+}
+
+impl Attachment {
+    fn retire(self) {
+        #[cfg(target_os = "macos")]
+        {
+            let retirement = self.client.close();
+            self.executor.spawn(async move {
+                if retirement.await.is_err() {
+                    log::warn!("Frontend Settings subscription retirement was unconfirmed");
+                }
+            });
+        }
+    }
+}
+
+impl FrontendSettings {
+    pub async fn open_frontend_settings(
+        &self,
+        paths: &AppPaths,
+        selected: Option<Uuid>,
+        generation: u32,
+    ) -> Result<SettingsSession, SettingsSessionCode> {
+        let id = {
+            let mut views = self.views.lock();
+            let (id, previous) = views
+                .open(generation)
+                .ok_or(SettingsSessionCode::Unavailable)?;
+            if let Some(previous) = previous {
+                previous.retire();
+            }
+            id
+        };
+        let attachment = connect(paths, selected).await?;
+        if let Err(late) = self.views.lock().publish(id, attachment) {
+            late.retire();
+            return Err(SettingsSessionCode::Unavailable);
+        }
+        Ok(SettingsSession::production(id))
+    }
+
+    pub fn retire_settings_view(&self, generation: Option<u32>) {
+        let mut views = self.views.lock();
+        let attachment = match generation {
+            Some(generation) => views.retire(generation),
+            None => views.hide(),
+        };
+        if let Some(attachment) = attachment {
+            attachment.retire();
+        }
+    }
+
+    pub fn close_settings_session(&self, id: Uuid) {
+        if let Some(attachment) = self.views.lock().close(id) {
+            attachment.retire();
+        }
+    }
+
+    pub async fn request(
+        &self,
+        session: Uuid,
+        action: SettingsAction,
+    ) -> Result<SettingsOutcome, ConfigurationError> {
+        #[cfg(target_os = "macos")]
+        {
+            let (client, identity) = self
+                .views
+                .lock()
+                .get(session)
+                .map(|attachment| (attachment.client.clone(), attachment.identity.clone()))
+                .ok_or_else(unavailable)?;
+            let result = request(&client, &identity, action).await;
+            if self.views.lock().get(session).is_none() {
+                return Err(unavailable());
+            }
+            result
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (session, action);
+            Err(unavailable())
+        }
+    }
+
+    pub async fn wait_for_disconnect(&self, session: Uuid) {
+        #[cfg(target_os = "macos")]
+        {
+            let observation = self
+                .views
+                .lock()
+                .get(session)
+                .map(|attachment| attachment.client.observation());
+            if let Some(mut observation) = observation {
+                let _ = observation
+                    .wait_for(|state| state.status == ObservationStatus::Unavailable)
+                    .await;
+                self.close_settings_session(session);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = session;
+    }
+}
+
+#[cfg(target_os = "macos")]
+async fn connect(
+    paths: &AppPaths,
+    selected: Option<Uuid>,
+) -> Result<Attachment, SettingsSessionCode> {
+    let client = super::administration::connect_settings(paths, selected)
+        .await
+        .map_err(|_| SettingsSessionCode::Unavailable)?;
+    match client.ready_identity().await {
+        Ok(identity) => Ok(Attachment {
+            client,
+            identity,
+            executor: tokio::runtime::Handle::current(),
+        }),
+        Err(_) => {
+            let _ = client.close().await;
+            Err(SettingsSessionCode::Unavailable)
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+async fn connect(_: &AppPaths, _: Option<Uuid>) -> Result<Attachment, SettingsSessionCode> {
+    Err(SettingsSessionCode::Unsupported)
+}
+
+#[cfg(target_os = "macos")]
+fn error(error: AdminError) -> ConfigurationError {
+    let code = match &error {
+        AdminError::OutcomeUnknown => "outcome_unknown",
+        AdminError::Rejected(code)
+            if matches!(
+                code.as_str(),
+                "unsupported"
+                    | "busy"
+                    | "stale_revision"
+                    | "invalid_request"
+                    | "persistence_failed"
+                    | "apply_failed"
+                    | "shutting_down"
+            ) =>
+        {
+            code
+        }
+        _ => "unavailable",
+    };
+    ConfigurationError { code: code.into() }
+}
+
+#[cfg(target_os = "macos")]
+async fn request(
+    client: &AdminClient,
+    identity: &Identity,
+    action: SettingsAction,
+) -> Result<SettingsOutcome, ConfigurationError> {
+    use SettingsAction as Action;
+    use SettingsOutcome as Outcome;
+    let submit = |op, payload| async move { client.request(op, payload).await.map_err(error) };
+    match action {
+        Action::Read { resource } => {
+            let reply = submit("settings_read", json!(resource)).await?;
+            if read_resource(&reply)? != resource {
+                return Err(unavailable());
+            }
+            let document = parse(json!({"kind":reply["resource"],"value":reply["document"]}))?;
+            Ok(Outcome::Read(ConfigurationSnapshot {
+                resource,
+                revision: parse(reply["revision"].clone())?,
+                document,
+                defaults: false,
+            }))
+        }
+        Action::Update { update } => {
+            let mut payload = json!(update.resource);
+            payload["expected_revision"] = json!(update.expected_revision);
+            payload["document"] = json!(update.document)["value"].clone();
+            let reply = submit("settings_update", payload).await?;
+            let result = &reply["results"][0];
+            let resource = read_resource(result)?;
+            if resource != update.resource
+                || reply["results"].as_array().is_none_or(|r| r.len() != 1)
+            {
+                return Err(unavailable());
+            }
+            Ok(Outcome::Commit(ConfigurationCommit {
+                resource,
+                status: parse(result["status"].clone())?,
+                revision: parse(result["revision"].clone())?,
+                application: parse(result["application"].clone())?,
+                error: result["error"]
+                    .as_str()
+                    .map(|code| ConfigurationError { code: code.into() }),
+                fields: Vec::new(),
+            }))
+        }
+        Action::ApplicationState { resource, revision } => {
+            let mut observation = client.observation();
+            let matching = |state: &kiki_api::integration_admin::Observation| -> Result<Vec<ConfigurationCommit>, ConfigurationError> {
+                if state.status != ObservationStatus::Current {
+                    return Err(unavailable());
+                }
+                let projection = state.projections.get("configuration_application")
+                    .filter(|projection| &projection.identity == identity).ok_or_else(unavailable)?;
+                let commits: Vec<ConfigurationCommit> = parse(projection.state["applications"].clone())?;
+                Ok(commits.into_iter().filter(|commit| {
+                    resource.as_ref().is_none_or(|resource| &commit.resource == resource)
+                        && revision.as_ref().is_none_or(|revision| commit.revision.as_ref() == Some(revision))
+                }).collect())
+            };
+            let update = async {
+                loop {
+                    let result = matching(&observation.borrow_and_update());
+                    if result
+                        .as_ref()
+                        .is_ok_and(|commits| revision.is_none() || !commits.is_empty())
+                    {
+                        return result;
+                    }
+                    if observation.borrow().status == ObservationStatus::Unavailable {
+                        return Err(unavailable());
+                    }
+                    observation.changed().await.map_err(|_| unavailable())?;
+                }
+            };
+            let commits =
+                match tokio::time::timeout(std::time::Duration::from_secs(2), update).await {
+                    Ok(result) => result?,
+                    Err(_) => matching(&observation.borrow())?,
+                };
+            Ok(Outcome::ApplicationState(commits))
+        }
+        Action::CredentialStatus { key } => {
+            let reply = submit("credential_status", json!({"key":key})).await?;
+            Ok(Outcome::CredentialStatus(credential(&key, reply)?))
+        }
+        Action::ReplaceCredential {
+            key,
+            expected_revision,
+            value,
+        } => {
+            let reply = submit(
+                "credential_replace",
+                json!({"key":key,"expected_revision":expected_revision,"value":value}),
+            )
+            .await?;
+            Ok(Outcome::Commit(credential_commit(&key, reply)?))
+        }
+        Action::RemoveCredential {
+            key,
+            expected_revision,
+        } => {
+            let reply = submit(
+                "credential_remove",
+                json!({"key":key,"expected_revision":expected_revision}),
+            )
+            .await?;
+            Ok(Outcome::Commit(credential_commit(&key, reply)?))
+        }
+        Action::Acquire { kind } => {
+            let reply = submit(
+                "lease_acquire",
+                json!({"kind":kind,"subscription_id":identity.subscription_id}),
+            )
+            .await?;
+            Ok(Outcome::Lease(read_lease(reply)?))
+        }
+        Action::Renew { lease_id } => {
+            parse_id(&lease_id)?;
+            let reply = submit("lease_renew", json!({"lease_id":lease_id})).await?;
+            Ok(Outcome::Lease(read_lease(reply)?))
+        }
+        Action::Release { lease_id } => {
+            parse_id(&lease_id)?;
+            submit("lease_release", json!({"lease_id":lease_id})).await?;
+            Ok(Outcome::Released)
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn parse<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, ConfigurationError> {
+    serde_json::from_value(value).map_err(|_| unavailable())
+}
+
+#[cfg(target_os = "macos")]
+fn read_resource(value: &Value) -> Result<ConfigurationResource, ConfigurationError> {
+    let mut resource = json!({"resource":value["resource"]});
+    if let Some(key) = value.get("resource_key") {
+        resource["resource_key"] = key.clone();
+    }
+    parse(resource)
+}
+
+#[cfg(target_os = "macos")]
+fn credential(key: &str, value: Value) -> Result<CredentialStatus, ConfigurationError> {
+    let mut status = value["status"].clone();
+    if status["key"] != key {
+        return Err(unavailable());
+    }
+    status["revision"] = value["revision"].clone();
+    parse(status)
+}
+
+#[cfg(target_os = "macos")]
+fn credential_commit(key: &str, value: Value) -> Result<ConfigurationCommit, ConfigurationError> {
+    let status = credential(key, value)?;
+    Ok(ConfigurationCommit {
+        resource: ConfigurationResource::RuntimeEnvironment,
+        status: "committed".into(),
+        revision: Some(status.revision),
+        application: ConfigurationApplication::RestartRequired,
+        error: None,
+        fields: Vec::new(),
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn read_lease(value: Value) -> Result<SettingsLease, ConfigurationError> {
+    parse(json!({
+        "lease_id":value["lease_id"],
+        "kind":value["kind"],
+        "remaining_ms":value["remaining_ms"],
+        "maximum_remaining_ms":value["maximum_remaining_ms"]
+    }))
+}

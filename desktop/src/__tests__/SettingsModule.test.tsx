@@ -15,7 +15,7 @@ import {
 import type { ConfigurationCommit } from "../contracts/ConfigurationCommit";
 import type { ConfigurationSnapshot } from "../contracts/ConfigurationSnapshot";
 import type { Settings } from "../contracts/Settings";
-import type { SettingsHostAdapter } from "../core/settingsHost";
+import type { SettingsOperations } from "../core/settingsHost";
 
 const zone = {
   enabled: true,
@@ -70,7 +70,7 @@ const defaults: Settings = {
 function fixture() {
   let settings = structuredClone(defaults),
     revision = 1;
-  const adapter: SettingsHostAdapter = {
+  const adapter: SettingsOperations = {
     read: vi.fn(async (resource) => {
       if (resource.resource === "runtime_settings")
         return {

@@ -223,6 +223,17 @@ cleanup. If cleanup cannot be confirmed within its bound, quarantine the resourc
 prevent reacquisition and expose failure. Owner failure retires lease identities;
 unconfirmed shutdown never supplies cleanup success.
 
+Desktop Integration Settings opens a local owner session. Desktop Frontend
+Settings opens an independent authenticated subscription to the selected
+Integration. A first-run Frontend can select the local Integration from a
+visible Settings presentation before it has a ready attachment. Selecting a
+different target closes the presentation and requires an explicit reopen.
+
+Window hide retires settings work even when the presentation stays mounted. A
+later show may open a fresh settings session for a presentation that is still
+open. Dismissal and disconnect retire only the affected session. Reopening
+reloads current settings and never repeats an interrupted edit or device action.
+
 Conflicting flight media returns busy. Temporary actions cannot suspend flight,
 start normal flight capture, synthesize flight PTT, or stop native Rio sessions.
 Cleanup releases only the lease's resources and never reverts applied VR settings.

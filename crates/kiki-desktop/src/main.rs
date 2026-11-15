@@ -224,11 +224,9 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 if let Some(window) = app.get_webview_window("main") {
                     let is_visible = window.is_visible().unwrap_or(false);
                     if is_visible {
-                        let _ = window.hide();
+                        commands::process::set_main_visibility(app, false);
                     } else {
-                        let _ = window.unminimize();
-                        let _ = window.show();
-                        let _ = window.set_focus();
+                        commands::process::show_main_window(app);
                     }
                 }
             }
@@ -786,8 +784,8 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
         if let tauri::WindowEvent::CloseRequested { api, .. } = event {
             if window.label() == "main" && window.try_state::<DesktopRuntime>().is_some() {
                 api.prevent_close();
-                if let Err(error) = window.hide() {
-                    log::warn!("[window] Failed to hide the Runtime window: {error}");
+                if !commands::process::set_main_visibility(window.app_handle(), false) {
+                    log::warn!("[window] Failed to hide the Runtime window");
                 }
             }
         }
@@ -795,6 +793,7 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
 
     let app = builder
         .manage(client_state::DocumentGate::default())
+        .manage(commands::process::PresentationRevision::default())
         .on_page_load(client_state::page_load)
         .on_window_event(client_state::window_event)
         .plugin(tauri_plugin_opener::init())
@@ -831,9 +830,10 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
                         ));
                     }
                 }
-                if let Some(window) = app.get_webview_window("main") {
-                    window.show()?;
-                    window.set_focus()?;
+                if app.get_webview_window("main").is_some()
+                    && !commands::process::show_main_window(app.handle())
+                {
+                    return Err(std::io::Error::other("Frontend window could not be shown").into());
                 }
                 #[cfg(target_os = "macos")]
                 if let Some(guard) = frontend_setup.lock().as_mut() {
@@ -885,10 +885,7 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
                 };
 
                 if !tray_functional {
-                    if let Some(window) = app.get_webview_window("main") {
-                        let _ = window.show();
-                        let _ = window.set_focus();
-                    }
+                    commands::process::show_main_window(app.handle());
                 }
             }
 
@@ -918,6 +915,11 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
                 frontend_preferences::open_frontend_settings,
                 frontend_preferences::close_frontend_settings,
                 frontend_preferences::select_local_integration_target,
+                settings::open_settings_session,
+                settings::retire_settings_view,
+                settings::close_settings_session,
+                settings::wait_settings_disconnect,
+                settings::settings_action,
                 settings::get_settings,
                 settings::configuration_read,
                 settings::configuration_update,
@@ -1052,6 +1054,7 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
         if exit_ready.load(Ordering::Acquire) {
             return;
         }
+        crate::settings::retire_active_view(app_handle);
         let Some(state) = app_handle.try_state::<DesktopRuntime>() else {
             #[cfg(target_os = "macos")]
             if role == ApplicationRole::Frontend {

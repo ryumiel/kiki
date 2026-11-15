@@ -345,7 +345,7 @@ describe("SettingsView — scroll-to behavior", () => {
     const { SettingsView } = await import("../components/views/SettingsView");
     useUiStore.setState({ settingsScrollTarget: "audio" });
 
-    render(<SettingsView onRioRestart={async () => {}} />);
+    render(<SettingsView active onRioRestart={async () => {}} />);
 
     await new Promise((r) => setTimeout(r, 50));
     expect(getSpy).toHaveBeenCalledWith("settings-audio");

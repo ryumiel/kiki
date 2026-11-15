@@ -871,7 +871,12 @@ pub fn command_allowed(command: &str, has_client: bool) -> bool {
         | "save_frontend_view"
         | "open_frontend_settings"
         | "close_frontend_settings"
-        | "select_local_integration_target" => has_client,
+        | "select_local_integration_target"
+        | "open_settings_session"
+        | "retire_settings_view"
+        | "close_settings_session"
+        | "wait_settings_disconnect"
+        | "settings_action" => has_client,
         _ => false,
     }
 }

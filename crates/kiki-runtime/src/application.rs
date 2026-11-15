@@ -3,6 +3,7 @@
 pub mod frontend_activation;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub mod integration;
+pub mod settings_session;
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub mod identity;
@@ -436,7 +437,10 @@ impl HeadlessApplication {
 }
 
 /// Owns configuration custody and supervises the desktop runtime.
-pub struct DesktopApplication(Application);
+pub struct DesktopApplication(
+    Application,
+    Option<Arc<settings_session::SettingsSessionOwner>>,
+);
 
 impl DesktopApplication {
     pub fn start(
@@ -445,27 +449,34 @@ impl DesktopApplication {
         sink: Arc<dyn UxEventSink>,
         bus: Arc<dyn RuntimeEventBus>,
     ) -> Self {
-        Self(Application::start(
-            configuration,
-            network,
-            Some(DesktopAdapters { sink, bus }),
-            false,
-        ))
+        Self(
+            Application::start(
+                configuration,
+                network,
+                Some(DesktopAdapters { sink, bus }),
+                false,
+            ),
+            None,
+        )
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     fn start_integration(
         configuration: Arc<ConfigurationOwner>,
+        settings: Arc<settings_session::SettingsSessionOwner>,
         network: NetworkConfig,
         sink: Arc<dyn UxEventSink>,
         bus: Arc<dyn RuntimeEventBus>,
     ) -> Self {
-        Self(Application::start(
-            configuration,
-            network,
-            Some(DesktopAdapters { sink, bus }),
-            true,
-        ))
+        Self(
+            Application::start(
+                configuration,
+                network,
+                Some(DesktopAdapters { sink, bus }),
+                true,
+            ),
+            Some(settings),
+        )
     }
 
     /// Begin a fresh attempt after confirmed retirement.
@@ -482,18 +493,21 @@ impl DesktopApplication {
     }
 
     pub fn quit(&self) -> QuitObservation {
+        if let Some(settings) = &self.1 {
+            settings.stop();
+        }
         self.0.quit()
     }
 
     /// Retire the current flight attempt before starting its replacement.
     pub async fn restart_runtime(&self) -> Result<(), RuntimeRestartError> {
-        let (previous, retirement) = {
+        let (previous, retirement) = self.retire_runtime(|| {
             let current = self.0.current.lock();
             if *self.0.generation.borrow() {
                 return Err(RuntimeRestartError::Quitting);
             }
-            (current.clone(), request_quit(&current, QUIT_WAIT))
-        };
+            Ok((current.clone(), request_quit(&current, QUIT_WAIT)))
+        })?;
         if retirement.wait().await != HeadlessRetirement::Complete {
             return Err(RuntimeRestartError::RetirementUnconfirmed);
         }
@@ -503,7 +517,15 @@ impl DesktopApplication {
     /// Close admission for the current runtime and begin its retirement.
     /// The application can restart after that retirement is confirmed.
     pub fn stop_runtime(&self) {
-        request_quit(&self.0.current.lock(), QUIT_WAIT);
+        self.retire_runtime(|| request_quit(&self.0.current.lock(), QUIT_WAIT));
+    }
+
+    fn retire_runtime<R>(&self, retire: impl FnOnce() -> R) -> R {
+        if let Some(settings) = &self.1 {
+            settings.retire_runtime(retire)
+        } else {
+            retire()
+        }
     }
 
     /// Subscribe to replacement attempts and application Quit. Each update
@@ -1195,7 +1217,7 @@ mod tests {
                 .unwrap();
                 assert!(response.starts_with("HTTP/1.1 200"));
                 if desktop {
-                    let application = DesktopApplication(application);
+                    let application = DesktopApplication(application, None);
                     application.stop_runtime();
                     assert!(!application.ready());
                     assert!(application.wiring().is_none());

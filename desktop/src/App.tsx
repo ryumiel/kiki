@@ -41,8 +41,10 @@ import "./App.css";
 function RuntimeApp({
   bootstrap,
   onBootstrap,
+  surfaceVisible,
 }: {
   bootstrap: BootstrapSnapshot;
+  surfaceVisible: boolean;
   onBootstrap: (next: BootstrapSnapshot) => void;
 }) {
   const { initialize: initConnection } = useConnectionStore();
@@ -133,6 +135,7 @@ function RuntimeApp({
       {activeTab === "settings" && (
         <ErrorBoundary viewName="Settings">
           <SettingsView
+            active={surfaceVisible}
             bootstrap={bootstrap}
             onBootstrap={onBootstrap}
             onRioRestart={async () => {
@@ -247,10 +250,12 @@ function NativeConversation({
   bootstrap,
   onBootstrap,
   visible,
+  desktopFrontend,
 }: {
   bootstrap: BootstrapSnapshot;
   onBootstrap: (next: BootstrapSnapshot) => void;
   visible: boolean;
+  desktopFrontend: boolean;
 }) {
   const [foreground, setForeground] = useState(
     () => !document.hidden && document.hasFocus(),
@@ -288,6 +293,7 @@ function NativeConversation({
       onBootstrap={onBootstrap}
       eligible={eligible}
       surfaceVisible={visible}
+      desktopFrontend={desktopFrontend}
       connection={connection}
       onConnect={connect}
       retryObservation={nativeStateObservation.retry}
@@ -373,6 +379,7 @@ function App() {
           bootstrap={bootstrap}
           onBootstrap={setBootstrap}
           visible={visible}
+          desktopFrontend={fixedFrontend}
         />
       )}
       unavailableSettings={
@@ -381,9 +388,15 @@ function App() {
         ) : undefined
       }
       runtimeTools={
-        clientMode ? undefined : (
-          <RuntimeApp bootstrap={bootstrap} onBootstrap={setBootstrap} />
-        )
+        clientMode
+          ? undefined
+          : (visible) => (
+              <RuntimeApp
+                bootstrap={bootstrap}
+                onBootstrap={setBootstrap}
+                surfaceVisible={visible}
+              />
+            )
       }
     />
   );

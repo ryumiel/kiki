@@ -41,6 +41,14 @@ excluded from domain documents. Configuration commit fields carry detailed nativ
 application state; the administration envelope's commit is its conservative
 summary, with detail carried in the configuration state projection.
 
+The [settings session types](../crates/kiki-runtime/src/application/settings_session.rs)
+own the opaque session, temporary lease, action and outcome shapes for the
+desktop settings bridge. [SettingsPresentationVisibility](../crates/kiki-desktop/src/settings.rs)
+owns the scoped main-window presentation event. The desktop ts-rs roots export
+both surfaces and their dependencies into `desktop/src/contracts/`. The
+[administration guide](../docs/ipc/integration-admin.md#temporary-resources-and-lifecycle)
+describes session admission and retirement.
+
 ### Consumer-facing data contracts
 
 [`frontend-activation.schema.json`](frontend-activation.schema.json) owns the

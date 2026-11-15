@@ -47,6 +47,9 @@ pub struct AdminClient {
     observation: watch::Receiver<Observation>,
     budget: Arc<tokio::sync::Semaphore>,
     attachment: Value,
+    ready: watch::Receiver<Option<Identity>>,
+    close_requested: watch::Sender<bool>,
+    close_result: watch::Receiver<Option<bool>>,
 }
 impl AdminClient {
     pub async fn connect(
@@ -102,10 +105,16 @@ impl AdminClient {
         };
         let (state, observation) = watch::channel(initial);
         let (commands, receiver) = mpsc::channel(limits.max_pending_requests);
+        let (ready, ready_observation) = watch::channel(None);
+        let (close_requested, close) = watch::channel(false);
+        let (finished, close_result) = watch::channel(None);
         let client = Self {
             commands,
             observation,
             attachment: hello,
+            ready: ready_observation,
+            close_requested,
+            close_result,
             budget: Arc::new(tokio::sync::Semaphore::new(limits.max_queued_bytes)),
         };
         let mut coordinator = Coordinator {
@@ -123,9 +132,21 @@ impl AdminClient {
             snapshot_id: None,
             limits,
             subscription_ready: false,
+            ready,
+            close,
         };
         tokio::spawn(async move {
-            let result = coordinator.run(Reader::start(reader, false), writer).await;
+            let mut reader = Reader::start(reader, false);
+            let result = coordinator.run(&mut reader, &mut writer).await;
+            coordinator.ready.send_replace(None);
+            let retired = if result.is_ok() && *coordinator.close.borrow() {
+                coordinator.unsubscribe(&mut reader, &mut writer).await
+            } else {
+                false
+            };
+            drop(writer);
+            drop(reader);
+            finished.send_replace(Some(retired));
             coordinator.observation.send_modify(|s| {
                 s.status = ObservationStatus::Unavailable;
                 s.last_error = result.as_ref().err().map(ToString::to_string);
@@ -150,8 +171,43 @@ impl AdminClient {
     pub fn observation(&self) -> watch::Receiver<Observation> {
         self.observation.clone()
     }
+    /// Wait for the exact identity confirmed by subscription admission.
+    pub async fn ready_identity(&self) -> Result<Identity, AdminError> {
+        let mut ready = self.ready.clone();
+        let identity = ready
+            .wait_for(Option::is_some)
+            .await
+            .map_err(|_| AdminError::Unavailable)?
+            .clone()
+            .ok_or(AdminError::Unavailable)?;
+        if *self.close_requested.borrow() {
+            return Err(AdminError::Unavailable);
+        }
+        Ok(identity)
+    }
+
+    /// Fence new requests immediately and confirm only subscription retirement.
+    pub fn close(&self) -> impl std::future::Future<Output = Result<(), AdminError>> + Send {
+        self.close_requested.send_replace(true);
+        let mut result = self.close_result.clone();
+        async move {
+            let confirmed = result
+                .wait_for(Option::is_some)
+                .await
+                .map_err(|_| AdminError::CleanupUnconfirmed)?;
+            if *confirmed == Some(true) {
+                Ok(())
+            } else {
+                Err(AdminError::CleanupUnconfirmed)
+            }
+        }
+    }
+
     /// One explicit submission only. Failure never triggers reconnect or replay.
     pub async fn request(&self, kind: &str, payload: Value) -> Result<Value, AdminError> {
+        if *self.close_requested.borrow() {
+            return Err(AdminError::Unavailable);
+        }
         if matches!(kind, "hello" | "subscribe" | "unsubscribe" | "snapshot") {
             return Err(AdminError::InvalidFrame);
         }
@@ -195,6 +251,8 @@ struct Coordinator {
     snapshot_id: Option<String>,
     limits: Limits,
     subscription_ready: bool,
+    ready: watch::Sender<Option<Identity>>,
+    close: watch::Receiver<bool>,
 }
 impl Coordinator {
     fn envelope(&self, kind: &str, id: &str, payload: Value) -> Value {
@@ -208,11 +266,11 @@ impl Coordinator {
     }
     async fn run<W: tokio::io::AsyncWrite + Unpin>(
         &mut self,
-        mut reader: Reader,
-        mut writer: W,
+        reader: &mut Reader,
+        writer: &mut W,
     ) -> Result<(), AdminError> {
         write_frame(
-            &mut writer,
+            writer,
             &self.envelope(
                 "subscribe",
                 "subscribe",
@@ -225,7 +283,13 @@ impl Coordinator {
         let subscription_deadline = Instant::now() + self.limits.request_timeout();
         let mut tick = tokio::time::interval(Duration::from_millis(25));
         loop {
+            if *self.close.borrow() {
+                return Ok(());
+            }
             tokio::select! {
+                _ = self.close.changed() => {
+                    return Ok(());
+                }
                 frame=reader.next()=>{
                     let frame = frame?;
                     match frame["type"].as_str().ok_or(AdminError::InvalidFrame)? {
@@ -239,6 +303,7 @@ impl Coordinator {
                                 return Err(AdminError::InvalidFrame);
                             }
                             self.subscription_ready = true;
+                            self.ready.send_replace(Some(identity));
                             self.refresh_at = Some(Instant::now());
                         }
                         "state_changed" => {
@@ -360,6 +425,10 @@ impl Coordinator {
                     let Some(command) = command else {
                         return Ok(());
                     };
+                    if *self.close.borrow() {
+                        let _ = command.reply.send(Err(AdminError::Unavailable));
+                        return Ok(());
+                    }
                     if self.pending.len() >= self.limits.max_pending_requests {
                         let _ = command.reply.send(Err(AdminError::Overflow));
                         continue;
@@ -381,7 +450,7 @@ impl Coordinator {
                             kind: command.kind,
                         },
                     );
-                    write_frame(&mut writer, &value, &self.limits, true).await?;
+                    write_frame(writer, &value, &self.limits, true).await?;
                 }
                 _=tick.tick()=>{
                     let now = Instant::now();
@@ -416,7 +485,7 @@ impl Coordinator {
                         self.snapshot_id = Some(id.clone());
                         self.refresh_at = Some(now + self.limits.request_timeout());
                         write_frame(
-                            &mut writer,
+                            writer,
                             &self.envelope(
                                 "snapshot",
                                 &id,
@@ -431,6 +500,36 @@ impl Coordinator {
             }
         }
     }
+    async fn unsubscribe<W: tokio::io::AsyncWrite + Unpin>(
+        &self,
+        reader: &mut Reader,
+        writer: &mut W,
+    ) -> bool {
+        let id = uuid::Uuid::new_v4().to_string();
+        let request = self.envelope(
+            "unsubscribe",
+            &id,
+            json!({"subscription_id":self.identity.subscription_id}),
+        );
+        let retirement = async {
+            write_frame(writer, &request, &self.limits, true).await?;
+            loop {
+                let reply = reader.next().await?;
+                if reply["request_id"] == id {
+                    return Ok::<_, AdminError>(
+                        self.matches(&reply)
+                            && reply["type"] == "ack"
+                            && reply["operation"] == "unsubscribe",
+                    );
+                }
+            }
+        };
+        matches!(
+            tokio::time::timeout(self.limits.request_timeout(), retirement).await,
+            Ok(Ok(true))
+        )
+    }
+
     fn apply(&mut self, p: Projection, snapshot: bool) -> Result<(), AdminError> {
         if p.identity != self.identity {
             return Ok(());

@@ -138,6 +138,43 @@ mod macos {
     }
 
     #[tokio::test]
+    async fn closing_a_ready_settings_subscription_leaves_other_observation_active() {
+        let mut peer = Peer::new("normal").await;
+        let observation = peer.client().await;
+        let settings = peer.client().await;
+        let observer_identity = observation.ready_identity().await.unwrap();
+        let settings_identity = settings.ready_identity().await.unwrap();
+        assert_eq!(settings_identity.target_id, observer_identity.target_id);
+        assert_eq!(settings_identity.instance_id, observer_identity.instance_id);
+        assert_ne!(
+            settings_identity.connection_id,
+            observer_identity.connection_id
+        );
+        assert_ne!(
+            settings_identity.subscription_id,
+            observer_identity.subscription_id
+        );
+
+        let closing = settings.close();
+        assert!(matches!(
+            settings.request("show", json!({})).await,
+            Err(AdminError::Unavailable)
+        ));
+        closing.await.unwrap();
+        settings.close().await.unwrap();
+        status(&settings, ObservationStatus::Unavailable).await;
+        observation.request("show", json!({})).await.unwrap();
+        count(&observation, 1).await;
+
+        peer.stop();
+        status(&observation, ObservationStatus::Unavailable).await;
+        assert!(matches!(
+            observation.close().await,
+            Err(AdminError::CleanupUnconfirmed)
+        ));
+    }
+
+    #[tokio::test]
     async fn actual_process_hydration_commands_history_and_delayed_replies() {
         let peer = Peer::new("delayed_reply").await;
         let client = peer.client().await;

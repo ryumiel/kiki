@@ -246,6 +246,22 @@ releases only leased resources; unconfirmed cleanup quarantines them. Applied VR
 settings and ordinary flight resources are independent. Current live-handle VR
 commands must not be assumed to implement isolated temporary preview.
 
+The desktop settings bridge registers each view generation before connecting.
+The Frontend resolves the selected target from native preferences and reads
+the committed identity in Runtime. It connects a dedicated admin client to
+the fixed protected endpoint and waits for the matching `subscription_ready`
+reply. `hello_reply` establishes attachment context. It conveys no live
+lease authority. The server dispatches leases with its admitted subscription
+identity. Unsubscribe confirms transport retirement, while the settings owner
+fences and cleans up device work separately.
+
+The main window emits `settings-presentation-visibility` after successful
+show or hide. A hide retires the native view before publication. React consumes
+the event with revisions and takes its initial visibility sample after
+subscribing. Each newly visible settings view gets a fresh generation. The
+local selection grant authorizes only explicit target selection and remains
+usable when the settings attachment is unavailable.
+
 Show observes/activates; window close hides; explicit user-initiated authorized
 Quit stops only Integration-owned resources. The
 [lifecycle requirements](../specs/application-roles-and-lifecycle.md#app-04--independent-lifetime)

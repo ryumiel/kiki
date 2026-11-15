@@ -17,7 +17,7 @@ export function FrontendShell({
 }: {
   native: NativeCapability;
   conversation: (visible: boolean) => ReactNode;
-  runtimeTools?: ReactNode;
+  runtimeTools?: (visible: boolean) => ReactNode;
   unavailableSettings?: ReactNode;
   initialView?: FrontendView;
   onViewChange?: (view: FrontendView) => Promise<void>;
@@ -93,7 +93,7 @@ export function FrontendShell({
       )}
       {runtimeTools && (
         <div className="frontend-surface" hidden={page !== "runtime"}>
-          {runtimeTools}
+          {runtimeTools(page === "runtime")}
         </div>
       )}
     </div>

@@ -1,0 +1,278 @@
+import "@testing-library/jest-dom/vitest";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import App from "../App";
+import { SettingsView } from "../components/views/SettingsView";
+import type { SettingsPresentationVisibility } from "../contracts/SettingsPresentationVisibility";
+
+type VisibilityHandler = (event: {
+  payload: SettingsPresentationVisibility;
+}) => void;
+const native = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  listening: undefined as VisibilityHandler | undefined,
+  visible: vi.fn(),
+  disconnect: undefined as (() => void) | undefined,
+}));
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: native.invoke }));
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({
+    listen: async (_event: string, listener: VisibilityHandler) => {
+      native.listening = listener;
+      return () => {
+        if (native.listening === listener) native.listening = undefined;
+      };
+    },
+    isVisible: native.visible,
+  }),
+}));
+vi.mock("../core/nativeStateObservation", () => {
+  const state = { envelope: null, paused: false, unavailable: null };
+  return {
+    nativeClientProjection: {
+      subscribe: () => () => {},
+      getState: () => state,
+    },
+    nativeStateObservation: { setEligible: vi.fn(), retry: vi.fn() },
+  };
+});
+vi.mock("../components/AudioStatusPanel", () => ({
+  AudioStatusPanel: () => null,
+}));
+vi.mock("@ionic/react", () => {
+  const Element = ({ children }: { children?: ReactNode }) => (
+    <div>{children}</div>
+  );
+  return {
+    setupIonicReact: () => {},
+    IonApp: Element,
+    IonBadge: Element,
+    IonButtons: Element,
+    IonContent: Element,
+    IonFooter: Element,
+    IonHeader: Element,
+    IonItem: Element,
+    IonList: Element,
+    IonPage: Element,
+    IonSelect: Element,
+    IonSelectOption: Element,
+    IonTitle: Element,
+    IonToolbar: Element,
+    IonButton: ({
+      children,
+      onClick,
+      disabled,
+    }: {
+      children?: ReactNode;
+      onClick?: () => void;
+      disabled?: boolean;
+    }) => (
+      <button type="button" onClick={onClick} disabled={disabled}>
+        {children}
+      </button>
+    ),
+    IonModal: ({
+      children,
+      isOpen,
+      onWillDismiss,
+      onDidDismiss,
+    }: {
+      children?: ReactNode;
+      isOpen: boolean;
+      onWillDismiss: () => void;
+      onDidDismiss: () => void;
+    }) =>
+      isOpen ? (
+        <div role="dialog" aria-label="Conversation settings">
+          {children}
+          <button
+            type="button"
+            onClick={() => {
+              onWillDismiss();
+              onDidDismiss();
+            }}
+          >
+            Dismiss modal
+          </button>
+        </div>
+      ) : (
+        <button type="button" onClick={onDidDismiss}>
+          Finish dismissal
+        </button>
+      ),
+  };
+});
+
+function replies(open: (generation: number) => Promise<unknown>) {
+  native.invoke.mockImplementation(
+    async (command: string, args: Record<string, unknown>) => {
+      switch (command) {
+        case "get_bootstrap":
+          return {
+            current_mode: "rio_client",
+            pending_restart_mode: null,
+            restart_required: false,
+            error: null,
+            config_path: "/test/config/frontend.json",
+          };
+        case "get_frontend_selection":
+          return { last_view: "native" };
+        case "open_frontend_settings":
+          return `grant-${args.viewGeneration}`;
+        case "select_local_integration_target":
+          return { selected: true, changed: true };
+        case "open_settings_session":
+          return open(Number(args.viewGeneration));
+        case "close_settings_session":
+        case "retire_settings_view":
+          return undefined;
+        case "wait_settings_disconnect":
+          return new Promise<void>((resolve) => {
+            native.disconnect = resolve;
+          });
+        case "settings_action":
+          throw new Error("Isolated editor read unavailable");
+        default:
+          throw new Error(`Unexpected native command ${command}`);
+      }
+    },
+  );
+}
+
+function callArgs(command: string) {
+  return native.invoke.mock.calls
+    .filter(([name]) => name === command)
+    .map(([, args]) => args);
+}
+
+function changeVisibility(visible: boolean, revision: number) {
+  act(() => native.listening?.({ payload: { visible, revision } }));
+}
+
+beforeEach(() => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  native.visible.mockResolvedValue(true);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  native.invoke.mockReset();
+  native.visible.mockReset();
+  native.disconnect = undefined;
+});
+
+it("retires an externally dismissed Frontend view before its ready session arrives", async () => {
+  let late!: (value: unknown) => void;
+  replies(
+    () =>
+      new Promise((resolve) => {
+        late = resolve;
+      }),
+  );
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  await waitFor(() =>
+    expect(callArgs("open_settings_session")).toHaveLength(1),
+  );
+  const [opening] = callArgs("open_settings_session");
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss modal" }));
+  await waitFor(() =>
+    expect(callArgs("retire_settings_view")).toContainEqual(opening),
+  );
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await act(async () => late({ session_id: "late", temporary: "unsupported" }));
+  expect(callArgs("close_settings_session")).toContainEqual({
+    session: "late",
+  });
+  expect(callArgs("settings_action")).toEqual([]);
+});
+
+it("keeps first target selection available on refusal and requires explicit reopen", async () => {
+  const open = vi
+    .fn()
+    .mockRejectedValueOnce("unavailable")
+    .mockResolvedValue({ session_id: "ready", temporary: "unsupported" });
+  replies(open);
+  render(<App />);
+  const settings = await screen.findByRole("button", {
+    name: "Settings",
+  });
+  fireEvent.click(settings);
+  await screen.findByText("Local Integration settings are unavailable.");
+  fireEvent.click(
+    screen.getByRole("button", { name: "Select local Integration" }),
+  );
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  fireEvent.click(
+    screen.getByRole("button", { name: "Finish dismissal", hidden: true }),
+  );
+  expect(open).toHaveBeenCalledTimes(1);
+  fireEvent.click(settings);
+  expect(
+    await screen.findByRole("button", { name: "Capture test" }),
+  ).toBeDisabled();
+  expect(open).toHaveBeenCalledTimes(2);
+});
+
+it("reopens the mounted modal on native show and retires only the disconnected generation", async () => {
+  replies(async (generation) => ({
+    session_id: `session-${generation}`,
+    temporary: "unsupported",
+  }));
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  await screen.findByRole("button", { name: "Capture test" });
+  const [first] = callArgs("open_settings_session");
+  changeVisibility(false, 2);
+  await waitFor(() =>
+    expect(callArgs("retire_settings_view")).toContainEqual(first),
+  );
+  expect(screen.getByRole("dialog")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Capture test" })).toBeNull();
+
+  changeVisibility(true, 3);
+  await screen.findByRole("button", { name: "Capture test" });
+  const [, second] = callArgs("open_settings_session");
+  expect(second.viewGeneration).toBeGreaterThan(first.viewGeneration);
+  changeVisibility(false, 2);
+  expect(screen.getByRole("button", { name: "Capture test" })).toBeDisabled();
+  await act(async () => native.disconnect?.());
+  expect(
+    await screen.findByText(/Local Integration disconnected/),
+  ).toBeVisible();
+  expect(callArgs("retire_settings_view")).toContainEqual(second);
+  expect(callArgs("open_settings_session")).toHaveLength(2);
+});
+
+it("retains the mounted Integration tab and opens a fresh view after native show", async () => {
+  replies(async (generation) => ({
+    session_id: `local-${generation}`,
+    temporary: "unsupported",
+  }));
+  render(<SettingsView active onRioRestart={async () => {}} />);
+  await screen.findByRole("button", { name: "Capture test" });
+  const [first] = callArgs("open_settings_session");
+  expect(callArgs("open_frontend_settings")).toEqual([]);
+  changeVisibility(false, 7);
+  expect(screen.getByRole("button", { name: "Restart runtime" })).toBeVisible();
+  await waitFor(() =>
+    expect(callArgs("retire_settings_view")).toContainEqual(first),
+  );
+  expect(screen.queryByRole("button", { name: "Capture test" })).toBeNull();
+  changeVisibility(true, 8);
+  await screen.findByRole("button", { name: "Capture test" });
+  const [, second] = callArgs("open_settings_session");
+  expect(second.viewGeneration).toBeGreaterThan(first.viewGeneration);
+  expect(callArgs("wait_settings_disconnect")).toEqual([]);
+});

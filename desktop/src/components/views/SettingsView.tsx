@@ -4,21 +4,24 @@ import {
   type BootstrapSnapshot,
   restartIntegrationRuntime,
 } from "../../core/deploymentApi";
-import { directSettingsHost } from "../../core/settingsHost";
+import { useSettingsSession } from "../../core/useSettingsSession";
 import { useUiStore } from "../../stores/uiStore";
 import { DeploymentSettings } from "../DeploymentSettings";
-import { SettingsModule } from "../settings/SettingsModule";
+import { IntegrationSettingsHost } from "../settings/SettingsModule";
 
 interface SettingsViewProps {
+  active: boolean;
   onRioRestart: () => Promise<void>;
   bootstrap?: BootstrapSnapshot;
   onBootstrap?: (next: BootstrapSnapshot) => void;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
+  active,
   bootstrap,
   onBootstrap,
 }) => {
+  const { view } = useSettingsSession(active);
   const settingsScrollTarget = useUiStore((s) => s.settingsScrollTarget);
   const setSettingsScrollTarget = useUiStore((s) => s.setSettingsScrollTarget);
   const [restartResult, setRestartResult] = useState<string | null>(null);
@@ -62,7 +65,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         Restart runtime
       </button>
       {restartResult && <p role="status">{restartResult}</p>}
-      <SettingsModule adapter={directSettingsHost} />
+      {view?.adapter && <IntegrationSettingsHost adapter={view.adapter} />}
+      {view?.error && <p role="status">{view.error}</p>}
     </div>
   );
 };

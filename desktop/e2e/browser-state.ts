@@ -5,7 +5,7 @@ export function installBrowserState() {
   const unexpected: string[] = [];
   Object.assign(window, { __KIKI_E2E_UNEXPECTED_COMMANDS__: unexpected });
   mockIPC(
-    (command) => {
+    (command, args) => {
       switch (command) {
         case "stop_ptt_listening":
           return undefined;
@@ -17,6 +17,26 @@ export function installBrowserState() {
             error: null,
             config_path: "browser-fixture/config/desktop-client.json",
           };
+        case "plugin:window|is_visible":
+          return true;
+        case "open_settings_session":
+          return {
+            session_id: "browser-settings",
+            temporary: "unsupported",
+          };
+        case "retire_settings_view":
+          return undefined;
+        case "settings_action": {
+          const action = (args as { action?: { action?: string } }).action
+            ?.action;
+          if (action === "read" || action === "credential_status") {
+            throw new Error(
+              "Browser fixture: settings unavailable while disconnected",
+            );
+          }
+          unexpected.push(`${command}:${action}`);
+          throw new Error("Unmodeled browser settings action");
+        }
         case "plugin:app|version":
           return "0.1.0";
         case "get_app_mode":

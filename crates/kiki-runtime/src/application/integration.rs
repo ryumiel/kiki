@@ -1,5 +1,11 @@
 //! Product admission, configuration repair, and flight lifetime for Integration.
-use super::{identity, DesktopApplication, HeadlessStartupError};
+use super::{
+    identity,
+    settings_session::{
+        SettingsAction, SettingsOutcome, SettingsSession, SettingsSessionCode, SettingsSessionOwner,
+    },
+    DesktopApplication, HeadlessStartupError,
+};
 use crate::{
     configuration::{ConfigurationDocument, ConfigurationOwner, ConfigurationResource},
     event_bus::RuntimeEventBus,
@@ -11,6 +17,8 @@ use uuid::Uuid;
 
 #[cfg(target_os = "macos")]
 mod administration;
+mod frontend_settings;
+pub use frontend_settings::FrontendSettings;
 
 pub fn local_target(paths: &AppPaths) -> Result<Uuid, identity::IdentityError> {
     Ok(identity::committed_identity(paths)?.target_id)
@@ -23,6 +31,7 @@ pub enum IntegrationAdmission {
 
 pub struct IntegrationHost {
     configuration: Arc<ConfigurationOwner>,
+    settings: Arc<SettingsSessionOwner>,
     #[cfg(target_os = "macos")]
     administration: administration::Administration,
 }
@@ -38,10 +47,12 @@ impl IntegrationHost {
         }
 
         let (configuration, identity) = ConfigurationOwner::open_integration(paths)?;
+        let settings = Arc::new(SettingsSessionOwner::default());
         #[cfg(target_os = "macos")]
         let administration = match administration::Administration::bind(
             paths,
             configuration.clone(),
+            settings.clone(),
             identity,
             show,
         ) {
@@ -59,6 +70,7 @@ impl IntegrationHost {
 
         Ok(IntegrationAdmission::Primary(Self {
             configuration,
+            settings,
             #[cfg(target_os = "macos")]
             administration,
         }))
@@ -71,12 +83,15 @@ impl IntegrationHost {
         bus: Arc<dyn RuntimeEventBus>,
     ) -> Result<Arc<DesktopApplication>, kiki_api::integration_admin::AdminError> {
         let start = || {
-            Arc::new(DesktopApplication::start_integration(
+            let application = Arc::new(DesktopApplication::start_integration(
                 self.configuration.clone(),
+                self.settings.clone(),
                 network,
                 sink,
                 bus,
-            ))
+            ));
+            self.settings.bind_application(&application);
+            application
         };
         #[cfg(target_os = "macos")]
         {
@@ -99,15 +114,47 @@ impl IntegrationHost {
         }
     }
 
+    pub fn open_settings_view(
+        &self,
+        view_generation: u32,
+    ) -> Result<SettingsSession, SettingsSessionCode> {
+        self.settings
+            .open_local(view_generation)
+            .map(SettingsSession::production)
+    }
+
+    pub async fn settings_request(
+        &self,
+        session: Uuid,
+        action: SettingsAction,
+    ) -> Result<SettingsOutcome, crate::configuration::ConfigurationError> {
+        self.settings
+            .local_request(session, &self.configuration, action)
+            .await
+    }
+
+    pub fn retire_settings_view(&self, view_generation: Option<u32>) {
+        self.settings.retire_local(view_generation);
+    }
+
+    pub fn close_settings_session(&self, session: Uuid) {
+        self.settings.close_local(session);
+    }
+
     /// Fence administration immediately and confirm owned task/socket retirement.
     pub async fn retire(&self) -> bool {
+        self.settings.stop();
         #[cfg(target_os = "macos")]
         {
-            self.administration.retire().await
+            let (transport, settings) = tokio::join!(
+                self.administration.retire(),
+                self.settings.wait_for_retirement()
+            );
+            transport && settings
         }
         #[cfg(not(target_os = "macos"))]
         {
-            true
+            self.settings.wait_for_retirement().await
         }
     }
 }
@@ -175,8 +222,12 @@ mod tests {
             .rand_bytes(5)
             .tempdir_in(home)
             .unwrap();
-        let root = directory.path().to_owned();
-        let paths = AppPaths {
+        let paths = paths_at(directory.path().to_owned());
+        (directory, paths)
+    }
+
+    fn paths_at(root: std::path::PathBuf) -> AppPaths {
+        AppPaths {
             config: root.join("config"),
             logs: root.join("logs"),
             dcs_backups: root.join("dcs-backups"),
@@ -185,8 +236,7 @@ mod tests {
             sessions: root.join("sessions"),
             mode: AppMode::Custom(root.clone()),
             root,
-        };
-        (directory, paths)
+        }
     }
 
     async fn admit(paths: &AppPaths) -> IntegrationHost {
@@ -198,6 +248,191 @@ mod tests {
             panic!("expected a primary")
         };
         host
+    }
+
+    #[tokio::test]
+    async fn joined_settings_peer() {
+        let Some(root) = std::env::var_os("KIKI_SETTINGS_JOINED_TEST_ROOT") else {
+            return;
+        };
+        let paths = paths_at(root.into());
+        assert!(paths.root.join("joined-fixture").is_file());
+        let host = admit(&paths).await;
+        host.configuration
+            .set_application_handler(Arc::new(|_, _, fields| {
+                fields
+                    .iter()
+                    .map(|key| FieldApplication {
+                        applied_revision: None,
+                        key: key.clone(),
+                        application: if key == "audio.rio_volume" {
+                            ConfigurationApplication::ApplyFailed
+                        } else {
+                            ConfigurationApplication::RestartRequired
+                        },
+                    })
+                    .collect()
+            }));
+        fs::write(paths.root.join("joined-ready"), []).unwrap();
+        tokio::task::spawn_blocking(|| std::io::Read::read_exact(&mut std::io::stdin(), &mut [0]))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(host.retire().await);
+    }
+
+    #[tokio::test]
+    async fn frontend_settings_consume_revision_detail_on_a_joined_product_peer() {
+        use crate::application::settings_session::TemporarySettingsKind;
+        use crate::configuration::ConfigurationUpdate;
+        use std::process::Stdio;
+        use tokio::io::AsyncWriteExt;
+
+        let (_directory, paths) = fixture();
+        fs::write(paths.root.join("joined-fixture"), []).unwrap();
+        let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "application::integration::tests::joined_settings_peer",
+            ])
+            .env("KIKI_SETTINGS_JOINED_TEST_ROOT", &paths.root)
+            .stdin(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        assert_ne!(child.id(), Some(std::process::id()));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !paths.root.join("joined-ready").exists() {
+                assert!(
+                    child.try_wait().unwrap().is_none(),
+                    "Integration peer exited early"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let frontend = FrontendSettings::default();
+        let target = local_target(&paths).unwrap();
+        assert!(frontend
+            .open_frontend_settings(&paths, None, 1)
+            .await
+            .is_err());
+        assert!(frontend
+            .open_frontend_settings(&paths, Some(Uuid::new_v4()), 2)
+            .await
+            .is_err());
+        let view = frontend
+            .open_frontend_settings(&paths, Some(target), 3)
+            .await
+            .unwrap();
+        let session = Uuid::parse_str(&view.session_id).unwrap();
+        let resource = ConfigurationResource::RuntimeSettings;
+        let observer = attach(&paths, None).await.unwrap();
+
+        let SettingsOutcome::Read(snapshot) = frontend
+            .request(
+                session,
+                SettingsAction::Read {
+                    resource: resource.clone(),
+                },
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected a typed settings read");
+        };
+        let ConfigurationDocument::RuntimeSettings(mut settings) = snapshot.document else {
+            panic!("expected runtime settings");
+        };
+        settings.audio.rio_volume = 0.7;
+        settings.dcs.auto_detect = false;
+        let SettingsOutcome::Commit(saved) = frontend
+            .request(
+                session,
+                SettingsAction::Update {
+                    update: ConfigurationUpdate {
+                        resource: resource.clone(),
+                        expected_revision: snapshot.revision,
+                        document: ConfigurationDocument::RuntimeSettings(settings),
+                    },
+                },
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected a typed settings commit");
+        };
+        assert_eq!(saved.status, "committed");
+        let SettingsOutcome::ApplicationState(detail) = frontend
+            .request(
+                session,
+                SettingsAction::ApplicationState {
+                    resource: Some(resource.clone()),
+                    revision: saved.revision.clone(),
+                },
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("expected revision-bound detail");
+        };
+        assert_eq!(detail.len(), 1);
+        assert_eq!(detail[0].revision, saved.revision);
+        for expected in [
+            ConfigurationApplication::ApplyFailed,
+            ConfigurationApplication::RestartRequired,
+        ] {
+            assert!(detail[0]
+                .fields
+                .iter()
+                .any(|field| field.application == expected));
+        }
+        let unsupported = frontend
+            .request(
+                session,
+                SettingsAction::Acquire {
+                    kind: TemporarySettingsKind::CaptureTest,
+                },
+            )
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(unsupported.code, "unsupported");
+        frontend.retire_settings_view(Some(3));
+        assert!(frontend
+            .request(
+                session,
+                SettingsAction::Read {
+                    resource: resource.clone()
+                }
+            )
+            .await
+            .is_err());
+        assert!(observer
+            .request("settings_read", json!({"resource":"runtime_settings"}))
+            .await
+            .is_ok());
+
+        let reopened = frontend
+            .open_frontend_settings(&paths, Some(target), 4)
+            .await
+            .unwrap();
+        assert_ne!(reopened.session_id, view.session_id);
+        frontend.close_settings_session(session);
+        assert!(frontend
+            .request(
+                Uuid::parse_str(&reopened.session_id).unwrap(),
+                SettingsAction::Read { resource }
+            )
+            .await
+            .is_ok());
+        child.stdin.take().unwrap().write_all(&[0]).await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_secs(5), child.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -411,16 +646,19 @@ mod tests {
                 flight.await.unwrap_err().is_cancelled()
             },
         );
-        let application = Arc::new(DesktopApplication(Application {
-            current: parking_lot::Mutex::new(previous.clone()),
-            generation: tokio::sync::watch::channel(false).0,
-            executor: tokio::runtime::Handle::current(),
-            configuration: host.configuration.clone(),
-            network: NetworkConfig::default(),
-            desktop: None,
-            integration: true,
-            rio_custody: Arc::new(std::sync::OnceLock::new()),
-        }));
+        let application = Arc::new(DesktopApplication(
+            Application {
+                current: parking_lot::Mutex::new(previous.clone()),
+                generation: tokio::sync::watch::channel(false).0,
+                executor: tokio::runtime::Handle::current(),
+                configuration: host.configuration.clone(),
+                network: NetworkConfig::default(),
+                desktop: None,
+                integration: true,
+                rio_custody: Arc::new(std::sync::OnceLock::new()),
+            },
+            Some(host.settings.clone()),
+        ));
         assert!(matches!(
             application.startup().await,
             HeadlessStartup::Ready
