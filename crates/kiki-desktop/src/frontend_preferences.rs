@@ -28,6 +28,7 @@ struct Selection {
     settings_session: Option<Uuid>,
     settings_generation: u32,
     retired_through: u32,
+    quitting: bool,
 }
 
 impl Selection {
@@ -64,6 +65,7 @@ impl FrontendPreferences {
                 settings_session: None,
                 settings_generation: 0,
                 retired_through: 0,
+                quitting: false,
             });
         let initial = Self::initial_devices(preferences);
         (
@@ -145,7 +147,9 @@ impl FrontendPreferences {
 
     fn open_settings(&self, generation: u32) -> Result<Uuid, &'static str> {
         let mut current = self.current.lock();
-        if generation <= current.settings_generation.max(current.retired_through) {
+        if current.quitting
+            || generation <= current.settings_generation.max(current.retired_through)
+        {
             return Err("Frontend Settings presentation has retired");
         }
         self.retire_selection(&mut current);
@@ -171,6 +175,14 @@ impl FrontendPreferences {
             }
         }
         self.retire_selection(&mut current);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn fence_settings_for_quit(&self) {
+        let mut current = self.current.lock();
+        current.quitting = true;
+        current.settings_session = None;
+        self.settings.fence_quit();
     }
 
     fn close_settings(&self, session: Uuid) {
@@ -236,6 +248,7 @@ impl FrontendPreferences {
             settings_session: current.settings_session,
             settings_generation: current.settings_generation,
             retired_through: current.retired_through,
+            quitting: current.quitting,
         };
         Ok(SelectionResult {
             selected: true,

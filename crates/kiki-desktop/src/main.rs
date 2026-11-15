@@ -1048,7 +1048,7 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
             context
         })?;
 
-    let shutdown_started = AtomicBool::new(false);
+    let shutdown_started = Arc::new(AtomicBool::new(false));
     let exit_ready = Arc::new(AtomicBool::new(false));
     app.run(move |app_handle, event| {
         if matches!(event, RunEvent::Exit) && !shutdown_started.swap(true, Ordering::AcqRel) {
@@ -1060,11 +1060,13 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
         if exit_ready.load(Ordering::Acquire) {
             return;
         }
-        crate::settings::retire_active_view(app_handle);
         let Some(state) = app_handle.try_state::<DesktopRuntime>() else {
             #[cfg(target_os = "macos")]
             if role == ApplicationRole::Frontend {
                 api.prevent_exit();
+                let preferences = app_handle.state::<frontend_preferences::FrontendPreferences>();
+                preferences.fence_settings_for_quit();
+                let settings = preferences.settings.clone();
                 if let Some(guard) =
                     retire_frontend_for_exit(&frontend, &shutdown_started, |guard| {
                         guard.fence();
@@ -1080,11 +1082,19 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
                 {
                     let app = app_handle.clone();
                     let exit_ready = exit_ready.clone();
+                    let shutdown_started = shutdown_started.clone();
+                    let frontend = frontend.clone();
                     app.state::<client_state::DocumentGate>().close();
                     tauri::async_runtime::spawn(async move {
                         app.state::<client::ClientState>()
                             .retire_stale(app.state::<client_state::DocumentGate>().inner())
                             .await;
+                        if !settings.wait_for_local_retirement().await {
+                            log::error!("[shutdown] Frontend Settings local cleanup unconfirmed; retry Quit");
+                            *frontend.lock() = Some(guard);
+                            shutdown_started.store(false, Ordering::Release);
+                            return;
+                        }
                         match guard.finish().await {
                             Ok(()) => {
                                 exit_ready.store(true, Ordering::Release);
@@ -1106,6 +1116,7 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
             return;
         }
 
+        crate::settings::retire_active_view(app_handle);
         let quit = state.application.quit();
         state.commands.lock().take();
         close_rio_client(app_handle);

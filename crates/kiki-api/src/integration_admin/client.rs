@@ -145,8 +145,7 @@ impl AdminClient {
                 false
             };
             drop(writer);
-            drop(reader);
-            finished.send_replace(Some(retired));
+            reader.stop().await;
             coordinator.observation.send_modify(|s| {
                 s.status = ObservationStatus::Unavailable;
                 s.last_error = result.as_ref().err().map(ToString::to_string);
@@ -161,6 +160,7 @@ impl AdminClient {
             if let Err(error) = result {
                 log::debug!("Integration administration attachment retired: {error}");
             }
+            finished.send_replace(Some(retired));
         });
         Ok(client)
     }
@@ -188,19 +188,22 @@ impl AdminClient {
 
     /// Fence new requests immediately and confirm only subscription retirement.
     pub fn close(&self) -> impl std::future::Future<Output = Result<(), AdminError>> + Send {
-        self.close_requested.send_replace(true);
-        let mut result = self.close_result.clone();
+        let retirement = self.begin_retirement();
         async move {
-            let confirmed = result
-                .wait_for(Option::is_some)
-                .await
-                .map_err(|_| AdminError::CleanupUnconfirmed)?;
-            if *confirmed == Some(true) {
+            if retirement.await == Some(true) {
                 Ok(())
             } else {
                 Err(AdminError::CleanupUnconfirmed)
             }
         }
+    }
+
+    /// A receipt follows local socket and reader shutdown. Its value describes
+    /// unsubscribe confirmation only. No receipt means local retirement is unproven.
+    pub fn begin_retirement(&self) -> impl std::future::Future<Output = Option<bool>> + Send {
+        self.close_requested.send_replace(true);
+        let mut result = self.close_result.clone();
+        async move { *result.wait_for(Option::is_some).await.ok()? }
     }
 
     /// One explicit submission only. Failure never triggers reconnect or replay.

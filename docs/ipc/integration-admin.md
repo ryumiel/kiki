@@ -255,7 +255,9 @@ lease authority. The server dispatches leases with the admitted subscription
 identity and a distinct internal admission ID. Each admission gets a fresh ID
 even when the peer reuses a subscription name. Unsubscribe confirms transport
 retirement, while the settings owner
-fences and cleans up device work separately.
+fences and cleans up device work separately. Frontend Quit fences new
+opens and joins bounded local transport retirement. An unconfirmed remote
+unsubscribe remains a distinct result when local ownership has ended.
 
 The main window emits `settings-presentation-visibility` after successful
 show or hide. On macOS, AppKit application hide and unhide feed the same

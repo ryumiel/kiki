@@ -162,12 +162,14 @@ mod macos {
         ));
         closing.await.unwrap();
         settings.close().await.unwrap();
+        assert_eq!(settings.begin_retirement().await, Some(true));
         status(&settings, ObservationStatus::Unavailable).await;
         observation.request("show", json!({})).await.unwrap();
         count(&observation, 1).await;
 
         peer.stop();
         status(&observation, ObservationStatus::Unavailable).await;
+        assert_eq!(observation.begin_retirement().await, Some(false));
         assert!(matches!(
             observation.close().await,
             Err(AdminError::CleanupUnconfirmed)

@@ -496,6 +496,12 @@ mod tests {
             .unwrap()
             .unwrap()
             .success());
+        frontend.fence_quit();
+        assert!(frontend.wait_for_local_retirement().await);
+        assert!(frontend
+            .open_frontend_settings(&paths, Some(target), 5)
+            .await
+            .is_err());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
