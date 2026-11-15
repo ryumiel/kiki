@@ -944,6 +944,38 @@ mod lease_tests {
     }
 
     #[tokio::test]
+    async fn hide_retires_the_isolated_binding_listener_without_touching_flight_ptt() {
+        let listener = Arc::new(Probe::default());
+        use crate::ptt::handler::{PttHandler, PttTxSlot};
+        let flight_ptt = PttHandler::new();
+        flight_ptt.simulate_press(PttTxSlot::TX1).unwrap();
+        let owner = Arc::new(SettingsSessionOwner {
+            prepare: Box::new({
+                let listener = listener.clone();
+                move |kind| {
+                    assert_eq!(kind, TemporarySettingsKind::BindingListen);
+                    Ok(Box::new(Device(listener.clone())))
+                }
+            }),
+            ..SettingsSessionOwner::default()
+        });
+        let scope = SessionScope::Local(owner.open_local(1).unwrap());
+        listener.proceed.notify_one();
+        let lease = owner
+            .acquire(scope.clone(), TemporarySettingsKind::BindingListen)
+            .await
+            .unwrap();
+        assert_eq!(listener.started.load(Ordering::SeqCst), 1);
+        owner.retire_local(Some(1));
+        assert!(owner
+            .renew(&scope, Uuid::parse_str(&lease.lease_id).unwrap())
+            .is_err());
+        cleaned(&listener, 1).await;
+        assert_eq!(flight_ptt.active_channel(), Some(PttTxSlot::TX1));
+        assert!(flight_ptt.is_pressed());
+    }
+
+    #[tokio::test]
     async fn production_has_no_temporary_device_adapters() {
         let owner = Arc::new(SettingsSessionOwner::default());
         let session = SessionScope::Local(owner.open_local(1).unwrap());

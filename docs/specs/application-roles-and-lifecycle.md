@@ -230,7 +230,9 @@ Desktop Integration Settings opens a local owner session. Desktop Frontend
 Settings opens an independent authenticated subscription to the selected
 Integration. A first-run Frontend can select the local Integration from a
 visible Settings presentation before it has a ready attachment. Selecting a
-different target closes the presentation and requires an explicit reopen.
+different target closes the presentation and requires an explicit reopen. A
+presentation awaiting the selection result cannot reopen automatically on
+show. An uncertain result also requires an explicit reopen.
 
 Window hide retires settings work even when the presentation stays mounted. A
 later show may open a fresh settings session for a presentation that is still

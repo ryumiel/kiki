@@ -115,10 +115,19 @@ export function ClientView({
   const settingsOpening = useRef<number | null>(null);
   const modalGeneration = useRef(0);
   const [selection, setSelection] = useState<string | null>(null);
-  const { view, retire } = useSettingsSession(
+  const selectionInFlight = useRef<number | null>(null);
+  const openingSuspended = useCallback(
+    () =>
+      settings === null ||
+      settingsOpening.current !== settings ||
+      selectionInFlight.current === settings,
+    [settings],
+  );
+  const { view, retire, resume } = useSettingsSession(
     settings !== null && dismissing !== settings && surfaceVisible,
     true,
     desktopFrontend,
+    openingSuspended,
   );
 
   function openSettings() {
@@ -166,7 +175,10 @@ export function ClientView({
     presentation: number | null,
     grant: string | null,
   ) {
-    if (presentation === null || !grant) return;
+    if (presentation === null || !grant || selectionInFlight.current !== null)
+      return;
+    selectionInFlight.current = presentation;
+    setSelection("Selecting local Integration…");
     try {
       const result = await selectLocalIntegrationTarget(grant);
       if (settingsOpening.current !== presentation) return;
@@ -177,7 +189,13 @@ export function ClientView({
       );
       if (result.changed) closeSettings(presentation);
     } catch (error) {
-      if (settingsOpening.current === presentation) setSelection(String(error));
+      if (settingsOpening.current === presentation) {
+        setSelection(String(error));
+        closeSettings(presentation);
+      }
+    } finally {
+      selectionInFlight.current = null;
+      if (settingsOpening.current !== null) resume();
     }
   }
   const [pressing, setPressing] = useState(false);

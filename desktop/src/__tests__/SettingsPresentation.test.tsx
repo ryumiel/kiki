@@ -386,3 +386,52 @@ it.each([
     expect(screen.queryByText("KIKI_RIO_PORT: apply failed")).toBeNull();
   }
 });
+
+it.each([
+  true,
+  false,
+])("requires explicit reopen when target selection settles across native hide and show (%s)", async (confirmed) => {
+  replies(async (generation) => ({
+    session_id: `setting-${generation}`,
+    temporary: "unsupported",
+  }));
+  const fallback = native.invoke.getMockImplementation();
+  let settle!: () => void;
+  native.invoke.mockImplementation(
+    async (command: string, args: Record<string, unknown>) => {
+      if (command !== "select_local_integration_target")
+        return fallback?.(command, args);
+      return new Promise((resolve, reject) => {
+        settle = () =>
+          confirmed
+            ? resolve({ selected: true, changed: true })
+            : reject(new Error("Selection reply unavailable"));
+      });
+    },
+  );
+
+  render(<App />);
+  const settings = await screen.findByRole("button", { name: "Settings" });
+  fireEvent.click(settings);
+  await screen.findByRole("button", { name: "Capture test" });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Select local Integration" }),
+  );
+  await waitFor(() =>
+    expect(callArgs("select_local_integration_target")).toHaveLength(1),
+  );
+  const [first] = callArgs("open_settings_session");
+  changeVisibility(false, 2);
+  changeVisibility(true, 3);
+  expect(callArgs("retire_settings_view")).toContainEqual(first);
+  expect(callArgs("open_settings_session")).toHaveLength(1);
+
+  await act(async () => settle());
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Finish dismissal" }));
+  expect(callArgs("open_settings_session")).toHaveLength(1);
+
+  fireEvent.click(settings);
+  await screen.findByRole("button", { name: "Capture test" });
+  expect(callArgs("open_settings_session")).toHaveLength(2);
+});

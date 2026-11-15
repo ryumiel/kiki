@@ -29,11 +29,17 @@ export function useSettingsSession(
   active: boolean,
   frontend = false,
   enabled = true,
+  openingSuspended?: () => boolean,
 ) {
   const [visibility, setVisibility] =
     useState<SettingsPresentationVisibility | null>(null);
   const [view, setView] = useState<View | null>(null);
   const current = useRef<View | null>(null);
+  const resume = useCallback(() => {
+    // Reconsider the last native visibility after a pending selection settles.
+    if (!current.current)
+      setVisibility((previous) => previous && { ...previous });
+  }, []);
 
   const retire = useCallback(() => {
     const previous = current.current;
@@ -85,7 +91,8 @@ export function useSettingsSession(
   }, [enabled, retire]);
 
   useEffect(() => {
-    if (!enabled || !active || !visibility?.visible) return;
+    if (!enabled || !active || !visibility?.visible || openingSuspended?.())
+      return;
     const opening: View = {
       generation: nextViewGeneration(),
       presentation: null,
@@ -139,7 +146,7 @@ export function useSettingsSession(
       window.removeEventListener("pagehide", onPageHide);
       if (isCurrent()) retire();
     };
-  }, [active, enabled, frontend, retire, visibility]);
+  }, [active, enabled, frontend, openingSuspended, retire, visibility]);
 
-  return { view, retire };
+  return { view, retire, resume };
 }
