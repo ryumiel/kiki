@@ -1,4 +1,7 @@
-use super::identity::{self, IdentityAdmission};
+use super::{
+    identity::{self, IdentityAdmission},
+    observation,
+};
 use crate::{
     application::{
         settings_session::{SessionScope, SettingsSessionCode, SettingsSessionOwner},
@@ -77,6 +80,14 @@ pub(super) async fn connect_settings(
     paths: &AppPaths,
     selected: Option<Uuid>,
 ) -> Result<AdminClient, AdminError> {
+    connect(paths, selected, vec![OPERATIONS.into(), APPLICATION.into()]).await
+}
+
+pub(super) async fn connect(
+    paths: &AppPaths,
+    selected: Option<Uuid>,
+    domains: Vec<String>,
+) -> Result<AdminClient, AdminError> {
     let target = selected.ok_or(AdminError::Security)?;
     let endpoint = locator(paths)?;
     let identity = identity::committed_identity(paths).map_err(|_| AdminError::Security)?;
@@ -87,13 +98,7 @@ pub(super) async fn connect_settings(
         .admin_credential()
         .map_err(|_| AdminError::Security)?;
     let endpoint = Endpoint::new(endpoint.parent().ok_or(AdminError::Security)?)?;
-    AdminClient::connect(
-        &endpoint,
-        &target.to_string(),
-        &credential,
-        vec![OPERATIONS.into(), APPLICATION.into()],
-    )
-    .await
+    AdminClient::connect(&endpoint, &target.to_string(), &credential, domains).await
 }
 
 struct EndpointDirectory<'a> {
@@ -265,6 +270,7 @@ pub(super) struct Administration {
     owner: Arc<ProductOwner>,
     shutdown: watch::Sender<bool>,
     retirement: watch::Receiver<Option<bool>>,
+    observation: watch::Sender<Option<Weak<DesktopApplication>>>,
     _worker: JoinHandle<()>,
 }
 
@@ -290,6 +296,7 @@ impl Administration {
         let (snapshot, changes) = owner.configuration.observe();
         let projections = ProjectionOwner::new();
         publish(&projections, &snapshot)?;
+        observation::publish_unavailable(&projections)?;
         projections.publish(
             OPERATIONS,
             None,
@@ -329,6 +336,8 @@ impl Administration {
         let (result, retirement) = watch::channel(None);
         let worker_owner = owner.clone();
         let (terminal, terminal_stop) = watch::channel(false);
+        let (observation, mut application) =
+            watch::channel::<Option<Weak<DesktopApplication>>>(None);
         let worker = tokio::spawn(async move {
             let server_stop = terminal.clone();
             let server_owner = worker_owner.clone();
@@ -341,7 +350,7 @@ impl Administration {
             };
             let forwarder = forward(
                 worker_owner.configuration.clone(),
-                projections,
+                projections.clone(),
                 snapshot.revision,
                 changes,
                 terminal.subscribe(),
@@ -359,8 +368,25 @@ impl Administration {
                 terminal.send_replace(true);
                 forwarded
             };
-            let mut pair = std::pin::pin!(async { tokio::join!(server, forwarder) });
-            let (served, forwarded) = tokio::select! {
+            let mut observation_stop = terminal.subscribe();
+            let observing = async {
+                let registered = tokio::select! {
+                    _ = observation_stop.wait_for(|stopped| *stopped) => return Ok(()),
+                    ready = application.wait_for(Option::is_some) => ready.ok().and_then(|value| value.as_ref().and_then(Weak::upgrade)),
+                };
+                if let Some(registered) = registered {
+                    observation::forward(registered, projections, observation_stop).await
+                } else {
+                    Ok(())
+                }
+            };
+            let observe = async {
+                if let Err(error) = observing.await {
+                    log::warn!("[administration] DCS observation unavailable: {error}");
+                }
+            };
+            let mut pair = std::pin::pin!(async { tokio::join!(server, forwarder, observe) });
+            let (served, forwarded, ()) = tokio::select! {
                 results = &mut pair => results,
                 () = work => pair.await,
             };
@@ -370,6 +396,7 @@ impl Administration {
             owner,
             shutdown,
             retirement,
+            observation,
             _worker: worker,
         })
     }
@@ -384,6 +411,8 @@ impl Administration {
         }
         let application = start();
         *registered = Arc::downgrade(&application);
+        self.observation
+            .send_replace(Some(Arc::downgrade(&application)));
         Ok(application)
     }
 
@@ -457,6 +486,7 @@ impl AdminOwner for ProductOwner {
     fn capabilities(&self) -> Vec<String> {
         [
             "show",
+            "history",
             "settings_read",
             "settings_update",
             "credential_status",
@@ -539,6 +569,10 @@ impl AdminOwner for ProductOwner {
             match request.operation() {
                 "show" if (self.show)().await => Ok(reply("ack", json!({"operation": "show"}))),
                 "show" => Err(AdminError::Unavailable),
+                "history" => {
+                    let application = self.application.lock().upgrade();
+                    observation::history(application, &request).await
+                }
                 op => self.configuration_request(op, request.value()),
             }
         })

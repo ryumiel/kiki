@@ -245,6 +245,22 @@ Cleanup releases only the lease's resources and never reverts applied VR setting
 A preview is not an applied/persisted VR change. Observation, Show and state
 recovery cannot acquire devices, media, PTT or provider authority.
 
+#### Frontend DCS observation
+
+With a selected local Integration on a supported host, the DCS observation
+surface shows connection progress, current status and diagnostics. Integration
+can be connected while the runtime is unavailable. Disconnection or stale
+state clears current runtime fields and offers Retry. Navigation keeps one
+observation attachment for the Frontend document. Replacing the selected target
+retires the previous attachment before a new projection is shown.
+
+Captured radio entries use the current Core's retained IDs. The UI identifies
+unavailable, unknown or truncated history coverage. Live transcript and action entries remain bounded to the runtime
+instance. Action recovery covers retained traced entries in the current
+session. Legacy entries without a matching source identity have unavailable
+recovery.
+Observation and history refresh never start flight, native media, PTT or Rio.
+
 ### APP-06 — Capabilities and support
 
 | Combination | Required ownership / limit |

@@ -24,7 +24,7 @@ it("renders an unsupported Windows-capability fixture without native startup or 
     );
     fireEvent.click(screen.getByRole("button", { name: "DCS observation" }));
     expect(screen.getByRole("status").textContent).toContain(
-      "not available yet",
+      "unavailable in this host",
     );
   }
   expect(native).not.toHaveBeenCalled();

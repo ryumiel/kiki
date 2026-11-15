@@ -38,6 +38,11 @@ impl EventLogger {
         Self { log }
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn current_session_reader(&self) -> Option<std::fs::File> {
+        self.log.as_ref()?.reader().ok()
+    }
+
     pub fn record(&self, event: &str) {
         println!("LOG {}", event);
     }

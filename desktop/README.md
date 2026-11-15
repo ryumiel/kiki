@@ -64,8 +64,12 @@ with the commands in [Application Roles and Lifecycle](../docs/specs/application
 The Rust client owns device selection, microphone capture, PTT and media
 transport. The React/Tauri frontend owns session controls, transcripts,
 connectivity and action feedback. Rio owns provider sessions and Core owns
-cockpit validation. **DCS observation** shows transport availability without
-acquiring a conversation attachment or media.
+cockpit validation. **DCS observation** shows state from the selected local Integration on macOS.
+Select the target in the desktop Frontend Settings presentation. Status,
+conversation/history and diagnostics use a passive attachment, and Retry
+opens a fresh attachment after a disconnect. See the
+[feature map](../docs/arch/ui-observability.md#frontend-dcs-feature-map)
+for displayed data and history coverage.
 
 Client mode uses Ionic React for a bounded conversation screen. Start/End and
 hold-to-talk remain below the independently scrolling transcript; mode, session

@@ -918,6 +918,9 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
                 client::client_select_device,
                 frontend_preferences::get_frontend_selection,
                 frontend_preferences::save_frontend_view,
+                frontend_preferences::observe_frontend_dcs,
+                frontend_preferences::read_frontend_dcs,
+                frontend_preferences::stop_frontend_dcs,
                 frontend_preferences::open_frontend_settings,
                 frontend_preferences::close_frontend_settings,
                 frontend_preferences::select_local_integration_target,
@@ -1013,6 +1016,9 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
                         | "client_select_device"
                         | "get_frontend_selection"
                         | "save_frontend_view"
+                        | "observe_frontend_dcs"
+                        | "read_frontend_dcs"
+                        | "stop_frontend_dcs"
                         | "open_frontend_settings"
                         | "close_frontend_settings"
                         | "select_local_integration_target"

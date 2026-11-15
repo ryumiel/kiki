@@ -232,6 +232,20 @@ impl RadioLedger {
         self.records.back().map(|(record, _)| record)
     }
 
+    /// Resolve the newest retained captures associated with the requested mission.
+    pub fn recent_for_mission(&self, mission_id: &str, limit: usize) -> Vec<&RadioRecord> {
+        self.records
+            .iter()
+            .rev()
+            .map(|(record, _)| record)
+            .filter(|record| {
+                record.association == "confirmed"
+                    && record.mission_id.as_deref() == Some(mission_id)
+            })
+            .take(limit)
+            .collect()
+    }
+
     /// Resolve only an exact retained, mission-associated capture with text.
     pub fn retained_text(&self, mission: &str, sequence: u64) -> Option<&str> {
         self.records
@@ -561,6 +575,26 @@ mod tests {
             before_sequence: None,
             cursor: None,
         }
+    }
+
+    #[test]
+    fn current_mission_window_retains_several_new_entries_and_excludes_other_missions() {
+        let mut ledger = RadioLedger::default();
+        let current = binding();
+        capture(&mut ledger, &current, "first");
+        capture(&mut ledger, &current, "second");
+        let mut other = current.clone();
+        other.mission_id = Some("other mission".into());
+        capture(&mut ledger, &other, "later outside this mission");
+        let window = ledger.recent_for_mission("mission", 2);
+        assert_eq!(
+            window
+                .iter()
+                .flat_map(|record| record.text.as_deref())
+                .collect::<Vec<_>>(),
+            ["second", "first"]
+        );
+        assert_ne!(window[0].record_id, window[1].record_id);
     }
 
     #[test]

@@ -54,7 +54,9 @@ mod macos {
             self.child = Some(child);
             timeout(Duration::from_secs(5), async {
                 loop {
-                    if self.root.join("integration.sock").exists() {
+                    if fs::symlink_metadata(self.root.join("integration.sock"))
+                        .is_ok_and(|socket| socket.permissions().mode() & 0o077 == 0)
+                    {
                         break;
                     }
                     if let Some(status) = self.child.as_mut().unwrap().try_wait().unwrap() {
@@ -135,6 +137,83 @@ mod macos {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn dcs_projection_and_history_are_passive_across_real_attachments() {
+        let mut peer = Peer::new("dcs_observation").await;
+        let attach = |peer: &Peer| {
+            let endpoint = peer.endpoint();
+            let credential = peer.credential();
+            async move {
+                AdminClient::connect(
+                    &endpoint,
+                    "test-target",
+                    &credential,
+                    vec!["dcs_observation".into()],
+                )
+                .await
+                .unwrap()
+            }
+        };
+        let client = attach(&peer).await;
+        let mut observed = client.observation();
+        let phase = |observed: &Observation, expected| {
+            observed.status == ObservationStatus::Current
+                && observed
+                    .projections
+                    .get("dcs_observation")
+                    .is_some_and(|projection| projection.state["flight"]["phase"] == expected)
+        };
+        timeout(
+            Duration::from_secs(5),
+            observed.wait_for(|value| phase(value, "parked")),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        fs::write(peer.root.join("publish-dcs-transition"), "").unwrap();
+        timeout(
+            Duration::from_secs(5),
+            observed.wait_for(|value| phase(value, "taxi")),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        for (source, availability) in [("radio", "unknown"), ("transcript", "unavailable")] {
+            let reply = client
+                .request("history", json!({"source":source,"cursor":null,"limit":40}))
+                .await
+                .unwrap();
+            assert_eq!(reply["history"]["availability"], availability);
+        }
+        peer.stop();
+        timeout(
+            Duration::from_secs(5),
+            observed.wait_for(|value| value.status == ObservationStatus::Unavailable),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        // Fixture cleanup knows the process is reaped and the old root is private.
+        fs::remove_file(peer.root.join("integration.sock")).unwrap();
+        fs::remove_file(peer.root.join("publish-dcs-transition")).unwrap();
+        peer.start("dcs_observation").await;
+        let replacement = attach(&peer).await;
+        assert_ne!(
+            client.attachment()["instance_id"],
+            replacement.attachment()["instance_id"]
+        );
+        timeout(
+            Duration::from_secs(5),
+            replacement
+                .observation()
+                .wait_for(|value| phase(value, "parked")),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(!peer.root.join("effects").exists());
     }
 
     #[tokio::test]

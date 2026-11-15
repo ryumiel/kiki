@@ -1,4 +1,3 @@
-import type React from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   CallabilityEntry,
@@ -77,7 +76,12 @@ function EntryRow({ entry }: { entry: CallabilityEntry }) {
   );
 }
 
-export const CallabilityView: React.FC = () => {
+export function CallabilityView({
+  projection,
+}: {
+  projection?: CallabilityEntry[];
+} = {}) {
+  const projected = projection !== undefined;
   const [entries, setEntries] = useState<CallabilityEntry[]>([]);
   const [recipientClasses, setRecipientClasses] = useState<RecipientClass[]>(
     [],
@@ -103,27 +107,38 @@ export const CallabilityView: React.FC = () => {
 
   // Load recipient classes once
   useEffect(() => {
+    if (projected) return;
     listRecipientClasses()
       .then(setRecipientClasses)
       .catch(() => {});
-  }, []);
+  }, [projected]);
 
   // Poll on mount and every 2s, reset on filter change
   useEffect(() => {
+    if (projected) return;
     setLoading(true);
     fetchEntries();
     const timer = setInterval(fetchEntries, POLL_INTERVAL_MS);
     return () => clearInterval(timer);
-  }, [fetchEntries]);
+  }, [fetchEntries, projected]);
 
   // Apply search filter client-side
   const lowerSearch = search.toLowerCase();
-  const filtered = entries.filter(
+  const visibleEntries = projection ?? entries;
+  const classes = projection
+    ? [
+        ...new Set(projection.flatMap((entry) => entry.recipient_class ?? [])),
+      ].sort()
+    : recipientClasses;
+  const failed = !projected && error;
+  const pending = !projected && loading;
+  const filtered = visibleEntries.filter(
     (e) =>
-      !lowerSearch ||
-      e.id.toLowerCase().includes(lowerSearch) ||
-      (e.recipient_class ?? "").toLowerCase().includes(lowerSearch) ||
-      (e.blocked_reason ?? "").toLowerCase().includes(lowerSearch),
+      (!projected || !selectedClass || e.recipient_class === selectedClass) &&
+      (!lowerSearch ||
+        e.id.toLowerCase().includes(lowerSearch) ||
+        (e.recipient_class ?? "").toLowerCase().includes(lowerSearch) ||
+        (e.blocked_reason ?? "").toLowerCase().includes(lowerSearch)),
   );
 
   const { callable, blocked } = groupEntries(filtered);
@@ -148,7 +163,7 @@ export const CallabilityView: React.FC = () => {
           aria-label="Filter by recipient class"
         >
           <option value="">All Classes</option>
-          {recipientClasses.map((cls) => (
+          {classes.map((cls) => (
             <option key={cls} value={cls}>
               {cls}
             </option>
@@ -156,23 +171,25 @@ export const CallabilityView: React.FC = () => {
         </select>
       </div>
 
-      {error && (
+      {failed && (
         <div className="callability-empty">
           Connect to DCS to see available commands.
         </div>
       )}
 
-      {!error && loading && <div className="callability-empty">Loading...</div>}
+      {!failed && pending && (
+        <div className="callability-empty">Loading...</div>
+      )}
 
-      {!error && !loading && filtered.length === 0 && (
+      {!failed && !pending && filtered.length === 0 && (
         <div className="callability-empty">
-          {entries.length === 0
+          {visibleEntries.length === 0
             ? "Connect to DCS to see available commands."
             : "No commands match your search."}
         </div>
       )}
 
-      {!error && !loading && callable.length > 0 && (
+      {!failed && !pending && callable.length > 0 && (
         <section className="callability-section">
           <div className="callability-section-header callability-section-header--ok">
             Available ({callable.length})
@@ -185,7 +202,7 @@ export const CallabilityView: React.FC = () => {
         </section>
       )}
 
-      {!error && !loading && blocked.length > 0 && (
+      {!failed && !pending && blocked.length > 0 && (
         <section className="callability-section">
           <div className="callability-section-header callability-section-header--blocked">
             Blocked ({blocked.length})
@@ -199,4 +216,4 @@ export const CallabilityView: React.FC = () => {
       )}
     </div>
   );
-};
+}
