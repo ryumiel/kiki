@@ -4,7 +4,11 @@ import { DeterministicProvider } from "./conversation/deterministic";
 import { qualifyMissionResult } from "./conversation/mission-query";
 import type { ProviderToolProposal } from "./conversation/provider";
 import { ConversationSession } from "./conversation/session";
-import { RioCoordinator } from "./coordinator/coordinator";
+import {
+  type InternalToolResponse,
+  RioCoordinator,
+} from "./coordinator/coordinator";
+import { playerMatches } from "./core/context";
 import { ContextQueryClient } from "./core/context-query";
 import { buildStateContextPrompt, CoreStateClient } from "./core/state-client";
 
@@ -28,18 +32,50 @@ for (const [value, scheme] of [
 const core = new RioCoordinator(controlUrl, { token, requestTimeoutMs: 500 });
 const state = new CoreStateClient(stateUrl, { token });
 let provider = new DeterministicProvider(true);
+// One tool command is awaited at a time. Keep coordinator settlement visible
+// even if the conversation withdraws that result from the retired binding.
+let dispatch: {
+  sent: boolean;
+  outcome: InternalToolResponse["outcome"];
+  reason: InternalToolResponse["blocked_reason"];
+  bindingRetired: boolean;
+} | null = null;
+const observedBinding = () =>
+  state.isSynchronized() ? state.getState().context?.binding : null;
 const output = (value: unknown) =>
   process.stdout.write(`${JSON.stringify(value)}\n`);
 const conversation = new ConversationSession(
   {
-    sendToolRequest: (intent, args, hooks) => {
+    sendToolRequest: async (intent, args, hooks) => {
       if (!state.isSynchronized())
-        return Promise.resolve({
+        return {
           version: CONTRACT_VERSION,
           executed: false,
           blocked_reason: "CORE_UNAVAILABLE" as const,
-        });
-      return core.sendToolRequest(intent, args, hooks);
+        };
+      let sentTrace: string | undefined;
+      const binding = hooks?.expectedContext;
+      let bindingWasCurrent = false;
+      const response = await core.sendToolRequest(
+        intent,
+        args,
+        hooks && {
+          ...hooks,
+          onSent(traceId) {
+            sentTrace = traceId;
+            bindingWasCurrent = playerMatches(binding, observedBinding());
+            hooks.onSent(traceId);
+          },
+        },
+      );
+      dispatch = {
+        sent: sentTrace !== undefined && response.trace_id === sentTrace,
+        outcome: response.outcome,
+        reason: response.blocked_reason,
+        bindingRetired:
+          bindingWasCurrent && !playerMatches(binding, observedBinding()),
+      };
+      return response;
     },
   },
   {
@@ -56,7 +92,7 @@ const conversation = new ConversationSession(
       synchronized: state.isSynchronized(),
       capabilities: core.getCapabilityHints(),
     }),
-  () => (state.isSynchronized() ? state.getState().context?.binding : null),
+  observedBinding,
   {
     transport: new ContextQueryClient(stateUrl, token),
     snapshot: () =>
@@ -123,11 +159,13 @@ async function main() {
       // observations are captured before the provider can dispatch it.
       if (!conversation.press({ channel: null }) || !conversation.release())
         throw new Error("Simulation provider could not start a tool turn");
+      dispatch = null;
       const result = await provider.propose(command.proposal);
       output({
         event: "result",
         callId: command.proposal.callId,
         result: result ? JSON.parse(result.output) : null,
+        dispatch,
       });
     } else throw new Error(`Unknown op: ${command.op}`);
     output({

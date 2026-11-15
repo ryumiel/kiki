@@ -404,7 +404,13 @@ uses an untuned radio. The fixture only supplies Texaco on 265 MHz, so other too
 suitable Core state and can correctly reject in this fixture.
 
 Use `CORE_WS_PORT`/`CORE_HTTP_PORT` on Core and matching URLs on Rio for distinct endpoints.
-The automated suite allocates separate ephemeral loopback endpoints and a control fault proxy:
+The automated suite allocates separate ephemeral loopback endpoints and a control fault proxy.
+It checks that a delayed reply yields an unknown timeout while the binding is current.
+On disconnect, the coordinator settles the sent request as unknown and the
+provider discards delivery after the binding retires. The fixture checks for
+one dispatch and no replay on reconnect.
+
+Run the suite from the repository root:
 
 ```bash
 node rio/scripts/prepare-portable-products.cjs
