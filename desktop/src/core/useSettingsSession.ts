@@ -120,19 +120,18 @@ export function useSettingsSession(
         await settingsLifecycle.closeSession(session.session_id);
         return;
       }
-      opening.adapter = settingsAdapter(session.session_id, isCurrent);
+      opening.adapter = settingsAdapter(
+        session.session_id,
+        () => isCurrent() && opening.adapter !== null,
+      );
       setView({ ...opening });
       if (frontend) {
         await settingsLifecycle.waitForDisconnect(session.session_id);
         if (isCurrent()) {
-          retire();
-          setView({
-            ...opening,
-            presentation: null,
-            adapter: null,
-            error:
-              "Local Integration disconnected. Reopen Settings to reconnect.",
-          });
+          opening.adapter = null;
+          opening.error =
+            "Local Integration disconnected. Reopen Settings to reconnect.";
+          setView({ ...opening });
         }
       }
     }

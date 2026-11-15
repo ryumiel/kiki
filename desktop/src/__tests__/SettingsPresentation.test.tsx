@@ -229,7 +229,7 @@ it("keeps first target selection available on refusal and requires explicit reop
   expect(open).toHaveBeenCalledTimes(2);
 });
 
-it("reopens the mounted modal on native show and retires only the disconnected generation", async () => {
+it("reopens the mounted modal on native show and keeps selection available after disconnect", async () => {
   replies(async (generation) => ({
     session_id: `session-${generation}`,
     temporary: "unsupported",
@@ -257,6 +257,23 @@ it("reopens the mounted modal on native show and retires only the disconnected g
   expect(
     await screen.findByText(/Local Integration disconnected/),
   ).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Capture test" })).toBeNull();
+  expect(callArgs("retire_settings_view")).toEqual([
+    { viewGeneration: first.viewGeneration },
+  ]);
+  expect(callArgs("open_settings_session")).toHaveLength(2);
+
+  const select = screen.getByRole("button", {
+    name: "Select local Integration",
+  });
+  expect(select).toBeEnabled();
+  fireEvent.click(select);
+  await waitFor(() =>
+    expect(callArgs("select_local_integration_target")).toEqual([
+      { session: `grant-${second.viewGeneration}` },
+    ]),
+  );
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(callArgs("retire_settings_view")).toContainEqual({
     viewGeneration: second.viewGeneration,
   });
