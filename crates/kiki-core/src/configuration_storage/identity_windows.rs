@@ -6,7 +6,7 @@ use super::{
 };
 use std::{
     fs::{File, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     mem::{size_of, MaybeUninit},
     os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
     path::{Component, Path, PathBuf, Prefix},
@@ -195,7 +195,10 @@ impl RenameInfo {
             .len()
             .checked_mul(size_of::<u16>())
             .ok_or_else(unsafe_path)?;
-        let length = offset.checked_add(name_bytes).ok_or_else(unsafe_path)?;
+        let length = offset
+            .checked_add(name_bytes)
+            .and_then(|n| n.checked_add(size_of::<u16>()))
+            .ok_or_else(unsafe_path)?;
         let native_length = u32::try_from(length).map_err(|_| unsafe_path())?;
         let name_length = u32::try_from(name_bytes).map_err(|_| unsafe_path())?;
         let mut buffer = vec![0usize; length.div_ceil(size_of::<usize>())];
@@ -208,6 +211,7 @@ impl RenameInfo {
             std::ptr::addr_of_mut!((*info).RootDirectory).write(HANDLE::default());
             std::ptr::addr_of_mut!((*info).FileNameLength).write(name_length);
             std::ptr::copy_nonoverlapping(name.as_ptr(), raw.add(offset).cast::<u16>(), name.len());
+            raw.add(offset + name_bytes).cast::<u16>().write(0);
         }
         Ok(Self {
             buffer,
@@ -645,6 +649,367 @@ impl WindowsIdentityRoot {
         self.verify_custody(writer)
     }
 
+    fn migration_parent_pins(&self, relative: &Path) -> Result<Option<Vec<File>>, StorageError> {
+        let mut path = self.path.clone();
+        let mut pins = Vec::new();
+        for component in relative.parent().ok_or_else(unsafe_path)?.components() {
+            if !matches!(component, Component::Normal(_)) {
+                return Err(unsafe_path());
+            }
+            path.push(component.as_os_str());
+            let Some(pin) = open(&path, true)? else {
+                return Ok(None);
+            };
+            protection::validate_identity_component(&path, true)?;
+            pins.push(pin);
+        }
+        Ok(Some(pins))
+    }
+
+    pub(super) fn observe_migration_recovery(
+        &self,
+        writer: &ExclusiveConfigurationRoot,
+        relative: &Path,
+    ) -> Result<bool, StorageError> {
+        let _operation = writer
+            .identity_operation
+            .lock()
+            .map_err(|_| unsafe_path())?;
+        self.verify_custody(writer)?;
+        let Some(_pins) = self.migration_parent_pins(relative)? else {
+            return Ok(false);
+        };
+        let result = match std::fs::symlink_metadata(self.path.join(relative)) {
+            Ok(_) => true,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(e) => return Err(StorageError::Io(e)),
+        };
+        self.verify_custody(writer)?;
+        Ok(result)
+    }
+
+    pub(super) fn read_migration_recovery(
+        &self,
+        writer: &ExclusiveConfigurationRoot,
+        relative: &Path,
+    ) -> Result<Option<Vec<u8>>, StorageError> {
+        let _operation = writer
+            .identity_operation
+            .lock()
+            .map_err(|_| unsafe_path())?;
+        self.verify_custody(writer)?;
+        let Some(_pins) = self.migration_parent_pins(relative)? else {
+            return Ok(None);
+        };
+        let path = self.path.join(relative);
+        let Some(mut file) = open(&path, false)? else {
+            return Ok(None);
+        };
+        validate_file(&file, &path)?;
+        let bytes = Self::migration_bytes(&mut file)?;
+        validate_file(&file, &path)?;
+        self.verify_custody(writer)?;
+        Ok(Some(bytes))
+    }
+
+    // The caller selected a fixed migration resource. Pin every parent without
+    // delete sharing and retain matching writable handles until confirmation.
+    fn migration_directories(&self, relative: &Path) -> Result<Vec<(File, File)>, StorageError> {
+        let mut paths = vec![self.path.clone()];
+        let parent = relative.parent().ok_or_else(unsafe_path)?;
+        let mut path = self.path.clone();
+        for component in parent.components() {
+            if !matches!(component, Component::Normal(_)) {
+                return Err(unsafe_path());
+            }
+            path.push(component.as_os_str());
+            paths.push(path.clone());
+        }
+        let mut directories = Vec::new();
+        for path in paths {
+            let pinned = open(&path, true)?.ok_or_else(unsafe_path)?;
+            protection::validate_identity_component(&path, true)?;
+            let writable = writable_directory(&path, &pinned)?;
+            directories.push((pinned, writable));
+        }
+        Ok(directories)
+    }
+
+    fn confirm_migration_directories(
+        &self,
+        writer: &ExclusiveConfigurationRoot,
+        directories: &[(File, File)],
+    ) -> Result<(), StorageError> {
+        self.verify_custody(writer)?;
+        for (pinned, writable) in directories {
+            if fingerprint(pinned)? != fingerprint(writable)?
+                || final_path(pinned)? != final_path(writable)?
+            {
+                return Err(unsafe_path());
+            }
+            let path = final_path(pinned)?;
+            protection::validate_identity_component(&path, true)?;
+            writable.sync_all().map_err(StorageError::Io)?;
+            protection::validate_identity_component(&path, true)?;
+            if fingerprint(pinned)? != fingerprint(writable)?
+                || final_path(pinned)? != final_path(writable)?
+            {
+                return Err(unsafe_path());
+            }
+        }
+        self.verify_custody(writer)
+    }
+
+    fn migration_file(path: &Path) -> Result<Option<File>, StorageError> {
+        let file = match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(SHARE_READ | SHARE_WRITE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(path)
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(StorageError::Io(e)),
+        };
+        validate_file(&file, path)?;
+        Ok(Some(file))
+    }
+
+    fn migration_bytes(file: &mut File) -> Result<Vec<u8>, StorageError> {
+        file.seek(SeekFrom::Start(0)).map_err(StorageError::Io)?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).map_err(StorageError::Io)?;
+        Ok(bytes)
+    }
+
+    fn migration_authority(recovery: &Path) -> Result<PathBuf, StorageError> {
+        let name = recovery.file_name().ok_or_else(unsafe_path)?;
+        let authority = if name == "settings.legacy-recovery.json" {
+            "settings.json"
+        } else if name == "ptt-bindings.legacy-recovery.json" {
+            "ptt-bindings.json"
+        } else {
+            return Err(unsafe_path());
+        };
+        Ok(recovery.with_file_name(authority))
+    }
+
+    pub(super) fn retain_migration(
+        &self,
+        writer: &ExclusiveConfigurationRoot,
+        recovery: &Path,
+        bytes: &[u8],
+    ) -> Result<(), StorageError> {
+        self.retain_migration_inner(writer, recovery, bytes, || {})
+    }
+
+    fn retain_migration_inner(
+        &self,
+        writer: &ExclusiveConfigurationRoot,
+        recovery: &Path,
+        bytes: &[u8],
+        before_install: impl FnOnce(),
+    ) -> Result<(), StorageError> {
+        let _operation = writer
+            .identity_operation
+            .lock()
+            .map_err(|_| unsafe_path())?;
+        self.verify_custody(writer)?;
+        let directories = self.migration_directories(recovery)?;
+        let authority_path = self.path.join(Self::migration_authority(recovery)?);
+        let recovery_path = self.path.join(recovery);
+        let mut authority = Self::migration_file(&authority_path)?.ok_or_else(unsafe_path)?;
+        let original = Self::migration_bytes(&mut authority)?;
+        if let Some(mut retained) = Self::migration_file(&recovery_path)? {
+            if Self::migration_bytes(&mut retained)? != bytes {
+                return Err(unsafe_path());
+            }
+            #[cfg(test)]
+            if writer.interrupt(5) {
+                return Err(StorageError::Io(io::Error::other(
+                    "injected recovery confirmation",
+                )));
+            }
+            retained.sync_all().map_err(StorageError::Io)?;
+            authority.sync_all().map_err(StorageError::Io)?;
+            self.confirm_migration_directories(writer, &directories)?;
+            validate_file(&retained, &recovery_path)?;
+            validate_file(&authority, &authority_path)?;
+            if Self::migration_bytes(&mut authority)? != original
+                || Self::migration_bytes(&mut retained)? != bytes
+            {
+                return Err(unsafe_path());
+            }
+            return Ok(());
+        }
+        if original != bytes {
+            return Err(unsafe_path());
+        }
+        let parent = recovery_path.parent().ok_or_else(unsafe_path)?;
+        let stage_path = parent.join(format!(
+            ".configuration-recovery-{}.tmp",
+            uuid::Uuid::new_v4()
+        ));
+        let mut stage = stage_open(&stage_path, true)?.ok_or_else(unsafe_path)?;
+        let prepared = (|| {
+            validate_file(&stage, &stage_path)?;
+            stage.write_all(bytes).map_err(StorageError::Io)?;
+            stage.sync_all().map_err(StorageError::Io)?;
+            validate_file(&authority, &authority_path)?;
+            if Self::migration_bytes(&mut authority)? != bytes {
+                return Err(unsafe_path());
+            }
+            self.confirm_migration_directories(writer, &directories)?;
+            #[cfg(test)]
+            if writer.interrupt(1) {
+                return Err(StorageError::Io(io::Error::other(
+                    "injected before recovery install",
+                )));
+            }
+            RenameInfo::prepare(
+                &final_path(&directories.last().ok_or_else(unsafe_path)?.0)?
+                    .join(recovery.file_name().ok_or_else(unsafe_path)?),
+                false,
+            )
+        })();
+        let rename = match prepared {
+            Ok(rename) => rename,
+            Err(e) => {
+                let _ = remove_stage(stage, &stage_path);
+                return Err(e);
+            }
+        };
+        before_install();
+        if let Err(e) = rename.install(&stage) {
+            let _ = remove_stage(stage, &stage_path);
+            // An appearing recovery is evidence to inspect, never overwrite.
+            if let Some(mut retained) = Self::migration_file(&recovery_path)? {
+                if Self::migration_bytes(&mut retained)? != bytes {
+                    return Err(unsafe_path());
+                }
+                retained.sync_all().map_err(StorageError::Io)?;
+                authority.sync_all().map_err(StorageError::Io)?;
+                self.confirm_migration_directories(writer, &directories)?;
+                validate_file(&retained, &recovery_path)?;
+                validate_file(&authority, &authority_path)?;
+                if Self::migration_bytes(&mut authority)? != bytes
+                    || Self::migration_bytes(&mut retained)? != bytes
+                {
+                    return Err(unsafe_path());
+                }
+                return Ok(());
+            }
+            return Err(e);
+        }
+        #[cfg(test)]
+        if writer.interrupt(2) {
+            return Err(StorageError::Io(io::Error::other(
+                "injected after recovery install",
+            )));
+        }
+        validate_file(&stage, &recovery_path)?;
+        stage.sync_all().map_err(StorageError::Io)?;
+        authority.sync_all().map_err(StorageError::Io)?;
+        self.confirm_migration_directories(writer, &directories)?;
+        validate_file(&stage, &recovery_path)?;
+        validate_file(&authority, &authority_path)?;
+        let mut installed = open_with_share(
+            &recovery_path,
+            false,
+            SHARE_READ | SHARE_WRITE | SHARE_DELETE,
+        )?
+        .ok_or_else(unsafe_path)?;
+        validate_file(&installed, &recovery_path)?;
+        if fingerprint(&installed)? != fingerprint(&stage)?
+            || Self::migration_bytes(&mut installed)? != bytes
+            || Self::migration_bytes(&mut authority)? != bytes
+        {
+            return Err(unsafe_path());
+        }
+        Ok(())
+    }
+
+    pub(super) fn replace_migration(
+        &self,
+        writer: &ExclusiveConfigurationRoot,
+        authority: &Path,
+        recovery: &Path,
+        bytes: &[u8],
+    ) -> Result<bool, StorageError> {
+        let _operation = writer
+            .identity_operation
+            .lock()
+            .map_err(|_| unsafe_path())?;
+        self.verify_custody(writer)?;
+        let directories = self.migration_directories(authority)?;
+        let authority_path = self.path.join(authority);
+        let recovery_path = self.path.join(recovery);
+        let mut old = Self::migration_file(&authority_path)?.ok_or_else(unsafe_path)?;
+        let mut retained = Self::migration_file(&recovery_path)?.ok_or_else(unsafe_path)?;
+        let retained_bytes = Self::migration_bytes(&mut retained)?;
+        if Self::migration_bytes(&mut old)? != retained_bytes {
+            return Err(unsafe_path());
+        }
+        retained.sync_all().map_err(StorageError::Io)?;
+        old.sync_all().map_err(StorageError::Io)?;
+        self.confirm_migration_directories(writer, &directories)?;
+        let parent = authority_path.parent().ok_or_else(unsafe_path)?;
+        let stage_path = parent.join(format!(".configuration-{}.tmp", uuid::Uuid::new_v4()));
+        let mut stage = stage_open(&stage_path, true)?.ok_or_else(unsafe_path)?;
+        let prepared = (|| {
+            validate_file(&stage, &stage_path)?;
+            stage.write_all(bytes).map_err(StorageError::Io)?;
+            stage.sync_all().map_err(StorageError::Io)?;
+            validate_file(&old, &authority_path)?;
+            validate_file(&retained, &recovery_path)?;
+            if Self::migration_bytes(&mut old)? != retained_bytes
+                || Self::migration_bytes(&mut retained)? != retained_bytes
+            {
+                return Err(unsafe_path());
+            }
+            self.confirm_migration_directories(writer, &directories)?;
+            #[cfg(test)]
+            if writer.interrupt(3) {
+                return Err(StorageError::Io(io::Error::other(
+                    "injected before authority install",
+                )));
+            }
+            RenameInfo::prepare(
+                &final_path(&directories.last().ok_or_else(unsafe_path)?.0)?
+                    .join(authority.file_name().ok_or_else(unsafe_path)?),
+                true,
+            )
+        })();
+        let rename = match prepared {
+            Ok(rename) => rename,
+            Err(e) => {
+                let _ = remove_stage(stage, &stage_path);
+                return Err(e);
+            }
+        };
+        drop(old);
+        if let Err(e) = rename.install(&stage) {
+            let _ = remove_stage(stage, &stage_path);
+            return Err(e);
+        }
+        #[cfg(test)]
+        if writer.interrupt(4) {
+            return Ok(false);
+        }
+        let confirmed = (|| {
+            validate_file(&stage, &authority_path)?;
+            if Self::migration_bytes(&mut stage)? != bytes {
+                return Err(unsafe_path());
+            }
+            stage.sync_all().map_err(StorageError::Io)?;
+            self.confirm_migration_directories(writer, &directories)?;
+            validate_file(&stage, &authority_path)?;
+            validate_file(&retained, &recovery_path)
+        })();
+        Ok(confirmed.is_ok())
+    }
+
     pub(super) fn read(&self, record: IdentityRecord) -> Result<Option<Vec<u8>>, StorageError> {
         self.verify()?;
         if !self.verify_config()? {
@@ -772,6 +1137,161 @@ mod tests {
         assert!(root
             .publish(&other_writer, IdentityRecord::Marker, b"bad")
             .is_err());
+    }
+
+    #[test]
+    fn migration_retains_and_replaces_guarded_settings() {
+        use super::super::RecoveryResource;
+        let temp = scratch();
+        let path = temp.path().join("Kiki");
+        std::fs::create_dir_all(path.join("config")).unwrap();
+        std::fs::write(path.join("config/settings.json"), b"old").unwrap();
+        let (_root, writer) = super::super::IdentityRoot::acquire(&path).unwrap();
+        writer
+            .retain_legacy(RecoveryResource::Settings, b"old")
+            .unwrap();
+        assert_eq!(
+            std::fs::read(path.join("config/settings.legacy-recovery.json")).unwrap(),
+            b"old"
+        );
+        assert!(writer
+            .replace_with_durability(Path::new("config/settings.json"), b"new")
+            .unwrap());
+        assert_eq!(
+            std::fs::read(path.join("config/settings.json")).unwrap(),
+            b"new"
+        );
+        writer
+            .retain_legacy(RecoveryResource::Settings, b"old")
+            .unwrap();
+    }
+
+    #[test]
+    fn migration_retains_guarded_aircraft() {
+        use super::super::RecoveryResource;
+        let temp = scratch();
+        let path = temp.path().join("Kiki");
+        std::fs::create_dir_all(path.join("aircraft/F-14")).unwrap();
+        std::fs::write(path.join("aircraft/F-14/ptt-bindings.json"), b"old").unwrap();
+        let (_root, writer) = super::super::IdentityRoot::acquire(&path).unwrap();
+        writer
+            .retain_legacy(RecoveryResource::Aircraft("F-14"), b"old")
+            .unwrap();
+        assert_eq!(
+            std::fs::read(path.join("aircraft/F-14/ptt-bindings.legacy-recovery.json")).unwrap(),
+            b"old"
+        );
+    }
+
+    #[test]
+    fn migration_failure_boundaries_preserve_evidence() {
+        use super::super::RecoveryResource;
+        use std::sync::atomic::Ordering;
+        for point in [1, 2, 3, 4, 5] {
+            let temp = scratch();
+            let path = temp.path().join("Kiki");
+            std::fs::create_dir_all(path.join("config")).unwrap();
+            let authority = path.join("config/settings.json");
+            let recovery = path.join("config/settings.legacy-recovery.json");
+            std::fs::write(&authority, b"old").unwrap();
+            let (_root, writer) = super::super::IdentityRoot::acquire(&path).unwrap();
+            if point >= 3 {
+                writer
+                    .retain_legacy(RecoveryResource::Settings, b"old")
+                    .unwrap();
+            }
+            writer.interruption.store(point, Ordering::SeqCst);
+            match point {
+                1 | 2 | 5 => assert!(writer
+                    .retain_legacy(RecoveryResource::Settings, b"old")
+                    .is_err()),
+                3 => assert!(writer
+                    .replace_with_durability(Path::new("config/settings.json"), b"new")
+                    .is_err()),
+                4 => assert!(!writer
+                    .replace_with_durability(Path::new("config/settings.json"), b"new")
+                    .unwrap()),
+                _ => unreachable!(),
+            }
+            assert_eq!(
+                std::fs::read(&authority).unwrap(),
+                if point == 4 { b"new" } else { b"old" }
+            );
+            if point == 1 {
+                assert!(!recovery.exists());
+            } else {
+                assert_eq!(std::fs::read(&recovery).unwrap(), b"old");
+            }
+            if point == 4 {
+                writer.interruption.store(5, Ordering::SeqCst);
+                assert!(writer
+                    .retain_legacy(RecoveryResource::Settings, b"old")
+                    .is_err());
+                assert_eq!(std::fs::read(&authority).unwrap(), b"new");
+                assert_eq!(std::fs::read(&recovery).unwrap(), b"old");
+            }
+            writer
+                .retain_legacy(RecoveryResource::Settings, b"old")
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn migration_rejects_unsafe_conflicting_and_orphan_recovery() {
+        use super::super::RecoveryResource;
+        let temp = scratch();
+        let path = temp.path().join("Kiki");
+        std::fs::create_dir_all(path.join("config")).unwrap();
+        let authority = path.join("config/settings.json");
+        let recovery = path.join("config/settings.legacy-recovery.json");
+        std::fs::write(&authority, b"old").unwrap();
+        std::fs::write(&recovery, b"rival").unwrap();
+        let (_root, writer) = super::super::IdentityRoot::acquire(&path).unwrap();
+        assert!(writer
+            .retain_legacy(RecoveryResource::Settings, b"old")
+            .is_err());
+        assert_eq!(std::fs::read(&recovery).unwrap(), b"rival");
+        std::fs::remove_file(&recovery).unwrap();
+        std::fs::hard_link(&authority, &recovery).unwrap();
+        assert!(writer
+            .has_legacy_recovery(RecoveryResource::Settings)
+            .unwrap());
+        assert!(writer
+            .read_legacy_recovery(RecoveryResource::Settings)
+            .is_err());
+        assert!(writer
+            .retain_legacy(RecoveryResource::Settings, b"old")
+            .is_err());
+        std::fs::remove_file(&recovery).unwrap();
+        std::fs::write(&recovery, b"old").unwrap();
+        std::fs::remove_file(&authority).unwrap();
+        assert!(writer
+            .retain_legacy(RecoveryResource::Settings, b"old")
+            .is_err());
+        assert_eq!(std::fs::read(&recovery).unwrap(), b"old");
+    }
+
+    #[test]
+    fn migration_no_replace_race_preserves_conflicting_evidence() {
+        let temp = scratch();
+        let path = temp.path().join("Kiki");
+        std::fs::create_dir_all(path.join("config")).unwrap();
+        std::fs::write(path.join("config/settings.json"), b"old").unwrap();
+        let (root, writer) = super::super::IdentityRoot::acquire(&path).unwrap();
+        let relative = Path::new("config/settings.legacy-recovery.json");
+        let recovery = path.join(relative);
+        assert!(root
+            .0
+            .retain_migration_inner(&writer, relative, b"old", || std::fs::write(
+                &recovery, b"rival"
+            )
+            .unwrap())
+            .is_err());
+        assert_eq!(std::fs::read(recovery).unwrap(), b"rival");
+        assert_eq!(
+            std::fs::read(path.join("config/settings.json")).unwrap(),
+            b"old"
+        );
     }
 
     #[test]

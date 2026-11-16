@@ -177,6 +177,24 @@ impl RecoveryResource<'_> {
     }
 }
 
+#[cfg(windows)]
+fn migration_recovery_for_authority(relative: &Path) -> Option<PathBuf> {
+    if relative == Path::new("config/settings.json") {
+        return Some(PathBuf::from("config/settings.legacy-recovery.json"));
+    }
+    let parts: Vec<_> = relative.components().collect();
+    if let [Component::Normal(aircraft), Component::Normal(id), Component::Normal(name)] =
+        parts.as_slice()
+    {
+        if *aircraft == "aircraft" && *name == "ptt-bindings.json" {
+            return RecoveryResource::Aircraft(id.to_str()?)
+                .relative_path()
+                .ok();
+        }
+    }
+    None
+}
+
 /// The lock file is stable, independent of replaced resource inodes, and never
 /// removed on release. Holding this value, not a PID or path, proves custody.
 #[derive(Debug)]
@@ -408,7 +426,7 @@ impl ExclusiveConfigurationRoot {
     /// All errors are before replacement. Directory durability diagnostics after
     /// the commit point cannot turn committed bytes into an uncommitted result.
     pub fn replace(&self, relative: &Path, bytes: &[u8]) -> Result<(), StorageError> {
-        self.replace_with_durability(relative, bytes).map(|_| ())
+        self.replace_generic(relative, bytes).map(|_| ())
     }
 
     /// Returns whether parent durability was confirmed after the commit point.
@@ -417,6 +435,16 @@ impl ExclusiveConfigurationRoot {
         relative: &Path,
         bytes: &[u8],
     ) -> Result<bool, StorageError> {
+        #[cfg(windows)]
+        if let Some(root) = &self.identity_root {
+            if let Some(recovery) = migration_recovery_for_authority(relative) {
+                return root.0.replace_migration(self, relative, &recovery, bytes);
+            }
+        }
+        self.replace_generic(relative, bytes)
+    }
+
+    fn replace_generic(&self, relative: &Path, bytes: &[u8]) -> Result<bool, StorageError> {
         let path = self.path(relative)?;
         let parent = path.parent().ok_or(StorageError::UnsafePath)?;
         fs::create_dir_all(parent).map_err(StorageError::Io)?;
@@ -504,6 +532,10 @@ impl ExclusiveConfigurationRoot {
         resource: RecoveryResource<'_>,
     ) -> Result<bool, StorageError> {
         let relative = resource.relative_path()?;
+        #[cfg(windows)]
+        if let Some(root) = &self.identity_root {
+            return root.0.observe_migration_recovery(self, &relative);
+        }
         let parent = self.path(relative.parent().ok_or(StorageError::UnsafePath)?)?;
         let name = relative.file_name().ok_or(StorageError::UnsafePath)?;
         match fs::symlink_metadata(parent.join(name)) {
@@ -518,7 +550,12 @@ impl ExclusiveConfigurationRoot {
         &self,
         resource: RecoveryResource<'_>,
     ) -> Result<Option<Vec<u8>>, StorageError> {
-        open_private_recovery(&self.path(&resource.relative_path()?)?)?
+        let relative = resource.relative_path()?;
+        #[cfg(windows)]
+        if let Some(root) = &self.identity_root {
+            return root.0.read_migration_recovery(self, &relative);
+        }
+        open_private_recovery(&self.path(&relative)?)?
             .map(read_bytes)
             .transpose()
     }
@@ -530,6 +567,10 @@ impl ExclusiveConfigurationRoot {
         bytes: &[u8],
     ) -> Result<(), StorageError> {
         let relative = resource.relative_path()?;
+        #[cfg(windows)]
+        if let Some(root) = &self.identity_root {
+            return root.0.retain_migration(self, &relative, bytes);
+        }
         let path = self.path(&relative)?;
         let parent = path.parent().ok_or(StorageError::UnsafePath)?;
         // The authoritative legacy input already exists, so its parent must exist.

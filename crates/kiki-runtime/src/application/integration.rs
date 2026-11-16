@@ -188,6 +188,12 @@ pub(super) fn validate_resources(
     let migration = configuration.prepare_migration();
     let mut network = None;
     for entry in migration.resources {
+        #[cfg(windows)]
+        if entry.status == "migrated" && entry.durability_confirmed == Some(false) {
+            return Err(HeadlessStartupError::Configuration(
+                "durability_unconfirmed".into(),
+            ));
+        }
         let result = configuration.read(entry.resource.clone());
         if matches!(
             entry.resource,
@@ -214,6 +220,53 @@ pub(super) fn validate_resources(
         }
     }
     network.ok_or_else(|| HeadlessStartupError::Configuration("unavailable".into()))
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use kiki_core::paths::AppMode;
+
+    #[test]
+    fn unconfirmed_migration_with_failed_readback_refuses_startup() {
+        for inspect_report in [true, false] {
+            let temp = tempfile::tempdir_in(std::env::var_os("APPDATA").unwrap()).unwrap();
+            let root = temp.path().join("Kiki");
+            let paths = AppPaths {
+                config: root.join("config"),
+                logs: root.join("logs"),
+                dcs_backups: root.join("dcs-backups"),
+                dcs_patcher: root.join("dcs-patcher"),
+                runtime: root.join("runtime"),
+                sessions: root.join("sessions"),
+                mode: AppMode::Custom(root.clone()),
+                root: root.clone(),
+            };
+            std::fs::create_dir_all(&paths.config).unwrap();
+            let original = br#"{ "version":2,"audio":{"input_volume":0.6,"output_volume":0.8,"agent_volume":0.7},"ptt":{"enabled":true,"bindings":{"Radio1":{"device_name":"stick","button_code":4,"display_name":"trigger"}}},"dcs":{"auto_detect":false},"services":{"auto_start":false,"start_on_boot":true} }"#;
+            std::fs::write(paths.config.join("settings.json"), original).unwrap();
+            let (owner, _) = ConfigurationOwner::open_integration(&paths).unwrap();
+            owner.fail_migration_confirmation_and_readback_for_test();
+            if inspect_report {
+                let report = owner.prepare_migration();
+                assert_eq!(report.resources[0].status, "migrated");
+                assert_eq!(report.resources[0].durability_confirmed, Some(false));
+                assert_eq!(report.resources[0].code.as_deref(), Some("readback_failed"));
+                assert!(report.resources[0].generation.is_some());
+            } else {
+                assert!(
+                    matches!(validate_resources(&owner), Err(HeadlessStartupError::Configuration(code)) if code == "durability_unconfirmed")
+                );
+            }
+            let installed = std::fs::read(paths.config.join("settings.json")).unwrap();
+            assert_ne!(installed, original);
+            assert!(owner.read(ConfigurationResource::RuntimeSettings).is_ok());
+            assert_eq!(
+                std::fs::read(paths.config.join("settings.json")).unwrap(),
+                installed
+            );
+        }
+    }
 }
 
 #[cfg(all(test, target_os = "macos"))]
