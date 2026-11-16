@@ -16,7 +16,7 @@ concurrency:
 jobs:
   browser:
     name: Portable Browser Qualification (advisory)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     continue-on-error: true
     steps:
@@ -26,8 +26,12 @@ jobs:
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci
         working-directory: desktop
-      - run: npx --no-install playwright install --with-deps chromium
+      - name: Install Chromium and system dependencies
         working-directory: desktop
+        shell: bash
+        run: |
+          mkdir -p test-results/setup
+          npx --no-install playwright install --with-deps chromium 2>&1 | tee test-results/setup/chromium-install.log
       - name: Verify complete scenario ownership
         run: node scripts/check-desktop-e2e-inventory.mjs
       - name: Execute shared browser assertions
