@@ -264,10 +264,12 @@ OpenAI parity or change its default.
 **Frontend and DCS Integration transition.** The shared macOS baseline completes milestone A.
 Windows integration (B) comes next and must verify the two application roles, existing-install
 migration, runtime bindings, window and tray behavior, and resource cleanup on Windows.
-Final verification (C) follows B and covers live DCS hardware and OpenXR, physical Apple voice
-and observation behavior, and functional parity before narrowing the old runtime UI. Physical
-macOS window focus and presentation still require verification by the macOS presentation
-owner. See the [macOS lifecycle evidence](../getting-started.md#macos-frontend-and-integration-lifecycle)
+[Windows lifecycle verification](https://github.com/ryumiel/kiki/issues/528) records real tray,
+device, and OpenXR observations separately from software and fixture results.
+Final verification (C) follows B. It covers physical DCS hardware and operational parity,
+including existing VR behavior, and physical Apple voice and observation behavior. The old
+runtime UI narrows after parity is verified. Physical macOS window focus and presentation still
+require verification by the macOS presentation owner. See the [macOS lifecycle evidence](../getting-started.md#macos-frontend-and-integration-lifecycle)
 and [platform qualification scope](../getting-started.md#platform-qualification-scope).
 The [transition issue](https://github.com/ryumiel/kiki/issues/519) tracks the remaining gates,
 including [final reconciliation](https://github.com/ryumiel/kiki/issues/531).
