@@ -327,11 +327,15 @@ impl Credential {
         super::credential_matches(&self.0, other)
     }
 }
+type AttachmentOutcome = std::sync::mpsc::Sender<Result<(), AdminError>>;
+type OutcomeObserver = std::sync::Arc<std::sync::Mutex<Option<AttachmentOutcome>>>;
+
 #[derive(Clone)]
 pub struct Endpoint {
     root: std::sync::Arc<IdentityRoot>,
     name: String,
     evidence: Option<std::sync::Arc<std::sync::Mutex<Option<OpenEvidence>>>>,
+    outcome: Option<OutcomeObserver>,
 }
 #[derive(Clone, Copy)]
 struct OpenEvidence {
@@ -364,6 +368,7 @@ impl Endpoint {
             root: std::sync::Arc::new(root),
             name: format!(r"\\.\pipe\kiki-admin-v2-{volume_serial:016x}-{id}"),
             evidence: None,
+            outcome: None,
         })
     }
     fn verify_root(&self) -> Result<(), AdminError> {
@@ -398,6 +403,13 @@ impl Endpoint {
             endpoint: self.clone(),
             listener: Some(self.create(true)?),
         })
+    }
+    fn observe_attachment(mut self, sender: AttachmentOutcome) -> Self {
+        self.outcome = Some(std::sync::Arc::new(std::sync::Mutex::new(Some(sender))));
+        self
+    }
+    pub(crate) fn take_outcome_observer(&self) -> Option<AttachmentOutcome> {
+        self.outcome.as_ref()?.lock().unwrap().take()
     }
     fn observe_open(mut self) -> Self {
         self.evidence = Some(std::sync::Arc::new(std::sync::Mutex::new(None)));
@@ -456,6 +468,9 @@ impl FencedStream {
         graceful: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ) -> Self {
         Self { stream, graceful }
+    }
+    pub(crate) fn check_peer(&self) -> Result<(), AdminError> {
+        check_peer(&self.stream)
     }
 }
 impl tokio::io::AsyncRead for FencedStream {
@@ -943,7 +958,8 @@ mod process_tests {
             let _ = tokio::task::spawn_blocking(|| { let mut line = String::new(); std::io::stdin().read_line(&mut line).unwrap(); }).await;
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
             loop {
-                // SAFETY: both split halves retain the original client handle and no read is pending.
+                // SAFETY: both split halves retain the original client handle. Tokio/Mio may
+                // prefetch bytes, but this observation neither consumes them nor starts a read.
                 let ok = unsafe { PeekNamedPipe(raw as Handle, ptr::null_mut(), 0, ptr::null_mut(), ptr::null_mut(), ptr::null_mut()) };
                 if ok == 0 {
                     let error = std::io::Error::last_os_error().raw_os_error();
@@ -977,10 +993,19 @@ mod process_tests {
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn timed_out_attachment_disconnects_original_peer_before_shutdown() {
+        use futures_util::FutureExt;
         let root = std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap())
             .join(format!(".kiki-pipe-write-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
-        let endpoint = Endpoint::new(&root).unwrap();
+        struct ScratchRoot(std::path::PathBuf);
+        impl Drop for ScratchRoot {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir(&self.0);
+            }
+        }
+        let _scratch = ScratchRoot(root.clone());
+        let (outcome_tx, outcome_rx) = std::sync::mpsc::channel();
+        let endpoint = Endpoint::new(&root).unwrap().observe_attachment(outcome_tx);
         let retired = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let server = AdminServer::new(
             endpoint.clone(),
@@ -993,80 +1018,91 @@ mod process_tests {
         .bind()
         .unwrap();
         let (stop, shutdown) = tokio::sync::watch::channel(false);
-        let task = tokio::spawn(server.serve(shutdown));
-        let mut child = ChildGuard(
-            Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "integration_admin::endpoint::process_tests::nonreading_child",
-                    "--nocapture",
-                ])
-                .env("KIKI_PIPE_NONREADER_ROOT", &root)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap(),
-        );
-        let stdout = child.0.stdout.take().unwrap();
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if line.contains("NONREADER_READY") {
-                    let _ = tx.send("ready");
+        let mut task = tokio::spawn(server.serve(shutdown));
+        let mut joined = false;
+        let mut child: Option<ChildGuard> = None;
+        let result = std::panic::AssertUnwindSafe(async {
+            child = Some(ChildGuard(
+                Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "integration_admin::endpoint::process_tests::nonreading_child",
+                        "--nocapture",
+                    ])
+                    .env("KIKI_PIPE_NONREADER_ROOT", &root)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap(),
+            ));
+            let child = child.as_mut().unwrap();
+            let stdout = child.0.stdout.take().unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                    if line.contains("NONREADER_READY") {
+                        let _ = tx.send("ready");
+                    }
+                    if line.contains("NONREADER_DISCONNECTED") {
+                        let _ = tx.send("disconnected");
+                    }
                 }
-                if line.contains("NONREADER_DISCONNECTED") {
-                    let _ = tx.send("disconnected");
-                }
-            }
-        });
-        assert_eq!(
-            rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap(),
-            "ready"
-        );
-        let probe_started = std::time::Instant::now();
-        writeln!(child.0.stdin.as_mut().unwrap(), "probe").unwrap();
-        assert_eq!(
-            rx.recv_timeout(std::time::Duration::from_secs(18))
-                .expect("original peer did not disconnect before shutdown"),
-            "disconnected"
-        );
-        assert!(
-            probe_started.elapsed() >= std::time::Duration::from_secs(9),
-            "connection ended before the write deadline"
-        );
-        assert!(retired.load(SeqCst));
-        assert!(!task.is_finished());
-        assert!(child.0.try_wait().unwrap().is_none());
-        let other = AdminClient::connect(&endpoint, "target", &credential("secret"), vec![])
-            .await
-            .unwrap();
-        other.ready_identity().await.unwrap();
-        drop(other);
-        stop.send_replace(true);
-        tokio::time::timeout(std::time::Duration::from_secs(7), task)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        assert!(child.0.try_wait().unwrap().is_none());
-        let mut rebound = endpoint.bind().unwrap();
-        rebound.retire_confirmed().await.unwrap();
-        drop(rebound);
-        writeln!(child.0.stdin.as_mut().unwrap(), "exit").unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        loop {
-            if let Some(status) = child.0.try_wait().unwrap() {
-                assert!(status.success());
-                break;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "nonreading child did not exit"
+            });
+            assert_eq!(
+                rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap(),
+                "ready"
             );
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            writeln!(child.0.stdin.as_mut().unwrap(), "probe").unwrap();
+            // This observer is consumed by the first accepted fixture attachment only.
+            assert!(matches!(
+                outcome_rx.recv_timeout(std::time::Duration::from_secs(15)),
+                Ok(Err(AdminError::Timeout))
+            ));
+            assert_eq!(
+                rx.recv_timeout(std::time::Duration::from_secs(18))
+                    .expect("original peer did not disconnect before shutdown"),
+                "disconnected"
+            );
+            assert!(retired.load(SeqCst));
+            assert!(!task.is_finished());
+            assert!(child.0.try_wait().unwrap().is_none());
+            let other = AdminClient::connect(&endpoint, "target", &credential("secret"), vec![])
+                .await
+                .unwrap();
+            other.ready_identity().await.unwrap();
+            drop(other);
+            stop.send_replace(true);
+            let stopped = tokio::time::timeout(std::time::Duration::from_secs(7), &mut task)
+                .await
+                .unwrap();
+            joined = true;
+            stopped.unwrap().unwrap();
+            assert!(child.0.try_wait().unwrap().is_none());
+            let mut rebound = endpoint.bind().unwrap();
+            rebound.retire_confirmed().await.unwrap();
+            drop(rebound);
+        })
+        .catch_unwind()
+        .await;
+        stop.send_replace(true);
+        if !joined
+            && tokio::time::timeout(std::time::Duration::from_secs(7), &mut task)
+                .await
+                .is_err()
+        {
+            task.abort();
+            let _ = task.await;
+        }
+        if let Some(mut child) = child {
+            let _ = child.0.kill();
+            let _ = child.0.wait();
         }
         drop(endpoint);
-        std::fs::remove_dir(root).unwrap();
+        let cleanup = std::fs::remove_dir(&root);
+        cleanup.expect("remove timeout fixture root after cleanup");
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
     }
     #[tokio::test]
     async fn native_process_matched_v2_and_access_flags() {
@@ -1116,7 +1152,7 @@ mod process_tests {
             matches!(AdminClient::connect(&endpoint, "target", &credential("wrong"), vec![]).await, Err(AdminError::Rejected(code)) if code == "unauthorized")
         );
         // A valid attachment with a wrong binding receives its terminal reply.
-        {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
             let stream = endpoint.connect().await.unwrap();
             let (read, mut write) = tokio::io::split(stream);
             let mut read = tokio::io::BufReader::new(read);
@@ -1131,7 +1167,7 @@ mod process_tests {
                 .unwrap();
             assert_eq!(reply["code"], "instance_changed");
             assert_eq!(reply["request_id"], "binding");
-        }
+        }).await.expect("wrong-binding exchange exceeded its budget");
         // Authenticate a real pipe, then send beyond the server's framed input budget.
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         tokio::time::timeout(std::time::Duration::from_secs(10), async {

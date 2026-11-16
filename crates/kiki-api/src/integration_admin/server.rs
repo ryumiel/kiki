@@ -1,5 +1,5 @@
 use super::{
-    endpoint::{check_peer, BoundEndpoint, Credential, Endpoint},
+    endpoint::{BoundEndpoint, Credential, Endpoint},
     projection::Queue,
     wire::{is_scoped_settings_operation, read_frame, validate},
     AdminError, DomainReply, Identity, Limits, Projection, ProjectionOwner, Request,
@@ -14,6 +14,8 @@ use tokio::{
 };
 use uuid::Uuid;
 
+#[cfg(target_os = "macos")]
+use super::endpoint::check_peer;
 use super::wire::write_frame;
 
 #[derive(Clone, Default)]
@@ -183,19 +185,29 @@ impl BoundAdminServer {
                         Ok(accepted) => accepted,
                         Err(error) => break Err(error),
                     };
-                    if check_peer(&stream).is_err() {
+                    let completion = Completion::default();
+                    #[cfg(all(windows, test))]
+                    let stream = super::endpoint::FencedStream::new(stream, completion.graceful.clone());
+                    #[cfg(all(windows, test))]
+                    let peer = stream.check_peer();
+                    #[cfg(target_os = "macos")]
+                    let peer = check_peer(&stream);
+                    if peer.is_err() {
                         continue;
                     }
                     if let Ok(permit) = permits.clone().try_acquire_owned() {
-                        let completion = Completion::default();
                         #[cfg(all(windows, test))]
-                        let stream = super::endpoint::FencedStream::new(stream, completion.graceful.clone());
+                        let outcome = server.endpoint.take_outcome_observer();
                         let server = server.clone();
                         let instance = instance.clone();
                         let readers = readers.clone();
                         attachments.spawn(async move {
                             let _permit = permit;
-                            let _ = server.attach(stream, instance, readers, completion).await;
+                            let result = server.attach(stream, instance, readers, completion).await;
+                            #[cfg(all(windows, test))]
+                            if let Some(outcome) = outcome { let _ = outcome.send(result); }
+                            #[cfg(target_os = "macos")]
+                            let _ = result;
                         });
                     }
                 }
@@ -518,14 +530,10 @@ fn error(base: &Value, id: &str, code: &str) -> Value {
     )
 }
 
-#[cfg(all(test, target_os = "macos"))]
-mod tests {
+#[cfg(all(test, any(target_os = "macos", windows)))]
+mod test_support {
     use super::*;
-    use std::sync::Mutex;
-    use tokio::io::BufReader;
-    use tokio::net::UnixStream;
-
-    async fn bounded<T, U>(
+    pub(super) async fn bounded<T, U>(
         future: impl std::future::Future<Output = T>,
         task: &mut tokio::task::JoinHandle<U>,
     ) -> T {
@@ -539,7 +547,9 @@ mod tests {
         }
     }
 
-    async fn finish<T>(task: &mut tokio::task::JoinHandle<T>) -> Result<T, tokio::task::JoinError> {
+    pub(super) async fn finish<T>(
+        task: &mut tokio::task::JoinHandle<T>,
+    ) -> Result<T, tokio::task::JoinError> {
         match tokio::time::timeout(Duration::from_secs(5), &mut *task).await {
             Ok(result) => result,
             Err(_) => {
@@ -549,6 +559,23 @@ mod tests {
             }
         }
     }
+
+    pub(super) fn lease_acquire_payload(correlation: &str, subscription: &str) -> Value {
+        json!({
+            "subscription_id": subscription, "acquire_request_id": correlation,
+            "kind": "capture_test",
+            "parameters": {"input":{"id":"device","generation":"generation"}}
+        })
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::test_support::*;
+    use super::*;
+    use std::sync::Mutex;
+    use tokio::io::BufReader;
+    use tokio::net::UnixStream;
 
     #[derive(Default)]
     struct Owner {
@@ -695,14 +722,6 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir(&self.0);
         }
-    }
-
-    fn lease_acquire_payload(correlation: &str, subscription: &str) -> Value {
-        json!({
-            "subscription_id": subscription, "acquire_request_id": correlation,
-            "kind": "capture_test",
-            "parameters": {"input":{"id":"device","generation":"generation"}}
-        })
     }
 
     #[tokio::test]
@@ -1330,34 +1349,10 @@ mod tests {
 
 #[cfg(all(test, windows))]
 mod windows_lease_tests {
+    use super::test_support::*;
     use super::*;
     use std::sync::Mutex;
     use tokio::io::BufReader;
-    async fn bounded<T, U>(
-        future: impl std::future::Future<Output = T>,
-        task: &mut tokio::task::JoinHandle<U>,
-    ) -> T {
-        match tokio::time::timeout(Duration::from_secs(5), future).await {
-            Ok(value) => value,
-            Err(_) => {
-                task.abort();
-                let _ = task.await;
-                panic!("test interaction timed out; owned task aborted and awaited");
-            }
-        }
-    }
-
-    async fn finish<T>(task: &mut tokio::task::JoinHandle<T>) -> Result<T, tokio::task::JoinError> {
-        match tokio::time::timeout(Duration::from_secs(5), &mut *task).await {
-            Ok(result) => result,
-            Err(_) => {
-                task.abort();
-                let _ = task.await;
-                panic!("owned test task timed out; aborted and awaited");
-            }
-        }
-    }
-
     #[derive(Default)]
     struct LeasePeer {
         receipts: Mutex<std::collections::HashMap<Uuid, Value>>,
@@ -1446,14 +1441,6 @@ mod windows_lease_tests {
                 }
             })
         }
-    }
-
-    fn lease_acquire_payload(correlation: &str, subscription: &str) -> Value {
-        json!({
-            "subscription_id": subscription, "acquire_request_id": correlation,
-            "kind": "capture_test",
-            "parameters": {"input":{"id":"device","generation":"generation"}}
-        })
     }
 
     #[tokio::test]

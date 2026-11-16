@@ -71,6 +71,9 @@ impl AdminClient {
             use std::os::windows::io::AsRawHandle;
             stream.as_raw_handle() as usize
         };
+        #[cfg(target_os = "macos")]
+        let (reader, mut writer) = stream.into_split();
+        #[cfg(all(windows, test))]
         let (reader, mut writer) = tokio::io::split(stream);
         let mut reader = BufReader::new(reader);
         write_frame(&mut writer,&json!({"type":"hello","request_id":"hello","protocol":"integration-admin","version":2,"role":"frontend","target_id":target,"credential":credential.value()}),&limits,true).await?;
