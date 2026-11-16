@@ -181,22 +181,52 @@ fn remove_stage(file: File, path: &Path) -> Result<(), StorageError> {
     Ok(())
 }
 
-fn rename_stage(file: &File, destination: &Path, replace: bool) -> Result<(), StorageError> {
-    use std::os::windows::ffi::OsStrExt;
-    let name: Vec<u16> = destination.as_os_str().encode_wide().collect();
-    let offset = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
-    let length = offset + name.len() * size_of::<u16>();
-    let mut buffer = vec![0usize; length.div_ceil(size_of::<usize>())];
-    let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
-    // SAFETY: buffer is aligned and large enough for the variable UTF-16 tail.
-    unsafe {
-        (*info).Anonymous.ReplaceIfExists = replace.into();
-        (*info).RootDirectory = HANDLE::default();
-        (*info).FileNameLength = (name.len() * size_of::<u16>()) as u32;
-        std::ptr::copy_nonoverlapping(name.as_ptr(), (*info).FileName.as_mut_ptr(), name.len());
-        SetFileInformationByHandle(handle(file), FileRenameInfo, info.cast(), length as u32)
+struct RenameInfo {
+    buffer: Vec<usize>,
+    length: u32,
+}
+
+impl RenameInfo {
+    fn prepare(destination: &Path, replace: bool) -> Result<Self, StorageError> {
+        use std::os::windows::ffi::OsStrExt;
+        let name: Vec<u16> = destination.as_os_str().encode_wide().collect();
+        let offset = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
+        let name_bytes = name
+            .len()
+            .checked_mul(size_of::<u16>())
+            .ok_or_else(unsafe_path)?;
+        let length = offset.checked_add(name_bytes).ok_or_else(unsafe_path)?;
+        let native_length = u32::try_from(length).map_err(|_| unsafe_path())?;
+        let name_length = u32::try_from(name_bytes).map_err(|_| unsafe_path())?;
+        let mut buffer = vec![0usize; length.div_ceil(size_of::<usize>())];
+        let raw = buffer.as_mut_ptr().cast::<u8>();
+        let info = raw.cast::<FILE_RENAME_INFO>();
+        // SAFETY: the allocation is aligned and sized for the header and UTF-16 tail.
+        // Raw field writes avoid forming a reference to the one-element tail field.
+        unsafe {
+            std::ptr::addr_of_mut!((*info).Anonymous.ReplaceIfExists).write(replace.into());
+            std::ptr::addr_of_mut!((*info).RootDirectory).write(HANDLE::default());
+            std::ptr::addr_of_mut!((*info).FileNameLength).write(name_length);
+            std::ptr::copy_nonoverlapping(name.as_ptr(), raw.add(offset).cast::<u16>(), name.len());
+        }
+        Ok(Self {
+            buffer,
+            length: native_length,
+        })
     }
-    .map_err(|e| StorageError::Io(e.into()))
+
+    fn install(&self, file: &File) -> Result<(), StorageError> {
+        // SAFETY: the aligned buffer contains the initialized native header and tail.
+        unsafe {
+            SetFileInformationByHandle(
+                handle(file),
+                FileRenameInfo,
+                self.buffer.as_ptr().cast(),
+                self.length,
+            )
+        }
+        .map_err(|e| StorageError::Io(e.into()))
+    }
 }
 
 fn safe_component(name: &std::ffi::OsStr) -> bool {
@@ -419,11 +449,11 @@ impl WindowsIdentityRoot {
         Ok(absent)
     }
 
-    fn sync_directories(
-        &self,
+    fn writable_directories<'a>(
+        &'a self,
         writer: &ExclusiveConfigurationRoot,
-        config: &File,
-    ) -> Result<(), StorageError> {
+        config: &'a File,
+    ) -> Result<Vec<(File, &'a File)>, StorageError> {
         self.verify_custody(writer)?;
         self.config(false)?.ok_or_else(unsafe_path)?;
         let mut indices = self.created_parents.clone();
@@ -433,17 +463,33 @@ impl WindowsIdentityRoot {
         indices.push(self.ancestors.len() - 1);
         indices.sort_unstable();
         indices.dedup();
+        let mut held = Vec::new();
         for index in indices {
             let pinned = &self.ancestors[index];
-            let path = final_path(pinned)?;
-            writable_directory(&path, pinned)?
-                .sync_all()
-                .map_err(StorageError::Io)?;
+            held.push((writable_directory(&final_path(pinned)?, pinned)?, pinned));
         }
-        let path = self.path.join("config");
-        writable_directory(&path, config)?
-            .sync_all()
-            .map_err(StorageError::Io)?;
+        held.push((
+            writable_directory(&self.path.join("config"), config)?,
+            config,
+        ));
+        Ok(held)
+    }
+
+    fn sync_directories(
+        &self,
+        writer: &ExclusiveConfigurationRoot,
+        held: &[(File, &File)],
+    ) -> Result<(), StorageError> {
+        self.verify_custody(writer)?;
+        self.config(false)?.ok_or_else(unsafe_path)?;
+        for (writable, pinned) in held {
+            if fingerprint(writable)? != fingerprint(pinned)?
+                || final_path(writable)? != final_path(pinned)?
+            {
+                return Err(unsafe_path());
+            }
+            writable.sync_all().map_err(StorageError::Io)?;
+        }
         self.config(false)?.ok_or_else(unsafe_path)?;
         self.verify_custody(writer)
     }
@@ -474,6 +520,7 @@ impl WindowsIdentityRoot {
             .map_err(|_| unsafe_path())?;
         self.verify_custody(writer)?;
         let config = self.config(false)?.ok_or_else(unsafe_path)?;
+        let directories = self.writable_directories(writer, &config)?;
         let marker = self.writable_record(IdentityRecord::Marker)?;
         let credential = self.writable_record(IdentityRecord::Credential)?;
         #[cfg(test)]
@@ -488,7 +535,7 @@ impl WindowsIdentityRoot {
             )));
         }
         credential.sync_all().map_err(StorageError::Io)?;
-        self.sync_directories(writer, &config)?;
+        self.sync_directories(writer, &directories)?;
         validate_file(
             &marker,
             &self.path.join("config").join(IdentityRecord::Marker.name()),
@@ -528,13 +575,14 @@ impl WindowsIdentityRoot {
             .map_err(|_| unsafe_path())?;
         self.verify_custody(writer)?;
         let config = self.config(true)?.ok_or_else(unsafe_path)?;
-        self.sync_directories(writer, &config)?;
+        let directories = self.writable_directories(writer, &config)?;
+        self.sync_directories(writer, &directories)?;
         let dir = self.path.join("config");
         let stage_path = dir.join(STAGE);
         let destination = dir.join(record.name());
         if let Some(stale) = stage_open(&stage_path, false)? {
             remove_stage(stale, &stage_path)?;
-            self.sync_directories(writer, &config)?;
+            self.sync_directories(writer, &directories)?;
         }
         let old = open(&destination, false)?;
         if let Some(file) = &old {
@@ -546,7 +594,7 @@ impl WindowsIdentityRoot {
             stage.write_all(bytes).map_err(StorageError::Io)?;
             stage.sync_all().map_err(StorageError::Io)?;
             before_install();
-            self.sync_directories(writer, &config)?;
+            self.sync_directories(writer, &directories)?;
             validate_file(&stage, &stage_path)?;
             if let Some(file) = &old {
                 validate_file(file, &destination)?;
@@ -557,16 +605,18 @@ impl WindowsIdentityRoot {
                     "injected before install",
                 )));
             }
-            Ok(())
+            let canonical_destination = final_path(&config)?.join(record.name());
+            RenameInfo::prepare(&canonical_destination, old.is_some())
         })();
-        if let Err(error) = result {
-            let _ = remove_stage(stage, &stage_path);
-            return Err(error);
-        }
-        let replace = old.is_some();
+        let rename = match result {
+            Ok(rename) => rename,
+            Err(error) => {
+                let _ = remove_stage(stage, &stage_path);
+                return Err(error);
+            }
+        };
         drop(old);
-        let canonical_destination = final_path(&config)?.join(record.name());
-        if let Err(error) = rename_stage(&stage, &canonical_destination, replace) {
+        if let Err(error) = rename.install(&stage) {
             let _ = remove_stage(stage, &stage_path);
             return Err(error);
         }
@@ -590,7 +640,7 @@ impl WindowsIdentityRoot {
             return Err(unsafe_path());
         }
         stage.sync_all().map_err(StorageError::Io)?;
-        self.sync_directories(writer, &config)?;
+        self.sync_directories(writer, &directories)?;
         validate_file(&stage, &destination)?;
         self.verify_custody(writer)
     }
@@ -667,6 +717,7 @@ mod tests {
         assert!(!path.join("config").exists());
         root.publish(&writer, IdentityRecord::Marker, b"old")
             .unwrap();
+        assert!(root.reconfirm_pair(&writer).is_err());
         root.publish(&writer, IdentityRecord::Credential, b"secret")
             .unwrap();
         for point in [11, 12] {
@@ -753,8 +804,11 @@ mod tests {
         let (root, writer) = super::super::IdentityRoot::acquire(&path).unwrap();
         root.publish(&writer, IdentityRecord::Marker, b"old")
             .unwrap();
+        root.publish(&writer, IdentityRecord::Credential, b"secret")
+            .unwrap();
         let leaf = path.join("config").join(IdentityRecord::Marker.name());
         std::fs::hard_link(&leaf, path.join("config").join("extra")).unwrap();
+        assert!(root.reconfirm_pair(&writer).is_err());
         assert!(root
             .publish(&writer, IdentityRecord::Marker, b"new")
             .is_err());
@@ -828,6 +882,12 @@ mod tests {
             .unwrap();
         root.reconfirm_pair(&writer).unwrap();
         assert!(!path.join("config").join(STAGE).exists());
+        assert!(
+            matches!(root.read(IdentityRecord::Marker).unwrap(), super::super::IdentityRecordRead::Bytes(bytes) if bytes == b"new")
+        );
+        assert!(
+            matches!(root.read(IdentityRecord::Credential).unwrap(), super::super::IdentityRecordRead::Bytes(bytes) if bytes == b"secret")
+        );
         assert_eq!(
             std::fs::read(path.join("config").join(IdentityRecord::Credential.name())).unwrap(),
             b"secret"
