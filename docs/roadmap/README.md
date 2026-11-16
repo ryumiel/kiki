@@ -27,6 +27,11 @@ durable implementation detail belongs in [../arch/overview.md](../arch/overview.
   [../arch/vr-system.md](../arch/vr-system.md),
   [../arch/audio-and-ptt.md](../arch/audio-and-ptt.md), and
   [ADR-005](../adr/headless-core-composition.md).
+- The common macOS implementation of Kiki Frontend and Kiki DCS Integration is complete.
+  It delivers the shared Frontend shell, standalone and embedded Integration settings,
+  portable lifecycle and settings migration, and two-process local administration on macOS.
+  See the [application roles and lifecycle specification](../specs/application-roles-and-lifecycle.md)
+  and the [Integration administration IPC guide](../ipc/integration-admin.md).
 
 ## Roadmap Item Inventory
 
@@ -256,7 +261,18 @@ platform parity remain DCS follow-through rather than prerequisites for General.
 Windows/local/Grok operation remains available; the Mac client does not imply Windows
 OpenAI parity or change its default.
 
-**Frontend and remaining follow-through.** Desktop mode layout (Flying, Setup, Review
+**Frontend and DCS Integration transition.** The shared macOS baseline completes milestone A.
+Windows integration (B) comes next and must verify the two application roles, existing-install
+migration, runtime bindings, window and tray behavior, and resource cleanup on Windows.
+Final verification (C) follows B and covers live DCS hardware and OpenXR, physical Apple voice
+and observation behavior, and functional parity before narrowing the old runtime UI. Physical
+macOS window focus and presentation still require verification by the macOS presentation
+owner. See the [macOS lifecycle evidence](../getting-started.md#macos-frontend-and-integration-lifecycle)
+and [platform qualification scope](../getting-started.md#platform-qualification-scope).
+The [transition issue](https://github.com/ryumiel/kiki/issues/519) tracks the remaining gates,
+including [final reconciliation](https://github.com/ryumiel/kiki/issues/531).
+
+**Desktop UI redesign and remaining follow-through.** Desktop mode layout (Flying, Setup, Review
 composite views), flight-phase intent filtering, and legacy event deprecation. This depends
 on the foundations event model (composite views consume domain events), not on cross-platform
 deployment — these can overlap if bandwidth permits.
