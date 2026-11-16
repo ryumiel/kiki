@@ -1,7 +1,7 @@
 use super::{
     endpoint::{check_peer, BoundEndpoint, Credential, Endpoint},
     projection::Queue,
-    wire::{is_scoped_settings_operation, read_frame, validate, write_frame},
+    wire::{is_scoped_settings_operation, read_frame, validate},
     AdminError, DomainReply, Identity, Limits, Projection, ProjectionOwner, Request,
 };
 use futures_util::{future::BoxFuture, stream::FuturesUnordered, StreamExt};
@@ -13,6 +13,27 @@ use tokio::{
     task::JoinSet,
 };
 use uuid::Uuid;
+
+#[cfg(target_os = "macos")]
+use super::wire::write_frame;
+
+#[cfg(all(windows, test))]
+tokio::task_local! { static ATTACHMENT_WRITE_TIMED_OUT: Arc<std::sync::atomic::AtomicBool>; }
+
+#[cfg(all(windows, test))]
+async fn write_frame<W: tokio::io::AsyncWrite + Unpin>(
+    writer: &mut W,
+    value: &Value,
+    limits: &Limits,
+    client: bool,
+) -> Result<(), AdminError> {
+    let result = super::wire::write_frame(writer, value, limits, client).await;
+    if matches!(result, Err(AdminError::Timeout)) {
+        let _ = ATTACHMENT_WRITE_TIMED_OUT
+            .try_with(|flag| flag.store(true, std::sync::atomic::Ordering::SeqCst));
+    }
+    result
+}
 
 /// Domain validators and side effects remain in the owning configuration/runtime layer.
 /// Implementations return promptly or admit long work with operation_admitted.
@@ -175,12 +196,17 @@ impl BoundAdminServer {
                     }
                     if let Ok(permit) = permits.clone().try_acquire_owned() {
                         #[cfg(all(windows, test))]
-                        let stream = super::endpoint::FencedStream::new(stream, retiring.clone(), &server.endpoint);
+                        let local_timeout = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                        #[cfg(all(windows, test))]
+                        let stream = super::endpoint::FencedStream::new(stream, retiring.clone(), local_timeout.clone(), &server.endpoint);
                         let server = server.clone();
                         let instance = instance.clone();
                         let readers = readers.clone();
                         attachments.spawn(async move {
                             let _permit = permit;
+                            #[cfg(all(windows, test))]
+                            let _ = ATTACHMENT_WRITE_TIMED_OUT.scope(local_timeout, server.attach(stream, instance, readers)).await;
+                            #[cfg(target_os = "macos")]
                             let _ = server.attach(stream, instance, readers).await;
                         });
                     }

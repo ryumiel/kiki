@@ -449,17 +449,20 @@ fn classify_open_error(code: Option<i32>) -> AdminError {
 pub(crate) struct FencedStream {
     stream: NamedPipeServer,
     retiring: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    local_timeout: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pending_write: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 impl FencedStream {
     pub(crate) fn new(
         stream: NamedPipeServer,
         retiring: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        local_timeout: std::sync::Arc<std::sync::atomic::AtomicBool>,
         endpoint: &Endpoint,
     ) -> Self {
         Self {
             stream,
             retiring,
+            local_timeout,
             pending_write: endpoint.pending_write.clone(),
         }
     }
@@ -501,12 +504,14 @@ impl tokio::io::AsyncWrite for FencedStream {
 }
 impl Drop for FencedStream {
     fn drop(&mut self) {
-        if self.retiring.load(std::sync::atomic::Ordering::SeqCst) {
+        if self.retiring.load(std::sync::atomic::Ordering::SeqCst)
+            || self.local_timeout.load(std::sync::atomic::Ordering::SeqCst)
+        {
             // SAFETY: the stream retains this owned handle until after cancellation.
             unsafe {
                 CancelIoEx(self.stream.as_raw_handle(), ptr::null_mut());
             }
-            // Disconnect is restricted to terminal, fenced teardown; normal replies retain their behavior.
+            // Disconnect only after terminal teardown or a locally timed-out reply.
             let _ = self.stream.disconnect();
         }
     }
@@ -955,8 +960,11 @@ mod process_tests {
             drop(read); drop(write);
         });
     }
-    struct LargeOwner;
+    struct LargeOwner(Arc<std::sync::atomic::AtomicBool>);
     impl AdminOwner for LargeOwner {
+        fn connection_retired(&self, _: &str) {
+            self.0.store(true, SeqCst);
+        }
         fn capabilities(&self) -> Vec<String> {
             vec!["settings_read".into()]
         }
@@ -971,15 +979,25 @@ mod process_tests {
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn pending_write_is_cancelled_before_name_retirement() {
+        pending_write_shutdown(false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn timed_out_attachment_cancels_its_pending_write_before_shutdown() {
+        pending_write_shutdown(true).await;
+    }
+
+    async fn pending_write_shutdown(wait_for_timeout: bool) {
         let root = std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap())
             .join(format!(".kiki-pipe-write-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
         let endpoint = Endpoint::new(&root).unwrap();
+        let retired = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let server = AdminServer::new(
             endpoint.clone(),
             "target".into(),
             credential("secret"),
-            Arc::new(LargeOwner),
+            Arc::new(LargeOwner(retired.clone())),
             ProjectionOwner::new(),
         )
         .unwrap()
@@ -1018,6 +1036,17 @@ mod process_tests {
         })
         .await
         .expect("server write did not become pending");
+        if wait_for_timeout {
+            tokio::time::timeout(std::time::Duration::from_secs(15), async {
+                while !retired.load(SeqCst) {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("attachment did not exit after its local write timeout");
+            assert!(!task.is_finished(), "server exited before shutdown");
+            assert!(child.0.try_wait().unwrap().is_none());
+        }
         stop.send_replace(true);
         tokio::time::timeout(std::time::Duration::from_secs(7), task)
             .await
