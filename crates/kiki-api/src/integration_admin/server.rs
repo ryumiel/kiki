@@ -18,7 +18,7 @@ use uuid::Uuid;
 use super::wire::write_frame;
 
 #[cfg(all(windows, test))]
-tokio::task_local! { static ATTACHMENT_WRITE_TIMED_OUT: Arc<std::sync::atomic::AtomicBool>; }
+tokio::task_local! { static ATTACHMENT_LOCAL_FAILURE: Arc<std::sync::atomic::AtomicBool>; }
 
 #[cfg(all(windows, test))]
 async fn write_frame<W: tokio::io::AsyncWrite + Unpin>(
@@ -29,7 +29,7 @@ async fn write_frame<W: tokio::io::AsyncWrite + Unpin>(
 ) -> Result<(), AdminError> {
     let result = super::wire::write_frame(writer, value, limits, client).await;
     if matches!(result, Err(AdminError::Timeout)) {
-        let _ = ATTACHMENT_WRITE_TIMED_OUT
+        let _ = ATTACHMENT_LOCAL_FAILURE
             .try_with(|flag| flag.store(true, std::sync::atomic::Ordering::SeqCst));
     }
     result
@@ -196,16 +196,16 @@ impl BoundAdminServer {
                     }
                     if let Ok(permit) = permits.clone().try_acquire_owned() {
                         #[cfg(all(windows, test))]
-                        let local_timeout = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                        let local_failure = Arc::new(std::sync::atomic::AtomicBool::new(false));
                         #[cfg(all(windows, test))]
-                        let stream = super::endpoint::FencedStream::new(stream, retiring.clone(), local_timeout.clone(), &server.endpoint);
+                        let stream = super::endpoint::FencedStream::new(stream, retiring.clone(), local_failure.clone(), &server.endpoint);
                         let server = server.clone();
                         let instance = instance.clone();
                         let readers = readers.clone();
                         attachments.spawn(async move {
                             let _permit = permit;
                             #[cfg(all(windows, test))]
-                            let _ = ATTACHMENT_WRITE_TIMED_OUT.scope(local_timeout, server.attach(stream, instance, readers)).await;
+                            let _ = ATTACHMENT_LOCAL_FAILURE.scope(local_failure, server.attach(stream, instance, readers)).await;
                             #[cfg(target_os = "macos")]
                             let _ = server.attach(stream, instance, readers).await;
                         });
@@ -292,7 +292,16 @@ impl AdminServer {
         loop {
             tokio::select! {
                 frame=reading.next()=>{
-                    let value = frame?;
+                    let value = match frame {
+                        Ok(value) => value,
+                        Err(error) => {
+                            #[cfg(all(windows, test))]
+                            if matches!(error, AdminError::InvalidFrame | AdminError::Overflow) {
+                                let _ = ATTACHMENT_LOCAL_FAILURE.try_with(|flag| flag.store(true, std::sync::atomic::Ordering::SeqCst));
+                            }
+                            return Err(error);
+                        }
+                    };
                     let request = Request::new(value)?;
                     let v = request.value();
                     let id = v["request_id"]

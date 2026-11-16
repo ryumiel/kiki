@@ -331,6 +331,12 @@ pub struct Endpoint {
     name: String,
     evidence: Option<std::sync::Arc<std::sync::Mutex<Option<OpenEvidence>>>>,
     pending_write: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    stream_trace: Option<std::sync::Arc<std::sync::Mutex<StreamTrace>>>,
+}
+#[derive(Default)]
+struct StreamTrace {
+    pending: Option<uuid::Uuid>,
+    dropped: Vec<(uuid::Uuid, bool, bool, bool)>,
 }
 #[derive(Clone, Copy)]
 struct OpenEvidence {
@@ -364,6 +370,7 @@ impl Endpoint {
             name: format!(r"\\.\pipe\kiki-admin-v2-{volume_serial:016x}-{id}"),
             evidence: None,
             pending_write: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            stream_trace: None,
         })
     }
     fn verify_root(&self) -> Result<(), AdminError> {
@@ -398,6 +405,12 @@ impl Endpoint {
             endpoint: self.clone(),
             listener: Some(self.create(true)?),
         })
+    }
+    fn observe_stream(mut self) -> Self {
+        self.stream_trace = Some(std::sync::Arc::new(std::sync::Mutex::new(
+            StreamTrace::default(),
+        )));
+        self
     }
     fn observe_open(mut self) -> Self {
         self.evidence = Some(std::sync::Arc::new(std::sync::Mutex::new(None)));
@@ -447,22 +460,26 @@ fn classify_open_error(code: Option<i32>) -> AdminError {
 }
 
 pub(crate) struct FencedStream {
-    stream: NamedPipeServer,
+    stream: Option<NamedPipeServer>,
+    id: uuid::Uuid,
+    trace: Option<std::sync::Arc<std::sync::Mutex<StreamTrace>>>,
     retiring: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    local_timeout: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    local_failure: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pending_write: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 impl FencedStream {
     pub(crate) fn new(
         stream: NamedPipeServer,
         retiring: std::sync::Arc<std::sync::atomic::AtomicBool>,
-        local_timeout: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        local_failure: std::sync::Arc<std::sync::atomic::AtomicBool>,
         endpoint: &Endpoint,
     ) -> Self {
         Self {
-            stream,
+            stream: Some(stream),
+            id: uuid::Uuid::new_v4(),
+            trace: endpoint.stream_trace.clone(),
             retiring,
-            local_timeout,
+            local_failure,
             pending_write: endpoint.pending_write.clone(),
         }
     }
@@ -473,7 +490,7 @@ impl tokio::io::AsyncRead for FencedStream {
         cx: &mut std::task::Context<'_>,
         buf: &mut tokio::io::ReadBuf<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
-        std::pin::Pin::new(&mut self.stream).poll_read(cx, buf)
+        std::pin::Pin::new(self.stream.as_mut().unwrap()).poll_read(cx, buf)
     }
 }
 impl tokio::io::AsyncWrite for FencedStream {
@@ -482,10 +499,18 @@ impl tokio::io::AsyncWrite for FencedStream {
         cx: &mut std::task::Context<'_>,
         buf: &[u8],
     ) -> std::task::Poll<std::io::Result<usize>> {
-        let result = std::pin::Pin::new(&mut self.stream).poll_write(cx, buf);
-        if result.is_pending() && buf.len() > 100_000 {
-            self.pending_write
-                .store(true, std::sync::atomic::Ordering::SeqCst);
+        let result = std::pin::Pin::new(self.stream.as_mut().unwrap()).poll_write(cx, buf);
+        if self.trace.is_some() && buf.len() > 100_000 {
+            let queued = result.is_pending()
+                || matches!(&result, std::task::Poll::Ready(Ok(_)))
+                    && matches!(self.stream.as_ref().unwrap().try_write(&[]), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock);
+            if queued {
+                if let Some(trace) = &self.trace {
+                    trace.lock().unwrap().pending = Some(self.id);
+                }
+                self.pending_write
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            }
         }
         result
     }
@@ -493,26 +518,33 @@ impl tokio::io::AsyncWrite for FencedStream {
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
-        std::pin::Pin::new(&mut self.stream).poll_flush(cx)
+        std::pin::Pin::new(self.stream.as_mut().unwrap()).poll_flush(cx)
     }
     fn poll_shutdown(
         mut self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
-        std::pin::Pin::new(&mut self.stream).poll_shutdown(cx)
+        std::pin::Pin::new(self.stream.as_mut().unwrap()).poll_shutdown(cx)
     }
 }
 impl Drop for FencedStream {
     fn drop(&mut self) {
-        if self.retiring.load(std::sync::atomic::Ordering::SeqCst)
-            || self.local_timeout.load(std::sync::atomic::Ordering::SeqCst)
-        {
-            // SAFETY: the stream retains this owned handle until after cancellation.
-            unsafe {
-                CancelIoEx(self.stream.as_raw_handle(), ptr::null_mut());
-            }
-            // Disconnect only after terminal teardown or a locally timed-out reply.
-            let _ = self.stream.disconnect();
+        let global = self.retiring.load(std::sync::atomic::Ordering::SeqCst);
+        let local = self.local_failure.load(std::sync::atomic::Ordering::SeqCst);
+        let stream = self.stream.take().unwrap();
+        let mut cancelled = false;
+        if global || local {
+            // SAFETY: the stream owns the handle until cancellation and disconnect finish.
+            cancelled = unsafe { CancelIoEx(stream.as_raw_handle(), ptr::null_mut()) } != 0;
+            let _ = stream.disconnect();
+        }
+        drop(stream);
+        if let Some(trace) = &self.trace {
+            trace
+                .lock()
+                .unwrap()
+                .dropped
+                .push((self.id, local, global, cancelled));
         }
     }
 }
@@ -954,9 +986,15 @@ mod process_tests {
             super::super::wire::write_frame(&mut write, &json!({"type":"hello","request_id":"h","protocol":"integration-admin","version":2,"role":"frontend","target_id":"target","credential":"secret"}), &limits, true).await.unwrap();
             let hello = super::super::wire::read_frame(&mut read, &limits, false).await.unwrap();
             super::super::wire::write_frame(&mut write, &json!({"type":"settings_read","request_id":"r","target_id":"target","instance_id":hello["instance_id"],"connection_id":hello["connection_id"],"resource":"runtime_settings"}), &limits, true).await.unwrap();
-            super::super::wire::write_frame(&mut write, &json!({"type":"settings_read","request_id":"r2","target_id":"target","instance_id":hello["instance_id"],"connection_id":hello["connection_id"],"resource":"runtime_settings"}), &limits, true).await.unwrap();
+            let malformed = std::env::var_os("KIKI_PIPE_MALFORMED").is_some();
+            if !malformed { super::super::wire::write_frame(&mut write, &json!({"type":"settings_read","request_id":"r2","target_id":"target","instance_id":hello["instance_id"],"connection_id":hello["connection_id"],"resource":"runtime_settings"}), &limits, true).await.unwrap(); }
             println!("NONREADER_READY"); std::io::stdout().flush().unwrap();
             let _ = tokio::task::spawn_blocking(|| { let mut line = String::new(); std::io::stdin().read_line(&mut line).unwrap(); }).await;
+            if malformed {
+                use tokio::io::AsyncWriteExt;
+                write.write_all(b"{invalid}\n").await.unwrap();
+                let _ = tokio::task::spawn_blocking(|| { let mut line = String::new(); std::io::stdin().read_line(&mut line).unwrap(); }).await;
+            }
             drop(read); drop(write);
         });
     }
@@ -979,19 +1017,24 @@ mod process_tests {
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn pending_write_is_cancelled_before_name_retirement() {
-        pending_write_shutdown(false).await;
+        pending_write_shutdown(0).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn timed_out_attachment_cancels_its_pending_write_before_shutdown() {
-        pending_write_shutdown(true).await;
+        pending_write_shutdown(1).await;
     }
 
-    async fn pending_write_shutdown(wait_for_timeout: bool) {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn malformed_frame_cancels_queued_write_before_shutdown() {
+        pending_write_shutdown(2).await;
+    }
+
+    async fn pending_write_shutdown(mode: u8) {
         let root = std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap())
             .join(format!(".kiki-pipe-write-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
-        let endpoint = Endpoint::new(&root).unwrap();
+        let endpoint = Endpoint::new(&root).unwrap().observe_stream();
         let retired = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let server = AdminServer::new(
             endpoint.clone(),
@@ -1013,6 +1056,11 @@ mod process_tests {
                     "--nocapture",
                 ])
                 .env("KIKI_PIPE_NONREADER_ROOT", &root)
+                .envs(if mode == 2 {
+                    vec![("KIKI_PIPE_MALFORMED", "1")]
+                } else {
+                    vec![]
+                })
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .spawn()
@@ -1036,14 +1084,43 @@ mod process_tests {
         })
         .await
         .expect("server write did not become pending");
-        if wait_for_timeout {
-            tokio::time::timeout(std::time::Duration::from_secs(15), async {
-                while !retired.load(SeqCst) {
+        if mode != 0 {
+            let stream_id = endpoint
+                .stream_trace
+                .as_ref()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .pending
+                .expect("specific queued stream");
+            if mode == 2 {
+                writeln!(child.0.stdin.as_mut().unwrap(), "malform").unwrap();
+            }
+            let event = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+                loop {
+                    if let Some(event) = endpoint
+                        .stream_trace
+                        .as_ref()
+                        .unwrap()
+                        .lock()
+                        .unwrap()
+                        .dropped
+                        .iter()
+                        .find(|(id, _, _, _)| *id == stream_id)
+                        .copied()
+                    {
+                        break event;
+                    }
                     tokio::task::yield_now().await;
                 }
             })
             .await
-            .expect("attachment did not exit after its local write timeout");
+            .expect("specific stream did not finish local teardown");
+            assert_eq!(
+                event,
+                (stream_id, true, false, true),
+                "stream must be locally cancelled before global fence"
+            );
             assert!(!task.is_finished(), "server exited before shutdown");
             assert!(child.0.try_wait().unwrap().is_none());
         }
@@ -1133,13 +1210,8 @@ mod process_tests {
         let oversized = vec![b'x'; limits.max_frame_bytes_including_lf + 1];
         write.write_all(&oversized).await.unwrap();
         let mut byte = [0u8; 1];
-        assert_eq!(
-            tokio::time::timeout(std::time::Duration::from_secs(5), read.read(&mut byte))
-                .await
-                .unwrap()
-                .unwrap(),
-            0
-        );
+        let closed = tokio::time::timeout(std::time::Duration::from_secs(5), read.read(&mut byte)).await.unwrap();
+        assert!(matches!(closed, Ok(0)) || matches!(closed, Err(error) if matches!(error.raw_os_error(), Some(109 | 233))));
         drop(write);
         drop(read);
         }).await.expect("raw framing proof exceeded its budget");
