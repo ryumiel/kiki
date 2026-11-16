@@ -128,13 +128,13 @@ impl IdentityRoot {
     }
 
     /// Confirm durable bindings for both records before retrying a pending commit.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pub fn reconfirm_pair(&self, writer: &ExclusiveConfigurationRoot) -> Result<(), StorageError> {
         self.0.confirm_pair(writer)
     }
 
     /// A failure after rename may leave visible bytes. Advance only after success.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pub fn publish(
         &self,
         writer: &ExclusiveConfigurationRoot,
@@ -183,6 +183,8 @@ impl RecoveryResource<'_> {
 pub struct ExclusiveConfigurationRoot {
     root: PathBuf,
     _lock: File,
+    #[cfg(windows)]
+    identity_operation: std::sync::Mutex<()>,
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     identity_root: Option<IdentityRoot>,
     #[cfg(test)]
@@ -376,6 +378,8 @@ impl ExclusiveConfigurationRoot {
         Ok(Self {
             root,
             _lock: lock,
+            #[cfg(windows)]
+            identity_operation: std::sync::Mutex::new(()),
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             identity_root: None,
             #[cfg(test)]

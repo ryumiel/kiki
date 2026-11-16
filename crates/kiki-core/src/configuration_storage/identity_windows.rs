@@ -1,22 +1,25 @@
-//! Windows identity evidence and writer custody. Handles pin every observed component;
-//! this module never creates a directory, lock, record, or endpoint.
+//! Windows identity evidence, guarded publication, and writer custody.
+//! Handles pin every observed namespace component.
 use super::{
     protection, ExclusiveConfigurationRoot, IdentityRecord, StorageError, IDENTITY_ENDPOINT,
     IDENTITY_RECORD_LIMIT,
 };
 use std::{
     fs::{File, OpenOptions},
-    io::{self, Read},
+    io::{self, Read, Write},
     mem::{size_of, MaybeUninit},
     os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
     path::{Component, Path, PathBuf, Prefix},
+    sync::{Arc, Mutex},
 };
 use windows::Win32::{
     Foundation::HANDLE,
     Storage::FileSystem::{
-        FileIdInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
-        GetFinalPathNameByHandleW, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, GETFINALPATHNAMEBYHANDLE_FLAGS,
+        FileDispositionInfo, FileIdInfo, FileRenameInfo, GetFileInformationByHandle,
+        GetFileInformationByHandleEx, GetFinalPathNameByHandleW, SetFileInformationByHandle,
+        BY_HANDLE_FILE_INFORMATION, DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_WRITE_THROUGH, FILE_ID_INFO, FILE_RENAME_INFO,
+        GETFINALPATHNAMEBYHANDLE_FLAGS,
     },
 };
 
@@ -24,6 +27,10 @@ const DIRECTORY: u32 = 0x10;
 const REPARSE: u32 = 0x400;
 const SHARE_READ: u32 = 1;
 const SHARE_WRITE: u32 = 2;
+const SHARE_DELETE: u32 = 4;
+const GENERIC_READ: u32 = 0x8000_0000;
+const GENERIC_WRITE: u32 = 0x4000_0000;
+const STAGE: &str = ".integration-identity.stage";
 
 fn unsafe_path() -> StorageError {
     StorageError::UnsafePath
@@ -106,6 +113,92 @@ fn fingerprint(file: &File) -> Result<(u64, [u8; 16]), StorageError> {
     Ok((info.VolumeSerialNumber, info.FileId.Identifier))
 }
 
+fn writable_directory(path: &Path, pinned: &File) -> Result<File, StorageError> {
+    let file = OpenOptions::new()
+        .access_mode(GENERIC_READ | GENERIC_WRITE)
+        .share_mode(SHARE_READ | SHARE_WRITE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0 | FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(path)
+        .map_err(StorageError::Io)?;
+    let info = information(&file)?;
+    if info.dwFileAttributes & (REPARSE | DIRECTORY) != DIRECTORY
+        || fingerprint(&file)? != fingerprint(pinned)?
+        || final_path(&file)? != final_path(pinned)?
+    {
+        return Err(unsafe_path());
+    }
+    Ok(file)
+}
+
+fn validate_file(file: &File, path: &Path) -> Result<(), StorageError> {
+    let info = information(file)?;
+    if info.dwFileAttributes & (REPARSE | DIRECTORY) != 0 || info.nNumberOfLinks != 1 {
+        return Err(unsafe_path());
+    }
+    let current = open_with_share(path, false, SHARE_READ | SHARE_WRITE | SHARE_DELETE)?
+        .ok_or_else(unsafe_path)?;
+    if fingerprint(file)? != fingerprint(&current)? || final_path(file)? != final_path(&current)? {
+        return Err(unsafe_path());
+    }
+    protection::validate_identity_component(path, true)
+}
+
+fn stage_open(path: &Path, create: bool) -> Result<Option<File>, StorageError> {
+    let mut options = OpenOptions::new();
+    options
+        .read(true)
+        .write(true)
+        .access_mode(GENERIC_READ | GENERIC_WRITE | DELETE.0)
+        .share_mode(SHARE_READ | SHARE_WRITE | SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0 | FILE_FLAG_WRITE_THROUGH.0)
+        .create_new(create);
+    match options.open(path) {
+        Ok(file) => Ok(Some(file)),
+        Err(e) if !create && e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(StorageError::Io(e)),
+    }
+}
+
+fn remove_stage(file: File, path: &Path) -> Result<(), StorageError> {
+    validate_file(&file, path)?;
+    let disposition = FILE_DISPOSITION_INFO {
+        DeleteFile: true.into(),
+    };
+    // SAFETY: the held file and correctly sized native input remain live.
+    unsafe {
+        SetFileInformationByHandle(
+            handle(&file),
+            FileDispositionInfo,
+            (&disposition as *const FILE_DISPOSITION_INFO).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    }
+    .map_err(|e| StorageError::Io(e.into()))?;
+    drop(file);
+    if open(path, false)?.is_some() {
+        return Err(unsafe_path());
+    }
+    Ok(())
+}
+
+fn rename_stage(file: &File, destination: &Path, replace: bool) -> Result<(), StorageError> {
+    use std::os::windows::ffi::OsStrExt;
+    let name: Vec<u16> = destination.as_os_str().encode_wide().collect();
+    let offset = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
+    let length = offset + name.len() * size_of::<u16>();
+    let mut buffer = vec![0usize; length.div_ceil(size_of::<usize>())];
+    let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+    // SAFETY: buffer is aligned and large enough for the variable UTF-16 tail.
+    unsafe {
+        (*info).Anonymous.ReplaceIfExists = replace.into();
+        (*info).RootDirectory = HANDLE::default();
+        (*info).FileNameLength = (name.len() * size_of::<u16>()) as u32;
+        std::ptr::copy_nonoverlapping(name.as_ptr(), (*info).FileName.as_mut_ptr(), name.len());
+        SetFileInformationByHandle(handle(file), FileRenameInfo, info.cast(), length as u32)
+    }
+    .map_err(|e| StorageError::Io(e.into()))
+}
+
 fn safe_component(name: &std::ffi::OsStr) -> bool {
     use std::os::windows::ffi::OsStrExt;
     let units: Vec<_> = name.encode_wide().collect();
@@ -135,7 +228,8 @@ pub(super) struct WindowsIdentityRoot {
     fingerprint: (u64, [u8; 16]),
     // Denying delete sharing pins each namespace component until this value drops.
     ancestors: Vec<File>,
-    config: Option<File>,
+    config: Mutex<Option<Arc<File>>>,
+    created_parents: Vec<usize>,
 }
 impl WindowsIdentityRoot {
     pub(super) fn open(root: &Path) -> Result<Option<Self>, StorageError> {
@@ -158,6 +252,7 @@ impl WindowsIdentityRoot {
         }
         let mut path = PathBuf::new();
         let mut handles = Vec::new();
+        let mut created_parents = Vec::new();
         for component in root.components() {
             path.push(component.as_os_str());
             if matches!(component, Component::Prefix(_)) {
@@ -169,6 +264,8 @@ impl WindowsIdentityRoot {
                 None if !matches!(component, Component::Normal(_)) => return Err(unsafe_path()),
                 None => {
                     std::fs::create_dir(&path).map_err(StorageError::Io)?;
+                    protection::validate_identity_component(&path, true)?;
+                    created_parents.push(handles.len().checked_sub(1).ok_or_else(unsafe_path)?);
                     open(&path, true)?.ok_or_else(unsafe_path)?
                 }
             };
@@ -201,7 +298,8 @@ impl WindowsIdentityRoot {
             canonical,
             fingerprint,
             ancestors: handles,
-            config,
+            config: Mutex::new(config.map(Arc::new)),
+            created_parents,
         }))
     }
     fn verify(&self) -> Result<(), StorageError> {
@@ -260,17 +358,37 @@ impl WindowsIdentityRoot {
         &self.canonical
     }
 
-    fn verify_config(&self) -> Result<bool, StorageError> {
+    fn config(&self, create: bool) -> Result<Option<Arc<File>>, StorageError> {
         let path = self.path.join("config");
-        if self.config.is_some() {
-            // Holding this handle without delete sharing keeps the binding live.
+        let mut held = self.config.lock().map_err(|_| unsafe_path())?;
+        if let Some(file) = held.as_ref() {
+            let current = open(&path, true)?.ok_or_else(unsafe_path)?;
+            if fingerprint(&current)? != fingerprint(file)?
+                || final_path(&current)? != final_path(file)?
+            {
+                return Err(unsafe_path());
+            }
             protection::validate_identity_component(&path, true)?;
-            return Ok(true);
+            return Ok(Some(Arc::clone(file)));
         }
         if open(&path, true)?.is_some() {
             return Err(unsafe_path());
         }
-        Ok(false)
+        if !create {
+            return Ok(None);
+        }
+        self.verify()?;
+        std::fs::create_dir(&path).map_err(StorageError::Io)?;
+        let file = open(&path, true)?.ok_or_else(unsafe_path)?;
+        protection::validate_identity_component(&path, true)?;
+        let file = Arc::new(file);
+        *held = Some(Arc::clone(&file));
+        self.verify()?;
+        Ok(Some(file))
+    }
+
+    fn verify_config(&self) -> Result<bool, StorageError> {
+        Ok(self.config(false)?.is_some())
     }
 
     pub(super) fn fingerprint(&self) -> Result<(u64, [u8; 16]), StorageError> {
@@ -301,6 +419,182 @@ impl WindowsIdentityRoot {
         Ok(absent)
     }
 
+    fn sync_directories(
+        &self,
+        writer: &ExclusiveConfigurationRoot,
+        config: &File,
+    ) -> Result<(), StorageError> {
+        self.verify_custody(writer)?;
+        self.config(false)?.ok_or_else(unsafe_path)?;
+        let mut indices = self.created_parents.clone();
+        if self.ancestors.len() > 1 {
+            indices.push(self.ancestors.len() - 2);
+        }
+        indices.push(self.ancestors.len() - 1);
+        indices.sort_unstable();
+        indices.dedup();
+        for index in indices {
+            let pinned = &self.ancestors[index];
+            let path = final_path(pinned)?;
+            writable_directory(&path, pinned)?
+                .sync_all()
+                .map_err(StorageError::Io)?;
+        }
+        let path = self.path.join("config");
+        writable_directory(&path, config)?
+            .sync_all()
+            .map_err(StorageError::Io)?;
+        self.config(false)?.ok_or_else(unsafe_path)?;
+        self.verify_custody(writer)
+    }
+
+    fn writable_record(&self, record: IdentityRecord) -> Result<File, StorageError> {
+        let path = self.path.join("config").join(record.name());
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(SHARE_READ | SHARE_WRITE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(&path)
+            .map_err(StorageError::Io)?;
+        validate_file(&file, &path)?;
+        if file.metadata().map_err(StorageError::Io)?.len() > IDENTITY_RECORD_LIMIT as u64 {
+            return Err(unsafe_path());
+        }
+        Ok(file)
+    }
+
+    pub(super) fn confirm_pair(
+        &self,
+        writer: &ExclusiveConfigurationRoot,
+    ) -> Result<(), StorageError> {
+        let _operation = writer
+            .identity_operation
+            .lock()
+            .map_err(|_| unsafe_path())?;
+        self.verify_custody(writer)?;
+        let config = self.config(false)?.ok_or_else(unsafe_path)?;
+        let marker = self.writable_record(IdentityRecord::Marker)?;
+        let credential = self.writable_record(IdentityRecord::Credential)?;
+        #[cfg(test)]
+        if writer.interrupt(11) {
+            return Err(StorageError::Io(io::Error::other("injected marker flush")));
+        }
+        marker.sync_all().map_err(StorageError::Io)?;
+        #[cfg(test)]
+        if writer.interrupt(12) {
+            return Err(StorageError::Io(io::Error::other(
+                "injected credential flush",
+            )));
+        }
+        credential.sync_all().map_err(StorageError::Io)?;
+        self.sync_directories(writer, &config)?;
+        validate_file(
+            &marker,
+            &self.path.join("config").join(IdentityRecord::Marker.name()),
+        )?;
+        validate_file(
+            &credential,
+            &self
+                .path
+                .join("config")
+                .join(IdentityRecord::Credential.name()),
+        )?;
+        self.verify_custody(writer)
+    }
+
+    pub(super) fn publish(
+        &self,
+        writer: &ExclusiveConfigurationRoot,
+        record: IdentityRecord,
+        bytes: &[u8],
+    ) -> Result<(), StorageError> {
+        self.publish_inner(writer, record, bytes, || {})
+    }
+
+    fn publish_inner(
+        &self,
+        writer: &ExclusiveConfigurationRoot,
+        record: IdentityRecord,
+        bytes: &[u8],
+        before_install: impl FnOnce(),
+    ) -> Result<(), StorageError> {
+        if bytes.len() > IDENTITY_RECORD_LIMIT {
+            return Err(unsafe_path());
+        }
+        let _operation = writer
+            .identity_operation
+            .lock()
+            .map_err(|_| unsafe_path())?;
+        self.verify_custody(writer)?;
+        let config = self.config(true)?.ok_or_else(unsafe_path)?;
+        self.sync_directories(writer, &config)?;
+        let dir = self.path.join("config");
+        let stage_path = dir.join(STAGE);
+        let destination = dir.join(record.name());
+        if let Some(stale) = stage_open(&stage_path, false)? {
+            remove_stage(stale, &stage_path)?;
+            self.sync_directories(writer, &config)?;
+        }
+        let old = open(&destination, false)?;
+        if let Some(file) = &old {
+            validate_file(file, &destination)?;
+        }
+        let mut stage = stage_open(&stage_path, true)?.ok_or_else(unsafe_path)?;
+        let result = (|| {
+            validate_file(&stage, &stage_path)?;
+            stage.write_all(bytes).map_err(StorageError::Io)?;
+            stage.sync_all().map_err(StorageError::Io)?;
+            before_install();
+            self.sync_directories(writer, &config)?;
+            validate_file(&stage, &stage_path)?;
+            if let Some(file) = &old {
+                validate_file(file, &destination)?;
+            }
+            #[cfg(test)]
+            if writer.interrupt(7) {
+                return Err(StorageError::Io(io::Error::other(
+                    "injected before install",
+                )));
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            let _ = remove_stage(stage, &stage_path);
+            return Err(error);
+        }
+        let replace = old.is_some();
+        drop(old);
+        let canonical_destination = final_path(&config)?.join(record.name());
+        if let Err(error) = rename_stage(&stage, &canonical_destination, replace) {
+            let _ = remove_stage(stage, &stage_path);
+            return Err(error);
+        }
+        #[cfg(test)]
+        if writer.interrupt(8) {
+            return Err(StorageError::Io(io::Error::other("injected after install")));
+        }
+        validate_file(&stage, &destination)?;
+        let mut reopened =
+            open_with_share(&destination, false, SHARE_READ | SHARE_WRITE | SHARE_DELETE)?
+                .ok_or_else(unsafe_path)?;
+        if fingerprint(&reopened)? != fingerprint(&stage)? {
+            return Err(unsafe_path());
+        }
+        let mut installed = Vec::new();
+        (&mut reopened)
+            .take((IDENTITY_RECORD_LIMIT + 1) as u64)
+            .read_to_end(&mut installed)
+            .map_err(StorageError::Io)?;
+        if installed != bytes {
+            return Err(unsafe_path());
+        }
+        stage.sync_all().map_err(StorageError::Io)?;
+        self.sync_directories(writer, &config)?;
+        validate_file(&stage, &destination)?;
+        self.verify_custody(writer)
+    }
+
     pub(super) fn read(&self, record: IdentityRecord) -> Result<Option<Vec<u8>>, StorageError> {
         self.verify()?;
         if !self.verify_config()? {
@@ -326,6 +620,219 @@ impl WindowsIdentityRoot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn publishes_and_reopens_pair() {
+        let temp = tempfile::tempdir_in(std::env::var_os("APPDATA").unwrap()).unwrap();
+        let path = temp.path().join("Kiki");
+        assert!(super::super::IdentityRoot::inspect(&path)
+            .unwrap()
+            .is_none());
+        let (root, writer) = super::super::IdentityRoot::acquire(&path).unwrap();
+        root.publish(&writer, IdentityRecord::Marker, b"first")
+            .unwrap();
+        root.publish(&writer, IdentityRecord::Credential, b"secret")
+            .unwrap();
+        root.publish(&writer, IdentityRecord::Marker, b"second")
+            .unwrap();
+        root.reconfirm_pair(&writer).unwrap();
+        drop(writer);
+        drop(root);
+        let (root, writer) = super::super::IdentityRoot::acquire(&path).unwrap();
+        root.reconfirm_pair(&writer).unwrap();
+        assert_eq!(
+            std::fs::read(path.join("config").join(IdentityRecord::Marker.name())).unwrap(),
+            b"second"
+        );
+    }
+
+    fn scratch() -> tempfile::TempDir {
+        tempfile::tempdir_in(std::env::var_os("APPDATA").unwrap()).unwrap()
+    }
+
+    #[test]
+    fn refusals_and_interrupted_retry() {
+        use std::sync::atomic::Ordering;
+        let temp = scratch();
+        let path = temp.path().join("Kiki");
+        let (root, writer) = super::super::IdentityRoot::acquire(&path).unwrap();
+        assert!(root.reconfirm_pair(&writer).is_err());
+        assert!(root
+            .publish(
+                &writer,
+                IdentityRecord::Marker,
+                &vec![0; IDENTITY_RECORD_LIMIT + 1]
+            )
+            .is_err());
+        assert!(!path.join("config").exists());
+        root.publish(&writer, IdentityRecord::Marker, b"old")
+            .unwrap();
+        root.publish(&writer, IdentityRecord::Credential, b"secret")
+            .unwrap();
+        for point in [11, 12] {
+            writer.interruption.store(point, Ordering::SeqCst);
+            assert!(root.reconfirm_pair(&writer).is_err());
+        }
+        root.reconfirm_pair(&writer).unwrap();
+        let marker_path = path.join("config").join(IdentityRecord::Marker.name());
+        let credential_path = path.join("config").join(IdentityRecord::Credential.name());
+        let credential_id = fingerprint(&open(&credential_path, false).unwrap().unwrap()).unwrap();
+        let old_marker_id = fingerprint(&open(&marker_path, false).unwrap().unwrap()).unwrap();
+        writer.interruption.store(7, Ordering::SeqCst);
+        assert!(root
+            .publish(&writer, IdentityRecord::Marker, b"new")
+            .is_err());
+        assert_eq!(std::fs::read(&marker_path).unwrap(), b"old");
+        drop(writer);
+        drop(root);
+        let (root, writer) = super::super::IdentityRoot::acquire(&path).unwrap();
+        root.reconfirm_pair(&writer).unwrap();
+        assert_eq!(
+            old_marker_id,
+            fingerprint(&open(&marker_path, false).unwrap().unwrap()).unwrap()
+        );
+        assert_eq!(
+            credential_id,
+            fingerprint(&open(&credential_path, false).unwrap().unwrap()).unwrap()
+        );
+        assert_eq!(std::fs::read(&credential_path).unwrap(), b"secret");
+        writer.interruption.store(8, Ordering::SeqCst);
+        assert!(root
+            .publish(&writer, IdentityRecord::Marker, b"new")
+            .is_err());
+        assert_eq!(std::fs::read(&marker_path).unwrap(), b"new");
+        let marker_id = fingerprint(&open(&marker_path, false).unwrap().unwrap()).unwrap();
+        drop(writer);
+        drop(root);
+        let (root, writer) = super::super::IdentityRoot::acquire(&path).unwrap();
+        root.reconfirm_pair(&writer).unwrap();
+        assert_eq!(
+            marker_id,
+            fingerprint(&open(&marker_path, false).unwrap().unwrap()).unwrap()
+        );
+        assert_eq!(
+            credential_id,
+            fingerprint(&open(&credential_path, false).unwrap().unwrap()).unwrap()
+        );
+        assert_eq!(std::fs::read(&credential_path).unwrap(), b"secret");
+        let other = scratch();
+        let (_, other_writer) =
+            super::super::IdentityRoot::acquire(&other.path().join("Kiki")).unwrap();
+        assert!(root
+            .publish(&other_writer, IdentityRecord::Marker, b"bad")
+            .is_err());
+    }
+
+    #[test]
+    fn unexpected_config_and_leaf_are_not_adopted() {
+        let temp = scratch();
+        let path = temp.path().join("Kiki");
+        let (root, writer) = super::super::IdentityRoot::acquire(&path).unwrap();
+        std::fs::create_dir(path.join("config")).unwrap();
+        assert!(root
+            .publish(&writer, IdentityRecord::Marker, b"bad")
+            .is_err());
+        drop(writer);
+        drop(root);
+        let (root, writer) = super::super::IdentityRoot::acquire(&path).unwrap();
+        let leaf = path.join("config").join(IdentityRecord::Marker.name());
+        assert!(root
+            .0
+            .publish_inner(&writer, IdentityRecord::Marker, b"bad", || std::fs::write(
+                &leaf, b"other"
+            )
+            .unwrap())
+            .is_err());
+        assert_eq!(std::fs::read(leaf).unwrap(), b"other");
+    }
+
+    #[test]
+    fn unsafe_leaf_is_refused() {
+        let temp = scratch();
+        let path = temp.path().join("Kiki");
+        let (root, writer) = super::super::IdentityRoot::acquire(&path).unwrap();
+        root.publish(&writer, IdentityRecord::Marker, b"old")
+            .unwrap();
+        let leaf = path.join("config").join(IdentityRecord::Marker.name());
+        std::fs::hard_link(&leaf, path.join("config").join("extra")).unwrap();
+        assert!(root
+            .publish(&writer, IdentityRecord::Marker, b"new")
+            .is_err());
+        assert_eq!(std::fs::read(leaf).unwrap(), b"old");
+    }
+
+    #[test]
+    fn interrupted_child_helper() {
+        let Some(path) = std::env::var_os("KIKI_STORAGE_CHILD_ROOT") else {
+            return;
+        };
+        let path = PathBuf::from(path);
+        let (root, writer) = super::super::IdentityRoot::acquire(&path).unwrap();
+        let ready = path.join("ready");
+        let _ = root
+            .0
+            .publish_inner(&writer, IdentityRecord::Marker, b"staged", || {
+                std::fs::write(ready, b"ready").unwrap();
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            });
+    }
+
+    #[test]
+    fn killed_writer_leaves_reclaimable_stage() {
+        struct ChildGuard(std::process::Child);
+        impl Drop for ChildGuard {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let temp = scratch();
+        let path = temp.path().join("Kiki");
+        let (root, writer) = super::super::IdentityRoot::acquire(&path).unwrap();
+        root.publish(&writer, IdentityRecord::Marker, b"old")
+            .unwrap();
+        root.publish(&writer, IdentityRecord::Credential, b"secret")
+            .unwrap();
+        drop(writer);
+        drop(root);
+        let mut child = ChildGuard(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "configuration_storage::identity_windows::tests::interrupted_child_helper",
+                ])
+                .env("KIKI_STORAGE_CHILD_ROOT", &path)
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while !path.join("ready").exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "child readiness timed out"
+            );
+            assert!(child.0.try_wait().unwrap().is_none(), "child exited early");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        child.0.kill().unwrap();
+        child.0.wait().unwrap();
+        assert_eq!(
+            std::fs::read(path.join("config").join(IdentityRecord::Marker.name())).unwrap(),
+            b"old"
+        );
+        assert!(path.join("config").join(STAGE).exists());
+        let (root, writer) = super::super::IdentityRoot::acquire(&path).unwrap();
+        root.publish(&writer, IdentityRecord::Marker, b"new")
+            .unwrap();
+        root.reconfirm_pair(&writer).unwrap();
+        assert!(!path.join("config").join(STAGE).exists());
+        assert_eq!(
+            std::fs::read(path.join("config").join(IdentityRecord::Credential.name())).unwrap(),
+            b"secret"
+        );
+    }
 
     #[test]
     fn rejects_drive_relative_and_parent_traversal() {
