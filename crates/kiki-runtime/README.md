@@ -12,10 +12,8 @@ This crate exists so `kiki-desktop` and `kiki-headless` can share one runtime la
 - `runtime::RuntimeHandles` — task handles and shared state returned when the runtime starts.
 - `wiring::RuntimeWiring` — Tauri-free subsystem construction shared by desktop and headless.
 - `application::integration::IntegrationHost::start` — guarded Integration
-  startup with Desktop event adapters. Every startup attempt, including restart,
-  validates the guarded configuration and reads network settings from its
-  admitted runtime environment. Headless and compatibility Desktop startups
-  use their supplied network settings.
+  startup with Desktop event adapters. See [staged startup](architecture.md#1-staged-startup-via-runtimewiring)
+  for how startup and restart obtain network settings.
 - `application::HeadlessApplication` — normal headless startup, readiness, and aggregate retirement.
 - `RuntimeWiring::desktop_audio_lifecycle` — Desktop capture and output admission,
   serialized output replacement, and a shared confirmed retirement result.

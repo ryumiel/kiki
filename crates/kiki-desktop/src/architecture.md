@@ -12,11 +12,12 @@ holds no socket or media authority. End, mode change and quit signal local
 media revocation before remote cleanup; the worker retains bounded shutdown
 ownership and reports cleanup failures through recovery state.
 
-The local-runtime branch resolves one `NetworkConfig` and retains the
-configuration owner during Tauri setup. `DesktopApplication::start` schedules
-runtime acquisition on Tokio and passes the desktop UX and event adapters to
-the shared lifecycle. The blocking acquisition worker builds the Runtime wiring
-and returns the startup outcome to the lifecycle owner.
+During Tauri setup, product Integration uses `IntegrationHost::start` to
+pass the Desktop UX and event adapters to the shared lifecycle. The guarded
+configuration owner supplies network settings for each attempt. The
+compatibility `DesktopApplication::start` entry point takes a caller-resolved
+`NetworkConfig`. Both paths schedule runtime acquisition on Tokio and return
+the startup outcome to the lifecycle owner.
 
 Tauri flight commands borrow the current ready generation through
 `RuntimeState`. Configuration commands use the retained configuration owner

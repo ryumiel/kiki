@@ -3,10 +3,9 @@
 ## Data Flow
 
 ```text
-Desktop launcher / headless binary
-  ↓ (resolves NetworkConfig via kiki_core::bootstrap::resolve_network_config)
-DesktopApplication::start / HeadlessApplication::start
-  ↓ (bind HTTP and Core control listeners)
+IntegrationHost::start (guarded configuration owner)
+DesktopApplication::start / HeadlessApplication::start (supplied NetworkConfig)
+  ↓ (select network settings per attempt, then bind HTTP and Core control listeners)
 RuntimeWiring::build (blocking startup worker)
   ├─ Stage BOOTSTRAP
   │   └─ CoreRuntime::start_with_listeners()
@@ -68,8 +67,10 @@ owns lifecycle semantics and native source limits.
 ### 1. Staged startup via `RuntimeWiring`
 
 The application lifecycle runs the same staged construction on initial launch
-and explicit restart. The launcher supplies a single process-scoped
-`NetworkConfig`. The worker binds the required endpoints and registers resources
+and explicit restart. Guarded Integration validates configuration and reads its
+admitted network settings before listener binding on every attempt. Headless and
+compatibility Desktop reuse the supplied `NetworkConfig` on restart. The worker
+binds the required endpoints and registers resources
 before the owner commits Ready. Critical listener exit and Quit share that
 decision. Runtime resources retire outside the decision lock. The
 [application lifecycle specification](../../docs/specs/application-roles-and-lifecycle.md#app-04--independent-lifetime)
