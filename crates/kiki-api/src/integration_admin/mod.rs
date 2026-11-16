@@ -1,20 +1,23 @@
 //! Local administration, independent of Core–Rio and native media protocols.
 //! Domain owners retain validation and mutation custody. Observation starts no devices.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(windows, test)))]
 mod client;
 #[cfg(target_os = "macos")]
 mod endpoint;
+#[cfg(all(windows, test))]
+#[path = "endpoint_windows.rs"]
+mod endpoint;
 mod projection;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(windows, test)))]
 mod server;
 mod wire;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(windows, test)))]
 pub use client::{AdminClient, Observation, ObservationStatus};
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(windows, test)))]
 pub use endpoint::{Credential, Endpoint};
 pub use projection::{Identity, Projection, ProjectionOwner};
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(windows, test)))]
 pub use server::{AdminOwner, AdminServer, BoundAdminServer};
 pub use wire::{AdminError, DomainReply, Limits, Request};
 

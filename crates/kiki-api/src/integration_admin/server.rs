@@ -9,7 +9,6 @@ use serde_json::{json, Value};
 use std::{collections::HashSet, sync::Arc, time::Duration};
 use tokio::{
     io::BufReader,
-    net::UnixStream,
     sync::{watch, Semaphore},
     task::JoinSet,
 };
@@ -164,10 +163,10 @@ impl BoundAdminServer {
             tokio::select! {
                 biased;
                 _=shutdown.changed()=>break Ok(()),
-                result=endpoint.listener.accept()=>{
-                    let (stream, _) = match result {
+                result=endpoint.accept()=>{
+                    let stream = match result {
                         Ok(accepted) => accepted,
-                        Err(error) => break Err(error.into()),
+                        Err(error) => break Err(error),
                     };
                     if check_peer(&stream).is_err() {
                         continue;
@@ -197,14 +196,17 @@ impl BoundAdminServer {
     }
 }
 impl AdminServer {
-    async fn attach(
+    async fn attach<S>(
         &self,
-        stream: UnixStream,
+        stream: S,
         instance: String,
         readers: Arc<Semaphore>,
-    ) -> Result<(), AdminError> {
+    ) -> Result<(), AdminError>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
         let limits = Limits::default();
-        let (reader, mut writer) = stream.into_split();
+        let (reader, mut writer) = tokio::io::split(stream);
         let mut reader = BufReader::new(reader);
         let hello = tokio::time::timeout(
             Duration::from_millis(limits.attachment_timeout_ms),
@@ -495,11 +497,12 @@ fn error(base: &Value, id: &str, code: &str) -> Value {
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
     use std::sync::Mutex;
     use tokio::io::BufReader;
+    use tokio::net::UnixStream;
 
     async fn bounded<T, U>(
         future: impl std::future::Future<Output = T>,
@@ -1285,6 +1288,375 @@ mod tests {
             *owner.order.lock().unwrap(),
             vec!["subscription:sub", "connection"]
         );
+        std::fs::remove_dir(root).unwrap();
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_lease_tests {
+    use super::*;
+    use std::sync::Mutex;
+    use tokio::io::BufReader;
+    async fn bounded<T, U>(
+        future: impl std::future::Future<Output = T>,
+        task: &mut tokio::task::JoinHandle<U>,
+    ) -> T {
+        match tokio::time::timeout(Duration::from_secs(5), future).await {
+            Ok(value) => value,
+            Err(_) => {
+                task.abort();
+                let _ = task.await;
+                panic!("test interaction timed out; owned task aborted and awaited");
+            }
+        }
+    }
+
+    async fn finish<T>(task: &mut tokio::task::JoinHandle<T>) -> Result<T, tokio::task::JoinError> {
+        match tokio::time::timeout(Duration::from_secs(5), &mut *task).await {
+            Ok(result) => result,
+            Err(_) => {
+                task.abort();
+                let _ = task.await;
+                panic!("owned test task timed out; aborted and awaited");
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct LeasePeer {
+        receipts: Mutex<std::collections::HashMap<Uuid, Value>>,
+        acquired: std::sync::atomic::AtomicUsize,
+        retired: std::sync::atomic::AtomicUsize,
+        connections_retired: std::sync::atomic::AtomicUsize,
+        entered: tokio::sync::Notify,
+        parked: Mutex<Vec<tokio::sync::oneshot::Sender<()>>>,
+        finished: tokio::sync::Notify,
+        completed: std::sync::atomic::AtomicUsize,
+    }
+
+    impl AdminOwner for LeasePeer {
+        fn capabilities(&self) -> Vec<String> {
+            vec!["lease_acquire".into(), "lease_read".into()]
+        }
+
+        fn runtime(&self) -> (Option<String>, bool) {
+            (None, false)
+        }
+
+        fn handle(&self, _: Request) -> BoxFuture<'_, Result<DomainReply, AdminError>> {
+            Box::pin(async { Err(AdminError::Unavailable) })
+        }
+
+        fn connection_retired(&self, _: &str) {
+            self.connections_retired
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn retire_subscription_identity(&self, _: &Identity, _: Uuid) {
+            self.retired
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn handle_lease(
+            &self,
+            _: Identity,
+            admission: Uuid,
+            request: Request,
+        ) -> BoxFuture<'_, Result<DomainReply, AdminError>> {
+            use std::sync::atomic::Ordering::SeqCst;
+            Box::pin(async move {
+                if request.operation() == "lease_read" {
+                    let leases = self.receipts.lock().unwrap().get(&admission).cloned();
+                    return Ok(DomainReply::new(
+                        "lease_status_reply",
+                        json!({"revision": 1, "leases": leases.into_iter().collect::<Vec<_>>()})
+                            .as_object()
+                            .unwrap()
+                            .clone(),
+                    ));
+                }
+
+                let id = request.value()["acquire_request_id"].as_str().unwrap();
+                let receipt = json!({
+                    "lease_id": id, "acquire_request_id": id, "kind": "capture_test",
+                    "remaining_ms": 30000, "maximum_remaining_ms": 300000
+                });
+                let mut status = receipt.clone();
+                status["state"] = json!("starting");
+                status["outcome"] = json!("pending");
+                status["reason"] = Value::Null;
+                status["cleanup"] = json!("not_started");
+                status["result"] = Value::Null;
+                self.receipts.lock().unwrap().insert(admission, status);
+
+                let (release, resume) = tokio::sync::oneshot::channel();
+                self.parked.lock().unwrap().push(release);
+                self.acquired.fetch_add(1, SeqCst);
+                self.entered.notify_one();
+                // The first test never releases an admitted reply; the server
+                // request timeout cannot undo its owner-side effect.
+                let _ = resume.await;
+                self.completed.fetch_add(1, SeqCst);
+                self.finished.notify_one();
+                if id == "old-error" {
+                    Err(AdminError::Rejected("invalid_request".into()))
+                } else {
+                    let mut receipt = receipt;
+                    receipt["admission"] = json!("accepted");
+                    Ok(DomainReply::new(
+                        "lease_reply",
+                        receipt.as_object().unwrap().clone(),
+                    ))
+                }
+            })
+        }
+    }
+
+    fn lease_acquire_payload(correlation: &str, subscription: &str) -> Value {
+        json!({
+            "subscription_id": subscription, "acquire_request_id": correlation,
+            "kind": "capture_test",
+            "parameters": {"input":{"id":"device","generation":"generation"}}
+        })
+    }
+
+    #[tokio::test]
+    async fn reused_subscription_name_fences_pending_success_and_error_replies() {
+        use std::sync::atomic::Ordering::SeqCst;
+
+        let root = std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap())
+            .join(format!(".kiki-lease-{}", Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let endpoint = Endpoint::new(&root).unwrap();
+        let mut bound = endpoint.bind().unwrap();
+        let owner = Arc::new(LeasePeer::default());
+        let server = AdminServer::new(
+            endpoint.clone(),
+            "target".into(),
+            Credential::from_native("credential".into()).unwrap(),
+            owner.clone(),
+            ProjectionOwner::new(),
+        )
+        .unwrap();
+        let (client, stream) = tokio::join!(endpoint.connect(), bound.accept());
+        let client = client.unwrap();
+        let stream = stream.unwrap();
+        let mut task = tokio::spawn(async move {
+            server
+                .attach(stream, "instance".into(), Arc::new(Semaphore::new(1)))
+                .await
+        });
+        let (read, mut write) = tokio::io::split(client);
+        let mut read = BufReader::new(read);
+        let limits = Limits::default();
+        write_frame(
+            &mut write,
+            &json!({
+                "type":"hello","request_id":"hello","protocol":"integration-admin",
+                "version":2,"role":"frontend","target_id":"target","credential":"credential"
+            }),
+            &limits,
+            true,
+        )
+        .await
+        .unwrap();
+        let hello = bounded(read_frame(&mut read, &limits, false), &mut task)
+            .await
+            .unwrap();
+        let identity = json!({
+            "target_id":"target","instance_id":"instance","connection_id":hello["connection_id"],
+            "subscription_id":"same-name"
+        });
+        let frame = |kind: &str, id: &str, mut fields: Value| {
+            fields
+                .as_object_mut()
+                .unwrap()
+                .extend(identity.as_object().unwrap().clone());
+            fields["type"] = json!(kind);
+            fields["request_id"] = json!(id);
+            fields
+        };
+        let subscribe = frame("subscribe", "old", json!({}));
+        write_frame(&mut write, &subscribe, &limits, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            bounded(read_frame(&mut read, &limits, false), &mut task)
+                .await
+                .unwrap()["type"],
+            "subscription_ready"
+        );
+        for (index, id) in ["old-success", "old-error"].into_iter().enumerate() {
+            write_frame(
+                &mut write,
+                &frame("lease_acquire", id, lease_acquire_payload(id, "same-name")),
+                &limits,
+                true,
+            )
+            .await
+            .unwrap();
+            bounded(
+                async {
+                    while owner.acquired.load(SeqCst) <= index {
+                        owner.entered.notified().await;
+                    }
+                },
+                &mut task,
+            )
+            .await;
+        }
+        write_frame(
+            &mut write,
+            &frame("unsubscribe", "retire", json!({})),
+            &limits,
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            bounded(read_frame(&mut read, &limits, false), &mut task)
+                .await
+                .unwrap()["request_id"],
+            "retire"
+        );
+        assert_eq!(owner.retired.load(SeqCst), 1);
+        write_frame(
+            &mut write,
+            &frame("subscribe", "new", json!({})),
+            &limits,
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            bounded(read_frame(&mut read, &limits, false), &mut task)
+                .await
+                .unwrap()["request_id"],
+            "new"
+        );
+        for release in owner.parked.lock().unwrap().drain(..) {
+            release.send(()).unwrap();
+        }
+        bounded(
+            async {
+                while owner.completed.load(SeqCst) < 2 {
+                    owner.finished.notified().await;
+                }
+            },
+            &mut task,
+        )
+        .await;
+        write_frame(
+            &mut write,
+            &frame("lease_read", "current", json!({"lease_id":null})),
+            &limits,
+            true,
+        )
+        .await
+        .unwrap();
+        let current = bounded(read_frame(&mut read, &limits, false), &mut task)
+            .await
+            .unwrap();
+        assert_eq!(current["request_id"], "current");
+        assert_eq!(current["leases"], json!([]));
+        assert!(tokio::time::timeout(
+            Duration::from_millis(100),
+            read_frame(&mut read, &limits, false)
+        )
+        .await
+        .is_err());
+        drop(write);
+        drop(read);
+        assert!(matches!(
+            finish(&mut task).await.unwrap(),
+            Err(AdminError::Unavailable)
+        ));
+        let (client, stream) = tokio::join!(endpoint.connect(), bound.accept());
+        drop(client.unwrap());
+        drop(stream.unwrap());
+        bound.retire().unwrap();
+        drop(bound);
+        drop(endpoint);
+        std::fs::remove_dir(root).unwrap();
+    }
+    #[tokio::test]
+    async fn disconnected_lease_work_is_fenced_before_reconnect() {
+        use crate::integration_admin::AdminClient;
+        use std::sync::atomic::Ordering::SeqCst;
+        let root = std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap())
+            .join(format!(".kiki-lease-disconnect-{}", Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let endpoint = Endpoint::new(&root).unwrap();
+        let owner = Arc::new(LeasePeer::default());
+        let credential = || Credential::from_native("credential".into()).unwrap();
+        let server = AdminServer::new(
+            endpoint.clone(),
+            "target".into(),
+            credential(),
+            owner.clone(),
+            ProjectionOwner::new(),
+        )
+        .unwrap()
+        .bind()
+        .unwrap();
+        let (stop, shutdown) = watch::channel(false);
+        let mut task = tokio::spawn(server.serve(shutdown));
+        let client = bounded(
+            AdminClient::connect(&endpoint, "target", &credential(), vec![]),
+            &mut task,
+        )
+        .await
+        .unwrap();
+        let identity = bounded(client.ready_identity(), &mut task).await.unwrap();
+        let request_client = client.clone();
+        let request = tokio::spawn(async move {
+            request_client
+                .request(
+                    "lease_acquire",
+                    lease_acquire_payload("parked", &identity.subscription_id),
+                )
+                .await
+        });
+        bounded(
+            async {
+                while owner.acquired.load(SeqCst) == 0 {
+                    owner.entered.notified().await;
+                }
+            },
+            &mut task,
+        )
+        .await;
+        bounded(client.close(), &mut task).await.unwrap();
+        bounded(
+            async {
+                while owner.connections_retired.load(SeqCst) == 0 {
+                    tokio::task::yield_now().await;
+                }
+            },
+            &mut task,
+        )
+        .await;
+        assert_eq!(owner.retired.load(SeqCst), 1);
+        assert!(owner
+            .parked
+            .lock()
+            .unwrap()
+            .pop()
+            .unwrap()
+            .send(())
+            .is_err());
+        assert!(request.await.unwrap().is_err());
+        let next = bounded(
+            AdminClient::connect(&endpoint, "target", &credential(), vec![]),
+            &mut task,
+        )
+        .await
+        .unwrap();
+        bounded(next.ready_identity(), &mut task).await.unwrap();
+        bounded(next.close(), &mut task).await.unwrap();
+        stop.send_replace(true);
+        finish(&mut task).await.unwrap().unwrap();
+        drop(endpoint);
         std::fs::remove_dir(root).unwrap();
     }
 }

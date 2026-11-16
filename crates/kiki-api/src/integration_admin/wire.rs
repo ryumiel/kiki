@@ -104,7 +104,7 @@ impl Request {
         is_mutation(self.operation())
     }
 }
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(windows, test)))]
 pub(crate) fn is_scoped_settings_operation(operation: &str) -> bool {
     matches!(
         operation,
@@ -186,7 +186,7 @@ pub(crate) async fn write_frame<W: AsyncWrite + Unpin>(
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(windows, test)))]
 pub(crate) struct Reader {
     frames: tokio::sync::mpsc::Receiver<(
         Result<Value, AdminError>,
@@ -194,7 +194,7 @@ pub(crate) struct Reader {
     )>,
     task: tokio::task::JoinHandle<()>,
 }
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(windows, test)))]
 impl Reader {
     pub(crate) fn start<R: tokio::io::AsyncRead + Send + Unpin + 'static>(
         reader: R,
@@ -252,7 +252,7 @@ impl Reader {
         self.frames.recv().await.ok_or(AdminError::Unavailable)?.0
     }
 }
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(windows, test)))]
 impl Drop for Reader {
     fn drop(&mut self) {
         self.task.abort();

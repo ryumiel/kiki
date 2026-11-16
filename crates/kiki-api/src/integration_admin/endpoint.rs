@@ -262,6 +262,10 @@ pub(crate) struct BoundEndpoint {
     retired: bool,
 }
 impl BoundEndpoint {
+    pub(crate) async fn accept(&mut self) -> Result<UnixStream, AdminError> {
+        Ok(self.listener.accept().await?.0)
+    }
+
     fn verify(&self) -> Result<std::fs::Metadata, AdminError> {
         use std::os::unix::fs::FileTypeExt;
 
