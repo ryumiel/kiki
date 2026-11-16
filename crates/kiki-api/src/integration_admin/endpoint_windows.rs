@@ -51,6 +51,8 @@ unsafe extern "system" {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetCurrentProcess() -> Handle;
+    fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
+    fn CancelIoEx(handle: Handle, overlapped: Handle) -> i32;
     fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
     fn LocalFree(memory: Handle) -> Handle;
     fn GetNamedPipeServerProcessId(pipe: Handle, pid: *mut u32) -> i32;
@@ -267,14 +269,35 @@ fn peer(handle: Handle, server: bool) -> Result<(), AdminError> {
         return Err(AdminError::Security);
     }
     // SAFETY: PID comes from the pipe and only limited query access is requested.
-    let raw = unsafe { OpenProcess(0x1000, 0, pid) };
+    let raw = unsafe { OpenProcess(0x0010_1000, 0, pid) };
     if raw.is_null() {
         return Err(AdminError::Security);
     }
     // SAFETY: successful OpenProcess returned a uniquely owned handle.
     let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+    // A retained process handle prevents recycling its identity during these checks.
+    // SAFETY: the process handle is live; zero timeout observes rather than waits.
+    if unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } != 258 {
+        return Err(AdminError::Security);
+    }
     let remote = TokenUser::from_process(process.as_raw_handle())?;
     if !TokenUser::current()?.same(remote.sid()) {
+        return Err(AdminError::Security);
+    }
+    let mut again = 0;
+    // SAFETY: both retained handles are live and again is a writable PID output.
+    let associated = unsafe {
+        if server {
+            GetNamedPipeClientProcessId(handle, &mut again)
+        } else {
+            GetNamedPipeServerProcessId(handle, &mut again)
+        }
+    };
+    // Re-query the same pipe end and confirm the retained process is still alive.
+    if associated == 0
+        || again != pid
+        || unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } != 258
+    {
         return Err(AdminError::Security);
     }
     Ok(())
@@ -307,6 +330,7 @@ pub struct Endpoint {
     root: std::sync::Arc<IdentityRoot>,
     name: String,
     evidence: Option<std::sync::Arc<std::sync::Mutex<Option<OpenEvidence>>>>,
+    pending_write: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 #[derive(Clone, Copy)]
 struct OpenEvidence {
@@ -339,6 +363,7 @@ impl Endpoint {
             root: std::sync::Arc::new(root),
             name: format!(r"\\.\pipe\kiki-admin-v2-{volume_serial:016x}-{id}"),
             evidence: None,
+            pending_write: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
     fn verify_root(&self) -> Result<(), AdminError> {
@@ -400,7 +425,9 @@ impl Endpoint {
             self.evidence.as_ref(),
         );
         if raw as isize == -1 {
-            return Err(std::io::Error::last_os_error().into());
+            return Err(classify_open_error(
+                std::io::Error::last_os_error().raw_os_error(),
+            ));
         }
         // SAFETY: CreateFileW returned a unique live handle.
         let owned = unsafe { OwnedHandle::from_raw_handle(raw) };
@@ -410,6 +437,78 @@ impl Endpoint {
         use std::os::windows::io::IntoRawHandle;
         // SAFETY: ownership of the overlapped pipe handle transfers to Tokio.
         Ok(unsafe { NamedPipeClient::from_raw_handle(owned.into_raw_handle()) }?)
+    }
+}
+fn classify_open_error(code: Option<i32>) -> AdminError {
+    match code {
+        Some(2 | 3 | 231) => AdminError::Unavailable,
+        _ => AdminError::Security,
+    }
+}
+
+pub(crate) struct FencedStream {
+    stream: NamedPipeServer,
+    retiring: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pending_write: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+impl FencedStream {
+    pub(crate) fn new(
+        stream: NamedPipeServer,
+        retiring: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        endpoint: &Endpoint,
+    ) -> Self {
+        Self {
+            stream,
+            retiring,
+            pending_write: endpoint.pending_write.clone(),
+        }
+    }
+}
+impl tokio::io::AsyncRead for FencedStream {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.stream).poll_read(cx, buf)
+    }
+}
+impl tokio::io::AsyncWrite for FencedStream {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        let result = std::pin::Pin::new(&mut self.stream).poll_write(cx, buf);
+        if result.is_pending() && buf.len() > 100_000 {
+            self.pending_write
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        result
+    }
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.stream).poll_flush(cx)
+    }
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+impl Drop for FencedStream {
+    fn drop(&mut self) {
+        if self.retiring.load(std::sync::atomic::Ordering::SeqCst) {
+            // SAFETY: the stream retains this owned handle until after cancellation.
+            unsafe {
+                CancelIoEx(self.stream.as_raw_handle(), ptr::null_mut());
+            }
+            // Disconnect is restricted to terminal, fenced teardown; normal replies retain their behavior.
+            let _ = self.stream.disconnect();
+        }
     }
 }
 fn open_native(
@@ -538,6 +637,81 @@ mod tests {
         std::fs::remove_dir(path).unwrap();
     }
     #[tokio::test]
+    async fn native_open_reports_absent_busy_and_untrusted() {
+        let path = std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap())
+            .join(format!(".kiki-pipe-open-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&path).unwrap();
+        let endpoint = Endpoint::new(&path).unwrap();
+        assert!(matches!(
+            endpoint.connect().await,
+            Err(AdminError::Unavailable)
+        ));
+        let sd = descriptor().unwrap();
+        let mut attr = SecurityAttributes {
+            length: std::mem::size_of::<SecurityAttributes>() as u32,
+            descriptor: sd.0,
+            inherit: 0,
+        };
+        // SAFETY: the descriptor and attributes live throughout creation.
+        let server = unsafe {
+            ServerOptions::new()
+                .first_pipe_instance(true)
+                .max_instances(1)
+                .create_with_security_attributes_raw(
+                    &endpoint.name,
+                    (&mut attr as *mut SecurityAttributes).cast(),
+                )
+        }
+        .unwrap();
+        let first = endpoint.connect().await.unwrap();
+        assert!(matches!(
+            endpoint.connect().await,
+            Err(AdminError::Unavailable)
+        ));
+        assert!(matches!(classify_open_error(None), AdminError::Security));
+        drop(first);
+        drop(server);
+        let mut denied = endpoint.clone();
+        denied.name.push_str("-denied");
+        let text: Vec<u16> = "D:P(D;;GA;;;WD)(A;;GA;;;SY)"
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        let mut denied_sd = Local(ptr::null_mut());
+        // SAFETY: terminated SDDL and writable descriptor output.
+        assert_ne!(
+            unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    text.as_ptr(),
+                    1,
+                    &mut denied_sd.0,
+                    ptr::null_mut(),
+                )
+            },
+            0
+        );
+        let mut denied_attr = SecurityAttributes {
+            length: std::mem::size_of::<SecurityAttributes>() as u32,
+            descriptor: denied_sd.0,
+            inherit: 0,
+        };
+        // SAFETY: security attributes and descriptor remain live for creation.
+        let denied_server = unsafe {
+            ServerOptions::new()
+                .first_pipe_instance(true)
+                .create_with_security_attributes_raw(
+                    &denied.name,
+                    (&mut denied_attr as *mut SecurityAttributes).cast(),
+                )
+        }
+        .unwrap();
+        assert!(matches!(denied.connect().await, Err(AdminError::Security)));
+        drop(denied_server);
+        drop(denied);
+        drop(endpoint);
+        std::fs::remove_dir(path).unwrap();
+    }
+    #[tokio::test]
     async fn retirement_fails_closed_while_an_instance_remains() {
         let path = std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap())
             .join(format!(".kiki-pipe-busy-{}", uuid::Uuid::new_v4()));
@@ -602,7 +776,13 @@ mod process_tests {
     impl Drop for ChildGuard {
         fn drop(&mut self) {
             let _ = self.0.kill();
-            let _ = self.0.wait();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while std::time::Instant::now() < deadline {
+                if self.0.try_wait().ok().flatten().is_some() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
         }
     }
     struct Owner(AtomicUsize);
@@ -683,6 +863,186 @@ mod process_tests {
             .await;
         });
     }
+    #[test]
+    fn peer_liveness_child() {
+        let Some(root) = std::env::var_os("KIKI_PIPE_LIVENESS_ROOT") else {
+            return;
+        };
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let endpoint = Endpoint::new(Path::new(&root)).unwrap();
+            let stream = endpoint.connect().await.unwrap();
+            println!("LIVENESS_READY");
+            std::io::stdout().flush().unwrap();
+            let _ = tokio::task::spawn_blocking(|| {
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line).unwrap();
+            })
+            .await;
+            drop(stream);
+        });
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn peer_verification_requires_a_live_associated_process() {
+        let root = std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap())
+            .join(format!(".kiki-pipe-live-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let endpoint = Endpoint::new(&root).unwrap();
+        let mut bound = endpoint.bind().unwrap();
+        let mut child = ChildGuard(
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "integration_admin::endpoint::process_tests::peer_liveness_child",
+                    "--nocapture",
+                ])
+                .env("KIKI_PIPE_LIVENESS_ROOT", &root)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let stdout = child.0.stdout.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if line.contains("LIVENESS_READY") {
+                    let _ = tx.send(());
+                }
+            }
+        });
+        let stream = tokio::time::timeout(std::time::Duration::from_secs(10), bound.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        check_peer(&stream).unwrap();
+        writeln!(child.0.stdin.as_mut().unwrap(), "exit").unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if let Some(status) = child.0.try_wait().unwrap() {
+                assert!(status.success());
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                panic!("liveness child did not exit");
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(matches!(check_peer(&stream), Err(AdminError::Security)));
+        drop(stream);
+        bound.retire_confirmed().await.unwrap();
+        drop(bound);
+        drop(endpoint);
+        std::fs::remove_dir(root).unwrap();
+    }
+    #[test]
+    fn nonreading_child() {
+        let Some(root) = std::env::var_os("KIKI_PIPE_NONREADER_ROOT") else {
+            return;
+        };
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let endpoint = Endpoint::new(Path::new(&root)).unwrap();
+            let stream = endpoint.connect().await.unwrap();
+            let (read, mut write) = tokio::io::split(stream);
+            let mut read = tokio::io::BufReader::new(read);
+            let limits = super::super::Limits::default();
+            super::super::wire::write_frame(&mut write, &json!({"type":"hello","request_id":"h","protocol":"integration-admin","version":2,"role":"frontend","target_id":"target","credential":"secret"}), &limits, true).await.unwrap();
+            let hello = super::super::wire::read_frame(&mut read, &limits, false).await.unwrap();
+            super::super::wire::write_frame(&mut write, &json!({"type":"settings_read","request_id":"r","target_id":"target","instance_id":hello["instance_id"],"connection_id":hello["connection_id"],"resource":"runtime_settings"}), &limits, true).await.unwrap();
+            super::super::wire::write_frame(&mut write, &json!({"type":"settings_read","request_id":"r2","target_id":"target","instance_id":hello["instance_id"],"connection_id":hello["connection_id"],"resource":"runtime_settings"}), &limits, true).await.unwrap();
+            println!("NONREADER_READY"); std::io::stdout().flush().unwrap();
+            let _ = tokio::task::spawn_blocking(|| { let mut line = String::new(); std::io::stdin().read_line(&mut line).unwrap(); }).await;
+            drop(read); drop(write);
+        });
+    }
+    struct LargeOwner;
+    impl AdminOwner for LargeOwner {
+        fn capabilities(&self) -> Vec<String> {
+            vec!["settings_read".into()]
+        }
+        fn runtime(&self) -> (Option<String>, bool) {
+            (None, false)
+        }
+        fn handle(&self, _: Request) -> BoxFuture<'_, Result<DomainReply, AdminError>> {
+            Box::pin(async {
+                Ok(DomainReply::new("settings_reply", json!({"resource":"runtime_settings","revision":"1","document":{"data":"x".repeat(900_000)}}).as_object().unwrap().clone()))
+            })
+        }
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pending_write_is_cancelled_before_name_retirement() {
+        let root = std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap())
+            .join(format!(".kiki-pipe-write-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let endpoint = Endpoint::new(&root).unwrap();
+        let server = AdminServer::new(
+            endpoint.clone(),
+            "target".into(),
+            credential("secret"),
+            Arc::new(LargeOwner),
+            ProjectionOwner::new(),
+        )
+        .unwrap()
+        .bind()
+        .unwrap();
+        let (stop, shutdown) = tokio::sync::watch::channel(false);
+        let task = tokio::spawn(server.serve(shutdown));
+        let mut child = ChildGuard(
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "integration_admin::endpoint::process_tests::nonreading_child",
+                    "--nocapture",
+                ])
+                .env("KIKI_PIPE_NONREADER_ROOT", &root)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let stdout = child.0.stdout.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if line.contains("NONREADER_READY") {
+                    let _ = tx.send(());
+                }
+            }
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+            .expect("nonreading child did not attach");
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !endpoint.pending_write.load(SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("server write did not become pending");
+        stop.send_replace(true);
+        tokio::time::timeout(std::time::Duration::from_secs(7), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(child.0.try_wait().unwrap().is_none());
+        let mut rebound = endpoint.bind().unwrap();
+        rebound.retire_confirmed().await.unwrap();
+        drop(rebound);
+        writeln!(child.0.stdin.as_mut().unwrap(), "exit").unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if let Some(status) = child.0.try_wait().unwrap() {
+                assert!(status.success());
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                panic!("nonreading child did not exit");
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        drop(endpoint);
+        std::fs::remove_dir(root).unwrap();
+    }
     #[tokio::test]
     async fn native_process_matched_v2_and_access_flags() {
         let path = std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap())
@@ -732,6 +1092,7 @@ mod process_tests {
         );
         // Authenticate a real pipe, then send beyond the server's framed input budget.
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
         let stream = endpoint.connect().await.unwrap();
         let (read, mut write) = tokio::io::split(stream);
         let mut read = tokio::io::BufReader::new(read);
@@ -752,6 +1113,7 @@ mod process_tests {
         );
         drop(write);
         drop(read);
+        }).await.expect("raw framing proof exceeded its budget");
         writeln!(child.0.stdin.as_mut().unwrap(), "check").unwrap();
         assert_eq!(
             wait.recv_timeout(std::time::Duration::from_secs(10))

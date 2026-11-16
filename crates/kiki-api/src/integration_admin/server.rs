@@ -155,6 +155,8 @@ impl BoundAdminServer {
         // This is a host resource guard, not a new negotiated protocol setting.
         let permits = Arc::new(Semaphore::new(8));
         let mut attachments = JoinSet::new();
+        #[cfg(all(windows, test))]
+        let retiring = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let readers = Arc::new(Semaphore::new(8));
         let result = loop {
             if *shutdown.borrow() {
@@ -172,6 +174,8 @@ impl BoundAdminServer {
                         continue;
                     }
                     if let Ok(permit) = permits.clone().try_acquire_owned() {
+                        #[cfg(all(windows, test))]
+                        let stream = super::endpoint::FencedStream::new(stream, retiring.clone(), &server.endpoint);
                         let server = server.clone();
                         let instance = instance.clone();
                         let readers = readers.clone();
@@ -185,6 +189,8 @@ impl BoundAdminServer {
             }
         };
         fence();
+        #[cfg(all(windows, test))]
+        retiring.store(true, std::sync::atomic::Ordering::SeqCst);
         attachments.abort_all();
         while attachments.join_next().await.is_some() {}
         let _readers = readers
