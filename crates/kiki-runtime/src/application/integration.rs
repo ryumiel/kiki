@@ -220,7 +220,10 @@ pub(super) fn validate_resources(
 mod tests {
     use super::*;
     use crate::{
-        application::{HeadlessRetirement, HeadlessStartup},
+        application::{
+            settings_session::{SettingsSelection, TemporarySettingsParameters},
+            HeadlessRetirement, HeadlessStartup,
+        },
         configuration::{ConfigurationApplication, FieldApplication},
     };
     use kiki_api::integration_admin::{AdminClient, Endpoint, ObservationStatus};
@@ -467,8 +470,8 @@ mod tests {
             .request(
                 session,
                 SettingsAction::Acquire {
-                    parameters: super::settings_session::TemporarySettingsParameters::CaptureTest {
-                        input: super::settings_session::SettingsSelection {
+                    parameters: TemporarySettingsParameters::CaptureTest {
+                        input: SettingsSelection {
                             id: "probe-input".into(),
                             generation: "probe-generation".into(),
                         },
