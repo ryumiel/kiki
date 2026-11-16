@@ -1234,7 +1234,7 @@ mod tests {
             let authority = path.join("config/settings.json");
             let recovery = path.join("config/settings.legacy-recovery.json");
             std::fs::write(&authority, b"old").unwrap();
-            let (_root, writer) = super::super::IdentityRoot::acquire(&path).unwrap();
+            let (root, writer) = super::super::IdentityRoot::acquire(&path).unwrap();
             if point >= 3 {
                 writer
                     .retain_legacy(RecoveryResource::Settings, b"old")
@@ -1263,12 +1263,33 @@ mod tests {
                 assert_eq!(std::fs::read(&recovery).unwrap(), b"old");
             }
             if point == 4 {
+                let before = (
+                    fingerprint(&open(&authority, false).unwrap().unwrap()).unwrap(),
+                    fingerprint(&open(&recovery, false).unwrap().unwrap()).unwrap(),
+                    std::fs::read(&authority).unwrap(),
+                    std::fs::read(&recovery).unwrap(),
+                );
                 writer.interruption.store(5, Ordering::SeqCst);
                 assert!(writer
                     .retain_legacy(RecoveryResource::Settings, b"old")
                     .is_err());
                 assert_eq!(std::fs::read(&authority).unwrap(), b"new");
                 assert_eq!(std::fs::read(&recovery).unwrap(), b"old");
+                drop(writer);
+                drop(root);
+                let (_fresh_root, fresh_writer) =
+                    super::super::IdentityRoot::acquire(&path).unwrap();
+                fresh_writer
+                    .retain_legacy(RecoveryResource::Settings, b"old")
+                    .unwrap();
+                let after = (
+                    fingerprint(&open(&authority, false).unwrap().unwrap()).unwrap(),
+                    fingerprint(&open(&recovery, false).unwrap().unwrap()).unwrap(),
+                    std::fs::read(&authority).unwrap(),
+                    std::fs::read(&recovery).unwrap(),
+                );
+                assert_eq!(after, before);
+                continue;
             }
             writer
                 .retain_legacy(RecoveryResource::Settings, b"old")

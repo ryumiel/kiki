@@ -267,12 +267,14 @@ mod windows_tests {
             };
             host.configuration
                 .fail_migration_confirmation_and_readback_for_test();
+            let mut reported_generation = None;
             if inspect_report {
                 let report = host.configuration.prepare_migration();
                 assert_eq!(report.resources[0].status, "migrated");
                 assert_eq!(report.resources[0].durability_confirmed, Some(false));
                 assert_eq!(report.resources[0].code.as_deref(), Some("readback_failed"));
-                assert!(report.resources[0].generation.is_some());
+                reported_generation = report.resources[0].generation.clone();
+                assert!(reported_generation.is_some());
             } else {
                 let application = host
                     .start(
@@ -296,10 +298,20 @@ mod windows_tests {
             let generation = serde_json::from_slice::<serde_json::Value>(&installed).unwrap()
                 ["_kiki_configuration"]["generation"]
                 .clone();
+            if let Some(reported) = reported_generation {
+                assert_eq!(generation.as_str(), Some(reported.as_str()));
+            }
             assert!(host
                 .configuration
                 .read(ConfigurationResource::RuntimeSettings)
                 .is_ok());
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(
+                    &std::fs::read(paths.config.join("settings.json")).unwrap()
+                )
+                .unwrap()["_kiki_configuration"]["generation"],
+                generation
+            );
             assert!(host.retire().await);
             drop(host);
             let (owner, _) = ConfigurationOwner::open_integration(&paths).unwrap();
@@ -313,6 +325,40 @@ mod windows_tests {
                 serde_json::from_slice::<serde_json::Value>(&after).unwrap()["_kiki_configuration"]
                     ["generation"],
                 generation
+            );
+            drop(owner);
+            let IntegrationAdmission::Primary(retry_host) =
+                IntegrationHost::admit(&paths, || Box::pin(async { false }))
+                    .await
+                    .unwrap()
+            else {
+                panic!("expected primary")
+            };
+            let retry_application = retry_host
+                .start(
+                    Arc::new(crate::headless::NullUxEventSink),
+                    Arc::new(crate::event_bus::LoggingEventBus),
+                )
+                .unwrap();
+            let retry_startup = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                retry_application.startup(),
+            )
+            .await
+            .unwrap();
+            assert!(
+                matches!(retry_startup, HeadlessStartup::Failed(error) if matches!(error.as_ref(), HeadlessStartupError::Bind { endpoint: "HTTP", .. }))
+            );
+            assert!(!retry_application.ready());
+            assert_eq!(
+                retry_application.quit().wait().await,
+                HeadlessRetirement::Complete
+            );
+            drop(retry_application);
+            assert!(retry_host.retire().await);
+            assert_eq!(
+                std::fs::read(paths.config.join("settings.json")).unwrap(),
+                installed
             );
         }
     }

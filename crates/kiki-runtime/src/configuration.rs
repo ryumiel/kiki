@@ -2090,6 +2090,37 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn guarded_windows_orphan_and_invalid_authority_preserve_repair_evidence() {
+        for authority in [None, Some(b"{broken".as_slice())] {
+            let temp = tempfile::tempdir_in(std::env::var_os("APPDATA").unwrap()).unwrap();
+            let paths = windows_paths(temp.path().join("Kiki"));
+            std::fs::create_dir_all(&paths.config).unwrap();
+            let original = serde_json::to_vec(&legacy_fixture()).unwrap();
+            let recovery = paths.config.join("settings.legacy-recovery.json");
+            let current = paths.config.join("settings.json");
+            std::fs::write(&recovery, &original).unwrap();
+            if let Some(bytes) = authority {
+                std::fs::write(&current, bytes).unwrap();
+            }
+            let (owner, _) = ConfigurationOwner::open_integration(&paths).unwrap();
+            let report = owner.prepare_migration();
+            let item = &report.resources[0];
+            assert_eq!(item.status, "blocked");
+            assert_eq!(item.code.as_deref(), Some("recovery_required"));
+            assert_eq!(
+                item.recovery_location.as_deref(),
+                Some("config/settings.legacy-recovery.json")
+            );
+            assert_eq!(std::fs::read(&recovery).unwrap(), original);
+            match authority {
+                Some(bytes) => assert_eq!(std::fs::read(&current).unwrap(), bytes),
+                None => assert!(!current.exists()),
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn guarded_windows_migration_retains_and_reconfirms_without_replay() {
         use kiki_core::paths::{AppMode, AppPaths};
         let temp = tempfile::tempdir_in(std::env::var_os("APPDATA").unwrap()).unwrap();
@@ -2129,6 +2160,18 @@ mod tests {
             "{:?}",
             aircraft_report.code
         );
+        assert_eq!(aircraft_report.durability_confirmed, Some(true));
+        let aircraft_installed =
+            std::fs::read(root.join("aircraft/F-14/ptt-bindings.json")).unwrap();
+        let aircraft_generation = serde_json::from_slice::<Value>(&aircraft_installed).unwrap()
+            ["_kiki_configuration"]["generation"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            aircraft_report.generation.as_deref(),
+            Some(aircraft_generation.as_str())
+        );
         assert_eq!(
             std::fs::read(root.join("config/settings.legacy-recovery.json")).unwrap(),
             old
@@ -2149,6 +2192,21 @@ mod tests {
         let retry = owner.prepare_migration();
         assert_eq!(retry.resources[0].status, "unchanged");
         assert!(retry.resources[0].ptt_rebind_required);
+        let aircraft_retry = retry.resources.iter().find(|r| matches!(&r.resource, ConfigurationResource::AircraftBindings { resource_key } if resource_key == "F-14")).unwrap();
+        assert_eq!(aircraft_retry.status, "unchanged");
+        assert_eq!(
+            std::fs::read(root.join("aircraft/F-14/ptt-bindings.json")).unwrap(),
+            aircraft_installed
+        );
+        assert_eq!(
+            std::fs::read(root.join("aircraft/F-14/ptt-bindings.legacy-recovery.json")).unwrap(),
+            aircraft
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&aircraft_installed).unwrap()["_kiki_configuration"]
+                ["generation"],
+            aircraft_generation
+        );
         assert_eq!(
             std::fs::read(root.join("config/settings.json")).unwrap(),
             installed
@@ -2157,7 +2215,12 @@ mod tests {
             std::fs::read(root.join("config/.env")).unwrap(),
             environment
         );
-        assert!(!root.join("config/.env.legacy-recovery").exists());
+        let environment_entries: Vec<_> = std::fs::read_dir(root.join("config"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name.to_string_lossy().starts_with(".env"))
+            .collect();
+        assert_eq!(environment_entries, vec![std::ffi::OsString::from(".env")]);
         let recovery = root.join("config/settings.legacy-recovery.json");
         *owner.after_consumed_recovery_read.lock() =
             Some(Box::new(move || std::fs::remove_file(recovery).unwrap()));
