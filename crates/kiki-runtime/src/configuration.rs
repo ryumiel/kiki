@@ -291,6 +291,28 @@ struct LegacyBinding {
     key: String,
 }
 
+pub(crate) fn valid_ptt_binding_fields(
+    device_name: &str,
+    display_name: &str,
+    device_uuid: Option<&str>,
+) -> bool {
+    !device_name.is_empty()
+        && device_name.len() <= 256
+        && display_name.len() <= 256
+        && device_uuid.is_none_or(|uuid| uuid.len() <= 128)
+}
+
+pub(crate) fn valid_aircraft_key(key: &str) -> bool {
+    let mut bytes = key.bytes();
+    key.len() <= 64
+        && bytes
+            .next()
+            .is_some_and(|byte| byte.is_ascii_alphanumeric())
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        && kiki_core::aircraft::AircraftDefinition::load_by_id(key)
+            .is_some_and(|definition| definition.id == key)
+}
+
 fn validate_raw_settings_numbers(value: &Value, current: bool) -> Result<(), ConfigurationError> {
     let invalid = || ConfigurationError::new("invalid_request");
     for (path, key) in [
@@ -860,19 +882,7 @@ impl ConfigurationOwner {
             ConfigurationResource::RuntimeSettings => "config/settings.json".into(),
             ConfigurationResource::RuntimeEnvironment => "config/.env".into(),
             ConfigurationResource::AircraftBindings { resource_key } => {
-                if resource_key.is_empty()
-                    || resource_key.len() > 64
-                    || !resource_key
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-                    || !resource_key.as_bytes()[0].is_ascii_alphanumeric()
-                {
-                    return Err(ConfigurationError::new("invalid_request"));
-                }
-                // IDs are validated against the same catalog used by the runtime.
-                if kiki_core::aircraft::AircraftDefinition::load_by_id(resource_key)
-                    .is_none_or(|d| d.id != *resource_key)
-                {
+                if !valid_aircraft_key(resource_key) {
                     return Err(ConfigurationError::new("invalid_request"));
                 }
                 PathBuf::from("aircraft")
@@ -1755,10 +1765,7 @@ fn validate(
             ConfigurationDocument::AircraftBindings(b),
         ) => {
             if b.values().any(|v| {
-                v.device_name.is_empty()
-                    || v.device_name.len() > 256
-                    || v.display_name.len() > 256
-                    || v.device_uuid.as_ref().is_some_and(|s| s.len() > 128)
+                !valid_ptt_binding_fields(&v.device_name, &v.display_name, v.device_uuid.as_deref())
             }) {
                 Err(invalid())
             } else {

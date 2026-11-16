@@ -221,10 +221,19 @@ dependent startup. Shutdown failure remains visible.
 Explicit capture tests, binding listen, sample playback and VR preview acquire
 session/instance-bound temporary leases under the
 [administration profile](../../contracts/integration-admin-profile.json).
-Cancel, settings dismissal/hide, disconnect, expiry and Quit initiate immediate
-cleanup. If cleanup cannot be confirmed within its bound, quarantine the resource,
-prevent reacquisition and expose failure. Owner failure retires lease identities;
-unconfirmed shutdown never supplies cleanup success.
+Cancel, settings dismissal/hide, disconnect, expiry and Quit revoke admission
+immediately. The owner retains the native worker through late startup and
+cleanup. If the cleanup observation expires, the resource stays quarantined
+until its worker confirms retirement. Quit also requires confirmed retirement
+of the administration endpoint and the application runtime.
+
+Acquire acknowledges admission. Release acknowledges revocation and can be
+repeated for an owned retained lease. The still-live settings session reads the
+private status and result separately from shared projections. Status records
+distinguish the operation outcome from cleanup confirmation. A caller that
+loses an acquire reply may look up the caller's acquisition ID in the same
+admission. Reopening Settings starts a fresh admission and exposes only coarse
+resource health through capability discovery.
 
 Desktop Integration Settings opens a local owner session. Desktop Frontend
 Settings opens an independent authenticated subscription to the selected

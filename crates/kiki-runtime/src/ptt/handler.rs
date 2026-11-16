@@ -28,6 +28,7 @@ impl PttTxSlot {
 
 /// A physical joystick button identifier.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 pub struct JoystickButton {
     /// UUID from the HID/gilrs layer (None if not yet resolved).
     pub device_uuid: Option<String>,
@@ -39,6 +40,7 @@ pub struct JoystickButton {
 
 /// A PTT binding: which joystick button is mapped and how to display it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 pub struct PttBinding {
     pub button: JoystickButton,
     pub display_name: String,

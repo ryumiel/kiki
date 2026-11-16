@@ -1,5 +1,5 @@
 use super::{
-    wire::{is_mutation, read_frame, write_frame, Reader},
+    wire::{is_mutation, is_scoped_settings_operation, read_frame, write_frame, Reader},
     AdminError, Credential, Endpoint, Identity, Limits, Projection,
 };
 use serde_json::{json, Value};
@@ -40,6 +40,7 @@ struct PendingRequest {
     mutation: bool,
     deadline: Instant,
     kind: String,
+    subscription_id: Option<String>,
 }
 #[derive(Clone)]
 pub struct AdminClient {
@@ -67,7 +68,7 @@ impl AdminClient {
         .map_err(|_| AdminError::Timeout)??;
         let (reader, mut writer) = stream.into_split();
         let mut reader = BufReader::new(reader);
-        write_frame(&mut writer,&json!({"type":"hello","request_id":"hello","protocol":"integration-admin","version":1,"role":"frontend","target_id":target,"credential":credential.value()}),&limits,true).await?;
+        write_frame(&mut writer,&json!({"type":"hello","request_id":"hello","protocol":"integration-admin","version":2,"role":"frontend","target_id":target,"credential":credential.value()}),&limits,true).await?;
         let hello = tokio::time::timeout(
             Duration::from_millis(limits.attachment_timeout_ms),
             read_frame(&mut reader, &limits, false),
@@ -397,6 +398,18 @@ impl Coordinator {
                                     self.refreshes = 0;
                                 }
                             } else if let Some(pending) = self.pending.get(&id) {
+                                if let Some(subscription_id) = &pending.subscription_id {
+                                    let live = self.ready.borrow().as_ref().is_some_and(|identity| &identity.subscription_id == subscription_id);
+                                    if !live {
+                                        let pending = self.pending.remove(&id).ok_or(AdminError::InvalidFrame)?;
+                                        let error = if pending.mutation { AdminError::OutcomeUnknown } else { AdminError::Unavailable };
+                                        let _ = pending.reply.send(Err(error));
+                                        continue;
+                                    }
+                                    if frame["type"] != "error" && frame["subscription_id"] != *subscription_id {
+                                        return Err(AdminError::InvalidFrame);
+                                    }
+                                }
                                 if frame["type"]=="ack" && frame["operation"]!=pending.kind {return Err(AdminError::InvalidFrame);}
                             let result = if frame["type"] == "error" {
                                     if pending.mutation && frame["code"] == "unavailable" {
@@ -443,6 +456,14 @@ impl Coordinator {
                         continue;
                     }
                     let mutation = is_mutation(&command.kind);
+                    let subscription_id = is_scoped_settings_operation(&command.kind)
+                        .then(|| value["subscription_id"].as_str().expect("validated scoped request").to_owned());
+                    if let Some(subscription_id) = &subscription_id {
+                        if self.ready.borrow().as_ref().is_none_or(|identity| &identity.subscription_id != subscription_id) {
+                            let _ = command.reply.send(Err(AdminError::Unavailable));
+                            continue;
+                        }
+                    }
                     // Register before write: partial writes also make mutation outcomes unknown.
                     self.pending.insert(
                         id,
@@ -451,6 +472,7 @@ impl Coordinator {
                             mutation,
                             deadline: Instant::now() + self.limits.request_timeout(),
                             kind: command.kind,
+                            subscription_id,
                         },
                     );
                     write_frame(writer, &value, &self.limits, true).await?;
@@ -596,7 +618,10 @@ fn expected_reply(op: &str, reply: &str) -> bool {
                 "credential_status" | "credential_replace" | "credential_remove",
                 "credential_reply"
             )
+            | ("settings_choices", "settings_choices_reply")
+            | ("lease_read", "lease_status_reply")
             | ("lease_acquire" | "lease_renew", "lease_reply")
-            | ("lease_release" | "show" | "quit", "ack")
+            | ("lease_release", "lease_release_ack")
+            | ("show" | "quit", "ack")
     )
 }

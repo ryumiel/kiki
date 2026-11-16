@@ -1131,29 +1131,43 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
         let exit_ready = exit_ready.clone();
         let integration = integration.clone().expect("admitted Integration");
         tauri::async_runtime::spawn(async move {
-            let endpoint =
-                tokio::time::timeout(std::time::Duration::from_secs(5), integration.retire());
-            let (result, endpoint) = tokio::join!(quit.wait(), endpoint);
-            if !matches!(endpoint, Ok(true)) {
-                log::error!("[shutdown] Integration administration retirement unconfirmed");
-                return;
+            let mut administration = std::pin::pin!(integration.retire());
+            let bounded_administration =
+                tokio::time::timeout(std::time::Duration::from_secs(5), &mut administration);
+            let (runtime, bounded_administration) =
+                tokio::join!(quit.wait(), bounded_administration);
+            if runtime != HeadlessRetirement::Complete
+                || !matches!(bounded_administration, Ok(true))
+            {
+                log::warn!("[shutdown] Desktop retirement unconfirmed");
+                #[cfg(windows)]
+                show_shutdown_status(&app, "Kiki — Shutdown incomplete");
             }
-            if result == HeadlessRetirement::Complete {
+
+            let (runtime, administration) = tokio::join!(
+                async {
+                    if runtime == HeadlessRetirement::Complete {
+                        runtime
+                    } else {
+                        quit.wait_for_completion().await
+                    }
+                },
+                async {
+                    match bounded_administration {
+                        Ok(confirmed) => confirmed,
+                        Err(_) => administration.await,
+                    }
+                }
+            );
+
+            if runtime == HeadlessRetirement::Complete && administration {
                 log::info!("[shutdown] Desktop retirement confirmed");
                 exit_ready.store(true, Ordering::Release);
                 app.exit(code.unwrap_or(0));
             } else {
-                log::warn!("[shutdown] Desktop retirement unconfirmed");
+                log::error!("[shutdown] Desktop retirement failed");
                 #[cfg(windows)]
-                show_shutdown_status(&app, "Kiki — Shutdown incomplete");
-                let result = quit.wait_for_completion().await;
-                if result == HeadlessRetirement::Complete {
-                    exit_ready.store(true, Ordering::Release);
-                    app.exit(code.unwrap_or(0));
-                } else {
-                    #[cfg(windows)]
-                    show_shutdown_status(&app, "Kiki — Shutdown failed");
-                }
+                show_shutdown_status(&app, "Kiki — Shutdown failed");
             }
         });
     });

@@ -2,7 +2,8 @@
 use super::{
     identity,
     settings_session::{
-        SettingsAction, SettingsOutcome, SettingsSession, SettingsSessionCode, SettingsSessionOwner,
+        SettingsAction, SettingsAdapters, SettingsOutcome, SettingsSession, SettingsSessionCode,
+        SettingsSessionOwner,
     },
     DesktopApplication, HeadlessStartupError,
 };
@@ -47,13 +48,21 @@ impl IntegrationHost {
         paths: &AppPaths,
         show: impl Fn() -> futures_util::future::BoxFuture<'static, bool> + Send + Sync + 'static,
     ) -> Result<IntegrationAdmission, Box<dyn std::error::Error>> {
+        Self::admit_with_settings_adapters(paths, show, SettingsAdapters::default()).await
+    }
+
+    pub async fn admit_with_settings_adapters(
+        paths: &AppPaths,
+        show: impl Fn() -> futures_util::future::BoxFuture<'static, bool> + Send + Sync + 'static,
+        adapters: SettingsAdapters,
+    ) -> Result<IntegrationAdmission, Box<dyn std::error::Error>> {
         #[cfg(target_os = "macos")]
         if administration::show_existing(paths).await? {
             return Ok(IntegrationAdmission::ActivatedExisting);
         }
 
         let (configuration, identity) = ConfigurationOwner::open_integration(paths)?;
-        let settings = Arc::new(SettingsSessionOwner::default());
+        let settings = Arc::new(SettingsSessionOwner::new(adapters));
         #[cfg(target_os = "macos")]
         let administration = match administration::Administration::bind(
             paths,
@@ -152,13 +161,13 @@ impl IntegrationHost {
         {
             let (transport, settings) = tokio::join!(
                 self.administration.retire(),
-                self.settings.wait_for_retirement()
+                self.settings.confirm_retirement()
             );
             transport && settings
         }
         #[cfg(not(target_os = "macos"))]
         {
-            self.settings.wait_for_retirement().await
+            self.settings.confirm_retirement().await
         }
     }
 }
@@ -292,7 +301,6 @@ mod tests {
 
     #[tokio::test]
     async fn frontend_settings_consume_revision_detail_on_a_joined_product_peer() {
-        use crate::application::settings_session::TemporarySettingsKind;
         use crate::configuration::ConfigurationUpdate;
         use std::process::Stdio;
         use tokio::io::AsyncWriteExt;
@@ -459,7 +467,13 @@ mod tests {
             .request(
                 session,
                 SettingsAction::Acquire {
-                    kind: TemporarySettingsKind::CaptureTest,
+                    parameters: super::settings_session::TemporarySettingsParameters::CaptureTest {
+                        input: super::settings_session::SettingsSelection {
+                            id: "probe-input".into(),
+                            generation: "probe-generation".into(),
+                        },
+                    },
+                    acquire_request_id: "probe-acquire".into(),
                 },
             )
             .await

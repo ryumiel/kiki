@@ -406,14 +406,54 @@ mod macos {
         serde_json::from_str(&line).unwrap()
     }
     #[tokio::test]
+    async fn v2_client_rejects_a_v1_hello_reply_before_subscribing() {
+        let mut peer = Peer::new("normal").await;
+        peer.stop();
+        let socket = peer.root.join("integration.sock");
+        fs::remove_file(&socket).unwrap();
+        let old_peer = tokio::net::UnixListener::bind(&socket).unwrap();
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+        let legacy_hello = async {
+            let (stream, _) = old_peer.accept().await.unwrap();
+            let (read, mut write) = stream.into_split();
+            let mut read = BufReader::new(read);
+            let mut line = String::new();
+            read.read_line(&mut line).await.unwrap();
+            let hello: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(hello["version"], 2);
+            let old_reply = json!({
+                "type":"hello_reply", "request_id":hello["request_id"],
+                "protocol":"integration-admin", "version":1,
+                "target_id":"test-target", "instance_id":"old", "connection_id":"old",
+                "runtime_instance_id":null, "runtime_ready":false, "capabilities":[]
+            });
+            write
+                .write_all(format!("{old_reply}\n").as_bytes())
+                .await
+                .unwrap();
+            line.clear();
+            assert_eq!(read.read_line(&mut line).await.unwrap(), 0);
+        };
+        let endpoint = peer.endpoint();
+        let credential = peer.credential();
+        let client = AdminClient::connect(&endpoint, "test-target", &credential, vec![]);
+        let (_, result) = timeout(Duration::from_secs(5), async {
+            tokio::join!(legacy_hello, client)
+        })
+        .await
+        .unwrap();
+        assert!(matches!(result, Err(AdminError::InvalidFrame)));
+    }
+
+    #[tokio::test]
     async fn wrong_auth_target_version_and_malformed_messages_have_no_effect() {
         let peer = Peer::new("normal").await;
         for (field, value, code) in [
             ("credential", json!("wrong"), "unauthorized"),
             ("target_id", json!("wrong"), "target_mismatch"),
-            ("version", json!(2), "version_mismatch"),
+            ("version", json!(1), "version_mismatch"),
         ] {
-            let mut hello = json!({"type":"hello","request_id":"test","protocol":"integration-admin","version":1,"role":"frontend","target_id":"test-target","credential":"independent-integration-test-credential"});
+            let mut hello = json!({"type":"hello","request_id":"test","protocol":"integration-admin","version":2,"role":"frontend","target_id":"test-target","credential":"independent-integration-test-credential"});
             hello[field] = value;
             assert_eq!(raw_reply(&peer, hello).await["code"], code);
         }

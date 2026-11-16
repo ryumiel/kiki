@@ -1,7 +1,7 @@
 use super::{
     endpoint::{check_peer, BoundEndpoint, Credential, Endpoint},
     projection::Queue,
-    wire::{read_frame, validate, write_frame},
+    wire::{is_scoped_settings_operation, read_frame, validate, write_frame},
     AdminError, DomainReply, Identity, Limits, Projection, ProjectionOwner, Request,
 };
 use futures_util::{future::BoxFuture, stream::FuturesUnordered, StreamExt};
@@ -83,6 +83,7 @@ struct Subscription {
     // Fields drop in declaration order: fence the owner before releasing the queue.
     retirement: SubscriptionRetirement,
     queue: Arc<Queue>,
+    last_lease_read: Option<tokio::time::Instant>,
 }
 pub struct AdminServer {
     endpoint: Endpoint,
@@ -213,7 +214,7 @@ impl AdminServer {
         .map_err(|_| AdminError::Timeout)??;
         let code = if hello["type"] != "hello" {
             Some("invalid_request")
-        } else if hello["version"] != 1 {
+        } else if hello["version"] != 2 {
             Some("version_mismatch")
         } else if hello["target_id"] != self.target {
             Some("target_mismatch")
@@ -243,11 +244,11 @@ impl AdminServer {
         capabilities.sort();
         capabilities.dedup();
         let (runtime, ready) = self.owner.runtime();
-        write_frame(&mut writer,&json!({"type":"hello_reply","request_id":hello["request_id"],"protocol":"integration-admin","version":1,"target_id":self.target,"instance_id":instance,"connection_id":connection,"runtime_instance_id":runtime,"runtime_ready":ready,"capabilities":capabilities}),&limits,false).await?;
+        write_frame(&mut writer,&json!({"type":"hello_reply","request_id":hello["request_id"],"protocol":"integration-admin","version":2,"target_id":self.target,"instance_id":instance,"connection_id":connection,"runtime_instance_id":runtime,"runtime_ready":ready,"capabilities":capabilities}),&limits,false).await?;
         let base =
             json!({"target_id":self.target,"instance_id":instance,"connection_id":connection});
         let mut subscription: Option<Subscription> = None;
-        let mut pending: FuturesUnordered<BoxFuture<'static, (String, Value)>> =
+        let mut pending: FuturesUnordered<BoxFuture<'static, (String, Value, Option<Uuid>)>> =
             FuturesUnordered::new();
         let mut ids = HashSet::new();
         let read_permit = readers
@@ -362,14 +363,14 @@ impl AdminServer {
                                     }
                                     _ => error(&base, &id, "unavailable"),
                                 };
-                                (id, response)
+                                (id, response, None)
                             }));
                         }
                         op if capabilities.iter().any(|c| c == op) => {
-                            let lease_authority = if matches!(op, "lease_acquire" | "lease_renew" | "lease_release") {
+                            let lease_authority = if is_scoped_settings_operation(op) {
                                 let authority = subscription.as_ref().map(|s| &s.retirement);
                                 let Some(authority) = authority.filter(|authority| {
-                                    op != "lease_acquire" || v["subscription_id"] == authority.identity.subscription_id
+                                    v["subscription_id"] == authority.identity.subscription_id
                                 }) else {
                                     write_frame(&mut writer, &error(&base, &id, "unavailable"), &limits, false).await?;
                                     continue;
@@ -386,6 +387,18 @@ impl AdminServer {
                             let owner = self.owner.clone();
                             let base = base.clone();
                             let timeout = limits.request_timeout();
+                            if op == "lease_read" {
+                                let sub = subscription.as_mut().expect("admitted lease read");
+                                let now = tokio::time::Instant::now();
+                                if sub.last_lease_read.is_some_and(|last| now.duration_since(last) < Duration::from_millis(limits.min_refresh_interval_ms)) {
+                                    ids.remove(&id);
+                                    write_frame(&mut writer, &error(&base, &id, "busy"), &limits, false).await?;
+                                    continue;
+                                }
+                                sub.last_lease_read = Some(now);
+                            }
+                            let issued_admission = lease_authority.as_ref().map(|(_, admission)| *admission);
+                            let subscription_id = lease_authority.as_ref().map(|(identity, _)| identity.subscription_id.clone());
                             pending.push(Box::pin(async move {
                                 let work = match lease_authority {
                                     Some((identity, admission)) => owner.handle_lease(identity, admission, request),
@@ -393,13 +406,16 @@ impl AdminServer {
                                 };
                                 let result = tokio::time::timeout(timeout, work).await;
                                 let value = match result {
-                                    Ok(Ok(response)) => {
+                                    Ok(Ok(mut response)) => {
+                                        if let Some(subscription_id) = subscription_id {
+                                            response.payload.insert("subscription_id".into(), subscription_id.into());
+                                        }
                                         reply(&base, &id, &response.kind, Value::Object(response.payload))
                                     }
                                     Ok(Err(AdminError::Rejected(code))) => error(&base, &id, &code),
                                     _ => error(&base, &id, "unavailable"),
                                 };
-                                (id, value)
+                                (id, value, issued_admission)
                             }));
                         }
                         _ => {
@@ -413,8 +429,12 @@ impl AdminServer {
                         }
                     }
                 }
-                Some((id,response))=pending.next()=>{
+                Some((id,response,issued_admission))=pending.next()=>{
                     ids.remove(&id);
+                    let current_admission = subscription.as_ref().map(|sub| sub.retirement.admission);
+                    if issued_admission.is_some() && issued_admission != current_admission {
+                        continue;
+                    }
                     validate(&response, false)?;
                     write_frame(&mut writer, &response, &limits, false).await?;
                 }
@@ -449,7 +469,11 @@ async fn start_subscription<W: tokio::io::AsyncWrite + Unpin>(
         owner: retirement_owner,
     };
     let queue = projections.subscribe(retirement.identity.clone())?;
-    let subscription = Subscription { retirement, queue };
+    let subscription = Subscription {
+        retirement,
+        queue,
+        last_lease_read: None,
+    };
     write_frame(writer, &json!({"type":"subscription_ready","request_id":id,"identity":subscription.retirement.identity}), limits, false).await?;
     Ok(Some(subscription))
 }
@@ -591,7 +615,7 @@ mod tests {
         let (reader, mut writer) = client.into_split();
         let mut reader = BufReader::new(reader);
         let limits = Limits::default();
-        write_frame(&mut writer, &json!({"type":"hello","request_id":"hello","protocol":"integration-admin","version":1,"role":"frontend","target_id":"target","credential":"credential"}), &limits, true).await.unwrap();
+        write_frame(&mut writer, &json!({"type":"hello","request_id":"hello","protocol":"integration-admin","version":2,"role":"frontend","target_id":"target","credential":"credential"}), &limits, true).await.unwrap();
         let hello = bounded(read_frame(&mut reader, &limits, false), &mut task)
             .await
             .unwrap();
@@ -808,7 +832,7 @@ mod tests {
             let (reader, mut writer) = client.into_split();
             let mut reader = BufReader::new(reader);
             let limits = Limits::default();
-            write_frame(&mut writer, &json!({"type":"hello","request_id":"hello","protocol":"integration-admin","version":1,"role":"frontend","target_id":"target","credential":"credential"}), &limits, true).await.unwrap();
+            write_frame(&mut writer, &json!({"type":"hello","request_id":"hello","protocol":"integration-admin","version":2,"role":"frontend","target_id":"target","credential":"credential"}), &limits, true).await.unwrap();
             let hello = bounded(read_frame(&mut reader, &limits, false), &mut task)
                 .await
                 .unwrap();
@@ -920,7 +944,7 @@ mod tests {
         let (reader, mut writer) = client.into_split();
         let mut reader = BufReader::new(reader);
         let limits = Limits::default();
-        write_frame(&mut writer, &json!({"type":"hello","request_id":"hello","protocol":"integration-admin","version":1,"role":"frontend","target_id":"target","credential":"credential"}), &limits, true).await.unwrap();
+        write_frame(&mut writer, &json!({"type":"hello","request_id":"hello","protocol":"integration-admin","version":2,"role":"frontend","target_id":"target","credential":"credential"}), &limits, true).await.unwrap();
         let hello = bounded(read_frame(&mut reader, &limits, false), &mut task)
             .await
             .unwrap();
