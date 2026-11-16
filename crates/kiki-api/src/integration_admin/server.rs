@@ -191,7 +191,7 @@ impl BoundAdminServer {
             .acquire_many(8)
             .await
             .map_err(|_| AdminError::Unavailable)?;
-        endpoint.retire()?;
+        endpoint.retire_confirmed().await?;
         result
     }
 }
@@ -1574,7 +1574,7 @@ mod windows_lease_tests {
         let (client, stream) = tokio::join!(endpoint.connect(), bound.accept());
         drop(client.unwrap());
         drop(stream.unwrap());
-        bound.retire().unwrap();
+        bound.retire_confirmed().await.unwrap();
         drop(bound);
         drop(endpoint);
         std::fs::remove_dir(root).unwrap();

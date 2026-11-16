@@ -55,6 +55,16 @@ unsafe extern "system" {
     fn LocalFree(memory: Handle) -> Handle;
     fn GetNamedPipeServerProcessId(pipe: Handle, pid: *mut u32) -> i32;
     fn GetNamedPipeClientProcessId(pipe: Handle, pid: *mut u32) -> i32;
+    fn CreateNamedPipeW(
+        name: *const u16,
+        open_mode: u32,
+        pipe_mode: u32,
+        max_instances: u32,
+        out_size: u32,
+        in_size: u32,
+        timeout: u32,
+        security: Handle,
+    ) -> Handle;
     fn CreateFileW(
         name: *const u16,
         access: u32,
@@ -296,6 +306,14 @@ impl Credential {
 pub struct Endpoint {
     root: std::sync::Arc<IdentityRoot>,
     name: String,
+    evidence: Option<std::sync::Arc<std::sync::Mutex<Option<OpenEvidence>>>>,
+}
+#[derive(Clone, Copy)]
+struct OpenEvidence {
+    handle: usize,
+    access: u32,
+    flags: u32,
+    attached: bool,
 }
 impl Endpoint {
     pub fn new(path: &Path) -> Result<Self, AdminError> {
@@ -320,6 +338,7 @@ impl Endpoint {
         Ok(Self {
             root: std::sync::Arc::new(root),
             name: format!(r"\\.\pipe\kiki-admin-v2-{volume_serial:016x}-{id}"),
+            evidence: None,
         })
     }
     fn verify_root(&self) -> Result<(), AdminError> {
@@ -355,11 +374,31 @@ impl Endpoint {
             listener: Some(self.create(true)?),
         })
     }
+    fn observe_open(mut self) -> Self {
+        self.evidence = Some(std::sync::Arc::new(std::sync::Mutex::new(None)));
+        self
+    }
+    pub(crate) fn confirm_attached(&self, handle: usize) {
+        if let Some(trace) = &self.evidence {
+            let mut trace = trace.lock().unwrap();
+            let entry = trace.as_mut().expect("native open evidence");
+            assert_eq!(
+                entry.handle, handle,
+                "attached handle differs from native open"
+            );
+            entry.attached = true;
+        }
+    }
     pub(crate) async fn connect(&self) -> Result<NamedPipeClient, AdminError> {
         self.verify_root()?;
         let name: Vec<u16> = self.name.encode_utf16().chain(Some(0)).collect();
         // Specific file rights deliberately exclude FILE_CREATE_PIPE_INSTANCE (0x4).
-        let raw = open_native(&name, 0x0012_0083, 0x4000_0000 | 0x0010_0000 | 0x0001_0000);
+        let raw = open_native(
+            &name,
+            0x0012_0083,
+            0x4000_0000 | 0x0010_0000 | 0x0001_0000,
+            self.evidence.as_ref(),
+        );
         if raw as isize == -1 {
             return Err(std::io::Error::last_os_error().into());
         }
@@ -373,15 +412,14 @@ impl Endpoint {
         Ok(unsafe { NamedPipeClient::from_raw_handle(owned.into_raw_handle()) }?)
     }
 }
-#[cfg(test)]
-static OPEN_ARGUMENTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-fn open_native(name: &[u16], access: u32, flags: u32) -> Handle {
-    #[cfg(test)]
-    OPEN_ARGUMENTS.store(
-        (u64::from(access) << 32) | u64::from(flags),
-        std::sync::atomic::Ordering::SeqCst,
-    );
-    unsafe {
+fn open_native(
+    name: &[u16],
+    access: u32,
+    flags: u32,
+    evidence: Option<&std::sync::Arc<std::sync::Mutex<Option<OpenEvidence>>>>,
+) -> Handle {
+    // SAFETY: name is NUL-terminated and the open arguments are fixed.
+    let handle = unsafe {
         CreateFileW(
             name.as_ptr(),
             access,
@@ -391,7 +429,18 @@ fn open_native(name: &[u16], access: u32, flags: u32) -> Handle {
             flags,
             ptr::null_mut(),
         )
+    };
+    if handle as isize != -1 {
+        if let Some(evidence) = evidence {
+            *evidence.lock().unwrap() = Some(OpenEvidence {
+                handle: handle as usize,
+                access,
+                flags,
+                attached: false,
+            });
+        }
     }
+    handle
 }
 pub(crate) fn check_peer(stream: &NamedPipeServer) -> Result<(), AdminError> {
     validate_handle(stream.as_raw_handle())?;
@@ -411,9 +460,56 @@ impl BoundEndpoint {
         let next = self.endpoint.create(false)?;
         self.listener.replace(next).ok_or(AdminError::Unavailable)
     }
-    pub(crate) fn retire(&mut self) -> Result<(), AdminError> {
+    pub(crate) async fn retire_confirmed(&mut self) -> Result<(), AdminError> {
         self.listener.take();
-        Ok(())
+        let deadline = tokio::time::Instant::now()
+            + std::time::Duration::from_millis(super::Limits::default().cleanup_timeout_ms);
+        loop {
+            self.endpoint
+                .verify_root()
+                .map_err(|_| AdminError::CleanupUnconfirmed)?;
+            if exclusive_probe(&self.endpoint.name)? {
+                return Ok(());
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(AdminError::CleanupUnconfirmed);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    }
+}
+fn exclusive_probe(pipe_name: &str) -> Result<bool, AdminError> {
+    let sd = descriptor().map_err(|_| AdminError::CleanupUnconfirmed)?;
+    let mut attr = SecurityAttributes {
+        length: std::mem::size_of::<SecurityAttributes>() as u32,
+        descriptor: sd.0,
+        inherit: 0,
+    };
+    let name: Vec<u16> = pipe_name.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: the name and attributes remain live during this synchronous exclusive probe.
+    let raw = unsafe {
+        CreateNamedPipeW(
+            name.as_ptr(),
+            3 | 0x0008_0000,
+            0x8,
+            255,
+            4096,
+            4096,
+            0,
+            (&mut attr as *mut SecurityAttributes).cast(),
+        )
+    };
+    if raw as isize != -1 {
+        // SAFETY: the exclusive probe created this uniquely owned native handle.
+        drop(unsafe { OwnedHandle::from_raw_handle(raw) });
+        Ok(true)
+    } else if matches!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(5 | 231)
+    ) {
+        Ok(false)
+    } else {
+        Err(AdminError::CleanupUnconfirmed)
     }
 }
 #[cfg(test)]
@@ -436,8 +532,30 @@ mod tests {
         ));
         drop(foreign);
         let mut reclaimed = endpoint.bind().unwrap();
-        reclaimed.retire().unwrap();
+        reclaimed.retire_confirmed().await.unwrap();
         drop(reclaimed);
+        drop(endpoint);
+        std::fs::remove_dir(path).unwrap();
+    }
+    #[tokio::test]
+    async fn retirement_fails_closed_while_an_instance_remains() {
+        let path = std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap())
+            .join(format!(".kiki-pipe-busy-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&path).unwrap();
+        let endpoint = Endpoint::new(&path).unwrap();
+        let mut bound = endpoint.bind().unwrap();
+        let retained = endpoint.create(false).unwrap();
+        let result =
+            tokio::time::timeout(std::time::Duration::from_secs(7), bound.retire_confirmed())
+                .await
+                .unwrap();
+        assert!(matches!(result, Err(AdminError::CleanupUnconfirmed)));
+        assert!(endpoint.bind().is_err());
+        drop(retained);
+        let mut reclaimed = endpoint.bind().unwrap();
+        reclaimed.retire_confirmed().await.unwrap();
+        drop(reclaimed);
+        drop(bound);
         drop(endpoint);
         std::fs::remove_dir(path).unwrap();
     }
@@ -454,7 +572,7 @@ mod tests {
             let stream = bound.accept().await.unwrap();
             check_peer(&stream).unwrap();
             drop(stream);
-            bound.retire().unwrap();
+            bound.retire_confirmed().await.unwrap();
         });
         let client = endpoint.connect().await.unwrap();
         drop(client);
@@ -538,14 +656,31 @@ mod process_tests {
             let task = tokio::spawn(server.serve(receiver));
             println!("PIPE_CHILD_READY");
             std::io::stdout().flush().unwrap();
+            loop {
+                let line = tokio::task::spawn_blocking(|| {
+                    let mut line = String::new();
+                    std::io::stdin().read_line(&mut line).unwrap();
+                    line
+                })
+                .await
+                .unwrap();
+                if line.trim() == "check" {
+                    println!("PIPE_CHILD_EFFECTS {}", owner.0.load(SeqCst));
+                    std::io::stdout().flush().unwrap();
+                } else {
+                    break;
+                }
+            }
+            stop.send_replace(true);
+            task.await.unwrap().unwrap();
+            assert_eq!(owner.0.load(SeqCst), 2);
+            println!("PIPE_CHILD_RETIRED");
+            std::io::stdout().flush().unwrap();
             let _ = tokio::task::spawn_blocking(|| {
                 let mut line = String::new();
                 std::io::stdin().read_line(&mut line).unwrap();
             })
             .await;
-            stop.send_replace(true);
-            task.await.unwrap().unwrap();
-            assert_eq!(owner.0.load(SeqCst), 2);
         });
     }
     #[tokio::test]
@@ -577,35 +712,65 @@ mod process_tests {
                     break;
                 }
                 if line.contains("PIPE_CHILD_READY") {
-                    let _ = ready.send(());
+                    let _ = ready.send("ready".to_owned());
+                }
+                if line.contains("PIPE_CHILD_EFFECTS") {
+                    let _ = ready.send(line.trim().to_owned());
+                }
+                if line.contains("PIPE_CHILD_RETIRED") {
+                    let _ = ready.send("retired".to_owned());
                 }
             }
         });
         wait.recv_timeout(std::time::Duration::from_secs(10))
             .expect("child did not bind");
         assert!(
-            AdminClient::connect(&endpoint, "wrong", &credential("secret"), vec![])
-                .await
-                .is_err()
+            matches!(AdminClient::connect(&endpoint, "wrong", &credential("secret"), vec![]).await, Err(AdminError::Rejected(code)) if code == "target_mismatch")
         );
         assert!(
-            AdminClient::connect(&endpoint, "target", &credential("wrong"), vec![])
-                .await
-                .is_err()
+            matches!(AdminClient::connect(&endpoint, "target", &credential("wrong"), vec![]).await, Err(AdminError::Rejected(code)) if code == "unauthorized")
         );
+        // Authenticate a real pipe, then send beyond the server's framed input budget.
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let stream = endpoint.connect().await.unwrap();
+        let (read, mut write) = tokio::io::split(stream);
+        let mut read = tokio::io::BufReader::new(read);
+        let limits = super::super::Limits::default();
+        super::super::wire::write_frame(&mut write, &json!({"type":"hello","request_id":"oversize","protocol":"integration-admin","version":2,"role":"frontend","target_id":"target","credential":"secret"}), &limits, true).await.unwrap();
+        super::super::wire::read_frame(&mut read, &limits, false)
+            .await
+            .unwrap();
+        let oversized = vec![b'x'; limits.max_frame_bytes_including_lf + 1];
+        write.write_all(&oversized).await.unwrap();
+        let mut byte = [0u8; 1];
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(5), read.read(&mut byte))
+                .await
+                .unwrap()
+                .unwrap(),
+            0
+        );
+        drop(write);
+        drop(read);
+        writeln!(child.0.stdin.as_mut().unwrap(), "check").unwrap();
+        assert_eq!(
+            wait.recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap(),
+            "PIPE_CHILD_EFFECTS 0"
+        );
+        let traced = Endpoint::new(&path).unwrap().observe_open();
         let client = AdminClient::connect(
-            &endpoint,
+            &traced,
             "target",
             &credential("secret"),
             vec!["devices".into()],
         )
         .await
         .unwrap();
-        let arguments = OPEN_ARGUMENTS.load(SeqCst);
-        let access = (arguments >> 32) as u32;
-        let flags = arguments as u32;
-        assert_eq!(access & (0x4 | 0xf000_0000 | 0x0200_0000), 0);
-        assert_eq!(flags & 0x001f_0000, 0x0011_0000);
+        let evidence = traced.evidence.as_ref().unwrap().lock().unwrap().unwrap();
+        assert!(evidence.attached);
+        assert_eq!(evidence.access & (0x4 | 0xf000_0000 | 0x0200_0000), 0);
+        assert_eq!(evidence.flags & 0x001f_0000, 0x0011_0000);
         client.ready_identity().await.unwrap();
         let mut observation = client.observation();
         tokio::time::timeout(
@@ -641,12 +806,34 @@ mod process_tests {
             .await
             .unwrap();
         reconnected.ready_identity().await.unwrap();
-        reconnected.close().await.unwrap();
+        // Keep a live attachment and its pending read while the child retires its listener.
         writeln!(child.0.stdin.as_mut().unwrap(), "stop").unwrap();
-        assert!(child.0.wait().unwrap().success());
+        assert_eq!(
+            wait.recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap(),
+            "retired"
+        );
+        assert!(
+            child.0.try_wait().unwrap().is_none(),
+            "server process exited before retirement proof"
+        );
         let mut reclaimed = endpoint.bind().unwrap();
-        reclaimed.retire().unwrap();
+        reclaimed.retire_confirmed().await.unwrap();
         drop(reclaimed);
+        drop(reconnected);
+        drop(traced);
+        writeln!(child.0.stdin.as_mut().unwrap(), "exit").unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if let Some(status) = child.0.try_wait().unwrap() {
+                assert!(status.success());
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                panic!("child did not exit within budget");
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
         drop(endpoint);
         std::fs::remove_dir(&path).unwrap();
     }

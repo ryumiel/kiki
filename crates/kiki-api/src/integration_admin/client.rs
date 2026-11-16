@@ -66,6 +66,11 @@ impl AdminClient {
         )
         .await
         .map_err(|_| AdminError::Timeout)??;
+        #[cfg(all(windows, test))]
+        let native_handle = {
+            use std::os::windows::io::AsRawHandle;
+            stream.as_raw_handle() as usize
+        };
         let (reader, mut writer) = tokio::io::split(stream);
         let mut reader = BufReader::new(reader);
         write_frame(&mut writer,&json!({"type":"hello","request_id":"hello","protocol":"integration-admin","version":2,"role":"frontend","target_id":target,"credential":credential.value()}),&limits,true).await?;
@@ -86,6 +91,8 @@ impl AdminClient {
         {
             return Err(AdminError::InvalidFrame);
         }
+        #[cfg(all(windows, test))]
+        endpoint.confirm_attached(native_handle);
         let identity = Identity {
             target_id: target.into(),
             instance_id: hello["instance_id"]

@@ -283,6 +283,10 @@ impl BoundEndpoint {
         Ok(socket)
     }
 
+    pub(crate) async fn retire_confirmed(&mut self) -> Result<(), AdminError> {
+        self.retire()
+    }
+
     pub(crate) fn retire(&mut self) -> Result<(), AdminError> {
         if self.retired {
             return Ok(());
