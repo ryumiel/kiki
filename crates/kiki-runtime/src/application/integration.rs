@@ -84,7 +84,6 @@ impl IntegrationHost {
 
     pub fn start(
         &self,
-        network: NetworkConfig,
         sink: Arc<dyn UxEventSink>,
         bus: Arc<dyn RuntimeEventBus>,
     ) -> Result<Arc<DesktopApplication>, kiki_api::integration_admin::AdminError> {
@@ -92,7 +91,6 @@ impl IntegrationHost {
             let application = Arc::new(DesktopApplication::start_integration(
                 self.configuration.clone(),
                 self.settings.clone(),
-                network,
                 sink,
                 bus,
             ));
@@ -643,7 +641,6 @@ mod tests {
         drop(control_reservation);
         let application = host
             .start(
-                NetworkConfig::default(),
                 Arc::new(crate::headless::NullUxEventSink),
                 Arc::new(crate::event_bus::LoggingEventBus),
             )
@@ -725,7 +722,7 @@ mod tests {
 
     #[tokio::test]
     async fn integration_restart_waits_for_active_flight_retirement() {
-        use crate::application::{supervise, Acquired, Application};
+        use crate::application::{supervise, Acquired, Application, StartupConfiguration};
 
         let (_directory, paths) = fixture();
         let host = admit(&paths).await;
@@ -766,9 +763,8 @@ mod tests {
                 generation: tokio::sync::watch::channel(false).0,
                 executor: tokio::runtime::Handle::current(),
                 configuration: host.configuration.clone(),
-                network: NetworkConfig::default(),
+                startup: StartupConfiguration::GuardedIntegration,
                 desktop: None,
-                integration: true,
                 rio_custody: Arc::new(std::sync::OnceLock::new()),
             },
             Some(host.settings.clone()),
