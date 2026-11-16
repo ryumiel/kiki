@@ -379,7 +379,9 @@ impl ClientTransport {
                 .is_some_and(|join| !matches!(join.join(), Ok(true)))
             {
                 self.cleanup_failed.store(true, Ordering::Release);
-                update_snapshot(&self.snapshot, fail_snapshot);
+                let mut snapshot = self.snapshot.lock();
+                snapshot.revoke_attachment();
+                snapshot.recovery = "Native client worker cleanup failed".into();
             }
         } else if owner.is_some() {
             let reason = if self.cleanup_failed.load(Ordering::Acquire) {
@@ -403,22 +405,6 @@ fn update_snapshot<R>(
     update: impl FnOnce(&mut ClientSnapshot) -> R,
 ) -> R {
     update(&mut snapshot.lock())
-}
-
-fn fail_snapshot(snapshot: &mut ClientSnapshot) {
-    snapshot.service_ready = false;
-    snapshot.authorized = false;
-    snapshot.provider_ready = false;
-    snapshot.core_ready = false;
-    snapshot.input_ready = false;
-    snapshot.output_ready = false;
-    snapshot.conversation_mode = None;
-    snapshot.core_applicable = None;
-    snapshot.operation_active = false;
-    snapshot.ptt_pressed = false;
-    snapshot.transcript.clear();
-    snapshot.observed_actions.clear();
-    snapshot.recovery = "Native client worker cleanup failed".into();
 }
 
 fn unavailable(message: impl Into<String>) -> DesktopCommandError {
@@ -3127,8 +3113,10 @@ mod tests {
         let failure = Arc::new(AtomicBool::new(false));
         let worker_failure = failure.clone();
         let (release, held) = mpsc::channel();
+        let (parked, quarantined) = mpsc::channel();
         let join = thread::spawn(move || {
             run_owned(&mut worker, &worker_failure, || {
+                parked.send(()).unwrap();
                 held.recv().unwrap();
             })
         });
@@ -3142,11 +3130,7 @@ mod tests {
             snapshot: state,
             owned: Arc::new(Mutex::new(OwnedEffects::default())),
         };
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while !transport.cleanup_failed.load(Ordering::Acquire) {
-            assert!(Instant::now() < deadline);
-            thread::yield_now();
-        }
+        quarantined.recv_timeout(Duration::from_secs(3)).unwrap();
         let (reply, _) = oneshot::channel();
         assert!(
             transport.send(Command::Start(reply)).is_err(),
@@ -3165,9 +3149,32 @@ mod tests {
             transport.snapshot().recovery,
             "Native client worker cleanup failed"
         );
+        // Seed the projection after the worker parks so only the failed join can clear it.
+        {
+            let mut snapshot = transport.snapshot.lock();
+            snapshot.authorized = true;
+            snapshot.output_ready = true;
+            snapshot.operation_generation = 7;
+            snapshot.restart_required = true;
+            snapshot.recovery = "Previous recovery guidance".into();
+        }
+        let before = transport.snapshot();
         release.send(()).unwrap();
         transport.stop();
+        assert!(
+            transport.join.lock().is_none(),
+            "stop joined the failed worker"
+        );
         assert!(!transport.cleanup_complete());
+        assert_eq!(
+            transport.snapshot(),
+            ClientSnapshot {
+                authorized: false,
+                output_ready: false,
+                recovery: "Native client worker cleanup failed".into(),
+                ..before
+            }
+        );
     }
 
     #[test]
