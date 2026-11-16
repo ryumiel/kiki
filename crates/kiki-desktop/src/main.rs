@@ -1124,7 +1124,7 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         crate::settings::retire_active_view(app_handle);
-        let quit = state.application.quit();
+        let mut quit = state.application.quit();
         state.commands.lock().take();
         close_rio_client(app_handle);
         let app = app_handle.clone();
@@ -1146,12 +1146,7 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
                 log::warn!("[shutdown] Desktop retirement unconfirmed");
                 #[cfg(windows)]
                 show_shutdown_status(&app, "Kiki — Shutdown incomplete");
-                let result = app
-                    .state::<DesktopRuntime>()
-                    .application
-                    .quit()
-                    .wait_for_completion()
-                    .await;
+                let result = quit.wait_for_completion().await;
                 if result == HeadlessRetirement::Complete {
                     exit_ready.store(true, Ordering::Release);
                     app.exit(code.unwrap_or(0));

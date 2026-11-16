@@ -226,9 +226,11 @@ if should_connect {
 3. Runtime joins capture and output cleanup, including a device replacement
    already in progress. Speech, Rio, and the Windows VR worker and its
    forwarding tasks retire concurrently with audio.
-4. Desktop waits five seconds before logging that cleanup is still pending.
-   The owned operation continues and exits only after the required results
-   confirm completion. An unconfirmed result is logged and keeps the app open.
+4. Desktop waits up to five seconds on the original runtime Quit request.
+   If the bounded wait returns incomplete, Desktop logs the result and can
+   continue observing the same request. Desktop exits after both runtime and
+   administration retirement are confirmed. An unconfirmed final result keeps
+   the app open.
    On Windows, the tray tooltip and window title also report pending or failed
    shutdown. Show still opens the existing window during cleanup.
 
