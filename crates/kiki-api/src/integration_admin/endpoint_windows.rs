@@ -899,6 +899,7 @@ mod process_tests {
         let root = std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap())
             .join(format!(".kiki-pipe-live-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
+        let _scratch = ScratchRoot(root.clone());
         let endpoint = Endpoint::new(&root).unwrap();
         let mut bound = endpoint.bind().unwrap();
         let mut child = ChildGuard(
