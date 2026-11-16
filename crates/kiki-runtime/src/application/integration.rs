@@ -227,8 +227,9 @@ mod windows_tests {
     use super::*;
     use kiki_core::paths::AppMode;
 
-    #[test]
-    fn unconfirmed_migration_with_failed_readback_refuses_startup() {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unconfirmed_migration_with_failed_readback_refuses_startup() {
+        use crate::application::{HeadlessRetirement, HeadlessStartup};
         for inspect_report in [true, false] {
             let temp = tempfile::tempdir_in(std::env::var_os("APPDATA").unwrap()).unwrap();
             let root = temp.path().join("Kiki");
@@ -245,27 +246,136 @@ mod windows_tests {
             std::fs::create_dir_all(&paths.config).unwrap();
             let original = br#"{ "version":2,"audio":{"input_volume":0.6,"output_volume":0.8,"agent_volume":0.7},"ptt":{"enabled":true,"bindings":{"Radio1":{"device_name":"stick","button_code":4,"display_name":"trigger"}}},"dcs":{"auto_detect":false},"services":{"auto_start":false,"start_on_boot":true} }"#;
             std::fs::write(paths.config.join("settings.json"), original).unwrap();
-            let (owner, _) = ConfigurationOwner::open_integration(&paths).unwrap();
-            owner.fail_migration_confirmation_and_readback_for_test();
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let control = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            std::fs::write(
+                paths.env_file(),
+                format!(
+                    "CORE_HTTP_PORT={}\nCORE_WS_PORT={}\n",
+                    listener.local_addr().unwrap().port(),
+                    control.local_addr().unwrap().port()
+                ),
+            )
+            .unwrap();
+            drop(control);
+            let IntegrationAdmission::Primary(host) =
+                IntegrationHost::admit(&paths, || Box::pin(async { false }))
+                    .await
+                    .unwrap()
+            else {
+                panic!("expected primary")
+            };
+            host.configuration
+                .fail_migration_confirmation_and_readback_for_test();
             if inspect_report {
-                let report = owner.prepare_migration();
+                let report = host.configuration.prepare_migration();
                 assert_eq!(report.resources[0].status, "migrated");
                 assert_eq!(report.resources[0].durability_confirmed, Some(false));
                 assert_eq!(report.resources[0].code.as_deref(), Some("readback_failed"));
                 assert!(report.resources[0].generation.is_some());
             } else {
+                let application = host
+                    .start(
+                        Arc::new(crate::headless::NullUxEventSink),
+                        Arc::new(crate::event_bus::LoggingEventBus),
+                    )
+                    .unwrap();
+                let startup = application.startup().await;
                 assert!(
-                    matches!(validate_resources(&owner), Err(HeadlessStartupError::Configuration(code)) if code == "durability_unconfirmed")
+                    matches!(startup, HeadlessStartup::Failed(error) if matches!(error.as_ref(), HeadlessStartupError::Configuration(code) if code == "durability_unconfirmed"))
                 );
+                assert!(!application.ready());
+                assert_eq!(
+                    application.quit().wait().await,
+                    HeadlessRetirement::Complete
+                );
+                drop(application);
             }
             let installed = std::fs::read(paths.config.join("settings.json")).unwrap();
             assert_ne!(installed, original);
+            let generation = serde_json::from_slice::<serde_json::Value>(&installed).unwrap()
+                ["_kiki_configuration"]["generation"]
+                .clone();
+            assert!(host
+                .configuration
+                .read(ConfigurationResource::RuntimeSettings)
+                .is_ok());
+            assert!(host.retire().await);
+            drop(host);
+            let (owner, _) = ConfigurationOwner::open_integration(&paths).unwrap();
+            let report = owner.prepare_migration();
+            assert_eq!(report.resources[0].status, "unchanged");
+            assert!(validate_resources(&owner).is_ok());
             assert!(owner.read(ConfigurationResource::RuntimeSettings).is_ok());
+            let after = std::fs::read(paths.config.join("settings.json")).unwrap();
+            assert_eq!(after, installed);
             assert_eq!(
-                std::fs::read(paths.config.join("settings.json")).unwrap(),
-                installed
+                serde_json::from_slice::<serde_json::Value>(&after).unwrap()["_kiki_configuration"]
+                    ["generation"],
+                generation
             );
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn hard_linked_current_authority_cannot_start_or_prepare() {
+        let temp = tempfile::tempdir_in(std::env::var_os("APPDATA").unwrap()).unwrap();
+        let root = temp.path().join("Kiki");
+        let paths = AppPaths {
+            config: root.join("config"),
+            logs: root.join("logs"),
+            dcs_backups: root.join("dcs-backups"),
+            dcs_patcher: root.join("dcs-patcher"),
+            runtime: root.join("runtime"),
+            sessions: root.join("sessions"),
+            mode: AppMode::Custom(root.clone()),
+            root: root.clone(),
+        };
+        std::fs::create_dir_all(&paths.config).unwrap();
+        let settings = serde_json::to_vec(&crate::settings::Settings {
+            version: 3,
+            ..Default::default()
+        })
+        .unwrap();
+        let path = paths.settings_file();
+        std::fs::write(&path, &settings).unwrap();
+        let IntegrationAdmission::Primary(host) =
+            IntegrationHost::admit(&paths, || Box::pin(async { false }))
+                .await
+                .unwrap()
+        else {
+            panic!("expected primary")
+        };
+        assert!(host
+            .configuration
+            .read(ConfigurationResource::RuntimeSettings)
+            .is_ok());
+        std::fs::hard_link(&path, paths.config.join("extra.json")).unwrap();
+        assert_eq!(
+            host.configuration.prepare_migration().resources[0].status,
+            "blocked"
+        );
+        assert!(host
+            .configuration
+            .read(ConfigurationResource::RuntimeSettings)
+            .is_err());
+        let application = host
+            .start(
+                Arc::new(crate::headless::NullUxEventSink),
+                Arc::new(crate::event_bus::LoggingEventBus),
+            )
+            .unwrap();
+        assert!(
+            matches!(application.startup().await, crate::application::HeadlessStartup::Failed(error) if matches!(error.as_ref(), HeadlessStartupError::Configuration(_)))
+        );
+        assert!(!application.ready());
+        assert_eq!(
+            application.quit().wait().await,
+            crate::application::HeadlessRetirement::Complete
+        );
+        assert!(host.retire().await);
+        assert_eq!(std::fs::read(path).unwrap(), settings);
+        assert!(!paths.config.join("settings.legacy-recovery.json").exists());
     }
 }
 

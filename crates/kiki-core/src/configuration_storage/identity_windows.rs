@@ -159,6 +159,18 @@ fn stage_open(path: &Path, create: bool) -> Result<Option<File>, StorageError> {
     }
 }
 
+fn migration_stage_open(path: &Path) -> Result<File, StorageError> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .access_mode(GENERIC_READ | GENERIC_WRITE | DELETE.0)
+        .share_mode(SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0 | FILE_FLAG_WRITE_THROUGH.0)
+        .create_new(true)
+        .open(path)
+        .map_err(StorageError::Io)
+}
+
 fn remove_stage(file: File, path: &Path) -> Result<(), StorageError> {
     validate_file(&file, path)?;
     let disposition = FILE_DISPOSITION_INFO {
@@ -688,7 +700,7 @@ impl WindowsIdentityRoot {
         Ok(result)
     }
 
-    pub(super) fn read_migration_recovery(
+    pub(super) fn read_migration_resource(
         &self,
         writer: &ExclusiveConfigurationRoot,
         relative: &Path,
@@ -764,7 +776,7 @@ impl WindowsIdentityRoot {
         let file = match OpenOptions::new()
             .read(true)
             .write(true)
-            .share_mode(SHARE_READ | SHARE_WRITE)
+            .share_mode(SHARE_READ)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
             .open(path)
         {
@@ -851,7 +863,7 @@ impl WindowsIdentityRoot {
             ".configuration-recovery-{}.tmp",
             uuid::Uuid::new_v4()
         ));
-        let mut stage = stage_open(&stage_path, true)?.ok_or_else(unsafe_path)?;
+        let mut stage = migration_stage_open(&stage_path)?;
         let prepared = (|| {
             validate_file(&stage, &stage_path)?;
             stage.write_all(bytes).map_err(StorageError::Io)?;
@@ -881,6 +893,10 @@ impl WindowsIdentityRoot {
             }
         };
         before_install();
+        if let Err(error) = validate_file(&stage, &stage_path) {
+            let _ = remove_stage(stage, &stage_path);
+            return Err(error);
+        }
         if let Err(e) = rename.install(&stage) {
             let _ = remove_stage(stage, &stage_path);
             // An appearing recovery is evidence to inspect, never overwrite.
@@ -956,7 +972,7 @@ impl WindowsIdentityRoot {
         self.confirm_migration_directories(writer, &directories)?;
         let parent = authority_path.parent().ok_or_else(unsafe_path)?;
         let stage_path = parent.join(format!(".configuration-{}.tmp", uuid::Uuid::new_v4()));
-        let mut stage = stage_open(&stage_path, true)?.ok_or_else(unsafe_path)?;
+        let mut stage = migration_stage_open(&stage_path)?;
         let prepared = (|| {
             validate_file(&stage, &stage_path)?;
             stage.write_all(bytes).map_err(StorageError::Io)?;
@@ -988,6 +1004,10 @@ impl WindowsIdentityRoot {
                 return Err(e);
             }
         };
+        if let Err(error) = validate_file(&stage, &stage_path) {
+            let _ = remove_stage(stage, &stage_path);
+            return Err(error);
+        }
         drop(old);
         if let Err(e) = rename.install(&stage) {
             let _ = remove_stage(stage, &stage_path);
@@ -1005,7 +1025,11 @@ impl WindowsIdentityRoot {
             stage.sync_all().map_err(StorageError::Io)?;
             self.confirm_migration_directories(writer, &directories)?;
             validate_file(&stage, &authority_path)?;
-            validate_file(&retained, &recovery_path)
+            validate_file(&retained, &recovery_path)?;
+            if Self::migration_bytes(&mut retained)? != retained_bytes {
+                return Err(unsafe_path());
+            }
+            Ok(())
         })();
         Ok(confirmed.is_ok())
     }
@@ -1146,7 +1170,7 @@ mod tests {
         let path = temp.path().join("Kiki");
         std::fs::create_dir_all(path.join("config")).unwrap();
         std::fs::write(path.join("config/settings.json"), b"old").unwrap();
-        let (_root, writer) = super::super::IdentityRoot::acquire(&path).unwrap();
+        let (root, writer) = super::super::IdentityRoot::acquire(&path).unwrap();
         writer
             .retain_legacy(RecoveryResource::Settings, b"old")
             .unwrap();
@@ -1161,9 +1185,25 @@ mod tests {
             std::fs::read(path.join("config/settings.json")).unwrap(),
             b"new"
         );
+        let authority = path.join("config/settings.json");
+        let recovery = path.join("config/settings.legacy-recovery.json");
+        let ids = (
+            fingerprint(&open(&authority, false).unwrap().unwrap()).unwrap(),
+            fingerprint(&open(&recovery, false).unwrap().unwrap()).unwrap(),
+        );
+        drop(writer);
+        drop(root);
+        let (_root, writer) = super::super::IdentityRoot::acquire(&path).unwrap();
         writer
             .retain_legacy(RecoveryResource::Settings, b"old")
             .unwrap();
+        assert_eq!(
+            ids,
+            (
+                fingerprint(&open(&authority, false).unwrap().unwrap()).unwrap(),
+                fingerprint(&open(&recovery, false).unwrap().unwrap()).unwrap()
+            )
+        );
     }
 
     #[test]
@@ -1269,6 +1309,33 @@ mod tests {
             .retain_legacy(RecoveryResource::Settings, b"old")
             .is_err());
         assert_eq!(std::fs::read(&recovery).unwrap(), b"old");
+    }
+
+    #[test]
+    fn migration_handles_deny_concurrent_writes() {
+        let temp = scratch();
+        let path = temp.path().join("Kiki");
+        std::fs::create_dir_all(path.join("config")).unwrap();
+        let authority = path.join("config/settings.json");
+        std::fs::write(&authority, b"old").unwrap();
+        let (root, writer) = super::super::IdentityRoot::acquire(&path).unwrap();
+        let recovery = Path::new("config/settings.legacy-recovery.json");
+        root.0
+            .retain_migration_inner(&writer, recovery, b"old", || {
+                assert!(std::fs::write(&authority, b"changed").is_err());
+                let stage = std::fs::read_dir(path.join("config"))
+                    .unwrap()
+                    .map(|e| e.unwrap().path())
+                    .find(|p| {
+                        p.file_name()
+                            .unwrap()
+                            .to_string_lossy()
+                            .starts_with(".configuration-recovery-")
+                    })
+                    .unwrap();
+                assert!(std::fs::write(stage, b"changed").is_err());
+            })
+            .unwrap();
     }
 
     #[test]

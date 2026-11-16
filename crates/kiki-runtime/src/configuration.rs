@@ -2110,9 +2110,15 @@ mod tests {
         let aircraft =
             br#"{"TX1":{"device_name":"stick","button_code":1,"display_name":"trigger"}}"#;
         let (owner, _) = ConfigurationOwner::open_integration(&paths).unwrap();
-        let stale = owner.read(ConfigurationResource::RuntimeSettings).unwrap();
         std::fs::write(root.join("config/settings.json"), old).unwrap();
         std::fs::write(root.join("aircraft/F-14/ptt-bindings.json"), aircraft).unwrap();
+        let environment = b"CORE_HTTP_PORT=7201\nCORE_WS_PORT=7202\n";
+        std::fs::write(root.join("config/.env"), environment).unwrap();
+        let stale = owner
+            .read(ConfigurationResource::AircraftBindings {
+                resource_key: "F-14".into(),
+            })
+            .unwrap();
         let report = owner.prepare_migration();
         assert_eq!(report.resources[0].status, "migrated");
         assert_eq!(report.resources[0].durability_confirmed, Some(true));
@@ -2132,7 +2138,12 @@ mod tests {
             aircraft
         );
         let installed = std::fs::read(root.join("config/settings.json")).unwrap();
-        assert_ne!(edit(&owner, &stale, |_| {}).status, "committed");
+        let rejected = owner.update(ConfigurationUpdate {
+            resource: stale.resource,
+            expected_revision: stale.revision,
+            document: stale.document,
+        });
+        assert_eq!(rejected.error.unwrap().code, "stale_revision");
         drop(owner);
         let (owner, _) = ConfigurationOwner::open_integration(&paths).unwrap();
         let retry = owner.prepare_migration();
@@ -2141,6 +2152,10 @@ mod tests {
         assert_eq!(
             std::fs::read(root.join("config/settings.json")).unwrap(),
             installed
+        );
+        assert_eq!(
+            std::fs::read(root.join("config/.env")).unwrap(),
+            environment
         );
         assert!(!root.join("config/.env.legacy-recovery").exists());
         let recovery = root.join("config/settings.legacy-recovery.json");

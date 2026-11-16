@@ -418,6 +418,12 @@ impl ExclusiveConfigurationRoot {
     }
 
     pub fn read(&self, relative: &Path) -> Result<Option<Vec<u8>>, StorageError> {
+        #[cfg(windows)]
+        if let Some(root) = &self.identity_root {
+            if migration_recovery_for_authority(relative).is_some() {
+                return root.0.read_migration_resource(self, relative);
+            }
+        }
         open_regular(&self.path(relative)?)?
             .map(read_bytes)
             .transpose()
@@ -553,7 +559,7 @@ impl ExclusiveConfigurationRoot {
         let relative = resource.relative_path()?;
         #[cfg(windows)]
         if let Some(root) = &self.identity_root {
-            return root.0.read_migration_recovery(self, &relative);
+            return root.0.read_migration_resource(self, &relative);
         }
         open_private_recovery(&self.path(&relative)?)?
             .map(read_bytes)
