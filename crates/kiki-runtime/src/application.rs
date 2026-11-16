@@ -501,7 +501,7 @@ impl DesktopApplication {
 
     /// Retire the current flight attempt before starting its replacement.
     pub async fn restart_runtime(&self) -> Result<(), RuntimeRestartError> {
-        let (previous, retirement) = self.retire_runtime(|| {
+        let (previous, mut retirement) = self.retire_runtime(|| {
             let current = self.0.current.lock();
             if *self.0.generation.borrow() {
                 return Err(RuntimeRestartError::Quitting);
@@ -552,14 +552,15 @@ pub struct QuitObservation {
 }
 
 impl QuitObservation {
-    pub async fn wait(self) -> HeadlessRetirement {
+    /// Observe retirement until the original Quit deadline.
+    pub async fn wait(&mut self) -> HeadlessRetirement {
         tokio::time::timeout_at(self.deadline, self.wait_for_completion())
             .await
             .unwrap_or(HeadlessRetirement::Incomplete)
     }
 
     /// Observe final cleanup independently of the bounded Quit wait.
-    pub async fn wait_for_completion(mut self) -> HeadlessRetirement {
+    pub async fn wait_for_completion(&mut self) -> HeadlessRetirement {
         loop {
             if let Some(result) = self.state.borrow_and_update().retirement {
                 return result;
@@ -841,7 +842,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let quit = request_quit(&owner, QUIT_WAIT);
+        let mut quit = request_quit(&owner, QUIT_WAIT);
         let response = tokio::time::timeout(Duration::from_millis(250), async {
             let mut stream = tokio::net::TcpStream::connect(addr).await?;
             stream
@@ -915,6 +916,31 @@ mod tests {
         core.abort();
     }
 
+    #[tokio::test]
+    async fn quit_observer_can_wait_for_completion_after_timeout() {
+        let (release_tx, release_rx) = oneshot::channel();
+        let owner = supervise(
+            |_| async {
+                Acquired {
+                    wiring: None,
+                    resources: (),
+                    critical: None,
+                    result: Ok(()),
+                }
+            },
+            |(), _| async { release_rx.await.unwrap() },
+        );
+
+        let mut quit = request_quit(&owner, Duration::ZERO);
+        assert_eq!(quit.wait().await, HeadlessRetirement::Incomplete);
+
+        release_tx.send(true).unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(3), quit.wait_for_completion())
+            .await
+            .expect("retirement completed after cleanup was released");
+        assert_eq!(result, HeadlessRetirement::Complete);
+    }
+
     #[cfg(windows)]
     #[test]
     fn application_retirement_joins_wired_vr_worker() {
@@ -950,7 +976,7 @@ mod tests {
                 |resources, _| resources.retire(),
             );
 
-            let first = request_quit(&owner, Duration::ZERO);
+            let mut first = request_quit(&owner, Duration::ZERO);
             finish_acquisition.send(()).unwrap();
             assert_eq!(first.wait().await, HeadlessRetirement::Incomplete);
             tokio::time::timeout(Duration::from_secs(5), native_exit_held)
@@ -1014,9 +1040,9 @@ mod tests {
         );
         let mut observations = owner.state.subscribe();
         observations.wait_for(ready).await.unwrap();
-        let first = request_quit(&owner, QUIT_WAIT);
+        let mut first = request_quit(&owner, QUIT_WAIT);
         assert!(!ready(&owner.state.borrow()));
-        let second = request_quit(&owner, QUIT_WAIT);
+        let mut second = request_quit(&owner, QUIT_WAIT);
         retire_rx.await.unwrap();
         let (first, second) = tokio::join!(first.wait(), second.wait());
         assert_eq!(first, HeadlessRetirement::Complete);
@@ -1226,12 +1252,12 @@ mod tests {
                     assert!(TcpListener::bind(addr).await.is_ok());
                     application.restart().unwrap();
                     assert!(matches!(application.startup().await, HeadlessStartup::Ready));
-                    let quit = application.quit();
+                    let mut quit = application.quit();
                     assert_eq!(application.restart(), Err(RuntimeRestartError::Quitting));
                     assert_eq!(quit.wait().await, HeadlessRetirement::Complete);
                     return;
                 }
-                let quit = application.quit();
+                let mut quit = application.quit();
                 assert_eq!(application.restart(), Err(RuntimeRestartError::Quitting));
                 assert_eq!(quit.wait().await, HeadlessRetirement::Complete);
                 assert!(TcpListener::bind(addr).await.is_ok());
