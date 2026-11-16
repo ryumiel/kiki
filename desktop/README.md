@@ -178,7 +178,8 @@ disabled. Direct reads label defaults when reported by the local owner. Every dr
 rejection preserves the draft and requires explicit reload/review/resubmission.
 A lost reply means unknown outcome and never automatic replay. Saved, applied,
 restart-required and failed application are separate, including mixed field
-outcomes. Temporary media/PTT/VR actions remain disabled until isolated leases
+outcomes. Frontend and Integration must run matching administration v2 builds.
+Temporary media/PTT/VR actions remain disabled until isolated leases
 are bound. See [APP-02](../docs/specs/application-roles-and-lifecycle.md#app-02--one-configuration-authority)
 for writer/storage behavior and downgrade limits.
 

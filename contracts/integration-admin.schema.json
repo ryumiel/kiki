@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:kiki:integration-admin:v1",
-  "title": "Integration administration v1",
-  "description": "Approved envelope baseline, not an implemented endpoint. Domain payloads require their owning typed validators; framing, admission and ordering are runtime obligations.",
+  "$id": "urn:kiki:integration-admin:v2",
+  "title": "Integration administration v2",
+  "description": "Administration v2 envelopes for matched Integration and Frontend peers. Domain payloads use their owning validators. Framing, admission, and ordering are runtime obligations.",
   "oneOf": [
     {
       "$ref": "#/$defs/client"
@@ -65,6 +65,7 @@
         "invalid_request",
         "stale_revision",
         "busy",
+        "cleanup_unconfirmed",
         "unavailable",
         "persistence_failed",
         "apply_failed",
@@ -85,6 +86,278 @@
         "binding_listen",
         "sample_playback",
         "vr_preview"
+      ]
+    },
+    "selection": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "generation": {
+          "$ref": "#/$defs/revision"
+        }
+      },
+      "required": ["id", "generation"],
+      "additionalProperties": false
+    },
+    "lease_status": {
+      "type": "object",
+      "properties": {
+        "lease_id": {
+          "$ref": "#/$defs/id"
+        },
+        "acquire_request_id": {
+          "$ref": "#/$defs/id"
+        },
+        "kind": {
+          "$ref": "#/$defs/lease_kind"
+        },
+        "state": {
+          "enum": ["starting", "running", "retiring", "retired"]
+        },
+        "outcome": {
+          "enum": ["pending", "succeeded", "cancelled", "failed"]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "user_cancel",
+                "view_retired",
+                "disconnected",
+                "expired",
+                "runtime_retired",
+                "quit",
+                "device_unavailable",
+                "native_failed"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cleanup": {
+          "enum": ["not_started", "pending", "confirmed", "unconfirmed"]
+        },
+        "remaining_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 30000
+        },
+        "maximum_remaining_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 300000
+        },
+        "result": {}
+      },
+      "required": [
+        "lease_id",
+        "acquire_request_id",
+        "kind",
+        "state",
+        "outcome",
+        "reason",
+        "cleanup",
+        "remaining_ms",
+        "maximum_remaining_ms",
+        "result"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "capture_test"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "rms": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1
+                      },
+                      "peak": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1
+                      }
+                    },
+                    "required": ["rms", "peak"],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "binding_listen"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "draft_id": {
+                        "$ref": "#/$defs/id"
+                      },
+                      "aircraft_key": {
+                        "$ref": "#/$defs/resource_key"
+                      },
+                      "slot": {
+                        "enum": ["TX1", "TX2", "TX3", "TX4"]
+                      },
+                      "expected_revision": {
+                        "$ref": "#/$defs/revision"
+                      },
+                      "candidate": {
+                        "type": "object",
+                        "properties": {
+                          "button": {
+                            "type": "object",
+                            "properties": {
+                              "device_uuid": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "maxLength": 128
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "device_name": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 256
+                              },
+                              "button_code": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 4294967295
+                              }
+                            },
+                            "required": [
+                              "device_uuid",
+                              "device_name",
+                              "button_code"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "display_name": {
+                            "type": "string",
+                            "maxLength": 256
+                          }
+                        },
+                        "required": ["button", "display_name"],
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "draft_id",
+                      "aircraft_key",
+                      "slot",
+                      "expected_revision",
+                      "candidate"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "sample_playback"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "sample_id": {
+                        "$ref": "#/$defs/id"
+                      },
+                      "output_id": {
+                        "$ref": "#/$defs/id"
+                      }
+                    },
+                    "required": ["sample_id", "output_id"],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "vr_preview"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "draft_id": {
+                        "$ref": "#/$defs/id"
+                      },
+                      "rendered": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": ["draft_id", "rendered"],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        }
       ]
     },
     "projection": {
@@ -713,6 +986,91 @@
           "type": "object",
           "properties": {
             "type": {
+              "const": "settings_choices"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "target_id": {
+              "$ref": "#/$defs/id"
+            },
+            "instance_id": {
+              "$ref": "#/$defs/id"
+            },
+            "connection_id": {
+              "$ref": "#/$defs/id"
+            },
+            "subscription_id": {
+              "$ref": "#/$defs/id"
+            },
+            "category": {
+              "enum": [
+                "capabilities",
+                "audio_input",
+                "audio_output",
+                "gamepad",
+                "voice_sample"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "target_id",
+            "instance_id",
+            "connection_id",
+            "subscription_id",
+            "category"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "lease_read"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "target_id": {
+              "$ref": "#/$defs/id"
+            },
+            "instance_id": {
+              "$ref": "#/$defs/id"
+            },
+            "connection_id": {
+              "$ref": "#/$defs/id"
+            },
+            "subscription_id": {
+              "$ref": "#/$defs/id"
+            },
+            "lease_id": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/id"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "target_id",
+            "instance_id",
+            "connection_id",
+            "subscription_id",
+            "lease_id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
               "const": "lease_acquire"
             },
             "request_id": {
@@ -727,6 +1085,8 @@
             "connection_id": {
               "$ref": "#/$defs/id"
             },
+            "acquire_request_id": { "$ref": "#/$defs/id" },
+            "parameters": { "type": "object" },
             "kind": {
               "$ref": "#/$defs/lease_kind"
             },
@@ -740,8 +1100,128 @@
             "target_id",
             "instance_id",
             "connection_id",
+            "acquire_request_id",
+            "parameters",
             "kind",
             "subscription_id"
+          ],
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "kind": {
+                    "const": "capture_test"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "input": {
+                        "$ref": "#/$defs/selection"
+                      }
+                    },
+                    "required": ["input"],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "kind": {
+                    "const": "binding_listen"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "gamepad": {
+                        "$ref": "#/$defs/selection"
+                      },
+                      "aircraft_key": {
+                        "$ref": "#/$defs/resource_key"
+                      },
+                      "slot": {
+                        "enum": ["TX1", "TX2", "TX3", "TX4"]
+                      },
+                      "draft_id": {
+                        "$ref": "#/$defs/id"
+                      },
+                      "expected_revision": {
+                        "$ref": "#/$defs/revision"
+                      }
+                    },
+                    "required": [
+                      "gamepad",
+                      "aircraft_key",
+                      "slot",
+                      "draft_id",
+                      "expected_revision"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "kind": {
+                    "const": "sample_playback"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "output": {
+                        "$ref": "#/$defs/selection"
+                      },
+                      "sample": {
+                        "$ref": "#/$defs/selection"
+                      }
+                    },
+                    "required": ["output", "sample"],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "kind": {
+                    "const": "vr_preview"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "draft_id": {
+                        "$ref": "#/$defs/id"
+                      },
+                      "settings": {
+                        "type": "object"
+                      }
+                    },
+                    "required": ["draft_id", "settings"],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            }
           ],
           "additionalProperties": false
         },
@@ -763,6 +1243,9 @@
             "connection_id": {
               "$ref": "#/$defs/id"
             },
+            "subscription_id": {
+              "$ref": "#/$defs/id"
+            },
             "lease_id": {
               "$ref": "#/$defs/id"
             }
@@ -773,6 +1256,7 @@
             "target_id",
             "instance_id",
             "connection_id",
+            "subscription_id",
             "lease_id"
           ],
           "additionalProperties": false
@@ -795,6 +1279,9 @@
             "connection_id": {
               "$ref": "#/$defs/id"
             },
+            "subscription_id": {
+              "$ref": "#/$defs/id"
+            },
             "lease_id": {
               "$ref": "#/$defs/id"
             }
@@ -805,6 +1292,7 @@
             "target_id",
             "instance_id",
             "connection_id",
+            "subscription_id",
             "lease_id"
           ],
           "additionalProperties": false
@@ -882,7 +1370,7 @@
               "const": "integration-admin"
             },
             "version": {
-              "const": 1
+              "const": 2
             },
             "target_id": {
               "$ref": "#/$defs/id"
@@ -916,6 +1404,8 @@
                   "credential_status",
                   "credential_replace",
                   "credential_remove",
+                  "settings_choices",
+                  "lease_read",
                   "lease_acquire",
                   "lease_renew",
                   "lease_release",
@@ -1265,6 +1755,159 @@
           "type": "object",
           "properties": {
             "type": {
+              "const": "settings_choices_reply"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "target_id": {
+              "$ref": "#/$defs/id"
+            },
+            "instance_id": {
+              "$ref": "#/$defs/id"
+            },
+            "connection_id": {
+              "$ref": "#/$defs/id"
+            },
+            "subscription_id": {
+              "$ref": "#/$defs/id"
+            },
+            "category": {
+              "enum": [
+                "capabilities",
+                "audio_input",
+                "audio_output",
+                "gamepad",
+                "voice_sample"
+              ]
+            },
+            "generation": {
+              "$ref": "#/$defs/revision"
+            },
+            "supported_kinds": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/lease_kind"
+              },
+              "uniqueItems": true
+            },
+            "admission_health": {
+              "enum": ["available", "busy", "cleanup_unconfirmed"]
+            },
+            "entries": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "$ref": "#/$defs/id"
+                  },
+                  "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  },
+                  "is_default": {
+                    "type": "boolean"
+                  },
+                  "availability": {
+                    "enum": [
+                      "available",
+                      "unavailable",
+                      "busy",
+                      "cleanup_unconfirmed"
+                    ]
+                  }
+                },
+                "required": ["id", "label", "is_default", "availability"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "target_id",
+            "instance_id",
+            "connection_id",
+            "subscription_id",
+            "category",
+            "generation",
+            "supported_kinds",
+            "admission_health",
+            "entries"
+          ],
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "category": {
+                    "const": "capabilities"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "entries": {
+                    "type": "array",
+                    "maxItems": 0
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "lease_status_reply"
+            },
+            "request_id": {
+              "$ref": "#/$defs/id"
+            },
+            "target_id": {
+              "$ref": "#/$defs/id"
+            },
+            "instance_id": {
+              "$ref": "#/$defs/id"
+            },
+            "connection_id": {
+              "$ref": "#/$defs/id"
+            },
+            "subscription_id": {
+              "$ref": "#/$defs/id"
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "leases": {
+              "type": "array",
+              "maxItems": 32,
+              "items": {
+                "$ref": "#/$defs/lease_status"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "target_id",
+            "instance_id",
+            "connection_id",
+            "subscription_id",
+            "revision",
+            "leases"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
               "const": "lease_reply"
             },
             "request_id": {
@@ -1279,9 +1922,12 @@
             "connection_id": {
               "$ref": "#/$defs/id"
             },
+            "subscription_id": { "$ref": "#/$defs/id" },
             "lease_id": {
               "$ref": "#/$defs/id"
             },
+            "acquire_request_id": { "$ref": "#/$defs/id" },
+            "admission": { "const": "accepted" },
             "kind": {
               "$ref": "#/$defs/lease_kind"
             },
@@ -1302,10 +1948,35 @@
             "target_id",
             "instance_id",
             "connection_id",
+            "subscription_id",
             "lease_id",
+            "acquire_request_id",
+            "admission",
             "kind",
             "remaining_ms",
             "maximum_remaining_ms"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "lease_release_ack" },
+            "request_id": { "$ref": "#/$defs/id" },
+            "target_id": { "$ref": "#/$defs/id" },
+            "instance_id": { "$ref": "#/$defs/id" },
+            "connection_id": { "$ref": "#/$defs/id" },
+            "subscription_id": { "$ref": "#/$defs/id" },
+            "lease_id": { "$ref": "#/$defs/id" }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "target_id",
+            "instance_id",
+            "connection_id",
+            "subscription_id",
+            "lease_id"
           ],
           "additionalProperties": false
         },
@@ -1328,7 +1999,7 @@
               "$ref": "#/$defs/id"
             },
             "operation": {
-              "enum": ["unsubscribe", "lease_release", "show", "quit"]
+              "enum": ["unsubscribe", "show", "quit"]
             }
           },
           "required": [

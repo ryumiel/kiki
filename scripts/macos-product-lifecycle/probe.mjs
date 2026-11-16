@@ -1,4 +1,4 @@
-import { invoke } from "/tauri/core.js";
+import { Channel, invoke } from "/tauri/core.js";
 
 const envResource = { resource: "runtime_environment" };
 let generation = 0;
@@ -38,6 +38,54 @@ async function readEnvironment() {
   const result = await action({ action: "read", resource: envResource });
   check(result.result === "read", "Missing authorized environment read");
   return result.value;
+}
+
+async function verifyObservation() {
+  const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+  Object.defineProperty(window, "__KIKI_NATIVE_STATE_DOCUMENT_ID__", {
+    value: nonce,
+  });
+  const token = crypto.randomUUID();
+  let timer;
+  let observation;
+  try {
+    await new Promise((resolve, reject) => {
+      timer = setTimeout(
+        () => reject(new Error("DCS observation did not hydrate")),
+        8000,
+      );
+      const channel = new Channel(() => {
+        void invoke("read_frontend_dcs", { token }).then((messages) => {
+          if (
+            messages.some(
+              (message) =>
+                message.kind === "state" &&
+                message.status === "current" &&
+                message.state,
+            )
+          ) {
+            resolve();
+          }
+        }, reject);
+      });
+      observation = invoke("observe_frontend_dcs", {
+        token,
+        attempt: 1,
+        documentId: nonce,
+        channel,
+      });
+      void observation.then(
+        () => reject(new Error("DCS observation ended before hydration")),
+        reject,
+      );
+    });
+  } finally {
+    clearTimeout(timer);
+    await invoke("stop_frontend_dcs", { token, attempt: 1, documentId: nonce });
+    await observation;
+  }
 }
 
 const steps = {
@@ -98,13 +146,43 @@ const steps = {
       attachment.temporary === "unsupported",
       "Production temporary support advertised",
     );
-    for (const kind of [
-      "capture_test",
-      "binding_listen",
-      "sample_playback",
-      "vr_preview",
-    ]) {
-      await rejects(action({ action: "acquire", kind }), "unsupported");
+    await verifyObservation();
+    const choices = await action({
+      action: "choices",
+      category: "capabilities",
+    });
+    check(
+      choices.result === "choices" &&
+        choices.value.supported_kinds.length === 0 &&
+        choices.value.entries.length === 0,
+      "Capability discovery advertised an unregistered adapter",
+    );
+    const snapshot = await action({ action: "lease_read", lease_id: null });
+    check(
+      snapshot.result === "lease_status" && snapshot.value.leases.length === 0,
+      "Unexpected retained lease in the production Settings session",
+    );
+    const selection = { id: "probe-device", generation: "probe-generation" };
+    for (const [kind, parameters] of Object.entries({
+      capture_test: { input: selection },
+      binding_listen: {
+        gamepad: selection,
+        aircraft_key: "F-14",
+        slot: "TX1",
+        draft_id: "probe-draft",
+        expected_revision: "probe-revision",
+      },
+      sample_playback: { output: selection, sample: selection },
+      vr_preview: { draft_id: "probe-draft", settings: {} },
+    })) {
+      await rejects(
+        action({
+          action: "acquire",
+          acquire_request_id: "probe-" + kind,
+          parameters: { kind, parameters },
+        }),
+        "unsupported",
+      );
     }
     retired = attachment.session_id;
     await invoke("close_frontend_settings", { session: presentation });
@@ -113,6 +191,15 @@ const steps = {
       "unavailable",
     );
   },
+  async shutdownFailure() {
+    const deadline = performance.now() + 5000;
+    do {
+      const title = await invoke("plugin:window|title", { label: "main" });
+      if (title === "Kiki — Shutdown failed") return;
+      await pause();
+    } while (performance.now() < deadline);
+    throw new Error("Failed retirement did not appear in the window title");
+  },
   async reopen() {
     await open();
     check(
@@ -120,6 +207,10 @@ const steps = {
       "Reopen reused retired settings identity",
     );
     await readEnvironment();
+    await rejects(
+      action({ action: "lease_read", lease_id: null }, retired),
+      "unavailable",
+    );
     // Keep the successor attached so normal Frontend Quit must retire it.
   },
 };

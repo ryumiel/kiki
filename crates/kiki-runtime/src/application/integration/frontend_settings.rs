@@ -314,6 +314,7 @@ fn error(error: AdminError) -> ConfigurationError {
                 code.as_str(),
                 "unsupported"
                     | "busy"
+                    | "cleanup_unconfirmed"
                     | "stale_revision"
                     | "invalid_request"
                     | "persistence_failed"
@@ -443,22 +444,68 @@ async fn request(
                 .await;
             Ok(Outcome::Commit(credential_mutation_result(&key, result)?))
         }
-        Action::Acquire { kind } => {
+        Action::Acquire {
+            parameters,
+            acquire_request_id,
+        } => {
+            let mut payload = json!(parameters);
+            payload["subscription_id"] = json!(identity.subscription_id);
+            payload["acquire_request_id"] = json!(acquire_request_id);
+            let reply = submit("lease_acquire", payload).await?;
+            if reply["acquire_request_id"] != acquire_request_id {
+                return Err(unavailable());
+            }
+            Ok(Outcome::Lease(read_lease(reply)?))
+        }
+        Action::Choices { category } => {
             let reply = submit(
-                "lease_acquire",
-                json!({"kind":kind,"subscription_id":identity.subscription_id}),
+                "settings_choices",
+                json!({"category":category,"subscription_id":identity.subscription_id}),
+            )
+            .await?;
+            if reply["category"] != json!(category) {
+                return Err(unavailable());
+            }
+            let choices = parse(json!({
+                "category":reply["category"],
+                "generation":reply["generation"],
+                "supported_kinds":reply["supported_kinds"],
+                "admission_health":reply["admission_health"],
+                "entries":reply["entries"],
+            }))?;
+            Ok(Outcome::Choices(choices))
+        }
+        Action::LeaseRead { lease_id } => {
+            if let Some(lease_id) = &lease_id {
+                parse_id(lease_id)?;
+            }
+            let reply = submit(
+                "lease_read",
+                json!({"lease_id":lease_id,"subscription_id":identity.subscription_id}),
+            )
+            .await?;
+            let snapshot = parse(json!({"revision":reply["revision"], "leases":reply["leases"]}))?;
+            Ok(Outcome::LeaseStatus(snapshot))
+        }
+        Action::Renew { lease_id } => {
+            parse_id(&lease_id)?;
+            let reply = submit(
+                "lease_renew",
+                json!({"lease_id":lease_id,"subscription_id":identity.subscription_id}),
             )
             .await?;
             Ok(Outcome::Lease(read_lease(reply)?))
         }
-        Action::Renew { lease_id } => {
-            parse_id(&lease_id)?;
-            let reply = submit("lease_renew", json!({"lease_id":lease_id})).await?;
-            Ok(Outcome::Lease(read_lease(reply)?))
-        }
         Action::Release { lease_id } => {
             parse_id(&lease_id)?;
-            submit("lease_release", json!({"lease_id":lease_id})).await?;
+            let reply = submit(
+                "lease_release",
+                json!({"lease_id":lease_id,"subscription_id":identity.subscription_id}),
+            )
+            .await?;
+            if reply["lease_id"] != lease_id {
+                return Err(unavailable());
+            }
             Ok(Outcome::Released)
         }
     }
@@ -524,6 +571,8 @@ fn credential_commit(key: &str, value: Value) -> Result<ConfigurationCommit, Con
 fn read_lease(value: Value) -> Result<SettingsLease, ConfigurationError> {
     parse(json!({
         "lease_id":value["lease_id"],
+        "acquire_request_id":value["acquire_request_id"],
+        "admission":value["admission"],
         "kind":value["kind"],
         "remaining_ms":value["remaining_ms"],
         "maximum_remaining_ms":value["maximum_remaining_ms"]
@@ -642,7 +691,7 @@ mod tests {
                 serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
             let response = json!({
                 "type": "hello_reply", "request_id": hello["request_id"],
-                "protocol": "integration-admin", "version": 1, "target_id": "target",
+                "protocol": "integration-admin", "version": 2, "target_id": "target",
                 "instance_id": "instance", "connection_id": "connection",
                 "runtime_instance_id": null, "runtime_ready": false,
                 "capabilities": ["subscribe", "unsubscribe"]

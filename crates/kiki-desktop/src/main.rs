@@ -687,8 +687,9 @@ fn retire_frontend_for_exit<T>(
     None
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn show_shutdown_status(app: &AppHandle, message: &str) {
+    #[cfg(windows)]
     if let Some(tray) = app.tray_by_id("tray") {
         if let Err(error) = tray.set_tooltip(Some(message)) {
             log::warn!("[shutdown] Failed to update tray status: {error}");
@@ -699,6 +700,8 @@ fn show_shutdown_status(app: &AppHandle, message: &str) {
             log::warn!("[shutdown] Failed to update window status: {error}");
         }
     }
+    #[cfg(target_os = "macos")]
+    commands::process::show_window(app.clone());
 }
 
 fn main() -> std::process::ExitCode {
@@ -1131,29 +1134,43 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
         let exit_ready = exit_ready.clone();
         let integration = integration.clone().expect("admitted Integration");
         tauri::async_runtime::spawn(async move {
-            let endpoint =
-                tokio::time::timeout(std::time::Duration::from_secs(5), integration.retire());
-            let (result, endpoint) = tokio::join!(quit.wait(), endpoint);
-            if !matches!(endpoint, Ok(true)) {
-                log::error!("[shutdown] Integration administration retirement unconfirmed");
-                return;
+            let mut administration = std::pin::pin!(integration.retire());
+            let bounded_administration =
+                tokio::time::timeout(std::time::Duration::from_secs(5), &mut administration);
+            let (runtime, bounded_administration) =
+                tokio::join!(quit.wait(), bounded_administration);
+            if runtime != HeadlessRetirement::Complete
+                || !matches!(bounded_administration, Ok(true))
+            {
+                log::warn!("[shutdown] Desktop retirement unconfirmed");
+                #[cfg(any(windows, target_os = "macos"))]
+                show_shutdown_status(&app, "Kiki — Shutdown incomplete");
             }
-            if result == HeadlessRetirement::Complete {
+
+            let (runtime, administration) = tokio::join!(
+                async {
+                    if runtime == HeadlessRetirement::Complete {
+                        runtime
+                    } else {
+                        quit.wait_for_completion().await
+                    }
+                },
+                async {
+                    match bounded_administration {
+                        Ok(confirmed) => confirmed,
+                        Err(_) => administration.await,
+                    }
+                }
+            );
+
+            if runtime == HeadlessRetirement::Complete && administration {
                 log::info!("[shutdown] Desktop retirement confirmed");
                 exit_ready.store(true, Ordering::Release);
                 app.exit(code.unwrap_or(0));
             } else {
-                log::warn!("[shutdown] Desktop retirement unconfirmed");
-                #[cfg(windows)]
-                show_shutdown_status(&app, "Kiki — Shutdown incomplete");
-                let result = quit.wait_for_completion().await;
-                if result == HeadlessRetirement::Complete {
-                    exit_ready.store(true, Ordering::Release);
-                    app.exit(code.unwrap_or(0));
-                } else {
-                    #[cfg(windows)]
-                    show_shutdown_status(&app, "Kiki — Shutdown failed");
-                }
+                log::error!("[shutdown] Desktop retirement failed");
+                #[cfg(any(windows, target_os = "macos"))]
+                show_shutdown_status(&app, "Kiki — Shutdown failed");
             }
         });
     });

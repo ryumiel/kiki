@@ -104,6 +104,14 @@ impl Request {
         is_mutation(self.operation())
     }
 }
+#[cfg(target_os = "macos")]
+pub(crate) fn is_scoped_settings_operation(operation: &str) -> bool {
+    matches!(
+        operation,
+        "settings_choices" | "lease_read" | "lease_acquire" | "lease_renew" | "lease_release"
+    )
+}
+
 pub(crate) fn is_mutation(op: &str) -> bool {
     !matches!(
         op,
@@ -113,6 +121,8 @@ pub(crate) fn is_mutation(op: &str) -> bool {
             | "snapshot"
             | "history"
             | "settings_read"
+            | "settings_choices"
+            | "lease_read"
             | "credential_status"
     )
 }
@@ -254,7 +264,7 @@ mod tests {
     use super::*;
     #[tokio::test]
     async fn bounded_framing_preserves_fragmented_messages_and_rejects_wrong_direction() {
-        let value = json!({"type":"hello","request_id":"r","protocol":"integration-admin","version":1,"role":"frontend","target_id":"target","credential":"credential"});
+        let value = json!({"type":"hello","request_id":"r","protocol":"integration-admin","version":2,"role":"frontend","target_id":"target","credential":"credential"});
         assert!(Request::new(value.clone()).is_ok());
         assert!(validate(&value, false).is_err());
         let mut wrong = value.clone();
@@ -279,6 +289,56 @@ mod tests {
         );
         task.await.unwrap();
     }
+    #[test]
+    fn v1_hello_parses_for_rejection_but_v1_hello_reply_is_inadmissible() {
+        let hello = json!({
+            "type": "hello",
+            "request_id": "r",
+            "protocol": "integration-admin",
+            "version": 1,
+            "role": "frontend",
+            "target_id": "target",
+            "credential": "credential"
+        });
+        assert!(validate(&hello, true).is_ok());
+        let mut reply = json!({
+            "type": "hello_reply",
+            "request_id": "r",
+            "protocol": "integration-admin",
+            "version": 2,
+            "target_id": "target",
+            "instance_id": "instance",
+            "connection_id": "connection",
+            "runtime_instance_id": null,
+            "runtime_ready": false,
+            "capabilities": []
+        });
+        assert!(validate(&reply, false).is_ok());
+        reply["version"] = json!(1);
+        assert!(validate(&reply, false).is_err());
+    }
+
+    #[test]
+    fn lease_release_requires_scope_and_has_a_distinct_acknowledgment() {
+        let mut frame = json!({
+            "type": "lease_release",
+            "request_id": "r",
+            "target_id": "target",
+            "instance_id": "instance",
+            "connection_id": "connection",
+            "subscription_id": "subscription",
+            "lease_id": "lease"
+        });
+        assert!(validate(&frame, true).is_ok());
+        let mut unscoped = frame.clone();
+        unscoped.as_object_mut().unwrap().remove("subscription_id");
+        assert!(validate(&unscoped, true).is_err());
+        frame["type"] = json!("lease_release_ack");
+        assert!(validate(&frame, false).is_ok());
+        frame["cleanup"] = json!("confirmed");
+        assert!(validate(&frame, false).is_err());
+    }
+
     #[test]
     fn draft_2020_conditional_operation_projection_is_enforced() {
         let frame = json!({"type":"state_changed","projection":{"identity":{"target_id":"t","instance_id":"i","connection_id":"c","subscription_id":"s"},"domain":"operations","runtime_instance_id":null,"revision":0,"state":{"anything":true}}});

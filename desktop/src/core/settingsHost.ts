@@ -2,13 +2,16 @@ import type { ConfigurationCommit } from "../contracts/ConfigurationCommit";
 import type { ConfigurationResource } from "../contracts/ConfigurationResource";
 import type { ConfigurationUpdate } from "../contracts/ConfigurationUpdate";
 import type { CredentialStatus } from "../contracts/CredentialStatus";
+import type { LeaseStatusSnapshot } from "../contracts/LeaseStatusSnapshot";
 import type { SettingsAction } from "../contracts/SettingsAction";
+import type { SettingsChoiceCategory } from "../contracts/SettingsChoiceCategory";
+import type { SettingsChoices } from "../contracts/SettingsChoices";
 import type { SettingsLease } from "../contracts/SettingsLease";
 import type { SettingsOutcome } from "../contracts/SettingsOutcome";
 import type { SettingsPresentationVisibility } from "../contracts/SettingsPresentationVisibility";
 import type { SettingsRead } from "../contracts/SettingsRead";
 import type { SettingsSession } from "../contracts/SettingsSession";
-import type { TemporarySettingsKind } from "../contracts/TemporarySettingsKind";
+import type { TemporarySettingsParameters } from "../contracts/TemporarySettingsParameters";
 import { invokeCommand } from "./invoke";
 
 export interface SettingsOperations {
@@ -40,8 +43,17 @@ export interface SettingsHostAdapter extends SettingsOperations {
   closeSession(sessionId: string): Promise<void>;
   acquireTemporary(
     sessionId: string,
-    kind: TemporarySettingsKind,
+    parameters: TemporarySettingsParameters,
+    acquireRequestId: string,
   ): Promise<SettingsLease>;
+  settingsChoices(
+    sessionId: string,
+    category: SettingsChoiceCategory,
+  ): Promise<SettingsChoices>;
+  readTemporary(
+    sessionId: string,
+    leaseId: string | null,
+  ): Promise<LeaseStatusSnapshot>;
   renewTemporary(sessionId: string, leaseId: string): Promise<SettingsLease>;
   releaseTemporary(sessionId: string, leaseId: string): Promise<void>;
 }
@@ -84,11 +96,22 @@ export function settingsAdapter(
   session: string,
   isCurrent: () => boolean,
 ): SettingsHostAdapter {
-  const request = (action: SettingsAction, sessionId = session) => {
+  let readingLeaseStatus = false;
+  let leaseStatusRevision = 0;
+  const request = async (action: SettingsAction, sessionId = session) => {
     if (!isCurrent() || sessionId !== session) {
-      return Promise.reject(new Error("Settings session retired"));
+      throw new Error("Settings session retired");
     }
-    return send(session, action);
+    return send(session, action).then(
+      (response) => {
+        if (!isCurrent()) throw new Error("Settings session retired");
+        return response;
+      },
+      (error: unknown) => {
+        if (!isCurrent()) throw new Error("Settings session retired");
+        throw error;
+      },
+    );
   };
   return {
     ...settingsLifecycle,
@@ -130,9 +153,37 @@ export function settingsAdapter(
         await request({ action: "remove_credential", key, expected_revision }),
         "commit",
       ).value,
-    acquireTemporary: async (sessionId, kind) =>
-      result(await request({ action: "acquire", kind }, sessionId), "lease")
-        .value,
+    acquireTemporary: async (sessionId, parameters, acquire_request_id) =>
+      result(
+        await request(
+          { action: "acquire", parameters, acquire_request_id },
+          sessionId,
+        ),
+        "lease",
+      ).value,
+    settingsChoices: async (sessionId, category) =>
+      result(
+        await request({ action: "choices", category }, sessionId),
+        "choices",
+      ).value,
+    readTemporary: async (sessionId, lease_id) => {
+      if (readingLeaseStatus)
+        throw new Error("Lease status read already pending");
+      readingLeaseStatus = true;
+      try {
+        const snapshot = result(
+          await request({ action: "lease_read", lease_id }, sessionId),
+          "lease_status",
+        ).value;
+        if (snapshot.revision < leaseStatusRevision) {
+          throw new Error("Lease status read retired");
+        }
+        leaseStatusRevision = snapshot.revision;
+        return snapshot;
+      } finally {
+        readingLeaseStatus = false;
+      }
+    },
     renewTemporary: async (sessionId, lease_id) =>
       result(await request({ action: "renew", lease_id }, sessionId), "lease")
         .value,

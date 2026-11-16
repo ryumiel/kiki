@@ -4,4 +4,6 @@ export type SettingsSessionCode =
   | "unsupported"
   | "unavailable"
   | "busy"
-  | "cleanup_unconfirmed";
+  | "cleanup_unconfirmed"
+  | "invalid_request"
+  | "stale_revision";

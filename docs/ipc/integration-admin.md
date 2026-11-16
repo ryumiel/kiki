@@ -276,8 +276,24 @@ cross-restart request ledger or distributed coordination is required.
 
 ## Temporary resources and lifecycle
 
-Lease operations are explicit, connection/subscription/instance-bound and subject
-to the profile's renewal, acquisition and cleanup bounds. Runtime admission checks
+Administration v2 requires matched Integration and Frontend builds. Update
+and restart both applications together. A v1 hello is parsed for rejection with
+`version_mismatch` before admission. A v2 client rejects a v1 hello reply.
+Windows transport and backend consumers must repeat their applicable acceptance
+against the v2 boundary in [#526](https://github.com/ryumiel/kiki/issues/526)
+and [#589](https://github.com/ryumiel/kiki/issues/589).
+
+Lease and choices requests are explicit and bound to the connected target,
+instance, connection and subscription. The server captures an internal admission
+and fences the reply, including errors, if it retires before delivery.
+Acquisition and revocation acknowledgments are independent of startup and
+cleanup. Read retained private results with the scoped lease read, using the
+existing profile refresh interval. Capability discovery remains available when
+native adapters are absent. An absent or foreign lease ID returns the same
+sanitized `unavailable` result.
+
+Lease calls are subject to the profile's renewal, acquisition and cleanup
+bounds. Runtime admission checks
 conflicting normal flight/native media and returns busy rather than suspending it.
 Dismissal/hide, cancel, disconnect, expiry or Quit revokes the lease. Cleanup
 releases only leased resources; unconfirmed cleanup quarantines them. Applied VR

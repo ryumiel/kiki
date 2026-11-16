@@ -492,6 +492,8 @@ impl AdminOwner for ProductOwner {
             "credential_status",
             "credential_replace",
             "credential_remove",
+            "settings_choices",
+            "lease_read",
             "lease_acquire",
             "lease_renew",
             "lease_release",
@@ -541,18 +543,48 @@ impl AdminOwner for ProductOwner {
                     .map_err(|_| AdminError::InvalidFrame)
             };
             let lease = match request.operation() {
-                "lease_acquire" => {
-                    let kind = serde_json::from_value(request.value()["kind"].clone())
+                "settings_choices" => {
+                    let category = serde_json::from_value(request.value()["category"].clone())
                         .map_err(|_| AdminError::InvalidFrame)?;
-                    self.settings.acquire(scope, kind).await
+                    let choices = self
+                        .settings
+                        .choices(&scope, category)
+                        .map_err(lease_error)?;
+                    return Ok(reply("settings_choices_reply", json!(choices)));
+                }
+                "lease_read" => {
+                    let id = if request.value()["lease_id"].is_null() {
+                        None
+                    } else {
+                        Some(lease_id()?)
+                    };
+                    let status = self
+                        .settings
+                        .lease_status(&scope, id)
+                        .map_err(lease_error)?;
+                    return Ok(reply("lease_status_reply", json!(status)));
+                }
+                "lease_acquire" => {
+                    let parameters = serde_json::from_value(json!({
+                        "kind": request.value()["kind"],
+                        "parameters": request.value()["parameters"],
+                    }))
+                    .map_err(|_| AdminError::InvalidFrame)?;
+                    let acquire_request_id =
+                        string(request.value(), "acquire_request_id")?.to_owned();
+                    self.settings
+                        .acquire_for_session(scope, parameters, acquire_request_id)
+                        .await
                 }
                 "lease_renew" => self.settings.renew(&scope, lease_id()?),
                 "lease_release" => {
                     self.settings
                         .release(&scope, lease_id()?)
-                        .await
                         .map_err(lease_error)?;
-                    return Ok(reply("ack", json!({"operation":"lease_release"})));
+                    return Ok(reply(
+                        "lease_release_ack",
+                        json!({"lease_id":request.value()["lease_id"]}),
+                    ));
                 }
                 _ => return Err(AdminError::Rejected("unsupported".into())),
             }
@@ -688,7 +720,9 @@ fn lease_error(code: SettingsSessionCode) -> AdminError {
             SettingsSessionCode::Unsupported => "unsupported",
             SettingsSessionCode::Unavailable => "unavailable",
             SettingsSessionCode::Busy => "busy",
-            SettingsSessionCode::CleanupUnconfirmed => "apply_failed",
+            SettingsSessionCode::CleanupUnconfirmed => "cleanup_unconfirmed",
+            SettingsSessionCode::InvalidRequest => "invalid_request",
+            SettingsSessionCode::StaleRevision => "stale_revision",
         }
         .into(),
     )
