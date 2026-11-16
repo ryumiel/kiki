@@ -12,11 +12,12 @@ holds no socket or media authority. End, mode change and quit signal local
 media revocation before remote cleanup; the worker retains bounded shutdown
 ownership and reports cleanup failures through recovery state.
 
-The local-runtime branch resolves one `NetworkConfig` and retains the
-configuration owner during Tauri setup. `DesktopApplication::start` schedules
-runtime acquisition on Tokio and passes the desktop UX and event adapters to
-the shared lifecycle. The blocking acquisition worker builds the Runtime wiring
-and returns the startup outcome to the lifecycle owner.
+During Tauri setup, product Integration uses `IntegrationHost::start` to
+pass the Desktop UX and event adapters to the shared lifecycle. The guarded
+configuration owner supplies network settings for each attempt. The
+compatibility `DesktopApplication::start` entry point takes a caller-resolved
+`NetworkConfig`. Both paths schedule runtime acquisition on Tokio and return
+the startup outcome to the lifecycle owner.
 
 Tauri flight commands borrow the current ready generation through
 `RuntimeState`. Configuration commands use the retained configuration owner
@@ -225,9 +226,11 @@ if should_connect {
 3. Runtime joins capture and output cleanup, including a device replacement
    already in progress. Speech, Rio, and the Windows VR worker and its
    forwarding tasks retire concurrently with audio.
-4. Desktop waits five seconds before logging that cleanup is still pending.
-   The owned operation continues and exits only after the required results
-   confirm completion. An unconfirmed result is logged and keeps the app open.
+4. Desktop waits up to five seconds on the original runtime Quit request.
+   If the bounded wait returns incomplete, Desktop logs the result and can
+   continue observing the same request. Desktop exits after both runtime and
+   administration retirement are confirmed. An unconfirmed final result keeps
+   the app open.
    On Windows, the tray tooltip and window title also report pending or failed
    shutdown. Show still opens the existing window during cleanup.
 

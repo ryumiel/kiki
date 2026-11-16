@@ -106,8 +106,6 @@ pub(crate) fn start_application(
     host: &kiki_runtime::application::integration::IntegrationHost,
 ) -> Result<Arc<DesktopApplication>, kiki_runtime::IntegrationAdminError> {
     host.start(
-        // Product Integration derives network settings from its guarded owner.
-        Default::default(),
         Arc::new(crate::ux_events::TauriEventSink(app.clone())),
         Arc::new(TauriEventBus(app.clone())),
     )

@@ -11,6 +11,9 @@ This crate exists so `kiki-desktop` and `kiki-headless` can share one runtime la
 - `runtime::CoreRuntime` and `runtime::CoreRuntimeConfig` — core orchestration, DCS task scheduling, and transport startup.
 - `runtime::RuntimeHandles` — task handles and shared state returned when the runtime starts.
 - `wiring::RuntimeWiring` — Tauri-free subsystem construction shared by desktop and headless.
+- `application::integration::IntegrationHost::start` — guarded Integration
+  startup with Desktop event adapters. See [staged startup](architecture.md#1-staged-startup-via-runtimewiring)
+  for how startup and restart obtain network settings.
 - `application::HeadlessApplication` — normal headless startup, readiness, and aggregate retirement.
 - `RuntimeWiring::desktop_audio_lifecycle` — Desktop capture and output admission,
   serialized output replacement, and a shared confirmed retirement result.
@@ -32,14 +35,16 @@ and CLI runtime use the same custody. Native settings commands access the active
 owner rather than constructing one on observation. Explicit offline tools acquire
 the same root lock without starting DCS; contention never falls back to direct
 writes. Domain validation and revision admission precede atomic replacement;
-application is fenced separately after commit. `observe()` registers a bounded
-change receiver and application-state snapshot under owner serialization; source
-incarnation/revision fence callbacks, and lag requires a fresh observation.
+admission remains held through live application and outcome publication. The
+handler read guard fences live application against retirement. `observe()`
+registers a bounded change receiver and application-state snapshot under owner
+serialization; source incarnation/revision fence callbacks, and lag requires a
+fresh observation.
 Settings/PTT/env helpers are not
 alternative production mutation APIs.
 
 Automatic PTT context activation reobserves the resource inside owner admission
-and shares commit application ordering; a detached load never overwrites a newer
+and shares admission with editor commits. A detached load never overwrites a newer
 applied revision. A persisted aircraft document must commit before activation.
 For temporary startup bindings after a seed failure, see the
 [settings behavior specification](../../docs/specs/application-roles-and-lifecycle.md#settings-implementation-and-recovery).
