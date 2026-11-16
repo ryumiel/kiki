@@ -58,17 +58,17 @@ validation checks the JSON shapes. The Runtime adapter tests check framing,
 custody, authentication and deadlines with local peers. See
 [Frontend activation](../docs/specs/application-roles-and-lifecycle.md#app-01--explicit-roles-and-activation).
 
-[`integration-admin.schema.json`](integration-admin.schema.json) owns the intended
-v1 administration envelope, including conditionally required aircraft `resource_key`; [`integration-admin-profile.json`](integration-admin-profile.json)
-owns transport selection, version and finite operational budgets. This is an
-approved baseline, not an implemented endpoint. Domain resource payloads remain
-subject to their existing typed owners; the schema owns envelopes only. There
-is no administration TypeScript mirror until its implementation supplies a
-consumer; do not hand-maintain one. Definition checks in
-`rio/scripts/validate-integration-admin-contract.cjs` run through the existing
-`validate:contracts` command and compile both directions with positive/negative
-admission cases. Actual peer, authorization, state ordering and platform security
-proof remain with implementing owners. See [local administration](../docs/ipc/integration-admin.md).
+[`integration-admin.schema.json`](integration-admin.schema.json) owns the
+administration v2 wire envelopes for matched Integration and Frontend peers,
+including the scoped settings lease and discovery routes.
+[`integration-admin-profile.json`](integration-admin-profile.json) owns the
+protocol version, transport selection, and finite operational budgets. The
+macOS products use the private local endpoint. Existing domain owners validate
+their typed payloads. Desktop settings commands use separate Rust-owned types
+and their generated TypeScript bindings. The existing
+`validate:contracts` command checks both directions of the wire schema.
+Implementing owners qualify actual peers, admission, ordering, and platform
+security. See [local administration](../docs/ipc/integration-admin.md).
 
 [`context.schema.json`](context.schema.json) owns version-1 observed mission
 lifecycle, mission/player Binding, atomic snapshot, context-event and shared

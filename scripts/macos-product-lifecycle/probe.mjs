@@ -191,6 +191,15 @@ const steps = {
       "unavailable",
     );
   },
+  async shutdownFailure() {
+    const deadline = performance.now() + 5000;
+    do {
+      const title = await invoke("plugin:window|title", { label: "main" });
+      if (title === "Kiki — Shutdown failed") return;
+      await pause();
+    } while (performance.now() < deadline);
+    throw new Error("Failed retirement did not appear in the window title");
+  },
   async reopen() {
     await open();
     check(

@@ -231,8 +231,9 @@ if should_connect {
    continue observing the same request. Desktop exits after both runtime and
    administration retirement are confirmed. An unconfirmed final result keeps
    the app open.
-   On Windows, the tray tooltip and window title also report pending or failed
-   shutdown. Show still opens the existing window during cleanup.
+   On Windows, the tray tooltip and window title report pending or failed
+   shutdown. On macOS, the main window shows the shutdown status if retirement
+   is incomplete or fails. Show still opens the existing window during cleanup.
 
 ## Performance Considerations
 

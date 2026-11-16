@@ -687,8 +687,9 @@ fn retire_frontend_for_exit<T>(
     None
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn show_shutdown_status(app: &AppHandle, message: &str) {
+    #[cfg(windows)]
     if let Some(tray) = app.tray_by_id("tray") {
         if let Err(error) = tray.set_tooltip(Some(message)) {
             log::warn!("[shutdown] Failed to update tray status: {error}");
@@ -699,6 +700,8 @@ fn show_shutdown_status(app: &AppHandle, message: &str) {
             log::warn!("[shutdown] Failed to update window status: {error}");
         }
     }
+    #[cfg(target_os = "macos")]
+    commands::process::show_window(app.clone());
 }
 
 fn main() -> std::process::ExitCode {
@@ -1140,7 +1143,7 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
                 || !matches!(bounded_administration, Ok(true))
             {
                 log::warn!("[shutdown] Desktop retirement unconfirmed");
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 show_shutdown_status(&app, "Kiki — Shutdown incomplete");
             }
 
@@ -1166,7 +1169,7 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
                 app.exit(code.unwrap_or(0));
             } else {
                 log::error!("[shutdown] Desktop retirement failed");
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 show_shutdown_status(&app, "Kiki — Shutdown failed");
             }
         });

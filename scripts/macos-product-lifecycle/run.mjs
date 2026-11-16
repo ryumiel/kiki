@@ -9,6 +9,7 @@ import {
   openSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -194,13 +195,17 @@ async function step(mode, name, child, port) {
   commands.delete(mode);
 }
 
-async function quit(child, cleaningUp = false) {
+function requestQuit(child) {
   const result = spawnSync(
     join(diagnostics, "app-terminate"),
     [String(child.process.pid), child.binary],
     { encoding: "utf8", timeout: 8000 },
   );
   assert.equal(result.status, 0, result.stderr || String(result.error));
+}
+
+async function quit(child, cleaningUp = false) {
+  requestQuit(child);
   await until("normal AppKit exit", () => child.exit, undefined, cleaningUp);
   assert.deepEqual(child.exit, { code: 0, signal: null });
 }
@@ -389,6 +394,42 @@ try {
   }
   console.log(
     JSON.stringify({ event: "pass", scenario: "two-product-lifecycle" }),
+  );
+
+  const failedRetirement = launch(
+    "kiki-integration",
+    shared,
+    "integration-failed-retirement",
+  );
+  await receipt(integration, "bootstrap", failedRetirement);
+  await until("owned endpoint", () => existsSync(socket), failedRetirement);
+  renameSync(socket, socket + ".saved");
+  const replacement = "test-owned replacement";
+  writeFileSync(socket, replacement, { mode: 0o600, flag: "wx" });
+  requestQuit(failedRetirement);
+  await until(
+    "failed retirement",
+    () =>
+      readFileSync(failedRetirement.log, "utf8").includes(
+        "Desktop retirement failed",
+      ),
+    failedRetirement,
+  );
+  await step(integration, "shutdownFailure", failedRetirement);
+  assert.equal(
+    failedRetirement.exit,
+    undefined,
+    "Unconfirmed Quit exited the product",
+  );
+  assert.equal(
+    readFileSync(socket, "utf8"),
+    replacement,
+    "Quit removed the replacement endpoint",
+  );
+  failedRetirement.process.kill("SIGKILL");
+  await failedRetirement.finished;
+  console.log(
+    JSON.stringify({ event: "pass", scenario: "failed-endpoint-retirement" }),
   );
 } finally {
   for (const child of children.reverse()) {

@@ -224,6 +224,24 @@ function validateIntegrationAdminContract() {
   };
   assert(server(credential), JSON.stringify(server.errors));
   assert(!server({ ...credential, value: "must-not-be-returned" }));
+  assert(!server({ ...changed, selection: { id: "i", generation: "g" } }));
+  assert(
+    !server({
+      ...changed,
+      lease_status: {
+        lease_id: "lease",
+        acquire_request_id: "private-acquire",
+        kind: "capture_test",
+        state: "running",
+        outcome: "pending",
+        reason: null,
+        cleanup: "not_started",
+        remaining_ms: 1000,
+        maximum_remaining_ms: 1000,
+        result: { rms: 0.25, peak: 0.5 },
+      },
+    }),
+  );
   for (const sample of [hello, ready, update, changed, history, credential]) {
     assert(
       Buffer.byteLength(JSON.stringify(sample), "utf8") + 1 <=
