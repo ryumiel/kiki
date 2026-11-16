@@ -31,6 +31,37 @@ impl Completion {
     }
 }
 
+trait AttachmentStream: Send + 'static {
+    type Reader: tokio::io::AsyncRead + Unpin + Send + 'static;
+    type Writer: tokio::io::AsyncWrite + Unpin + Send + 'static;
+    fn completion(&self) -> Completion;
+    fn split(self) -> (Self::Reader, Self::Writer);
+}
+#[cfg(target_os = "macos")]
+impl AttachmentStream for tokio::net::UnixStream {
+    type Reader = tokio::net::unix::OwnedReadHalf;
+    type Writer = tokio::net::unix::OwnedWriteHalf;
+    fn completion(&self) -> Completion {
+        Completion::default()
+    }
+    fn split(self) -> (Self::Reader, Self::Writer) {
+        self.into_split()
+    }
+}
+#[cfg(all(windows, test))]
+impl AttachmentStream for super::endpoint::FencedStream {
+    type Reader = tokio::io::ReadHalf<Self>;
+    type Writer = tokio::io::WriteHalf<Self>;
+    fn completion(&self) -> Completion {
+        Completion {
+            graceful: self.graceful(),
+        }
+    }
+    fn split(self) -> (Self::Reader, Self::Writer) {
+        tokio::io::split(self)
+    }
+}
+
 /// Domain validators and side effects remain in the owning configuration/runtime layer.
 /// Implementations return promptly or admit long work with operation_admitted.
 pub trait AdminOwner: Send + Sync + 'static {
@@ -185,9 +216,6 @@ impl BoundAdminServer {
                         Ok(accepted) => accepted,
                         Err(error) => break Err(error),
                     };
-                    let completion = Completion::default();
-                    #[cfg(all(windows, test))]
-                    let stream = super::endpoint::FencedStream::new(stream, completion.graceful.clone());
                     #[cfg(all(windows, test))]
                     let peer = stream.check_peer();
                     #[cfg(target_os = "macos")]
@@ -203,7 +231,7 @@ impl BoundAdminServer {
                         let readers = readers.clone();
                         attachments.spawn(async move {
                             let _permit = permit;
-                            let result = server.attach(stream, instance, readers, completion).await;
+                            let result = server.attach(stream, instance, readers).await;
                             #[cfg(all(windows, test))]
                             if let Some(outcome) = outcome { let _ = outcome.send(result); }
                             #[cfg(target_os = "macos")]
@@ -231,13 +259,13 @@ impl AdminServer {
         stream: S,
         instance: String,
         readers: Arc<Semaphore>,
-        completion: Completion,
     ) -> Result<(), AdminError>
     where
-        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+        S: AttachmentStream,
     {
         let limits = Limits::default();
-        let (reader, mut writer) = tokio::io::split(stream);
+        let completion = stream.completion();
+        let (reader, mut writer) = stream.split();
         let mut reader = BufReader::new(reader);
         let hello = tokio::time::timeout(
             Duration::from_millis(limits.attachment_timeout_ms),
@@ -798,12 +826,7 @@ mod tests {
         let (client, stream) = UnixStream::pair().unwrap();
         let mut task = tokio::spawn(async move {
             server
-                .attach(
-                    stream,
-                    "instance".into(),
-                    Arc::new(Semaphore::new(1)),
-                    Completion::default(),
-                )
+                .attach(stream, "instance".into(), Arc::new(Semaphore::new(1)))
                 .await
         });
         let (read, mut write) = client.into_split();
@@ -973,12 +996,7 @@ mod tests {
         let (client, stream) = UnixStream::pair().unwrap();
         let mut task = tokio::spawn(async move {
             server
-                .attach(
-                    stream,
-                    "instance".into(),
-                    Arc::new(Semaphore::new(1)),
-                    Completion::default(),
-                )
+                .attach(stream, "instance".into(), Arc::new(Semaphore::new(1)))
                 .await
         });
         let (reader, mut writer) = client.into_split();
@@ -1195,12 +1213,7 @@ mod tests {
             let (client, stream) = UnixStream::pair().unwrap();
             let mut task = tokio::spawn(async move {
                 server
-                    .attach(
-                        stream,
-                        "instance".into(),
-                        Arc::new(Semaphore::new(1)),
-                        Completion::default(),
-                    )
+                    .attach(stream, "instance".into(), Arc::new(Semaphore::new(1)))
                     .await
             });
             let (reader, mut writer) = client.into_split();
@@ -1466,12 +1479,7 @@ mod windows_lease_tests {
         let stream = stream.unwrap();
         let mut task = tokio::spawn(async move {
             server
-                .attach(
-                    stream,
-                    "instance".into(),
-                    Arc::new(Semaphore::new(1)),
-                    Completion::default(),
-                )
+                .attach(stream, "instance".into(), Arc::new(Semaphore::new(1)))
                 .await
         });
         let (read, mut write) = tokio::io::split(client);

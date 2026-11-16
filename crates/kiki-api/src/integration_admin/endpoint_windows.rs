@@ -463,11 +463,14 @@ pub(crate) struct FencedStream {
     graceful: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 impl FencedStream {
-    pub(crate) fn new(
-        stream: NamedPipeServer,
-        graceful: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    ) -> Self {
-        Self { stream, graceful }
+    fn new(stream: NamedPipeServer) -> Self {
+        Self {
+            stream,
+            graceful: Default::default(),
+        }
+    }
+    pub(crate) fn graceful(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        self.graceful.clone()
     }
     pub(crate) fn check_peer(&self) -> Result<(), AdminError> {
         check_peer(&self.stream)
@@ -553,14 +556,15 @@ pub(crate) struct BoundEndpoint {
     listener: Option<NamedPipeServer>,
 }
 impl BoundEndpoint {
-    pub(crate) async fn accept(&mut self) -> Result<NamedPipeServer, AdminError> {
+    pub(crate) async fn accept(&mut self) -> Result<FencedStream, AdminError> {
         self.listener
             .as_ref()
             .ok_or(AdminError::Unavailable)?
             .connect()
             .await?;
-        let next = self.endpoint.create(false)?;
-        self.listener.replace(next).ok_or(AdminError::Unavailable)
+        let stream = FencedStream::new(self.listener.take().ok_or(AdminError::Unavailable)?);
+        self.listener = Some(self.endpoint.create(false)?);
+        Ok(stream)
     }
     pub(crate) async fn retire_confirmed(&mut self) -> Result<(), AdminError> {
         self.listener.take();
@@ -747,7 +751,7 @@ mod tests {
         assert!(endpoint.bind().is_err());
         let task = tokio::spawn(async move {
             let stream = bound.accept().await.unwrap();
-            check_peer(&stream).unwrap();
+            stream.check_peer().unwrap();
             drop(stream);
             bound.retire_confirmed().await.unwrap();
         });
@@ -775,6 +779,12 @@ mod process_tests {
             Arc,
         },
     };
+    struct ScratchRoot(std::path::PathBuf);
+    impl Drop for ScratchRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir(&self.0);
+        }
+    }
     struct ChildGuard(std::process::Child);
     impl Drop for ChildGuard {
         fn drop(&mut self) {
@@ -918,7 +928,7 @@ mod process_tests {
             .unwrap()
             .unwrap();
         rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
-        check_peer(&stream).unwrap();
+        stream.check_peer().unwrap();
         writeln!(child.0.stdin.as_mut().unwrap(), "exit").unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
@@ -931,7 +941,7 @@ mod process_tests {
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
-        assert!(matches!(check_peer(&stream), Err(AdminError::Security)));
+        assert!(matches!(stream.check_peer(), Err(AdminError::Security)));
         drop(stream);
         bound.retire_confirmed().await.unwrap();
         drop(bound);
@@ -955,7 +965,8 @@ mod process_tests {
             super::super::wire::write_frame(&mut write, &json!({"type":"settings_read","request_id":"r","target_id":"target","instance_id":hello["instance_id"],"connection_id":hello["connection_id"],"resource":"runtime_settings"}), &limits, true).await.unwrap();
             super::super::wire::write_frame(&mut write, &json!({"type":"settings_read","request_id":"r2","target_id":"target","instance_id":hello["instance_id"],"connection_id":hello["connection_id"],"resource":"runtime_settings"}), &limits, true).await.unwrap();
             println!("NONREADER_READY"); std::io::stdout().flush().unwrap();
-            let _ = tokio::task::spawn_blocking(|| { let mut line = String::new(); std::io::stdin().read_line(&mut line).unwrap(); }).await;
+            let probe = tokio::task::spawn_blocking(|| { let mut line = String::new(); std::io::stdin().read_line(&mut line).unwrap(); line }).await.unwrap();
+            assert_eq!(probe.trim(), "probe");
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
             loop {
                 // SAFETY: both split halves retain the original client handle. Tokio/Mio may
@@ -997,12 +1008,6 @@ mod process_tests {
         let root = std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap())
             .join(format!(".kiki-pipe-write-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
-        struct ScratchRoot(std::path::PathBuf);
-        impl Drop for ScratchRoot {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir(&self.0);
-            }
-        }
         let _scratch = ScratchRoot(root.clone());
         let (outcome_tx, outcome_rx) = std::sync::mpsc::channel();
         let endpoint = Endpoint::new(&root).unwrap().observe_attachment(outcome_tx);
@@ -1052,12 +1057,12 @@ mod process_tests {
                 rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap(),
                 "ready"
             );
-            writeln!(child.0.stdin.as_mut().unwrap(), "probe").unwrap();
             // This observer is consumed by the first accepted fixture attachment only.
             assert!(matches!(
                 outcome_rx.recv_timeout(std::time::Duration::from_secs(15)),
                 Ok(Err(AdminError::Timeout))
             ));
+            writeln!(child.0.stdin.as_mut().unwrap(), "probe").unwrap();
             assert_eq!(
                 rx.recv_timeout(std::time::Duration::from_secs(18))
                     .expect("original peer did not disconnect before shutdown"),
@@ -1093,22 +1098,23 @@ mod process_tests {
             task.abort();
             let _ = task.await;
         }
-        if let Some(mut child) = child {
-            let _ = child.0.kill();
-            let _ = child.0.wait();
-        }
+        drop(child);
         drop(endpoint);
         let cleanup = std::fs::remove_dir(&root);
-        cleanup.expect("remove timeout fixture root after cleanup");
         if let Err(panic) = result {
+            if let Err(error) = cleanup {
+                eprintln!("timeout fixture cleanup failed: {error}");
+            }
             std::panic::resume_unwind(panic);
         }
+        cleanup.expect("remove timeout fixture root after cleanup");
     }
     #[tokio::test]
     async fn native_process_matched_v2_and_access_flags() {
         let path = std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap())
             .join(format!(".kiki-pipe-peer-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&path).unwrap();
+        let _scratch = ScratchRoot(path.clone());
         let endpoint = Endpoint::new(&path).unwrap();
         let mut child = ChildGuard(
             Command::new(std::env::current_exe().unwrap())
