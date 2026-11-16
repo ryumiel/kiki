@@ -14,25 +14,19 @@ use tokio::{
 };
 use uuid::Uuid;
 
-#[cfg(target_os = "macos")]
 use super::wire::write_frame;
 
-#[cfg(all(windows, test))]
-tokio::task_local! { static ATTACHMENT_LOCAL_FAILURE: Arc<std::sync::atomic::AtomicBool>; }
-
-#[cfg(all(windows, test))]
-async fn write_frame<W: tokio::io::AsyncWrite + Unpin>(
-    writer: &mut W,
-    value: &Value,
-    limits: &Limits,
-    client: bool,
-) -> Result<(), AdminError> {
-    let result = super::wire::write_frame(writer, value, limits, client).await;
-    if matches!(result, Err(AdminError::Timeout)) {
-        let _ = ATTACHMENT_LOCAL_FAILURE
-            .try_with(|flag| flag.store(true, std::sync::atomic::Ordering::SeqCst));
+#[derive(Clone, Default)]
+struct Completion {
+    #[cfg(all(windows, test))]
+    graceful: Arc<std::sync::atomic::AtomicBool>,
+}
+impl Completion {
+    fn mark_graceful(&self) {
+        #[cfg(all(windows, test))]
+        self.graceful
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
-    result
 }
 
 /// Domain validators and side effects remain in the owning configuration/runtime layer.
@@ -176,8 +170,6 @@ impl BoundAdminServer {
         // This is a host resource guard, not a new negotiated protocol setting.
         let permits = Arc::new(Semaphore::new(8));
         let mut attachments = JoinSet::new();
-        #[cfg(all(windows, test))]
-        let retiring = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let readers = Arc::new(Semaphore::new(8));
         let result = loop {
             if *shutdown.borrow() {
@@ -195,19 +187,15 @@ impl BoundAdminServer {
                         continue;
                     }
                     if let Ok(permit) = permits.clone().try_acquire_owned() {
+                        let completion = Completion::default();
                         #[cfg(all(windows, test))]
-                        let local_failure = Arc::new(std::sync::atomic::AtomicBool::new(false));
-                        #[cfg(all(windows, test))]
-                        let stream = super::endpoint::FencedStream::new(stream, retiring.clone(), local_failure.clone(), &server.endpoint);
+                        let stream = super::endpoint::FencedStream::new(stream, completion.graceful.clone());
                         let server = server.clone();
                         let instance = instance.clone();
                         let readers = readers.clone();
                         attachments.spawn(async move {
                             let _permit = permit;
-                            #[cfg(all(windows, test))]
-                            let _ = ATTACHMENT_LOCAL_FAILURE.scope(local_failure, server.attach(stream, instance, readers)).await;
-                            #[cfg(target_os = "macos")]
-                            let _ = server.attach(stream, instance, readers).await;
+                            let _ = server.attach(stream, instance, readers, completion).await;
                         });
                     }
                 }
@@ -215,8 +203,6 @@ impl BoundAdminServer {
             }
         };
         fence();
-        #[cfg(all(windows, test))]
-        retiring.store(true, std::sync::atomic::Ordering::SeqCst);
         attachments.abort_all();
         while attachments.join_next().await.is_some() {}
         let _readers = readers
@@ -233,6 +219,7 @@ impl AdminServer {
         stream: S,
         instance: String,
         readers: Arc<Semaphore>,
+        completion: Completion,
     ) -> Result<(), AdminError>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -262,6 +249,7 @@ impl AdminServer {
         };
         if let Some(code) = code {
             write_frame(&mut writer,&json!({"type":"error","request_id":hello["request_id"],"code":code,"message":"attachment rejected","target_id":null,"instance_id":null,"connection_id":null}),&limits,false).await?;
+            completion.mark_graceful();
             return Err(AdminError::Rejected(code.into()));
         }
         let connection = uuid::Uuid::new_v4().to_string();
@@ -292,16 +280,7 @@ impl AdminServer {
         loop {
             tokio::select! {
                 frame=reading.next()=>{
-                    let value = match frame {
-                        Ok(value) => value,
-                        Err(error) => {
-                            #[cfg(all(windows, test))]
-                            if matches!(error, AdminError::InvalidFrame | AdminError::Overflow) {
-                                let _ = ATTACHMENT_LOCAL_FAILURE.try_with(|flag| flag.store(true, std::sync::atomic::Ordering::SeqCst));
-                            }
-                            return Err(error);
-                        }
-                    };
+                    let value = frame?;
                     let request = Request::new(value)?;
                     let v = request.value();
                     let id = v["request_id"]
@@ -319,6 +298,7 @@ impl AdminServer {
                             false,
                         )
                         .await?;
+                        completion.mark_graceful();
                         return Err(AdminError::Unavailable);
                     }
                     if ids.contains(&id) {
@@ -799,7 +779,12 @@ mod tests {
         let (client, stream) = UnixStream::pair().unwrap();
         let mut task = tokio::spawn(async move {
             server
-                .attach(stream, "instance".into(), Arc::new(Semaphore::new(1)))
+                .attach(
+                    stream,
+                    "instance".into(),
+                    Arc::new(Semaphore::new(1)),
+                    Completion::default(),
+                )
                 .await
         });
         let (read, mut write) = client.into_split();
@@ -969,7 +954,12 @@ mod tests {
         let (client, stream) = UnixStream::pair().unwrap();
         let mut task = tokio::spawn(async move {
             server
-                .attach(stream, "instance".into(), Arc::new(Semaphore::new(1)))
+                .attach(
+                    stream,
+                    "instance".into(),
+                    Arc::new(Semaphore::new(1)),
+                    Completion::default(),
+                )
                 .await
         });
         let (reader, mut writer) = client.into_split();
@@ -1186,7 +1176,12 @@ mod tests {
             let (client, stream) = UnixStream::pair().unwrap();
             let mut task = tokio::spawn(async move {
                 server
-                    .attach(stream, "instance".into(), Arc::new(Semaphore::new(1)))
+                    .attach(
+                        stream,
+                        "instance".into(),
+                        Arc::new(Semaphore::new(1)),
+                        Completion::default(),
+                    )
                     .await
             });
             let (reader, mut writer) = client.into_split();
@@ -1484,7 +1479,12 @@ mod windows_lease_tests {
         let stream = stream.unwrap();
         let mut task = tokio::spawn(async move {
             server
-                .attach(stream, "instance".into(), Arc::new(Semaphore::new(1)))
+                .attach(
+                    stream,
+                    "instance".into(),
+                    Arc::new(Semaphore::new(1)),
+                    Completion::default(),
+                )
                 .await
         });
         let (read, mut write) = tokio::io::split(client);

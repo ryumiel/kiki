@@ -25,3 +25,14 @@ pub use wire::{AdminError, DomainReply, Limits, Request};
 pub fn supported_host() -> bool {
     cfg!(target_os = "macos")
 }
+
+#[cfg(any(target_os = "macos", all(windows, test)))]
+fn credential_matches(expected: &str, actual: &str) -> bool {
+    let a = expected.as_bytes();
+    let b = actual.as_bytes();
+    let mut difference = a.len() ^ b.len();
+    for i in 0..2048 {
+        difference |= usize::from(a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0));
+    }
+    difference == 0
+}
