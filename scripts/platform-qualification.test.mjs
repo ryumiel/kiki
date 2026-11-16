@@ -483,9 +483,12 @@ test("Windows receipt CLI requires archived controls and prebuild diagnostics", 
     format: "kiki-native-process-evidence/v1",
     cleanup: "completed",
   };
-  json(join(root, "desktop/test-results/results.json"), {
-    stats: { expected: 55, unexpected: 0, flaky: 0, skipped: 0 },
-  });
+  const scenarioCount = JSON.parse(
+    readFileSync(
+      new URL("../desktop/e2e/scenarios.json", import.meta.url),
+      "utf8",
+    ),
+  ).scenarios.length;
   json(
     join(root, "desktop/test-results/native-process-evidence-final.json"),
     cleanup,
@@ -516,7 +519,8 @@ test("Windows receipt CLI requires archived controls and prebuild diagnostics", 
     const evidence = windowsControls(checkout);
     json(join(root, "desktop/test-results/results.json"), {
       stats: {
-        expected: fault === "wrong-positive-count" ? 54 : 55,
+        expected:
+          fault === "wrong-positive-count" ? scenarioCount - 1 : scenarioCount,
         unexpected: 0,
         flaky: 0,
         skipped: 0,
@@ -576,7 +580,12 @@ test("Windows receipt CLI requires archived controls and prebuild diagnostics", 
         env,
         stdio: "pipe",
       });
-    if (fault !== "none") assert.throws(invoke);
+    if (fault === "wrong-positive-count")
+      assert.throws(
+        invoke,
+        /Final native suite differs from fixed scenario inventory/,
+      );
+    else if (fault !== "none") assert.throws(invoke);
     else {
       invoke();
       const receipt = JSON.parse(
