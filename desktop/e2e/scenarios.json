@@ -323,7 +323,7 @@
     },
     {
       "file": "settings-config.spec.ts",
-      "title": "should load config panel with all keys visible",
+      "title": "renders resource sections and separates saved from applied",
       "classification": "mixed",
       "execution_owner": "windows-native",
       "fixture_owner": "desktop/e2e/global-setup.ts",
@@ -334,7 +334,7 @@
     },
     {
       "file": "settings-config.spec.ts",
-      "title": "should display category headers",
+      "title": "saves a restart-required preference and restores its original value",
       "classification": "mixed",
       "execution_owner": "windows-native",
       "fixture_owner": "desktop/e2e/global-setup.ts",
@@ -345,7 +345,7 @@
     },
     {
       "file": "settings-config.spec.ts",
-      "title": "should edit non-secret key and save changes",
+      "title": "reload discards an unsaved draft without persisting it",
       "classification": "mixed",
       "execution_owner": "windows-native",
       "fixture_owner": "desktop/e2e/global-setup.ts",
@@ -356,84 +356,7 @@
     },
     {
       "file": "settings-config.spec.ts",
-      "title": "should cancel edit and preserve original value",
-      "classification": "mixed",
-      "execution_owner": "windows-native",
-      "fixture_owner": "desktop/e2e/global-setup.ts",
-      "fixture": "native registry/config persistence",
-      "browser_qualification": false,
-      "advisory_followup": "isolate config and restore exact original values in failure-safe teardown; split presentation from persistence",
-      "exclusion": null
-    },
-    {
-      "file": "settings-config.spec.ts",
-      "title": "should mask secret keys and not display full values",
-      "classification": "mixed",
-      "execution_owner": "windows-native",
-      "fixture_owner": "desktop/e2e/global-setup.ts",
-      "fixture": "native registry/config persistence",
-      "browser_qualification": false,
-      "advisory_followup": "isolate config and restore exact original values in failure-safe teardown; split presentation from persistence",
-      "exclusion": null
-    },
-    {
-      "file": "settings-config.spec.ts",
-      "title": "should handle boolean key editing with dropdown",
-      "classification": "mixed",
-      "execution_owner": "windows-native",
-      "fixture_owner": "desktop/e2e/global-setup.ts",
-      "fixture": "native registry/config persistence",
-      "browser_qualification": false,
-      "advisory_followup": "isolate config and restore exact original values in failure-safe teardown; split presentation from persistence",
-      "exclusion": null
-    },
-    {
-      "file": "settings-config.spec.ts",
-      "title": "should display instruction text",
-      "classification": "mixed",
-      "execution_owner": "windows-native",
-      "fixture_owner": "desktop/e2e/global-setup.ts",
-      "fixture": "native registry/config persistence",
-      "browser_qualification": false,
-      "advisory_followup": "isolate config and restore exact original values in failure-safe teardown; split presentation from persistence",
-      "exclusion": null
-    },
-    {
-      "file": "settings-config.spec.ts",
-      "title": "should display default values for env keys with known defaults",
-      "classification": "mixed",
-      "execution_owner": "windows-native",
-      "fixture_owner": "desktop/e2e/global-setup.ts",
-      "fixture": "native registry/config persistence",
-      "browser_qualification": false,
-      "advisory_followup": "isolate config and restore exact original values in failure-safe teardown; split presentation from persistence",
-      "exclusion": null
-    },
-    {
-      "file": "settings-config.spec.ts",
-      "title": "should still show \"not set\" for env keys without defaults",
-      "classification": "mixed",
-      "execution_owner": "windows-native",
-      "fixture_owner": "desktop/e2e/global-setup.ts",
-      "fixture": "native registry/config persistence",
-      "browser_qualification": false,
-      "advisory_followup": "isolate config and restore exact original values in failure-safe teardown; split presentation from persistence",
-      "exclusion": null
-    },
-    {
-      "file": "settings-config.spec.ts",
-      "title": "should display voice dropdown for xai.voice key",
-      "classification": "mixed",
-      "execution_owner": "windows-native",
-      "fixture_owner": "desktop/e2e/global-setup.ts",
-      "fixture": "native registry/config persistence",
-      "browser_qualification": false,
-      "advisory_followup": "isolate config and restore exact original values in failure-safe teardown; split presentation from persistence",
-      "exclusion": null
-    },
-    {
-      "file": "settings-config.spec.ts",
-      "title": "should display DCS path rows with auto-detect button",
+      "title": "never displays a credential value or acquires temporary flight resources",
       "classification": "mixed",
       "execution_owner": "windows-native",
       "fixture_owner": "desktop/e2e/global-setup.ts",

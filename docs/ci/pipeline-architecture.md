@@ -550,9 +550,15 @@ runner registration, required-check setting or trust isolation is changed here.
 ### Browser and native desktop qualification
 
 The [browser workflow](../../.github/workflows/desktop-browser.yml) runs a
-bounded advisory presentation subset on Linux. Its
-[configuration](../../desktop/e2e/browser.config.ts) selects the same scenario
-files as native qualification, supplies an explicit disconnected command
+bounded advisory presentation subset on GitHub-hosted Ubuntu 24.04 x64. The
+explicit runner label keeps the image within the locked Playwright version's
+supported platforms. The workflow retains Chromium installation output in
+`test-results/setup/chromium-install.log` inside the Desktop workspace, outside
+the output directories Playwright clears before running tests. Use this log
+to diagnose setup failures and `test-results/browser-run.log` for scenario
+execution. The
+[browser configuration](../../desktop/e2e/browser.config.ts) selects the same
+scenario files as native qualification, supplies an explicit disconnected command
 fixture, owns Vite and fresh browser contexts, and rejects ambient endpoint
 reuse. The [inventory guard](../../scripts/check-desktop-e2e-inventory.mjs)
 compares every native-discovered scenario with its accountable fixture/platform
