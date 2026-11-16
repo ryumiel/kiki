@@ -496,8 +496,8 @@ pub struct ConfigurationOwner {
     incarnation: Uuid,
     changes: tokio::sync::broadcast::Sender<ConfigurationProjection>,
     state: Mutex<OwnerState>,
+    // Serializes configuration mutations, live application, and outcome publication.
     admission: Mutex<()>,
-    application_order: Mutex<()>,
     handler: RwLock<Option<Arc<ApplicationHandler>>>,
     #[cfg(test)]
     fail_next_commit: std::sync::atomic::AtomicBool,
@@ -571,7 +571,6 @@ impl ConfigurationOwner {
             changes: tokio::sync::broadcast::channel(64).0,
             state: Mutex::new(OwnerState::default()),
             admission: Mutex::new(()),
-            application_order: Mutex::new(()),
             handler: RwLock::new(None),
             #[cfg(test)]
             fail_next_commit: std::sync::atomic::AtomicBool::new(false),
@@ -1151,7 +1150,6 @@ impl ConfigurationOwner {
                     })
                 {
                     // Keep temporary bindings outside the persisted aircraft projection.
-                    let _application_order = self.application_order.lock();
                     let handler = self.handler.read();
                     let application = handler
                         .as_ref()
@@ -1246,7 +1244,6 @@ impl ConfigurationOwner {
         }
         drop(state);
 
-        let _application_order = self.application_order.lock();
         // Retirement clears the handler under its write lock.
         let handler = self.handler.read();
         if handler.is_some() {
@@ -1255,7 +1252,7 @@ impl ConfigurationOwner {
             } else {
                 "committed"
             };
-            self.apply_snapshot_ordered(
+            self.apply_snapshot_admitted(
                 &ConfigurationUpdate {
                     resource,
                     expected_revision: snapshot.revision.clone(),
@@ -1270,6 +1267,7 @@ impl ConfigurationOwner {
         Ok(())
     }
 
+    /// The caller holds admission through application and outcome publication.
     fn apply_snapshot(
         &self,
         update: &ConfigurationUpdate,
@@ -1278,15 +1276,15 @@ impl ConfigurationOwner {
         status: &str,
         startup_apply: Option<&ApplicationHandler>,
     ) -> ConfigurationCommit {
-        let _application_order = self.application_order.lock();
         let handler = self.handler.read();
         let apply = handler
             .as_deref()
             .map(|handler| startup_apply.unwrap_or(handler));
-        self.apply_snapshot_ordered(update, revision, changed, status, apply)
+        self.apply_snapshot_admitted(update, revision, changed, status, apply)
     }
 
-    fn apply_snapshot_ordered(
+    /// The caller holds admission and the handler read guard.
+    fn apply_snapshot_admitted(
         &self,
         update: &ConfigurationUpdate,
         revision: String,
@@ -1373,7 +1371,7 @@ impl ConfigurationOwner {
         result
     }
     /// A shortcut reads and changes one field within the same owner transaction.
-    /// The outer gate serializes shortcuts with full-document editor commits.
+    /// Admission serializes shortcuts with full-document editor commits.
     pub fn change_settings(
         &self,
         change: impl FnOnce(&mut Settings) -> Result<(), crate::SettingsError>,
