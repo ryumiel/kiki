@@ -567,6 +567,7 @@ struct State {
     operations: HashMap<Uuid, Operation>,
     retired: VecDeque<Uuid>,
     revision: u64,
+    runtime_retirement: Uuid,
     stopped: bool,
     application: Weak<super::DesktopApplication>,
 }
@@ -900,6 +901,7 @@ impl SettingsSessionOwner {
 
     pub(super) fn retire_runtime<R>(&self, retire: impl FnOnce() -> R) -> R {
         let mut state = self.state.lock();
+        state.runtime_retirement = Uuid::new_v4();
         state.fence(LeaseReason::RuntimeRetired, |_| true);
         retire()
     }
@@ -918,7 +920,7 @@ impl SettingsSessionOwner {
             .vr_admission
             .try_lock()
             .map_err(|_| SettingsSessionCode::Busy)?;
-        let previous = {
+        let (runtime_retirement, previous) = {
             let mut state = self.state.lock();
             Self::validate_acquisition(&state, &scope, &parameters, &acquire_request_id)?;
             let adapter = self
@@ -931,7 +933,7 @@ impl SettingsSessionOwner {
                 operation.kind == TemporarySettingsKind::VrPreview
                     && *operation.cleanup.borrow() != Some(Ok(()))
             });
-            if let Some(previous) = active {
+            let previous = if let Some(previous) = active {
                 if previous.quarantined {
                     return Err(SettingsSessionCode::CleanupUnconfirmed);
                 }
@@ -945,7 +947,8 @@ impl SettingsSessionOwner {
                 Some(cleanup)
             } else {
                 None
-            }
+            };
+            (state.runtime_retirement, previous)
         };
         if let Some(mut cleanup) = previous {
             let budget = Duration::from_millis(self.limits.cleanup_timeout_ms);
@@ -956,7 +959,11 @@ impl SettingsSessionOwner {
                 return Err(SettingsSessionCode::CleanupUnconfirmed);
             }
         }
-        self.acquire(scope, parameters, acquire_request_id)
+        let mut state = self.state.lock();
+        if state.runtime_retirement != runtime_retirement {
+            return Err(SettingsSessionCode::Unavailable);
+        }
+        self.acquire_locked(&mut state, scope, parameters, acquire_request_id)
     }
 
     fn validate_acquisition(
@@ -985,8 +992,22 @@ impl SettingsSessionOwner {
         parameters: TemporarySettingsParameters,
         acquire_request_id: String,
     ) -> Result<SettingsLease, SettingsSessionCode> {
-        let mut state = self.state.lock();
-        Self::validate_acquisition(&state, &scope, &parameters, &acquire_request_id)?;
+        self.acquire_locked(
+            &mut self.state.lock(),
+            scope,
+            parameters,
+            acquire_request_id,
+        )
+    }
+
+    fn acquire_locked(
+        self: &Arc<Self>,
+        state: &mut State,
+        scope: SessionScope,
+        parameters: TemporarySettingsParameters,
+        acquire_request_id: String,
+    ) -> Result<SettingsLease, SettingsSessionCode> {
+        Self::validate_acquisition(state, &scope, &parameters, &acquire_request_id)?;
         let kind = parameters.kind();
         if let Some(operation) = state
             .operations
@@ -1847,6 +1868,47 @@ mod lease_tests {
             owner.lease_status(&scope, Some(previous)).unwrap().leases[0].state,
             LeaseState::Retired
         ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn runtime_retirement_fences_a_parked_vr_replacement() {
+        let probe = Arc::new(Probe {
+            cleanup_gate: Some(Notify::new()),
+            ..Probe::default()
+        });
+        let owner = fixture(probe.clone());
+        let scope = SessionScope::Local(owner.open_local(1).unwrap());
+        let kind = TemporarySettingsKind::VrPreview;
+        let previous = owner
+            .acquire_for_session(scope.clone(), parameters(kind), "previous".into())
+            .await
+            .unwrap();
+        probe.entered.notified().await;
+        probe.proceed.notify_one();
+
+        let mut replacement = std::pin::pin!(owner.acquire_for_session(
+            scope.clone(),
+            parameters(kind),
+            "stale-replacement".into(),
+        ));
+        assert!(futures_util::poll!(replacement.as_mut()).is_pending());
+        owner.retire_runtime(|| {});
+        probe.cleanup_gate.as_ref().unwrap().notify_one();
+
+        assert!(matches!(
+            replacement.await,
+            Err(SettingsSessionCode::Unavailable)
+        ));
+        let snapshot = owner.lease_status(&scope, None).unwrap();
+        assert_eq!(snapshot.leases.len(), 1);
+        assert_eq!(snapshot.leases[0].lease_id, previous.lease_id);
+        assert_eq!(probe.started.load(Ordering::SeqCst), 1);
+
+        let fresh = owner
+            .acquire_for_session(scope, parameters(kind), "fresh-preview".into())
+            .await
+            .unwrap();
+        assert_ne!(fresh.lease_id, previous.lease_id);
     }
 
     #[tokio::test(start_paused = true)]
