@@ -87,7 +87,10 @@ impl DraftPaths {
     fn remove(&self) -> io::Result<()> {
         remove_if_present(&self.config)?;
         remove_if_present(&self.ready)?;
-        fs::remove_dir(&self.directory)
+        match fs::remove_dir(&self.directory) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
     }
 }
 
@@ -286,4 +289,25 @@ fn job_is_empty(job: HANDLE) -> io::Result<bool> {
     }
     .map_err(io::Error::other)?;
     Ok(info.ActiveProcesses == 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn retirement_accepts_an_already_removed_draft_directory() {
+        let paths = DraftPaths::create().expect("create draft directory");
+        fs::remove_dir(&paths.directory).expect("remove draft directory before retirement");
+        let mut preview = Preview {
+            draft_id: "draft".into(),
+            config: Vec::new(),
+            paths: Some(paths),
+            job: None,
+            child: None,
+        };
+
+        assert_eq!(preview.cleanup().await, Ok(()));
+        assert!(preview.paths.is_none());
+    }
 }

@@ -183,14 +183,8 @@ single `KikiVROverlay` SHM segment.
 
 - Developer config-driven path: JSON → `SettingsFile` → `VrPreviewConfig` → `StyleConfig` via
   `ThemePreset + StyleOverrides` → `render_*_styled()` → `compute_zone_placements()`.
-- `useDebounce` / `useDebouncedCallback` hooks in the React settings panel debounce slider
-  changes before invoking `update_vr_preview` (300ms).
-- Draft/Saved indicator uses `JSON.stringify` deep comparison of `settings` vs
-  `savedSettingsRef.current`. On unmount while Live Preview is active, revert to saved
-  settings via `invoke("update_vr_preview", { settings: savedSettingsRef.current })`.
-- Code: `crates/kiki-vr-compositor/src/bin/preview.rs`, `crates/kiki-vr-compositor/src/config.rs`,
-  `desktop/src/components/settings/VrOverlaySettings.tsx`,
-  `desktop/src/hooks/useDebounce.ts`
+- Renderer code lives in `crates/kiki-vr-compositor/src/bin/preview.rs` and
+  `crates/kiki-vr-compositor/src/config.rs`.
 
 ### 10. Overlay Profiles
 
@@ -201,9 +195,8 @@ single `KikiVROverlay` SHM segment.
 - Applying a built-in profile preserves the user's `theme_preset`, geometry, safe-zone, and
   `style_overrides` fields so aesthetic choices survive profile switches.
 - `Custom` returns the current `VrSettings` unchanged and represents the user-authored layout.
-- The desktop launcher surfaces these through the Tauri commands `list_vr_profiles`,
-  `get_active_vr_profile`, and `apply_vr_profile`, then pushes the resulting settings through
-  `update_vr_preview` for live preview.
+- The desktop VR command adapter exposes these through `list_vr_profiles`,
+  `get_active_vr_profile`, and `apply_vr_profile`.
 - Code: `crates/kiki-vr/src/vr_profiles.rs`, `crates/kiki-desktop/src/commands/vr.rs`,
   `desktop/src/core/vrApi.ts`
 
