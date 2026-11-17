@@ -1,11 +1,13 @@
 //! One-slot app-thread reservation shared with the native connection worker.
+use super::native;
 use parking_lot::Mutex;
-use std::{sync::Arc, time::Instant};
+use std::sync::Arc;
 use tokio::sync::{oneshot, Notify};
 
 pub(super) struct Lifecycle {
     state: Mutex<State>,
     idle: Notify,
+    setup_wait: Mutex<Option<std::sync::mpsc::Sender<()>>>,
 }
 struct State {
     live: bool,
@@ -24,15 +26,16 @@ impl Lifecycle {
                 slot: None,
             }),
             idle: Notify::new(),
+            setup_wait: Mutex::new(None),
         })
     }
     pub fn reserve(
         self: &Arc<Self>,
-        deadline: Instant,
+        deadline: u64,
         evidence: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Option<(Reservation, ShowRequest, oneshot::Receiver<bool>)> {
         let mut state = self.state.lock();
-        if !state.live || state.slot.is_some() || Instant::now() >= deadline {
+        if !state.live || state.slot.is_some() || native::tick() >= deadline {
             return None;
         }
         let id = Arc::new(());
@@ -53,8 +56,21 @@ impl Lifecycle {
             receiver,
         ))
     }
+    pub fn observe_setup_wait(&self, signal: std::sync::mpsc::Sender<()>) {
+        *self.setup_wait.lock() = Some(signal);
+    }
+    pub fn signal_setup_wait(&self) {
+        if let Some(signal) = self.setup_wait.lock().take() {
+            let _ = signal.send(());
+        }
+    }
     pub fn fence(&self) {
         self.state.lock().live = false;
+    }
+    /// Serialize native reply commitment with fence on the same authority.
+    pub fn commit(&self, write: impl FnOnce() -> bool) -> bool {
+        let state = self.state.lock();
+        state.live && write()
     }
     pub async fn wait_idle(&self) {
         loop {
@@ -110,7 +126,7 @@ impl Drop for Running<'_> {
 pub struct ShowRequest {
     lifecycle: Arc<Lifecycle>,
     id: Arc<()>,
-    deadline: Instant,
+    deadline: u64,
     evidence: Arc<dyn Fn() -> bool + Send + Sync>,
     reply: oneshot::Sender<bool>,
 }
@@ -119,11 +135,11 @@ impl ShowRequest {
         let running = {
             let mut state = self.lifecycle.state.lock();
             if !state.live
-                || Instant::now() >= self.deadline
+                || native::tick() >= self.deadline
                 || self.reply.is_closed()
                 || !matches!(&state.slot, Some(Slot::Pending(id)) if Arc::ptr_eq(id, &self.id))
                 || !(self.evidence)()
-                || Instant::now() >= self.deadline
+                || native::tick() >= self.deadline
             {
                 return;
             }
@@ -150,9 +166,9 @@ mod tests {
             let connected = Arc::new(AtomicBool::new(true));
             let evidence = connected.clone();
             let deadline = if mode == 2 {
-                Instant::now() + Duration::from_millis(10)
+                native::tick() + 10
             } else {
-                Instant::now() + Duration::from_secs(1)
+                native::tick() + 1_000
             };
             let (reservation, request, _reply) = lifecycle
                 .reserve(deadline, Arc::new(move || evidence.load(Ordering::SeqCst)))
@@ -178,18 +194,46 @@ mod tests {
         for _record in [Vec::new(), vec![7]] {
             let lifecycle = Lifecycle::new();
             let (reservation, request, _reply) = lifecycle
-                .reserve(Instant::now() + Duration::from_secs(1), Arc::new(|| true))
+                .reserve(native::tick() + 1_000, Arc::new(|| true))
                 .unwrap();
             // The worker consumed an extra message; a later observation would be empty.
             assert!(!reservation.observe(|| false));
             request.run(|| panic!("worker-detected extra record was masked"));
         }
     }
+    #[test]
+    fn native_cutoff_is_rechecked_after_evidence() {
+        let lifecycle = Lifecycle::new();
+        let (_reservation, request, _reply) = lifecycle
+            .reserve(
+                native::tick() + 20,
+                Arc::new(|| {
+                    std::thread::sleep(Duration::from_millis(30));
+                    true
+                }),
+            )
+            .unwrap();
+        request.run(|| panic!("deadline elapsed during evidence"));
+    }
+    #[test]
+    fn fenced_lifecycle_withholds_positive_commit() {
+        let lifecycle = Lifecycle::new();
+        let (reservation, request, mut reply) = lifecycle
+            .reserve(native::tick() + 1_000, Arc::new(|| true))
+            .unwrap();
+        request.run(|| {
+            lifecycle.fence();
+            true
+        });
+        assert!(reply.try_recv().unwrap());
+        assert!(!lifecycle.commit(|| panic!("positive reply after fence")));
+        drop(reservation);
+    }
     #[tokio::test]
     async fn running_callback_drains_before_idle() {
         let lifecycle = Lifecycle::new();
         let (reservation, request, reply) = lifecycle
-            .reserve(Instant::now() + Duration::from_secs(2), Arc::new(|| true))
+            .reserve(native::tick() + 2_000, Arc::new(|| true))
             .unwrap();
         let (started_tx, started_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();

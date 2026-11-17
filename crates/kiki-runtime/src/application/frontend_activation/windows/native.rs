@@ -307,6 +307,7 @@ fn peer(handle: Handle, server: bool) -> Result<(), NativeError> {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetTickCount64() -> u64;
+    fn WaitNamedPipeW(name: *const u16, timeout: u32) -> i32;
     fn ConnectNamedPipe(pipe: Handle, overlapped: Handle) -> i32;
     fn SetNamedPipeHandleState(
         pipe: Handle,
@@ -332,6 +333,16 @@ pub(super) fn tick() -> u64 {
     unsafe { GetTickCount64() }
 }
 
+/// Corroborate exact native name occupancy without connecting to custody.
+pub(super) fn wait_custody(name: &str, deadline: u64) -> bool {
+    let remaining = deadline.saturating_sub(tick());
+    if remaining == 0 {
+        return false;
+    }
+    let name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: the pipe name is terminated and the finite timeout is nonzero.
+    unsafe { WaitNamedPipeW(name.as_ptr(), remaining.min(u32::MAX as u64) as u32) != 0 }
+}
 pub(super) fn names() -> Result<(String, String), NativeError> {
     let user = TokenUser::current()?;
     let mut text = ptr::null_mut();

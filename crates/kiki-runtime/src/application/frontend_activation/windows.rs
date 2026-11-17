@@ -7,13 +7,48 @@ mod native;
 /// Offline probe: hold custody while proving exclusive ownership of the exact
 /// Show name. Neither handle serves traffic or touches application resources.
 fn probe_names(custody: &str, show: &str) -> Result<(), super::FrontendActivationFailure> {
-    let _custody =
-        native::Pipe::claim(custody).map_err(|_| super::FrontendActivationFailure::Custody)?;
-    let _show =
-        native::Pipe::claim(show).map_err(|_| super::FrontendActivationFailure::Namespace)?;
-    Ok(())
+    use super::FrontendActivationFailure as Failure;
+    let custody = match native::Pipe::claim(custody) {
+        Ok(pipe) => pipe,
+        Err(native::NativeError::Owned(pipe)) => {
+            if pipe.disconnect().is_err() {
+                std::mem::forget(pipe);
+                return Err(Failure::CleanupUnconfirmed);
+            }
+            return Err(Failure::Custody);
+        }
+        Err(_) => return Err(Failure::Custody),
+    };
+    let show_result = native::Pipe::claim(show);
+    let show_clean = match show_result {
+        Ok(pipe) => {
+            if pipe.disconnect().is_err() {
+                std::mem::forget(pipe);
+                std::mem::forget(custody);
+                return Err(Failure::CleanupUnconfirmed);
+            }
+            true
+        }
+        Err(native::NativeError::Owned(pipe)) => {
+            if pipe.disconnect().is_err() {
+                std::mem::forget(pipe);
+                std::mem::forget(custody);
+                return Err(Failure::CleanupUnconfirmed);
+            }
+            false
+        }
+        Err(_) => false,
+    };
+    if custody.disconnect().is_err() {
+        std::mem::forget(custody);
+        return Err(Failure::CleanupUnconfirmed);
+    }
+    if show_clean {
+        Ok(())
+    } else {
+        Err(Failure::Namespace)
+    }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -85,6 +120,17 @@ mod tests {
                     .unwrap();
                 }
             }
+            return;
+        }
+        if let Ok(index) = std::env::var("KIKI_FRONTEND_TEST_OVERLAP") {
+            let result = claim_names_after_corroboration(&custody, &show, || {
+                signal(
+                    std::path::Path::new(&root).join(format!("overlap-{index}")),
+                    b"ready",
+                )
+                .unwrap();
+            });
+            assert!(matches!(result, Admission::ActivatedExisting));
             return;
         }
         if std::env::var_os("KIKI_FRONTEND_TEST_SECONDARY").is_some() {
@@ -400,6 +446,50 @@ mod tests {
         }
     }
     #[tokio::test(flavor = "multi_thread")]
+    async fn overlapping_separate_secondaries_corroborate_while_show_is_pending() {
+        let root = tempfile::tempdir().unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let custody = format!(r"\\.\pipe\kiki-frontend-test-custody-{id}");
+        let show = format!(r"\\.\pipe\kiki-frontend-test-show-{id}");
+        let Admission::Primary(mut guard) = claim_names(&custody, &show) else {
+            panic!("primary claim");
+        };
+        let (sender, receiver) = std::sync::mpsc::channel();
+        assert!(guard.set_show_dispatcher(move |request| {
+            sender.send(request).unwrap();
+        }));
+        let spawn = |index: &str| {
+            Child(
+                std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", CHILD, "--nocapture"])
+                    .env("KIKI_FRONTEND_TEST_ROOT", root.path())
+                    .env("KIKI_FRONTEND_TEST_ID", &id)
+                    .env("KIKI_FRONTEND_TEST_OVERLAP", index)
+                    .spawn()
+                    .unwrap(),
+            )
+        };
+        let mut first = spawn("1");
+        let first_request = receiver.recv_timeout(Duration::from_secs(2)).unwrap();
+        let mut second = spawn("2");
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while !root.path().join("overlap-2").exists() {
+            assert!(Instant::now() < deadline && second.0.try_wait().unwrap().is_none());
+            tokio::time::sleep(POLL).await;
+        }
+        first_request.run(|| true);
+        let second_request = receiver.recv_timeout(Duration::from_secs(2)).unwrap();
+        second_request.run(|| true);
+        for child in [&mut first, &mut second] {
+            while child.0.try_wait().unwrap().is_none() {
+                assert!(Instant::now() < deadline);
+                tokio::time::sleep(POLL).await;
+            }
+            assert!(child.0.wait().unwrap().success());
+        }
+        guard.finish().await.unwrap();
+    }
+    #[tokio::test(flavor = "multi_thread")]
     async fn separate_secondary_never_promotes_after_primary_leaves() {
         let root = tempfile::tempdir().unwrap();
         let id = uuid::Uuid::new_v4().to_string();
@@ -670,6 +760,82 @@ mod tests {
         assert!(!called.load(Ordering::SeqCst));
         guard.finish().await.unwrap();
     }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn queued_native_request_waits_for_callback_and_returns_correlated_result() {
+        for shown in [true, false] {
+            let id = uuid::Uuid::new_v4();
+            let custody = format!(r"\\.\pipe\kiki-frontend-test-custody-{id}");
+            let show = format!(r"\\.\pipe\kiki-frontend-test-show-{id}");
+            let Admission::Primary(mut guard) = claim_names(&custody, &show) else {
+                panic!("primary claim");
+            };
+            let (setup_tx, setup_rx) = std::sync::mpsc::channel();
+            guard.lifecycle.observe_setup_wait(setup_tx);
+            let client = native::connect(&show).unwrap();
+            let request = wire::Request {
+                nonce: [8; 16],
+                expires_at: native::tick() + 2_000,
+            };
+            native::write_message(client.as_raw_handle(), &request.encode()).unwrap();
+            setup_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+            assert_eq!(
+                native::read_message(client.as_raw_handle(), 23).unwrap(),
+                None
+            );
+            let (sender, receiver) = std::sync::mpsc::channel();
+            assert!(guard.set_show_dispatcher(move |request| {
+                sender.send(request).unwrap();
+            }));
+            let queued = receiver.recv_timeout(Duration::from_secs(1)).unwrap();
+            assert_eq!(
+                native::read_message(client.as_raw_handle(), 23).unwrap(),
+                None
+            );
+            queued.run(|| shown);
+            let deadline = Instant::now() + Duration::from_secs(1);
+            let bytes = loop {
+                match native::read_message(client.as_raw_handle(), 23).unwrap() {
+                    Some(bytes) => break bytes,
+                    None => {
+                        assert!(Instant::now() < deadline);
+                        std::thread::sleep(POLL);
+                    }
+                }
+            };
+            assert_eq!(
+                wire::Reply::decode(&bytes, &request.nonce).unwrap().shown,
+                shown
+            );
+            drop(client);
+            guard.finish().await.unwrap();
+        }
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn true_callback_fenced_before_commit_sends_no_positive_frame() {
+        let id = uuid::Uuid::new_v4();
+        let custody = format!(r"\\.\pipe\kiki-frontend-test-custody-{id}");
+        let show = format!(r"\\.\pipe\kiki-frontend-test-show-{id}");
+        let Admission::Primary(mut guard) = claim_names(&custody, &show) else {
+            panic!("primary claim");
+        };
+        let (sender, receiver) = std::sync::mpsc::channel();
+        assert!(guard.set_show_dispatcher(move |request| {
+            sender.send(request).unwrap();
+        }));
+        let client = native::connect(&show).unwrap();
+        let request = wire::Request {
+            nonce: [2; 16],
+            expires_at: native::tick() + 2_000,
+        };
+        native::write_message(client.as_raw_handle(), &request.encode()).unwrap();
+        let queued = receiver.recv_timeout(Duration::from_secs(1)).unwrap();
+        queued.run(|| {
+            guard.fence();
+            true
+        });
+        guard.finish().await.unwrap();
+        assert!(native::read_message(client.as_raw_handle(), 23).is_err());
+    }
     #[test]
     fn worker_detected_native_extra_is_sticky_before_callback() {
         for extra in [Vec::new(), vec![7]] {
@@ -684,7 +850,7 @@ mod tests {
             let weak = Arc::downgrade(&pipe);
             let (reservation, request, _reply) = life
                 .reserve(
-                    Instant::now() + Duration::from_secs(1),
+                    native::tick() + 1_000,
                     Arc::new(move || weak.upgrade().is_some_and(|p| p.connected())),
                 )
                 .unwrap();
@@ -716,6 +882,32 @@ mod tests {
         ));
         assert!(native::read_message(client.as_raw_handle(), 23).is_err());
         assert!(native::Pipe::show(&show_name, true).is_ok());
+    }
+    #[test]
+    fn failed_worker_spawn_disconnects_attached_unpolled_client() {
+        let id = uuid::Uuid::new_v4();
+        let custody_name = format!(r"\\.\pipe\kiki-frontend-test-custody-{id}");
+        let show_name = format!(r"\\.\pipe\kiki-frontend-test-show-{id}");
+        let custody = Arc::new(native::Pipe::claim(&custody_name).unwrap());
+        let show = native::Pipe::show(&show_name, true).unwrap();
+        let mut client = None;
+        let result = start_worker(
+            custody,
+            show,
+            &show_name,
+            Arc::new(AtomicBool::new(false)),
+            lifecycle::Lifecycle::new(),
+            Arc::new(Mutex::new(None)),
+            |work| {
+                client = Some(native::connect(&show_name).unwrap());
+                drop(work);
+                Err(std::io::Error::other("injected spawn failure"))
+            },
+        );
+        assert!(matches!(result, Err(Failure::Custody)));
+        let client = client.unwrap();
+        assert!(native::read_message(client.as_raw_handle(), 23).is_err());
+        assert_eq!(probe_names(&custody_name, &show_name), Ok(()));
     }
     #[test]
     fn post_create_validation_failure_rolls_back_owned_show_under_custody() {
@@ -810,9 +1002,9 @@ impl FrontendInstanceGuard {
         tokio::time::timeout_at(deadline, self.lifecycle.wait_idle())
             .await
             .map_err(|_| Failure::CleanupUnconfirmed)?;
-        let probe =
-            native::Pipe::claim(&self.show_name).map_err(|_| Failure::CleanupUnconfirmed)?;
-        drop(probe);
+        if !confirm_retired(&self.show_name) {
+            return Err(Failure::CleanupUnconfirmed);
+        }
         self.custody.take();
         Ok(())
     }
@@ -852,18 +1044,10 @@ fn claim_names_after_corroboration(
     let custody = match native::Pipe::claim(custody_name) {
         Ok(pipe) => Arc::new(pipe),
         Err(native::NativeError::Io(error)) if matches!(error.raw_os_error(), Some(5 | 231)) => {
-            // Corroborate the exact custody owner before any one-way Show attempt.
-            loop {
-                if native::tick() >= deadline {
-                    return Admission::Unproven(Failure::Custody);
-                }
-                match native::connect(custody_name) {
-                    Ok(_) => break,
-                    Err(native::NativeError::Io(error)) if error.raw_os_error() == Some(231) => {
-                        std::thread::sleep(POLL)
-                    }
-                    Err(_) => return Admission::Unproven(Failure::Custody),
-                }
+            // The native name is corroborated without connecting or authenticating;
+            // Show still performs connected-handle and live-peer authorization.
+            if !native::wait_custody(custody_name, deadline) {
+                return Admission::Unproven(Failure::Custody);
             }
             after();
             return if notify_until(show_name, deadline) {
@@ -884,27 +1068,21 @@ fn claim_names_after_corroboration(
     let lifecycle = lifecycle::Lifecycle::new();
     let stop = Arc::new(AtomicBool::new(false));
     let dispatch = Arc::new(Mutex::new(None));
-    let (c, s, l, d, name) = (
+    let worker = match start_worker(
         custody.clone(),
+        show,
+        show_name,
         stop.clone(),
         lifecycle.clone(),
         dispatch.clone(),
-        show_name.to_owned(),
-    );
-    let worker = match std::thread::Builder::new()
-        .name("frontend-activation".into())
-        .spawn(move || serve(c, show, name, s, l, d))
-    {
+        |work| {
+            std::thread::Builder::new()
+                .name("frontend-activation".into())
+                .spawn(work)
+        },
+    ) {
         Ok(worker) => worker,
-        Err(_) => {
-            // The failed spawn dropped its captured Show handle. Confirm exact
-            // retirement while custody remains held; uncertainty quarantines it.
-            if native::Pipe::claim(show_name).is_err() {
-                std::mem::forget(custody);
-                return Admission::Unproven(Failure::CleanupUnconfirmed);
-            }
-            return Admission::Unproven(Failure::Custody);
-        }
+        Err(failure) => return Admission::Unproven(failure),
     };
     Admission::Primary(FrontendInstanceGuard {
         custody: Some(custody),
@@ -915,10 +1093,61 @@ fn claim_names_after_corroboration(
         worker: Some(worker),
     })
 }
+fn start_worker(
+    custody: Arc<native::Pipe>,
+    show: native::Pipe,
+    name: &str,
+    stop: Arc<AtomicBool>,
+    lifecycle: Arc<lifecycle::Lifecycle>,
+    dispatch: Arc<Mutex<Option<Dispatch>>>,
+    spawn: impl FnOnce(
+        Box<dyn FnOnce() -> bool + Send>,
+    ) -> std::io::Result<std::thread::JoinHandle<bool>>,
+) -> Result<std::thread::JoinHandle<bool>, Failure> {
+    // The caller retains the single listener slot until the worker takes it.
+    let slot = Arc::new(Mutex::new(Some(show)));
+    let worker_slot = slot.clone();
+    let worker_custody = custody.clone();
+    let name_owned = name.to_owned();
+    let work = Box::new(move || {
+        let show = worker_slot
+            .lock()
+            .take()
+            .expect("worker listener ownership");
+        serve(worker_custody, show, name_owned, stop, lifecycle, dispatch)
+    });
+    match spawn(work) {
+        Ok(worker) => Ok(worker),
+        Err(_) => {
+            let show = slot.lock().take().expect("failed spawn retains listener");
+            let failure = rollback_owned_show(custody, name, show);
+            Err(if failure == Failure::Namespace {
+                Failure::Custody
+            } else {
+                failure
+            })
+        }
+    }
+}
+fn confirm_retired(name: &str) -> bool {
+    match native::Pipe::claim(name) {
+        Ok(probe) => {
+            let clean = probe.disconnect().is_ok();
+            drop(probe);
+            clean
+        }
+        Err(native::NativeError::Owned(probe)) => {
+            let _ = probe.disconnect();
+            drop(probe);
+            false
+        }
+        Err(_) => false,
+    }
+}
 fn rollback_owned_show(custody: Arc<native::Pipe>, name: &str, pipe: native::Pipe) -> Failure {
     let disconnected = pipe.disconnect().is_ok();
     drop(pipe);
-    if !disconnected || native::Pipe::claim(name).is_err() {
+    if !disconnected || !confirm_retired(name) {
         std::mem::forget(custody);
         Failure::CleanupUnconfirmed
     } else {
@@ -969,7 +1198,7 @@ fn notify_until(name: &str, deadline: u64) -> bool {
     false
 }
 fn serve(
-    custody: Arc<native::Pipe>,
+    _custody: Arc<native::Pipe>,
     listener: native::Pipe,
     name: String,
     stop: Arc<AtomicBool>,
@@ -979,10 +1208,6 @@ fn serve(
     let mut listener = Some(listener);
     let mut clean = true;
     while !stop.load(Ordering::SeqCst) {
-        if !matches!(custody.accept(), Ok(false)) && custody.disconnect().is_err() {
-            clean = false;
-            break;
-        }
         match listener.as_ref().expect("listener owned").accept() {
             Ok(false) => std::thread::sleep(POLL),
             accepted => {
@@ -1053,22 +1278,25 @@ fn handle_show(
         if let Some(dispatcher) = dispatch.lock().clone() {
             break dispatcher;
         }
+        lifecycle.signal_setup_wait();
         std::thread::sleep(POLL);
     };
     if !matches!(pipe.read(0), Ok(None)) {
         return pipe.disconnect().is_ok();
     }
     let evidence_pipe = Arc::downgrade(&pipe);
-    let expires = request.expires_at;
+    let cutoff = request.expires_at.min(setup_deadline);
     let evidence = Arc::new(move || {
-        native::tick() < expires && evidence_pipe.upgrade().is_some_and(|pipe| pipe.connected())
+        native::tick() < cutoff
+            && evidence_pipe.upgrade().is_some_and(|pipe| pipe.connected())
+            && native::tick() < cutoff
     });
-    let remaining = request.expires_at.saturating_sub(native::tick());
-    let Some((reservation, show, mut reply)) =
-        lifecycle.reserve(Instant::now() + Duration::from_millis(remaining), evidence)
-    else {
+    let Some((reservation, show, mut reply)) = lifecycle.reserve(cutoff, evidence) else {
         return pipe.disconnect().is_ok();
     };
+    if native::tick() >= cutoff {
+        return pipe.disconnect().is_ok();
+    }
     dispatcher(show);
     let result = loop {
         if stop.load(Ordering::SeqCst)
@@ -1090,7 +1318,12 @@ fn handle_show(
             shown,
         }
         .encode();
-        if native::tick() < request.expires_at && pipe.write(&reply).is_ok() {
+        if lifecycle.commit(|| {
+            native::tick() < request.expires_at
+                && pipe.connected()
+                && native::tick() < request.expires_at
+                && pipe.write(&reply).is_ok()
+        }) {
             while native::tick() < request.expires_at
                 && !stop.load(Ordering::SeqCst)
                 && pipe.connected()
