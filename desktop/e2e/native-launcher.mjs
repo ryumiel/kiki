@@ -2,8 +2,14 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 
 // Private IPC gates separate root ownership, frontend ownership and application startup.
-const [cliPath, config, vitePath, frontendCwd, initializerPath] =
-  process.argv.slice(2);
+const [
+  cliPath,
+  config,
+  vitePath,
+  frontendCwd,
+  initializerPath,
+  initializerPrefix,
+] = process.argv.slice(2);
 let frontend;
 let application;
 let applicationExit;
@@ -53,12 +59,19 @@ process.on("message", (message) => {
       );
       process.exit(1);
     }
-    initializer = spawn(initializerPath, ["--initialize-identity"], {
-      cwd: process.cwd(),
-      stdio: "inherit",
-      windowsHide: true,
-      env: process.env,
-    });
+    initializer = spawn(
+      initializerPath,
+      [
+        ...(initializerPrefix ? [initializerPrefix] : []),
+        "--initialize-identity",
+      ],
+      {
+        cwd: process.cwd(),
+        stdio: "inherit",
+        windowsHide: true,
+        env: process.env,
+      },
+    );
     const timer = setTimeout(() => initializer.kill(), 30000);
     initializer.once("error", (error) => {
       console.error(error);
