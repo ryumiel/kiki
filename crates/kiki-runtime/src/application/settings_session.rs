@@ -584,6 +584,11 @@ struct RegisteredDevice {
 }
 
 impl SettingsAdapters {
+    #[cfg(windows)]
+    pub fn register_vr_preview(&mut self) -> Result<(), SettingsSessionCode> {
+        super::vr_preview::register(self)
+    }
+
     pub fn register_device(
         &mut self,
         kind: TemporarySettingsKind,

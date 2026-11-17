@@ -59,12 +59,18 @@ pub struct PreviewApp {
     placements: Vec<WidgetPlacement>,
     slice_count: u8,
     fov_horizontal_rad: f32,
+    draft: Option<DraftFrame>,
     #[cfg(windows)]
     shm_consumer: Option<ShmConsumer>,
     #[cfg(windows)]
     shm_atlas_scratch: Vec<u8>,
     #[cfg(windows)]
     last_applied_frame_ref: u64,
+}
+
+struct DraftFrame {
+    ready_path: Option<std::path::PathBuf>,
+    drew_atlas: bool,
 }
 
 impl PreviewApp {
@@ -77,6 +83,7 @@ impl PreviewApp {
             placements: Vec::new(),
             slice_count: 12,
             fov_horizontal_rad: std::f32::consts::FRAC_PI_2,
+            draft: None,
             #[cfg(windows)]
             shm_consumer: None,
             #[cfg(windows)]
@@ -85,6 +92,35 @@ impl PreviewApp {
             last_applied_frame_ref: 0,
         };
         app.recompute_layout();
+        app
+    }
+
+    pub fn new_draft(
+        data: PreviewData,
+        cylinder: CylinderConfig,
+        ready_path: std::path::PathBuf,
+    ) -> Self {
+        let mut app = Self::new_standalone(data);
+        app.cylinder_config = cylinder;
+        app.placements = app
+            .data
+            .widgets
+            .iter()
+            .map(|widget| {
+                let [yaw_rad, height_m, width_m, depth_m] = widget.entry.cylinder_placement;
+                WidgetPlacement {
+                    yaw_rad,
+                    height_m,
+                    width_m,
+                    depth_m,
+                    radius_m: cylinder.radius_m,
+                }
+            })
+            .collect();
+        app.draft = Some(DraftFrame {
+            ready_path: Some(ready_path),
+            drew_atlas: false,
+        });
         app
     }
 
@@ -103,6 +139,7 @@ impl PreviewApp {
             placements: Vec::new(),
             slice_count: 12,
             fov_horizontal_rad: std::f32::consts::FRAC_PI_2,
+            draft: None,
             shm_consumer: Some(consumer),
             shm_atlas_scratch: Vec::new(),
             last_applied_frame_ref: 0,
@@ -139,6 +176,9 @@ impl PreviewApp {
     }
 
     fn draw_controls(&mut self, ui: &mut egui::Ui) {
+        if self.draft.is_some() {
+            return;
+        }
         #[cfg(windows)]
         if self.shm_consumer.is_some() {
             return;
@@ -250,6 +290,22 @@ impl eframe::App for PreviewApp {
 
         self.ensure_texture(ctx);
 
+        // Signal only on the frame after the accepted draft's first draw.
+        // Request that frame explicitly because the draft has no live producer.
+        if let Some(draft) = self.draft.as_mut() {
+            if draft.drew_atlas {
+                if let Some(path) = draft.ready_path.take() {
+                    if let Err(error) = std::fs::File::create_new(path) {
+                        log::error!("could not acknowledge draft renderer: {error}");
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
+            } else {
+                draft.drew_atlas = true;
+                ctx.request_repaint();
+            }
+        }
+
         egui::TopBottomPanel::top("preview-toolbar").show(ctx, |ui| {
             self.draw_mode_selector(ui);
             self.draw_controls(ui);
@@ -271,7 +327,7 @@ impl eframe::App for PreviewApp {
                         texture,
                         &self.data,
                         &self.placements,
-                        self.slice_count,
+                        self.draft.is_none().then_some(self.slice_count),
                         self.fov_horizontal_rad,
                     );
                 }

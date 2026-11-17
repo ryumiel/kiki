@@ -163,8 +163,16 @@ subscribes to `overlay_tx` for visual forwarding only — `Subtitle` payloads pr
 Non-PTT overlays (`CommsCard`, `Checklist`) still play earcons via `overlay_tx`.
 Code: `crates/kiki-runtime/src/ptt/feedback_event.rs`, `crates/kiki-runtime/src/wiring.rs`.
 
-### 9. Live Preview and Config
+### 9. VR Preview and Config
 
+Windows Integration hosts the standalone renderer on behalf of both Settings
+hosts. The shared [temporary settings session](../ipc/integration-admin.md#temporary-resources-and-lifecycle)
+owns the lease and retains the renderer's Windows job through confirmed retirement.
+The draft uses the same font, padding and color mapping as flight. The sample
+atlas and cylindrical layout do not represent flight timing or stacking limits,
+suppression phases, earcons, border color or accessibility settings.
+
+The developer CLI remains available independently of Settings.
 The preview binary (`crates/kiki-vr-compositor/src/bin/preview.rs`) has a Windows SHM-first default:
 it reads live data from `Local\KikiVROverlay` when the mapping opens, shows a waiting state when no
 frame has been published yet, and falls back to standalone preview if the mapping cannot be opened.
@@ -173,7 +181,7 @@ preview local, and `--headless --output <path>` exports a PNG. The fallback and 
 paths both honor optional `--config <path>`. The `--config-preview` mode was removed; unified to the
 single `KikiVROverlay` SHM segment.
 
-- Config-driven path: JSON → `SettingsFile` → `VrPreviewConfig` → `StyleConfig` via
+- Developer config-driven path: JSON → `SettingsFile` → `VrPreviewConfig` → `StyleConfig` via
   `ThemePreset + StyleOverrides` → `render_*_styled()` → `compute_zone_placements()`.
 - `useDebounce` / `useDebouncedCallback` hooks in the React settings panel debounce slider
   changes before invoking `update_vr_preview` (300ms).

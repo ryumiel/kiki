@@ -4,7 +4,19 @@ import type { ConfigurationDocument } from "../../contracts/ConfigurationDocumen
 import type { ConfigurationResource } from "../../contracts/ConfigurationResource";
 import type { CredentialStatus } from "../../contracts/CredentialStatus";
 import type { SettingsRead } from "../../contracts/SettingsRead";
-import type { SettingsOperations } from "../../core/settingsHost";
+import type {
+  SettingsHostAdapter,
+  SettingsOperations,
+} from "../../core/settingsHost";
+import { VrDraftPreview } from "./VrDraftPreview";
+
+type HostOperations = SettingsOperations | SettingsHostAdapter;
+
+function hasTemporaryActions(
+  adapter: HostOperations,
+): adapter is SettingsHostAdapter {
+  return "sessionId" in adapter;
+}
 
 type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 const sections: { title: string; resource: ConfigurationResource }[] = [
@@ -210,7 +222,7 @@ function ResourceEditor({
   title,
   resource,
 }: {
-  adapter: SettingsOperations;
+  adapter: HostOperations;
   title: string;
   resource: ConfigurationResource;
 }) {
@@ -381,6 +393,14 @@ function ResourceEditor({
           }
         />
       )}
+      {draft?.kind === "runtime_settings" && hasTemporaryActions(adapter) && (
+        <VrDraftPreview
+          key={adapter.sessionId}
+          adapter={adapter}
+          settings={draft.value.vr}
+          disabled={busy || reloadRequired}
+        />
+      )}
       <button
         type="button"
         disabled={busy || !snapshot || !draft || reloadRequired}
@@ -514,7 +534,7 @@ function LegacyCredential({ adapter }: { adapter: SettingsOperations }) {
 }
 
 /** Both hosts render this implementation. Native effects are adapter capabilities. */
-export function SettingsModule({ adapter }: { adapter: SettingsOperations }) {
+export function SettingsModule({ adapter }: { adapter: HostOperations }) {
   return (
     <div className="settings-module">
       <h2>Settings</h2>
@@ -528,12 +548,12 @@ export function SettingsModule({ adapter }: { adapter: SettingsOperations }) {
       <LegacyCredential adapter={adapter} />
       <section className="panel">
         <h3>Temporary settings actions</h3>
-        <p>Unavailable until the host supplies isolated temporary resources.</p>
+        <p>Actions become available when Integration supports the resource.</p>
         {[
           "Capture test",
           "Listen for binding",
           "Play sample",
-          "VR preview",
+          ...(!hasTemporaryActions(adapter) ? ["VR preview"] : []),
         ].map((label) => (
           <button key={label} type="button" disabled>
             {label}
@@ -547,14 +567,10 @@ export function SettingsModule({ adapter }: { adapter: SettingsOperations }) {
 export function IntegrationSettingsHost({
   adapter,
 }: {
-  adapter: SettingsOperations;
+  adapter: HostOperations;
 }) {
   return <SettingsModule adapter={adapter} />;
 }
-export function FrontendSettingsHost({
-  adapter,
-}: {
-  adapter: SettingsOperations;
-}) {
+export function FrontendSettingsHost({ adapter }: { adapter: HostOperations }) {
   return <SettingsModule adapter={adapter} />;
 }

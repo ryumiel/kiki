@@ -33,6 +33,14 @@ fn main() -> eframe::Result<()> {
 
     let args = parse_args();
 
+    if args.ready_path.is_some()
+        && (!args.standalone || args.config_path.is_none() || args.headless)
+    {
+        return Err(eframe::Error::AppCreation(Box::new(PreviewBuildError {
+            message: "--ready-file requires windowed --standalone --config".into(),
+        })));
+    }
+
     if args.headless {
         let output_path = args.output_path.as_deref().ok_or_else(|| {
             eframe::Error::AppCreation(Box::new(PreviewBuildError {
@@ -60,6 +68,23 @@ fn main() -> eframe::Result<()> {
     };
 
     if args.standalone {
+        if let Some(ready_path) = args.ready_path {
+            let config = load_config(args.config_path.as_deref().expect("validated draft mode"))
+                .map_err(|err| eframe::Error::AppCreation(Box::new(err)))?;
+            let data = build_preview_data_with_config(&config)
+                .map_err(|err| eframe::Error::AppCreation(Box::new(err)))?;
+            return eframe::run_native(
+                "VR Draft Preview",
+                options,
+                Box::new(move |_| {
+                    Ok(Box::new(PreviewApp::new_draft(
+                        data,
+                        config.cylinder_config(),
+                        ready_path.into(),
+                    )))
+                }),
+            );
+        }
         info!("mode: standalone");
         let preview_data = build_preview_data_for_config(args.config_path.as_deref())
             .map_err(|err| eframe::Error::AppCreation(Box::new(err)))?;
@@ -112,6 +137,7 @@ fn main() -> eframe::Result<()> {
 #[derive(Debug, Default)]
 struct PreviewArgs {
     config_path: Option<String>,
+    ready_path: Option<String>,
     headless: bool,
     output_path: Option<String>,
     standalone: bool,
@@ -132,6 +158,15 @@ fn parse_args() -> PreviewArgs {
                 }
                 eprintln!("error: --config requires a path argument");
                 std::process::exit(1);
+            }
+            "--ready-file" => {
+                let Some(path) = args.get(i + 1) else {
+                    eprintln!("error: --ready-file requires a path argument");
+                    std::process::exit(1);
+                };
+                parsed.ready_path = Some(path.clone());
+                i += 2;
+                continue;
             }
             "--headless" => {
                 parsed.headless = true;
@@ -272,7 +307,12 @@ fn load_config(path: &str) -> Result<VrPreviewConfig, PreviewBuildError> {
 }
 
 fn build_preview_data_from_config(path: &str) -> Result<PreviewData, PreviewBuildError> {
-    let config = load_config(path)?;
+    build_preview_data_with_config(&load_config(path)?)
+}
+
+fn build_preview_data_with_config(
+    config: &VrPreviewConfig,
+) -> Result<PreviewData, PreviewBuildError> {
     let style = config.resolved_style();
     let cylinder = config.cylinder_config();
 

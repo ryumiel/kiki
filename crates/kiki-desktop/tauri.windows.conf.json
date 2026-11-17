@@ -1,11 +1,17 @@
 {
   "build": {
+    "beforeBundleCommand": "node scripts/build-desktop-preview.mjs",
     "windows": {
       "staticVCRuntime": false
     }
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis"]
+    "targets": ["nsis"],
+    "windows": {
+      "nsis": {
+        "installerHooks": "preview-installer.nsh"
+      }
+    }
   }
 }

@@ -151,8 +151,8 @@ matching active aircraft/global context while no transmission is active. Device,
 speech, DCS, xAI, environment and VR edits initially report the relevant restart
 requirement; saving never restarts Rio/devices. Unsupported service/PTT-enable
 effects remain not-applicable. Per-field state retains mixed restart/apply-failed
-outcomes. The shared settings module disables temporary capture/listen/sample/VR
-preview until an isolated lease owner is supplied, preserving normal flight.
+outcomes. The shared settings module enables each temporary action only when
+Integration advertises its isolated lease owner.
 
 ### APP-03 — Safe defaults and recoverability
 
@@ -256,8 +256,13 @@ reloads current settings and never repeats an interrupted edit or device action.
 Conflicting flight media returns busy. Temporary actions cannot suspend flight,
 start normal flight capture, synthesize flight PTT, or stop native Rio sessions.
 Cleanup releases only the lease's resources and never reverts applied VR settings.
-A preview is not an applied/persisted VR change. Observation, Show and state
-recovery cannot acquire devices, media, PTT or provider authority.
+Both Windows Settings hosts can explicitly preview the current VR draft in a
+standalone window on Integration. Each lease captures one immutable draft.
+Requesting a new preview retires the previous preview from the same admission
+before opening it. A different admission cannot cancel or replace that preview.
+The window uses sample content independent of flight. It opens without applying,
+saving or restoring VR configuration. Observation, Show and state recovery
+cannot acquire devices, media, PTT or provider authority.
 
 #### Frontend DCS observation
 

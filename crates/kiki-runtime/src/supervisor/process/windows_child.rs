@@ -26,7 +26,7 @@ use windows::Win32::System::Threading::{
     STARTUPINFOEXW,
 };
 
-pub(super) struct Child {
+pub(crate) struct Child {
     process: OwnedHandle,
     thread: Option<OwnedHandle>,
     donor: Option<Donor>,
@@ -40,14 +40,14 @@ impl Child {
         self.pid
     }
 
-    pub(super) fn confirm_job(&self, job: HANDLE) -> io::Result<()> {
+    pub(crate) fn confirm_job(&self, job: HANDLE) -> io::Result<()> {
         let mut assigned = BOOL::default();
         // SAFETY: the supervisor owns job, self owns the process handle,
         // and assigned is a writable BOOL output.
         unsafe { IsProcessInJob(handle(&self.process), job, &mut assigned) }
             .map_err(io::Error::other)?;
         if !assigned.as_bool() {
-            return Err(io::Error::other("Rio child job membership unconfirmed"));
+            return Err(io::Error::other("child job membership unconfirmed"));
         }
         Ok(())
     }
@@ -60,16 +60,16 @@ impl Child {
         Ok(())
     }
 
-    pub(super) fn resume(&mut self) -> io::Result<()> {
+    pub(crate) fn resume(&mut self) -> io::Result<()> {
         let thread = self.thread.take().expect("Rio starts suspended");
         // SAFETY: the retained primary thread handle has suspend/resume access.
         if unsafe { ResumeThread(handle(&thread)) } != 1 {
-            return Err(io::Error::other("Rio primary thread resume unconfirmed"));
+            return Err(io::Error::other("child primary thread resume unconfirmed"));
         }
         Ok(())
     }
 
-    pub(super) fn has_exited(&self) -> io::Result<bool> {
+    pub(crate) fn has_exited(&self) -> io::Result<bool> {
         // SAFETY: the owned process handle has synchronization access.
         match unsafe { WaitForSingleObject(handle(&self.process), 0) } {
             WAIT_OBJECT_0 => Ok(true),
@@ -79,13 +79,12 @@ impl Child {
         }
     }
 
-    pub(super) fn kill(&mut self) -> io::Result<()> {
+    pub(crate) fn kill(&mut self) -> io::Result<()> {
         // SAFETY: the owned process handle has termination access.
         unsafe { TerminateProcess(handle(&self.process), 1) }.map_err(io::Error::other)
     }
 
-    #[cfg(test)]
-    pub(super) fn exit_code(&self) -> io::Result<u32> {
+    pub(crate) fn exit_code(&self) -> io::Result<u32> {
         let mut code = 0;
         // SAFETY: the process handle and output pointer are valid.
         unsafe {
@@ -168,6 +167,35 @@ pub(super) fn spawn(command: &Command, job: HANDLE, inherit_output: bool) -> io:
     spawn_with_donor(command, job, inherit_output, || {})
 }
 
+/// Start the fixed native preview executable suspended and inside its
+/// lease's job. No standard handles from the application are inherited.
+pub(crate) fn spawn_preview(command: &Command, job: HANDLE) -> io::Result<Child> {
+    let program = std::path::Path::new(command.get_program());
+    if !program.is_absolute() || program.file_name() != Some(OsStr::new("preview.exe")) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid preview executable",
+        ));
+    }
+    let application = wide_nul(program.as_os_str())?;
+    let mut line = command_line(program.as_os_str(), command)?;
+    let directory = wide_nul(program.parent().expect("absolute executable").as_os_str())?;
+    let environment = environment_block(command)?;
+    let jobs = [job];
+    let attributes = Attributes::new(1)?;
+    attributes.set_handles(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
+    let info = create_suspended_process(
+        &application,
+        &mut line,
+        Some(&directory),
+        &environment,
+        &startup_info(&attributes),
+        false,
+        true,
+    )?;
+    Ok(owned_child(info, None, None, None))
+}
+
 fn spawn_with_donor(
     command: &Command,
     job: HANDLE,
@@ -198,7 +226,7 @@ fn spawn_with_donor(
         let attributes = Attributes::new(1)?;
         attributes.set_handles(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
         prepared();
-        let info = create_rio_process(
+        let info = create_suspended_process(
             &application,
             &mut line,
             directory.as_deref(),
@@ -243,7 +271,7 @@ fn spawn_with_donor(
         startup.StartupInfo.hStdError,
     ] = standard;
     prepared();
-    let info = create_rio_process(
+    let info = create_suspended_process(
         &application,
         &mut line,
         directory.as_deref(),
@@ -310,7 +338,7 @@ fn verify_inherited_writer(
     Ok(())
 }
 
-fn create_rio_process(
+fn create_suspended_process(
     application: &[u16],
     line: &mut [u16],
     directory: Option<&[u16]>,

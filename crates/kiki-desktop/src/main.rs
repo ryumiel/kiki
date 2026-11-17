@@ -914,7 +914,22 @@ fn run_product_with_runtime(
                 shown.await.unwrap_or(false)
             })
         };
-        match runtime.block_on(IntegrationHost::admit(&paths, show_request))? {
+        #[cfg(windows)]
+        let admission = {
+            let mut adapters =
+                kiki_runtime::application::settings_session::SettingsAdapters::default();
+            adapters
+                .register_vr_preview()
+                .expect("unique preview adapter");
+            runtime.block_on(IntegrationHost::admit_with_settings_adapters(
+                &paths,
+                show_request,
+                adapters,
+            ))
+        };
+        #[cfg(not(windows))]
+        let admission = runtime.block_on(IntegrationHost::admit(&paths, show_request));
+        match admission? {
             IntegrationAdmission::ActivatedExisting => return Ok(()),
             IntegrationAdmission::Primary(host) => Some(Arc::new(host)),
         }

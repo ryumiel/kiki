@@ -35,6 +35,7 @@ export interface SettingsOperations {
 }
 
 export interface SettingsHostAdapter extends SettingsOperations {
+  readonly sessionId: string;
   openSession(
     viewGeneration: number,
     presentationRevision: number,
@@ -115,6 +116,7 @@ export function settingsAdapter(
   };
   return {
     ...settingsLifecycle,
+    sessionId: session,
     read: async (resource) =>
       result(await request({ action: "read", resource }), "read").value,
     update: async (update) =>

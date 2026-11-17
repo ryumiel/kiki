@@ -32,7 +32,7 @@ use std::os::unix::process::CommandExt;
 
 #[cfg(windows)]
 #[path = "process/windows_child.rs"]
-mod windows_child;
+pub(crate) mod windows_child;
 #[cfg(windows)]
 use windows_child::Child;
 
