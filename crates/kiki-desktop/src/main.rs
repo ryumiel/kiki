@@ -714,8 +714,11 @@ fn show_shutdown_status(app: &AppHandle, message: &str) {
 
 #[cfg(windows)]
 #[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-struct ReadyStartupError(String);
+#[error("{stage}: {detail}")]
+struct ReadyStartupError {
+    stage: &'static str,
+    detail: String,
+}
 
 #[cfg(windows)]
 fn show_startup_error_if_unattended(error: &(dyn std::error::Error + 'static)) {
@@ -778,8 +781,14 @@ fn show_startup_error_if_unattended(error: &(dyn std::error::Error + 'static)) {
                 Some(kiki_runtime::IntegrationAdminError::Security)
             ) {
             "Local Integration identity or endpoint was refused. With Integration stopped, initialize an absent identity or finish a matching pending identity before launch; also check the protected data root."
-        } else if error.downcast_ref::<ReadyStartupError>().is_some() {
-            "Kiki could not finish creating its window or starting its runtime. Restart Kiki; check the protected data root and runtime configuration if this persists."
+        } else if let Some(ready) = error.downcast_ref::<ReadyStartupError>() {
+            match ready.stage {
+                "WebView" => "Kiki could not create its WebView window. Check that WebView2 is installed and the window profile is accessible, then retry.",
+                "Show dispatcher" => "Kiki could not schedule Frontend window activation. Restart Kiki and retry.",
+                "Tray" => "Kiki could not create the Integration tray icon. Check that the Windows notification area is available, then retry.",
+                "Builder" => "Kiki could not build its desktop application. Check WebView2 and the desktop configuration, then retry.",
+                _ => "Kiki could not finish starting its runtime. Check the protected data root and runtime configuration, then retry.",
+            }
         } else {
             "Kiki startup was refused. Check the protected data root and whether another instance is starting, then retry."
         };
@@ -806,16 +815,11 @@ fn main() -> std::process::ExitCode {
 }
 
 fn run_product() -> Result<(), Box<dyn std::error::Error>> {
-    use kiki_runtime::application::frontend_activation::{
-        claim_or_notify, recover_stale, FrontendActivationAdmission,
-    };
     #[cfg(all(test, windows))]
-    let role = if std::env::var_os("KIKI_TEST_READY_FAILURE").as_deref()
-        == Some(std::ffi::OsStr::new("integration"))
-    {
-        ApplicationRole::Integration
-    } else {
-        ApplicationRole::from_target(env!("CARGO_BIN_NAME")).expect("known test role")
+    let role = match std::env::var_os("KIKI_TEST_READY_FAILURE").as_deref() {
+        Some(stage) if stage == "integration" => ApplicationRole::Integration,
+        Some(stage) if stage == "frontend" => ApplicationRole::Frontend,
+        _ => ApplicationRole::from_target(env!("CARGO_BIN_NAME")).expect("known test role"),
     };
     #[cfg(not(all(test, windows)))]
     let role = ApplicationRole::from_target(env!("CARGO_BIN_NAME"))
@@ -847,6 +851,31 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
     }
     kiki_runtime::logging::init_logging();
     let runtime = tokio::runtime::Runtime::new()?;
+    #[cfg(all(test, windows))]
+    if std::env::var_os("KIKI_TEST_BLOCK_RUNTIME").is_some() {
+        let (started, wait) = std::sync::mpsc::channel();
+        runtime.spawn_blocking(move || {
+            let _ = started.send(());
+            std::thread::sleep(std::time::Duration::from_secs(30));
+        });
+        wait.recv()?;
+    }
+    let result = run_product_with_runtime(&runtime, role, args);
+    #[cfg(windows)]
+    if result.is_err() {
+        runtime.shutdown_background();
+    }
+    result
+}
+
+fn run_product_with_runtime(
+    runtime: &tokio::runtime::Runtime,
+    role: ApplicationRole,
+    args: Vec<std::ffi::OsString>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use kiki_runtime::application::frontend_activation::{
+        claim_or_notify, recover_stale, FrontendActivationAdmission,
+    };
     if role == ApplicationRole::Frontend && args == ["--recover-stale-activation"] {
         runtime.block_on(recover_stale())?;
         return Ok(());
@@ -906,7 +935,7 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(not(any(target_os = "macos", windows)))]
     let _ = frontend;
     #[cfg(windows)]
-    let setup_failure = Arc::new(Mutex::new(None::<String>));
+    let setup_failure = Arc::new(Mutex::new(None::<ReadyStartupError>));
     #[cfg(windows)]
     let setup_failure_callback = setup_failure.clone();
     #[cfg(windows)]
@@ -966,6 +995,8 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
         .plugin(tauri_plugin_opener::init())
         .manage(bootstrap)
         .setup(move |app| {
+            #[cfg(windows)]
+            let mut setup_stage = "WebView";
             let setup_result: Result<(), Box<dyn std::error::Error>> = (|| {
                 #[cfg(all(test, windows))]
                 if std::env::var_os("KIKI_TEST_READY_FAILURE").as_deref()
@@ -1037,6 +1068,10 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                     #[cfg(windows)]
+                    {
+                        setup_stage = "Show dispatcher";
+                    }
+                    #[cfg(windows)]
                     if let Some(guard) = frontend_setup.lock().as_mut() {
                         let handle = app.handle().clone();
                         if !guard.set_show_dispatcher(move |request| {
@@ -1054,6 +1089,10 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                     return Ok(());
+                }
+                #[cfg(windows)]
+                {
+                    setup_stage = "Runtime";
                 }
                 let application = wiring::start_application(
                     app.handle(),
@@ -1104,7 +1143,10 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
                 }
 
                 #[cfg(windows)]
-                setup_tray(app.handle())?;
+                {
+                    setup_stage = "Tray";
+                    setup_tray(app.handle())?;
+                }
                 #[cfg(target_os = "macos")]
                 commands::process::show_main_window(app.handle());
                 Ok(())
@@ -1130,7 +1172,10 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 });
                 if let Err(error) = setup_result {
-                    *setup_failure_callback.lock() = Some(error.to_string());
+                    *setup_failure_callback.lock() = Some(ReadyStartupError {
+                        stage: setup_stage,
+                        detail: error.to_string(),
+                    });
                     app.handle().exit(1);
                 }
                 Ok(())
@@ -1308,7 +1353,10 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
                     std::mem::forget(host);
                 }
             }
-            return Err(error.into());
+            return Err(Box::new(ReadyStartupError {
+                stage: "Builder",
+                detail: error.to_string(),
+            }));
         }
     };
     #[cfg(not(windows))]
@@ -1550,7 +1598,7 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         if let Some(error) = setup_failure.lock().take() {
-            return Err(Box::new(ReadyStartupError(error)));
+            return Err(Box::new(error));
         }
     }
     #[cfg(not(windows))]
@@ -1620,11 +1668,12 @@ mod tests {
                     "--nocapture",
                 ])
                 .env("KIKI_TEST_READY_FAILURE", stage)
+                .env("KIKI_TEST_BLOCK_RUNTIME", "1")
                 .env("KIKI_DATA_DIR", &root)
                 .stderr(std::process::Stdio::piped())
                 .spawn()
                 .unwrap();
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(25);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
             let status = loop {
                 if let Some(status) = child.try_wait().unwrap() {
                     break status;
@@ -1663,21 +1712,6 @@ mod tests {
                 assert!(host.retire().await);
             }
         }
-    }
-
-    #[cfg(windows)]
-    #[tokio::test]
-    async fn failed_pre_window_setup_fences_and_rebinds_frontend() {
-        use kiki_runtime::application::frontend_activation::{
-            claim_or_notify, recover_stale, FrontendActivationAdmission,
-        };
-        let FrontendActivationAdmission::Primary(guard) = claim_or_notify().await else {
-            panic!("expected primary")
-        };
-        let result = fence_failed_setup(Err::<(), _>("window creation failed"), || guard.fence());
-        assert!(result.is_err());
-        guard.finish().await.unwrap();
-        recover_stale().await.unwrap();
     }
 
     #[cfg(windows)]

@@ -224,6 +224,10 @@ exercise and qualification boundary.
 
 ## Quick Start
 
+For Windows role builds, same-root stopped identity initialization and launch,
+follow [Windows desktop roles](../docs/getting-started.md#windows-desktop-roles).
+
+
 ```powershell
 # Install frontend dependencies (from desktop/)
 npm install

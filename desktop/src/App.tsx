@@ -1,4 +1,10 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { ClientView } from "./components/ClientView";
 import { DcsObservationView } from "./components/DcsObservationView";
 import { DeploymentSettings } from "./components/DeploymentSettings";
@@ -259,27 +265,45 @@ function LocalIntegrationSettings() {
   const [open, setOpen] = useState(false);
   const [selecting, setSelecting] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
-  const { view, retire } = useSettingsSession(open, true, true);
+  const openRef = useRef(false);
+  const presentation = useRef(0);
+  const pending = useRef<number | null>(null);
+  const openingSuspended = useCallback(() => pending.current !== null, []);
+  const { view, retire, resume } = useSettingsSession(
+    open,
+    true,
+    true,
+    openingSuspended,
+  );
   async function select() {
-    if (!view?.presentation || selecting) return;
+    if (!view?.presentation || pending.current !== null) return;
+    const generation = presentation.current;
+    pending.current = generation;
     setSelecting(true);
     try {
       const result = await selectLocalIntegrationTarget(view.presentation);
+      if (!openRef.current || presentation.current !== generation) return;
       setMessage(
         result.selected
           ? "Local Integration selected."
           : "Local Integration unavailable.",
       );
       if (result.changed) {
+        openRef.current = false;
         retire();
         setOpen(false);
       }
     } catch (error) {
-      setMessage(String(error));
-      retire();
-      setOpen(false);
+      if (openRef.current && presentation.current === generation) {
+        setMessage(String(error));
+        openRef.current = false;
+        retire();
+        setOpen(false);
+      }
     } finally {
+      pending.current = null;
       setSelecting(false);
+      if (openRef.current) resume();
     }
   }
   return (
@@ -287,8 +311,13 @@ function LocalIntegrationSettings() {
       <button
         type="button"
         onClick={() => {
-          if (open) retire();
-          setOpen(!open);
+          if (openRef.current) {
+            presentation.current += 1;
+            retire();
+          }
+          openRef.current = !openRef.current;
+          if (openRef.current) presentation.current += 1;
+          setOpen(openRef.current);
         }}
       >
         {open ? "Close Settings" : "Settings"}
@@ -440,6 +469,7 @@ function App() {
   const appleClient =
     bootstrap.config_path === "ios-client-only" ||
     /^(Mac|iPhone|iPad|iPod)/.test(navigator.platform);
+  const windowsClient = /^Win/.test(navigator.platform);
   const native =
     clientMode && appleClient
       ? { kind: "configured" as const }
@@ -456,7 +486,7 @@ function App() {
         canObserveDcs ? (
           <>
             <DcsObservationView />
-            {!appleClient && <LocalIntegrationSettings />}
+            {windowsClient && <LocalIntegrationSettings />}
           </>
         ) : undefined
       }
@@ -471,7 +501,7 @@ function App() {
         />
       )}
       unavailableSettings={
-        clientMode && !appleClient && !fixedFrontend ? (
+        clientMode && !appleClient && !(windowsClient && fixedFrontend) ? (
           <DeploymentSettings bootstrap={bootstrap} onChange={setBootstrap} />
         ) : undefined
       }

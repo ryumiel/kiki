@@ -132,9 +132,18 @@ pub async fn observe_dcs(
             }
         }
     }
-    require_local_receipt(client.begin_retirement().await)
+    #[cfg(windows)]
+    {
+        require_local_receipt(client.begin_retirement().await)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = client.close().await;
+        Ok(())
+    }
 }
 
+#[cfg(windows)]
 fn require_local_receipt(receipt: Option<bool>) -> Result<(), String> {
     receipt
         .map(|_| ())
@@ -161,7 +170,7 @@ async fn wait_history(history: &mut Option<BoxFuture<'_, HistoryReplies>>) -> Hi
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     #[test]
     fn only_missing_receipt_leaves_local_retirement_unconfirmed() {

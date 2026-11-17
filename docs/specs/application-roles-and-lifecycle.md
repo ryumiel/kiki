@@ -19,7 +19,9 @@ the full Setup/Flying/Review redesign are outside this baseline.
 For debug launches, start the desktop Vite server with
 `npm --prefix desktop run dev` in a separate terminal. Launch Frontend with `cargo run -p kiki-desktop --bin kiki-frontend` and
 Integration with `cargo run -p kiki-desktop --bin kiki-integration`. The
-`kiki-desktop` target is a fixed Integration compatibility alias. Frontend
+`kiki-desktop` target is a fixed Integration compatibility alias. On Windows,
+first use the same-root stopped initialization and launch steps in
+[Windows desktop roles](../getting-started.md#windows-desktop-roles). Frontend
 uses application identity `com.kiki.desktop`. Integration uses
 `com.kiki.integration`. Rio retains its entrypoint in
 [Rio's runbook](../../rio/README.md).
