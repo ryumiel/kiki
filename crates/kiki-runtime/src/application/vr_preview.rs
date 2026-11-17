@@ -305,15 +305,18 @@ fn job_is_empty(job: HANDLE) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::application::integration::windows_tests::fixture;
 
     #[tokio::test]
     async fn retirement_accepts_an_already_removed_draft_directory() {
-        let local = std::env::var_os("LOCALAPPDATA").expect("Windows user data path");
-        let root = tempfile::tempdir_in(local).expect("create protected data root");
-        let paths = DraftPaths::create(root.path()).expect("create draft in protected data root");
+        let appdata = std::env::var_os("APPDATA").expect("Windows roaming data path");
+        let temp = tempfile::tempdir_in(appdata).expect("create test directory");
+        let root = temp.path().join("Kiki");
+        fixture::dir(&root);
+        let paths = DraftPaths::create(&root).expect("create draft in protected data root");
         assert_eq!(
             paths.directory.parent(),
-            Some(root.path().canonicalize().unwrap().as_path())
+            Some(root.canonicalize().unwrap().as_path())
         );
         fs::remove_dir(&paths.directory).expect("remove draft directory before retirement");
         let mut preview = Preview {
