@@ -384,6 +384,16 @@ impl Pipe {
         Self::create_validated(name, first, max_instances, validate_handle)
     }
     #[cfg(test)]
+    pub fn claim_failing_validation(
+        name: &str,
+        after_create: impl FnOnce(),
+    ) -> Result<Self, NativeError> {
+        Self::create_validated(name, true, 1, |_| {
+            after_create();
+            Err(NativeError::Security)
+        })
+    }
+    #[cfg(test)]
     pub fn show_failing_validation(name: &str) -> Result<Self, NativeError> {
         Self::create_validated(name, true, 2, |_| Err(NativeError::Security))
     }

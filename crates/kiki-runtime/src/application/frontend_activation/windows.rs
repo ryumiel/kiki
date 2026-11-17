@@ -217,6 +217,10 @@ mod tests {
         let delayed = std::env::var_os("KIKI_FRONTEND_TEST_DELAYED").is_some();
         let shown = std::env::var_os("KIKI_FRONTEND_TEST_FALSE").is_none();
         let mut installed = false;
+        let (setup_tx, setup_rx) = std::sync::mpsc::channel();
+        if delayed {
+            guard.lifecycle.observe_setup_wait(setup_tx);
+        }
         if !delayed {
             assert!(guard.set_show_dispatcher(move |request| request.run(|| shown)));
             installed = true;
@@ -224,6 +228,9 @@ mod tests {
         signal(std::path::Path::new(&root).join("ready"), b"ready").unwrap();
         let deadline = Instant::now() + Duration::from_secs(15);
         while !std::path::Path::new(&root).join("stop").exists() && Instant::now() < deadline {
+            if setup_rx.try_recv().is_ok() {
+                signal(std::path::Path::new(&root).join("setup-wait"), b"ready").unwrap();
+            }
             if !installed && std::path::Path::new(&root).join("install").exists() {
                 assert!(guard.set_show_dispatcher(move |request| request.run(|| shown)));
                 installed = true;
@@ -302,7 +309,10 @@ mod tests {
                 std::thread::sleep(POLL);
             }
             let caller = std::thread::spawn(move || claim_names(&custody, &show));
-            std::thread::sleep(Duration::from_millis(50));
+            while !root.path().join("setup-wait").exists() {
+                assert!(Instant::now() < deadline && child.0.try_wait().unwrap().is_none());
+                std::thread::sleep(POLL);
+            }
             signal(root.path().join("install"), b"install").unwrap();
             let result = caller.join().unwrap();
             assert!(if shown {
@@ -884,6 +894,145 @@ mod tests {
         assert!(native::Pipe::show(&show_name, true).is_ok());
     }
     #[test]
+    fn running_show_cannot_reply_after_earlier_setup_cutoff() {
+        let name = format!(
+            r"\\.\pipe\kiki-frontend-cutoff-test-{}",
+            uuid::Uuid::new_v4()
+        );
+        let server = Arc::new(native::Pipe::show(&name, true).unwrap());
+        let client = native::connect(&name).unwrap();
+        assert!(server.accept().unwrap());
+        let stop = Arc::new(AtomicBool::new(false));
+        let life = lifecycle::Lifecycle::new();
+        let (queued_tx, queued_rx) = std::sync::mpsc::channel();
+        let dispatcher: Dispatch = Arc::new(move |request| {
+            queued_tx.send(request).unwrap();
+        });
+        let dispatch = Arc::new(Mutex::new(Some(dispatcher)));
+        let cutoff = native::tick() + 300;
+        let wire_expiry = native::tick() + 1_500;
+        let request = wire::Request {
+            nonce: [7; 16],
+            expires_at: wire_expiry,
+        };
+        native::write_message(client.as_raw_handle(), &request.encode()).unwrap();
+        let worker =
+            std::thread::spawn(move || handle_show_until(server, &stop, &life, &dispatch, cutoff));
+        let queued = queued_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let callback = std::thread::spawn(move || {
+            queued.run(|| {
+                started_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                true
+            })
+        });
+        started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        let disconnected = loop {
+            match native::read_message(client.as_raw_handle(), 23) {
+                Err(_) => break true,
+                Ok(Some(_)) => panic!("reply after the effective cutoff"),
+                Ok(None) if native::tick() < wire_expiry => std::thread::sleep(POLL),
+                Ok(None) => break false,
+            }
+        };
+        assert!(
+            disconnected && native::tick() < wire_expiry,
+            "disconnect must precede the later wire expiry"
+        );
+        release_tx.send(()).unwrap();
+        callback.join().unwrap();
+        assert!(worker.join().unwrap());
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn committed_reply_survives_fence_until_client_reads() {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn PeekNamedPipe(
+                pipe: *mut std::ffi::c_void,
+                buffer: *mut std::ffi::c_void,
+                size: u32,
+                read: *mut u32,
+                available: *mut u32,
+                left: *mut u32,
+            ) -> i32;
+        }
+        let id = uuid::Uuid::new_v4();
+        let custody = format!(r"\\.\pipe\kiki-frontend-test-custody-{id}");
+        let show = format!(r"\\.\pipe\kiki-frontend-test-show-{id}");
+        let Admission::Primary(mut guard) = claim_names(&custody, &show) else {
+            panic!("primary claim");
+        };
+        assert!(guard.set_show_dispatcher(|request| request.run(|| true)));
+        let client = native::connect(&show).unwrap();
+        let request = wire::Request {
+            nonce: [11; 16],
+            expires_at: native::tick() + 2_000,
+        };
+        native::write_message(client.as_raw_handle(), &request.encode()).unwrap();
+        let mut available = 0;
+        while available == 0 && native::tick() < request.expires_at {
+            // SAFETY: only this test observes its live connected client; no bytes are consumed.
+            assert_ne!(
+                unsafe {
+                    PeekNamedPipe(
+                        client.as_raw_handle(),
+                        std::ptr::null_mut(),
+                        0,
+                        std::ptr::null_mut(),
+                        &mut available,
+                        std::ptr::null_mut(),
+                    )
+                },
+                0
+            );
+            if available == 0 {
+                tokio::time::sleep(POLL).await;
+            }
+        }
+        assert_eq!(available, 23);
+        guard.fence();
+        let finish = tokio::spawn(guard.finish());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            !finish.is_finished(),
+            "committed reply must drain after fence"
+        );
+        let bytes = native::read_message(client.as_raw_handle(), 23)
+            .unwrap()
+            .unwrap();
+        assert!(wire::Reply::decode(&bytes, &request.nonce).unwrap().shown);
+        drop(client);
+        finish.await.unwrap().unwrap();
+    }
+    #[test]
+    fn owned_custody_validation_failure_disconnects_without_touching_foreign_show() {
+        let id = uuid::Uuid::new_v4();
+        let custody = format!(r"\\.\pipe\kiki-frontend-test-custody-{id}");
+        let show = format!(r"\\.\pipe\kiki-frontend-test-show-{id}");
+        let foreign = native::Pipe::claim(&show).unwrap();
+        let mut client = None;
+        let result = claim_names_with_custody(
+            &custody,
+            &show,
+            || panic!("must not attempt secondary"),
+            |name| {
+                native::Pipe::claim_failing_validation(name, || {
+                    client = Some(native::connect(name).unwrap());
+                })
+            },
+        );
+        assert!(matches!(result, Admission::Unproven(Failure::Custody)));
+        let client = client.unwrap();
+        assert!(native::read_message(client.as_raw_handle(), 23).is_err());
+        assert!(native::Pipe::claim(&custody).is_ok());
+        drop(client);
+        assert!(native::Pipe::claim(&show).is_err());
+        drop(foreign);
+        assert_eq!(probe_names(&custody, &show), Ok(()));
+    }
+    #[test]
     fn failed_worker_spawn_disconnects_attached_unpolled_client() {
         let id = uuid::Uuid::new_v4();
         let custody_name = format!(r"\\.\pipe\kiki-frontend-test-custody-{id}");
@@ -1040,8 +1189,16 @@ fn claim_names_after_corroboration(
     show_name: &str,
     after: impl FnOnce(),
 ) -> Admission {
+    claim_names_with_custody(custody_name, show_name, after, native::Pipe::claim)
+}
+fn claim_names_with_custody(
+    custody_name: &str,
+    show_name: &str,
+    after: impl FnOnce(),
+    claim: impl FnOnce(&str) -> Result<native::Pipe, native::NativeError>,
+) -> Admission {
     let deadline = native::tick().saturating_add(ATTEMPT_MS);
-    let custody = match native::Pipe::claim(custody_name) {
+    let custody = match claim(custody_name) {
         Ok(pipe) => Arc::new(pipe),
         Err(native::NativeError::Io(error)) if matches!(error.raw_os_error(), Some(5 | 231)) => {
             // The native name is corroborated without connecting or authenticating;
@@ -1055,6 +1212,15 @@ fn claim_names_after_corroboration(
             } else {
                 Admission::Unproven(Failure::ShowUnconfirmed)
             };
+        }
+        Err(native::NativeError::Owned(pipe)) => {
+            // This attempt owns the exact custody handle; no secondary probe is valid.
+            if pipe.disconnect().is_err() {
+                std::mem::forget(pipe);
+                return Admission::Unproven(Failure::CleanupUnconfirmed);
+            }
+            drop(pipe);
+            return Admission::Unproven(Failure::Custody);
         }
         Err(_) => return Admission::Unproven(Failure::Custody),
     };
@@ -1252,7 +1418,21 @@ fn handle_show(
     lifecycle: &Arc<lifecycle::Lifecycle>,
     dispatch: &Arc<Mutex<Option<Dispatch>>>,
 ) -> bool {
-    let setup_deadline = native::tick().saturating_add(ATTEMPT_MS);
+    handle_show_until(
+        pipe,
+        stop,
+        lifecycle,
+        dispatch,
+        native::tick().saturating_add(ATTEMPT_MS),
+    )
+}
+fn handle_show_until(
+    pipe: Arc<native::Pipe>,
+    stop: &AtomicBool,
+    lifecycle: &Arc<lifecycle::Lifecycle>,
+    dispatch: &Arc<Mutex<Option<Dispatch>>>,
+    setup_deadline: u64,
+) -> bool {
     let request = loop {
         if stop.load(Ordering::SeqCst) || native::tick() >= setup_deadline {
             return pipe.disconnect().is_ok();
@@ -1300,7 +1480,7 @@ fn handle_show(
     dispatcher(show);
     let result = loop {
         if stop.load(Ordering::SeqCst)
-            || native::tick() >= request.expires_at
+            || native::tick() >= cutoff
             || !reservation.observe(|| pipe.connected())
         {
             break None;
@@ -1319,15 +1499,12 @@ fn handle_show(
         }
         .encode();
         if lifecycle.commit(|| {
-            native::tick() < request.expires_at
+            native::tick() < cutoff
                 && pipe.connected()
-                && native::tick() < request.expires_at
+                && native::tick() < cutoff
                 && pipe.write(&reply).is_ok()
         }) {
-            while native::tick() < request.expires_at
-                && !stop.load(Ordering::SeqCst)
-                && pipe.connected()
-            {
+            while native::tick() < cutoff && pipe.connected() {
                 std::thread::sleep(POLL);
             }
         }
