@@ -27,6 +27,21 @@ type Attempt = {
   released: boolean;
 };
 
+function controllerLabels(entries: SettingsChoices["entries"]): string[] {
+  const totals = new Map<string, number>();
+  for (const { label } of entries) {
+    totals.set(label, (totals.get(label) ?? 0) + 1);
+  }
+  const seen = new Map<string, number>();
+  return entries.map(({ label }) => {
+    const count = totals.get(label) ?? 1;
+    if (count === 1) return label;
+    const ordinal = (seen.get(label) ?? 0) + 1;
+    seen.set(label, ordinal);
+    return `${label} (${ordinal} of ${count})`;
+  });
+}
+
 function actionId() {
   return Array.from(crypto.getRandomValues(new Uint32Array(4)), (word) =>
     word.toString(16).padStart(8, "0"),
@@ -320,7 +335,9 @@ export function GamepadBinding({
     candidate.attempt.slot === slot
       ? candidate
       : null;
-  const available = choices?.entries.filter(
+  const entries = choices?.entries ?? [];
+  const labels = controllerLabels(entries);
+  const hasAvailableController = entries.some(
     (entry) => entry.availability === "available",
   );
   return (
@@ -338,13 +355,13 @@ export function GamepadBinding({
           onChange={(event) => setSelected(event.target.value)}
         >
           <option value="">Select a controller</option>
-          {choices?.entries.map((entry) => (
+          {entries.map((entry, index) => (
             <option
               key={entry.id}
               value={entry.id}
               disabled={entry.availability !== "available"}
             >
-              {entry.label}
+              {labels[index]}
               {entry.availability === "available" ? "" : " (unavailable)"}
             </option>
           ))}
@@ -362,7 +379,9 @@ export function GamepadBinding({
           ))}
         </select>
       </label>
-      {!busy && !available?.length && <p>No available controller choices.</p>}
+      {!busy && !hasAvailableController && (
+        <p>No available controller choices.</p>
+      )}
       {cleanupUnconfirmed && (
         <p role="alert">
           Integration reports incomplete temporary settings cleanup.

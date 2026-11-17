@@ -690,3 +690,46 @@ it("shows retained cleanup health when controller discovery is unavailable", asy
     screen.getByRole("button", { name: "Listen for binding" }),
   ).toBeDisabled();
 });
+
+it("distinguishes same-name controllers and requests the selected ID", async () => {
+  const f = bindingFixture();
+  vi.mocked(f.adapter.settingsChoices).mockImplementation(
+    async (_session, category) => ({
+      category,
+      generation: "controller-generation",
+      supported_kinds: ["binding_listen"],
+      admission_health: "available",
+      entries:
+        category === "gamepad"
+          ? ["first-controller", "second-controller"].map((id) => ({
+              id,
+              label: "Throttle",
+              availability: "available",
+              is_default: false,
+            }))
+          : [],
+    }),
+  );
+  f.status.mockImplementation(async () => f.captured());
+  render(<FrontendSettingsHost adapter={f.adapter} />);
+
+  expect(
+    await screen.findByRole("option", { name: "Throttle (1 of 2)" }),
+  ).toBeVisible();
+  expect(
+    screen.getByRole("option", { name: "Throttle (2 of 2)" }),
+  ).toBeVisible();
+  fireEvent.change(screen.getByLabelText("Controller"), {
+    target: { value: "second-controller" },
+  });
+  const listen = screen.getByRole("button", { name: "Listen for binding" });
+  await waitFor(() => expect(listen).toBeEnabled());
+  fireEvent.click(listen);
+
+  await screen.findByRole("button", { name: "Accept binding" });
+  expect(f.acquire.mock.calls[0][1]).toMatchObject({
+    parameters: {
+      gamepad: { id: "second-controller", generation: "controller-generation" },
+    },
+  });
+});
