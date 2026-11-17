@@ -2,6 +2,8 @@
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(all(windows, test))]
+mod windows;
 #[cfg(target_os = "macos")]
 mod wire;
 
