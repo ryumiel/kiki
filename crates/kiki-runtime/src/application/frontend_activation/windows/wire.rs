@@ -47,7 +47,7 @@ impl Request {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Reply {
     pub nonce: [u8; 16],
-    pub shown: bool,
+    pub accepted: bool,
 }
 
 impl Reply {
@@ -57,7 +57,7 @@ impl Reply {
         bytes[4] = VERSION;
         bytes[5] = SHOW;
         bytes[6..22].copy_from_slice(&self.nonce);
-        bytes[22] = u8::from(self.shown);
+        bytes[22] = u8::from(self.accepted);
         bytes
     }
 
@@ -70,14 +70,14 @@ impl Reply {
         {
             return None;
         }
-        let shown = match bytes[22] {
+        let accepted = match bytes[22] {
             0 => false,
             1 => true,
             _ => return None,
         };
         Some(Self {
             nonce: *expected_nonce,
-            shown,
+            accepted,
         })
     }
 }
@@ -109,10 +109,10 @@ mod tests {
 
     #[test]
     fn reply_requires_matching_nonce_and_known_result() {
-        for shown in [false, true] {
+        for accepted in [false, true] {
             let reply = Reply {
                 nonce: [9; 16],
-                shown,
+                accepted,
             };
             let bytes = reply.encode();
             assert_eq!(Reply::decode(&bytes, &[9; 16]), Some(reply));

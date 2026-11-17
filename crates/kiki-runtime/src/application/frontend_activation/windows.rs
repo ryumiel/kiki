@@ -95,7 +95,10 @@ mod tests {
             let result = claim_names(&custody, &show);
             match result {
                 Admission::Primary(mut guard) => {
-                    assert!(guard.set_show_dispatcher(|request| request.run(|| true)));
+                    assert!(guard.set_show_dispatcher(|request| {
+                        std::thread::spawn(move || request.run(|| true));
+                        true
+                    }));
                     signal(
                         std::path::Path::new(&root).join(format!("result-{index}")),
                         b"primary",
@@ -131,6 +134,13 @@ mod tests {
                 .unwrap();
             });
             assert!(matches!(result, Admission::ActivatedExisting));
+            return;
+        }
+        if std::env::var_os("KIKI_FRONTEND_TEST_LOST_ACK").is_some() {
+            assert!(matches!(
+                claim_names(&custody, &show),
+                Admission::Unproven(Failure::ShowUnconfirmed)
+            ));
             return;
         }
         if std::env::var_os("KIKI_FRONTEND_TEST_SECONDARY").is_some() {
@@ -222,7 +232,14 @@ mod tests {
             guard.lifecycle.observe_setup_wait(setup_tx);
         }
         if !delayed {
-            assert!(guard.set_show_dispatcher(move |request| request.run(|| shown)));
+            assert!(guard.set_show_dispatcher(move |request| {
+                if shown {
+                    std::thread::spawn(move || request.run(|| true));
+                    true
+                } else {
+                    false
+                }
+            }));
             installed = true;
         }
         signal(std::path::Path::new(&root).join("ready"), b"ready").unwrap();
@@ -232,7 +249,14 @@ mod tests {
                 signal(std::path::Path::new(&root).join("setup-wait"), b"ready").unwrap();
             }
             if !installed && std::path::Path::new(&root).join("install").exists() {
-                assert!(guard.set_show_dispatcher(move |request| request.run(|| shown)));
+                assert!(guard.set_show_dispatcher(move |request| {
+                    if shown {
+                        std::thread::spawn(move || request.run(|| true));
+                        true
+                    } else {
+                        false
+                    }
+                }));
                 installed = true;
             }
             std::thread::sleep(POLL);
@@ -455,48 +479,153 @@ mod tests {
             assert!(child.0.wait().unwrap().success());
         }
     }
+
     #[tokio::test(flavor = "multi_thread")]
-    async fn overlapping_separate_secondaries_corroborate_while_show_is_pending() {
+    async fn separate_secondary_accepts_queued_work_before_it_runs() {
         let root = tempfile::tempdir().unwrap();
         let id = uuid::Uuid::new_v4().to_string();
         let custody = format!(r"\\.\pipe\kiki-frontend-test-custody-{id}");
         let show = format!(r"\\.\pipe\kiki-frontend-test-show-{id}");
         let Admission::Primary(mut guard) = claim_names(&custody, &show) else {
-            panic!("primary claim");
+            panic!("primary");
         };
-        let (sender, receiver) = std::sync::mpsc::channel();
-        assert!(guard.set_show_dispatcher(move |request| {
-            sender.send(request).unwrap();
-        }));
-        let spawn = |index: &str| {
-            Child(
-                std::process::Command::new(std::env::current_exe().unwrap())
-                    .args(["--exact", CHILD, "--nocapture"])
-                    .env("KIKI_FRONTEND_TEST_ROOT", root.path())
-                    .env("KIKI_FRONTEND_TEST_ID", &id)
-                    .env("KIKI_FRONTEND_TEST_OVERLAP", index)
-                    .spawn()
-                    .unwrap(),
-            )
-        };
-        let mut first = spawn("1");
-        let first_request = receiver.recv_timeout(Duration::from_secs(2)).unwrap();
-        let mut second = spawn("2");
-        let deadline = Instant::now() + Duration::from_secs(4);
-        while !root.path().join("overlap-2").exists() {
-            assert!(Instant::now() < deadline && second.0.try_wait().unwrap().is_none());
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert!(guard.set_show_dispatcher(move |request| tx.send(request).is_ok()));
+        let mut child = Child(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", CHILD, "--nocapture"])
+                .env("KIKI_FRONTEND_TEST_ROOT", root.path())
+                .env("KIKI_FRONTEND_TEST_ID", &id)
+                .env("KIKI_FRONTEND_TEST_OVERLAP", "1")
+                .spawn()
+                .unwrap(),
+        );
+        let queued = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while child.0.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline);
             tokio::time::sleep(POLL).await;
         }
-        first_request.run(|| true);
-        let second_request = receiver.recv_timeout(Duration::from_secs(2)).unwrap();
-        second_request.run(|| true);
-        for child in [&mut first, &mut second] {
-            while child.0.try_wait().unwrap().is_none() {
-                assert!(Instant::now() < deadline);
-                tokio::time::sleep(POLL).await;
-            }
-            assert!(child.0.wait().unwrap().success());
+        assert!(child.0.wait().unwrap().success());
+        let ran = AtomicBool::new(false);
+        queued.run(|| {
+            ran.store(true, Ordering::SeqCst);
+            true
+        });
+        assert!(ran.load(Ordering::SeqCst));
+        guard.finish().await.unwrap();
+    }
+    #[test]
+    fn separate_secondary_with_lost_ack_is_unconfirmed_and_does_not_promote() {
+        let root = tempfile::tempdir().unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let custody_name = format!(r"\\.\pipe\kiki-frontend-test-custody-{id}");
+        let show_name = format!(r"\\.\pipe\kiki-frontend-test-show-{id}");
+        let custody = native::Pipe::claim(&custody_name).unwrap();
+        let show = native::Pipe::show(&show_name, true).unwrap();
+        let mut child = Child(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", CHILD, "--nocapture"])
+                .env("KIKI_FRONTEND_TEST_ROOT", root.path())
+                .env("KIKI_FRONTEND_TEST_ID", &id)
+                .env("KIKI_FRONTEND_TEST_LOST_ACK", "1")
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !show.accept().unwrap() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(POLL);
         }
+        let bytes = loop {
+            match show.read(30).unwrap() {
+                Some(bytes) => break bytes,
+                None => {
+                    assert!(Instant::now() < deadline);
+                    std::thread::sleep(POLL);
+                }
+            }
+        };
+        assert!(wire::Request::decode(&bytes, native::tick(), ATTEMPT_MS).is_some());
+        show.disconnect().unwrap();
+        drop(show);
+        drop(custody);
+        while child.0.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(POLL);
+        }
+        assert!(child.0.wait().unwrap().success());
+        assert_eq!(probe_names(&custody_name, &show_name), Ok(()));
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn lost_reply_and_expiry_do_not_cancel_accepted_work() {
+        let id = uuid::Uuid::new_v4();
+        let custody = format!(r"\\.\pipe\kiki-frontend-test-custody-{id}");
+        let show = format!(r"\\.\pipe\kiki-frontend-test-show-{id}");
+        let Admission::Primary(mut guard) = claim_names(&custody, &show) else {
+            panic!("primary");
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert!(guard.set_show_dispatcher(move |request| tx.send(request).is_ok()));
+        let client = native::connect(&show).unwrap();
+        let request = wire::Request {
+            nonce: [21; 16],
+            expires_at: native::tick() + 200,
+        };
+        native::write_message(client.as_raw_handle(), &request.encode()).unwrap();
+        let queued = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        drop(client);
+        while native::tick() <= request.expires_at {
+            std::thread::sleep(POLL);
+        }
+        let ran = AtomicBool::new(false);
+        queued.run(|| {
+            ran.store(true, Ordering::SeqCst);
+            true
+        });
+        assert!(ran.load(Ordering::SeqCst));
+        guard.finish().await.unwrap();
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn refusal_replies_unavailable_and_releases_slot() {
+        let id = uuid::Uuid::new_v4();
+        let custody = format!(r"\\.\pipe\kiki-frontend-test-custody-{id}");
+        let show = format!(r"\\.\pipe\kiki-frontend-test-show-{id}");
+        let Admission::Primary(mut guard) = claim_names(&custody, &show) else {
+            panic!("primary");
+        };
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observed = calls.clone();
+        assert!(guard.set_show_dispatcher(move |request| {
+            if observed.fetch_add(1, Ordering::SeqCst) == 0 {
+                false
+            } else {
+                std::thread::spawn(move || request.run(|| true));
+                true
+            }
+        }));
+        let client = native::connect(&show).unwrap();
+        let request = wire::Request {
+            nonce: [42; 16],
+            expires_at: native::tick() + 2000,
+        };
+        native::write_message(client.as_raw_handle(), &request.encode()).unwrap();
+        let bytes = loop {
+            match native::read_message(client.as_raw_handle(), 23).unwrap() {
+                Some(bytes) => break bytes,
+                None => {
+                    assert!(native::tick() < request.expires_at);
+                    std::thread::sleep(POLL);
+                }
+            }
+        };
+        assert!(
+            !wire::Reply::decode(&bytes, &request.nonce)
+                .unwrap()
+                .accepted
+        );
+        drop(client);
+        assert!(notify(&show));
         guard.finish().await.unwrap();
     }
     #[tokio::test(flavor = "multi_thread")]
@@ -540,7 +669,10 @@ mod tests {
         let Admission::Primary(mut guard) = claim_names(&custody, &show) else {
             panic!("primary claim");
         };
-        assert!(guard.set_show_dispatcher(|request| request.run(|| true)));
+        assert!(guard.set_show_dispatcher(|request| {
+            std::thread::spawn(move || request.run(|| true));
+            true
+        }));
         let mut child = Child(
             std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", CHILD, "--nocapture"])
@@ -586,7 +718,10 @@ mod tests {
         let Admission::Primary(mut guard) = claim_names(&custody, &show) else {
             panic!("primary claim");
         };
-        assert!(guard.set_show_dispatcher(|request| request.run(|| true)));
+        assert!(guard.set_show_dispatcher(|request| {
+            std::thread::spawn(move || request.run(|| true));
+            true
+        }));
         assert!(matches!(
             claim_names(&custody, &show),
             Admission::ActivatedExisting
@@ -594,21 +729,7 @@ mod tests {
         guard.finish().await.unwrap();
         assert_eq!(probe_names(&custody, &show), Ok(()));
     }
-    #[tokio::test(flavor = "multi_thread")]
-    async fn false_show_is_unconfirmed_and_never_promotes() {
-        let id = uuid::Uuid::new_v4();
-        let custody = format!(r"\\.\pipe\kiki-frontend-test-custody-{id}");
-        let show = format!(r"\\.\pipe\kiki-frontend-test-show-{id}");
-        let Admission::Primary(mut guard) = claim_names(&custody, &show) else {
-            panic!("primary claim");
-        };
-        assert!(guard.set_show_dispatcher(|request| request.run(|| false)));
-        assert!(matches!(
-            claim_names(&custody, &show),
-            Admission::Unproven(Failure::ShowUnconfirmed)
-        ));
-        guard.finish().await.unwrap();
-    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn secondary_waits_for_dispatcher_without_constructing_a_primary() {
         let id = uuid::Uuid::new_v4();
@@ -619,7 +740,10 @@ mod tests {
         };
         let caller = std::thread::spawn(move || claim_names(&custody, &show));
         tokio::time::sleep(Duration::from_millis(50)).await;
-        assert!(guard.set_show_dispatcher(|request| request.run(|| true)));
+        assert!(guard.set_show_dispatcher(|request| {
+            std::thread::spawn(move || request.run(|| true));
+            true
+        }));
         assert!(matches!(
             caller.join().unwrap(),
             Admission::ActivatedExisting
@@ -647,6 +771,7 @@ mod tests {
                     true
                 })
             });
+            true
         }));
         let client = native::connect(&show).unwrap();
         let request = wire::Request {
@@ -669,30 +794,7 @@ mod tests {
         drop(client);
         assert!(native::Pipe::claim(&custody).is_ok());
     }
-    #[tokio::test(flavor = "multi_thread")]
-    async fn disconnected_queued_callback_cannot_run_after_retirement() {
-        let id = uuid::Uuid::new_v4();
-        let custody = format!(r"\\.\pipe\kiki-frontend-test-custody-{id}");
-        let show = format!(r"\\.\pipe\kiki-frontend-test-show-{id}");
-        let Admission::Primary(mut guard) = claim_names(&custody, &show) else {
-            panic!("primary claim");
-        };
-        let (sender, receiver) = std::sync::mpsc::channel();
-        assert!(guard.set_show_dispatcher(move |request| {
-            sender.send(request).unwrap();
-        }));
-        let client = native::connect(&show).unwrap();
-        let request = wire::Request {
-            nonce: [4; 16],
-            expires_at: native::tick() + 2_000,
-        };
-        native::write_message(client.as_raw_handle(), &request.encode()).unwrap();
-        let queued = receiver.recv_timeout(Duration::from_secs(2)).unwrap();
-        drop(client);
-        queued.run(|| panic!("disconnected queued callback ran"));
-        guard.finish().await.unwrap();
-        assert!(native::Pipe::claim(&custody).is_ok());
-    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn extra_native_record_is_rejected_before_dispatch() {
         let id = uuid::Uuid::new_v4();
@@ -713,7 +815,8 @@ mod tests {
         let observed = called.clone();
         assert!(guard.set_show_dispatcher(move |request| {
             observed.store(true, Ordering::SeqCst);
-            request.run(|| true);
+            std::thread::spawn(move || request.run(|| true));
+            true
         }));
         tokio::time::sleep(Duration::from_millis(40)).await;
         assert!(!called.load(Ordering::SeqCst));
@@ -756,7 +859,8 @@ mod tests {
         let observed = called.clone();
         assert!(guard.set_show_dispatcher(move |request| {
             observed.store(true, Ordering::SeqCst);
-            request.run(|| true);
+            std::thread::spawn(move || request.run(|| true));
+            true
         }));
         let start = Instant::now();
         let result = claim_names_after_corroboration(&custody, &show, || {
@@ -770,110 +874,7 @@ mod tests {
         assert!(!called.load(Ordering::SeqCst));
         guard.finish().await.unwrap();
     }
-    #[tokio::test(flavor = "multi_thread")]
-    async fn queued_native_request_waits_for_callback_and_returns_correlated_result() {
-        for shown in [true, false] {
-            let id = uuid::Uuid::new_v4();
-            let custody = format!(r"\\.\pipe\kiki-frontend-test-custody-{id}");
-            let show = format!(r"\\.\pipe\kiki-frontend-test-show-{id}");
-            let Admission::Primary(mut guard) = claim_names(&custody, &show) else {
-                panic!("primary claim");
-            };
-            let (setup_tx, setup_rx) = std::sync::mpsc::channel();
-            guard.lifecycle.observe_setup_wait(setup_tx);
-            let client = native::connect(&show).unwrap();
-            let request = wire::Request {
-                nonce: [8; 16],
-                expires_at: native::tick() + 2_000,
-            };
-            native::write_message(client.as_raw_handle(), &request.encode()).unwrap();
-            setup_rx.recv_timeout(Duration::from_secs(1)).unwrap();
-            assert_eq!(
-                native::read_message(client.as_raw_handle(), 23).unwrap(),
-                None
-            );
-            let (sender, receiver) = std::sync::mpsc::channel();
-            assert!(guard.set_show_dispatcher(move |request| {
-                sender.send(request).unwrap();
-            }));
-            let queued = receiver.recv_timeout(Duration::from_secs(1)).unwrap();
-            assert_eq!(
-                native::read_message(client.as_raw_handle(), 23).unwrap(),
-                None
-            );
-            queued.run(|| shown);
-            let deadline = Instant::now() + Duration::from_secs(1);
-            let bytes = loop {
-                match native::read_message(client.as_raw_handle(), 23).unwrap() {
-                    Some(bytes) => break bytes,
-                    None => {
-                        assert!(Instant::now() < deadline);
-                        std::thread::sleep(POLL);
-                    }
-                }
-            };
-            assert_eq!(
-                wire::Reply::decode(&bytes, &request.nonce).unwrap().shown,
-                shown
-            );
-            drop(client);
-            guard.finish().await.unwrap();
-        }
-    }
-    #[tokio::test(flavor = "multi_thread")]
-    async fn true_callback_fenced_before_commit_sends_no_positive_frame() {
-        let id = uuid::Uuid::new_v4();
-        let custody = format!(r"\\.\pipe\kiki-frontend-test-custody-{id}");
-        let show = format!(r"\\.\pipe\kiki-frontend-test-show-{id}");
-        let Admission::Primary(mut guard) = claim_names(&custody, &show) else {
-            panic!("primary claim");
-        };
-        let (sender, receiver) = std::sync::mpsc::channel();
-        assert!(guard.set_show_dispatcher(move |request| {
-            sender.send(request).unwrap();
-        }));
-        let client = native::connect(&show).unwrap();
-        let request = wire::Request {
-            nonce: [2; 16],
-            expires_at: native::tick() + 2_000,
-        };
-        native::write_message(client.as_raw_handle(), &request.encode()).unwrap();
-        let queued = receiver.recv_timeout(Duration::from_secs(1)).unwrap();
-        queued.run(|| {
-            guard.fence();
-            true
-        });
-        guard.finish().await.unwrap();
-        assert!(native::read_message(client.as_raw_handle(), 23).is_err());
-    }
-    #[test]
-    fn worker_detected_native_extra_is_sticky_before_callback() {
-        for extra in [Vec::new(), vec![7]] {
-            let name = format!(
-                r"\\.\pipe\kiki-frontend-extra-test-{}",
-                uuid::Uuid::new_v4()
-            );
-            let pipe = Arc::new(native::Pipe::show(&name, true).unwrap());
-            let client = native::connect(&name).unwrap();
-            assert!(pipe.accept().unwrap());
-            let life = lifecycle::Lifecycle::new();
-            let weak = Arc::downgrade(&pipe);
-            let (reservation, request, _reply) = life
-                .reserve(
-                    native::tick() + 1_000,
-                    Arc::new(move || weak.upgrade().is_some_and(|p| p.connected())),
-                )
-                .unwrap();
-            native::write_message(client.as_raw_handle(), &extra).unwrap();
-            assert!(!reservation.observe(|| pipe.connected()));
-            assert!(
-                pipe.connected(),
-                "the destructive read consumed the extra record"
-            );
-            request.run(|| panic!("worker-detected extra record was masked"));
-            pipe.disconnect().unwrap();
-        }
-    }
+
     #[test]
     fn fenced_unpolled_listener_disconnects_existing_client() {
         let id = uuid::Uuid::new_v4();
@@ -893,119 +894,7 @@ mod tests {
         assert!(native::read_message(client.as_raw_handle(), 23).is_err());
         assert!(native::Pipe::show(&show_name, true).is_ok());
     }
-    #[test]
-    fn running_show_cannot_reply_after_earlier_setup_cutoff() {
-        let name = format!(
-            r"\\.\pipe\kiki-frontend-cutoff-test-{}",
-            uuid::Uuid::new_v4()
-        );
-        let server = Arc::new(native::Pipe::show(&name, true).unwrap());
-        let client = native::connect(&name).unwrap();
-        assert!(server.accept().unwrap());
-        let stop = Arc::new(AtomicBool::new(false));
-        let life = lifecycle::Lifecycle::new();
-        let (queued_tx, queued_rx) = std::sync::mpsc::channel();
-        let dispatcher: Dispatch = Arc::new(move |request| {
-            queued_tx.send(request).unwrap();
-        });
-        let dispatch = Arc::new(Mutex::new(Some(dispatcher)));
-        let cutoff = native::tick() + 300;
-        let wire_expiry = native::tick() + 1_500;
-        let request = wire::Request {
-            nonce: [7; 16],
-            expires_at: wire_expiry,
-        };
-        native::write_message(client.as_raw_handle(), &request.encode()).unwrap();
-        let worker =
-            std::thread::spawn(move || handle_show_until(server, &stop, &life, &dispatch, cutoff));
-        let queued = queued_rx.recv_timeout(Duration::from_secs(1)).unwrap();
-        let (started_tx, started_rx) = std::sync::mpsc::channel();
-        let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let callback = std::thread::spawn(move || {
-            queued.run(|| {
-                started_tx.send(()).unwrap();
-                release_rx.recv().unwrap();
-                true
-            })
-        });
-        started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
-        let disconnected = loop {
-            match native::read_message(client.as_raw_handle(), 23) {
-                Err(_) => break true,
-                Ok(Some(_)) => panic!("reply after the effective cutoff"),
-                Ok(None) if native::tick() < wire_expiry => std::thread::sleep(POLL),
-                Ok(None) => break false,
-            }
-        };
-        assert!(
-            disconnected && native::tick() < wire_expiry,
-            "disconnect must precede the later wire expiry"
-        );
-        release_tx.send(()).unwrap();
-        callback.join().unwrap();
-        assert!(worker.join().unwrap());
-    }
-    #[tokio::test(flavor = "multi_thread")]
-    async fn committed_reply_survives_fence_until_client_reads() {
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn PeekNamedPipe(
-                pipe: *mut std::ffi::c_void,
-                buffer: *mut std::ffi::c_void,
-                size: u32,
-                read: *mut u32,
-                available: *mut u32,
-                left: *mut u32,
-            ) -> i32;
-        }
-        let id = uuid::Uuid::new_v4();
-        let custody = format!(r"\\.\pipe\kiki-frontend-test-custody-{id}");
-        let show = format!(r"\\.\pipe\kiki-frontend-test-show-{id}");
-        let Admission::Primary(mut guard) = claim_names(&custody, &show) else {
-            panic!("primary claim");
-        };
-        assert!(guard.set_show_dispatcher(|request| request.run(|| true)));
-        let client = native::connect(&show).unwrap();
-        let request = wire::Request {
-            nonce: [11; 16],
-            expires_at: native::tick() + 2_000,
-        };
-        native::write_message(client.as_raw_handle(), &request.encode()).unwrap();
-        let mut available = 0;
-        while available == 0 && native::tick() < request.expires_at {
-            // SAFETY: only this test observes its live connected client; no bytes are consumed.
-            assert_ne!(
-                unsafe {
-                    PeekNamedPipe(
-                        client.as_raw_handle(),
-                        std::ptr::null_mut(),
-                        0,
-                        std::ptr::null_mut(),
-                        &mut available,
-                        std::ptr::null_mut(),
-                    )
-                },
-                0
-            );
-            if available == 0 {
-                tokio::time::sleep(POLL).await;
-            }
-        }
-        assert_eq!(available, 23);
-        guard.fence();
-        let finish = tokio::spawn(guard.finish());
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        assert!(
-            !finish.is_finished(),
-            "committed reply must drain after fence"
-        );
-        let bytes = native::read_message(client.as_raw_handle(), 23)
-            .unwrap()
-            .unwrap();
-        assert!(wire::Reply::decode(&bytes, &request.nonce).unwrap().shown);
-        drop(client);
-        finish.await.unwrap().unwrap();
-    }
+
     #[test]
     fn owned_custody_validation_failure_disconnects_without_touching_foreign_show() {
         let id = uuid::Uuid::new_v4();
@@ -1108,7 +997,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-type Dispatch = Arc<dyn Fn(ShowRequest) + Send + Sync>;
+type Dispatch = Arc<dyn Fn(ShowRequest) -> bool + Send + Sync>;
 const ATTEMPT_MS: u64 = 5_000;
 const POLL: Duration = Duration::from_millis(5);
 
@@ -1123,7 +1012,7 @@ pub struct FrontendInstanceGuard {
 impl FrontendInstanceGuard {
     pub fn set_show_dispatcher(
         &mut self,
-        dispatch: impl Fn(ShowRequest) + Send + Sync + 'static,
+        dispatch: impl Fn(ShowRequest) -> bool + Send + Sync + 'static,
     ) -> bool {
         let mut slot = self.dispatch.lock();
         if self.stop.load(Ordering::SeqCst) || slot.is_some() {
@@ -1354,7 +1243,7 @@ fn notify_until(name: &str, deadline: u64) -> bool {
             Ok(Some(bytes)) => {
                 return native::tick() < deadline
                     && matches!(native::read_message(client.as_raw_handle(), 0), Ok(None))
-                    && wire::Reply::decode(&bytes, &nonce).is_some_and(|r| r.shown)
+                    && wire::Reply::decode(&bytes, &nonce).is_some_and(|r| r.accepted)
                     && native::tick() < deadline;
             }
             Ok(None) => std::thread::sleep(POLL),
@@ -1464,49 +1353,18 @@ fn handle_show_until(
     if !matches!(pipe.read(0), Ok(None)) {
         return pipe.disconnect().is_ok();
     }
-    let evidence_pipe = Arc::downgrade(&pipe);
     let cutoff = request.expires_at.min(setup_deadline);
-    let evidence = Arc::new(move || {
-        native::tick() < cutoff
-            && evidence_pipe.upgrade().is_some_and(|pipe| pipe.connected())
-            && native::tick() < cutoff
-    });
-    let Some((reservation, show, mut reply)) = lifecycle.reserve(cutoff, evidence) else {
-        return pipe.disconnect().is_ok();
-    };
-    if native::tick() >= cutoff {
-        return pipe.disconnect().is_ok();
+    let accepted = lifecycle.enqueue(cutoff, |show| dispatcher(show));
+    let reply = wire::Reply {
+        nonce: request.nonce,
+        accepted,
     }
-    dispatcher(show);
-    let result = loop {
-        if stop.load(Ordering::SeqCst)
-            || native::tick() >= cutoff
-            || !reservation.observe(|| pipe.connected())
-        {
-            break None;
-        }
-        match reply.try_recv() {
-            Ok(shown) => break Some(shown),
-            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => std::thread::sleep(POLL),
-            Err(_) => break None,
-        }
-    };
-    drop(reservation);
-    if let Some(shown) = result {
-        let reply = wire::Reply {
-            nonce: request.nonce,
-            shown,
-        }
-        .encode();
-        if lifecycle.commit(|| {
-            native::tick() < cutoff
-                && pipe.connected()
-                && native::tick() < cutoff
-                && pipe.write(&reply).is_ok()
-        }) {
-            while native::tick() < cutoff && pipe.connected() {
-                std::thread::sleep(POLL);
-            }
+    .encode();
+    if !stop.load(Ordering::SeqCst) && native::tick() < cutoff && pipe.write(&reply).is_ok() {
+        // Give the client a short opportunity to read; never wait for consumption.
+        let grace = native::tick().saturating_add(50).min(cutoff);
+        while !stop.load(Ordering::SeqCst) && native::tick() < grace {
+            std::thread::sleep(POLL);
         }
     }
     pipe.disconnect().is_ok()
