@@ -280,6 +280,7 @@ describe("shared settings hosts", () => {
       entries: [],
     } satisfies Omit<SettingsChoices, "admission_health">;
     vi.mocked(f.adapter.settingsChoices)
+      .mockRejectedValueOnce(new Error("Initial capability read timed out"))
       .mockResolvedValueOnce({ ...capabilities, admission_health: "busy" })
       .mockResolvedValueOnce({
         ...capabilities,

@@ -196,10 +196,14 @@ impl PreviewApp {
             return;
         }
 
-        let image = egui::ColorImage::from_rgba_unmultiplied(
-            [self.data.atlas_width, self.data.atlas_height],
-            &self.data.atlas_rgba,
-        );
+        let size = [self.data.atlas_width, self.data.atlas_height];
+        let rgba = &self.data.atlas_rgba;
+        let image = if cfg!(windows) && self.draft.is_some() {
+            // Direct2D supplies premultiplied alpha for the Windows atlas.
+            egui::ColorImage::from_rgba_premultiplied(size, rgba)
+        } else {
+            egui::ColorImage::from_rgba_unmultiplied(size, rgba)
+        };
         self.atlas_texture =
             Some(ctx.load_texture("preview-atlas", image, egui::TextureOptions::LINEAR));
     }
@@ -368,6 +372,34 @@ impl eframe::App for PreviewApp {
 mod tests {
     use super::*;
     use crate::protocol::WidgetEntry;
+
+    #[cfg(windows)]
+    #[test]
+    fn draft_texture_keeps_direct2d_premultiplied_opacity() {
+        let pixel = [96, 64, 32, 128];
+        let mut app = PreviewApp::new_draft(
+            PreviewData {
+                atlas_width: 1,
+                atlas_height: 1,
+                atlas_rgba: pixel.to_vec(),
+                widgets: Vec::new(),
+            },
+            CylinderConfig::default(),
+            PathBuf::new(),
+            std::sync::mpsc::channel().0,
+        );
+        let context = egui::Context::default();
+        let output = context.run(egui::RawInput::default(), |ctx| app.ensure_texture(ctx));
+        let id = app.atlas_texture.as_ref().unwrap().id();
+        let (_, atlas) = output
+            .textures_delta
+            .set
+            .iter()
+            .find(|(texture, _)| *texture == id)
+            .unwrap();
+        let egui::ImageData::Color(image) = &atlas.image;
+        assert_eq!(image.pixels[0].to_array(), pixel);
+    }
 
     #[test]
     fn widget_entry_to_placement_conversion_uses_cylinder_radius() {

@@ -244,7 +244,7 @@ fn project_to_screen(world: Vec3, rect: Rect, fov_horizontal_rad: f32) -> Option
 
     let sx = rect.center().x + ndc_x * rect.width() * 0.48;
     let sy = rect.center().y - ndc_y * rect.height() * 0.48;
-    Some(Pos2::new(sx, sy))
+    (sx.is_finite() && sy.is_finite()).then(|| Pos2::new(sx, sy))
 }
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {

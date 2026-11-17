@@ -86,7 +86,7 @@ export function VrDraftPreview({
     mounted.current = true;
     let valid = true;
     let retry: number | undefined;
-    let watchingRetirement = false;
+    let watchingRetirement = true;
     async function readCapabilities() {
       try {
         const choices = await adapter.settingsChoices(session, "capabilities");

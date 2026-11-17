@@ -383,6 +383,18 @@ fn build_preview_data_with_config(
         .map(|(_, zone, _, _)| (zone.anchor_zone(), zone.width_m, zone.depth_m))
         .collect();
     let placements = compute_zone_placements(&zone_inputs, config.safe_zone_deg, &cylinder, 0.02);
+    if draft
+        && placements.iter().any(|placement| {
+            let half_depth = placement.depth_m * 0.5;
+            !placement.yaw_rad.is_finite()
+                || !(placement.height_m - half_depth).is_finite()
+                || !(placement.height_m + half_depth).is_finite()
+        })
+    {
+        return Err(PreviewBuildError {
+            message: "draft widget layout cannot be represented by the renderer".into(),
+        });
+    }
     let widgets: Vec<_> = enabled
         .into_iter()
         .zip(placements)
@@ -541,6 +553,18 @@ mod tests {
         let data = build_preview_data_with_config(&config, true).unwrap();
         assert!(data.widgets.is_empty());
         assert!(data.atlas_rgba.iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn draft_fails_if_zone_placement_overflows() {
+        let mut config = VrPreviewConfig {
+            cylinder_radius_m: 0.5,
+            ..VrPreviewConfig::default()
+        };
+        config.subtitle.anchor = "middle-left".into();
+        config.subtitle.width_m = 3.0e38;
+        config.comms_card.anchor = "middle-left".into();
+        assert!(build_preview_data_with_config(&config, true).is_err());
     }
 
     #[test]
