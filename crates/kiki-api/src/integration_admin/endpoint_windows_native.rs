@@ -453,8 +453,14 @@ impl<'a> StoppedAdminReservation<'a> {
         self.pipe.disconnect()?;
         let deadline = std::time::Instant::now()
             + std::time::Duration::from_millis(super::Limits::default().cleanup_timeout_ms);
+        self.cleanup_until(deadline)
+    }
+    fn cleanup_until(&mut self, deadline: std::time::Instant) -> Result<(), AdminError> {
         loop {
             self.verify().map_err(|_| AdminError::CleanupUnconfirmed)?;
+            if std::time::Instant::now() >= deadline {
+                return Err(AdminError::CleanupUnconfirmed);
+            }
             match create_owned(&self.name) {
                 Ok(mut probe) => {
                     #[cfg(test)]
@@ -463,7 +469,7 @@ impl<'a> StoppedAdminReservation<'a> {
                         validate_handle(probe.0.as_ref().unwrap().as_raw_handle()).is_ok();
                     probe.disconnect()?;
                     self.verify().map_err(|_| AdminError::CleanupUnconfirmed)?;
-                    return if validated {
+                    return if validated && std::time::Instant::now() < deadline {
                         Ok(())
                     } else {
                         Err(AdminError::CleanupUnconfirmed)
@@ -472,10 +478,11 @@ impl<'a> StoppedAdminReservation<'a> {
                 Err(Some(5 | 231)) => (),
                 Err(_) => return Err(AdminError::CleanupUnconfirmed),
             }
-            if std::time::Instant::now() >= deadline {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
                 return Err(AdminError::CleanupUnconfirmed);
             }
-            std::thread::sleep(std::time::Duration::from_millis(25));
+            std::thread::sleep(remaining.min(std::time::Duration::from_millis(25)));
         }
     }
     pub fn retire_confirmed(mut self) -> Result<(), AdminError> {
@@ -506,6 +513,7 @@ fn run_probe_hook(name: &str) {
 mod reservation_tests {
     use super::*;
     use kiki_core::configuration_storage::IdentityRecord;
+    static HOOK_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     struct Scratch(std::path::PathBuf);
     impl Drop for Scratch {
         fn drop(&mut self) {
@@ -555,6 +563,25 @@ mod reservation_tests {
     }
     #[link(name = "kernel32")]
     unsafe extern "system" {
+        fn CreateEventW(
+            attributes: Handle,
+            manual_reset: i32,
+            initial_state: i32,
+            name: *const u16,
+        ) -> Handle;
+        fn WriteFile(
+            handle: Handle,
+            buffer: *const u8,
+            length: u32,
+            written: *mut u32,
+            overlapped: *mut Overlapped,
+        ) -> i32;
+        fn GetOverlappedResult(
+            handle: Handle,
+            overlapped: *mut Overlapped,
+            written: *mut u32,
+            wait: i32,
+        ) -> i32;
         fn DuplicateHandle(
             source_process: Handle,
             source: Handle,
@@ -609,6 +636,13 @@ mod reservation_tests {
             let _ = self.0.wait();
         }
     }
+    #[repr(C)]
+    struct Overlapped {
+        internal: usize,
+        internal_high: usize,
+        offset: u64,
+        event: Handle,
+    }
     #[test]
     fn raw_reservation_child() {
         use std::io::{BufRead, Write};
@@ -635,6 +669,63 @@ mod reservation_tests {
         assert_ne!(raw as isize, -1);
         // SAFETY: CreateFileW returned an owned client handle.
         let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let hello = serde_json::json!({"type":"hello","request_id":"h","protocol":"integration-admin","version":2,"role":"frontend","target_id":"dummy-target","credential":"dummy-credential"});
+        super::super::wire::validate(&hello, true).unwrap();
+        let frame = format!("{}\n", hello);
+        assert!(frame.len() <= super::super::Limits::default().max_frame_bytes_including_lf);
+        // SAFETY: a fresh unnamed event is owned until the write completes.
+        let event = unsafe { CreateEventW(ptr::null_mut(), 1, 0, ptr::null()) };
+        assert!(!event.is_null());
+        // SAFETY: CreateEventW returned an owned handle.
+        let event = unsafe { OwnedHandle::from_raw_handle(event) };
+        let mut overlapped = Overlapped {
+            internal: 0,
+            internal_high: 0,
+            offset: 0,
+            event: event.as_raw_handle(),
+        };
+        let mut written = 0;
+        // SAFETY: frame, output and OVERLAPPED remain live through completion.
+        let started = unsafe {
+            WriteFile(
+                handle.as_raw_handle(),
+                frame.as_ptr(),
+                frame.len() as u32,
+                &mut written,
+                &mut overlapped,
+            )
+        };
+        if started == 0 {
+            assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(997));
+            // SAFETY: the pending write and its buffers remain live.
+            assert_ne!(
+                unsafe {
+                    GetOverlappedResult(handle.as_raw_handle(), &mut overlapped, &mut written, 1)
+                },
+                0
+            );
+        }
+        assert_eq!(written as usize, frame.len());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
+        while std::time::Instant::now() < deadline {
+            let mut available = 0;
+            // SAFETY: the client handle and output are live.
+            assert_ne!(
+                unsafe {
+                    PeekNamedPipe(
+                        handle.as_raw_handle(),
+                        ptr::null_mut(),
+                        0,
+                        ptr::null_mut(),
+                        &mut available,
+                        ptr::null_mut(),
+                    )
+                },
+                0
+            );
+            assert_eq!(available, 0);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         let mut available = 0;
         // SAFETY: handle and output are live.
         assert_ne!(
@@ -714,6 +805,7 @@ mod reservation_tests {
     }
     #[test]
     fn client_disconnect_and_probe_race() {
+        let _guard = HOOK_TEST_LOCK.lock().unwrap();
         let scratch = scratch();
         let (root, writer) = IdentityRoot::acquire(&scratch.0.join("Kiki")).unwrap();
         let name = name(&root).unwrap();
@@ -771,11 +863,37 @@ mod reservation_tests {
                 (&mut attr as *mut SecurityAttributes).cast(),
             )
         };
-        assert_eq!(other as isize, -1);
-        assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(231));
+        let error = std::io::Error::last_os_error().raw_os_error();
+        if other as isize != -1 {
+            // SAFETY: unexpected success still transfers ownership to this guard.
+            let mut unexpected = OwnedPipe(Some(unsafe { OwnedHandle::from_raw_handle(other) }));
+            let _ = unexpected.disconnect();
+            panic!("non-first creation unexpectedly succeeded");
+        }
+        assert_eq!(error, Some(231));
         let (mut client, rx) = child(&name);
         foreign.disconnect().unwrap();
         disconnected(&mut client, &rx);
+        StoppedAdminReservation::acquire(&root, &writer)
+            .unwrap()
+            .retire_confirmed()
+            .unwrap();
+    }
+    #[test]
+    fn late_probe_is_disconnected_but_not_confirmed() {
+        let _guard = HOOK_TEST_LOCK.lock().unwrap();
+        let scratch = scratch();
+        let (root, writer) = IdentityRoot::acquire(&scratch.0.join("Kiki")).unwrap();
+        let name = name(&root).unwrap();
+        let mut reservation = StoppedAdminReservation::acquire(&root, &writer).unwrap();
+        reservation.pipe.disconnect().unwrap();
+        *PROBE_HOOK.lock().unwrap() = Some((
+            name,
+            Box::new(|| std::thread::sleep(std::time::Duration::from_millis(100))),
+        ));
+        let result = reservation
+            .cleanup_until(std::time::Instant::now() + std::time::Duration::from_millis(40));
+        assert!(matches!(result, Err(AdminError::CleanupUnconfirmed)));
         StoppedAdminReservation::acquire(&root, &writer)
             .unwrap()
             .retire_confirmed()
