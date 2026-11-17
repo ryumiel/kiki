@@ -71,6 +71,14 @@ opens a fresh attachment after a disconnect. See the
 [feature map](../docs/arch/ui-observability.md#frontend-dcs-feature-map)
 for displayed data and history coverage.
 
+On Windows, standalone Integration and embedded Frontend settings render the
+[same settings module](src/components/settings/SettingsModule.tsx). The
+Frontend uses the selected Integration's settings session. See
+[Windows desktop roles](../docs/getting-started.md#windows-desktop-roles) for
+the two native entrypoints and
+[configuration recovery](../docs/specs/application-roles-and-lifecycle.md#app-03--safe-defaults-and-recoverability)
+for save and application outcomes.
+
 Client mode uses Ionic React for a bounded conversation screen. Start/End and
 hold-to-talk remain below the independently scrolling transcript; mode, session
 status and recovery stay above it. Settings contains device selection, endpoint,

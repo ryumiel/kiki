@@ -217,6 +217,7 @@ function ResourceEditor({
   const [snapshot, setSnapshot] = useState<SettingsRead | null>(null);
   const [draft, setDraft] = useState<ConfigurationDocument | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [applicationUnavailable, setApplicationUnavailable] = useState(false);
   const [result, setResult] = useState<ConfigurationCommit | null>(null);
   const [busy, setBusy] = useState(false);
   const [reloadRequired, setReloadRequired] = useState(false);
@@ -227,6 +228,7 @@ function ResourceEditor({
   const load = useCallback(async () => {
     const request = ++generation.current;
     setBusy(true);
+    setApplicationUnavailable(false);
     try {
       const next = await adapter.read(resource);
       if (
@@ -255,7 +257,10 @@ function ResourceEditor({
               ) ?? null,
             );
         })
-        .catch(() => {});
+        .catch(() => {
+          if (mounted.current && request === generation.current)
+            setApplicationUnavailable(true);
+        });
     } catch (e) {
       if (mounted.current && request === generation.current) {
         setError(message(e));
@@ -280,6 +285,8 @@ function ResourceEditor({
     const request = ++generation.current;
     setBusy(true);
     setError(null);
+    setResult(null);
+    setApplicationUnavailable(false);
     const source = adapter;
     try {
       const next = await source.update({
@@ -325,15 +332,25 @@ function ResourceEditor({
                     sameResource(entry.resource, resource) &&
                     entry.revision === next.revision,
                 );
-                if (detail)
+                if (detail) {
                   setResult({
                     ...next,
                     application: detail.application,
                     fields: detail.fields,
                   });
+                } else {
+                  setApplicationUnavailable(true);
+                }
               }
             })
-            .catch(() => {});
+            .catch(() => {
+              if (
+                mounted.current &&
+                request === generation.current &&
+                latestAdapter.current === source
+              )
+                setApplicationUnavailable(true);
+            });
         }
       }
     } catch {
@@ -365,6 +382,11 @@ function ResourceEditor({
         <p>Defaults — no saved configuration exists yet.</p>
       )}
       {error && <p role="alert">{error}</p>}
+      {applicationUnavailable && (
+        <p role="alert">
+          Application details unavailable. Reload to check again.
+        </p>
+      )}
       {!snapshot && (
         <p>Configuration unavailable. Dependent actions are disabled.</p>
       )}

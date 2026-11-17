@@ -143,6 +143,11 @@ results from the configuration owner. It contains no settings documents or
 credentials. Direct Integration repair uses the same revision and credential
 checks as authenticated administration.
 
+Frontend Settings reads application details from its current administration
+subscription, scoped to the resource and revision it read or saved. A
+projection read failure leaves the confirmed command result available. The
+settings view discards late results after the attachment or request retires.
+
 ## State handoff and recovery
 
 Backend owners remain authoritative; Zustand stores are shared UI projections.

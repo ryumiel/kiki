@@ -159,7 +159,9 @@ preview until an isolated lease owner is supplied, preserving normal flight.
 Integration labels role-safe defaults when the local owner confirms that no
 settings have been saved for the resource. The remote Frontend omits storage
 provenance labels when the settings reply supplies no such evidence. Explicit
-saves still show the confirmed outcome in both presentations. Supported older
+saves still show the confirmed outcome in both presentations. When application
+details cannot be read, Settings shows that failure alongside any confirmed
+save result and offers a reload to check the current state. Supported older
 settings have one migration owner and recoverable retained input. Corrupt/newer unsupported
 settings remain intact and block affected writes rather than being overwritten
 with defaults. Recovery identifies the authoritative copy and handles superseded
