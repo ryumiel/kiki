@@ -307,6 +307,34 @@ describe("shared settings hosts", () => {
     });
     expect(screen.getByText("Saved. restart required")).toBeTruthy();
   });
+  it("shows unavailable application details without losing the confirmed save", async () => {
+    const f = fixture();
+    f.adapter.applicationDetail = vi
+      .fn()
+      .mockRejectedValue(new Error("unavailable"));
+    f.adapter.update = vi.fn(
+      async (update): Promise<ConfigurationCommit> => ({
+        resource: update.resource,
+        status: "committed",
+        revision: "new",
+        application: "restart_required",
+        error: null,
+        fields: [],
+      }),
+    );
+    render(<FrontendSettingsHost adapter={f.adapter} />);
+    const runtime = within(
+      screen.getByRole("region", { name: "Runtime settings" }),
+    );
+    const detailFailure =
+      "Application details unavailable. Reload to check again.";
+    expect(await runtime.findByText(detailFailure)).toBeTruthy();
+
+    fireEvent.click(runtime.getByLabelText("dcs.auto_detect"));
+    fireEvent.click(runtime.getByText("Save Runtime settings"));
+    expect(await runtime.findByText("Saved. restart required")).toBeTruthy();
+    expect(await runtime.findByText(detailFailure)).toBeTruthy();
+  });
   it("renders the same module in two hosts and rejects a stale editor plus non-UI change", async () => {
     const f = fixture();
     render(
