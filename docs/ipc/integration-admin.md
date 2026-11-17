@@ -303,8 +303,16 @@ bounds. Runtime admission checks
 conflicting normal flight/native media and returns busy rather than suspending it.
 Dismissal/hide, cancel, disconnect, expiry or Quit revokes the lease. Cleanup
 releases only leased resources; unconfirmed cleanup quarantines them. Applied VR
-settings and ordinary flight resources are independent. Current live-handle VR
-commands must not be assumed to implement isolated temporary preview.
+settings and ordinary flight resources are independent.
+
+The Windows Integration preview owner validates the complete canonical VR draft
+against the configuration field rules and rejects unknown nested fields. It
+maps the draft to the standalone compositor configuration and starts the
+packaged renderer with lease-owned input and acknowledgement files. It never
+opens production shared memory. Status reports the matching draft as rendered
+after the renderer acknowledges drawing it. Integration retains the child and
+Windows job until both confirm retirement. Neither a failed terminate or wait,
+nor loss of the settings observer, releases that custody.
 
 The desktop settings bridge registers each view generation before connecting.
 The Frontend resolves the selected target from native preferences and reads

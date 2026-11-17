@@ -1,7 +1,7 @@
 //! Integration configuration authority. All resource mutations share root custody,
 //! revision admission and commit; neither a UI nor a CLI owns writable files.
 use crate::ptt::PttTxSlot;
-use crate::settings::{PttBindingConfig, Settings};
+use crate::settings::{PttBindingConfig, Settings, VrSettingsCompat};
 use kiki_core::configuration_storage::{
     ExclusiveConfigurationRoot, RecoveryResource, StorageError,
 };
@@ -321,23 +321,35 @@ fn validate_raw_settings_numbers(value: &Value, current: bool) -> Result<(), Con
         ("/audio/rio_volume", "audio.rio-volume"),
         ("/audio/sfx_volume", "audio.sfx-volume"),
         ("/audio/system_volume", "audio.system-volume"),
-        ("/vr/safe_zone_deg", "vr.safe-zone-deg"),
-        ("/vr/cylinder_radius_m", "vr.cylinder-radius"),
-        (
-            "/vr/cylinder_vertical_offset_m",
-            "vr.cylinder-vertical-offset",
-        ),
         (
             "/speech_recognition_confidence_threshold",
             "speech.recognition-confidence-threshold",
         ),
         ("/speech_session_timeout_secs", "speech.session-timeout"),
-        ("/vr/subtitle/max_stack", "vr.subtitle.max-stack"),
-        ("/vr/subtitle/dismiss_ms", "vr.subtitle.dismiss-ms"),
-        ("/vr/comms_card/max_stack", "vr.comms.max-stack"),
-        ("/vr/comms_card/dismiss_ms", "vr.comms.dismiss-ms"),
-        ("/vr/checklist/max_stack", "vr.checklist.max-stack"),
-        ("/vr/checklist/dismiss_ms", "vr.checklist.dismiss-ms"),
+    ] {
+        if let Some(value) = value.pointer(path) {
+            let number = value.as_number().ok_or_else(invalid)?;
+            config_registry::validate_value(key, &number.to_string()).map_err(|_| invalid())?;
+        }
+    }
+    if let Some(vr) = value.get("vr") {
+        validate_raw_vr_numbers(vr, current)?;
+    }
+    Ok(())
+}
+
+fn validate_raw_vr_numbers(value: &Value, current: bool) -> Result<(), ConfigurationError> {
+    let invalid = || ConfigurationError::new("invalid_request");
+    for (path, key) in [
+        ("/safe_zone_deg", "vr.safe-zone-deg"),
+        ("/cylinder_radius_m", "vr.cylinder-radius"),
+        ("/cylinder_vertical_offset_m", "vr.cylinder-vertical-offset"),
+        ("/subtitle/max_stack", "vr.subtitle.max-stack"),
+        ("/subtitle/dismiss_ms", "vr.subtitle.dismiss-ms"),
+        ("/comms_card/max_stack", "vr.comms.max-stack"),
+        ("/comms_card/dismiss_ms", "vr.comms.dismiss-ms"),
+        ("/checklist/max_stack", "vr.checklist.max-stack"),
+        ("/checklist/dismiss_ms", "vr.checklist.dismiss-ms"),
     ] {
         if let Some(v) = value.pointer(path) {
             let n = v.as_number().ok_or_else(invalid)?;
@@ -359,18 +371,18 @@ fn validate_raw_settings_numbers(value: &Value, current: bool) -> Result<(), Con
         }
     }
     for (path, max, exclusive) in [
-        ("/vr/earcons/volume", Some(1.0), false),
-        ("/vr/style_overrides/opacity", Some(1.0), false),
-        ("/vr/style_overrides/subtitle_font_size", None, false),
-        ("/vr/style_overrides/comms_font_size", None, false),
-        ("/vr/style_overrides/checklist_font_size", None, false),
-        ("/vr/style_overrides/padding_px", None, false),
-        ("/vr/subtitle/width_m", None, true),
-        ("/vr/subtitle/depth_m", None, true),
-        ("/vr/comms_card/width_m", None, true),
-        ("/vr/comms_card/depth_m", None, true),
-        ("/vr/checklist/width_m", None, true),
-        ("/vr/checklist/depth_m", None, true),
+        ("/earcons/volume", Some(1.0), false),
+        ("/style_overrides/opacity", Some(1.0), false),
+        ("/style_overrides/subtitle_font_size", None, false),
+        ("/style_overrides/comms_font_size", None, false),
+        ("/style_overrides/checklist_font_size", None, false),
+        ("/style_overrides/padding_px", None, false),
+        ("/subtitle/width_m", None, true),
+        ("/subtitle/depth_m", None, true),
+        ("/comms_card/width_m", None, true),
+        ("/comms_card/depth_m", None, true),
+        ("/checklist/width_m", None, true),
+        ("/checklist/depth_m", None, true),
     ] {
         if let Some(v) = value.pointer(path).filter(|v| !v.is_null()) {
             let n = v.as_f64().filter(|n| n.is_finite()).ok_or_else(invalid)?;
@@ -1764,6 +1776,92 @@ fn reject_unknown(input: &Value, shape: &Value) -> Result<(), ConfigurationError
     }
     Ok(())
 }
+/// Decode the complete draft sent by either Settings host using the same
+/// field rules as configuration admission, without opening the settings store.
+pub fn validate_vr_preview_draft(value: &Value) -> Result<VrSettingsCompat, ConfigurationError> {
+    let invalid = || ConfigurationError::new("invalid_request");
+    let shape = serde_json::to_value(VrSettingsCompat::default()).map_err(|_| invalid())?;
+    reject_unknown(value, &shape)?;
+    require_complete(value, &shape)?;
+
+    // Validate before narrowing to f32 so out-of-range values cannot round
+    // onto an accepted bound. Canonical stored f32 offsets also round-trip.
+    validate_raw_vr_numbers(value, true)?;
+    let vr = serde_json::from_value(value.clone()).map_err(|_| invalid())?;
+    let settings = Settings {
+        vr,
+        ..Settings::default()
+    };
+    validate_settings_registry(&settings, |key| key.starts_with("vr."))?;
+    validate_vr_fields(&settings.vr)?;
+    Ok(settings.vr)
+}
+
+fn validate_settings_registry(
+    settings: &Settings,
+    include: impl Fn(&str) -> bool,
+) -> Result<(), ConfigurationError> {
+    for key in config_registry::all_keys()
+        .iter()
+        .filter(|key| key.file == config_registry::ConfigFile::Settings && include(key.key))
+    {
+        if let Ok(Some(value)) = crate::settings_accessor::get_field(settings, key.key) {
+            config_registry::validate_value(key.key, &value)
+                .map_err(|_| ConfigurationError::new("invalid_request"))?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_vr_fields(vr: &VrSettingsCompat) -> Result<(), ConfigurationError> {
+    let invalid = || ConfigurationError::new("invalid_request");
+    // Additional VR fields outside the flat registry still have finite,
+    // bounded owning settings semantics.
+    if !vr.extra.is_empty() {
+        return Err(invalid());
+    }
+    if !["glance", "readable", "fine", "custom"]
+        .contains(&vr.accessibility.font_size_preset.as_str())
+    {
+        return Err(invalid());
+    }
+    if vr
+        .style_overrides
+        .opacity
+        .is_some_and(|v| !(0.0..=1.0).contains(&v))
+    {
+        return Err(invalid());
+    }
+    for value in [
+        vr.style_overrides.subtitle_font_size,
+        vr.style_overrides.comms_font_size,
+        vr.style_overrides.checklist_font_size,
+        vr.style_overrides.padding_px,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !value.is_finite() || value < 0.0 {
+            return Err(invalid());
+        }
+    }
+    if !(0.0..=1.0).contains(&vr.earcons.volume) {
+        return Err(invalid());
+    }
+    for zone in [&vr.subtitle, &vr.comms_card, &vr.checklist] {
+        if !(1..=8).contains(&zone.max_stack)
+            || !zone.width_m.is_finite()
+            || zone.width_m <= 0.0
+            || !zone.depth_m.is_finite()
+            || zone.depth_m <= 0.0
+            || !(1..=64).contains(&zone.slice_count)
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
 fn validate(
     resource: &ConfigurationResource,
     document: &ConfigurationDocument,
@@ -1775,58 +1873,8 @@ fn validate(
             if s.version != 3 {
                 return Err(invalid());
             }
-            for key in config_registry::all_keys()
-                .iter()
-                .filter(|k| k.file == config_registry::ConfigFile::Settings)
-            {
-                if let Ok(Some(value)) = crate::settings_accessor::get_field(s, key.key) {
-                    config_registry::validate_value(key.key, &value).map_err(|_| invalid())?;
-                }
-            }
-            // Additional VR fields outside the flat registry still have finite,
-            // bounded owning settings semantics.
-            if !s.vr.extra.is_empty() {
-                return Err(invalid());
-            }
-            if !["glance", "readable", "fine", "custom"]
-                .contains(&s.vr.accessibility.font_size_preset.as_str())
-            {
-                return Err(invalid());
-            }
-            if s.vr
-                .style_overrides
-                .opacity
-                .is_some_and(|v| !(0.0..=1.0).contains(&v))
-            {
-                return Err(invalid());
-            }
-            for value in [
-                s.vr.style_overrides.subtitle_font_size,
-                s.vr.style_overrides.comms_font_size,
-                s.vr.style_overrides.checklist_font_size,
-                s.vr.style_overrides.padding_px,
-            ]
-            .into_iter()
-            .flatten()
-            {
-                if !value.is_finite() || value < 0.0 {
-                    return Err(invalid());
-                }
-            }
-            if !(0.0..=1.0).contains(&s.vr.earcons.volume) {
-                return Err(invalid());
-            }
-            for zone in [&s.vr.subtitle, &s.vr.comms_card, &s.vr.checklist] {
-                if !(1..=8).contains(&zone.max_stack)
-                    || !zone.width_m.is_finite()
-                    || zone.width_m <= 0.0
-                    || !zone.depth_m.is_finite()
-                    || zone.depth_m <= 0.0
-                    || !(1..=64).contains(&zone.slice_count)
-                {
-                    return Err(invalid());
-                }
-            }
+            validate_settings_registry(s, |_| true)?;
+            validate_vr_fields(&s.vr)?;
             Ok(())
         }
         (
@@ -1998,6 +2046,52 @@ fn changed_fields(old: &ConfigurationDocument, new: &ConfigurationDocument) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vr_preview_requires_the_complete_known_draft_tree() {
+        let mut value = serde_json::to_value(VrSettingsCompat::default()).unwrap();
+        value["cylinder_vertical_offset_m"] = serde_json::json!(f64::from(1.2_f32));
+        value["comms_card"]["width_m"] = serde_json::json!(9.0);
+        assert!(validate_vr_preview_draft(&value).is_ok());
+
+        for (path, invalid) in [
+            ("/cylinder_vertical_offset_m", serde_json::json!(1.20000001)),
+            ("/cylinder_radius_m", serde_json::json!(0.4999999999)),
+            ("/style_overrides/comms_font_size", serde_json::json!(1e100)),
+            ("/subtitle/max_stack", serde_json::json!(0)),
+            ("/comms_card/depth_m", serde_json::json!(0)),
+            ("/checklist/slice_count", serde_json::json!(65)),
+            ("/earcons", serde_json::json!([true, 1])),
+        ] {
+            let mut draft = value.clone();
+            *draft.pointer_mut(path).unwrap() = invalid;
+            assert!(validate_vr_preview_draft(&draft).is_err(), "{path}");
+        }
+
+        for path in [
+            "",
+            "/style_overrides",
+            "/subtitle",
+            "/earcons",
+            "/accessibility",
+        ] {
+            let mut draft = value.clone();
+            draft
+                .pointer_mut(path)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .insert("unknown".into(), serde_json::json!(true));
+            assert!(validate_vr_preview_draft(&draft).is_err(), "{path}");
+        }
+
+        value["style_overrides"]
+            .as_object_mut()
+            .unwrap()
+            .remove("padding_px");
+        assert!(validate_vr_preview_draft(&value).is_err());
+    }
+
     #[cfg(windows)]
     fn windows_paths(root: std::path::PathBuf) -> kiki_core::paths::AppPaths {
         use kiki_core::paths::{AppMode, AppPaths};

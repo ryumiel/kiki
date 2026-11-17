@@ -80,6 +80,34 @@ pub struct VrSettings {
 }
 
 impl VrSettings {
+    /// Map the persisted VR fields to the standalone compositor's visual
+    /// configuration using the same style mapping as the flight overlay.
+    pub fn into_preview_config(self) -> kiki_vr_compositor::config::VrPreviewConfig {
+        use kiki_vr_compositor::config::{VrPreviewConfig, ZoneConfigJson};
+
+        let zone = |zone: ZoneConfig| ZoneConfigJson {
+            enabled: zone.enabled,
+            anchor: zone.anchor,
+            max_stack: zone.max_stack,
+            dismiss_ms: zone.dismiss_ms,
+            width_m: zone.width_m,
+            depth_m: zone.depth_m,
+            slice_count: zone.slice_count,
+        };
+
+        VrPreviewConfig {
+            safe_zone_deg: self.safe_zone_deg,
+            cylinder_radius_m: self.cylinder_radius_m,
+            cylinder_vertical_offset_m: self.cylinder_vertical_offset_m,
+            theme_preset: self.theme_preset,
+            style_overrides: self.style_overrides.to_style_overrides(),
+            subtitle: zone(self.subtitle),
+            comms_card: zone(self.comms_card),
+            checklist: zone(self.checklist),
+            accessibility: self.accessibility,
+        }
+    }
+
     /// Returns `true` if the given phase name is a configured DND phase.
     pub fn is_dnd_phase(&self, phase: &str) -> bool {
         self.dnd_phases.iter().any(|p| p == phase)
@@ -236,6 +264,9 @@ impl StyleOverridesConfig {
 /// Returns `None` if the string cannot be parsed.
 pub fn hex_to_rgba(hex: &str) -> Option<[f32; 4]> {
     let hex = hex.strip_prefix('#').unwrap_or(hex);
+    if !hex.is_ascii() {
+        return None;
+    }
     let parse_byte = |s: &str| u8::from_str_radix(s, 16).ok();
 
     match hex.len() {
@@ -273,6 +304,59 @@ pub fn hex_to_rgba(hex: &str) -> Option<[f32; 4]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn draft_preview_maps_runtime_style_and_widget_geometry() {
+        let settings = VrSettings {
+            safe_zone_deg: 11.0,
+            cylinder_radius_m: 2.0,
+            cylinder_vertical_offset_m: -0.3,
+            theme_preset: "cockpit".into(),
+            comms_card: ZoneConfig {
+                enabled: false,
+                anchor: "top-left".into(),
+                width_m: 1.8,
+                depth_m: 0.55,
+                slice_count: 17,
+                ..ZoneConfig::default_comms_card()
+            },
+            style_overrides: StyleOverridesConfig {
+                subtitle_font_size: Some(36.0),
+                comms_font_size: Some(26.0),
+                checklist_font_size: Some(21.0),
+                padding_px: Some(11.0),
+                bg_color: Some("#123456".into()),
+                text_color: Some("#abcdef".into()),
+                opacity: Some(0.75),
+                ..Default::default()
+            },
+            ..VrSettings::default()
+        };
+        let preview = settings.into_preview_config();
+        let json = serde_json::to_value(&preview).unwrap();
+        let preview: kiki_vr_compositor::config::VrPreviewConfig =
+            serde_json::from_value(json).unwrap();
+        assert_eq!(preview.safe_zone_deg, 11.0);
+        assert_eq!(preview.cylinder_config().radius_m, 2.0);
+        assert_eq!(preview.cylinder_config().vertical_offset_m, -0.3);
+        assert_eq!(preview.theme_preset, "cockpit");
+        assert!(!preview.comms_card.enabled);
+        assert_eq!(preview.comms_card.anchor, "top-left");
+        assert_eq!(preview.comms_card.width_m, 1.8);
+        assert_eq!(preview.comms_card.depth_m, 0.55);
+        assert_eq!(preview.comms_card.slice_count, 17);
+
+        let style = preview.resolved_style();
+        assert_eq!(style.subtitle_font_size, 36.0);
+        assert_eq!(style.body_font_size, 26.0);
+        assert_eq!(style.label_font_size, 21.0);
+        assert_eq!(style.subtitle_padding, 11.0);
+        assert_eq!(style.card_padding, 11.0);
+        assert_eq!(style.checklist_padding, 11.0);
+        assert_eq!(style.background_panel[3], 0.75);
+        assert_eq!(style.text_primary, hex_to_rgba("#abcdef").unwrap());
+        assert_eq!(hex_to_rgba("éa"), None);
+    }
 
     #[test]
     fn test_default_vr_settings_values() {

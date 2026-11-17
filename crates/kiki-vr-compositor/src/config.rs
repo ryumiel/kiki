@@ -12,7 +12,7 @@ use crate::zone_layout::AnchorZone;
 
 // ── Top-level config ────────────────────────────────────────────
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SettingsFile {
     pub vr: VrPreviewConfig,
@@ -37,7 +37,7 @@ impl Default for AccessibilityConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VrPreviewConfig {
     pub safe_zone_deg: f32,
@@ -82,14 +82,14 @@ impl VrPreviewConfig {
 
     pub fn resolved_style(&self) -> StyleConfig {
         let base = self.theme_preset().base_config();
-        let overrides = self.style_overrides.to_style_overrides();
-        base.with_overrides(&overrides)
+        let overrides = &self.style_overrides;
+        base.with_overrides(overrides)
     }
 }
 
 // ── Zone config ─────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ZoneConfigJson {
     pub enabled: bool,
@@ -151,55 +151,7 @@ impl ZoneConfigJson {
 
 // ── Style overrides ─────────────────────────────────────────────
 
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub struct StyleOverridesJson {
-    pub subtitle_font_size: Option<f32>,
-    pub title_font_size: Option<f32>,
-    pub body_font_size: Option<f32>,
-    pub label_font_size: Option<f32>,
-
-    pub subtitle_padding: Option<f32>,
-    pub card_padding: Option<f32>,
-    pub checklist_padding: Option<f32>,
-
-    pub subtitle_max_width: Option<u32>,
-    pub card_max_width: Option<u32>,
-    pub checklist_max_width: Option<u32>,
-
-    pub line_height_factor: Option<f32>,
-}
-
-impl StyleOverridesJson {
-    pub fn to_style_overrides(&self) -> StyleOverrides {
-        StyleOverrides {
-            subtitle_font_size: self.subtitle_font_size,
-            title_font_size: self.title_font_size,
-            body_font_size: self.body_font_size,
-            label_font_size: self.label_font_size,
-
-            subtitle_padding: self.subtitle_padding,
-            card_padding: self.card_padding,
-            checklist_padding: self.checklist_padding,
-
-            subtitle_max_width: self.subtitle_max_width,
-            card_max_width: self.card_max_width,
-            checklist_max_width: self.checklist_max_width,
-
-            line_height_factor: self.line_height_factor,
-
-            background_panel: None,
-            background_panel_alt: None,
-            text_primary: None,
-            text_muted: None,
-            text_info: None,
-            text_warning: None,
-            text_error: None,
-            text_executed: None,
-            text_blocked: None,
-        }
-    }
-}
+pub type StyleOverridesJson = StyleOverrides;
 
 // ── Helpers ─────────────────────────────────────────────────────
 

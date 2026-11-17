@@ -213,8 +213,11 @@ for writer/storage behavior and downgrade limits.
   - `useToastStore` owns transient frontend notification messages and dismissal state.
 - Cross-module signal ownership and event correlation live in
   [docs/arch/ui-observability.md](../docs/arch/ui-observability.md).
-- VR configuration exposes built-in overlay profiles (`Minimal`, `Standard`, `Full HUD`,
-  `Custom`) plus live preview; runtime behavior lives in [docs/arch/vr-system.md](../docs/arch/vr-system.md).
+- In Windows Integration or Frontend Settings, edit the VR fields in Runtime settings
+  and select **VR preview** to show the unsaved draft in a standalone window on
+  Integration. Select **Cancel preview** or close that window to retire it.
+  **Save Runtime settings** uses the normal configuration owner.
+  [VR preview architecture](../docs/arch/vr-system.md#9-vr-preview-and-config).
 
 Training displays its own mode and a brief Start/PTT guide. It uses the same
 native controls and measured playback as General/DCS. Rio owns all lesson state;

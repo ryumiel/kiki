@@ -11,7 +11,7 @@ pub fn draw(
     atlas_texture: &egui::TextureHandle,
     data: &PreviewData,
     placements: &[WidgetPlacement],
-    slice_count: u8,
+    slice_count: Option<u8>,
     fov_horizontal_rad: f32,
 ) {
     let (rect, _response) = ui.allocate_exact_size(ui.available_size(), egui::Sense::hover());
@@ -41,14 +41,16 @@ fn draw_textured_quads(
     atlas_texture: &egui::TextureHandle,
     data: &PreviewData,
     placements: &[WidgetPlacement],
-    slice_count: u8,
+    slice_count: Option<u8>,
     fov_horizontal_rad: f32,
 ) {
     let mut mesh = Mesh::with_texture(atlas_texture.id());
 
     for (widget, placement) in data.widgets.iter().zip(placements.iter()) {
         let widget_uv = widget.entry.uv_rect;
-        for slice in compute_tangent_quads(placement, slice_count) {
+        for slice in
+            compute_tangent_quads(placement, slice_count.unwrap_or(widget.entry.slice_count))
+        {
             append_slice(
                 &mut mesh,
                 rect,
@@ -242,7 +244,7 @@ fn project_to_screen(world: Vec3, rect: Rect, fov_horizontal_rad: f32) -> Option
 
     let sx = rect.center().x + ndc_x * rect.width() * 0.48;
     let sy = rect.center().y - ndc_y * rect.height() * 0.48;
-    Some(Pos2::new(sx, sy))
+    (sx.is_finite() && sy.is_finite()).then(|| Pos2::new(sx, sy))
 }
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {

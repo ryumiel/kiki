@@ -105,14 +105,16 @@ impl WidgetRenderer for SubtitleWidget {
     fn measure(&self, config: &StyleConfig) -> (u32, u32) {
         let text_len = self.text.chars().count() as u32;
         let char_width = (config.subtitle_font_size * 0.41).ceil() as u32;
-        let base_width = (config.subtitle_padding * 2.0).ceil() as u32 + 324;
+        let base_width = ((config.subtitle_padding * 2.0).ceil() as u32).saturating_add(324);
         let shape_extra = if config.shape_coding_enabled {
             config.shape_size + config.shape_padding
         } else {
             0
         };
-        let width =
-            (base_width + text_len * char_width + shape_extra).min(config.subtitle_max_width);
+        let width = base_width
+            .saturating_add(text_len.saturating_mul(char_width))
+            .saturating_add(shape_extra)
+            .min(config.subtitle_max_width);
         let height =
             (config.subtitle_font_size + 16.0 + config.subtitle_padding * 2.0).ceil() as u32;
         let height = (height as f32 * config.line_height_factor).ceil() as u32;

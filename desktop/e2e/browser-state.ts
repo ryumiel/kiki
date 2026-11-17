@@ -1,4 +1,5 @@
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import type { SettingsOutcome } from "../src/contracts/SettingsOutcome";
 
 /** Presentation-only, disconnected runtime. Never models native execution. */
 export function installBrowserState() {
@@ -30,8 +31,22 @@ export function installBrowserState() {
         case "retire_settings_view":
           return undefined;
         case "settings_action": {
-          const action = (args as { action?: { action?: string } }).action
-            ?.action;
+          const request = (
+            args as { action?: { action?: string; category?: string } }
+          ).action;
+          const action = request?.action;
+          if (action === "choices" && request?.category === "capabilities") {
+            return {
+              result: "choices",
+              value: {
+                category: "capabilities",
+                generation: "browser-fixture",
+                supported_kinds: [],
+                admission_health: "available",
+                entries: [],
+              },
+            } satisfies SettingsOutcome;
+          }
           if (action === "read" || action === "credential_status") {
             throw new Error(
               "Browser fixture: settings unavailable while disconnected",
