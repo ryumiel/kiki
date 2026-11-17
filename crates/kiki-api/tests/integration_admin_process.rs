@@ -672,7 +672,7 @@ mod macos {
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn unsupported_host_rejects_development_peer() {
-    assert!(!kiki_api::integration_admin::supported_host());
+    assert_eq!(kiki_api::integration_admin::supported_host(), cfg!(windows));
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_kiki-integration-peer"))
         .output()
         .expect("development peer should start");

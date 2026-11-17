@@ -704,7 +704,7 @@ impl HeadlessResources {
                 Arc::new(crate::event_bus::LoggingEventBus),
             ),
         };
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let (sink, bus) = if integration {
             wiring.observation.adapters(sink, bus)
         } else {
@@ -890,7 +890,7 @@ impl HeadlessResources {
 /// remaining UI-dependent pieces.
 pub struct RuntimeWiring {
     pub(crate) runtime_instance_id: String,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) observation: Arc<crate::application::integration::observation::Activity>,
     #[cfg(windows)]
     application_vr: Mutex<Option<VrRuntimeResources>>,
@@ -1144,7 +1144,7 @@ impl RuntimeWiring {
 
         Ok(RuntimeWiring {
             runtime_instance_id: bootstrap.runtime_instance_id,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             observation: Arc::new(Default::default()),
             #[cfg(windows)]
             application_vr: Mutex::new(None),
@@ -3589,7 +3589,7 @@ mod tests {
 
         RuntimeWiring {
             runtime_instance_id,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             observation: Arc::new(Default::default()),
             #[cfg(windows)]
             application_vr: Mutex::new(None),

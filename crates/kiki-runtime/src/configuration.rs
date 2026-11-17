@@ -515,6 +515,8 @@ type MigrationReplaceHook = Box<dyn FnOnce() + Send>;
 
 pub struct ConfigurationOwner {
     storage: ExclusiveConfigurationRoot,
+    #[cfg(windows)]
+    guarded_integration: bool,
     incarnation: Uuid,
     changes: tokio::sync::broadcast::Sender<ConfigurationProjection>,
     state: Mutex<OwnerState>,
@@ -529,6 +531,10 @@ pub struct ConfigurationOwner {
     unconfirm_migration_durability: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     after_migration_replace: Mutex<Option<MigrationReplaceHook>>,
+    #[cfg(all(test, windows))]
+    after_migration_retention: Mutex<Option<MigrationReplaceHook>>,
+    #[cfg(all(test, windows))]
+    after_consumed_recovery_read: Mutex<Option<MigrationReplaceHook>>,
     #[cfg(test)]
     _fixture: Option<tempfile::TempDir>,
 }
@@ -569,7 +575,14 @@ impl ConfigurationOwner {
 
         let mut registry = OWNERS.get_or_init(Default::default).lock();
         let (root, storage) = IdentityRoot::acquire(&paths.root)?;
-        let owner = Arc::new(Self::from_storage(storage));
+        let owner = Self::from_storage(storage);
+        #[cfg(windows)]
+        let owner = {
+            let mut owner = owner;
+            owner.guarded_integration = true;
+            owner
+        };
+        let owner = Arc::new(owner);
         let identity = {
             let _admission = owner.admission.lock();
             admit_identity(&root, &owner.storage)?
@@ -589,6 +602,8 @@ impl ConfigurationOwner {
     fn from_storage(storage: ExclusiveConfigurationRoot) -> Self {
         Self {
             storage,
+            #[cfg(windows)]
+            guarded_integration: false,
             incarnation: Uuid::new_v4(),
             changes: tokio::sync::broadcast::channel(64).0,
             state: Mutex::new(OwnerState::default()),
@@ -602,10 +617,22 @@ impl ConfigurationOwner {
             unconfirm_migration_durability: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             after_migration_replace: Mutex::new(None),
+            #[cfg(all(test, windows))]
+            after_migration_retention: Mutex::new(None),
+            #[cfg(all(test, windows))]
+            after_consumed_recovery_read: Mutex::new(None),
             #[cfg(test)]
             _fixture: None,
         }
     }
+    #[cfg(all(test, windows))]
+    pub(crate) fn fail_migration_confirmation_and_readback_for_test(&self) {
+        use std::sync::atomic::Ordering;
+        self.unconfirm_migration_durability
+            .store(true, Ordering::SeqCst);
+        self.fail_migration_readback.store(true, Ordering::SeqCst);
+    }
+
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn after_migration_replace_for_test(&self, hook: impl FnOnce() + Send + 'static) {
         *self.after_migration_replace.lock() = Some(Box::new(hook));
@@ -669,6 +696,7 @@ impl ConfigurationOwner {
     fn inspect_consumed_recovery(
         &self,
         current: &ConfigurationDocument,
+        current_bytes: &[u8],
         report: &mut MigrationResourceReport,
     ) -> Result<(), ConfigurationError> {
         let Some((selector, location)) = Self::migration_recovery(&report.resource) else {
@@ -681,6 +709,10 @@ impl ConfigurationOwner {
         report.recovery_location = Some(location);
         let required = || ConfigurationError::new("recovery_required");
         let bytes = recovery.map_err(|_| required())?.ok_or_else(required)?;
+        #[cfg(all(test, windows))]
+        if let Some(hook) = self.after_consumed_recovery_read.lock().take() {
+            hook();
+        }
         match current {
             ConfigurationDocument::RuntimeSettings(settings) => {
                 let (_, legacy, rebind) = classify_settings(&bytes).map_err(|_| required())?;
@@ -701,6 +733,28 @@ impl ConfigurationOwner {
             }
             ConfigurationDocument::RuntimeEnvironment(_) => unreachable!(),
         }
+        #[cfg(windows)]
+        if self.guarded_integration {
+            if bytes == current_bytes {
+                return Err(required());
+            }
+            let (selector, _) = Self::migration_recovery(&report.resource).ok_or_else(required)?;
+            self.storage
+                .retain_legacy(selector, &bytes)
+                .map_err(|_| required())?;
+            let relative = Self::relative(&report.resource).map_err(|_| required())?;
+            if self
+                .storage
+                .read(&relative)
+                .map_err(|_| required())?
+                .as_deref()
+                != Some(current_bytes)
+            {
+                return Err(required());
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = current_bytes;
         Ok(())
     }
 
@@ -761,7 +815,7 @@ impl ConfigurationOwner {
                         }
                     };
                     if !migrate {
-                        self.inspect_consumed_recovery(&document, &mut report)?;
+                        self.inspect_consumed_recovery(&document, &bytes, &mut report)?;
                     }
                     Ok(migrate.then_some((bytes, document, rebind)))
                 });
@@ -801,7 +855,22 @@ impl ConfigurationOwner {
                 self.storage
                     .retain_legacy(selector, original)
                     .map_err(|_| ConfigurationError::new("recovery_required"))?;
+                #[cfg(all(test, windows))]
+                if let Some(hook) = self.after_migration_retention.lock().take() {
+                    hook();
+                }
 
+                #[cfg(windows)]
+                if self.guarded_integration
+                    && self
+                        .storage
+                        .read(&relative)
+                        .map_err(|_| ConfigurationError::new("recovery_required"))?
+                        .as_deref()
+                        != Some(original.as_slice())
+                {
+                    return Err(ConfigurationError::new("recovery_required"));
+                }
                 let generated = generation(&strict_json(&bytes)?)?;
                 #[cfg(test)]
                 if self
@@ -1929,6 +1998,276 @@ fn changed_fields(old: &ConfigurationDocument, new: &ConfigurationDocument) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    fn windows_paths(root: std::path::PathBuf) -> kiki_core::paths::AppPaths {
+        use kiki_core::paths::{AppMode, AppPaths};
+        AppPaths {
+            config: root.join("config"),
+            logs: root.join("logs"),
+            dcs_backups: root.join("dcs-backups"),
+            dcs_patcher: root.join("dcs-patcher"),
+            runtime: root.join("runtime"),
+            sessions: root.join("sessions"),
+            mode: AppMode::Custom(root.clone()),
+            root,
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn migration_interrupted_child() {
+        let Some(root) = std::env::var_os("KIKI_MIGRATION_CHILD_ROOT") else {
+            return;
+        };
+        let paths = windows_paths(root.into());
+        let (owner, _) = ConfigurationOwner::open_integration(&paths).unwrap();
+        *owner.after_migration_retention.lock() = Some(Box::new(move || {
+            std::fs::write(paths.root.join("ready"), b"ready").unwrap();
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        }));
+        owner.prepare_migration();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn killed_guarded_migration_retries_retained_original() {
+        struct ChildGuard(std::process::Child);
+        impl Drop for ChildGuard {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let temp = tempfile::tempdir_in(std::env::var_os("APPDATA").unwrap()).unwrap();
+        let paths = windows_paths(temp.path().join("Kiki"));
+        crate::application::integration::windows_tests::fixture::dir(&paths.root);
+        crate::application::integration::windows_tests::fixture::dir(&paths.config);
+        let original = serde_json::to_vec(&legacy_fixture()).unwrap();
+        crate::application::integration::windows_tests::fixture::write(
+            &paths.config.join("settings.json"),
+            &original,
+        );
+        crate::application::identity::run_stopped_identity_action(
+            &paths,
+            crate::application::identity::IdentityAction::InitializeLegacy,
+        )
+        .unwrap();
+        let mut child = ChildGuard(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "configuration::tests::migration_interrupted_child",
+                ])
+                .env("KIKI_MIGRATION_CHILD_ROOT", &paths.root)
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while !paths.root.join("ready").exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "child readiness timed out"
+            );
+            assert!(child.0.try_wait().unwrap().is_none(), "child exited early");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        child.0.kill().unwrap();
+        child.0.wait().unwrap();
+        assert_eq!(
+            std::fs::read(paths.config.join("settings.json")).unwrap(),
+            original
+        );
+        assert_eq!(
+            std::fs::read(paths.config.join("settings.legacy-recovery.json")).unwrap(),
+            original
+        );
+        let (owner, _) = ConfigurationOwner::open_integration(&paths).unwrap();
+        let report = owner.prepare_migration();
+        assert_eq!(report.resources[0].status, "migrated");
+        assert_eq!(report.resources[0].durability_confirmed, Some(true));
+        assert_ne!(
+            std::fs::read(paths.config.join("settings.json")).unwrap(),
+            original
+        );
+        assert_eq!(
+            std::fs::read(paths.config.join("settings.legacy-recovery.json")).unwrap(),
+            original
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn guarded_windows_orphan_and_invalid_authority_preserve_repair_evidence() {
+        for authority in [None, Some(b"{broken".as_slice())] {
+            let temp = tempfile::tempdir_in(std::env::var_os("APPDATA").unwrap()).unwrap();
+            let paths = windows_paths(temp.path().join("Kiki"));
+            crate::application::integration::windows_tests::fixture::dir(&paths.root);
+            crate::application::integration::windows_tests::fixture::dir(&paths.config);
+            let original = serde_json::to_vec(&legacy_fixture()).unwrap();
+            let recovery = paths.config.join("settings.legacy-recovery.json");
+            let current = paths.config.join("settings.json");
+            crate::application::integration::windows_tests::fixture::write(&recovery, &original);
+            if let Some(bytes) = authority {
+                crate::application::integration::windows_tests::fixture::write(&current, bytes);
+            }
+            crate::application::identity::run_stopped_identity_action(
+                &paths,
+                crate::application::identity::IdentityAction::InitializeLegacy,
+            )
+            .unwrap();
+            let (owner, _) = ConfigurationOwner::open_integration(&paths).unwrap();
+            let report = owner.prepare_migration();
+            let item = &report.resources[0];
+            assert_eq!(item.status, "blocked");
+            assert_eq!(item.code.as_deref(), Some("recovery_required"));
+            assert_eq!(
+                item.recovery_location.as_deref(),
+                Some("config/settings.legacy-recovery.json")
+            );
+            assert_eq!(std::fs::read(&recovery).unwrap(), original);
+            match authority {
+                Some(bytes) => assert_eq!(std::fs::read(&current).unwrap(), bytes),
+                None => assert!(!current.exists()),
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn guarded_windows_migration_retains_and_reconfirms_without_replay() {
+        use kiki_core::paths::{AppMode, AppPaths};
+        let temp = tempfile::tempdir_in(std::env::var_os("APPDATA").unwrap()).unwrap();
+        let root = temp.path().join("Kiki");
+        let paths = AppPaths {
+            config: root.join("config"),
+            logs: root.join("logs"),
+            dcs_backups: root.join("dcs-backups"),
+            dcs_patcher: root.join("dcs-patcher"),
+            runtime: root.join("runtime"),
+            sessions: root.join("sessions"),
+            mode: AppMode::Custom(root.clone()),
+            root: root.clone(),
+        };
+        crate::application::integration::windows_tests::fixture::dir(&root);
+        crate::application::integration::windows_tests::fixture::dir(&root.join("config"));
+        crate::application::integration::windows_tests::fixture::dir(&root.join("aircraft"));
+        crate::application::integration::windows_tests::fixture::dir(&root.join("aircraft/F-14"));
+        let old = br#"{ "version":2,"audio":{"input_volume":0.6,"output_volume":0.8,"agent_volume":0.7},"ptt":{"enabled":true,"bindings":{"Radio1":{"device_name":"stick","button_code":4,"display_name":"trigger"}}},"dcs":{"auto_detect":false},"services":{"auto_start":false,"start_on_boot":true} }"#;
+        let aircraft =
+            br#"{"TX1":{"device_name":"stick","button_code":1,"display_name":"trigger"}}"#;
+        crate::application::identity::run_stopped_identity_action(
+            &paths,
+            crate::application::identity::IdentityAction::InitializeLegacy,
+        )
+        .unwrap();
+        let (owner, _) = ConfigurationOwner::open_integration(&paths).unwrap();
+        crate::application::integration::windows_tests::fixture::write(
+            &root.join("config/settings.json"),
+            old,
+        );
+        crate::application::integration::windows_tests::fixture::write(
+            &root.join("aircraft/F-14/ptt-bindings.json"),
+            aircraft,
+        );
+        let environment = b"CORE_HTTP_PORT=7201\nCORE_WS_PORT=7202\n";
+        crate::application::integration::windows_tests::fixture::write(
+            &root.join("config/.env"),
+            environment,
+        );
+        let stale = owner
+            .read(ConfigurationResource::AircraftBindings {
+                resource_key: "F-14".into(),
+            })
+            .unwrap();
+        let report = owner.prepare_migration();
+        assert_eq!(report.resources[0].status, "migrated");
+        assert_eq!(report.resources[0].durability_confirmed, Some(true));
+        assert!(report.resources[0].ptt_rebind_required);
+        let aircraft_report = report.resources.iter().find(|r| matches!(&r.resource, ConfigurationResource::AircraftBindings { resource_key } if resource_key == "F-14")).unwrap();
+        assert_eq!(
+            aircraft_report.status, "migrated",
+            "{:?}",
+            aircraft_report.code
+        );
+        assert_eq!(aircraft_report.durability_confirmed, Some(true));
+        let aircraft_installed =
+            std::fs::read(root.join("aircraft/F-14/ptt-bindings.json")).unwrap();
+        let aircraft_generation = serde_json::from_slice::<Value>(&aircraft_installed).unwrap()
+            ["_kiki_configuration"]["generation"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            aircraft_report.generation.as_deref(),
+            Some(aircraft_generation.as_str())
+        );
+        assert_eq!(
+            std::fs::read(root.join("config/settings.legacy-recovery.json")).unwrap(),
+            old
+        );
+        assert_eq!(
+            std::fs::read(root.join("aircraft/F-14/ptt-bindings.legacy-recovery.json")).unwrap(),
+            aircraft
+        );
+        let installed = std::fs::read(root.join("config/settings.json")).unwrap();
+        let rejected = owner.update(ConfigurationUpdate {
+            resource: stale.resource,
+            expected_revision: stale.revision,
+            document: stale.document,
+        });
+        assert_eq!(rejected.error.unwrap().code, "stale_revision");
+        drop(owner);
+        let (owner, _) = ConfigurationOwner::open_integration(&paths).unwrap();
+        let retry = owner.prepare_migration();
+        assert_eq!(retry.resources[0].status, "unchanged");
+        assert!(retry.resources[0].ptt_rebind_required);
+        let aircraft_retry = retry.resources.iter().find(|r| matches!(&r.resource, ConfigurationResource::AircraftBindings { resource_key } if resource_key == "F-14")).unwrap();
+        assert_eq!(aircraft_retry.status, "unchanged");
+        assert_eq!(
+            std::fs::read(root.join("aircraft/F-14/ptt-bindings.json")).unwrap(),
+            aircraft_installed
+        );
+        assert_eq!(
+            std::fs::read(root.join("aircraft/F-14/ptt-bindings.legacy-recovery.json")).unwrap(),
+            aircraft
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&aircraft_installed).unwrap()["_kiki_configuration"]
+                ["generation"],
+            aircraft_generation
+        );
+        assert_eq!(
+            std::fs::read(root.join("config/settings.json")).unwrap(),
+            installed
+        );
+        assert_eq!(
+            std::fs::read(root.join("config/.env")).unwrap(),
+            environment
+        );
+        let environment_entries: Vec<_> = std::fs::read_dir(root.join("config"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name.to_string_lossy().starts_with(".env"))
+            .collect();
+        assert_eq!(environment_entries, vec![std::ffi::OsString::from(".env")]);
+        let recovery = root.join("config/settings.legacy-recovery.json");
+        *owner.after_consumed_recovery_read.lock() =
+            Some(Box::new(move || std::fs::remove_file(recovery).unwrap()));
+        let missing = owner.prepare_migration();
+        assert_eq!(missing.resources[0].status, "blocked");
+        assert_eq!(
+            missing.resources[0].code.as_deref(),
+            Some("recovery_required")
+        );
+        assert!(!root.join("config/settings.legacy-recovery.json").exists());
+        assert_eq!(
+            std::fs::read(root.join("config/settings.json")).unwrap(),
+            installed
+        );
+    }
+
     #[test]
     fn v3_inspection_rejects_raw_out_of_range_value() {
         let root = tempfile::tempdir().unwrap();

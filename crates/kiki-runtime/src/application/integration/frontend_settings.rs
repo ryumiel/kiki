@@ -1,4 +1,4 @@
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 use crate::{
     application::settings_session::{parse_id, SettingsLease, SettingsRead},
     configuration::{
@@ -16,35 +16,35 @@ use kiki_core::paths::AppPaths;
 use parking_lot::Mutex;
 use uuid::Uuid;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 use kiki_api::integration_admin::{AdminClient, AdminError, Identity, ObservationStatus};
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 use serde_json::{json, Value};
 
 #[derive(Default)]
 pub struct FrontendSettings {
     views: Mutex<Views>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     retirement: std::sync::Arc<tokio::sync::watch::Sender<Retirement>>,
 }
 
 #[derive(Default)]
 struct Views {
     gate: ViewGate<Attachment>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pending: Option<PendingConnection>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     quitting: bool,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 struct PendingConnection {
     generation: u32,
     _cancel_on_drop: tokio::sync::oneshot::Sender<()>,
 }
 
 impl Views {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     fn cancel_pending(&mut self, generation: Option<u32>) {
         if self.pending.as_ref().is_some_and(|pending| {
             generation.is_none_or(|generation| pending.generation == generation)
@@ -54,7 +54,7 @@ impl Views {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[derive(Clone, Copy, Default)]
 struct Retirement {
     pending: usize,
@@ -62,10 +62,10 @@ struct Retirement {
     remote_unconfirmed: bool,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 struct Work(std::sync::Arc<tokio::sync::watch::Sender<Retirement>>);
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 impl Work {
     fn new(state: &std::sync::Arc<tokio::sync::watch::Sender<Retirement>>) -> Self {
         state.send_modify(|status| status.pending += 1);
@@ -73,7 +73,7 @@ impl Work {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 impl Drop for Work {
     fn drop(&mut self) {
         self.0.send_modify(|status| status.pending -= 1);
@@ -81,26 +81,26 @@ impl Drop for Work {
 }
 
 struct Attachment {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     connection: Connection,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     identity: Identity,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 struct Closing {
     work: Work,
     receipt: Option<bool>,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 impl Closing {
     fn record(mut self, receipt: Option<bool>) {
         self.receipt = receipt;
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 impl Drop for Closing {
     fn drop(&mut self) {
         self.work.0.send_modify(|status| match self.receipt {
@@ -111,14 +111,14 @@ impl Drop for Closing {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 struct Connection {
     client: AdminClient,
     executor: tokio::runtime::Handle,
     retirement: std::sync::Arc<tokio::sync::watch::Sender<Retirement>>,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 impl Drop for Connection {
     fn drop(&mut self) {
         let closing = Closing {
@@ -139,7 +139,7 @@ impl FrontendSettings {
         selected: Option<Uuid>,
         generation: u32,
     ) -> Result<SettingsSession, SettingsSessionCode> {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             self.open_with(
                 generation,
@@ -147,14 +147,14 @@ impl FrontendSettings {
             )
             .await
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             let _ = (paths, selected, generation);
             Err(SettingsSessionCode::Unsupported)
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     async fn open_with(
         &self,
         generation: u32,
@@ -203,7 +203,7 @@ impl FrontendSettings {
 
     pub fn retire_settings_view(&self, generation: Option<u32>) {
         let mut views = self.views.lock();
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         views.cancel_pending(generation);
         let _ = match generation {
             Some(generation) => views.gate.retire(generation),
@@ -216,7 +216,7 @@ impl FrontendSettings {
         let _ = views.gate.close(id);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub fn fence_quit(&self) {
         let mut views = self.views.lock();
         views.quitting = true;
@@ -226,7 +226,7 @@ impl FrontendSettings {
 
     /// Wait for local ownership only. Remote uncertainty remains an independent
     /// diagnostic, and transport completion never proves server lease cleanup.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub async fn wait_for_local_retirement(&self) -> bool {
         let mut retirement = self.retirement.subscribe();
         let request_timeout = std::time::Duration::from_millis(
@@ -257,7 +257,7 @@ impl FrontendSettings {
         session: Uuid,
         action: SettingsAction,
     ) -> Result<SettingsOutcome, ConfigurationError> {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             let (client, identity) = self
                 .views
@@ -277,7 +277,7 @@ impl FrontendSettings {
             }
             result
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             let _ = (session, action);
             Err(unavailable())
@@ -285,7 +285,7 @@ impl FrontendSettings {
     }
 
     pub async fn wait_for_disconnect(&self, session: Uuid) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             let observation = self
                 .views
@@ -300,12 +300,12 @@ impl FrontendSettings {
                 self.close_settings_session(session);
             }
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         let _ = session;
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn error(error: AdminError) -> ConfigurationError {
     let code = match &error {
         AdminError::OutcomeUnknown => "outcome_unknown",
@@ -329,7 +329,7 @@ fn error(error: AdminError) -> ConfigurationError {
     ConfigurationError { code: code.into() }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 async fn request(
     client: &AdminClient,
     identity: &Identity,
@@ -511,12 +511,12 @@ async fn request(
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn parse<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, ConfigurationError> {
     serde_json::from_value(value).map_err(|_| unavailable())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn read_resource(value: &Value) -> Result<ConfigurationResource, ConfigurationError> {
     let mut resource = json!({"resource":value["resource"]});
     if let Some(key) = value.get("resource_key") {
@@ -525,7 +525,7 @@ fn read_resource(value: &Value) -> Result<ConfigurationResource, ConfigurationEr
     parse(resource)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn credential(key: &str, value: Value) -> Result<CredentialStatus, ConfigurationError> {
     let mut status = value["status"].clone();
     if status["key"] != key {
@@ -535,7 +535,7 @@ fn credential(key: &str, value: Value) -> Result<CredentialStatus, Configuration
     parse(status)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn credential_mutation_result(
     key: &str,
     reply: Result<Value, AdminError>,
@@ -554,7 +554,7 @@ fn credential_mutation_result(
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn credential_commit(key: &str, value: Value) -> Result<ConfigurationCommit, ConfigurationError> {
     let status = credential(key, value)?;
     Ok(ConfigurationCommit {
@@ -567,7 +567,7 @@ fn credential_commit(key: &str, value: Value) -> Result<ConfigurationCommit, Con
     })
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn read_lease(value: Value) -> Result<SettingsLease, ConfigurationError> {
     parse(json!({
         "lease_id":value["lease_id"],

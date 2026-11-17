@@ -24,7 +24,12 @@ const native = vi.hoisted(() => ({
   disconnect: undefined as (() => void) | undefined,
 }));
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: native.invoke }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: native.invoke,
+  Channel: class {
+    onmessage = () => {};
+  },
+}));
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({
     listen: async (_event: string, listener: VisibilityHandler) => {
@@ -38,6 +43,7 @@ vi.mock("@tauri-apps/api/window", () => ({
 vi.mock("../core/nativeStateObservation", () => {
   const state = { envelope: null, paused: false, unavailable: null };
   return {
+    currentNativeDocumentId: () => "document-test",
     nativeClientProjection: {
       subscribe: () => () => {},
       getState: () => state,
@@ -549,4 +555,104 @@ it.each([
     expect.objectContaining({ presentationRevision: 9 }),
   ]);
   expect(callArgs("retire_settings_view")).toEqual([]);
+});
+
+it("Windows keeps a newer Settings presentation when an older selection settles", async () => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+  let finish!: (value: unknown) => void;
+  replies(async (generation) => ({
+    session_id: `session-${generation}`,
+    temporary: "unsupported",
+  }));
+  const base = native.invoke.getMockImplementation()!;
+  native.invoke.mockImplementation(
+    (command: string, args: Record<string, unknown>) => {
+      if (command === "select_local_integration_target")
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
+      if (command === "save_frontend_view") return Promise.resolve();
+      return base(command, args);
+    },
+  );
+  render(<App />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "DCS observation" }),
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  const select = await screen.findByRole("button", {
+    name: "Select local Integration",
+  });
+  await waitFor(() => expect(select).toBeEnabled());
+  fireEvent.click(select);
+  fireEvent.click(screen.getByRole("button", { name: "Close Settings" }));
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  expect(callArgs("open_frontend_settings")).toHaveLength(1);
+  await act(async () => finish({ selected: true, changed: true }));
+  await waitFor(() =>
+    expect(callArgs("open_frontend_settings")).toHaveLength(2),
+  );
+  expect(screen.getByRole("button", { name: "Close Settings" })).toBeVisible();
+});
+
+it("Windows suspends reopening while selection is pending across hide and show", async () => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+  let finish!: (value: unknown) => void;
+  replies(async (generation) => ({
+    session_id: `session-${generation}`,
+    temporary: "unsupported",
+  }));
+  const base = native.invoke.getMockImplementation()!;
+  native.invoke.mockImplementation(
+    (command: string, args: Record<string, unknown>) => {
+      if (command === "select_local_integration_target")
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
+      if (command === "save_frontend_view") return Promise.resolve();
+      return base(command, args);
+    },
+  );
+  render(<App />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "DCS observation" }),
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  const select = await screen.findByRole("button", {
+    name: "Select local Integration",
+  });
+  await waitFor(() => expect(select).toBeEnabled());
+  fireEvent.click(select);
+  changeVisibility(false, 2);
+  changeVisibility(true, 3);
+  expect(callArgs("open_frontend_settings")).toHaveLength(1);
+  await act(async () => finish({ selected: true, changed: true }));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Settings" })).toBeVisible(),
+  );
+  expect(callArgs("open_frontend_settings")).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+  await waitFor(() =>
+    expect(callArgs("open_frontend_settings")).toHaveLength(2),
+  );
+});
+
+it("Linux keeps deployment settings without the Windows Integration picker", async () => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+  replies(async (generation) => ({
+    session_id: `session-${generation}`,
+    temporary: "unsupported",
+  }));
+  render(<App />);
+  expect(
+    await screen.findByRole("heading", {
+      name: "Native conversation unavailable",
+    }),
+  ).toBeVisible();
+  expect(
+    screen.getByRole("heading", { name: "Deployment mode" }),
+  ).toBeVisible();
+  expect(
+    screen.queryByRole("button", { name: "Select local Integration" }),
+  ).toBeNull();
 });

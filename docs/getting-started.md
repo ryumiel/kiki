@@ -447,6 +447,22 @@ can invalidate an otherwise private child directory.
 
 ---
 
+## Windows desktop roles
+
+Build both roles from the repository root with
+`cargo build --locked -p kiki-desktop --no-default-features --bin kiki-frontend --bin kiki-integration`.
+Set an absolute `KIKI_DATA_DIR` to the desired protected root for both roles.
+Before the first Integration launch, run
+`target\debug\kiki-integration.exe --initialize-identity`. For a matching
+pending identity, run `--finish-pending-identity` instead while Integration is
+stopped. Ordinary launch refuses absent or invalid identity. Start the debug Vite
+assets separately with `npm --prefix desktop run dev`, then run
+`target\debug\kiki-integration.exe` and `target\debug\kiki-frontend.exe` in
+separate terminals. Select the local Integration in Frontend Settings.
+Closing Integration hides its window; use its tray Quit to stop it. Closing
+Frontend retires its own attachments and leaves Integration running. Windows
+native conversation media is not enabled by this workflow.
+
 ## Running the System
 
 Start all three services in separate terminals:
@@ -545,6 +561,10 @@ npm run dev
 ```
 
 ### Terminal 3: Desktop
+
+On a fresh Windows root, initialize identity first as described in
+[Windows desktop roles](#windows-desktop-roles); the `kiki-desktop` alias
+accepts the same stopped initialization flag.
 
 ```bash
 # From repo root

@@ -132,8 +132,22 @@ pub async fn observe_dcs(
             }
         }
     }
-    let _ = client.close().await;
-    Ok(())
+    #[cfg(windows)]
+    {
+        require_local_receipt(client.begin_retirement().await)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = client.close().await;
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+fn require_local_receipt(receipt: Option<bool>) -> Result<(), String> {
+    receipt
+        .map(|_| ())
+        .ok_or_else(|| "DCS observation local retirement unconfirmed.".into())
 }
 
 type HistoryReplies = (Option<Value>, Option<Value>);
@@ -153,5 +167,15 @@ async fn wait_history(history: &mut Option<BoxFuture<'_, HistoryReplies>>) -> Hi
     match history {
         Some(query) => query.await,
         None => std::future::pending().await,
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    #[test]
+    fn only_missing_receipt_leaves_local_retirement_unconfirmed() {
+        assert!(super::require_local_receipt(Some(true)).is_ok());
+        assert!(super::require_local_receipt(Some(false)).is_ok());
+        assert!(super::require_local_receipt(None).is_err());
     }
 }

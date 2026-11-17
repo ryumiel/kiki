@@ -66,7 +66,15 @@ impl AdminClient {
         )
         .await
         .map_err(|_| AdminError::Timeout)??;
+        #[cfg(all(windows, test))]
+        let native_handle = {
+            use std::os::windows::io::AsRawHandle;
+            stream.as_raw_handle() as usize
+        };
+        #[cfg(target_os = "macos")]
         let (reader, mut writer) = stream.into_split();
+        #[cfg(windows)]
+        let (reader, mut writer) = tokio::io::split(stream);
         let mut reader = BufReader::new(reader);
         write_frame(&mut writer,&json!({"type":"hello","request_id":"hello","protocol":"integration-admin","version":2,"role":"frontend","target_id":target,"credential":credential.value()}),&limits,true).await?;
         let hello = tokio::time::timeout(
@@ -74,7 +82,14 @@ impl AdminClient {
             read_frame(&mut reader, &limits, false),
         )
         .await
-        .map_err(|_| AdminError::Timeout)??;
+        .map_err(|_| AdminError::Timeout)?;
+        #[cfg(windows)]
+        let hello = hello.map_err(|error| match error {
+            AdminError::Unavailable => AdminError::InvalidFrame,
+            other => other,
+        })?;
+        #[cfg(not(windows))]
+        let hello = hello?;
         if hello["type"] == "error" {
             return Err(AdminError::Rejected(
                 hello["code"].as_str().unwrap_or("invalid_request").into(),
@@ -86,6 +101,8 @@ impl AdminClient {
         {
             return Err(AdminError::InvalidFrame);
         }
+        #[cfg(all(windows, test))]
+        endpoint.confirm_attached(native_handle);
         let identity = Identity {
             target_id: target.into(),
             instance_id: hello["instance_id"]

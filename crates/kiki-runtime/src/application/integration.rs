@@ -16,13 +16,13 @@ use kiki_core::{config_registry::NetworkConfig, paths::AppPaths};
 use std::sync::Arc;
 use uuid::Uuid;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod administration;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod frontend_observation;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) mod observation;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub use frontend_observation::observe_dcs;
 mod frontend_settings;
 pub use frontend_settings::FrontendSettings;
@@ -39,7 +39,7 @@ pub enum IntegrationAdmission {
 pub struct IntegrationHost {
     configuration: Arc<ConfigurationOwner>,
     settings: Arc<SettingsSessionOwner>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     administration: administration::Administration,
 }
 
@@ -56,14 +56,14 @@ impl IntegrationHost {
         show: impl Fn() -> futures_util::future::BoxFuture<'static, bool> + Send + Sync + 'static,
         adapters: SettingsAdapters,
     ) -> Result<IntegrationAdmission, Box<dyn std::error::Error>> {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         if administration::show_existing(paths).await? {
             return Ok(IntegrationAdmission::ActivatedExisting);
         }
 
         let (configuration, identity) = ConfigurationOwner::open_integration(paths)?;
         let settings = Arc::new(SettingsSessionOwner::new(adapters));
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let administration = match administration::Administration::bind(
             paths,
             configuration.clone(),
@@ -80,13 +80,13 @@ impl IntegrationHost {
             }
             Err(error) => return Err(error.into()),
         };
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         let _ = (identity, show);
 
         Ok(IntegrationAdmission::Primary(Self {
             configuration,
             settings,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             administration,
         }))
     }
@@ -106,22 +106,22 @@ impl IntegrationHost {
             self.settings.bind_application(&application);
             application
         };
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             self.administration.start_application(start)
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             Ok(start())
         }
     }
 
     pub fn allows_settings(&self) -> bool {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             self.administration.allows_settings()
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             true
         }
@@ -155,6 +155,25 @@ impl IntegrationHost {
     }
 
     /// Fence administration immediately and confirm owned task/socket retirement.
+    #[cfg(windows)]
+    pub fn retire(&self) -> impl std::future::Future<Output = bool> + '_ {
+        self.settings.stop();
+        #[cfg(any(target_os = "macos", windows))]
+        let administration = self.administration.retire();
+        async move {
+            #[cfg(any(target_os = "macos", windows))]
+            {
+                let (transport, settings) =
+                    tokio::join!(administration, self.settings.confirm_retirement());
+                transport && settings
+            }
+            #[cfg(not(any(target_os = "macos", windows)))]
+            {
+                self.settings.confirm_retirement().await
+            }
+        }
+    }
+    #[cfg(not(windows))]
     pub async fn retire(&self) -> bool {
         self.settings.stop();
         #[cfg(target_os = "macos")]
@@ -172,7 +191,7 @@ impl IntegrationHost {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn quarantine_configuration(configuration: Arc<ConfigurationOwner>) {
     static QUARANTINE: std::sync::OnceLock<parking_lot::Mutex<Vec<Arc<ConfigurationOwner>>>> =
         std::sync::OnceLock::new();
@@ -188,6 +207,12 @@ pub(super) fn validate_resources(
     let migration = configuration.prepare_migration();
     let mut network = None;
     for entry in migration.resources {
+        #[cfg(windows)]
+        if entry.status == "migrated" && entry.durability_confirmed == Some(false) {
+            return Err(HeadlessStartupError::Configuration(
+                "durability_unconfirmed".into(),
+            ));
+        }
         let result = configuration.read(entry.resource.clone());
         if matches!(
             entry.resource,
@@ -214,6 +239,327 @@ pub(super) fn validate_resources(
         }
     }
     network.ok_or_else(|| HeadlessStartupError::Configuration("unavailable".into()))
+}
+
+#[cfg(all(test, windows))]
+pub(crate) mod windows_tests {
+    use super::*;
+    use kiki_core::paths::AppMode;
+
+    // Create legacy fixtures with the same owner required of guarded objects.
+    pub(crate) mod fixture {
+        use std::{
+            ffi::c_void,
+            fs::File,
+            io::Write,
+            os::windows::{
+                ffi::OsStrExt,
+                io::{FromRawHandle, OwnedHandle},
+            },
+            path::Path,
+            ptr,
+        };
+        type Handle = *mut c_void;
+        #[repr(C)]
+        struct Attributes {
+            length: u32,
+            descriptor: Handle,
+            inherit: i32,
+        }
+        #[link(name = "advapi32")]
+        unsafe extern "system" {
+            fn OpenProcessToken(process: Handle, access: u32, token: *mut Handle) -> i32;
+            fn GetTokenInformation(
+                token: Handle,
+                class: u32,
+                output: Handle,
+                length: u32,
+                needed: *mut u32,
+            ) -> i32;
+            fn InitializeSecurityDescriptor(sd: Handle, revision: u32) -> i32;
+            fn SetSecurityDescriptorOwner(sd: Handle, owner: Handle, defaulted: i32) -> i32;
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> Handle;
+            fn CreateDirectoryW(path: *const u16, attributes: *mut Attributes) -> i32;
+            fn CreateFileW(
+                path: *const u16,
+                access: u32,
+                share: u32,
+                attributes: Handle,
+                disposition: u32,
+                flags: u32,
+                template: Handle,
+            ) -> Handle;
+        }
+        fn create(path: &Path, bytes: Option<&[u8]>) {
+            use std::os::windows::io::AsRawHandle;
+            let mut token = ptr::null_mut();
+            // SAFETY: all native output buffers are kept alive throughout creation.
+            unsafe {
+                assert_ne!(OpenProcessToken(GetCurrentProcess(), 8, &mut token), 0);
+                let token = OwnedHandle::from_raw_handle(token);
+                let mut size = 0;
+                GetTokenInformation(token.as_raw_handle(), 1, ptr::null_mut(), 0, &mut size);
+                assert!(size > 0);
+                let mut buffer = vec![0u64; (size as usize).div_ceil(8)];
+                assert_ne!(
+                    GetTokenInformation(
+                        token.as_raw_handle(),
+                        1,
+                        buffer.as_mut_ptr().cast(),
+                        size,
+                        &mut size
+                    ),
+                    0
+                );
+                let sid = ptr::read(buffer.as_ptr().cast::<Handle>());
+                let mut sd = [0usize; 5];
+                let descriptor = sd.as_mut_ptr().cast();
+                assert_ne!(InitializeSecurityDescriptor(descriptor, 1), 0);
+                assert_ne!(SetSecurityDescriptorOwner(descriptor, sid, 0), 0);
+                let mut attr = Attributes {
+                    length: std::mem::size_of::<Attributes>() as u32,
+                    descriptor,
+                    inherit: 0,
+                };
+                let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+                if let Some(bytes) = bytes {
+                    let raw = CreateFileW(
+                        name.as_ptr(),
+                        0x4000_0000,
+                        7,
+                        (&mut attr as *mut Attributes).cast(),
+                        1,
+                        0,
+                        ptr::null_mut(),
+                    );
+                    assert_ne!(raw as isize, -1, "{:?}", std::io::Error::last_os_error());
+                    File::from_raw_handle(raw).write_all(bytes).unwrap();
+                } else {
+                    assert_ne!(
+                        CreateDirectoryW(name.as_ptr(), &mut attr),
+                        0,
+                        "{:?}",
+                        std::io::Error::last_os_error()
+                    );
+                }
+            }
+        }
+        pub(crate) fn dir(path: &Path) {
+            create(path, None);
+        }
+        pub(crate) fn write(path: &Path, bytes: &[u8]) {
+            create(path, Some(bytes));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unconfirmed_migration_with_failed_readback_refuses_startup() {
+        use crate::application::{HeadlessRetirement, HeadlessStartup};
+        for inspect_report in [true, false] {
+            let temp = tempfile::tempdir_in(std::env::var_os("APPDATA").unwrap()).unwrap();
+            let root = temp.path().join("Kiki");
+            let paths = AppPaths {
+                config: root.join("config"),
+                logs: root.join("logs"),
+                dcs_backups: root.join("dcs-backups"),
+                dcs_patcher: root.join("dcs-patcher"),
+                runtime: root.join("runtime"),
+                sessions: root.join("sessions"),
+                mode: AppMode::Custom(root.clone()),
+                root: root.clone(),
+            };
+            fixture::dir(&root);
+            fixture::dir(&paths.config);
+            let original = br#"{ "version":2,"audio":{"input_volume":0.6,"output_volume":0.8,"agent_volume":0.7},"ptt":{"enabled":true,"bindings":{"Radio1":{"device_name":"stick","button_code":4,"display_name":"trigger"}}},"dcs":{"auto_detect":false},"services":{"auto_start":false,"start_on_boot":true} }"#;
+            fixture::write(&paths.config.join("settings.json"), original);
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let control = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            fixture::write(
+                &paths.env_file(),
+                format!(
+                    "CORE_HTTP_PORT={}\nCORE_WS_PORT={}\n",
+                    listener.local_addr().unwrap().port(),
+                    control.local_addr().unwrap().port()
+                )
+                .as_bytes(),
+            );
+            drop(control);
+            identity::run_stopped_identity_action(
+                &paths,
+                identity::IdentityAction::InitializeLegacy,
+            )
+            .unwrap();
+            let IntegrationAdmission::Primary(host) =
+                IntegrationHost::admit(&paths, || Box::pin(async { false }))
+                    .await
+                    .unwrap()
+            else {
+                panic!("expected primary")
+            };
+            host.configuration
+                .fail_migration_confirmation_and_readback_for_test();
+            let mut reported_generation = None;
+            if inspect_report {
+                let report = host.configuration.prepare_migration();
+                assert_eq!(report.resources[0].status, "migrated");
+                assert_eq!(report.resources[0].durability_confirmed, Some(false));
+                assert_eq!(report.resources[0].code.as_deref(), Some("readback_failed"));
+                reported_generation = report.resources[0].generation.clone();
+                assert!(reported_generation.is_some());
+            } else {
+                let application = host
+                    .start(
+                        Arc::new(crate::headless::NullUxEventSink),
+                        Arc::new(crate::event_bus::LoggingEventBus),
+                    )
+                    .unwrap();
+                let startup = application.startup().await;
+                assert!(
+                    matches!(startup, HeadlessStartup::Failed(error) if matches!(error.as_ref(), HeadlessStartupError::Configuration(code) if code == "durability_unconfirmed"))
+                );
+                assert!(!application.ready());
+                assert_eq!(
+                    application.quit().wait().await,
+                    HeadlessRetirement::Complete
+                );
+                drop(application);
+            }
+            let installed = std::fs::read(paths.config.join("settings.json")).unwrap();
+            assert_ne!(installed, original);
+            let generation = serde_json::from_slice::<serde_json::Value>(&installed).unwrap()
+                ["_kiki_configuration"]["generation"]
+                .clone();
+            if let Some(reported) = reported_generation {
+                assert_eq!(generation.as_str(), Some(reported.as_str()));
+            }
+            assert!(host
+                .configuration
+                .read(ConfigurationResource::RuntimeSettings)
+                .is_ok());
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(
+                    &std::fs::read(paths.config.join("settings.json")).unwrap()
+                )
+                .unwrap()["_kiki_configuration"]["generation"],
+                generation
+            );
+            assert!(host.retire().await);
+            drop(host);
+            let (owner, _) = ConfigurationOwner::open_integration(&paths).unwrap();
+            let report = owner.prepare_migration();
+            assert_eq!(report.resources[0].status, "unchanged");
+            assert!(validate_resources(&owner).is_ok());
+            assert!(owner.read(ConfigurationResource::RuntimeSettings).is_ok());
+            let after = std::fs::read(paths.config.join("settings.json")).unwrap();
+            assert_eq!(after, installed);
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&after).unwrap()["_kiki_configuration"]
+                    ["generation"],
+                generation
+            );
+            drop(owner);
+            let IntegrationAdmission::Primary(retry_host) =
+                IntegrationHost::admit(&paths, || Box::pin(async { false }))
+                    .await
+                    .unwrap()
+            else {
+                panic!("expected primary")
+            };
+            let retry_application = retry_host
+                .start(
+                    Arc::new(crate::headless::NullUxEventSink),
+                    Arc::new(crate::event_bus::LoggingEventBus),
+                )
+                .unwrap();
+            let retry_startup = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                retry_application.startup(),
+            )
+            .await
+            .unwrap();
+            assert!(
+                matches!(retry_startup, HeadlessStartup::Failed(error) if matches!(error.as_ref(), HeadlessStartupError::Bind { endpoint: "HTTP", .. }))
+            );
+            assert!(!retry_application.ready());
+            assert_eq!(
+                retry_application.quit().wait().await,
+                HeadlessRetirement::Complete
+            );
+            drop(retry_application);
+            assert!(retry_host.retire().await);
+            assert_eq!(
+                std::fs::read(paths.config.join("settings.json")).unwrap(),
+                installed
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn hard_linked_current_authority_cannot_start_or_prepare() {
+        let temp = tempfile::tempdir_in(std::env::var_os("APPDATA").unwrap()).unwrap();
+        let root = temp.path().join("Kiki");
+        let paths = AppPaths {
+            config: root.join("config"),
+            logs: root.join("logs"),
+            dcs_backups: root.join("dcs-backups"),
+            dcs_patcher: root.join("dcs-patcher"),
+            runtime: root.join("runtime"),
+            sessions: root.join("sessions"),
+            mode: AppMode::Custom(root.clone()),
+            root: root.clone(),
+        };
+        fixture::dir(&root);
+        fixture::dir(&paths.config);
+        let settings = serde_json::to_vec(&crate::settings::Settings {
+            version: 3,
+            ..Default::default()
+        })
+        .unwrap();
+        let path = paths.settings_file();
+        fixture::write(&path, &settings);
+        identity::run_stopped_identity_action(&paths, identity::IdentityAction::InitializeLegacy)
+            .unwrap();
+        let IntegrationAdmission::Primary(host) =
+            IntegrationHost::admit(&paths, || Box::pin(async { false }))
+                .await
+                .unwrap()
+        else {
+            panic!("expected primary")
+        };
+        assert!(host
+            .configuration
+            .read(ConfigurationResource::RuntimeSettings)
+            .is_ok());
+        std::fs::hard_link(&path, paths.config.join("extra.json")).unwrap();
+        assert_eq!(
+            host.configuration.prepare_migration().resources[0].status,
+            "blocked"
+        );
+        assert!(host
+            .configuration
+            .read(ConfigurationResource::RuntimeSettings)
+            .is_err());
+        let application = host
+            .start(
+                Arc::new(crate::headless::NullUxEventSink),
+                Arc::new(crate::event_bus::LoggingEventBus),
+            )
+            .unwrap();
+        assert!(
+            matches!(application.startup().await, crate::application::HeadlessStartup::Failed(error) if matches!(error.as_ref(), HeadlessStartupError::Configuration(_)))
+        );
+        assert!(!application.ready());
+        assert_eq!(
+            application.quit().wait().await,
+            crate::application::HeadlessRetirement::Complete
+        );
+        assert!(host.retire().await);
+        assert_eq!(std::fs::read(path).unwrap(), settings);
+        assert!(!paths.config.join("settings.legacy-recovery.json").exists());
+    }
 }
 
 #[cfg(all(test, target_os = "macos"))]

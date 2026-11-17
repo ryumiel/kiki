@@ -687,6 +687,14 @@ fn retire_frontend_for_exit<T>(
     None
 }
 
+#[cfg(windows)]
+fn fence_failed_setup<E>(result: Result<(), E>, fence: impl FnOnce()) -> Result<(), E> {
+    if result.is_err() {
+        fence();
+    }
+    result
+}
+
 #[cfg(any(windows, target_os = "macos"))]
 fn show_shutdown_status(app: &AppHandle, message: &str) {
     #[cfg(windows)]
@@ -704,26 +712,170 @@ fn show_shutdown_status(app: &AppHandle, message: &str) {
     commands::process::show_window(app.clone());
 }
 
+#[cfg(windows)]
+#[derive(Debug, thiserror::Error)]
+#[error("{stage}: {detail}")]
+struct ReadyStartupError {
+    stage: &'static str,
+    detail: String,
+}
+
+#[cfg(windows)]
+fn show_startup_error_if_unattended(error: &(dyn std::error::Error + 'static)) {
+    use std::ffi::c_void;
+    use windows::{
+        core::w,
+        Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK},
+    };
+    #[repr(C)]
+    struct UserObjectFlags {
+        inherit: i32,
+        reserved: i32,
+        flags: u32,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetStdHandle(which: u32) -> *mut c_void;
+        fn GetFileType(handle: *mut c_void) -> u32;
+    }
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetProcessWindowStation() -> *mut c_void;
+        fn GetUserObjectInformationW(
+            handle: *mut c_void,
+            index: i32,
+            info: *mut c_void,
+            length: u32,
+            needed: *mut u32,
+        ) -> i32;
+    }
+    // SAFETY: native handles are only observed; flags is a properly sized output.
+    unsafe {
+        let stderr = GetStdHandle((-12i32) as u32);
+        if !stderr.is_null() && stderr as isize != -1 && GetFileType(stderr) != 0 {
+            return;
+        }
+        let mut flags = UserObjectFlags {
+            inherit: 0,
+            reserved: 0,
+            flags: 0,
+        };
+        let station = GetProcessWindowStation();
+        if station.is_null()
+            || GetUserObjectInformationW(
+                station,
+                1,
+                (&mut flags as *mut UserObjectFlags).cast(),
+                std::mem::size_of::<UserObjectFlags>() as u32,
+                std::ptr::null_mut(),
+            ) == 0
+            || flags.flags & 1 == 0
+        {
+            return;
+        }
+        let message = if error
+            .downcast_ref::<kiki_runtime::application::identity::IdentityError>()
+            .is_some()
+            || matches!(
+                error.downcast_ref::<kiki_runtime::IntegrationAdminError>(),
+                Some(kiki_runtime::IntegrationAdminError::Security)
+            ) {
+            "Local Integration identity or endpoint was refused. With Integration stopped, initialize an absent identity or finish a matching pending identity before launch; also check the protected data root."
+        } else if let Some(ready) = error.downcast_ref::<ReadyStartupError>() {
+            match ready.stage {
+                "WebView" => "Kiki could not create its WebView window. Check that WebView2 is installed and the window profile is accessible, then retry.",
+                "Show dispatcher" => "Kiki could not schedule Frontend window activation. Restart Kiki and retry.",
+                "Tray" => "Kiki could not create the Integration tray icon. Check that the Windows notification area is available, then retry.",
+                "Builder" => "Kiki could not build its desktop application. Check WebView2 and the desktop configuration, then retry.",
+                _ => "Kiki could not finish starting its runtime. Check the protected data root and runtime configuration, then retry.",
+            }
+        } else {
+            "Kiki startup was refused. Check the protected data root and whether another instance is starting, then retry."
+        };
+        let text: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
+        let _ = MessageBoxW(
+            None,
+            windows::core::PCWSTR(text.as_ptr()),
+            w!("Kiki startup failed"),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
+
 fn main() -> std::process::ExitCode {
     match run_product() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("Kiki startup refused: {error}");
+            #[cfg(windows)]
+            show_startup_error_if_unattended(error.as_ref());
             std::process::ExitCode::FAILURE
         }
     }
 }
 
 fn run_product() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(all(test, windows))]
+    let role = match std::env::var_os("KIKI_TEST_READY_FAILURE").as_deref() {
+        Some(stage) if stage == "integration" => ApplicationRole::Integration,
+        Some(stage) if stage == "frontend" => ApplicationRole::Frontend,
+        _ => ApplicationRole::from_target(env!("CARGO_BIN_NAME")).expect("known test role"),
+    };
+    #[cfg(not(all(test, windows)))]
+    let role = ApplicationRole::from_target(env!("CARGO_BIN_NAME"))
+        .ok_or("unknown desktop application role")?;
+    // Complete synchronous launch admission before entering the runtime for Tauri setup.
+    #[cfg(not(all(test, windows)))]
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    #[cfg(all(test, windows))]
+    let args: Vec<std::ffi::OsString> = Vec::new();
+    #[cfg(windows)]
+    if !args.is_empty()
+        && !(role == ApplicationRole::Frontend && args == ["--recover-stale-activation"])
+    {
+        use kiki_runtime::application::identity::{run_stopped_identity_action, IdentityAction};
+        let action = match args.as_slice() {
+            [flag] if role == ApplicationRole::Integration && flag == "--initialize-identity" => {
+                IdentityAction::InitializeLegacy
+            }
+            [flag]
+                if role == ApplicationRole::Integration && flag == "--finish-pending-identity" =>
+            {
+                IdentityAction::FinishPending
+            }
+            _ => return Err("unsupported desktop launch arguments".into()),
+        };
+        let paths = kiki_core::paths::AppPaths::resolve()?;
+        run_stopped_identity_action(&paths, action)?;
+        return Ok(());
+    }
+    kiki_runtime::logging::init_logging();
+    let runtime = tokio::runtime::Runtime::new()?;
+    #[cfg(all(test, windows))]
+    if std::env::var_os("KIKI_TEST_BLOCK_RUNTIME").is_some() {
+        let (started, wait) = std::sync::mpsc::channel();
+        runtime.spawn_blocking(move || {
+            let _ = started.send(());
+            std::thread::sleep(std::time::Duration::from_secs(30));
+        });
+        wait.recv()?;
+    }
+    let result = run_product_with_runtime(&runtime, role, args);
+    #[cfg(windows)]
+    if result.is_err() {
+        runtime.shutdown_background();
+    }
+    result
+}
+
+fn run_product_with_runtime(
+    runtime: &tokio::runtime::Runtime,
+    role: ApplicationRole,
+    args: Vec<std::ffi::OsString>,
+) -> Result<(), Box<dyn std::error::Error>> {
     use kiki_runtime::application::frontend_activation::{
         claim_or_notify, recover_stale, FrontendActivationAdmission,
     };
-    let role = ApplicationRole::from_target(env!("CARGO_BIN_NAME"))
-        .ok_or("unknown desktop application role")?;
-    kiki_runtime::logging::init_logging();
-    let runtime = tokio::runtime::Runtime::new()?;
-    // Complete synchronous launch admission before entering the runtime for Tauri setup.
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
     if role == ApplicationRole::Frontend && args == ["--recover-stale-activation"] {
         runtime.block_on(recover_stale())?;
         return Ok(());
@@ -774,17 +926,58 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
     let bootstrap = BootstrapState::fixed(role, &paths);
     let deployment_mode = Some(role.mode());
     let client_endpoint = client::endpoint(&paths.root);
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let frontend = Arc::new(Mutex::new(frontend));
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let frontend_setup = Arc::clone(&frontend);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    let frontend_outer = Arc::clone(&frontend);
+    #[cfg(not(any(target_os = "macos", windows)))]
     let _ = frontend;
+    #[cfg(windows)]
+    let setup_failure = Arc::new(Mutex::new(None::<ReadyStartupError>));
+    #[cfg(windows)]
+    let setup_failure_callback = setup_failure.clone();
+    #[cfg(windows)]
+    let setup_failure_exit = setup_failure.clone();
+    #[cfg(windows)]
+    let frontend_quarantine = Arc::new(AtomicBool::new(false));
+    #[cfg(windows)]
+    let frontend_quarantine_exit = frontend_quarantine.clone();
+    #[cfg(windows)]
+    let mut context = desktop_context(role);
+    #[cfg(windows)]
+    let window_configs = context.config().app.windows.clone();
+    #[cfg(windows)]
+    for config in &mut context.config_mut().app.windows {
+        config.create = false;
+    }
+    #[cfg(windows)]
+    let frontend_close = frontend.clone();
 
     let builder = tauri::Builder::default();
+    #[cfg(all(test, windows))]
+    let builder = builder.any_thread();
     #[cfg(any(target_os = "macos", windows))]
-    let builder = builder.on_window_event(|window, event| {
+    let builder = builder.on_window_event(move |window, event| {
         if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            #[cfg(windows)]
+            if window.label() == "main"
+                && window
+                    .try_state::<frontend_preferences::FrontendPreferences>()
+                    .is_some()
+            {
+                api.prevent_close();
+                if let Some(guard) = frontend_close.lock().as_ref() {
+                    guard.fence();
+                }
+                window
+                    .state::<frontend_preferences::FrontendPreferences>()
+                    .fence_settings_for_quit();
+                window.state::<client_state::DocumentGate>().close();
+                window.app_handle().exit(0);
+                return;
+            }
             if window.label() == "main" && window.try_state::<DesktopRuntime>().is_some() {
                 api.prevent_close();
                 if !commands::process::set_main_visibility(window.app_handle(), false) {
@@ -802,107 +995,191 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
         .plugin(tauri_plugin_opener::init())
         .manage(bootstrap)
         .setup(move |app| {
-            // Configured WebViews have been created; debugger readiness is still unknown.
-            #[cfg(all(debug_assertions, windows))]
-            log_native_startup_receipt(NativeStartupStage::SetupReached, app.config());
-            #[cfg(all(debug_assertions, windows))]
-            schedule_native_profile_receipt(app);
-            #[cfg(target_os = "macos")]
-            {
-                let handle = app.handle().clone();
-                let visibility = handle.clone();
-                macos_quit::install(
-                    move || {
-                        log::debug!("[shutdown] AppKit requested Quit");
-                        handle.exit(0);
-                    },
-                    move |visible| {
-                        commands::process::application_visibility_changed(&visibility, visible)
-                    },
-                )?;
-            }
-            if deployment_mode != Some(DeploymentMode::LocalRuntime) {
-                if deployment_mode == Some(DeploymentMode::RioClient) {
-                    let (preferences, initial) =
-                        frontend_preferences::FrontendPreferences::load(paths);
-                    app.manage(preferences);
-                    #[cfg(target_os = "macos")]
-                    app.manage(client::ClientState::attached_with_preferences(
-                        client_endpoint.clone(),
-                        initial,
-                    ));
-                    #[cfg(not(target_os = "macos"))]
-                    {
-                        let _ = (initial.loaded, initial.input, initial.output);
-                        app.manage(client::ClientState::unavailable(
-                            client_endpoint.display().to_string(),
-                        ));
-                    }
-                }
-                if app.get_webview_window("main").is_some()
-                    && !commands::process::show_main_window(app.handle())
+            #[cfg(windows)]
+            let mut setup_stage = "WebView";
+            let setup_result: Result<(), Box<dyn std::error::Error>> = (|| {
+                #[cfg(all(test, windows))]
+                if std::env::var_os("KIKI_TEST_READY_FAILURE").as_deref()
+                    == Some(std::ffi::OsStr::new("frontend"))
                 {
-                    return Err(std::io::Error::other("Frontend window could not be shown").into());
+                    return Err(std::io::Error::other("injected pre-window failure").into());
                 }
+                #[cfg(windows)]
+                for config in window_configs.iter().filter(|config| config.create) {
+                    tauri::WebviewWindowBuilder::from_config(app, config)?.build()?;
+                }
+                // Configured WebViews have been created; debugger readiness is still unknown.
+                #[cfg(all(debug_assertions, windows))]
+                log_native_startup_receipt(NativeStartupStage::SetupReached, app.config());
+                #[cfg(all(debug_assertions, windows))]
+                schedule_native_profile_receipt(app);
                 #[cfg(target_os = "macos")]
-                if let Some(guard) = frontend_setup.lock().as_mut() {
+                {
                     let handle = app.handle().clone();
-                    if !guard.set_show_dispatcher(move |request| {
-                        let app = handle.clone();
-                        let _ = handle.run_on_main_thread(move || {
-                            request.run(|| commands::process::show_main_window(&app));
-                        });
-                    }) {
-                        return Err(
-                            std::io::Error::other("Frontend Show dispatch unavailable").into()
-                        );
-                    }
+                    let visibility = handle.clone();
+                    macos_quit::install(
+                        move || {
+                            log::debug!("[shutdown] AppKit requested Quit");
+                            handle.exit(0);
+                        },
+                        move |visible| {
+                            commands::process::application_visibility_changed(&visibility, visible)
+                        },
+                    )?;
                 }
-                return Ok(());
-            }
-            let application = wiring::start_application(
-                app.handle(),
-                integration_setup.as_deref().expect("admitted Integration"),
-            )?;
-            app.manage(integration_setup.clone().expect("admitted Integration"));
-            show.send_replace(Some(app.handle().clone()));
-            app.manage(DesktopRuntime {
-                application,
-                commands: Mutex::new(None),
-            });
-            app.manage(PreviewProcess(Mutex::new(None)));
-            wiring::observe_startup(app.handle().clone());
-
-            // On Linux: handle tray setup with fallback for environments without system tray
-            #[cfg(target_os = "linux")]
-            {
-                let force_visible = platform::is_wsl();
-
-                let tray_functional = if force_visible {
-                    let _ = setup_tray(app.handle());
-                    false
-                } else {
-                    match setup_tray(app.handle()) {
-                        Ok(()) => platform::is_tray_functional(
-                            std::env::var("DBUS_SESSION_BUS_ADDRESS").ok().as_deref(),
-                        ),
-                        Err(e) => {
-                            log::warn!("Tray setup failed: {e}, falling back to visible window");
-                            false
+                if deployment_mode != Some(DeploymentMode::LocalRuntime) {
+                    if deployment_mode == Some(DeploymentMode::RioClient) {
+                        let (preferences, initial) =
+                            frontend_preferences::FrontendPreferences::load(paths);
+                        app.manage(preferences);
+                        #[cfg(target_os = "macos")]
+                        app.manage(client::ClientState::attached_with_preferences(
+                            client_endpoint.clone(),
+                            initial,
+                        ));
+                        #[cfg(not(target_os = "macos"))]
+                        {
+                            let _ = (initial.loaded, initial.input, initial.output);
+                            app.manage(client::ClientState::unavailable(
+                                client_endpoint.display().to_string(),
+                            ));
                         }
                     }
-                };
-
-                if !tray_functional {
-                    commands::process::show_main_window(app.handle());
+                    if app.get_webview_window("main").is_some()
+                        && !commands::process::show_main_window(app.handle())
+                    {
+                        return Err(
+                            std::io::Error::other("Frontend window could not be shown").into()
+                        );
+                    }
+                    #[cfg(target_os = "macos")]
+                    if let Some(guard) = frontend_setup.lock().as_mut() {
+                        let handle = app.handle().clone();
+                        if !guard.set_show_dispatcher(move |request| {
+                            let app = handle.clone();
+                            let _ = handle.run_on_main_thread(move || {
+                                request.run(|| commands::process::show_main_window(&app));
+                            });
+                        }) {
+                            return Err(std::io::Error::other(
+                                "Frontend Show dispatch unavailable",
+                            )
+                            .into());
+                        }
+                    }
+                    #[cfg(windows)]
+                    {
+                        setup_stage = "Show dispatcher";
+                    }
+                    #[cfg(windows)]
+                    if let Some(guard) = frontend_setup.lock().as_mut() {
+                        let handle = app.handle().clone();
+                        if !guard.set_show_dispatcher(move |request| {
+                            let target = handle.clone();
+                            handle
+                                .run_on_main_thread(move || {
+                                    request.run(|| commands::process::show_main_window(&target))
+                                })
+                                .is_ok()
+                        }) {
+                            return Err(std::io::Error::other(
+                                "Frontend Show dispatch unavailable",
+                            )
+                            .into());
+                        }
+                    }
+                    return Ok(());
                 }
-            }
+                #[cfg(windows)]
+                {
+                    setup_stage = "Runtime";
+                }
+                let application = wiring::start_application(
+                    app.handle(),
+                    integration_setup.as_deref().expect("admitted Integration"),
+                )?;
+                app.manage(integration_setup.clone().expect("admitted Integration"));
+                show.send_replace(Some(app.handle().clone()));
+                app.manage(DesktopRuntime {
+                    application,
+                    commands: Mutex::new(None),
+                });
+                app.manage(PreviewProcess(Mutex::new(None)));
+                #[cfg(all(test, windows))]
+                if std::env::var_os("KIKI_TEST_READY_FAILURE").as_deref()
+                    == Some(std::ffi::OsStr::new("integration"))
+                {
+                    return Err(
+                        std::io::Error::other("injected partial Integration failure").into(),
+                    );
+                }
+                wiring::observe_startup(app.handle().clone());
 
+                // On Linux: handle tray setup with fallback for environments without system tray
+                #[cfg(target_os = "linux")]
+                {
+                    let force_visible = platform::is_wsl();
+
+                    let tray_functional = if force_visible {
+                        let _ = setup_tray(app.handle());
+                        false
+                    } else {
+                        match setup_tray(app.handle()) {
+                            Ok(()) => platform::is_tray_functional(
+                                std::env::var("DBUS_SESSION_BUS_ADDRESS").ok().as_deref(),
+                            ),
+                            Err(e) => {
+                                log::warn!(
+                                    "Tray setup failed: {e}, falling back to visible window"
+                                );
+                                false
+                            }
+                        }
+                    };
+
+                    if !tray_functional {
+                        commands::process::show_main_window(app.handle());
+                    }
+                }
+
+                #[cfg(windows)]
+                {
+                    setup_stage = "Tray";
+                    setup_tray(app.handle())?;
+                }
+                #[cfg(target_os = "macos")]
+                commands::process::show_main_window(app.handle());
+                Ok(())
+            })();
+            #[cfg(not(windows))]
+            {
+                setup_result
+            }
             #[cfg(windows)]
-            setup_tray(app.handle())?;
-            #[cfg(target_os = "macos")]
-            commands::process::show_main_window(app.handle());
-            Ok(())
+            {
+                let setup_result = fence_failed_setup(setup_result, || {
+                    show.send_replace(None);
+                    if let Some(host) = integration_setup.as_ref() {
+                        drop(host.retire());
+                    }
+                    if let Some(guard) = frontend_setup.lock().as_ref() {
+                        guard.fence();
+                    }
+                    if let Some(preferences) =
+                        app.try_state::<frontend_preferences::FrontendPreferences>()
+                    {
+                        preferences.fence_settings_for_quit();
+                    }
+                });
+                if let Err(error) = setup_result {
+                    *setup_failure_callback.lock() = Some(ReadyStartupError {
+                        stage: setup_stage,
+                        detail: error.to_string(),
+                    });
+                    app.handle().exit(1);
+                }
+                Ok(())
+            }
         })
         .invoke_handler({
             let runtime_handler: fn(tauri::ipc::Invoke) -> bool = tauri::generate_handler![
@@ -1052,15 +1329,42 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
             }
         })
         .build({
+            #[cfg(not(windows))]
             let context = desktop_context(role);
             #[cfg(all(debug_assertions, windows))]
             log_native_startup_receipt(NativeStartupStage::Preconstruction, context.config());
             context
-        })?;
+        });
+    #[cfg(windows)]
+    let app = match app {
+        Ok(app) => app,
+        Err(error) => {
+            if let Some(guard) = frontend_outer.lock().take() {
+                let _ = runtime.block_on(guard.finish());
+            }
+            if let Some(host) = integration {
+                if !matches!(
+                    runtime.block_on(tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        host.retire()
+                    )),
+                    Ok(true)
+                ) {
+                    std::mem::forget(host);
+                }
+            }
+            return Err(Box::new(ReadyStartupError {
+                stage: "Builder",
+                detail: error.to_string(),
+            }));
+        }
+    };
+    #[cfg(not(windows))]
+    let app = app?;
 
     let shutdown_started = Arc::new(AtomicBool::new(false));
     let exit_ready = Arc::new(AtomicBool::new(false));
-    app.run(move |app_handle, event| {
+    let callback = move |app_handle: &tauri::AppHandle, event| {
         if matches!(event, RunEvent::Exit) && !shutdown_started.swap(true, Ordering::AcqRel) {
             close_rio_client(app_handle);
         }
@@ -1070,7 +1374,70 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
         if exit_ready.load(Ordering::Acquire) {
             return;
         }
+        #[cfg(windows)]
+        let startup_failed = setup_failure_exit.lock().is_some();
         let Some(state) = app_handle.try_state::<DesktopRuntime>() else {
+            #[cfg(windows)]
+            if role == ApplicationRole::Frontend {
+                api.prevent_exit();
+                if shutdown_started.swap(true, Ordering::AcqRel) {
+                    return;
+                }
+                if let Some(guard) = frontend.lock().as_ref() {
+                    guard.fence();
+                }
+                if let Some(preferences) =
+                    app_handle.try_state::<frontend_preferences::FrontendPreferences>()
+                {
+                    preferences.fence_settings_for_quit();
+                    let settings = preferences.settings.clone();
+                    let app = app_handle.clone();
+                    let exit_ready = exit_ready.clone();
+                    let shutdown_started = shutdown_started.clone();
+                    let quarantine = frontend_quarantine_exit.clone();
+                    app.state::<client_state::DocumentGate>().close();
+                    tauri::async_runtime::spawn(async move {
+                        let local =
+                            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                                if let Some(client) = app.try_state::<client::ClientState>() {
+                                    client
+                                        .retire_stale(
+                                            app.state::<client_state::DocumentGate>().inner(),
+                                        )
+                                        .await;
+                                }
+                                let observation = app
+                                    .state::<frontend_preferences::FrontendPreferences>()
+                                    .wait_for_observation_retirement()
+                                    .await;
+                                observation && settings.wait_for_local_retirement().await
+                            })
+                            .await
+                            .unwrap_or(false);
+                        if local {
+                            log::info!(
+                                "[shutdown] Frontend Settings and observation retirement confirmed"
+                            );
+                            exit_ready.store(true, Ordering::Release);
+                            app.exit(code.unwrap_or(0));
+                        } else if startup_failed {
+                            quarantine.store(true, Ordering::Release);
+                            exit_ready.store(true, Ordering::Release);
+                            app.exit(1);
+                        } else {
+                            log::error!(
+                                "[shutdown] Frontend local retirement unconfirmed; retry Quit"
+                            );
+                            show_shutdown_status(&app, "Kiki — Shutdown incomplete");
+                            shutdown_started.store(false, Ordering::Release);
+                        }
+                    });
+                } else {
+                    exit_ready.store(true, Ordering::Release);
+                    app_handle.exit(code.unwrap_or(1));
+                }
+                return;
+            }
             #[cfg(target_os = "macos")]
             if role == ApplicationRole::Frontend {
                 api.prevent_exit();
@@ -1116,6 +1483,32 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 return;
             }
+            #[cfg(windows)]
+            if role == ApplicationRole::Integration {
+                api.prevent_exit();
+                if shutdown_started.swap(true, Ordering::AcqRel) {
+                    return;
+                }
+                let host = integration.clone().expect("admitted Integration");
+                let app = app_handle.clone();
+                let exit_ready = exit_ready.clone();
+                tauri::async_runtime::spawn(async move {
+                    if matches!(
+                        tokio::time::timeout(std::time::Duration::from_secs(5), host.retire())
+                            .await,
+                        Ok(true)
+                    ) {
+                        exit_ready.store(true, Ordering::Release);
+                        app.exit(code.unwrap_or(1));
+                    } else {
+                        log::error!("[shutdown] Integration startup rollback unconfirmed; retaining custody");
+                        std::mem::forget(host);
+                        exit_ready.store(true, Ordering::Release);
+                        app.exit(1);
+                    }
+                });
+                return;
+            }
             if !shutdown_started.swap(true, Ordering::AcqRel) {
                 close_rio_client(app_handle);
             }
@@ -1133,12 +1526,27 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
         let app = app_handle.clone();
         let exit_ready = exit_ready.clone();
         let integration = integration.clone().expect("admitted Integration");
+        #[cfg(windows)]
+        if startup_failed {
+            std::mem::forget(state.application.clone());
+        }
         tauri::async_runtime::spawn(async move {
             let mut administration = std::pin::pin!(integration.retire());
             let bounded_administration =
                 tokio::time::timeout(std::time::Duration::from_secs(5), &mut administration);
             let (runtime, bounded_administration) =
                 tokio::join!(quit.wait(), bounded_administration);
+            #[cfg(windows)]
+            if startup_failed {
+                if runtime != HeadlessRetirement::Complete
+                    || !matches!(bounded_administration, Ok(true))
+                {
+                    std::mem::forget(integration.clone());
+                }
+                exit_ready.store(true, Ordering::Release);
+                app.exit(1);
+                return;
+            }
             if runtime != HeadlessRetirement::Complete
                 || !matches!(bounded_administration, Ok(true))
             {
@@ -1173,7 +1581,28 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
                 show_shutdown_status(&app, "Kiki — Shutdown failed");
             }
         });
-    });
+    };
+    #[cfg(windows)]
+    {
+        let _ = app.run_return(callback);
+        if let Some(guard) = frontend_outer.lock().take() {
+            if frontend_quarantine.load(Ordering::Acquire) {
+                std::mem::forget(guard);
+            } else {
+                if let Err(error) = runtime.block_on(guard.finish()) {
+                    if setup_failure.lock().is_none() {
+                        return Err(error.into());
+                    }
+                    log::error!("[shutdown] Frontend custody retained: {error}");
+                }
+            }
+        }
+        if let Some(error) = setup_failure.lock().take() {
+            return Err(Box::new(error));
+        }
+    }
+    #[cfg(not(windows))]
+    app.run(callback);
     Ok(())
 }
 
@@ -1192,6 +1621,138 @@ mod tests {
             },
             display_name: format!("{} Button {}", device_name, button_code),
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn actual_setup_failure_child() {
+        if std::env::var_os("KIKI_TEST_READY_FAILURE").is_none() {
+            return;
+        }
+        match run_product() {
+            Ok(()) => std::process::exit(0),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn actual_setup_failures_exit_and_rebind() {
+        use kiki_runtime::application::frontend_activation::{
+            claim_or_notify, FrontendActivationAdmission,
+        };
+        use kiki_runtime::application::identity::{run_stopped_identity_action, IdentityAction};
+        let temp = tempfile::tempdir_in(std::env::var_os("APPDATA").unwrap()).unwrap();
+        let root = temp.path().join("Kiki");
+        let paths = kiki_core::paths::AppPaths {
+            config: root.join("config"),
+            logs: root.join("logs"),
+            dcs_backups: root.join("backups"),
+            dcs_patcher: root.join("patcher"),
+            runtime: root.join("runtime"),
+            sessions: root.join("sessions"),
+            mode: kiki_core::paths::AppMode::Custom(root.clone()),
+            root: root.clone(),
+        };
+        for stage in ["frontend", "integration"] {
+            if stage == "integration" {
+                run_stopped_identity_action(&paths, IdentityAction::InitializeLegacy).unwrap();
+            }
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::actual_setup_failure_child",
+                    "--nocapture",
+                ])
+                .env("KIKI_TEST_READY_FAILURE", stage)
+                .env("KIKI_TEST_BLOCK_RUNTIME", "1")
+                .env("KIKI_DATA_DIR", &root)
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+            let status = loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    break status;
+                }
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("setup failure did not exit");
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            };
+            assert_eq!(status.code(), Some(1));
+            let mut error = String::new();
+            std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut error).unwrap();
+            assert!(
+                error.contains(if stage == "frontend" {
+                    "injected pre-window failure"
+                } else {
+                    "injected partial Integration failure"
+                }),
+                "unexpected failure: {error}"
+            );
+            if stage == "frontend" {
+                let FrontendActivationAdmission::Primary(guard) = claim_or_notify().await else {
+                    panic!("Frontend custody not rebound")
+                };
+                guard.finish().await.unwrap();
+            } else {
+                let IntegrationAdmission::Primary(host) =
+                    IntegrationHost::admit(&paths, || Box::pin(async { false }))
+                        .await
+                        .unwrap()
+                else {
+                    panic!("Integration custody not rebound")
+                };
+                assert!(host.retire().await);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn failed_partial_integration_setup_fences_and_rebinds() {
+        use kiki_core::paths::{AppMode, AppPaths};
+        use kiki_runtime::application::identity::{run_stopped_identity_action, IdentityAction};
+        let temp = tempfile::tempdir_in(std::env::var_os("APPDATA").unwrap()).unwrap();
+        let root = temp.path().join("Kiki");
+        let paths = AppPaths {
+            config: root.join("config"),
+            logs: root.join("logs"),
+            dcs_backups: root.join("backups"),
+            dcs_patcher: root.join("patcher"),
+            runtime: root.join("runtime"),
+            sessions: root.join("sessions"),
+            mode: AppMode::Custom(root.clone()),
+            root,
+        };
+        run_stopped_identity_action(&paths, IdentityAction::InitializeLegacy).unwrap();
+        let IntegrationAdmission::Primary(host) =
+            IntegrationHost::admit(&paths, || Box::pin(async { false }))
+                .await
+                .unwrap()
+        else {
+            panic!("expected primary")
+        };
+        let result =
+            fence_failed_setup(Err::<(), _>("partial setup failed"), || drop(host.retire()));
+        assert!(result.is_err());
+        assert!(!host.allows_settings());
+        assert!(host.retire().await);
+        drop(host);
+        let IntegrationAdmission::Primary(rebound) =
+            IntegrationHost::admit(&paths, || Box::pin(async { false }))
+                .await
+                .unwrap()
+        else {
+            panic!("expected rebind")
+        };
+        assert!(rebound.retire().await);
     }
 
     #[cfg(target_os = "macos")]

@@ -1,4 +1,10 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { ClientView } from "./components/ClientView";
 import { DcsObservationView } from "./components/DcsObservationView";
 import { DeploymentSettings } from "./components/DeploymentSettings";
@@ -10,6 +16,7 @@ import { GlobalStatusBar } from "./components/layout/GlobalStatusBar";
 import { MainLayout } from "./components/layout/MainLayout";
 import { Sidebar } from "./components/layout/Sidebar";
 import { StateViewerModal } from "./components/StateViewerModal";
+import { FrontendSettingsHost } from "./components/settings/SettingsModule";
 import { ToastContainer } from "./components/toast/ToastContainer";
 import { ActionFeedbackView } from "./components/views/ActionFeedbackView";
 import { CallabilityView } from "./components/views/CallabilityView";
@@ -34,9 +41,11 @@ import {
   getBootstrap,
   getFrontendPreferences,
   saveFrontendView,
+  selectLocalIntegrationTarget,
 } from "./core/deploymentApi";
 import { nativeStateObservation } from "./core/nativeStateObservation";
 import * as processApi from "./core/processApi";
+import { useSettingsSession } from "./core/useSettingsSession";
 import { useConnectionStore } from "./stores/connectionStore";
 import { useSessionStore } from "./stores/sessionStore";
 import { showToast } from "./stores/toastStore";
@@ -252,6 +261,85 @@ async function connect(endpoint: string, release: () => Promise<unknown>) {
   }
 }
 
+function LocalIntegrationSettings() {
+  const [open, setOpen] = useState(false);
+  const [selecting, setSelecting] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const openRef = useRef(false);
+  const presentation = useRef(0);
+  const pending = useRef<number | null>(null);
+  const openingSuspended = useCallback(() => pending.current !== null, []);
+  const { view, retire, resume } = useSettingsSession(
+    open,
+    true,
+    true,
+    openingSuspended,
+  );
+  async function select() {
+    if (!view?.presentation || pending.current !== null) return;
+    const generation = presentation.current;
+    pending.current = generation;
+    setSelecting(true);
+    try {
+      const result = await selectLocalIntegrationTarget(view.presentation);
+      if (!openRef.current || presentation.current !== generation) return;
+      setMessage(
+        result.selected
+          ? "Local Integration selected."
+          : "Local Integration unavailable.",
+      );
+      if (result.changed) {
+        openRef.current = false;
+        retire();
+        setOpen(false);
+      }
+    } catch (error) {
+      if (openRef.current && presentation.current === generation) {
+        setMessage(String(error));
+        openRef.current = false;
+        retire();
+        setOpen(false);
+      }
+    } finally {
+      pending.current = null;
+      setSelecting(false);
+      if (openRef.current) resume();
+    }
+  }
+  return (
+    <section aria-label="Integration settings">
+      <button
+        type="button"
+        onClick={() => {
+          if (openRef.current) {
+            presentation.current += 1;
+            retire();
+          }
+          openRef.current = !openRef.current;
+          if (openRef.current) presentation.current += 1;
+          setOpen(openRef.current);
+        }}
+      >
+        {open ? "Close Settings" : "Settings"}
+      </button>
+      {open && (
+        <div>
+          <button
+            type="button"
+            disabled={!view?.presentation || selecting}
+            onClick={() => void select()}
+          >
+            Select local Integration
+          </button>
+          {view?.error && <p role="status">{view.error}</p>}
+          {view?.adapter && <FrontendSettingsHost adapter={view.adapter} />}
+        </div>
+      )}
+      {message && <p role="status">{message}</p>}
+    </section>
+  );
+}
+
 function NativeConversation({
   bootstrap,
   onBootstrap,
@@ -381,6 +469,7 @@ function App() {
   const appleClient =
     bootstrap.config_path === "ios-client-only" ||
     /^(Mac|iPhone|iPad|iPod)/.test(navigator.platform);
+  const windowsClient = /^Win/.test(navigator.platform);
   const native =
     clientMode && appleClient
       ? { kind: "configured" as const }
@@ -393,7 +482,14 @@ function App() {
   return (
     <FrontendShell
       native={native}
-      observation={canObserveDcs ? <DcsObservationView /> : undefined}
+      observation={
+        canObserveDcs ? (
+          <>
+            <DcsObservationView />
+            {windowsClient && <LocalIntegrationSettings />}
+          </>
+        ) : undefined
+      }
       initialView={frontendView ?? undefined}
       onViewChange={fixedFrontend ? saveFrontendView : undefined}
       conversation={(visible) => (
@@ -405,7 +501,7 @@ function App() {
         />
       )}
       unavailableSettings={
-        clientMode && !appleClient ? (
+        clientMode && !appleClient && !(windowsClient && fixedFrontend) ? (
           <DeploymentSettings bootstrap={bootstrap} onChange={setBootstrap} />
         ) : undefined
       }

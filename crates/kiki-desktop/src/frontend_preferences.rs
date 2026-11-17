@@ -16,19 +16,36 @@ use uuid::Uuid;
 pub(crate) struct FrontendPreferences {
     paths: AppPaths,
     current: Mutex<Selection>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     observation: tokio::sync::watch::Sender<Option<Uuid>>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     observation_order: Mutex<(u64, u32)>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     observation_connection: tokio::sync::Mutex<()>,
-    #[cfg(target_os = "macos")]
+    #[cfg(windows)]
+    observation_unconfirmed: std::sync::atomic::AtomicBool,
+    #[cfg(any(target_os = "macos", windows))]
     observation_delivery: Mutex<ObservationDelivery>,
     pub(crate) settings: Arc<FrontendSettings>,
     pub(crate) device_selection: Arc<tokio::sync::Mutex<()>>,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(windows)]
+struct ObservationReceipt<'a> {
+    unconfirmed: &'a std::sync::atomic::AtomicBool,
+    completed: bool,
+}
+#[cfg(windows)]
+impl Drop for ObservationReceipt<'_> {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.unconfirmed
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", windows))]
 #[derive(Default)]
 struct ObservationDelivery {
     state: Option<serde_json::Value>,
@@ -36,7 +53,7 @@ struct ObservationDelivery {
     hinted: bool,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 impl ObservationDelivery {
     fn enqueue(&mut self, value: serde_json::Value) -> bool {
         if value["kind"] == "history" {
@@ -109,13 +126,15 @@ impl FrontendPreferences {
             Self {
                 paths,
                 current: Mutex::new(current),
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", windows))]
                 observation: tokio::sync::watch::channel(None).0,
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", windows))]
                 observation_order: Mutex::new((0, 0)),
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", windows))]
                 observation_connection: tokio::sync::Mutex::new(()),
-                #[cfg(target_os = "macos")]
+                #[cfg(windows)]
+                observation_unconfirmed: std::sync::atomic::AtomicBool::new(false),
+                #[cfg(any(target_os = "macos", windows))]
                 observation_delivery: Mutex::new(ObservationDelivery::default()),
                 settings: Arc::new(FrontendSettings::default()),
                 device_selection: Arc::new(tokio::sync::Mutex::new(())),
@@ -222,13 +241,26 @@ impl FrontendPreferences {
         self.retire_selection(&mut current);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn fence_settings_for_quit(&self) {
         let mut current = self.current.lock();
         current.quitting = true;
         current.settings_session = None;
         self.settings.fence_quit();
         self.observation.send_replace(None);
+    }
+
+    #[cfg(windows)]
+    pub(crate) async fn wait_for_observation_retirement(&self) -> bool {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            self.observation_connection.lock(),
+        )
+        .await
+        .is_ok()
+            && !self
+                .observation_unconfirmed
+                .load(std::sync::atomic::Ordering::Acquire)
     }
 
     fn close_settings(&self, session: Uuid) {
@@ -285,7 +317,7 @@ impl FrontendPreferences {
             storage.replace(&bytes).map_err(unavailable)?;
         }
         if changed {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             self.observation.send_replace(None);
             self.retire_selection(&mut current);
         }
@@ -310,7 +342,7 @@ pub(crate) struct Presentation {
     last_view: Option<View>,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) fn retire_observation(app: &AppHandle) {
     if let Some(state) = app.try_state::<FrontendPreferences>() {
         let _selection = state.current.lock();
@@ -607,7 +639,7 @@ pub(crate) async fn observe_frontend_dcs(
     attempt: u32,
     channel: tauri::ipc::Channel<()>,
 ) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
         use crate::client_state::DocumentGate;
         let document = window
@@ -636,6 +668,11 @@ pub(crate) async fn observe_frontend_dcs(
             (target, state.observation.subscribe())
         };
         let _connection = state.observation_connection.lock().await;
+        #[cfg(windows)]
+        let mut receipt = ObservationReceipt {
+            unconfirmed: &state.observation_unconfirmed,
+            completed: false,
+        };
         let result = kiki_runtime::application::integration::observe_dcs(
             &state.paths,
             target,
@@ -652,6 +689,13 @@ pub(crate) async fn observe_frontend_dcs(
             },
         )
         .await;
+        #[cfg(windows)]
+        if !result
+            .as_ref()
+            .is_err_and(|error| error == "DCS observation local retirement unconfirmed.")
+        {
+            receipt.completed = true;
+        }
         let _selection = state.current.lock();
         if *state.observation.borrow() == Some(token) {
             state.observation.send_replace(None);
@@ -659,7 +703,7 @@ pub(crate) async fn observe_frontend_dcs(
         }
         result
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = (state, window, document_id, token, attempt, channel);
         Err("Local Integration observation is unavailable on this platform.".into())
@@ -672,7 +716,7 @@ pub(crate) fn read_frontend_dcs(
     window: tauri::Webview,
     token: Uuid,
 ) -> Result<Vec<serde_json::Value>, String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
         let _selection = state.current.lock();
         let document = state.observation_order.lock().0;
@@ -686,7 +730,7 @@ pub(crate) fn read_frontend_dcs(
             return Ok(state.observation_delivery.lock().read());
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     let _ = (state, window, token);
     Err("DCS observation has retired.".into())
 }
@@ -699,7 +743,7 @@ pub(crate) async fn stop_frontend_dcs(
     token: Uuid,
     attempt: u32,
 ) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
         let gate = window.state::<crate::client_state::DocumentGate>();
         if let Ok(document) = gate.verify_frontend_document(&window, document_id).await {
@@ -715,7 +759,31 @@ pub(crate) async fn stop_frontend_dcs(
             }
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     let _ = (state, window, document_id, token, attempt);
     Ok(())
+}
+
+#[cfg(all(test, windows))]
+mod receipt_tests {
+    use super::ObservationReceipt;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    #[test]
+    fn abandoned_observation_retains_unconfirmed_state() {
+        let uncertain = AtomicBool::new(false);
+        {
+            let _receipt = ObservationReceipt {
+                unconfirmed: &uncertain,
+                completed: false,
+            };
+        }
+        assert!(uncertain.load(Ordering::Acquire));
+        {
+            let _receipt = ObservationReceipt {
+                unconfirmed: &uncertain,
+                completed: true,
+            };
+        }
+        assert!(uncertain.load(Ordering::Acquire));
+    }
 }

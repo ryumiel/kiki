@@ -19,7 +19,9 @@ the full Setup/Flying/Review redesign are outside this baseline.
 For debug launches, start the desktop Vite server with
 `npm --prefix desktop run dev` in a separate terminal. Launch Frontend with `cargo run -p kiki-desktop --bin kiki-frontend` and
 Integration with `cargo run -p kiki-desktop --bin kiki-integration`. The
-`kiki-desktop` target is a fixed Integration compatibility alias. Frontend
+`kiki-desktop` target is a fixed Integration compatibility alias. On Windows,
+first use the same-root stopped initialization and launch steps in
+[Windows desktop roles](../getting-started.md#windows-desktop-roles). Frontend
 uses application identity `com.kiki.desktop`. Integration uses
 `com.kiki.integration`. Rio retains its entrypoint in
 [Rio's runbook](../../rio/README.md).
@@ -49,8 +51,10 @@ custody, matching captured paths and a refused connection to the fixed endpoint.
 
 The Frontend target dispatches Show on the app thread. For offline recovery,
 run `kiki-frontend --recover-stale-activation` after the primary exits. The
-command completes without constructing the app. Frontend activation is
-currently available on macOS.
+command completes without constructing the app. Windows uses protected
+same-account named pipes for custody and Show. Its secondary acknowledges
+accepted main-thread scheduling; observe window visibility separately. Closing
+the Windows Frontend fences local work before releasing custody.
 
 ### APP-02 — One configuration authority
 
@@ -180,7 +184,7 @@ the current user, regular and single-linked. Core checks the held root and
 config directory and refuses swapped paths, symlinks, unexpected files and
 indeterminate observations. Initialization preserves both Frontend files.
 
-Where Windows or Linux does not support the administration transport, local
+Where Linux does not support the administration transport, local
 operation can proceed under held configuration custody when guarded
 inspection proves both identity records absent. An inaccessible record
 or unsafe path requires refusal. A surviving record requires a valid
@@ -190,9 +194,10 @@ endpoint. Resource validation and migration still govern flight startup.
 Inspection is read-only and can run while a writer holds custody. A pending
 pair blocks ordinary startup. Explicit finish requires a matching pending
 pair and confirmed durability before committing the same identity. Windows
-can inspect and validate existing evidence. Stopped Windows write actions
-refuse before creating identity records because guarded durable publication
-is unavailable.
+requires an explicit stopped `--initialize-identity` for an absent pair or
+`--finish-pending-identity` for a matching pending pair. Both reserve the Admin
+name and hold the root writer until retirement is confirmed. Ordinary Windows
+Integration startup requires the matching committed pair.
 
 ### APP-04 — Independent lifetime
 

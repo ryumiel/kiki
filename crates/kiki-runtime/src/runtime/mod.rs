@@ -1086,7 +1086,7 @@ impl CoreRuntime {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn current_session_reader(&self) -> Option<std::fs::File> {
         self.logger.current_session_reader()
     }

@@ -149,15 +149,7 @@ impl Credential {
         &self.0
     }
     pub(crate) fn matches(&self, other: &str) -> bool {
-        // Compare the entire fixed-size credential budget, including length.
-        let a = self.0.as_bytes();
-        let b = other.as_bytes();
-        let mut difference = a.len() ^ b.len();
-        for i in 0..2048 {
-            difference |=
-                usize::from(a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0));
-        }
-        difference == 0
+        super::credential_matches(&self.0, other)
     }
 }
 /// Explicit native-selected endpoint; no discovery or network fallback.
@@ -262,6 +254,10 @@ pub(crate) struct BoundEndpoint {
     retired: bool,
 }
 impl BoundEndpoint {
+    pub(crate) async fn accept(&mut self) -> Result<UnixStream, AdminError> {
+        Ok(self.listener.accept().await?.0)
+    }
+
     fn verify(&self) -> Result<std::fs::Metadata, AdminError> {
         use std::os::unix::fs::FileTypeExt;
 
@@ -277,6 +273,10 @@ impl BoundEndpoint {
             return Err(AdminError::Security);
         }
         Ok(socket)
+    }
+
+    pub(crate) async fn retire_confirmed(&mut self) -> Result<(), AdminError> {
+        self.retire()
     }
 
     pub(crate) fn retire(&mut self) -> Result<(), AdminError> {

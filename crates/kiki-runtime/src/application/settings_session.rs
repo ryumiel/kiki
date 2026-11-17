@@ -203,7 +203,7 @@ mod tests {
 }
 
 use futures_util::future::BoxFuture;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(any(target_os = "macos", windows), test))]
 use kiki_api::integration_admin::Identity;
 use kiki_api::integration_admin::Limits;
 use parking_lot::Mutex;
@@ -436,7 +436,7 @@ type PrepareDevice = dyn Fn(&TemporarySettingsParameters) -> Result<Box<dyn Temp
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum SessionScope {
     Local(Uuid),
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(any(target_os = "macos", windows), test))]
     Remote {
         identity: Identity,
         admission: Uuid,
@@ -562,7 +562,7 @@ struct Operation {
 #[derive(Default)]
 struct State {
     local: ViewGate<()>,
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(any(target_os = "macos", windows), test))]
     remote: HashMap<String, SessionScope>,
     operations: HashMap<Uuid, Operation>,
     retired: VecDeque<Uuid>,
@@ -684,7 +684,7 @@ impl State {
         !self.stopped
             && match scope {
                 SessionScope::Local(id) => self.local.get(*id).is_some(),
-                #[cfg(any(target_os = "macos", test))]
+                #[cfg(any(any(target_os = "macos", windows), test))]
                 SessionScope::Remote { identity, .. } => {
                     self.remote.get(&identity.connection_id) == Some(scope)
                 }
@@ -814,7 +814,7 @@ impl SettingsSessionOwner {
         });
     }
 
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(any(target_os = "macos", windows), test))]
     pub(super) fn attach(
         &self,
         identity: &Identity,
@@ -834,7 +834,7 @@ impl SettingsSessionOwner {
         Ok(())
     }
 
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(any(target_os = "macos", windows), test))]
     pub(super) fn detach(&self, identity: &Identity, admission: Uuid) {
         let mut state = self.state.lock();
         let retired = SessionScope::Remote {
@@ -851,7 +851,7 @@ impl SettingsSessionOwner {
         let mut state = self.state.lock();
         state.stopped = true;
         state.local.hide();
-        #[cfg(any(target_os = "macos", test))]
+        #[cfg(any(any(target_os = "macos", windows), test))]
         state.remote.clear();
         state.fence(LeaseReason::Quit, |_| true);
     }

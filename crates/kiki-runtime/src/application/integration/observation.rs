@@ -442,11 +442,21 @@ fn action_history(reader: Option<std::fs::File>, core: &str, limit: usize) -> Do
 fn read_tail(file: &std::fs::File) -> std::io::Result<(Vec<u8>, bool)> {
     // Read through the held session descriptor. Positional IO neither changes
     // the writer offset nor follows a replacement path.
+    #[cfg(windows)]
+    use std::io::{Read, Seek, SeekFrom};
+    #[cfg(unix)]
     use std::os::unix::fs::FileExt;
     let end = file.metadata()?.len();
     let start = end.saturating_sub(128 * 1024);
     let mut bytes = vec![0; (end - start) as usize];
+    #[cfg(unix)]
     file.read_exact_at(&mut bytes, start)?;
+    #[cfg(windows)]
+    {
+        let mut reader = file;
+        reader.seek(SeekFrom::Start(start))?;
+        reader.read_exact(&mut bytes)?;
+    }
     let from = if start > 0 {
         bytes
             .iter()

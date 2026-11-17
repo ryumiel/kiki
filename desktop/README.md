@@ -64,7 +64,7 @@ with the commands in [Application Roles and Lifecycle](../docs/specs/application
 The Rust client owns device selection, microphone capture, PTT and media
 transport. The React/Tauri frontend owns session controls, transcripts,
 connectivity and action feedback. Rio owns provider sessions and Core owns
-cockpit validation. **DCS observation** shows state from the selected local Integration on macOS.
+cockpit validation. **DCS observation** shows state from the selected local Integration on macOS and Windows.
 Select the target in the desktop Frontend Settings presentation. Status,
 conversation/history and diagnostics use a passive attachment, and Retry
 opens a fresh attachment after a disconnect. See the
@@ -224,6 +224,10 @@ exercise and qualification boundary.
 
 ## Quick Start
 
+For Windows role builds, same-root stopped identity initialization and launch,
+follow [Windows desktop roles](../docs/getting-started.md#windows-desktop-roles).
+
+
 ```powershell
 # Install frontend dependencies (from desktop/)
 npm install
@@ -263,6 +267,8 @@ controls. Windows selection is retained until matched Linux/Windows evidence
 justifies moving ownership.
 
 ```powershell
+# From the repository root, prebuild the Integration alias
+cargo build --locked -p kiki-desktop --bin kiki-desktop
 # From desktop/: Windows only, owned native application via CDP
 npm run test:e2e
 npx --no-install playwright test --config e2e/playwright.config.ts e2e/specs/ptt-smoke.spec.ts
