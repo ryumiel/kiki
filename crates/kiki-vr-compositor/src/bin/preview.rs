@@ -6,10 +6,10 @@ use kiki_vr_compositor::config::{SettingsFile, VrPreviewConfig};
 use kiki_vr_compositor::preview::{PreviewApp, PreviewData, PreviewWidget};
 use kiki_vr_compositor::protocol::{WidgetEntry, ATLAS_HEIGHT, ATLAS_WIDTH};
 use kiki_vr_compositor::widgets::{
-    ChecklistStatus, CommsStatus, Severity, WIDGET_KIND_CHECKLIST, WIDGET_KIND_COMMS_CARD,
-    WIDGET_KIND_SUBTITLE,
+    ChecklistStatus, ChecklistWidget, CommsCardWidget, CommsStatus, Severity, SubtitleWidget,
+    WidgetRenderer, WIDGET_KIND_CHECKLIST, WIDGET_KIND_COMMS_CARD, WIDGET_KIND_SUBTITLE,
 };
-use kiki_vr_compositor::zone_layout::{compute_zone_placements, AnchorZone};
+use kiki_vr_compositor::zone_layout::compute_zone_placements;
 
 fn main() -> eframe::Result<()> {
     // Mirrors kiki_core::logging::init_logging() format — kept inline to
@@ -71,9 +71,10 @@ fn main() -> eframe::Result<()> {
         if let Some(ready_path) = args.ready_path {
             let config = load_config(args.config_path.as_deref().expect("validated draft mode"))
                 .map_err(|err| eframe::Error::AppCreation(Box::new(err)))?;
-            let data = build_preview_data_with_config(&config)
+            let data = build_preview_data_with_config(&config, true)
                 .map_err(|err| eframe::Error::AppCreation(Box::new(err)))?;
-            return eframe::run_native(
+            let (capture_error, feedback) = std::sync::mpsc::channel();
+            eframe::run_native(
                 "VR Draft Preview",
                 options,
                 Box::new(move |_| {
@@ -81,9 +82,14 @@ fn main() -> eframe::Result<()> {
                         data,
                         config.cylinder_config(),
                         ready_path.into(),
+                        capture_error,
                     )))
                 }),
-            );
+            )?;
+            if let Ok(error) = feedback.try_recv() {
+                return Err(eframe::Error::AppCreation(Box::new(error)));
+            }
+            return Ok(());
         }
         info!("mode: standalone");
         let preview_data = build_preview_data_for_config(args.config_path.as_deref())
@@ -307,112 +313,99 @@ fn load_config(path: &str) -> Result<VrPreviewConfig, PreviewBuildError> {
 }
 
 fn build_preview_data_from_config(path: &str) -> Result<PreviewData, PreviewBuildError> {
-    build_preview_data_with_config(&load_config(path)?)
+    build_preview_data_with_config(&load_config(path)?, false)
 }
 
 fn build_preview_data_with_config(
     config: &VrPreviewConfig,
+    draft: bool,
 ) -> Result<PreviewData, PreviewBuildError> {
     let style = config.resolved_style();
     let cylinder = config.cylinder_config();
-
     let mut atlas = Atlas::new().map_err(atlas_error)?;
     atlas.clear();
 
-    let subtitle_rect =
-        atlas.render_subtitle_styled("Marshal, Tomcat 101, inbound", Severity::Info, &style);
-    let comms_rect = atlas.render_comms_card_styled(
-        "Marshal",
-        "carrier.inbound",
-        CommsStatus::Executed,
-        Some("Marshal, Tomcat 101, request marshal"),
-        None,
-        &style,
-    );
-    let checklist_rect = atlas.render_checklist_styled(
-        "Approach Checklist",
-        ChecklistStatus::Active,
-        "Hook DOWN",
-        Some("Flaps HALF"),
-        &style,
-    );
-
-    struct WidgetRender {
-        label: &'static str,
-        rect: AtlasRect,
-        kind: u8,
-        zone: AnchorZone,
-        width_m: f32,
-        depth_m: f32,
-        slice_count: u8,
-        enabled: bool,
+    let subtitle = SubtitleWidget {
+        text: "Marshal, Tomcat 101, inbound".into(),
+        sev: Severity::Info,
+    };
+    let comms = CommsCardWidget {
+        recipient: "Marshal".into(),
+        intent: "carrier.inbound".into(),
+        status: CommsStatus::Executed,
+        sev: Severity::Info,
+        corrected_line: Some("Marshal, Tomcat 101, request marshal".into()),
+        blocked_reason: None,
+    };
+    let checklist = ChecklistWidget {
+        title: "Approach Checklist".into(),
+        status: ChecklistStatus::Active,
+        sev: Severity::Info,
+        current_step: "Hook DOWN".into(),
+        next_step: Some("Flaps HALF".into()),
+    };
+    let samples = [
+        (
+            "Subtitle",
+            &config.subtitle,
+            &subtitle as &dyn WidgetRenderer,
+        ),
+        (
+            "Comms Card",
+            &config.comms_card,
+            &comms as &dyn WidgetRenderer,
+        ),
+        (
+            "Checklist",
+            &config.checklist,
+            &checklist as &dyn WidgetRenderer,
+        ),
+    ];
+    let mut enabled = Vec::new();
+    for (label, zone, sample) in samples {
+        if draft && !zone.enabled {
+            continue;
+        }
+        let rect = if draft {
+            atlas
+                .try_render_widget(sample, &style)
+                .map_err(atlas_error)?
+        } else {
+            atlas.render_widget(sample, &style)
+        };
+        if zone.enabled {
+            enabled.push((label, zone, sample.kind_id(), rect));
+        }
     }
 
-    let widget_renders = [
-        WidgetRender {
-            label: "Subtitle",
-            rect: subtitle_rect,
-            kind: WIDGET_KIND_SUBTITLE,
-            zone: config.subtitle.anchor_zone(),
-            width_m: config.subtitle.width_m,
-            depth_m: config.subtitle.depth_m,
-            slice_count: config.subtitle.slice_count,
-            enabled: config.subtitle.enabled,
-        },
-        WidgetRender {
-            label: "Comms Card",
-            rect: comms_rect,
-            kind: WIDGET_KIND_COMMS_CARD,
-            zone: config.comms_card.anchor_zone(),
-            width_m: config.comms_card.width_m,
-            depth_m: config.comms_card.depth_m,
-            slice_count: config.comms_card.slice_count,
-            enabled: config.comms_card.enabled,
-        },
-        WidgetRender {
-            label: "Checklist",
-            rect: checklist_rect,
-            kind: WIDGET_KIND_CHECKLIST,
-            zone: config.checklist.anchor_zone(),
-            width_m: config.checklist.width_m,
-            depth_m: config.checklist.depth_m,
-            slice_count: config.checklist.slice_count,
-            enabled: config.checklist.enabled,
-        },
-    ];
-
-    let enabled: Vec<&WidgetRender> = widget_renders.iter().filter(|w| w.enabled).collect();
-
-    let zone_inputs: Vec<(AnchorZone, f32, f32)> = enabled
+    let zone_inputs: Vec<_> = enabled
         .iter()
-        .map(|w| (w.zone, w.width_m, w.depth_m))
+        .map(|(_, zone, _, _)| (zone.anchor_zone(), zone.width_m, zone.depth_m))
         .collect();
-
-    let spacing = 0.02;
-    let placements =
-        compute_zone_placements(&zone_inputs, config.safe_zone_deg, &cylinder, spacing);
-
-    let widgets: Vec<PreviewWidget> = enabled
-        .iter()
-        .zip(placements.iter())
+    let placements = compute_zone_placements(&zone_inputs, config.safe_zone_deg, &cylinder, 0.02);
+    let widgets: Vec<_> = enabled
+        .into_iter()
+        .zip(placements)
         .enumerate()
-        .map(|(i, (w, placement))| PreviewWidget {
-            label: w.label.to_string(),
-            entry: WidgetEntry {
-                source: i as u32,
-                uv_rect: uv_from_rect(w.rect),
-                cylinder_placement: [
-                    placement.yaw_rad,
-                    placement.height_m,
-                    placement.width_m,
-                    placement.depth_m,
-                ],
-                slice_count: w.slice_count,
-                widget_kind: w.kind,
-                visibility: 1,
-                reserved: 0,
+        .map(
+            |(index, ((label, zone, kind, rect), placement))| PreviewWidget {
+                label: label.into(),
+                entry: WidgetEntry {
+                    source: index as u32,
+                    uv_rect: uv_from_rect(rect),
+                    cylinder_placement: [
+                        placement.yaw_rad,
+                        placement.height_m,
+                        placement.width_m,
+                        placement.depth_m,
+                    ],
+                    slice_count: zone.slice_count,
+                    widget_kind: kind,
+                    visibility: 1,
+                    reserved: 0,
+                },
             },
-        })
+        )
         .collect();
 
     info!(
@@ -532,5 +525,28 @@ fn uv_from_rect(rect: AtlasRect) -> [f32; 4] {
 fn atlas_error(err: AtlasError) -> PreviewBuildError {
     PreviewBuildError {
         message: format!("failed to build preview atlas: {err:?}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disabled_draft_samples_do_not_allocate_or_render() {
+        let mut config = VrPreviewConfig::default();
+        config.subtitle.enabled = false;
+        config.comms_card.enabled = false;
+        config.checklist.enabled = false;
+        let data = build_preview_data_with_config(&config, true).unwrap();
+        assert!(data.widgets.is_empty());
+        assert!(data.atlas_rgba.iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn draft_fails_if_an_enabled_sample_does_not_fit_the_atlas() {
+        let mut config = VrPreviewConfig::default();
+        config.style_overrides.subtitle_padding = Some(1200.0);
+        assert!(build_preview_data_with_config(&config, true).is_err());
     }
 }

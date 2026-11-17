@@ -254,7 +254,49 @@ describe("shared settings hosts", () => {
     );
   });
 
-  it("cancels a preview whose acquire reply arrives after cancellation", async () => {
+  it("permits a corrected draft after a definitive acquire rejection", async () => {
+    const f = previewFixture();
+    vi.mocked(f.adapter.acquireTemporary).mockRejectedValueOnce({
+      code: "unavailable",
+    });
+    render(<FrontendSettingsHost adapter={f.adapter} />);
+    const preview = await screen.findByRole("button", { name: "VR preview" });
+    await waitFor(() =>
+      expect((preview as HTMLButtonElement).disabled).toBe(false),
+    );
+    fireEvent.click(preview);
+    await screen.findByText("Preview request rejected (unavailable).");
+    expect((preview as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(preview);
+    expect(f.adapter.acquireTemporary).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows cleanup quarantine that develops after the view has reopened", async () => {
+    const f = previewFixture();
+    const capabilities = {
+      category: "capabilities",
+      generation: "current",
+      supported_kinds: ["vr_preview"],
+      entries: [],
+    } satisfies Omit<SettingsChoices, "admission_health">;
+    vi.mocked(f.adapter.settingsChoices)
+      .mockResolvedValueOnce({ ...capabilities, admission_health: "busy" })
+      .mockResolvedValueOnce({
+        ...capabilities,
+        admission_health: "cleanup_unconfirmed",
+      });
+    render(<FrontendSettingsHost adapter={f.adapter} />);
+    await screen.findByText("Temporary resource cleanup is unconfirmed.");
+    await waitFor(() =>
+      expect(
+        screen.queryByText("Temporary resource cleanup is unconfirmed."),
+      ).toBeNull(),
+    );
+    expect(f.adapter.readTemporary).not.toHaveBeenCalled();
+    expect(f.adapter.acquireTemporary).not.toHaveBeenCalled();
+  });
+
+  it("retains pending cancellation through a failed draft reload", async () => {
     const f = previewFixture();
     render(<FrontendSettingsHost adapter={f.adapter} />);
     const preview = await screen.findByRole("button", { name: "VR preview" });
@@ -262,6 +304,12 @@ describe("shared settings hosts", () => {
       expect((preview as HTMLButtonElement).disabled).toBe(false),
     );
     fireEvent.click(preview);
+    vi.mocked(f.adapter.read).mockRejectedValueOnce(new Error("Read failed"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Reload Runtime settings" }),
+    );
+    await screen.findByText("Read failed");
+
     fireEvent.click(screen.getByRole("button", { name: "Cancel preview" }));
     expect(f.adapter.releaseTemporary).not.toHaveBeenCalled();
 

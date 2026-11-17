@@ -1,6 +1,9 @@
 use eframe::egui;
 #[cfg(windows)]
 use log::debug;
+use std::path::PathBuf;
+use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
 
 use crate::layout::{compute_layout, CylinderConfig, LayoutWidget, WidgetPlacement};
 #[cfg(any(test, windows))]
@@ -69,8 +72,43 @@ pub struct PreviewApp {
 }
 
 struct DraftFrame {
-    ready_path: Option<std::path::PathBuf>,
-    drew_atlas: bool,
+    ready_path: Option<PathBuf>,
+    capture_error: Sender<std::io::Error>,
+    capture_tag: egui::UserData,
+    next_capture: Instant,
+}
+
+impl DraftFrame {
+    fn acknowledge(&mut self, ctx: &egui::Context) {
+        if self.ready_path.is_none() {
+            return;
+        }
+
+        // Eframe returns this event only after a real GPU frame readback.
+        // Only the acknowledgement file leaves the renderer.
+        let captured = ctx.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Screenshot { user_data, image, .. }
+                        if *user_data == self.capture_tag && !image.pixels.is_empty()
+                )
+            })
+        });
+        if captured {
+            if let Some(path) = self.ready_path.take() {
+                if let Err(error) = std::fs::File::create_new(path) {
+                    let _ = self.capture_error.send(error);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        } else if Instant::now() >= self.next_capture {
+            const CAPTURE_RETRY: Duration = Duration::from_millis(250);
+            self.next_capture = Instant::now() + CAPTURE_RETRY;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(self.capture_tag.clone()));
+            ctx.request_repaint_after(CAPTURE_RETRY);
+        }
+    }
 }
 
 impl PreviewApp {
@@ -98,7 +136,8 @@ impl PreviewApp {
     pub fn new_draft(
         data: PreviewData,
         cylinder: CylinderConfig,
-        ready_path: std::path::PathBuf,
+        ready_path: PathBuf,
+        capture_error: Sender<std::io::Error>,
     ) -> Self {
         let mut app = Self::new_standalone(data);
         app.cylinder_config = cylinder;
@@ -119,7 +158,9 @@ impl PreviewApp {
             .collect();
         app.draft = Some(DraftFrame {
             ready_path: Some(ready_path),
-            drew_atlas: false,
+            capture_error,
+            capture_tag: egui::UserData::new(()),
+            next_capture: Instant::now(),
         });
         app
     }
@@ -290,22 +331,6 @@ impl eframe::App for PreviewApp {
 
         self.ensure_texture(ctx);
 
-        // Signal only on the frame after the accepted draft's first draw.
-        // Request that frame explicitly because the draft has no live producer.
-        if let Some(draft) = self.draft.as_mut() {
-            if draft.drew_atlas {
-                if let Some(path) = draft.ready_path.take() {
-                    if let Err(error) = std::fs::File::create_new(path) {
-                        log::error!("could not acknowledge draft renderer: {error}");
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
-                }
-            } else {
-                draft.drew_atlas = true;
-                ctx.request_repaint();
-            }
-        }
-
         egui::TopBottomPanel::top("preview-toolbar").show(ctx, |ui| {
             self.draw_mode_selector(ui);
             self.draw_controls(ui);
@@ -333,6 +358,9 @@ impl eframe::App for PreviewApp {
                 }
             }
         });
+        if let Some(draft) = self.draft.as_mut() {
+            draft.acknowledge(ctx);
+        }
     }
 }
 

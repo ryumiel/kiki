@@ -212,7 +212,7 @@ impl TemporaryDevice for Preview {
                     .map_err(|_| SettingsSessionCode::InvalidRequest)?
                 {
                     return match child.exit_code() {
-                        Ok(0) if rendered => Ok(TemporaryDeviceCompletion::Cancelled),
+                        Ok(0) => Ok(TemporaryDeviceCompletion::Cancelled),
                         _ => Err(SettingsSessionCode::InvalidRequest),
                     };
                 }

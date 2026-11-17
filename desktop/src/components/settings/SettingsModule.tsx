@@ -393,14 +393,17 @@ function ResourceEditor({
           }
         />
       )}
-      {draft?.kind === "runtime_settings" && hasTemporaryActions(adapter) && (
-        <VrDraftPreview
-          key={adapter.sessionId}
-          adapter={adapter}
-          settings={draft.value.vr}
-          disabled={busy || reloadRequired}
-        />
-      )}
+      {resource.resource === "runtime_settings" &&
+        hasTemporaryActions(adapter) && (
+          <VrDraftPreview
+            key={adapter.sessionId}
+            adapter={adapter}
+            settings={
+              draft?.kind === "runtime_settings" ? draft.value.vr : null
+            }
+            disabled={busy || reloadRequired}
+          />
+        )}
       <button
         type="button"
         disabled={busy || !snapshot || !draft || reloadRequired}

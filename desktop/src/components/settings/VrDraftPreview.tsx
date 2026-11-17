@@ -65,7 +65,7 @@ export function VrDraftPreview({
   disabled,
 }: {
   adapter: SettingsHostAdapter;
-  settings: VrSettingsCompat;
+  settings: VrSettingsCompat | null;
   disabled: boolean;
 }) {
   const session = adapter.sessionId;
@@ -85,16 +85,33 @@ export function VrDraftPreview({
   useEffect(() => {
     mounted.current = true;
     let valid = true;
-    void adapter.settingsChoices(session, "capabilities").then(
-      (choices) => {
-        if (valid) setCapabilities(choices);
-      },
-      () => {
+    let retry: number | undefined;
+    let watchingRetirement = false;
+    async function readCapabilities() {
+      try {
+        const choices = await adapter.settingsChoices(session, "capabilities");
+        if (!valid) return;
+        setCapabilities(choices);
+        setUnavailable(false);
+        // A successor can open while the predecessor is still retiring.
+        // Observe only coarse health until Integration confirms availability.
+        watchingRetirement =
+          choices.supported_kinds.includes("vr_preview") &&
+          choices.admission_health !== "available";
+      } catch {
         if (valid) setUnavailable(true);
-      },
-    );
+      }
+      if (valid && watchingRetirement) {
+        retry = window.setTimeout(
+          () => void readCapabilities(),
+          min_refresh_interval_ms,
+        );
+      }
+    }
+    void readCapabilities();
     return () => {
       valid = false;
+      window.clearTimeout(retry);
       mounted.current = false;
       current.current = null;
       // Native Settings retirement also fences pending acquisitions.
@@ -190,7 +207,7 @@ export function VrDraftPreview({
 
   async function preview() {
     const previous = current.current;
-    if (disabled || !supported || blocksPreview(previous)) return;
+    if (disabled || !settings || !supported || blocksPreview(previous)) return;
     const target: Attempt = {
       requestId: crypto.randomUUID(),
       draftId: crypto.randomUUID(),
@@ -231,6 +248,8 @@ export function VrDraftPreview({
         (reason === "unsupported" ||
           reason === "invalid_request" ||
           reason === "busy" ||
+          reason === "unavailable" ||
+          reason === "shutting_down" ||
           reason === "cleanup_unconfirmed")
       ) {
         const fallback = target.previous;
@@ -248,7 +267,7 @@ export function VrDraftPreview({
         }
       } else if (!target.leaseId) {
         target.message =
-          "Preview response unavailable. Checking preview status.";
+          "Preview response unavailable. Checking status. Close and reopen Settings to retry.";
       }
     } finally {
       target.acquiring = false;
@@ -260,7 +279,10 @@ export function VrDraftPreview({
     const target = current.current;
     if (!target) return;
     target.cancelling = true;
-    target.message = null;
+    target.message =
+      !target.leaseId && !target.acquiring
+        ? "Checking for the preview to cancel it. Close Settings to retire the session."
+        : null;
     void release(target);
     refresh();
   }
@@ -269,7 +291,7 @@ export function VrDraftPreview({
     <div>
       <button
         type="button"
-        disabled={disabled || !supported || blocksPreview(attempt)}
+        disabled={disabled || !settings || !supported || blocksPreview(attempt)}
         onClick={() => {
           setNotice(null);
           void preview();
