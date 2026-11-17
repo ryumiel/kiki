@@ -307,11 +307,15 @@ describe("shared settings hosts", () => {
     });
     expect(screen.getByText("Saved. restart required")).toBeTruthy();
   });
-  it("shows unavailable application details without losing the confirmed save", async () => {
+  it.each([
+    "rejected",
+    "superseded",
+  ])("preserves the confirmed save when its application details are %s", async (detailOutcome) => {
     const f = fixture();
-    f.adapter.applicationDetail = vi
-      .fn()
-      .mockRejectedValue(new Error("unavailable"));
+    f.adapter.applicationDetail =
+      detailOutcome === "rejected"
+        ? vi.fn().mockRejectedValue(new Error("unavailable"))
+        : vi.fn().mockResolvedValue([]);
     f.adapter.update = vi.fn(
       async (update): Promise<ConfigurationCommit> => ({
         resource: update.resource,
@@ -328,7 +332,12 @@ describe("shared settings hosts", () => {
     );
     const detailFailure =
       "Application details unavailable. Reload to check again.";
-    expect(await runtime.findByText(detailFailure)).toBeTruthy();
+    if (detailOutcome === "rejected") {
+      expect(await runtime.findByText(detailFailure)).toBeTruthy();
+    } else {
+      await runtime.findByLabelText("dcs.auto_detect");
+      expect(runtime.queryByText(detailFailure)).toBeNull();
+    }
 
     fireEvent.click(runtime.getByLabelText("dcs.auto_detect"));
     fireEvent.click(runtime.getByText("Save Runtime settings"));
@@ -444,11 +453,23 @@ describe("shared settings hosts", () => {
     expect(
       (screen.getByLabelText("audio.rio_volume") as HTMLInputElement).value,
     ).toBe("2");
+    fireEvent.change(screen.getByLabelText("audio.rio_volume"), {
+      target: { value: "0.7" },
+    });
+    fireEvent.click(screen.getByText("Save Runtime settings"));
+    expect(await screen.findByText("Saved. restart required")).toBeTruthy();
     f.adapter.update = vi.fn().mockRejectedValue(new Error("disconnected"));
+    fireEvent.change(screen.getByLabelText("audio.rio_volume"), {
+      target: { value: "0.8" },
+    });
     fireEvent.click(screen.getByText("Save Runtime settings"));
     await waitFor(() =>
       expect(screen.getByText(/Save outcome unknown/)).toBeTruthy(),
     );
+    expect(screen.queryByText("Saved. restart required")).toBeNull();
+    expect(
+      (screen.getByLabelText("audio.rio_volume") as HTMLInputElement).value,
+    ).toBe("0.8");
     expect(vi.mocked(f.adapter.update)).toHaveBeenCalledTimes(1);
   });
 });

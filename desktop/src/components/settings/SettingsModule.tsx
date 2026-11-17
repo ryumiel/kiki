@@ -285,6 +285,7 @@ function ResourceEditor({
     const request = ++generation.current;
     setBusy(true);
     setError(null);
+    setResult(null);
     setApplicationUnavailable(false);
     const source = adapter;
     try {
@@ -331,12 +332,15 @@ function ResourceEditor({
                     sameResource(entry.resource, resource) &&
                     entry.revision === next.revision,
                 );
-                if (detail)
+                if (detail) {
                   setResult({
                     ...next,
                     application: detail.application,
                     fields: detail.fields,
                   });
+                } else {
+                  setApplicationUnavailable(true);
+                }
               }
             })
             .catch(() => {
