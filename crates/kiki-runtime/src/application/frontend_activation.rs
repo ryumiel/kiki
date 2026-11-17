@@ -9,6 +9,8 @@ mod wire;
 
 #[cfg(target_os = "macos")]
 pub use macos::{claim_or_notify, recover_stale, FrontendInstanceGuard, ShowRequest};
+#[cfg(all(windows, test))]
+pub use windows::{claim_or_notify, recover_stale, FrontendInstanceGuard, ShowRequest};
 
 /// Admission must precede construction of the Frontend's product resources.
 pub enum FrontendActivationAdmission {
@@ -33,15 +35,15 @@ pub enum FrontendActivationFailure {
 }
 
 /// This host cannot construct the exclusive guard.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", all(windows, test))))]
 pub struct FrontendInstanceGuard(std::convert::Infallible);
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", all(windows, test))))]
 pub async fn claim_or_notify() -> FrontendActivationAdmission {
     FrontendActivationAdmission::Unproven(FrontendActivationFailure::Unsupported)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", all(windows, test))))]
 pub async fn recover_stale() -> Result<(), FrontendActivationFailure> {
     Err(FrontendActivationFailure::Unsupported)
 }

@@ -1,3 +1,917 @@
 //! Private Windows implementation components, not selected by product builds.
 
 mod wire;
+
+mod native;
+
+/// Offline probe: hold custody while proving exclusive ownership of the exact
+/// Show name. Neither handle serves traffic or touches application resources.
+fn probe_names(custody: &str, show: &str) -> Result<(), super::FrontendActivationFailure> {
+    let _custody =
+        native::Pipe::claim(custody).map_err(|_| super::FrontendActivationFailure::Custody)?;
+    let _show =
+        native::Pipe::claim(show).map_err(|_| super::FrontendActivationFailure::Namespace)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::frontend_activation::FrontendActivationFailure as Failure;
+
+    const CHILD: &str = "application::frontend_activation::windows::tests::process_child";
+    struct Child(std::process::Child);
+    impl Drop for Child {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    #[test]
+    fn process_child() {
+        let Ok(root) = std::env::var("KIKI_FRONTEND_TEST_ROOT") else {
+            return;
+        };
+        let id = std::env::var("KIKI_FRONTEND_TEST_ID").unwrap();
+        let custody = format!(r"\\.\pipe\kiki-frontend-test-custody-{id}");
+        let show = format!(r"\\.\pipe\kiki-frontend-test-show-{id}");
+        if std::env::var_os("KIKI_FRONTEND_TEST_CUSTODY_PROBE").is_some() {
+            let result = match native::Pipe::claim(&custody) {
+                Err(native::NativeError::Io(error)) => {
+                    error.raw_os_error().unwrap_or(-1).to_string()
+                }
+                Err(_) => "security".to_string(),
+                Ok(_) => "free".to_string(),
+            };
+            std::fs::write(std::path::Path::new(&root).join("probe"), result).unwrap();
+            return;
+        }
+        if let Ok(index) = std::env::var("KIKI_FRONTEND_TEST_RACER") {
+            let deadline = Instant::now() + Duration::from_secs(12);
+            while !std::path::Path::new(&root).join("go").exists() && Instant::now() < deadline {
+                std::thread::sleep(POLL);
+            }
+            let result = claim_names(&custody, &show);
+            match result {
+                Admission::Primary(mut guard) => {
+                    assert!(guard.set_show_dispatcher(|request| request.run(|| true)));
+                    std::fs::write(
+                        std::path::Path::new(&root).join(format!("result-{index}")),
+                        b"primary",
+                    )
+                    .unwrap();
+                    while !std::path::Path::new(&root).join("release").exists()
+                        && Instant::now() < deadline
+                    {
+                        std::thread::sleep(POLL);
+                    }
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .unwrap();
+                    runtime.block_on(guard.finish()).unwrap();
+                }
+                _ => {
+                    std::fs::write(
+                        std::path::Path::new(&root).join(format!("result-{index}")),
+                        b"secondary",
+                    )
+                    .unwrap();
+                }
+            }
+            return;
+        }
+        if std::env::var_os("KIKI_FRONTEND_TEST_SECONDARY").is_some() {
+            let result = claim_names_after_corroboration(&custody, &show, || {
+                std::fs::write(std::path::Path::new(&root).join("corroborated"), b"yes").unwrap();
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !std::path::Path::new(&root).join("continue").exists()
+                    && Instant::now() < deadline
+                {
+                    std::thread::sleep(POLL);
+                }
+            });
+            assert!(matches!(
+                result,
+                Admission::Unproven(Failure::ShowUnconfirmed)
+            ));
+            return;
+        }
+        if std::env::var_os("KIKI_FRONTEND_TEST_STALLED").is_some() {
+            let client = native::connect(&show).unwrap();
+            let request = wire::Request {
+                nonce: [5; 16],
+                expires_at: native::tick() + 400,
+            };
+            native::write_message(client.as_raw_handle(), &request.encode()).unwrap();
+            std::fs::write(std::path::Path::new(&root).join("ready"), b"ready").unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !std::path::Path::new(&root).join("check").exists() && Instant::now() < deadline {
+                std::thread::sleep(POLL);
+            }
+            let disconnected = native::read_message(client.as_raw_handle(), 23).is_err();
+            std::fs::write(
+                std::path::Path::new(&root).join("disconnected"),
+                if disconnected {
+                    b"yes".as_slice()
+                } else {
+                    b"no".as_slice()
+                },
+            )
+            .unwrap();
+            while !std::path::Path::new(&root).join("stop").exists() && Instant::now() < deadline {
+                std::thread::sleep(POLL);
+            }
+            return;
+        }
+        let Admission::Primary(mut guard) = claim_names(&custody, &show) else {
+            panic!("child primary");
+        };
+        let delayed = std::env::var_os("KIKI_FRONTEND_TEST_DELAYED").is_some();
+        let shown = std::env::var_os("KIKI_FRONTEND_TEST_FALSE").is_none();
+        let mut installed = false;
+        if !delayed {
+            assert!(guard.set_show_dispatcher(move |request| request.run(|| shown)));
+            installed = true;
+        }
+        std::fs::write(std::path::Path::new(&root).join("ready"), b"ready").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !std::path::Path::new(&root).join("stop").exists() && Instant::now() < deadline {
+            if !installed && std::path::Path::new(&root).join("install").exists() {
+                assert!(guard.set_show_dispatcher(move |request| request.run(|| shown)));
+                installed = true;
+            }
+            std::thread::sleep(POLL);
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let result = runtime.block_on(guard.finish());
+        if std::env::var_os("KIKI_FRONTEND_TEST_FAILED_RETIREMENT").is_some() {
+            assert_eq!(result, Err(Failure::CleanupUnconfirmed));
+            std::fs::write(std::path::Path::new(&root).join("failed"), b"failed").unwrap();
+            while !std::path::Path::new(&root).join("release").exists() && Instant::now() < deadline
+            {
+                std::thread::sleep(POLL);
+            }
+        } else {
+            result.unwrap();
+        }
+    }
+    #[test]
+    fn separate_process_primary_confirms_show_and_reclaims_after_exit() {
+        let root = tempfile::tempdir().unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let custody = format!(r"\\.\pipe\kiki-frontend-test-custody-{id}");
+        let show = format!(r"\\.\pipe\kiki-frontend-test-show-{id}");
+        let mut child = Child(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", CHILD, "--nocapture"])
+                .env("KIKI_FRONTEND_TEST_ROOT", root.path())
+                .env("KIKI_FRONTEND_TEST_ID", &id)
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !root.path().join("ready").exists() {
+            assert!(Instant::now() < deadline, "child did not become ready");
+            assert!(child.0.try_wait().unwrap().is_none(), "child exited early");
+            std::thread::sleep(POLL);
+        }
+        assert_eq!(probe_names(&custody, &show), Err(Failure::Custody));
+        assert!(matches!(
+            claim_names(&custody, &show),
+            Admission::ActivatedExisting
+        ));
+        std::fs::write(root.path().join("stop"), b"stop").unwrap();
+        while child.0.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "child did not retire");
+            std::thread::sleep(POLL);
+        }
+        assert!(child.0.wait().unwrap().success());
+        assert_eq!(probe_names(&custody, &show), Ok(()));
+    }
+    #[test]
+    fn separate_primary_supports_delayed_setup_and_false_result() {
+        for shown in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let id = uuid::Uuid::new_v4().to_string();
+            let custody = format!(r"\\.\pipe\kiki-frontend-test-custody-{id}");
+            let show = format!(r"\\.\pipe\kiki-frontend-test-show-{id}");
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args(["--exact", CHILD, "--nocapture"])
+                .env("KIKI_FRONTEND_TEST_ROOT", root.path())
+                .env("KIKI_FRONTEND_TEST_ID", &id)
+                .env("KIKI_FRONTEND_TEST_DELAYED", "1");
+            if !shown {
+                command.env("KIKI_FRONTEND_TEST_FALSE", "1");
+            }
+            let mut child = Child(command.spawn().unwrap());
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !root.path().join("ready").exists() {
+                assert!(Instant::now() < deadline && child.0.try_wait().unwrap().is_none());
+                std::thread::sleep(POLL);
+            }
+            let caller = std::thread::spawn(move || claim_names(&custody, &show));
+            std::thread::sleep(Duration::from_millis(50));
+            std::fs::write(root.path().join("install"), b"install").unwrap();
+            let result = caller.join().unwrap();
+            assert!(if shown {
+                matches!(result, Admission::ActivatedExisting)
+            } else {
+                matches!(result, Admission::Unproven(Failure::ShowUnconfirmed))
+            });
+            std::fs::write(root.path().join("stop"), b"stop").unwrap();
+            while child.0.try_wait().unwrap().is_none() {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(POLL);
+            }
+            assert!(child.0.wait().unwrap().success());
+        }
+    }
+    #[test]
+    fn forced_process_exit_reclaims_both_names() {
+        let root = tempfile::tempdir().unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let custody = format!(r"\\.\pipe\kiki-frontend-test-custody-{id}");
+        let show = format!(r"\\.\pipe\kiki-frontend-test-show-{id}");
+        let mut child = Child(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", CHILD, "--nocapture"])
+                .env("KIKI_FRONTEND_TEST_ROOT", root.path())
+                .env("KIKI_FRONTEND_TEST_ID", &id)
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !root.path().join("ready").exists() {
+            assert!(Instant::now() < deadline && child.0.try_wait().unwrap().is_none());
+            std::thread::sleep(POLL);
+        }
+        assert_eq!(probe_names(&custody, &show), Err(Failure::Custody));
+        child.0.kill().unwrap();
+        child.0.wait().unwrap();
+        assert_eq!(probe_names(&custody, &show), Ok(()));
+    }
+    #[test]
+    fn failed_retirement_keeps_exact_custody_until_process_exit() {
+        let root = tempfile::tempdir().unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let custody = format!(r"\\.\pipe\kiki-frontend-test-custody-{id}");
+        let show = format!(r"\\.\pipe\kiki-frontend-test-show-{id}");
+        let mut child = Child(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", CHILD, "--nocapture"])
+                .env("KIKI_FRONTEND_TEST_ROOT", root.path())
+                .env("KIKI_FRONTEND_TEST_ID", &id)
+                .env("KIKI_FRONTEND_TEST_FAILED_RETIREMENT", "1")
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !root.path().join("ready").exists() {
+            assert!(Instant::now() < deadline && child.0.try_wait().unwrap().is_none());
+            std::thread::sleep(POLL);
+        }
+        let foreign_show = native::Pipe::show(&show, false).unwrap();
+        std::fs::write(root.path().join("stop"), b"stop").unwrap();
+        while !root.path().join("failed").exists() {
+            assert!(Instant::now() < deadline && child.0.try_wait().unwrap().is_none());
+            std::thread::sleep(POLL);
+        }
+        drop(foreign_show);
+        // This independent probe checks only custody, after Show is no longer occupied.
+        assert!(native::Pipe::claim(&show).is_ok());
+        assert!(child.0.try_wait().unwrap().is_none());
+        let mut probe = Child(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", CHILD, "--nocapture"])
+                .env("KIKI_FRONTEND_TEST_ROOT", root.path())
+                .env("KIKI_FRONTEND_TEST_ID", &id)
+                .env("KIKI_FRONTEND_TEST_CUSTODY_PROBE", "1")
+                .spawn()
+                .unwrap(),
+        );
+        while probe.0.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline && child.0.try_wait().unwrap().is_none());
+            std::thread::sleep(POLL);
+        }
+        assert!(probe.0.wait().unwrap().success());
+        assert!(child.0.try_wait().unwrap().is_none());
+        assert_eq!(std::fs::read(root.path().join("probe")).unwrap(), b"231");
+        std::fs::write(root.path().join("release"), b"release").unwrap();
+        while child.0.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(POLL);
+        }
+        assert!(child.0.wait().unwrap().success());
+        let Admission::Primary(fresh) = claim_names(&custody, &show) else {
+            panic!("fresh primary after process exit");
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(fresh.finish()).unwrap();
+    }
+    #[test]
+    fn simultaneous_separate_process_claims_have_one_primary() {
+        let root = tempfile::tempdir().unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut children = Vec::new();
+        for index in 0..2 {
+            children.push(Child(
+                std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", CHILD, "--nocapture"])
+                    .env("KIKI_FRONTEND_TEST_ROOT", root.path())
+                    .env("KIKI_FRONTEND_TEST_ID", &id)
+                    .env("KIKI_FRONTEND_TEST_RACER", index.to_string())
+                    .spawn()
+                    .unwrap(),
+            ));
+        }
+        std::fs::write(root.path().join("go"), b"go").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !(root.path().join("result-0").exists() && root.path().join("result-1").exists()) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(POLL);
+        }
+        let results = [
+            std::fs::read(root.path().join("result-0")).unwrap(),
+            std::fs::read(root.path().join("result-1")).unwrap(),
+        ];
+        assert_eq!(
+            results
+                .iter()
+                .filter(|result| result.as_slice() == b"primary")
+                .count(),
+            1
+        );
+        std::fs::write(root.path().join("release"), b"release").unwrap();
+        for child in &mut children {
+            while child.0.try_wait().unwrap().is_none() {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(POLL);
+            }
+            assert!(child.0.wait().unwrap().success());
+        }
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn separate_secondary_never_promotes_after_primary_leaves() {
+        let root = tempfile::tempdir().unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let custody = format!(r"\\.\pipe\kiki-frontend-test-custody-{id}");
+        let show = format!(r"\\.\pipe\kiki-frontend-test-show-{id}");
+        let Admission::Primary(guard) = claim_names(&custody, &show) else {
+            panic!("primary claim");
+        };
+        let mut child = Child(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", CHILD, "--nocapture"])
+                .env("KIKI_FRONTEND_TEST_ROOT", root.path())
+                .env("KIKI_FRONTEND_TEST_ID", &id)
+                .env("KIKI_FRONTEND_TEST_SECONDARY", "1")
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !root.path().join("corroborated").exists() {
+            assert!(Instant::now() < deadline && child.0.try_wait().unwrap().is_none());
+            tokio::time::sleep(POLL).await;
+        }
+        guard.finish().await.unwrap();
+        std::fs::write(root.path().join("continue"), b"continue").unwrap();
+        while child.0.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(POLL).await;
+        }
+        assert!(child.0.wait().unwrap().success());
+        assert_eq!(probe_names(&custody, &show), Ok(()));
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stalled_separate_peer_is_disconnected_before_global_fence() {
+        let root = tempfile::tempdir().unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let custody = format!(r"\\.\pipe\kiki-frontend-test-custody-{id}");
+        let show = format!(r"\\.\pipe\kiki-frontend-test-show-{id}");
+        let Admission::Primary(mut guard) = claim_names(&custody, &show) else {
+            panic!("primary claim");
+        };
+        assert!(guard.set_show_dispatcher(|request| request.run(|| true)));
+        let mut child = Child(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", CHILD, "--nocapture"])
+                .env("KIKI_FRONTEND_TEST_ROOT", root.path())
+                .env("KIKI_FRONTEND_TEST_ID", &id)
+                .env("KIKI_FRONTEND_TEST_STALLED", "1")
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !root.path().join("ready").exists() {
+            assert!(Instant::now() < deadline && child.0.try_wait().unwrap().is_none());
+            tokio::time::sleep(POLL).await;
+        }
+        tokio::time::sleep(Duration::from_millis(550)).await;
+        std::fs::write(root.path().join("check"), b"check").unwrap();
+        while !root.path().join("disconnected").exists() {
+            assert!(Instant::now() < deadline && child.0.try_wait().unwrap().is_none());
+            tokio::time::sleep(POLL).await;
+        }
+        assert_eq!(
+            std::fs::read(root.path().join("disconnected")).unwrap(),
+            b"yes"
+        );
+        assert!(
+            notify(&show),
+            "listener must accept a fresh exact-name connection while peer lives"
+        );
+        assert!(child.0.try_wait().unwrap().is_none());
+        guard.finish().await.unwrap();
+        let rebound = native::Pipe::show(&show, true).unwrap();
+        assert!(child.0.try_wait().unwrap().is_none());
+        drop(rebound);
+        std::fs::write(root.path().join("stop"), b"stop").unwrap();
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn primary_serves_one_correlated_show_and_retires() {
+        let id = uuid::Uuid::new_v4();
+        let custody = format!(r"\\.\pipe\kiki-frontend-test-custody-{id}");
+        let show = format!(r"\\.\pipe\kiki-frontend-test-show-{id}");
+        let Admission::Primary(mut guard) = claim_names(&custody, &show) else {
+            panic!("primary claim");
+        };
+        assert!(guard.set_show_dispatcher(|request| request.run(|| true)));
+        assert!(matches!(
+            claim_names(&custody, &show),
+            Admission::ActivatedExisting
+        ));
+        guard.finish().await.unwrap();
+        assert_eq!(probe_names(&custody, &show), Ok(()));
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn false_show_is_unconfirmed_and_never_promotes() {
+        let id = uuid::Uuid::new_v4();
+        let custody = format!(r"\\.\pipe\kiki-frontend-test-custody-{id}");
+        let show = format!(r"\\.\pipe\kiki-frontend-test-show-{id}");
+        let Admission::Primary(mut guard) = claim_names(&custody, &show) else {
+            panic!("primary claim");
+        };
+        assert!(guard.set_show_dispatcher(|request| request.run(|| false)));
+        assert!(matches!(
+            claim_names(&custody, &show),
+            Admission::Unproven(Failure::ShowUnconfirmed)
+        ));
+        guard.finish().await.unwrap();
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn secondary_waits_for_dispatcher_without_constructing_a_primary() {
+        let id = uuid::Uuid::new_v4();
+        let custody = format!(r"\\.\pipe\kiki-frontend-test-custody-{id}");
+        let show = format!(r"\\.\pipe\kiki-frontend-test-show-{id}");
+        let Admission::Primary(mut guard) = claim_names(&custody, &show) else {
+            panic!("primary claim");
+        };
+        let caller = std::thread::spawn(move || claim_names(&custody, &show));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(guard.set_show_dispatcher(|request| request.run(|| true)));
+        assert!(matches!(
+            caller.join().unwrap(),
+            Admission::ActivatedExisting
+        ));
+        guard.finish().await.unwrap();
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn running_callback_keeps_custody_after_request_expiry() {
+        let id = uuid::Uuid::new_v4();
+        let custody = format!(r"\\.\pipe\kiki-frontend-test-custody-{id}");
+        let show = format!(r"\\.\pipe\kiki-frontend-test-show-{id}");
+        let Admission::Primary(mut guard) = claim_names(&custody, &show) else {
+            panic!("primary claim");
+        };
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let release_rx = Arc::new(Mutex::new(Some(release_rx)));
+        assert!(guard.set_show_dispatcher(move |request| {
+            let release_rx = release_rx.lock().take().unwrap();
+            let started_tx = started_tx.clone();
+            std::thread::spawn(move || {
+                request.run(|| {
+                    started_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    true
+                })
+            });
+        }));
+        let client = native::connect(&show).unwrap();
+        let request = wire::Request {
+            nonce: [3; 16],
+            expires_at: native::tick() + 300,
+        };
+        native::write_message(client.as_raw_handle(), &request.encode()).unwrap();
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        let finish = tokio::spawn(guard.finish());
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert!(!finish.is_finished());
+        assert!(native::Pipe::claim(&custody).is_err());
+        release_tx.send(()).unwrap();
+        finish.await.unwrap().unwrap();
+        drop(client);
+        assert!(native::Pipe::claim(&custody).is_ok());
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn disconnected_queued_callback_cannot_run_after_retirement() {
+        let id = uuid::Uuid::new_v4();
+        let custody = format!(r"\\.\pipe\kiki-frontend-test-custody-{id}");
+        let show = format!(r"\\.\pipe\kiki-frontend-test-show-{id}");
+        let Admission::Primary(mut guard) = claim_names(&custody, &show) else {
+            panic!("primary claim");
+        };
+        let (sender, receiver) = std::sync::mpsc::channel();
+        assert!(guard.set_show_dispatcher(move |request| {
+            sender.send(request).unwrap();
+        }));
+        let client = native::connect(&show).unwrap();
+        let request = wire::Request {
+            nonce: [4; 16],
+            expires_at: native::tick() + 2_000,
+        };
+        native::write_message(client.as_raw_handle(), &request.encode()).unwrap();
+        let queued = receiver.recv_timeout(Duration::from_secs(2)).unwrap();
+        drop(client);
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        guard.finish().await.unwrap();
+        queued.run(|| panic!("disconnected queued callback ran"));
+        assert!(native::Pipe::claim(&custody).is_ok());
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn extra_native_record_is_rejected_before_dispatch() {
+        let id = uuid::Uuid::new_v4();
+        let custody = format!(r"\\.\pipe\kiki-frontend-test-custody-{id}");
+        let show = format!(r"\\.\pipe\kiki-frontend-test-show-{id}");
+        let Admission::Primary(mut guard) = claim_names(&custody, &show) else {
+            panic!("primary claim");
+        };
+        let client = native::connect(&show).unwrap();
+        let request = wire::Request {
+            nonce: [6; 16],
+            expires_at: native::tick() + 2_000,
+        };
+        native::write_message(client.as_raw_handle(), &request.encode()).unwrap();
+        native::write_message(client.as_raw_handle(), &[9]).unwrap();
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let called = Arc::new(AtomicBool::new(false));
+        let observed = called.clone();
+        assert!(guard.set_show_dispatcher(move |request| {
+            observed.store(true, Ordering::SeqCst);
+            request.run(|| true);
+        }));
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert!(!called.load(Ordering::SeqCst));
+        assert!(native::read_message(client.as_raw_handle(), 23).is_err());
+        guard.finish().await.unwrap();
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn simultaneous_claims_have_only_one_primary() {
+        let id = uuid::Uuid::new_v4();
+        let custody = format!(r"\\.\pipe\kiki-frontend-test-custody-{id}");
+        let show = format!(r"\\.\pipe\kiki-frontend-test-show-{id}");
+        let barrier = Arc::new(std::sync::Barrier::new(3));
+        let mut callers = Vec::new();
+        for _ in 0..2 {
+            let (custody, show, barrier) = (custody.clone(), show.clone(), barrier.clone());
+            callers.push(std::thread::spawn(move || {
+                barrier.wait();
+                claim_names(&custody, &show)
+            }));
+        }
+        barrier.wait();
+        let mut primary = None;
+        for caller in callers {
+            if let Admission::Primary(guard) = caller.join().unwrap() {
+                assert!(primary.replace(guard).is_none());
+            }
+        }
+        primary.expect("one primary").finish().await.unwrap();
+        assert_eq!(probe_names(&custody, &show), Ok(()));
+    }
+    #[test]
+    fn offline_probe_refuses_owned_custody_and_foreign_show() {
+        let id = uuid::Uuid::new_v4();
+        let custody = format!(r"\\.\pipe\kiki-frontend-test-custody-{id}");
+        let show = format!(r"\\.\pipe\kiki-frontend-test-show-{id}");
+        let owner = native::Pipe::claim(&custody).unwrap();
+        assert_eq!(probe_names(&custody, &show), Err(Failure::Custody));
+        drop(owner);
+        let foreign = native::Pipe::claim(&show).unwrap();
+        assert_eq!(probe_names(&custody, &show), Err(Failure::Namespace));
+        assert!(native::Pipe::claim(&show).is_err());
+        drop(foreign);
+        assert_eq!(probe_names(&custody, &show), Ok(()));
+    }
+}
+mod lifecycle;
+
+use super::{FrontendActivationAdmission as Admission, FrontendActivationFailure as Failure};
+pub use lifecycle::ShowRequest;
+use parking_lot::Mutex;
+use std::{
+    os::windows::io::AsRawHandle,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant},
+};
+type Dispatch = Arc<dyn Fn(ShowRequest) + Send + Sync>;
+const ATTEMPT_MS: u64 = 5_000;
+const POLL: Duration = Duration::from_millis(5);
+
+pub struct FrontendInstanceGuard {
+    custody: Option<Arc<native::Pipe>>,
+    show_name: String,
+    stop: Arc<AtomicBool>,
+    lifecycle: Arc<lifecycle::Lifecycle>,
+    dispatch: Arc<Mutex<Option<Dispatch>>>,
+    worker: Option<std::thread::JoinHandle<bool>>,
+}
+impl FrontendInstanceGuard {
+    pub fn set_show_dispatcher(
+        &mut self,
+        dispatch: impl Fn(ShowRequest) + Send + Sync + 'static,
+    ) -> bool {
+        let mut slot = self.dispatch.lock();
+        if self.stop.load(Ordering::SeqCst) || slot.is_some() {
+            return false;
+        }
+        *slot = Some(Arc::new(dispatch));
+        true
+    }
+    pub fn fence(&self) {
+        self.lifecycle.fence();
+        self.stop.store(true, Ordering::SeqCst);
+    }
+    pub async fn finish(mut self) -> Result<(), Failure> {
+        self.fence();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let worker = self.worker.take().ok_or(Failure::CleanupUnconfirmed)?;
+        let joined =
+            tokio::time::timeout_at(deadline, tokio::task::spawn_blocking(move || worker.join()))
+                .await
+                .map_err(|_| Failure::CleanupUnconfirmed)?
+                .map_err(|_| Failure::CleanupUnconfirmed)?;
+        if !matches!(joined, Ok(true)) {
+            return Err(Failure::CleanupUnconfirmed);
+        }
+        tokio::time::timeout_at(deadline, self.lifecycle.wait_idle())
+            .await
+            .map_err(|_| Failure::CleanupUnconfirmed)?;
+        let probe =
+            native::Pipe::claim(&self.show_name).map_err(|_| Failure::CleanupUnconfirmed)?;
+        drop(probe);
+        self.custody.take();
+        Ok(())
+    }
+}
+impl Drop for FrontendInstanceGuard {
+    fn drop(&mut self) {
+        self.fence();
+        // An unconfirmed exit retains custody until the operating system reaps us.
+        if let Some(custody) = self.custody.take() {
+            std::mem::forget(custody);
+        }
+    }
+}
+
+pub async fn recover_stale() -> Result<(), Failure> {
+    let (custody, show) = native::names().map_err(|_| Failure::Namespace)?;
+    probe_names(&custody, &show)
+}
+
+pub async fn claim_or_notify() -> Admission {
+    let Ok((custody, show)) = native::names() else {
+        return Admission::Unproven(Failure::Namespace);
+    };
+    tokio::task::spawn_blocking(move || claim_names(&custody, &show))
+        .await
+        .unwrap_or(Admission::Unproven(Failure::Custody))
+}
+fn claim_names(custody_name: &str, show_name: &str) -> Admission {
+    claim_names_after_corroboration(custody_name, show_name, || {})
+}
+fn claim_names_after_corroboration(
+    custody_name: &str,
+    show_name: &str,
+    after: impl FnOnce(),
+) -> Admission {
+    let custody = match native::Pipe::claim(custody_name) {
+        Ok(pipe) => Arc::new(pipe),
+        Err(_) => {
+            // Corroborate the exact custody owner before any one-way Show attempt.
+            if native::connect(custody_name).is_err() {
+                return Admission::Unproven(Failure::Custody);
+            }
+            after();
+            return if notify(show_name) {
+                Admission::ActivatedExisting
+            } else {
+                Admission::Unproven(Failure::ShowUnconfirmed)
+            };
+        }
+    };
+    let show = match native::Pipe::show(show_name, true) {
+        Ok(show) => show,
+        Err(_) => return Admission::Unproven(Failure::Namespace),
+    };
+    let lifecycle = lifecycle::Lifecycle::new();
+    let stop = Arc::new(AtomicBool::new(false));
+    let dispatch = Arc::new(Mutex::new(None));
+    let (c, s, l, d, name) = (
+        custody.clone(),
+        stop.clone(),
+        lifecycle.clone(),
+        dispatch.clone(),
+        show_name.to_owned(),
+    );
+    let worker = match std::thread::Builder::new()
+        .name("frontend-activation".into())
+        .spawn(move || serve(c, show, name, s, l, d))
+    {
+        Ok(worker) => worker,
+        Err(_) => {
+            // The failed spawn dropped its captured Show handle. Confirm exact
+            // retirement while custody remains held; uncertainty quarantines it.
+            if native::Pipe::claim(show_name).is_err() {
+                std::mem::forget(custody);
+                return Admission::Unproven(Failure::CleanupUnconfirmed);
+            }
+            return Admission::Unproven(Failure::Custody);
+        }
+    };
+    Admission::Primary(FrontendInstanceGuard {
+        custody: Some(custody),
+        show_name: show_name.to_owned(),
+        stop,
+        lifecycle,
+        dispatch,
+        worker: Some(worker),
+    })
+}
+fn notify(name: &str) -> bool {
+    let deadline = native::tick().saturating_add(ATTEMPT_MS);
+    let client = loop {
+        match native::connect(name) {
+            Ok(client) => break client,
+            Err(_) if native::tick() < deadline => std::thread::sleep(POLL),
+            Err(_) => return false,
+        }
+    };
+    let nonce = *uuid::Uuid::new_v4().as_bytes();
+    let request = wire::Request {
+        nonce,
+        expires_at: deadline,
+    };
+    if native::write_message(client.as_raw_handle(), &request.encode()).is_err() {
+        return false;
+    }
+    while native::tick() < deadline {
+        match native::read_message(client.as_raw_handle(), 23) {
+            Ok(Some(bytes)) => {
+                return native::tick() < deadline
+                    && matches!(native::read_message(client.as_raw_handle(), 0), Ok(None))
+                    && wire::Reply::decode(&bytes, &nonce).is_some_and(|r| r.shown);
+            }
+            Ok(None) => std::thread::sleep(POLL),
+            Err(_) => return false,
+        }
+    }
+    false
+}
+fn serve(
+    custody: Arc<native::Pipe>,
+    mut listener: native::Pipe,
+    name: String,
+    stop: Arc<AtomicBool>,
+    lifecycle: Arc<lifecycle::Lifecycle>,
+    dispatch: Arc<Mutex<Option<Dispatch>>>,
+) -> bool {
+    while !stop.load(Ordering::SeqCst) {
+        // Custody accepts no records; disconnect observation clients promptly.
+        if !matches!(custody.accept(), Ok(false)) && custody.disconnect().is_err() {
+            return false;
+        }
+        match listener.accept() {
+            Ok(true) => {
+                let accepted = Arc::new(listener);
+                listener = match native::Pipe::show(&name, false) {
+                    Ok(next) => next,
+                    Err(_) => {
+                        let _ = accepted.disconnect();
+                        return false;
+                    }
+                };
+                if !handle_show(accepted, &stop, &lifecycle, &dispatch) {
+                    return false;
+                }
+            }
+            Ok(false) => std::thread::sleep(POLL),
+            Err(_) => {
+                // The instance may already be connected to an untrusted peer.
+                // Own and retire it before creating the replacement.
+                let rejected = listener;
+                listener = match native::Pipe::show(&name, false) {
+                    Ok(next) => next,
+                    Err(_) => {
+                        if rejected.disconnect().is_err() {
+                            return false;
+                        }
+                        return false;
+                    }
+                };
+                if rejected.disconnect().is_err() {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+fn handle_show(
+    pipe: Arc<native::Pipe>,
+    stop: &AtomicBool,
+    lifecycle: &Arc<lifecycle::Lifecycle>,
+    dispatch: &Arc<Mutex<Option<Dispatch>>>,
+) -> bool {
+    let setup_deadline = native::tick().saturating_add(ATTEMPT_MS);
+    let request = loop {
+        if stop.load(Ordering::SeqCst) || native::tick() >= setup_deadline {
+            return pipe.disconnect().is_ok();
+        }
+        match pipe.read(30) {
+            Ok(Some(bytes)) => break wire::Request::decode(&bytes, native::tick(), ATTEMPT_MS),
+            Ok(None) => std::thread::sleep(POLL),
+            Err(_) => {
+                return pipe.disconnect().is_ok();
+            }
+        }
+    };
+    let Some(request) = request else {
+        return pipe.disconnect().is_ok();
+    };
+    let dispatcher = loop {
+        if stop.load(Ordering::SeqCst) || native::tick() >= request.expires_at || !pipe.connected()
+        {
+            return pipe.disconnect().is_ok();
+        }
+        if let Some(dispatcher) = dispatch.lock().clone() {
+            break dispatcher;
+        }
+        std::thread::sleep(POLL);
+    };
+    if !matches!(pipe.read(0), Ok(None)) {
+        return pipe.disconnect().is_ok();
+    }
+    let evidence_pipe = Arc::downgrade(&pipe);
+    let expires = request.expires_at;
+    let evidence = Arc::new(move || {
+        native::tick() < expires && evidence_pipe.upgrade().is_some_and(|pipe| pipe.connected())
+    });
+    let remaining = request.expires_at.saturating_sub(native::tick());
+    let Some((reservation, show, mut reply)) =
+        lifecycle.reserve(Instant::now() + Duration::from_millis(remaining), evidence)
+    else {
+        return pipe.disconnect().is_ok();
+    };
+    dispatcher(show);
+    let result = loop {
+        if stop.load(Ordering::SeqCst) || native::tick() >= request.expires_at || !pipe.connected()
+        {
+            break None;
+        }
+        match reply.try_recv() {
+            Ok(shown) => break Some(shown),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => std::thread::sleep(POLL),
+            Err(_) => break None,
+        }
+    };
+    drop(reservation);
+    if let Some(shown) = result {
+        let reply = wire::Reply {
+            nonce: request.nonce,
+            shown,
+        }
+        .encode();
+        if pipe.write(&reply).is_ok() {
+            while native::tick() < request.expires_at
+                && !stop.load(Ordering::SeqCst)
+                && pipe.connected()
+            {
+                std::thread::sleep(POLL);
+            }
+        }
+    }
+    pipe.disconnect().is_ok()
+}
