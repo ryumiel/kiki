@@ -22,10 +22,27 @@ pub(crate) struct FrontendPreferences {
     observation_order: Mutex<(u64, u32)>,
     #[cfg(any(target_os = "macos", windows))]
     observation_connection: tokio::sync::Mutex<()>,
+    #[cfg(windows)]
+    observation_unconfirmed: std::sync::atomic::AtomicBool,
     #[cfg(any(target_os = "macos", windows))]
     observation_delivery: Mutex<ObservationDelivery>,
     pub(crate) settings: Arc<FrontendSettings>,
     pub(crate) device_selection: Arc<tokio::sync::Mutex<()>>,
+}
+
+#[cfg(windows)]
+struct ObservationReceipt<'a> {
+    unconfirmed: &'a std::sync::atomic::AtomicBool,
+    completed: bool,
+}
+#[cfg(windows)]
+impl Drop for ObservationReceipt<'_> {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.unconfirmed
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
 }
 
 #[cfg(any(target_os = "macos", windows))]
@@ -115,6 +132,8 @@ impl FrontendPreferences {
                 observation_order: Mutex::new((0, 0)),
                 #[cfg(any(target_os = "macos", windows))]
                 observation_connection: tokio::sync::Mutex::new(()),
+                #[cfg(windows)]
+                observation_unconfirmed: std::sync::atomic::AtomicBool::new(false),
                 #[cfg(any(target_os = "macos", windows))]
                 observation_delivery: Mutex::new(ObservationDelivery::default()),
                 settings: Arc::new(FrontendSettings::default()),
@@ -239,6 +258,9 @@ impl FrontendPreferences {
         )
         .await
         .is_ok()
+            && !self
+                .observation_unconfirmed
+                .load(std::sync::atomic::Ordering::Acquire)
     }
 
     fn close_settings(&self, session: Uuid) {
@@ -646,6 +668,11 @@ pub(crate) async fn observe_frontend_dcs(
             (target, state.observation.subscribe())
         };
         let _connection = state.observation_connection.lock().await;
+        #[cfg(windows)]
+        let mut receipt = ObservationReceipt {
+            unconfirmed: &state.observation_unconfirmed,
+            completed: false,
+        };
         let result = kiki_runtime::application::integration::observe_dcs(
             &state.paths,
             target,
@@ -662,6 +689,13 @@ pub(crate) async fn observe_frontend_dcs(
             },
         )
         .await;
+        #[cfg(windows)]
+        if !result
+            .as_ref()
+            .is_err_and(|error| error == "DCS observation local retirement unconfirmed.")
+        {
+            receipt.completed = true;
+        }
         let _selection = state.current.lock();
         if *state.observation.borrow() == Some(token) {
             state.observation.send_replace(None);
@@ -728,4 +762,28 @@ pub(crate) async fn stop_frontend_dcs(
     #[cfg(not(any(target_os = "macos", windows)))]
     let _ = (state, window, document_id, token, attempt);
     Ok(())
+}
+
+#[cfg(all(test, windows))]
+mod receipt_tests {
+    use super::ObservationReceipt;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    #[test]
+    fn abandoned_observation_retains_unconfirmed_state() {
+        let uncertain = AtomicBool::new(false);
+        {
+            let _receipt = ObservationReceipt {
+                unconfirmed: &uncertain,
+                completed: false,
+            };
+        }
+        assert!(uncertain.load(Ordering::Acquire));
+        {
+            let _receipt = ObservationReceipt {
+                unconfirmed: &uncertain,
+                completed: true,
+            };
+        }
+        assert!(uncertain.load(Ordering::Acquire));
+    }
 }

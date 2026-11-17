@@ -2045,6 +2045,11 @@ mod tests {
         std::fs::create_dir_all(&paths.config).unwrap();
         let original = serde_json::to_vec(&legacy_fixture()).unwrap();
         std::fs::write(paths.config.join("settings.json"), &original).unwrap();
+        crate::application::identity::run_stopped_identity_action(
+            &paths,
+            crate::application::identity::IdentityAction::InitializeLegacy,
+        )
+        .unwrap();
         let mut child = ChildGuard(
             std::process::Command::new(std::env::current_exe().unwrap())
                 .args([
@@ -2102,6 +2107,11 @@ mod tests {
             if let Some(bytes) = authority {
                 std::fs::write(&current, bytes).unwrap();
             }
+            crate::application::identity::run_stopped_identity_action(
+                &paths,
+                crate::application::identity::IdentityAction::InitializeLegacy,
+            )
+            .unwrap();
             let (owner, _) = ConfigurationOwner::open_integration(&paths).unwrap();
             let report = owner.prepare_migration();
             let item = &report.resources[0];
@@ -2140,6 +2150,11 @@ mod tests {
         let old = br#"{ "version":2,"audio":{"input_volume":0.6,"output_volume":0.8,"agent_volume":0.7},"ptt":{"enabled":true,"bindings":{"Radio1":{"device_name":"stick","button_code":4,"display_name":"trigger"}}},"dcs":{"auto_detect":false},"services":{"auto_start":false,"start_on_boot":true} }"#;
         let aircraft =
             br#"{"TX1":{"device_name":"stick","button_code":1,"display_name":"trigger"}}"#;
+        crate::application::identity::run_stopped_identity_action(
+            &paths,
+            crate::application::identity::IdentityAction::InitializeLegacy,
+        )
+        .unwrap();
         let (owner, _) = ConfigurationOwner::open_integration(&paths).unwrap();
         std::fs::write(root.join("config/settings.json"), old).unwrap();
         std::fs::write(root.join("aircraft/F-14/ptt-bindings.json"), aircraft).unwrap();
