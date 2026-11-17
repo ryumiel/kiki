@@ -738,16 +738,39 @@ mod tests {
         let Admission::Primary(mut guard) = claim_names(&custody, &show) else {
             panic!("primary claim");
         };
-        let caller = std::thread::spawn(move || claim_names(&custody, &show));
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        let (setup_tx, setup_rx) = std::sync::mpsc::channel();
+        guard.lifecycle.observe_setup_wait(setup_tx);
+        let client = native::connect(&show).unwrap();
+        let request = wire::Request {
+            nonce: [8; 16],
+            expires_at: native::tick() + 2_000,
+        };
+        native::write_message(client.as_raw_handle(), &request.encode()).unwrap();
+        setup_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(native::tick() < request.expires_at);
+        assert_eq!(
+            native::read_message(client.as_raw_handle(), 23).unwrap(),
+            None
+        );
         assert!(guard.set_show_dispatcher(|request| {
             std::thread::spawn(move || request.run(|| true));
             true
         }));
-        assert!(matches!(
-            caller.join().unwrap(),
-            Admission::ActivatedExisting
-        ));
+        let bytes = loop {
+            match native::read_message(client.as_raw_handle(), 23).unwrap() {
+                Some(bytes) => break bytes,
+                None => {
+                    assert!(native::tick() < request.expires_at);
+                    std::thread::sleep(POLL);
+                }
+            }
+        };
+        assert!(
+            wire::Reply::decode(&bytes, &request.nonce)
+                .unwrap()
+                .accepted
+        );
+        drop(client);
         guard.finish().await.unwrap();
     }
     #[tokio::test(flavor = "multi_thread")]
