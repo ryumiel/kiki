@@ -1685,9 +1685,15 @@ mod tests {
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             };
-            assert_eq!(status.code(), Some(1));
             let mut error = String::new();
             std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut error).unwrap();
+            for record in error
+                .lines()
+                .filter(|line| line.starts_with("KIKI526_DIAG "))
+            {
+                eprintln!("{record}");
+            }
+            assert_eq!(status.code(), Some(1));
             assert!(
                 error.contains(if stage == "frontend" {
                     "injected pre-window failure"

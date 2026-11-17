@@ -1,0 +1,68 @@
+name: Kiki 526 Windows custody diagnostic
+on:
+  push:
+    branches:
+      - codex/diag/526-windows-custody-20261117
+permissions:
+  contents: read
+jobs:
+  custody:
+    if: github.run_attempt == 1 && github.event_name == 'push' && github.ref == 'refs/heads/codex/diag/526-windows-custody-20261117'
+    runs-on: windows-2022
+    timeout-minutes: 25
+    env:
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: lld-link
+      CARGO_PROFILE_DEV_DEBUG: '1'
+      CARGO_PROFILE_TEST_DEBUG: '1'
+      CARGO_INCREMENTAL: '0'
+      SCCACHE_MAX_FRAME_LENGTH: '134217728'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 2
+      - name: Verify diagnostic parent and Git Bash
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD^) -ne '00a141ab600da378adb9f52eff11f88df3cfb02f') {
+            throw 'Diagnostic candidate parent differs'
+          }
+          echo "C:\Program Files\Git\bin" >> $env:GITHUB_PATH
+      - name: Fetch DCS-BIOS submodule
+        run: git submodule update --init third_party/dcs-bios
+      - uses: ./.github/actions/restore-lfs-cache
+      - name: End authenticated source preparation
+        if: ${{ always() }}
+        shell: bash
+        run: bash scripts/finish-ci-source.sh
+      - uses: ./.github/actions/setup-node
+      - name: Allocate private Rust data
+        shell: pwsh
+        run: node scripts/ci-native-workspace.mjs --prepare-rust
+      - uses: ./.github/actions/setup-windows-native
+      - name: Run the two pinned rollback tests
+        shell: pwsh
+        run: |
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          try {
+            $ownerMatches = $identity.Owner.Equals($identity.User)
+            Write-Output "KIKI526_DIAG token default_owner_matches_user=$ownerMatches"
+          } finally {
+            $identity.Dispose()
+          }
+          $PSNativeCommandUseErrorActionPreference = $false
+          $failed = $false
+          foreach ($case in @('failed_partial_integration_setup_fences_and_rebinds', 'actual_setup_failures_exit_and_rebind')) {
+            $out = Join-Path $env:RUNNER_TEMP "kiki526-$case.log"
+            cargo test --locked -p kiki-desktop --bin kiki-desktop "tests::$case" -- --exact --nocapture *> $out
+            $code = $LASTEXITCODE
+            $lines = @(Get-Content -LiteralPath $out)
+            $records = $lines | Select-String '^KIKI526_DIAG [a-zA-Z0-9_ =:()./-]+$'
+            $records.Matches.Value | Select-Object -Unique | Write-Output
+            if (-not ($lines -match '^running 1 test\s*$')) {
+              Write-Output "KIKI526_DIAG case=$case result=no_test_started"
+            }
+            Write-Output "KIKI526_DIAG case=$case exit_code=$code"
+            Remove-Item -LiteralPath $out
+            if ($code -ne 0) { $failed = $true }
+          }
+          if ($failed) { exit 1 }

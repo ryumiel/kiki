@@ -197,7 +197,7 @@ fn validate_handle(handle: Handle) -> Result<(), NativeError> {
     let mut dacl = ptr::null_mut();
     let mut sd = Local(ptr::null_mut());
     // SAFETY: handle is live; outputs remain borrowed from the guarded descriptor.
-    if unsafe {
+    let status = unsafe {
         GetSecurityInfo(
             handle,
             6,
@@ -208,13 +208,14 @@ fn validate_handle(handle: Handle) -> Result<(), NativeError> {
             ptr::null_mut(),
             &mut sd.0,
         )
-    } != 0
-        || owner.is_null()
-        || dacl.is_null()
-    {
+    };
+    if status != 0 || owner.is_null() || dacl.is_null() {
+        eprintln!("KIKI526_DIAG pipe GetSecurityInfo status={status}");
         return Err(NativeError::Security);
     }
     let user = TokenUser::current()?;
+    let owner_matches = unsafe { IsValidSid(owner) } != 0 && user.same(owner);
+    eprintln!("KIKI526_DIAG pipe actual_owner_matches_user={owner_matches}");
     let mut control = 0;
     let mut revision = 0;
     // SAFETY: owner and dacl came from the retained security descriptor.
@@ -224,6 +225,7 @@ fn validate_handle(handle: Handle) -> Result<(), NativeError> {
         || unsafe { GetSecurityDescriptorControl(sd.0, &mut control, &mut revision) } == 0
         || control & 0x1000 == 0
     {
+        eprintln!("KIKI526_DIAG pipe descriptor_validation rejected");
         return Err(NativeError::Security);
     }
     let mut size = AclSize {
@@ -235,11 +237,13 @@ fn validate_handle(handle: Handle) -> Result<(), NativeError> {
     if unsafe { GetAclInformation(dacl, (&mut size as *mut AclSize).cast(), 12, 2) } == 0
         || size.count != 1
     {
+        eprintln!("KIKI526_DIAG pipe acl_information rejected");
         return Err(NativeError::Security);
     }
     let mut ace: Handle = ptr::null_mut();
     // SAFETY: index zero is present in the validated one-entry ACL.
     if unsafe { GetAce(dacl, 0, &mut ace) } == 0 || ace.is_null() {
+        eprintln!("KIKI526_DIAG pipe GetAce rejected");
         return Err(NativeError::Security);
     }
     let bytes = ace.cast::<u8>();
@@ -424,7 +428,12 @@ impl Pipe {
             )
         };
         if raw as isize == -1 {
-            return Err(NativeError::Io(std::io::Error::last_os_error()));
+            let err = std::io::Error::last_os_error();
+            eprintln!(
+                "KIKI526_DIAG pipe CreateNamedPipeW win32={:?}",
+                err.raw_os_error()
+            );
+            return Err(NativeError::Io(err));
         }
         // SAFETY: success transfers ownership of the new native handle immediately.
         let pipe = Self(unsafe { OwnedHandle::from_raw_handle(raw) });

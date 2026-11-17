@@ -159,7 +159,13 @@ impl Sid {
 }
 
 pub(super) fn validate(path: &Path, private: bool, _: bool) -> Result<(), StorageError> {
-    let metadata = fs::symlink_metadata(path).map_err(StorageError::Io)?;
+    let metadata = fs::symlink_metadata(path).map_err(|error| {
+        eprintln!(
+            "KIKI526_DIAG storage metadata win32={:?}",
+            error.raw_os_error()
+        );
+        StorageError::Io(error)
+    })?;
     // Reject junctions and other reparse points as well as symbolic links.
     if metadata.file_attributes() & 0x400 != 0 {
         return Err(StorageError::UnsafePath);
@@ -173,7 +179,7 @@ pub(super) fn validate(path: &Path, private: bool, _: bool) -> Result<(), Storag
     let mut descriptor = Local(ptr::null_mut());
     // SAFETY: NUL-terminated path, SE_FILE_OBJECT, OWNER|DACL information and
     // writable outputs; owner and ACL remain borrowed from descriptor below.
-    if unsafe {
+    let status = unsafe {
         GetNamedSecurityInfoW(
             name.as_ptr(),
             1,
@@ -184,11 +190,9 @@ pub(super) fn validate(path: &Path, private: bool, _: bool) -> Result<(), Storag
             ptr::null_mut(),
             &mut descriptor.0,
         )
-    } != 0
-        || descriptor.0.is_null()
-        || owner.is_null()
-        || dacl.is_null()
-    {
+    };
+    if status != 0 || descriptor.0.is_null() || owner.is_null() || dacl.is_null() {
+        eprintln!("KIKI526_DIAG storage GetNamedSecurityInfoW owner_dacl status={status} private={private}");
         return Err(StorageError::UnsafePath);
     }
     // SAFETY: pointers came from successful GetNamedSecurityInfoW and are live.
@@ -206,6 +210,7 @@ pub(super) fn validate(path: &Path, private: bool, _: bool) -> Result<(), Storag
             || installer.as_ref().is_some_and(|i| i.matches(sid))
     };
     if !trusted(owner) {
+        eprintln!("KIKI526_DIAG storage owner_untrusted private={private}");
         return Err(StorageError::UnsafePath);
     }
     #[repr(C)]
@@ -268,6 +273,7 @@ pub(super) fn validate(path: &Path, private: bool, _: bool) -> Result<(), Storag
             return Err(StorageError::UnsafePath);
         }
         if !trusted(sid) && !(inherited_only && creator.matches(sid)) {
+            eprintln!("KIKI526_DIAG storage dacl_untrusted private={private}");
             return Err(StorageError::UnsafePath);
         }
     }
@@ -284,7 +290,7 @@ pub(super) fn validate_identity_owner(path: &Path) -> Result<(), StorageError> {
     let mut descriptor = Local(ptr::null_mut());
     // SAFETY: the name is NUL-terminated and outputs remain valid while the
     // security descriptor is retained. The caller pins the observed object.
-    if unsafe {
+    let status = unsafe {
         GetNamedSecurityInfoW(
             name.as_ptr(),
             1,
@@ -295,12 +301,22 @@ pub(super) fn validate_identity_owner(path: &Path) -> Result<(), StorageError> {
             ptr::null_mut(),
             &mut descriptor.0,
         )
-    } != 0
-        || descriptor.0.is_null()
-        || owner.is_null()
-        || unsafe { IsValidSid(owner) } == 0
-        || !Sid::current()?.matches(owner)
+    };
+    if status != 0 || descriptor.0.is_null() || owner.is_null() || unsafe { IsValidSid(owner) } == 0
     {
+        eprintln!("KIKI526_DIAG storage GetNamedSecurityInfoW owner_only status={status}");
+        return Err(StorageError::UnsafePath);
+    }
+    let owner_matches = Sid::current()?.matches(owner);
+    let object = match path.file_name().and_then(|name| name.to_str()) {
+        Some("Kiki") => "test_root",
+        Some("config") => "config",
+        Some(".configuration.lock") => "writer_lock",
+        Some(".integration-identity.stage") => "identity_stage",
+        _ => "other",
+    };
+    eprintln!("KIKI526_DIAG storage object={object} actual_owner_matches_user={owner_matches}");
+    if !owner_matches {
         return Err(StorageError::UnsafePath);
     }
     Ok(())

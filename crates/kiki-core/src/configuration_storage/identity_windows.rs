@@ -32,8 +32,20 @@ const GENERIC_READ: u32 = 0x8000_0000;
 const GENERIC_WRITE: u32 = 0x4000_0000;
 const STAGE: &str = ".integration-identity.stage";
 
+#[track_caller]
 fn unsafe_path() -> StorageError {
+    eprintln!(
+        "KIKI526_DIAG storage identity_windows unsafe_path line={}",
+        std::panic::Location::caller().line()
+    );
     StorageError::UnsafePath
+}
+fn identity_io(error: io::Error, line: u32) -> StorageError {
+    eprintln!(
+        "KIKI526_DIAG storage identity_windows I/O line={line} win32={:?}",
+        error.raw_os_error()
+    );
+    StorageError::Io(error)
 }
 fn handle(file: &File) -> HANDLE {
     HANDLE(file.as_raw_handle())
@@ -72,7 +84,7 @@ fn open_with_share(path: &Path, directory: bool, share: u32) -> Result<Option<Fi
     let file = match opts.open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(StorageError::Io(e)),
+        Err(e) => return Err(identity_io(e, line!())),
     };
     let info = information(&file)?;
     if info.dwFileAttributes & REPARSE != 0
@@ -119,7 +131,7 @@ fn writable_directory(path: &Path, pinned: &File) -> Result<File, StorageError> 
         .share_mode(SHARE_READ | SHARE_WRITE)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0 | FILE_FLAG_BACKUP_SEMANTICS.0)
         .open(path)
-        .map_err(StorageError::Io)?;
+        .map_err(|error| identity_io(error, line!()))?;
     let info = information(&file)?;
     if info.dwFileAttributes & (REPARSE | DIRECTORY) != DIRECTORY
         || fingerprint(&file)? != fingerprint(pinned)?
@@ -155,7 +167,7 @@ fn stage_open(path: &Path, create: bool) -> Result<Option<File>, StorageError> {
     match options.open(path) {
         Ok(file) => Ok(Some(file)),
         Err(e) if !create && e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(StorageError::Io(e)),
+        Err(e) => Err(identity_io(e, line!())),
     }
 }
 
@@ -168,7 +180,7 @@ fn migration_stage_open(path: &Path) -> Result<File, StorageError> {
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0 | FILE_FLAG_WRITE_THROUGH.0)
         .create_new(true)
         .open(path)
-        .map_err(StorageError::Io)
+        .map_err(|error| identity_io(error, line!()))
 }
 
 fn remove_stage(file: File, path: &Path) -> Result<(), StorageError> {
@@ -263,7 +275,7 @@ fn absolute_root(root: &Path) -> Result<PathBuf, StorageError> {
         return Err(unsafe_path());
     }
     Ok(std::env::current_dir()
-        .map_err(StorageError::Io)?
+        .map_err(|error| identity_io(error, line!()))?
         .join(root))
 }
 
@@ -309,7 +321,7 @@ impl WindowsIdentityRoot {
                 None if !create => return Ok(None),
                 None if !matches!(component, Component::Normal(_)) => return Err(unsafe_path()),
                 None => {
-                    std::fs::create_dir(&path).map_err(StorageError::Io)?;
+                    std::fs::create_dir(&path).map_err(|error| identity_io(error, line!()))?;
                     protection::validate_identity_component(&path, true)?;
                     created_parents.push(handles.len().checked_sub(1).ok_or_else(unsafe_path)?);
                     open(&path, true)?.ok_or_else(unsafe_path)?
@@ -330,7 +342,11 @@ impl WindowsIdentityRoot {
         {
             return Err(unsafe_path());
         }
-        if root.canonicalize().map_err(StorageError::Io)? != canonical {
+        if root
+            .canonicalize()
+            .map_err(|error| identity_io(error, line!()))?
+            != canonical
+        {
             return Err(unsafe_path());
         }
         let fingerprint = fingerprint(file)?;
@@ -368,7 +384,7 @@ impl WindowsIdentityRoot {
             .share_mode(SHARE_READ | SHARE_WRITE)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
             .open(&path)
-            .map_err(StorageError::Io)?;
+            .map_err(|error| identity_io(error, line!()))?;
         self.verify_lock(&lock)?;
         let writer = ExclusiveConfigurationRoot::from_lock(self.canonical.clone(), lock)?;
         self.verify_custody(&writer)?;
@@ -424,7 +440,7 @@ impl WindowsIdentityRoot {
             return Ok(None);
         }
         self.verify()?;
-        std::fs::create_dir(&path).map_err(StorageError::Io)?;
+        std::fs::create_dir(&path).map_err(|error| identity_io(error, line!()))?;
         let file = open(&path, true)?.ok_or_else(unsafe_path)?;
         protection::validate_identity_component(&path, true)?;
         let file = Arc::new(file);
@@ -504,7 +520,9 @@ impl WindowsIdentityRoot {
             {
                 return Err(unsafe_path());
             }
-            writable.sync_all().map_err(StorageError::Io)?;
+            writable
+                .sync_all()
+                .map_err(|error| identity_io(error, line!()))?;
         }
         self.config(false)?.ok_or_else(unsafe_path)?;
         self.verify_custody(writer)
@@ -518,9 +536,14 @@ impl WindowsIdentityRoot {
             .share_mode(SHARE_READ | SHARE_WRITE)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
             .open(&path)
-            .map_err(StorageError::Io)?;
+            .map_err(|error| identity_io(error, line!()))?;
         validate_file(&file, &path)?;
-        if file.metadata().map_err(StorageError::Io)?.len() > IDENTITY_RECORD_LIMIT as u64 {
+        if file
+            .metadata()
+            .map_err(|error| identity_io(error, line!()))?
+            .len()
+            > IDENTITY_RECORD_LIMIT as u64
+        {
             return Err(unsafe_path());
         }
         Ok(file)
@@ -543,14 +566,18 @@ impl WindowsIdentityRoot {
         if writer.interrupt(11) {
             return Err(StorageError::Io(io::Error::other("injected marker flush")));
         }
-        marker.sync_all().map_err(StorageError::Io)?;
+        marker
+            .sync_all()
+            .map_err(|error| identity_io(error, line!()))?;
         #[cfg(test)]
         if writer.interrupt(12) {
             return Err(StorageError::Io(io::Error::other(
                 "injected credential flush",
             )));
         }
-        credential.sync_all().map_err(StorageError::Io)?;
+        credential
+            .sync_all()
+            .map_err(|error| identity_io(error, line!()))?;
         self.sync_directories(writer, &directories)?;
         validate_file(
             &marker,
@@ -607,8 +634,12 @@ impl WindowsIdentityRoot {
         let mut stage = stage_open(&stage_path, true)?.ok_or_else(unsafe_path)?;
         let result = (|| {
             validate_file(&stage, &stage_path)?;
-            stage.write_all(bytes).map_err(StorageError::Io)?;
-            stage.sync_all().map_err(StorageError::Io)?;
+            stage
+                .write_all(bytes)
+                .map_err(|error| identity_io(error, line!()))?;
+            stage
+                .sync_all()
+                .map_err(|error| identity_io(error, line!()))?;
             before_install();
             self.sync_directories(writer, &directories)?;
             validate_file(&stage, &stage_path)?;
@@ -651,11 +682,13 @@ impl WindowsIdentityRoot {
         (&mut reopened)
             .take((IDENTITY_RECORD_LIMIT + 1) as u64)
             .read_to_end(&mut installed)
-            .map_err(StorageError::Io)?;
+            .map_err(|error| identity_io(error, line!()))?;
         if installed != bytes {
             return Err(unsafe_path());
         }
-        stage.sync_all().map_err(StorageError::Io)?;
+        stage
+            .sync_all()
+            .map_err(|error| identity_io(error, line!()))?;
         self.sync_directories(writer, &directories)?;
         validate_file(&stage, &destination)?;
         self.verify_custody(writer)
@@ -694,7 +727,7 @@ impl WindowsIdentityRoot {
         let result = match std::fs::symlink_metadata(self.path.join(relative)) {
             Ok(_) => true,
             Err(e) if e.kind() == io::ErrorKind::NotFound => false,
-            Err(e) => return Err(StorageError::Io(e)),
+            Err(e) => return Err(identity_io(e, line!())),
         };
         self.verify_custody(writer)?;
         Ok(result)
@@ -761,7 +794,9 @@ impl WindowsIdentityRoot {
             }
             let path = final_path(pinned)?;
             protection::validate_identity_component(&path, true)?;
-            writable.sync_all().map_err(StorageError::Io)?;
+            writable
+                .sync_all()
+                .map_err(|error| identity_io(error, line!()))?;
             protection::validate_identity_component(&path, true)?;
             if fingerprint(pinned)? != fingerprint(writable)?
                 || final_path(pinned)? != final_path(writable)?
@@ -782,16 +817,18 @@ impl WindowsIdentityRoot {
         {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(StorageError::Io(e)),
+            Err(e) => return Err(identity_io(e, line!())),
         };
         validate_file(&file, path)?;
         Ok(Some(file))
     }
 
     fn migration_bytes(file: &mut File) -> Result<Vec<u8>, StorageError> {
-        file.seek(SeekFrom::Start(0)).map_err(StorageError::Io)?;
+        file.seek(SeekFrom::Start(0))
+            .map_err(|error| identity_io(error, line!()))?;
         let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes).map_err(StorageError::Io)?;
+        file.read_to_end(&mut bytes)
+            .map_err(|error| identity_io(error, line!()))?;
         Ok(bytes)
     }
 
@@ -843,8 +880,12 @@ impl WindowsIdentityRoot {
                     "injected recovery confirmation",
                 )));
             }
-            retained.sync_all().map_err(StorageError::Io)?;
-            authority.sync_all().map_err(StorageError::Io)?;
+            retained
+                .sync_all()
+                .map_err(|error| identity_io(error, line!()))?;
+            authority
+                .sync_all()
+                .map_err(|error| identity_io(error, line!()))?;
             self.confirm_migration_directories(writer, &directories)?;
             validate_file(&retained, &recovery_path)?;
             validate_file(&authority, &authority_path)?;
@@ -866,8 +907,12 @@ impl WindowsIdentityRoot {
         let mut stage = migration_stage_open(&stage_path)?;
         let prepared = (|| {
             validate_file(&stage, &stage_path)?;
-            stage.write_all(bytes).map_err(StorageError::Io)?;
-            stage.sync_all().map_err(StorageError::Io)?;
+            stage
+                .write_all(bytes)
+                .map_err(|error| identity_io(error, line!()))?;
+            stage
+                .sync_all()
+                .map_err(|error| identity_io(error, line!()))?;
             validate_file(&authority, &authority_path)?;
             if Self::migration_bytes(&mut authority)? != bytes {
                 return Err(unsafe_path());
@@ -904,8 +949,12 @@ impl WindowsIdentityRoot {
                 if Self::migration_bytes(&mut retained)? != bytes {
                     return Err(unsafe_path());
                 }
-                retained.sync_all().map_err(StorageError::Io)?;
-                authority.sync_all().map_err(StorageError::Io)?;
+                retained
+                    .sync_all()
+                    .map_err(|error| identity_io(error, line!()))?;
+                authority
+                    .sync_all()
+                    .map_err(|error| identity_io(error, line!()))?;
                 self.confirm_migration_directories(writer, &directories)?;
                 validate_file(&retained, &recovery_path)?;
                 validate_file(&authority, &authority_path)?;
@@ -925,8 +974,12 @@ impl WindowsIdentityRoot {
             )));
         }
         validate_file(&stage, &recovery_path)?;
-        stage.sync_all().map_err(StorageError::Io)?;
-        authority.sync_all().map_err(StorageError::Io)?;
+        stage
+            .sync_all()
+            .map_err(|error| identity_io(error, line!()))?;
+        authority
+            .sync_all()
+            .map_err(|error| identity_io(error, line!()))?;
         self.confirm_migration_directories(writer, &directories)?;
         validate_file(&stage, &recovery_path)?;
         validate_file(&authority, &authority_path)?;
@@ -967,16 +1020,23 @@ impl WindowsIdentityRoot {
         if Self::migration_bytes(&mut old)? != retained_bytes {
             return Err(unsafe_path());
         }
-        retained.sync_all().map_err(StorageError::Io)?;
-        old.sync_all().map_err(StorageError::Io)?;
+        retained
+            .sync_all()
+            .map_err(|error| identity_io(error, line!()))?;
+        old.sync_all()
+            .map_err(|error| identity_io(error, line!()))?;
         self.confirm_migration_directories(writer, &directories)?;
         let parent = authority_path.parent().ok_or_else(unsafe_path)?;
         let stage_path = parent.join(format!(".configuration-{}.tmp", uuid::Uuid::new_v4()));
         let mut stage = migration_stage_open(&stage_path)?;
         let prepared = (|| {
             validate_file(&stage, &stage_path)?;
-            stage.write_all(bytes).map_err(StorageError::Io)?;
-            stage.sync_all().map_err(StorageError::Io)?;
+            stage
+                .write_all(bytes)
+                .map_err(|error| identity_io(error, line!()))?;
+            stage
+                .sync_all()
+                .map_err(|error| identity_io(error, line!()))?;
             validate_file(&old, &authority_path)?;
             validate_file(&retained, &recovery_path)?;
             if Self::migration_bytes(&mut old)? != retained_bytes
@@ -1022,7 +1082,9 @@ impl WindowsIdentityRoot {
             if Self::migration_bytes(&mut stage)? != bytes {
                 return Err(unsafe_path());
             }
-            stage.sync_all().map_err(StorageError::Io)?;
+            stage
+                .sync_all()
+                .map_err(|error| identity_io(error, line!()))?;
             self.confirm_migration_directories(writer, &directories)?;
             validate_file(&stage, &authority_path)?;
             validate_file(&retained, &recovery_path)?;
@@ -1050,7 +1112,7 @@ impl WindowsIdentityRoot {
         (&mut file)
             .take((IDENTITY_RECORD_LIMIT + 1) as u64)
             .read_to_end(&mut bytes)
-            .map_err(StorageError::Io)?;
+            .map_err(|error| identity_io(error, line!()))?;
         self.verify()?;
         Ok(Some(bytes))
     }
