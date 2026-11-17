@@ -112,7 +112,11 @@ mod tests {
         let request = rx.recv().unwrap();
         life.fence();
         request.run(|| panic!("fenced pending work ran"));
-        assert!(!life.enqueue(native::tick() + 1000, |_| panic!("fenced")));
+        let empty = Lifecycle::new();
+        empty.fence();
+        assert!(!empty.enqueue(native::tick() + 1000, |_| panic!(
+            "fenced scheduler invoked"
+        )));
     }
     #[tokio::test]
     async fn running_work_drains_after_fence() {

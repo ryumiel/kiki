@@ -199,7 +199,7 @@ mod tests {
             }
             assert_eq!(
                 available, 23,
-                "successful callback must have written the reply"
+                "accepted enqueue must have written the reply"
             );
             signal(std::path::Path::new(&root).join("ready"), b"ready").unwrap();
             let deadline = Instant::now() + Duration::from_secs(10);
@@ -1010,6 +1010,8 @@ pub struct FrontendInstanceGuard {
     worker: Option<std::thread::JoinHandle<bool>>,
 }
 impl FrontendInstanceGuard {
+    /// Install an enqueue-only scheduler that returns promptly with whether it
+    /// accepted the request. It must never invoke `ShowRequest` inline.
     pub fn set_show_dispatcher(
         &mut self,
         dispatch: impl Fn(ShowRequest) -> bool + Send + Sync + 'static,
