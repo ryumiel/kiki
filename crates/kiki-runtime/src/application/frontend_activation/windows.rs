@@ -899,6 +899,52 @@ mod tests {
     }
 
     #[test]
+    fn positive_reply_survives_terminal_disconnect_after_read() {
+        let name = format!(r"\\.\pipe\kiki-frontend-ack-test-{}", uuid::Uuid::new_v4());
+        let server = native::Pipe::show(&name, true).unwrap();
+        let client = native::connect(&name).unwrap();
+        assert!(server.accept().unwrap());
+        let nonce = [19; 16];
+        let reply = wire::Reply {
+            nonce,
+            accepted: true,
+        }
+        .encode();
+        server.write(&reply).unwrap();
+        let bytes = native::read_message(client.as_raw_handle(), 23)
+            .unwrap()
+            .unwrap();
+        server.disconnect().unwrap();
+        let deadline = native::tick() + 1_000;
+        assert!(accepted_reply(&bytes, &nonce, deadline, || {
+            let result = native::read_message(client.as_raw_handle(), 0);
+            assert!(
+                matches!(&result, Err(native::NativeError::Io(error)) if error.raw_os_error() == Some(233))
+            );
+            result
+        }));
+        assert!(!accepted_reply(&bytes, &[20; 16], deadline, || panic!(
+            "invalid nonce"
+        )));
+        let negative = wire::Reply {
+            nonce,
+            accepted: false,
+        }
+        .encode();
+        assert!(!accepted_reply(&negative, &nonce, deadline, || panic!(
+            "negative reply"
+        )));
+        assert!(!accepted_reply(&bytes, &nonce, deadline, || Ok(Some(
+            Vec::new()
+        ))));
+        assert!(!accepted_reply(&bytes, &nonce, deadline, || Err(
+            native::NativeError::Io(std::io::Error::from_raw_os_error(5))
+        )));
+        assert!(!accepted_reply(&bytes, &nonce, native::tick(), || panic!(
+            "expired"
+        )));
+    }
+    #[test]
     fn fenced_unpolled_listener_disconnects_existing_client() {
         let id = uuid::Uuid::new_v4();
         let custody_name = format!(r"\\.\pipe\kiki-frontend-test-custody-{id}");
@@ -1266,16 +1312,32 @@ fn notify_until(name: &str, deadline: u64) -> bool {
     while native::tick() < deadline {
         match native::read_message(client.as_raw_handle(), 23) {
             Ok(Some(bytes)) => {
-                return native::tick() < deadline
-                    && matches!(native::read_message(client.as_raw_handle(), 0), Ok(None))
-                    && wire::Reply::decode(&bytes, &nonce).is_some_and(|r| r.accepted)
-                    && native::tick() < deadline;
+                return accepted_reply(&bytes, &nonce, deadline, || {
+                    native::read_message(client.as_raw_handle(), 0)
+                });
             }
             Ok(None) => std::thread::sleep(POLL),
             Err(_) => return false,
         }
     }
     false
+}
+// Only a complete, live, correlated positive reply may treat the proven
+// terminal disconnection as equivalent to an empty trailing read.
+fn accepted_reply(
+    bytes: &[u8],
+    nonce: &[u8; 16],
+    deadline: u64,
+    trailing: impl FnOnce() -> Result<Option<Vec<u8>>, native::NativeError>,
+) -> bool {
+    native::tick() < deadline
+        && wire::Reply::decode(bytes, nonce).is_some_and(|reply| reply.accepted)
+        && match trailing() {
+            Ok(None) => true,
+            Err(native::NativeError::Io(error)) => error.raw_os_error() == Some(233),
+            _ => false,
+        }
+        && native::tick() < deadline
 }
 fn serve(
     _custody: Arc<native::Pipe>,
