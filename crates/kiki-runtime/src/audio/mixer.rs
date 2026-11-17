@@ -432,6 +432,8 @@ pub struct AudioMixer {
     lanes: [Lane; 3],
     flush_flags: [Arc<AtomicBool>; 3],
     stream: Option<Box<dyn NativeStream>>,
+    #[cfg(windows)]
+    claim: Option<super::AudioClaim>,
     device_sample_rate: u32,
     /// Stop flag for the Rio drain thread.
     rio_drain_stop: Arc<AtomicBool>,
@@ -451,6 +453,8 @@ pub struct AudioMixer {
 
 pub(crate) struct MixerStop {
     stream: Option<Box<dyn NativeStream>>,
+    #[cfg(windows)]
+    claim: Option<super::AudioClaim>,
     drain: Option<thread::JoinHandle<()>>,
     confirm_native_stop: bool,
 }
@@ -459,7 +463,12 @@ impl MixerStop {
     pub(crate) fn finish(self) -> bool {
         let stream_released = release_native_stream(self.stream, self.confirm_native_stop);
         let drain_joined = self.drain.is_none_or(|handle| handle.join().is_ok());
-        stream_released && drain_joined
+        let confirmed = stream_released && drain_joined;
+        #[cfg(windows)]
+        if let Some(claim) = self.claim {
+            claim.finish(confirmed);
+        }
+        confirmed
     }
 }
 
@@ -514,6 +523,8 @@ impl AudioMixer {
         }
         MixerStop {
             stream: self.stream.take(),
+            #[cfg(windows)]
+            claim: self.claim.take(),
             drain,
             confirm_native_stop: self.confirm_native_stop,
         }
@@ -530,6 +541,26 @@ impl AudioMixer {
         admission: Option<&AudioAdmission>,
         cleanup_failed: &mut bool,
     ) -> Result<(Self, RioWriteState), RuntimeError> {
+        Self::new_with_incumbent(
+            device_name,
+            admission,
+            cleanup_failed,
+            #[cfg(windows)]
+            None,
+        )
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn claim_id(&self) -> Option<uuid::Uuid> {
+        self.claim.as_ref().map(super::AudioClaim::id)
+    }
+
+    pub(crate) fn new_with_incumbent(
+        device_name: Option<&str>,
+        admission: Option<&AudioAdmission>,
+        cleanup_failed: &mut bool,
+        #[cfg(windows)] incumbent: Option<uuid::Uuid>,
+    ) -> Result<(Self, RioWriteState), RuntimeError> {
         let check_admission = || {
             if admission.is_some_and(|admission| !admission.allows_startup_acquisition()) {
                 return Err(AudioError::Hardware("playback admission closed".into()));
@@ -537,6 +568,25 @@ impl AudioMixer {
             Ok(())
         };
         check_admission()?;
+        #[cfg(windows)]
+        if let Some(owner) = admission.and_then(AudioAdmission::integration_audio) {
+            let selected =
+                owner.reserve_flight(super::AudioDirection::Output, device_name, incumbent)?;
+            let mut candidate_cleanup_failed = false;
+            let result =
+                Self::new_on_device(&selected.device, admission, &mut candidate_cleanup_failed);
+            *cleanup_failed |= candidate_cleanup_failed;
+            return match result {
+                Ok((mut mixer, writer)) => {
+                    mixer.claim = Some(selected.claim);
+                    Ok((mixer, writer))
+                }
+                Err(error) => {
+                    selected.claim.finish(!candidate_cleanup_failed);
+                    Err(error)
+                }
+            };
+        }
         let host = cpal::default_host();
         let device = if let Some(name) = device_name {
             host.output_devices()
@@ -548,6 +598,14 @@ impl AudioMixer {
                 .ok_or(AudioError::NoDefaultOutputDevice)?
         };
 
+        Self::new_on_device(&device, admission, cleanup_failed)
+    }
+
+    fn new_on_device(
+        device: &cpal::Device,
+        admission: Option<&AudioAdmission>,
+        cleanup_failed: &mut bool,
+    ) -> Result<(Self, RioWriteState), RuntimeError> {
         let supported_config = device
             .default_output_config()
             .map_err(|error| AudioError::Hardware(error.to_string()))?;
@@ -640,6 +698,8 @@ impl AudioMixer {
             lanes: parts.lanes,
             flush_flags: parts.flush_flags,
             stream: None,
+            #[cfg(windows)]
+            claim: None,
             device_sample_rate,
             rio_drain_stop,
             rio_drain_thread: Some(drain_handle),
@@ -828,6 +888,8 @@ impl AudioMixer {
                 lanes: parts.lanes,
                 flush_flags: parts.flush_flags,
                 stream: None,
+                #[cfg(windows)]
+                claim: None,
                 device_sample_rate: device_rate,
                 rio_drain_stop: Arc::new(AtomicBool::new(false)),
                 rio_drain_thread: None,
@@ -1238,6 +1300,55 @@ mod tests {
         assert!(cleanup_failed);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn mixer_stop_keeps_endpoint_busy_until_retirement_and_quarantines_failure() {
+        use crate::audio::{lifecycle::AudioClaims, AudioDirection, SelectionError};
+
+        struct NativeStop {
+            claims: Arc<AudioClaims>,
+            confirmed: bool,
+        }
+
+        impl NativeStream for NativeStop {
+            fn stop_confirmed(&self) -> bool {
+                assert!(matches!(
+                    self.claims.reserve("speaker".into()),
+                    Err(SelectionError::Busy)
+                ));
+                self.confirmed
+            }
+        }
+
+        let claims = Arc::new(AudioClaims::default());
+        for confirmed in [true, false] {
+            let (mut mixer, _) = AudioMixer::new_test(48_000);
+            mixer.claim = Some(
+                claims
+                    .reserve_flight("speaker".into(), AudioDirection::Output, None)
+                    .unwrap(),
+            );
+            mixer.confirm_native_stop = true;
+            mixer.stream = Some(Box::new(NativeStop {
+                claims: claims.clone(),
+                confirmed,
+            }));
+            let stop = mixer.take_stop();
+            assert!(matches!(
+                claims.reserve("speaker".into()),
+                Err(SelectionError::Busy)
+            ));
+            assert_eq!(stop.finish(), confirmed);
+            if confirmed {
+                claims.reserve("speaker".into()).unwrap().finish(true);
+            } else {
+                assert!(matches!(
+                    claims.reserve("speaker".into()),
+                    Err(SelectionError::CleanupUnconfirmed)
+                ));
+            }
+        }
+    }
     #[test]
     fn mixer_native_stop_failure_still_releases_stream_and_joins_drain() {
         struct UnconfirmedStream {

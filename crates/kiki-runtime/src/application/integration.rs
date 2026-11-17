@@ -48,7 +48,21 @@ impl IntegrationHost {
         paths: &AppPaths,
         show: impl Fn() -> futures_util::future::BoxFuture<'static, bool> + Send + Sync + 'static,
     ) -> Result<IntegrationAdmission, Box<dyn std::error::Error>> {
-        Self::admit_with_settings_adapters(paths, show, SettingsAdapters::default()).await
+        #[cfg(all(windows, feature = "audio-hardware"))]
+        let adapters = {
+            let mut adapters = SettingsAdapters::default();
+            let audio = Arc::new(crate::audio::IntegrationAudio::new());
+            audio.register(&mut adapters).map_err(|error| {
+                std::io::Error::other(format!(
+                    "could not register Integration audio choices: {error:?}"
+                ))
+            })?;
+            adapters.audio = Some(audio);
+            adapters
+        };
+        #[cfg(not(all(windows, feature = "audio-hardware")))]
+        let adapters = SettingsAdapters::default();
+        Self::admit_with_settings_adapters(paths, show, adapters).await
     }
 
     pub async fn admit_with_settings_adapters(

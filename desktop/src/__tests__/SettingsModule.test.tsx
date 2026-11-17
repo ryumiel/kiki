@@ -150,6 +150,60 @@ describe("shared settings hosts", () => {
   it.each([
     FrontendSettingsHost,
     IntegrationSettingsHost,
+  ])("lists Integration audio through the scoped adapter in %s", async (Host) => {
+    const { adapter } = fixture();
+    let disconnected = false;
+    adapter.audioChoices = vi.fn<
+      NonNullable<SettingsOperations["audioChoices"]>
+    >(async (category) => {
+      if (disconnected) throw new Error("unavailable");
+      return {
+        category,
+        generation: "snapshot",
+        admission_health: "available",
+        supported_kinds: [],
+        entries:
+          category === "audio_input"
+            ? [
+                {
+                  id: "input-0",
+                  label: "Mic",
+                  is_default: true,
+                  availability: "available",
+                },
+                {
+                  id: "input-1",
+                  label: "Mic",
+                  is_default: false,
+                  availability: "busy",
+                },
+              ]
+            : [],
+      };
+    });
+    render(<Host adapter={adapter} />);
+
+    expect(await screen.findByText("Mic (1) · Default")).toBeTruthy();
+    expect(await screen.findByText("Mic (2) · In use")).toBeTruthy();
+    expect(await screen.findByText("No devices found.")).toBeTruthy();
+    expect(adapter.audioChoices).toHaveBeenCalledWith("audio_input");
+    expect(adapter.audioChoices).toHaveBeenCalledWith("audio_output");
+    expect(adapter.update).not.toHaveBeenCalled();
+
+    disconnected = true;
+    fireEvent.click(
+      screen.getByRole("button", { name: "Refresh audio devices" }),
+    );
+    expect(await screen.findAllByText("Device list unavailable.")).toHaveLength(
+      2,
+    );
+    expect(screen.queryByText("Mic (1) · Default")).toBeNull();
+    expect(screen.queryByText("No devices found.")).toBeNull();
+  });
+
+  it.each([
+    FrontendSettingsHost,
+    IntegrationSettingsHost,
   ])("preserves empty required text and clears populated optional text in %s", async (Host) => {
     const f = fixture();
     const binding = {

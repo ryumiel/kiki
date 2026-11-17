@@ -293,6 +293,16 @@ existing profile refresh interval. Capability discovery remains available when
 native adapters are absent. An absent or foreign lease ID returns the same
 sanitized `unavailable` result.
 
+On Windows, the audio choices provider reads active WASAPI capture and render
+endpoints in Integration. It reports the concrete default for each direction.
+Process-local choice IDs and generations bind temporary selections to an exact
+endpoint and current inventory. On acquisition, Integration re-enumerates and
+uses the resolved native handle. A stale generation is rejected, and a missing
+or ambiguous endpoint is unavailable. Equal labels can identify distinct
+native endpoints. Legacy saved names require a unique native match and retain
+their existing storage format. A failed or over-budget query returns unavailable
+for that category. Frontend uses the scoped reply from Integration for its list.
+
 Lease calls are subject to the profile's renewal, acquisition and cleanup
 bounds. Runtime admission checks
 conflicting normal flight/native media and returns busy rather than suspending it.

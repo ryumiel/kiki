@@ -3,8 +3,12 @@ import type { ConfigurationCommit } from "../../contracts/ConfigurationCommit";
 import type { ConfigurationDocument } from "../../contracts/ConfigurationDocument";
 import type { ConfigurationResource } from "../../contracts/ConfigurationResource";
 import type { CredentialStatus } from "../../contracts/CredentialStatus";
+import type { SettingsChoice } from "../../contracts/SettingsChoice";
 import type { SettingsRead } from "../../contracts/SettingsRead";
-import type { SettingsOperations } from "../../core/settingsHost";
+import type {
+  AudioChoiceCategory,
+  SettingsOperations,
+} from "../../core/settingsHost";
 
 type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 const sections: { title: string; resource: ConfigurationResource }[] = [
@@ -513,6 +517,117 @@ function LegacyCredential({ adapter }: { adapter: SettingsOperations }) {
   );
 }
 
+type AudioChoiceState =
+  | { status: "loading" }
+  | { status: "failed"; error: string }
+  | { status: "ready"; entries: SettingsChoice[] };
+
+const choiceStatus: Record<SettingsChoice["availability"], string> = {
+  available: "",
+  unavailable: "Unavailable",
+  busy: "In use",
+  cleanup_unconfirmed: "Cleanup unconfirmed",
+};
+
+function AudioDevices({
+  title,
+  category,
+  read,
+}: {
+  title: string;
+  category: AudioChoiceCategory;
+  read: NonNullable<SettingsOperations["audioChoices"]>;
+}) {
+  const [choices, setChoices] = useState<AudioChoiceState>({
+    status: "loading",
+  });
+  useEffect(() => {
+    let current = true;
+    setChoices({ status: "loading" });
+    void read(category).then(
+      (reply) => {
+        if (current) setChoices({ status: "ready", entries: reply.entries });
+      },
+      (error: unknown) => {
+        if (current) setChoices({ status: "failed", error: message(error) });
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [category, read]);
+
+  const entries = choices.status === "ready" ? choices.entries : [];
+  const labelCounts = new Map<string, number>();
+  for (const entry of entries) {
+    labelCounts.set(entry.label, (labelCounts.get(entry.label) ?? 0) + 1);
+  }
+  const labelOccurrences = new Map<string, number>();
+
+  return (
+    <section aria-label={title}>
+      <h4>{title}</h4>
+      {choices.status === "loading" && <p role="status">Reading devices…</p>}
+      {choices.status === "failed" && (
+        <p role="status">
+          {choices.error === "unsupported"
+            ? "Audio discovery is unsupported by this Integration."
+            : "Device list unavailable."}
+        </p>
+      )}
+      {choices.status === "ready" &&
+        (entries.length === 0 ? (
+          <p role="status">No devices found.</p>
+        ) : (
+          <ul>
+            {entries.map((entry) => {
+              const occurrence = (labelOccurrences.get(entry.label) ?? 0) + 1;
+              labelOccurrences.set(entry.label, occurrence);
+              return (
+                <li key={entry.id}>
+                  {entry.label}
+                  {(labelCounts.get(entry.label) ?? 0) > 1 &&
+                    ` (${occurrence})`}
+                  {entry.is_default && " · Default"}
+                  {choiceStatus[entry.availability] &&
+                    ` · ${choiceStatus[entry.availability]}`}
+                </li>
+              );
+            })}
+          </ul>
+        ))}
+    </section>
+  );
+}
+
+function IntegrationAudioChoices({
+  read,
+}: {
+  read: NonNullable<SettingsOperations["audioChoices"]>;
+}) {
+  const [revision, setRevision] = useState(0);
+  return (
+    <section className="panel">
+      <h3>Integration audio devices</h3>
+      <AudioDevices
+        key={`inputs-${revision}`}
+        title="Inputs"
+        category="audio_input"
+        read={read}
+      />
+      <AudioDevices
+        key={`outputs-${revision}`}
+        title="Outputs"
+        category="audio_output"
+        read={read}
+      />
+      <button type="button" onClick={() => setRevision((value) => value + 1)}>
+        Refresh audio devices
+      </button>
+    </section>
+  );
+}
+
 /** Both hosts render this implementation. Native effects are adapter capabilities. */
 export function SettingsModule({ adapter }: { adapter: SettingsOperations }) {
   return (
@@ -526,6 +641,9 @@ export function SettingsModule({ adapter }: { adapter: SettingsOperations }) {
         <ResourceEditor key={section.title} adapter={adapter} {...section} />
       ))}
       <LegacyCredential adapter={adapter} />
+      {adapter.audioChoices && (
+        <IntegrationAudioChoices read={adapter.audioChoices} />
+      )}
       <section className="panel">
         <h3>Temporary settings actions</h3>
         <p>Unavailable until the host supplies isolated temporary resources.</p>

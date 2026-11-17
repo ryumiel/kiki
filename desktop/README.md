@@ -13,6 +13,15 @@ Lightweight VR-ready native desktop application for Kiki. It handles audio captu
 - Shared runtime services for desktop and headless live under `crates/kiki-runtime/`.
 - Desktop-to-Rio audio transport is documented in [docs/ipc/desktop-rio-audio.md](../docs/ipc/desktop-rio-audio.md).
 
+## Integration audio devices on Windows
+
+Open Settings in either desktop role and find **Integration audio devices**.
+In Frontend, first select the local Integration. The input and output lists
+show the Integration's current devices, default and availability. Use
+**Refresh audio devices** after changing Windows audio devices. See
+[Integration administration](../docs/ipc/integration-admin.md#temporary-resources-and-lifecycle)
+for selection and admission behavior.
+
 ## iOS client
 
 The same React/Ionic client view and Rust worker run in the iOS 26+ Tauri app.

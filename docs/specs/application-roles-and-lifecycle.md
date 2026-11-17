@@ -248,6 +248,13 @@ different target closes the presentation and requires an explicit reopen. A
 presentation awaiting the selection result cannot reopen automatically on
 show. An uncertain result also requires an explicit reopen.
 
+On Windows, both Settings presentations list the selected Integration's audio
+inputs and outputs. Refresh reads the Integration's native inventory and shows
+empty, unavailable, in-use and unconfirmed-cleanup states. Discovery is a
+read-only operation. The existing flight audio owner retains
+endpoint claims through confirmed retirement and arbitrates temporary admission
+against both capture and output, including output replacement.
+
 Window hide retires settings work even when the presentation stays mounted. A
 later show may open a fresh settings session for a presentation that is still
 open. Dismissal and disconnect retire only the affected session. Reopening

@@ -20,6 +20,8 @@ pub(crate) struct DesktopAdmission {
     decision: Mutex<()>,
     open: Arc<AtomicBool>,
     application: Option<HeadlessAdmission>,
+    #[cfg(windows)]
+    audio: Option<Arc<super::IntegrationAudio>>,
 }
 
 impl Default for DesktopAdmission {
@@ -28,14 +30,21 @@ impl Default for DesktopAdmission {
             decision: Mutex::new(()),
             open: Arc::new(AtomicBool::new(true)),
             application: None,
+            #[cfg(windows)]
+            audio: None,
         }
     }
 }
 
 impl DesktopAdmission {
-    pub(crate) fn new(application: Option<HeadlessAdmission>) -> Self {
+    pub(crate) fn new(
+        application: Option<HeadlessAdmission>,
+        #[cfg(windows)] audio: Option<Arc<super::IntegrationAudio>>,
+    ) -> Self {
         Self {
             application,
+            #[cfg(windows)]
+            audio,
             ..Self::default()
         }
     }
@@ -62,6 +71,13 @@ impl DesktopAdmission {
 }
 
 impl AudioAdmission {
+    #[cfg(windows)]
+    pub(crate) fn integration_audio(&self) -> Option<&super::IntegrationAudio> {
+        match self {
+            Self::Desktop(owner) => owner.audio.as_deref(),
+            Self::Headless(_) => None,
+        }
+    }
     pub(crate) fn desktop_callback_gate(&self) -> Option<Arc<AtomicBool>> {
         match self {
             Self::Desktop(owner) => Some(owner.open.clone()),
@@ -206,6 +222,12 @@ impl DesktopAudioLifecycle {
     /// Replace output using the same admission and cleanup owner as Quit.
     pub fn replace_output(&self, device: Option<&str>) -> Result<(), OutputReplacementError> {
         self.replace_output_with(|admission, failed| {
+            #[cfg(windows)]
+            {
+                let incumbent = self.0.mixer.lock().claim_id();
+                AudioMixer::new_with_incumbent(device, Some(admission), failed, incumbent)
+            }
+            #[cfg(not(windows))]
             AudioMixer::new_with_admission(device, Some(admission), failed)
         })
     }
@@ -256,3 +278,219 @@ impl DesktopAudioLifecycle {
         Ok(())
     }
 }
+#[cfg(windows)]
+mod claims {
+    use std::{collections::HashMap, sync::Arc};
+
+    use parking_lot::Mutex;
+    use uuid::Uuid;
+
+    use crate::application::settings_session::SettingsChoiceAvailability;
+
+    use super::super::discovery::{AudioDirection, SelectionError};
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum Use {
+        Flight(AudioDirection),
+        Temporary,
+    }
+
+    struct Claim {
+        endpoint: String,
+        usage: Use,
+        quarantined: bool,
+    }
+
+    #[derive(Default)]
+    pub(in crate::audio) struct AudioClaims(Mutex<HashMap<Uuid, Claim>>);
+
+    impl AudioClaims {
+        pub(in crate::audio) fn availability(&self, endpoint: &str) -> SettingsChoiceAvailability {
+            let claims = self.0.lock();
+            let mut status = SettingsChoiceAvailability::Available;
+            for claim in claims.values().filter(|claim| claim.endpoint == endpoint) {
+                if claim.quarantined {
+                    return SettingsChoiceAvailability::CleanupUnconfirmed;
+                }
+                status = SettingsChoiceAvailability::Busy;
+            }
+            status
+        }
+
+        pub(in crate::audio) fn reserve(
+            self: &Arc<Self>,
+            endpoint: String,
+        ) -> Result<AudioClaim, SelectionError> {
+            self.admit(endpoint, Use::Temporary, None)
+        }
+
+        pub(in crate::audio) fn reserve_flight(
+            self: &Arc<Self>,
+            endpoint: String,
+            direction: AudioDirection,
+            incumbent: Option<Uuid>,
+        ) -> Result<AudioClaim, SelectionError> {
+            self.admit(endpoint, Use::Flight(direction), incumbent)
+        }
+
+        fn admit(
+            self: &Arc<Self>,
+            endpoint: String,
+            usage: Use,
+            incumbent: Option<Uuid>,
+        ) -> Result<AudioClaim, SelectionError> {
+            let mut claims = self.0.lock();
+            // Wasapi enumerations prove native endpoint identity before reaching
+            // here. A different endpoint is independent. The same endpoint
+            // aliases across directions and always shares this conflict check.
+            let conflicts = || {
+                claims
+                    .iter()
+                    .filter(|(_, claim)| claim.endpoint == endpoint)
+            };
+            if conflicts().any(|(_, claim)| claim.quarantined) {
+                return Err(SelectionError::CleanupUnconfirmed);
+            }
+            if conflicts().any(|(token, claim)| Some(*token) != incumbent || claim.usage != usage) {
+                return Err(SelectionError::Busy);
+            }
+
+            let id = Uuid::new_v4();
+            claims.insert(
+                id,
+                Claim {
+                    endpoint,
+                    usage,
+                    quarantined: false,
+                },
+            );
+            Ok(AudioClaim {
+                owner: self.clone(),
+                id,
+            })
+        }
+    }
+
+    /// A reservation belongs to one native use, including its pending stop.
+    /// Commit the cleanup result after the native stream and workers retire.
+    #[must_use]
+    pub struct AudioClaim {
+        owner: Arc<AudioClaims>,
+        id: Uuid,
+    }
+
+    impl AudioClaim {
+        pub(in crate::audio) fn id(&self) -> Uuid {
+            self.id
+        }
+
+        pub fn finish(self, confirmed: bool) {
+            if confirmed {
+                self.owner.0.lock().remove(&self.id);
+            }
+        }
+    }
+
+    impl Drop for AudioClaim {
+        fn drop(&mut self) {
+            if let Some(claim) = self.owner.0.lock().get_mut(&self.id) {
+                claim.quarantined = true;
+            }
+        }
+    }
+    #[cfg(test)]
+    mod tests {
+        use std::{sync::Barrier, thread};
+
+        use super::*;
+
+        #[test]
+        fn aliases_conflict_across_directions_but_independent_duplex_can_coexist() {
+            let owner = Arc::new(AudioClaims::default());
+            let render = owner
+                .reserve_flight("render".into(), AudioDirection::Output, None)
+                .unwrap();
+            assert!(matches!(
+                owner.reserve_flight("render".into(), AudioDirection::Input, None),
+                Err(SelectionError::Busy)
+            ));
+            assert!(matches!(
+                owner.reserve("render".into()),
+                Err(SelectionError::Busy)
+            ));
+            let capture = owner
+                .reserve_flight("capture".into(), AudioDirection::Input, None)
+                .unwrap();
+            assert!(matches!(
+                owner.reserve("capture".into()),
+                Err(SelectionError::Busy)
+            ));
+            render.finish(true);
+            capture.finish(true);
+        }
+
+        #[test]
+        fn flight_and_temporary_acquisition_use_one_atomic_decision() {
+            let owner = Arc::new(AudioClaims::default());
+            let start = Barrier::new(2);
+            let (flight, temporary) = thread::scope(|scope| {
+                let flight = scope.spawn(|| {
+                    start.wait();
+                    owner.reserve_flight("capture".into(), AudioDirection::Input, None)
+                });
+                start.wait();
+                let temporary = owner.reserve("capture".into());
+                (flight.join().unwrap(), temporary)
+            });
+            match (flight, temporary) {
+                (Ok(winner), Err(SelectionError::Busy))
+                | (Err(SelectionError::Busy), Ok(winner)) => {
+                    winner.finish(true);
+                }
+                _ => panic!("exactly one claimant must win"),
+            }
+            owner.reserve("capture".into()).unwrap().finish(true);
+        }
+
+        #[test]
+        fn replacement_keeps_each_exact_token_until_its_own_cleanup() {
+            let owner = Arc::new(AudioClaims::default());
+            let old = owner
+                .reserve_flight("old".into(), AudioDirection::Output, None)
+                .unwrap();
+            let same = owner
+                .reserve_flight("old".into(), AudioDirection::Output, Some(old.id()))
+                .unwrap();
+            // Exempting one incumbent does not exempt an existing candidate.
+            assert!(matches!(
+                owner.reserve_flight("old".into(), AudioDirection::Output, Some(old.id())),
+                Err(SelectionError::Busy)
+            ));
+            same.finish(true);
+            assert!(matches!(
+                owner.reserve("old".into()),
+                Err(SelectionError::Busy)
+            ));
+
+            let new = owner
+                .reserve_flight("new".into(), AudioDirection::Output, Some(old.id()))
+                .unwrap();
+            drop(old);
+            assert!(matches!(
+                owner.reserve("old".into()),
+                Err(SelectionError::CleanupUnconfirmed)
+            ));
+            assert!(matches!(
+                owner.reserve("new".into()),
+                Err(SelectionError::Busy)
+            ));
+            new.finish(true);
+            owner.reserve("new".into()).unwrap().finish(true);
+        }
+    }
+}
+
+#[cfg(windows)]
+pub use claims::AudioClaim;
+#[cfg(windows)]
+pub(in crate::audio) use claims::AudioClaims;
