@@ -7,6 +7,10 @@ mod endpoint;
 #[cfg(all(windows, test))]
 #[path = "endpoint_windows.rs"]
 mod endpoint;
+#[cfg(windows)]
+mod endpoint_windows_native;
+#[cfg(windows)]
+pub use endpoint_windows_native::StoppedAdminReservation;
 mod projection;
 #[cfg(any(target_os = "macos", all(windows, test)))]
 mod server;

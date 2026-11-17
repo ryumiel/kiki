@@ -1,0 +1,784 @@
+use super::AdminError;
+use std::{
+    ffi::c_void,
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    ptr,
+};
+pub(super) type Handle = *mut c_void;
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn OpenProcessToken(process: Handle, access: u32, token: *mut Handle) -> i32;
+    fn GetTokenInformation(
+        token: Handle,
+        class: u32,
+        output: Handle,
+        length: u32,
+        required: *mut u32,
+    ) -> i32;
+    fn EqualSid(a: Handle, b: Handle) -> i32;
+    fn IsValidSid(sid: Handle) -> i32;
+    fn ConvertSidToStringSidW(sid: Handle, string: *mut *mut u16) -> i32;
+    pub(super) fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        sddl: *const u16,
+        revision: u32,
+        descriptor: *mut Handle,
+        size: *mut u32,
+    ) -> i32;
+    fn GetSecurityInfo(
+        handle: Handle,
+        kind: u32,
+        information: u32,
+        owner: *mut Handle,
+        group: *mut Handle,
+        dacl: *mut Handle,
+        sacl: *mut Handle,
+        descriptor: *mut Handle,
+    ) -> u32;
+    fn GetSecurityDescriptorControl(
+        descriptor: Handle,
+        control: *mut u16,
+        revision: *mut u32,
+    ) -> i32;
+    fn IsValidAcl(acl: Handle) -> i32;
+    fn GetAclInformation(acl: Handle, information: Handle, length: u32, class: u32) -> i32;
+    fn GetAce(acl: Handle, index: u32, ace: *mut Handle) -> i32;
+}
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetCurrentProcess() -> Handle;
+    #[cfg(test)]
+    pub(super) fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
+    #[cfg(test)]
+    pub(super) fn CancelIoEx(handle: Handle, overlapped: Handle) -> i32;
+    #[cfg(test)]
+    pub(super) fn PeekNamedPipe(
+        handle: Handle,
+        buffer: Handle,
+        size: u32,
+        read: *mut u32,
+        available: *mut u32,
+        left: *mut u32,
+    ) -> i32;
+    #[cfg(test)]
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
+    fn LocalFree(memory: Handle) -> Handle;
+    #[cfg(test)]
+    fn GetNamedPipeServerProcessId(pipe: Handle, pid: *mut u32) -> i32;
+    #[cfg(test)]
+    fn GetNamedPipeClientProcessId(pipe: Handle, pid: *mut u32) -> i32;
+    pub(super) fn CreateNamedPipeW(
+        name: *const u16,
+        open_mode: u32,
+        pipe_mode: u32,
+        max_instances: u32,
+        out_size: u32,
+        in_size: u32,
+        timeout: u32,
+        security: Handle,
+    ) -> Handle;
+    #[cfg(test)]
+    pub(super) fn CreateFileW(
+        name: *const u16,
+        access: u32,
+        share: u32,
+        security: Handle,
+        creation: u32,
+        flags: u32,
+        template: Handle,
+    ) -> Handle;
+}
+pub(super) struct Local(pub(super) Handle);
+impl Drop for Local {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: this guard uniquely owns the LocalAlloc result.
+            unsafe {
+                LocalFree(self.0);
+            }
+        }
+    }
+}
+pub(super) struct TokenUser(Vec<u64>);
+impl TokenUser {
+    fn from_process(process: Handle) -> Result<Self, AdminError> {
+        let mut raw = ptr::null_mut();
+        // SAFETY: process is a live process handle and raw is a writable output.
+        if unsafe { OpenProcessToken(process, 8, &mut raw) } == 0 {
+            return Err(AdminError::Security);
+        }
+        // SAFETY: successful OpenProcessToken transfers a unique handle.
+        let token = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let mut n = 0;
+        // SAFETY: this is the documented bounded size query.
+        unsafe {
+            GetTokenInformation(token.as_raw_handle(), 1, ptr::null_mut(), 0, &mut n);
+        }
+        if !(16..=65536).contains(&n) {
+            return Err(AdminError::Security);
+        }
+        let mut buffer = vec![0u64; (n as usize).div_ceil(8)];
+        // SAFETY: the aligned buffer covers the reported token data size.
+        if unsafe {
+            GetTokenInformation(
+                token.as_raw_handle(),
+                1,
+                buffer.as_mut_ptr().cast(),
+                n,
+                &mut n,
+            )
+        } == 0
+        {
+            return Err(AdminError::Security);
+        }
+        let user = Self(buffer);
+        // SAFETY: TOKEN_USER owns the pointed-to SID while its buffer lives.
+        if unsafe { IsValidSid(user.sid()) } == 0 {
+            return Err(AdminError::Security);
+        }
+        Ok(user)
+    }
+    fn current() -> Result<Self, AdminError> {
+        // SAFETY: GetCurrentProcess returns a valid process pseudo-handle.
+        Self::from_process(unsafe { GetCurrentProcess() })
+    }
+    fn sid(&self) -> Handle {
+        // SAFETY: TOKEN_USER begins with a SID_AND_ATTRIBUTES pointer.
+        unsafe { ptr::read(self.0.as_ptr().cast::<Handle>()) }
+    }
+    fn same(&self, sid: Handle) -> bool {
+        // SAFETY: both SIDs are validated native values retained by their owners.
+        unsafe { EqualSid(self.sid(), sid) != 0 }
+    }
+}
+#[repr(C)]
+pub(super) struct SecurityAttributes {
+    pub(super) length: u32,
+    pub(super) descriptor: Handle,
+    pub(super) inherit: i32,
+}
+#[repr(C)]
+struct AclSize {
+    count: u32,
+    used: u32,
+    free: u32,
+}
+pub(super) fn descriptor() -> Result<Local, AdminError> {
+    let user = TokenUser::current()?;
+    let mut text = ptr::null_mut();
+    // SAFETY: the current user SID is valid and text is a writable output.
+    if unsafe { ConvertSidToStringSidW(user.sid(), &mut text) } == 0 {
+        return Err(AdminError::Security);
+    }
+    let text = Local(text.cast());
+    let mut len = 0;
+    // SAFETY: the system returned a NUL-terminated SID string.
+    unsafe {
+        while *text.0.cast::<u16>().add(len) != 0 {
+            len += 1;
+            if len > 184 {
+                return Err(AdminError::Security);
+            }
+        }
+    }
+    // SAFETY: len was measured within the live native allocation.
+    let sid = unsafe { std::slice::from_raw_parts(text.0.cast::<u16>(), len) };
+    let mut sddl: Vec<u16> = "D:P(A;;GA;;;".encode_utf16().collect();
+    sddl.extend_from_slice(sid);
+    sddl.extend(")".encode_utf16());
+    sddl.push(0);
+    let mut sd = Local(ptr::null_mut());
+    // SAFETY: SDDL is terminated and sd is a writable descriptor output.
+    if unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            1,
+            &mut sd.0,
+            ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(AdminError::Security);
+    }
+    Ok(sd)
+}
+pub(super) fn validate_handle(handle: Handle) -> Result<(), AdminError> {
+    let mut owner = ptr::null_mut();
+    let mut dacl = ptr::null_mut();
+    let mut sd = Local(ptr::null_mut());
+    // SAFETY: handle is live; outputs remain borrowed from the guarded descriptor.
+    if unsafe {
+        GetSecurityInfo(
+            handle,
+            6,
+            1 | 4,
+            &mut owner,
+            ptr::null_mut(),
+            &mut dacl,
+            ptr::null_mut(),
+            &mut sd.0,
+        )
+    } != 0
+        || owner.is_null()
+        || dacl.is_null()
+    {
+        return Err(AdminError::Security);
+    }
+    let user = TokenUser::current()?;
+    let mut control = 0;
+    let mut revision = 0;
+    // SAFETY: owner and dacl came from the retained security descriptor.
+    if unsafe { IsValidSid(owner) } == 0
+        || !user.same(owner)
+        || unsafe { IsValidAcl(dacl) } == 0
+        || unsafe { GetSecurityDescriptorControl(sd.0, &mut control, &mut revision) } == 0
+        || control & 0x1000 == 0
+    {
+        return Err(AdminError::Security);
+    }
+    let mut size = AclSize {
+        count: 0,
+        used: 0,
+        free: 0,
+    };
+    // SAFETY: the ACL is valid and the output has ACL_SIZE_INFORMATION layout.
+    if unsafe { GetAclInformation(dacl, (&mut size as *mut AclSize).cast(), 12, 2) } == 0
+        || size.count != 1
+    {
+        return Err(AdminError::Security);
+    }
+    let mut ace: Handle = ptr::null_mut();
+    // SAFETY: index zero is present in the validated one-entry ACL.
+    if unsafe { GetAce(dacl, 0, &mut ace) } == 0 || ace.is_null() {
+        return Err(AdminError::Security);
+    }
+    let bytes = ace.cast::<u8>();
+    // An explicit basic allow ACE for the current user is the only admitted entry.
+    // SAFETY: the validated ACL retains a basic ACE and its embedded SID.
+    if unsafe {
+        *bytes != 0
+            || *bytes.add(1) != 0
+            || IsValidSid(bytes.add(8).cast()) == 0
+            || !user.same(bytes.add(8).cast())
+    } {
+        return Err(AdminError::Security);
+    }
+    Ok(())
+}
+#[cfg(test)]
+pub(super) fn peer(handle: Handle, server: bool) -> Result<(), AdminError> {
+    let mut pid = 0;
+    // SAFETY: handle is a connected pipe and pid is a writable output.
+    if unsafe {
+        if server {
+            GetNamedPipeClientProcessId(handle, &mut pid)
+        } else {
+            GetNamedPipeServerProcessId(handle, &mut pid)
+        }
+    } == 0
+        || pid == 0
+    {
+        return Err(AdminError::Security);
+    }
+    // SAFETY: PID comes from the pipe and only limited query access is requested.
+    let raw = unsafe { OpenProcess(0x0010_1000, 0, pid) };
+    if raw.is_null() {
+        return Err(AdminError::Security);
+    }
+    // SAFETY: successful OpenProcess returned a uniquely owned handle.
+    let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+    // A retained process handle prevents recycling its identity during these checks.
+    // SAFETY: the process handle is live; zero timeout observes rather than waits.
+    if unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } != 258 {
+        return Err(AdminError::Security);
+    }
+    let remote = TokenUser::from_process(process.as_raw_handle())?;
+    if !TokenUser::current()?.same(remote.sid()) {
+        return Err(AdminError::Security);
+    }
+    let mut again = 0;
+    // SAFETY: both retained handles are live and again is a writable PID output.
+    let associated = unsafe {
+        if server {
+            GetNamedPipeClientProcessId(handle, &mut again)
+        } else {
+            GetNamedPipeServerProcessId(handle, &mut again)
+        }
+    };
+    // Re-query the same pipe end and confirm the retained process is still alive.
+    if associated == 0
+        || again != pid
+        || unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } != 258
+    {
+        return Err(AdminError::Security);
+    }
+    Ok(())
+}
+
+use kiki_core::configuration_storage::{ExclusiveConfigurationRoot, IdentityRoot, RootFingerprint};
+
+pub(super) fn name(root: &IdentityRoot) -> Result<String, AdminError> {
+    let (
+        _,
+        RootFingerprint::Windows {
+            volume_serial,
+            file_id,
+        },
+    ) = root.observe().map_err(|_| AdminError::Security)?
+    else {
+        return Err(AdminError::Security);
+    };
+    let mut id = String::new();
+    for byte in file_id {
+        use std::fmt::Write;
+        write!(id, "{byte:02x}").unwrap();
+    }
+    Ok(format!(r"\\.\pipe\kiki-admin-v2-{volume_serial:016x}-{id}"))
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn DisconnectNamedPipe(pipe: Handle) -> i32;
+}
+
+struct OwnedPipe(Option<OwnedHandle>);
+impl OwnedPipe {
+    fn disconnect(&mut self) -> Result<(), AdminError> {
+        if let Some(pipe) = self.0.take() {
+            // SAFETY: this handle is the owned server end of the pipe.
+            let result = unsafe { DisconnectNamedPipe(pipe.as_raw_handle()) };
+            let error = if result == 0 {
+                std::io::Error::last_os_error().raw_os_error()
+            } else {
+                None
+            };
+            drop(pipe);
+            if result == 0 && !matches!(error, Some(233)) {
+                return Err(AdminError::CleanupUnconfirmed);
+            }
+        }
+        Ok(())
+    }
+}
+impl Drop for OwnedPipe {
+    fn drop(&mut self) {
+        let _ = self.disconnect();
+    }
+}
+
+fn create_owned(pipe_name: &str) -> Result<OwnedPipe, Option<i32>> {
+    let sd = descriptor().map_err(|_| None)?;
+    let mut attr = SecurityAttributes {
+        length: std::mem::size_of::<SecurityAttributes>() as u32,
+        descriptor: sd.0,
+        inherit: 0,
+    };
+    let name: Vec<u16> = pipe_name.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: the name and protected security attributes remain live through creation.
+    let raw = unsafe {
+        CreateNamedPipeW(
+            name.as_ptr(),
+            3 | 0x0008_0000,
+            0x8,
+            1,
+            4096,
+            4096,
+            0,
+            (&mut attr as *mut SecurityAttributes).cast(),
+        )
+    };
+    if raw as isize == -1 {
+        return Err(std::io::Error::last_os_error().raw_os_error());
+    }
+    // SAFETY: creation returned a unique server handle, immediately guarded.
+    Ok(OwnedPipe(Some(unsafe {
+        OwnedHandle::from_raw_handle(raw)
+    })))
+}
+
+/// Exclusive, non-serving custody of the stopped Integration's local Admin name.
+pub struct StoppedAdminReservation<'a> {
+    root: &'a IdentityRoot,
+    writer: &'a ExclusiveConfigurationRoot,
+    name: String,
+    pipe: OwnedPipe,
+}
+impl<'a> StoppedAdminReservation<'a> {
+    pub fn acquire(
+        root: &'a IdentityRoot,
+        writer: &'a ExclusiveConfigurationRoot,
+    ) -> Result<Self, AdminError> {
+        Self::acquire_checked(root, writer, |_| Ok(()))
+    }
+    fn acquire_checked(
+        root: &'a IdentityRoot,
+        writer: &'a ExclusiveConfigurationRoot,
+        check: impl FnOnce(Handle) -> Result<(), AdminError>,
+    ) -> Result<Self, AdminError> {
+        let name = name(root)?;
+        root.verify_custody(writer)
+            .map_err(|_| AdminError::Security)?;
+        let pipe = create_owned(&name).map_err(|code| {
+            if matches!(code, Some(5 | 231)) {
+                AdminError::Unavailable
+            } else {
+                AdminError::Security
+            }
+        })?;
+        let mut reservation = Self {
+            root,
+            writer,
+            name,
+            pipe,
+        };
+        let validation = validate_handle(reservation.pipe.0.as_ref().unwrap().as_raw_handle())
+            .and_then(|()| reservation.verify())
+            .and_then(|()| check(reservation.pipe.0.as_ref().unwrap().as_raw_handle()));
+        if let Err(error) = validation {
+            return match reservation.cleanup() {
+                Ok(()) => Err(error),
+                Err(_) => Err(AdminError::CleanupUnconfirmed),
+            };
+        }
+        Ok(reservation)
+    }
+    fn verify(&self) -> Result<(), AdminError> {
+        if name(self.root)? != self.name {
+            return Err(AdminError::Security);
+        }
+        self.root
+            .verify_custody(self.writer)
+            .map_err(|_| AdminError::Security)
+    }
+    fn cleanup(&mut self) -> Result<(), AdminError> {
+        self.pipe.disconnect()?;
+        let deadline = std::time::Instant::now()
+            + std::time::Duration::from_millis(super::Limits::default().cleanup_timeout_ms);
+        loop {
+            self.verify().map_err(|_| AdminError::CleanupUnconfirmed)?;
+            match create_owned(&self.name) {
+                Ok(mut probe) => {
+                    #[cfg(test)]
+                    run_probe_hook(&self.name);
+                    let validated =
+                        validate_handle(probe.0.as_ref().unwrap().as_raw_handle()).is_ok();
+                    probe.disconnect()?;
+                    self.verify().map_err(|_| AdminError::CleanupUnconfirmed)?;
+                    return if validated {
+                        Ok(())
+                    } else {
+                        Err(AdminError::CleanupUnconfirmed)
+                    };
+                }
+                Err(Some(5 | 231)) => (),
+                Err(_) => return Err(AdminError::CleanupUnconfirmed),
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(AdminError::CleanupUnconfirmed);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+    }
+    pub fn retire_confirmed(mut self) -> Result<(), AdminError> {
+        self.cleanup()
+    }
+}
+
+#[cfg(test)]
+type ProbeHook = (String, Box<dyn FnOnce() + Send>);
+#[cfg(test)]
+static PROBE_HOOK: std::sync::Mutex<Option<ProbeHook>> = std::sync::Mutex::new(None);
+#[cfg(test)]
+fn run_probe_hook(name: &str) {
+    let hook = {
+        let mut slot = PROBE_HOOK.lock().unwrap();
+        if slot.as_ref().is_some_and(|(target, _)| target == name) {
+            slot.take()
+        } else {
+            None
+        }
+    };
+    if let Some((_, hook)) = hook {
+        hook();
+    }
+}
+
+#[cfg(test)]
+mod reservation_tests {
+    use super::*;
+    use kiki_core::configuration_storage::IdentityRecord;
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    fn scratch() -> Scratch {
+        let path = std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap())
+            .join(format!("kiki-reservation-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&path).unwrap();
+        Scratch(path)
+    }
+    #[test]
+    fn synchronous_publication_and_rebind() {
+        let scratch = scratch();
+        let path = scratch.0.join("Kiki");
+        let (root, writer) = IdentityRoot::acquire(&path).unwrap();
+        let stale = IdentityRoot::inspect(&path).unwrap().unwrap();
+        let original = name(&root).unwrap();
+        assert_eq!(
+            super::super::endpoint::Endpoint::new(&path).unwrap().name,
+            original
+        );
+        let other = IdentityRoot::acquire(&scratch.0.join("Other")).unwrap();
+        assert_ne!(name(&other.0).unwrap(), original);
+        let reservation = StoppedAdminReservation::acquire(&root, &writer).unwrap();
+        assert!(matches!(
+            StoppedAdminReservation::acquire(&root, &writer),
+            Err(AdminError::Unavailable)
+        ));
+        root.publish(&writer, IdentityRecord::Marker, b"marker")
+            .unwrap();
+        root.publish(&writer, IdentityRecord::Credential, b"secret")
+            .unwrap();
+        root.reconfirm_pair(&writer).unwrap();
+        assert_eq!(name(&root).unwrap(), original);
+        assert_eq!(
+            super::super::endpoint::Endpoint::new(&path).unwrap().name,
+            original
+        );
+        assert!(stale.observe().is_err());
+        reservation.retire_confirmed().unwrap();
+        StoppedAdminReservation::acquire(&root, &writer)
+            .unwrap()
+            .retire_confirmed()
+            .unwrap();
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn DuplicateHandle(
+            source_process: Handle,
+            source: Handle,
+            target_process: Handle,
+            target: *mut Handle,
+            access: u32,
+            inherit: i32,
+            options: u32,
+        ) -> i32;
+    }
+    #[test]
+    fn post_creation_failure_requires_confirmed_cleanup() {
+        let scratch = scratch();
+        let (root, writer) = IdentityRoot::acquire(&scratch.0.join("Kiki")).unwrap();
+        assert!(matches!(
+            StoppedAdminReservation::acquire_checked(&root, &writer, |_| Err(AdminError::Security)),
+            Err(AdminError::Security)
+        ));
+        let mut retained = None;
+        let result = StoppedAdminReservation::acquire_checked(&root, &writer, |handle| {
+            let mut duplicate = ptr::null_mut();
+            // SAFETY: duplicate the live owned server handle into the current process.
+            assert_ne!(
+                unsafe {
+                    DuplicateHandle(
+                        GetCurrentProcess(),
+                        handle,
+                        GetCurrentProcess(),
+                        &mut duplicate,
+                        0,
+                        0,
+                        2,
+                    )
+                },
+                0
+            );
+            // SAFETY: DuplicateHandle returned a unique handle.
+            retained = Some(unsafe { OwnedHandle::from_raw_handle(duplicate) });
+            Err(AdminError::Security)
+        });
+        assert!(matches!(result, Err(AdminError::CleanupUnconfirmed)));
+        drop(retained);
+        StoppedAdminReservation::acquire(&root, &writer)
+            .unwrap()
+            .retire_confirmed()
+            .unwrap();
+    }
+    struct ChildGuard(std::process::Child);
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    #[test]
+    fn raw_reservation_child() {
+        use std::io::{BufRead, Write};
+        let Some(name) = std::env::var_os("KIKI_RESERVATION_CHILD_NAME") else {
+            return;
+        };
+        let name: Vec<u16> = name
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        // SAFETY: name is terminated and rights and SQOS match the serving client.
+        let raw = unsafe {
+            CreateFileW(
+                name.as_ptr(),
+                0x0012_0083,
+                0,
+                ptr::null_mut(),
+                3,
+                0x4000_0000 | 0x0010_0000 | 0x0001_0000,
+                ptr::null_mut(),
+            )
+        };
+        assert_ne!(raw as isize, -1);
+        // SAFETY: CreateFileW returned an owned client handle.
+        let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let mut available = 0;
+        // SAFETY: handle and output are live.
+        assert_ne!(
+            unsafe {
+                PeekNamedPipe(
+                    handle.as_raw_handle(),
+                    ptr::null_mut(),
+                    0,
+                    ptr::null_mut(),
+                    &mut available,
+                    ptr::null_mut(),
+                )
+            },
+            0
+        );
+        assert_eq!(available, 0);
+        println!("RESERVATION_CHILD_READY");
+        std::io::stdout().flush().unwrap();
+        let mut line = String::new();
+        std::io::stdin().lock().read_line(&mut line).unwrap();
+        // SAFETY: handle remains live while observing disconnect.
+        assert_eq!(
+            unsafe {
+                PeekNamedPipe(
+                    handle.as_raw_handle(),
+                    ptr::null_mut(),
+                    0,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                )
+            },
+            0
+        );
+        assert!(matches!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(109 | 233)
+        ));
+        println!("RESERVATION_CHILD_DISCONNECTED");
+        std::io::stdout().flush().unwrap();
+        line.clear();
+        std::io::stdin().lock().read_line(&mut line).unwrap();
+    }
+    fn child(name: &str) -> (ChildGuard, std::sync::mpsc::Receiver<String>) {
+        use std::io::BufRead;
+        use std::process::{Command, Stdio};
+        let mut child = ChildGuard(Command::new(std::env::current_exe().unwrap()).args(["--exact", "integration_admin::endpoint_windows_native::reservation_tests::raw_reservation_child", "--nocapture"]).env("KIKI_RESERVATION_CHILD_NAME", name).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap());
+        let stdout = child.0.stdout.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(stdout)
+                .lines()
+                .map_while(Result::ok)
+            {
+                if line.contains("RESERVATION_CHILD_READY") {
+                    let _ = tx.send("ready".into());
+                }
+                if line.contains("RESERVATION_CHILD_DISCONNECTED") {
+                    let _ = tx.send("disconnected".into());
+                }
+            }
+        });
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap(),
+            "ready"
+        );
+        (child, rx)
+    }
+    fn disconnected(child: &mut ChildGuard, rx: &std::sync::mpsc::Receiver<String>) {
+        use std::io::Write;
+        writeln!(child.0.stdin.as_mut().unwrap(), "probe").unwrap();
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap(),
+            "disconnected"
+        );
+        assert!(child.0.try_wait().unwrap().is_none());
+    }
+    #[test]
+    fn client_disconnect_and_probe_race() {
+        let scratch = scratch();
+        let (root, writer) = IdentityRoot::acquire(&scratch.0.join("Kiki")).unwrap();
+        let name = name(&root).unwrap();
+        let reservation = StoppedAdminReservation::acquire(&root, &writer).unwrap();
+        let (mut first, rx) = child(&name);
+        reservation.retire_confirmed().unwrap();
+        disconnected(&mut first, &rx);
+        let second = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let capture = second.clone();
+        let child_name = name.clone();
+        *PROBE_HOOK.lock().unwrap() = Some((
+            name.clone(),
+            Box::new(move || {
+                *capture.lock().unwrap() = Some(child(&child_name));
+            }),
+        ));
+        StoppedAdminReservation::acquire(&root, &writer)
+            .unwrap()
+            .retire_confirmed()
+            .unwrap();
+        let (mut child, rx) = second.lock().unwrap().take().unwrap();
+        disconnected(&mut child, &rx);
+        StoppedAdminReservation::acquire(&root, &writer)
+            .unwrap()
+            .retire_confirmed()
+            .unwrap();
+    }
+    #[test]
+    fn exclusive_creation_preserves_live_holder() {
+        let scratch = scratch();
+        let (root, writer) = IdentityRoot::acquire(&scratch.0.join("Kiki")).unwrap();
+        let name = name(&root).unwrap();
+        let mut foreign = create_owned(&name).unwrap();
+        assert!(matches!(
+            StoppedAdminReservation::acquire(&root, &writer),
+            Err(AdminError::Unavailable)
+        ));
+        let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+        let sd = descriptor().unwrap();
+        let mut attr = SecurityAttributes {
+            length: std::mem::size_of::<SecurityAttributes>() as u32,
+            descriptor: sd.0,
+            inherit: 0,
+        };
+        // SAFETY: name and descriptor are live; this attempts a non-first server instance.
+        let other = unsafe {
+            CreateNamedPipeW(
+                wide.as_ptr(),
+                3,
+                8,
+                1,
+                4096,
+                4096,
+                0,
+                (&mut attr as *mut SecurityAttributes).cast(),
+            )
+        };
+        assert_eq!(other as isize, -1);
+        assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(231));
+        let (mut client, rx) = child(&name);
+        foreign.disconnect().unwrap();
+        disconnected(&mut client, &rx);
+        StoppedAdminReservation::acquire(&root, &writer)
+            .unwrap()
+            .retire_confirmed()
+            .unwrap();
+    }
+}
