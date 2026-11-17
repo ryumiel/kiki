@@ -259,6 +259,19 @@ Cleanup releases only the lease's resources and never reverts applied VR setting
 A preview is not an applied/persisted VR change. Observation, Show and state
 recovery cannot acquire devices, media, PTT or provider authority.
 
+#### Controller binding capture
+
+Settings reads controller choices from the Integration that owns flight input.
+The pilot selects a controller and a PTT slot and explicitly starts capture.
+The selected button still follows normal flight routing while Settings observes
+it. An unavailable or ambiguous controller requires a fresh selection.
+
+A successful capture presents a candidate in the initiating aircraft draft.
+Accept adds it to that draft. Save submits the selected aircraft and read
+revision through the existing configuration owner. Edits, reloads and
+presentation replacement discard late candidates. Settings distinguishes
+expiry without a press, cancellation, device failure and unconfirmed cleanup.
+
 #### Frontend DCS observation
 
 With a selected local Integration on a supported host, the DCS observation

@@ -4,7 +4,13 @@ import type { ConfigurationDocument } from "../../contracts/ConfigurationDocumen
 import type { ConfigurationResource } from "../../contracts/ConfigurationResource";
 import type { CredentialStatus } from "../../contracts/CredentialStatus";
 import type { SettingsRead } from "../../contracts/SettingsRead";
-import type { SettingsOperations } from "../../core/settingsHost";
+import type {
+  SettingsHostAdapter,
+  SettingsOperations,
+} from "../../core/settingsHost";
+import { GamepadBinding } from "./GamepadBinding";
+
+type SettingsSurface = SettingsOperations | SettingsHostAdapter;
 
 type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 const sections: { title: string; resource: ConfigurationResource }[] = [
@@ -210,7 +216,7 @@ function ResourceEditor({
   title,
   resource,
 }: {
-  adapter: SettingsOperations;
+  adapter: SettingsSurface;
   title: string;
   resource: ConfigurationResource;
 }) {
@@ -381,6 +387,23 @@ function ResourceEditor({
           }
         />
       )}
+      {resource.resource === "aircraft_bindings" && "sessionId" in adapter && (
+        <GamepadBinding
+          key={adapter.sessionId}
+          adapter={adapter}
+          aircraft={resource.resource_key}
+          draft={draft}
+          revision={snapshot?.revision}
+          disabled={busy || reloadRequired}
+          accept={({ slot, binding }) => {
+            setDraft((current) =>
+              current === draft && current?.kind === "aircraft_bindings"
+                ? { ...current, value: { ...current.value, [slot]: binding } }
+                : current,
+            );
+          }}
+        />
+      )}
       <button
         type="button"
         disabled={busy || !snapshot || !draft || reloadRequired}
@@ -514,7 +537,7 @@ function LegacyCredential({ adapter }: { adapter: SettingsOperations }) {
 }
 
 /** Both hosts render this implementation. Native effects are adapter capabilities. */
-export function SettingsModule({ adapter }: { adapter: SettingsOperations }) {
+export function SettingsModule({ adapter }: { adapter: SettingsSurface }) {
   return (
     <div className="settings-module">
       <h2>Settings</h2>
@@ -531,7 +554,7 @@ export function SettingsModule({ adapter }: { adapter: SettingsOperations }) {
         <p>Unavailable until the host supplies isolated temporary resources.</p>
         {[
           "Capture test",
-          "Listen for binding",
+          ...("sessionId" in adapter ? [] : ["Listen for binding"]),
           "Play sample",
           "VR preview",
         ].map((label) => (
@@ -547,14 +570,14 @@ export function SettingsModule({ adapter }: { adapter: SettingsOperations }) {
 export function IntegrationSettingsHost({
   adapter,
 }: {
-  adapter: SettingsOperations;
+  adapter: SettingsSurface;
 }) {
   return <SettingsModule adapter={adapter} />;
 }
 export function FrontendSettingsHost({
   adapter,
 }: {
-  adapter: SettingsOperations;
+  adapter: SettingsSurface;
 }) {
   return <SettingsModule adapter={adapter} />;
 }

@@ -6,6 +6,7 @@ use std::time::Duration;
 use gilrs::{EventType, GamepadId, Gilrs};
 use log::{error, info, warn};
 
+use super::gamepad_source::GamepadSource;
 use super::handler::{JoystickButton, PttHandler};
 
 #[derive(Debug, Clone)]
@@ -14,7 +15,7 @@ pub struct GamepadInfo {
     pub name: String,
 }
 
-fn gamepad_info(gilrs: &Gilrs, id: GamepadId) -> GamepadInfo {
+pub(super) fn gamepad_info(gilrs: &Gilrs, id: GamepadId) -> GamepadInfo {
     let gp = gilrs.gamepad(id);
     let uuid_bytes = gp.uuid();
     let uuid = format!(
@@ -45,12 +46,19 @@ pub fn start_joystick_listener(
     handler: Arc<PttHandler>,
     stop: Arc<AtomicBool>,
 ) -> thread::JoinHandle<()> {
-    thread::spawn(move || {
-        run_joystick_loop(handler, stop);
-    })
+    start_source_listener(handler, stop, GamepadSource::default())
 }
 
-fn run_joystick_loop(handler: Arc<PttHandler>, stop: Arc<AtomicBool>) {
+pub(crate) fn start_source_listener(
+    handler: Arc<PttHandler>,
+    stop: Arc<AtomicBool>,
+    source: GamepadSource,
+) -> thread::JoinHandle<()> {
+    thread::spawn(move || run_joystick_loop(handler, stop, source))
+}
+
+fn run_joystick_loop(handler: Arc<PttHandler>, stop: Arc<AtomicBool>, source: GamepadSource) {
+    let mut input = source.input_owner();
     let mut gilrs = match Gilrs::new() {
         Ok(g) => g,
         Err(e) => {
@@ -60,6 +68,7 @@ fn run_joystick_loop(handler: Arc<PttHandler>, stop: Arc<AtomicBool>) {
     };
 
     for (id, gp) in gilrs.gamepads() {
+        input.connect(&gilrs, id);
         info!(
             "Joystick detected: {} (id={:?}, connected={})",
             gp.name(),
@@ -69,7 +78,11 @@ fn run_joystick_loop(handler: Arc<PttHandler>, stop: Arc<AtomicBool>) {
     }
 
     while !stop.load(Ordering::Relaxed) {
-        while let Some(event) = gilrs.next_event() {
+        loop {
+            input.controls(&handler);
+            let Some(event) = gilrs.next_event() else {
+                break;
+            };
             let id = event.id;
 
             match event.event {
@@ -77,7 +90,7 @@ fn run_joystick_loop(handler: Arc<PttHandler>, stop: Arc<AtomicBool>) {
                     let info = gamepad_info(&gilrs, id);
                     let button_code = code.into_u32();
                     let joy_btn = make_joystick_button(&info, button_code);
-                    let result = handler.on_joystick_button_down(&joy_btn);
+                    let result = input.route_press(&handler, id.into(), event.time, joy_btn);
                     match result {
                         Ok(Some(ch)) => {
                             info!(
@@ -103,11 +116,13 @@ fn run_joystick_loop(handler: Arc<PttHandler>, stop: Arc<AtomicBool>) {
                 }
 
                 EventType::Connected => {
+                    input.connect(&gilrs, id);
                     let info = gamepad_info(&gilrs, id);
                     info!("Joystick connected: {} (uuid={})", info.name, info.uuid);
                 }
 
                 EventType::Disconnected => {
+                    input.disconnect(id);
                     let gp = gilrs.gamepad(id);
                     let name = gp.name().to_string();
                     warn!("Joystick disconnected: {}. Releasing active PTT.", name);

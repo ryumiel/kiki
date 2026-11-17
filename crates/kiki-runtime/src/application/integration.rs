@@ -25,6 +25,8 @@ pub(crate) mod observation;
 #[cfg(any(target_os = "macos", windows))]
 pub use frontend_observation::observe_dcs;
 mod frontend_settings;
+#[cfg(feature = "gamepad")]
+mod gamepad_settings;
 pub use frontend_settings::FrontendSettings;
 
 pub fn local_target(paths: &AppPaths) -> Result<Uuid, identity::IdentityError> {
@@ -39,6 +41,8 @@ pub enum IntegrationAdmission {
 pub struct IntegrationHost {
     configuration: Arc<ConfigurationOwner>,
     settings: Arc<SettingsSessionOwner>,
+    #[cfg(feature = "gamepad")]
+    gamepad_application: Option<gamepad_settings::GamepadApplication>,
     #[cfg(any(target_os = "macos", windows))]
     administration: administration::Administration,
 }
@@ -48,13 +52,50 @@ impl IntegrationHost {
         paths: &AppPaths,
         show: impl Fn() -> futures_util::future::BoxFuture<'static, bool> + Send + Sync + 'static,
     ) -> Result<IntegrationAdmission, Box<dyn std::error::Error>> {
-        Self::admit_with_settings_adapters(paths, show, SettingsAdapters::default()).await
+        let adapters = SettingsAdapters::default();
+        #[cfg(feature = "gamepad")]
+        let (adapters, gamepad_application) = {
+            let mut adapters = adapters;
+            let application = gamepad_settings::GamepadApplication::default();
+            gamepad_settings::register(&mut adapters, application.clone()).map_err(|code| {
+                std::io::Error::other(format!(
+                    "gamepad settings adapter registration failed: {code:?}"
+                ))
+            })?;
+            (adapters, Some(application))
+        };
+        Self::admit_inner(
+            paths,
+            show,
+            adapters,
+            #[cfg(feature = "gamepad")]
+            gamepad_application,
+        )
+        .await
     }
 
     pub async fn admit_with_settings_adapters(
         paths: &AppPaths,
         show: impl Fn() -> futures_util::future::BoxFuture<'static, bool> + Send + Sync + 'static,
         adapters: SettingsAdapters,
+    ) -> Result<IntegrationAdmission, Box<dyn std::error::Error>> {
+        Self::admit_inner(
+            paths,
+            show,
+            adapters,
+            #[cfg(feature = "gamepad")]
+            None,
+        )
+        .await
+    }
+
+    async fn admit_inner(
+        paths: &AppPaths,
+        show: impl Fn() -> futures_util::future::BoxFuture<'static, bool> + Send + Sync + 'static,
+        adapters: SettingsAdapters,
+        #[cfg(feature = "gamepad")] gamepad_application: Option<
+            gamepad_settings::GamepadApplication,
+        >,
     ) -> Result<IntegrationAdmission, Box<dyn std::error::Error>> {
         #[cfg(any(target_os = "macos", windows))]
         if administration::show_existing(paths).await? {
@@ -86,6 +127,8 @@ impl IntegrationHost {
         Ok(IntegrationAdmission::Primary(Self {
             configuration,
             settings,
+            #[cfg(feature = "gamepad")]
+            gamepad_application,
             #[cfg(any(target_os = "macos", windows))]
             administration,
         }))
@@ -104,6 +147,10 @@ impl IntegrationHost {
                 bus,
             ));
             self.settings.bind_application(&application);
+            #[cfg(feature = "gamepad")]
+            if let Some(slot) = &self.gamepad_application {
+                let _ = slot.set(Arc::downgrade(&application));
+            }
             application
         };
         #[cfg(any(target_os = "macos", windows))]

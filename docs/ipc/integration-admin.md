@@ -301,6 +301,19 @@ releases only leased resources; unconfirmed cleanup quarantines them. Applied VR
 settings and ordinary flight resources are independent. Current live-handle VR
 commands must not be assumed to implement isolated temporary preview.
 
+Integration supplies the gamepad category from its flight input loop. Choice
+IDs identify connections in that runtime, and a changed inventory invalidates
+selections from the earlier generation. Controllers with indistinguishable
+stored binding identities are unavailable. Acquisition resolves the selection
+again on the input owner before attaching the observer. A press follows flight
+routing and is offered to the observer through a bounded one-shot handoff.
+
+Binding status carries the selected connection's candidate for the initiating
+aircraft, slot, draft and expected revision. The same owner removes the
+observer and confirms removal. Cleanup uncertainty remains visible through
+choices health after session retirement. Disconnect or runtime replacement
+retires the observer even if the backend later reuses a controller slot.
+
 The desktop settings bridge registers each view generation before connecting.
 The Frontend resolves the selected target from native preferences and reads
 the committed identity in Runtime. It connects a dedicated admin client to

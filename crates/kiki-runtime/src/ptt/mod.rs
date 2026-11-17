@@ -5,7 +5,11 @@ pub mod feedback_event;
 pub mod handler;
 
 #[cfg(feature = "gamepad")]
+pub(crate) mod gamepad_source;
+#[cfg(feature = "gamepad")]
 pub mod joystick;
+#[cfg(feature = "gamepad")]
+pub(crate) use joystick::start_source_listener;
 
 pub use aircraft_store::{
     ptt_bindings_to_config, ptt_config_to_bindings, AircraftPttStore, SharedAircraftPttStore,
