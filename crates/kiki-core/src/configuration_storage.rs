@@ -432,6 +432,12 @@ impl ExclusiveConfigurationRoot {
     /// All errors are before replacement. Directory durability diagnostics after
     /// the commit point cannot turn committed bytes into an uncommitted result.
     pub fn replace(&self, relative: &Path, bytes: &[u8]) -> Result<(), StorageError> {
+        #[cfg(windows)]
+        if let Some(root) = &self.identity_root {
+            if migration_recovery_for_authority(relative).is_some() {
+                return root.0.replace_guarded(self, relative, bytes).map(|_| ());
+            }
+        }
         self.replace_generic(relative, bytes).map(|_| ())
     }
 
@@ -456,23 +462,39 @@ impl ExclusiveConfigurationRoot {
         fs::create_dir_all(parent).map_err(StorageError::Io)?;
         self.path(relative)?;
         let temporary = parent.join(format!(".configuration-{}.tmp", Uuid::new_v4()));
-        let mut file = private_options()
+        let file = private_options()
             .create_new(true)
             .open(&temporary)
             .map_err(StorageError::Io)?;
+        self.commit_temporary(file, &temporary, &path, bytes, |_, _| Ok(()))
+    }
+
+    fn commit_temporary(
+        &self,
+        mut file: File,
+        temporary: &Path,
+        path: &Path,
+        bytes: &[u8],
+        mut validate: impl FnMut(&File, &Path) -> Result<(), StorageError>,
+    ) -> Result<bool, StorageError> {
+        let parent = path.parent().ok_or(StorageError::UnsafePath)?;
         let result = (|| {
-            file.write_all(bytes)?;
-            file.sync_all()?;
-            drop(file);
+            validate(&file, temporary)?;
+            file.write_all(bytes).map_err(StorageError::Io)?;
+            file.sync_all().map_err(StorageError::Io)?;
             #[cfg(test)]
             if self.interrupt(3) {
-                return Err(io::Error::other("injected before replace"));
+                return Err(StorageError::Io(io::Error::other(
+                    "injected before replace",
+                )));
             }
-            fs::rename(&temporary, &path)
+            validate(&file, temporary)?;
+            drop(file);
+            fs::rename(temporary, path).map_err(StorageError::Io)
         })();
         if let Err(e) = result {
-            let _ = fs::remove_file(&temporary);
-            return Err(StorageError::Io(e));
+            let _ = fs::remove_file(temporary);
+            return Err(e);
         }
         #[cfg(test)]
         let interrupted = self.interrupt(4);

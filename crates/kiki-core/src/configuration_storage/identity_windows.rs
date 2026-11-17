@@ -765,6 +765,59 @@ impl WindowsIdentityRoot {
         Ok(Some(pins))
     }
 
+    pub(super) fn replace_guarded(
+        &self,
+        writer: &ExclusiveConfigurationRoot,
+        relative: &Path,
+        bytes: &[u8],
+    ) -> Result<bool, StorageError> {
+        let _operation = writer
+            .identity_operation
+            .lock()
+            .map_err(|_| unsafe_path())?;
+        self.verify_custody(writer)?;
+        let mut parent = self.path.clone();
+        let mut pins = Vec::new();
+        let mut config_pin = None;
+        for component in relative.parent().ok_or_else(unsafe_path)?.components() {
+            if !matches!(component, Component::Normal(_)) {
+                return Err(unsafe_path());
+            }
+            parent.push(component.as_os_str());
+            if parent == self.path.join("config") {
+                config_pin = self.config(true)?;
+                continue;
+            }
+            let pin = match open(&parent, true)? {
+                Some(pin) => pin,
+                None => {
+                    create_owned_dir(&parent)?;
+                    open(&parent, true)?.ok_or_else(unsafe_path)?
+                }
+            };
+            protection::validate_identity_component(&parent, true)?;
+            pins.push(pin);
+        }
+        let path = self.path.join(relative);
+        if let Some(existing) = open(&path, false)? {
+            validate_file(&existing, &path)?;
+        }
+        self.verify_custody(writer)?;
+        let temporary = parent.join(format!(".configuration-{}.tmp", uuid::Uuid::new_v4()));
+        let file = migration_stage_open(&temporary)?;
+        let result =
+            writer.commit_temporary(file, &temporary, &path, bytes, |stage, stage_path| {
+                validate_file(stage, stage_path)?;
+                self.verify_custody(writer)?;
+                if let Some(existing) = open(&path, false)? {
+                    validate_file(&existing, &path)?;
+                }
+                Ok(())
+            });
+        drop(config_pin);
+        result
+    }
+
     pub(super) fn observe_migration_recovery(
         &self,
         writer: &ExclusiveConfigurationRoot,
@@ -1260,6 +1313,56 @@ mod tests {
         )
         .unwrap();
         file.write_all(bytes).unwrap();
+    }
+
+    #[test]
+    fn ordinary_guarded_saves_reopen_and_reject_hardlinks() {
+        let temp = scratch();
+        let path = temp.path().join("Kiki");
+        create_owned_dir(&path).unwrap();
+        create_owned_dir(&path.join("config")).unwrap();
+        let settings = Path::new("config/settings.json");
+        let aircraft = Path::new("aircraft/F-14/ptt-bindings.json");
+        write_owned(&path.join(settings), b"old");
+        let (root, writer) = super::super::IdentityRoot::acquire(&path).unwrap();
+        writer.replace(settings, b"new").unwrap();
+        writer.replace(aircraft, b"bindings").unwrap();
+        for relative in [settings, aircraft] {
+            protection::validate_identity_component(&path.join(relative), true).unwrap();
+        }
+        for parent in ["aircraft", "aircraft/F-14"] {
+            protection::validate_identity_component(&path.join(parent), true).unwrap();
+        }
+        assert_eq!(writer.read(settings).unwrap().unwrap(), b"new");
+        assert_eq!(writer.read(aircraft).unwrap().unwrap(), b"bindings");
+        drop(writer);
+        drop(root);
+        let (_root, writer) = super::super::IdentityRoot::acquire(&path).unwrap();
+        assert_eq!(writer.read(settings).unwrap().unwrap(), b"new");
+        assert_eq!(writer.read(aircraft).unwrap().unwrap(), b"bindings");
+        let link = path.join("config/linked.json");
+        std::fs::hard_link(path.join(settings), &link).unwrap();
+        assert!(writer.replace(settings, b"unsafe").is_err());
+        assert_eq!(std::fs::read(&link).unwrap(), b"new");
+    }
+
+    #[test]
+    fn ordinary_settings_save_initializes_config_custody() {
+        let temp = scratch();
+        let path = temp.path().join("Kiki");
+        let (root, writer) = super::super::IdentityRoot::acquire(&path).unwrap();
+        writer
+            .replace(Path::new("config/settings.json"), b"new")
+            .unwrap();
+        root.publish(&writer, IdentityRecord::Marker, b"marker")
+            .unwrap();
+        assert_eq!(
+            writer
+                .read(Path::new("config/settings.json"))
+                .unwrap()
+                .unwrap(),
+            b"new"
+        );
     }
 
     #[test]
