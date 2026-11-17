@@ -16,13 +16,13 @@ use kiki_core::{config_registry::NetworkConfig, paths::AppPaths};
 use std::sync::Arc;
 use uuid::Uuid;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod administration;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod frontend_observation;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) mod observation;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub use frontend_observation::observe_dcs;
 mod frontend_settings;
 pub use frontend_settings::FrontendSettings;
@@ -39,7 +39,7 @@ pub enum IntegrationAdmission {
 pub struct IntegrationHost {
     configuration: Arc<ConfigurationOwner>,
     settings: Arc<SettingsSessionOwner>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     administration: administration::Administration,
 }
 
@@ -56,14 +56,14 @@ impl IntegrationHost {
         show: impl Fn() -> futures_util::future::BoxFuture<'static, bool> + Send + Sync + 'static,
         adapters: SettingsAdapters,
     ) -> Result<IntegrationAdmission, Box<dyn std::error::Error>> {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         if administration::show_existing(paths).await? {
             return Ok(IntegrationAdmission::ActivatedExisting);
         }
 
         let (configuration, identity) = ConfigurationOwner::open_integration(paths)?;
         let settings = Arc::new(SettingsSessionOwner::new(adapters));
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let administration = match administration::Administration::bind(
             paths,
             configuration.clone(),
@@ -80,13 +80,13 @@ impl IntegrationHost {
             }
             Err(error) => return Err(error.into()),
         };
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         let _ = (identity, show);
 
         Ok(IntegrationAdmission::Primary(Self {
             configuration,
             settings,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             administration,
         }))
     }
@@ -106,22 +106,22 @@ impl IntegrationHost {
             self.settings.bind_application(&application);
             application
         };
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             self.administration.start_application(start)
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             Ok(start())
         }
     }
 
     pub fn allows_settings(&self) -> bool {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             self.administration.allows_settings()
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             true
         }
@@ -155,6 +155,25 @@ impl IntegrationHost {
     }
 
     /// Fence administration immediately and confirm owned task/socket retirement.
+    #[cfg(windows)]
+    pub fn retire(&self) -> impl std::future::Future<Output = bool> + '_ {
+        self.settings.stop();
+        #[cfg(any(target_os = "macos", windows))]
+        let administration = self.administration.retire();
+        async move {
+            #[cfg(any(target_os = "macos", windows))]
+            {
+                let (transport, settings) =
+                    tokio::join!(administration, self.settings.confirm_retirement());
+                transport && settings
+            }
+            #[cfg(not(any(target_os = "macos", windows)))]
+            {
+                self.settings.confirm_retirement().await
+            }
+        }
+    }
+    #[cfg(not(windows))]
     pub async fn retire(&self) -> bool {
         self.settings.stop();
         #[cfg(target_os = "macos")]
@@ -172,7 +191,7 @@ impl IntegrationHost {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn quarantine_configuration(configuration: Arc<ConfigurationOwner>) {
     static QUARANTINE: std::sync::OnceLock<parking_lot::Mutex<Vec<Arc<ConfigurationOwner>>>> =
         std::sync::OnceLock::new();
@@ -258,6 +277,11 @@ mod windows_tests {
             )
             .unwrap();
             drop(control);
+            identity::run_stopped_identity_action(
+                &paths,
+                identity::IdentityAction::InitializeLegacy,
+            )
+            .unwrap();
             let IntegrationAdmission::Primary(host) =
                 IntegrationHost::admit(&paths, || Box::pin(async { false }))
                     .await
@@ -385,6 +409,8 @@ mod windows_tests {
         .unwrap();
         let path = paths.settings_file();
         std::fs::write(&path, &settings).unwrap();
+        identity::run_stopped_identity_action(&paths, identity::IdentityAction::InitializeLegacy)
+            .unwrap();
         let IntegrationAdmission::Primary(host) =
             IntegrationHost::admit(&paths, || Box::pin(async { false }))
                 .await

@@ -41,6 +41,11 @@ excluded from domain documents. Configuration commit fields carry detailed nativ
 application state; the administration envelope's commit is its conservative
 summary, with detail carried in the configuration state projection.
 
+The private Windows Frontend activation records are owned by the Rust codec in
+[`windows/wire.rs`](../crates/kiki-runtime/src/application/frontend_activation/windows/wire.rs);
+its native adapter tests exercise the bounded request and reply. The macOS
+JSON schema remains authoritative for the separate macOS format.
+
 The [settings session types](../crates/kiki-runtime/src/application/settings_session.rs)
 own the opaque session, temporary lease, action, read result and outcome shapes for the
 desktop settings bridge. [SettingsPresentationVisibility](../crates/kiki-desktop/src/settings.rs)
@@ -63,7 +68,7 @@ administration v2 wire envelopes for matched Integration and Frontend peers,
 including the scoped settings lease and discovery routes.
 [`integration-admin-profile.json`](integration-admin-profile.json) owns the
 protocol version, transport selection, and finite operational budgets. The
-macOS products use the private local endpoint. Existing domain owners validate
+macOS and Windows products use their private local endpoints. Existing domain owners validate
 their typed payloads. Desktop settings commands use separate Rust-owned types
 and their generated TypeScript bindings. The existing
 `validate:contracts` command checks both directions of the wire schema.

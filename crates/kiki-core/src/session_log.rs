@@ -47,6 +47,30 @@ impl SessionLog {
             .try_clone()
     }
 
+    #[cfg(windows)]
+    pub(crate) fn reader(&self) -> io::Result<File> {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle};
+        use windows::Win32::{
+            Foundation::HANDLE,
+            Storage::FileSystem::{
+                ReOpenFile, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+                FILE_SHARE_WRITE,
+            },
+        };
+        let held = self.file.lock().unwrap_or_else(|p| p.into_inner());
+        // SAFETY: held remains open during the call; the returned handle is uniquely owned.
+        let handle = unsafe {
+            ReOpenFile(
+                HANDLE(held.as_raw_handle()),
+                0x8000_0000,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                FILE_FLAGS_AND_ATTRIBUTES(0),
+            )
+        }
+        .map_err(io::Error::other)?;
+        Ok(unsafe { File::from_raw_handle(handle.0) })
+    }
+
     /// Append a single event as a JSON line.
     pub fn append(&self, event: &SessionEvent) -> io::Result<()> {
         let json = serde_json::to_string(event)
@@ -105,6 +129,31 @@ mod tests {
     /// Bind the return value to a named local; `let _ = ...` drops (and deletes) it immediately.
     fn make_temp_dir() -> TempDir {
         TempDir::with_prefix("kiki-session-log-test-").unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reader_has_independent_cursor_from_writer() {
+        use std::io::{Read, Seek, SeekFrom};
+        let dir = make_temp_dir();
+        let log = SessionLog::create(dir.path()).unwrap();
+        let event = SessionEvent::now(SessionEventKind::Error {
+            message: "first".into(),
+        });
+        log.append(&event).unwrap();
+        let mut reader = log.reader().unwrap();
+        reader.seek(SeekFrom::Start(0)).unwrap();
+        let mut bytes = [0; 1];
+        reader.read_exact(&mut bytes).unwrap();
+        log.append(&SessionEvent::now(SessionEventKind::Error {
+            message: "second".into(),
+        }))
+        .unwrap();
+        reader.seek(SeekFrom::Start(0)).unwrap();
+        let mut content = String::new();
+        reader.read_to_string(&mut content).unwrap();
+        assert_eq!(content.lines().count(), 2);
+        assert!(content.contains("first") && content.contains("second"));
     }
 
     #[test]

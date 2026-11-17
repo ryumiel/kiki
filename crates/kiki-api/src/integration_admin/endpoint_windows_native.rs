@@ -46,9 +46,7 @@ unsafe extern "system" {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetCurrentProcess() -> Handle;
-    #[cfg(test)]
     pub(super) fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
-    #[cfg(test)]
     pub(super) fn CancelIoEx(handle: Handle, overlapped: Handle) -> i32;
     #[cfg(test)]
     pub(super) fn PeekNamedPipe(
@@ -59,12 +57,9 @@ unsafe extern "system" {
         available: *mut u32,
         left: *mut u32,
     ) -> i32;
-    #[cfg(test)]
     fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
     fn LocalFree(memory: Handle) -> Handle;
-    #[cfg(test)]
     fn GetNamedPipeServerProcessId(pipe: Handle, pid: *mut u32) -> i32;
-    #[cfg(test)]
     fn GetNamedPipeClientProcessId(pipe: Handle, pid: *mut u32) -> i32;
     pub(super) fn CreateNamedPipeW(
         name: *const u16,
@@ -76,7 +71,6 @@ unsafe extern "system" {
         timeout: u32,
         security: Handle,
     ) -> Handle;
-    #[cfg(test)]
     pub(super) fn CreateFileW(
         name: *const u16,
         access: u32,
@@ -264,7 +258,6 @@ pub(super) fn validate_handle(handle: Handle) -> Result<(), AdminError> {
     }
     Ok(())
 }
-#[cfg(test)]
 pub(super) fn peer(handle: Handle, server: bool) -> Result<(), AdminError> {
     let mut pid = 0;
     // SAFETY: handle is a connected pipe and pid is a writable output.

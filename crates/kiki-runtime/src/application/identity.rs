@@ -4,7 +4,7 @@ use kiki_core::configuration_storage::{
     RootFingerprint as NativeFingerprint, StorageError,
 };
 use kiki_core::paths::AppPaths;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -71,11 +71,11 @@ pub enum IdentityAdmission {
 
 pub struct CommittedIdentity {
     pub target_id: Uuid,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     secret: String,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 impl CommittedIdentity {
     // Only the later native administration composition consumes this value.
     #[allow(dead_code)]
@@ -204,7 +204,7 @@ impl Pair {
         }
         Ok(CommittedIdentity {
             target_id: uuid_v4(&marker.target_id).ok_or(IdentityError::Unadmitted)?,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             secret: _credential.secret.clone(),
         })
     }
@@ -250,7 +250,18 @@ fn admit_for_host(
     let pair = Pair::read(root)?;
     root.verify_custody(writer)?;
     match pair.status(root)? {
-        IdentityStatus::Committed => Ok(IdentityAdmission::Committed(pair.committed(root)?)),
+        IdentityStatus::Committed => {
+            #[cfg(windows)]
+            {
+                root.reconfirm_pair(writer)?;
+                root.verify_custody(writer)?;
+                Ok(IdentityAdmission::Committed(
+                    Pair::read(root)?.committed(root)?,
+                ))
+            }
+            #[cfg(not(windows))]
+            Ok(IdentityAdmission::Committed(pair.committed(root)?))
+        }
         IdentityStatus::Absent if !remote_supported => Ok(IdentityAdmission::UnmarkedLocal),
         #[cfg(target_os = "macos")]
         IdentityStatus::Absent => {
@@ -276,8 +287,41 @@ fn admit_for_host(
 }
 
 #[cfg(windows)]
-pub fn run_stopped_identity_action(_: &AppPaths, _: IdentityAction) -> Result<Uuid, IdentityError> {
-    Err(IdentityError::UnsupportedDurability)
+pub fn run_stopped_identity_action(
+    paths: &AppPaths,
+    action: IdentityAction,
+) -> Result<Uuid, IdentityError> {
+    if IdentityRoot::inspect(&paths.root)?.is_none() {
+        match action {
+            IdentityAction::FinishPending => return Err(IdentityError::Unadmitted),
+            IdentityAction::ResetAndRekey {
+                expected_target: Some(_),
+            } => return Err(IdentityError::UnexpectedTarget),
+            _ => (),
+        }
+    }
+    let (root, writer) = IdentityRoot::acquire(&paths.root)?;
+    let reservation =
+        match kiki_api::integration_admin::StoppedAdminReservation::acquire(&root, &writer) {
+            Ok(reservation) => reservation,
+            Err(error) => {
+                if matches!(
+                    error,
+                    kiki_api::integration_admin::AdminError::CleanupUnconfirmed
+                ) {
+                    std::mem::forget(writer);
+                }
+                return Err(IdentityError::Endpoint);
+            }
+        };
+    let result = execute_stopped_action(&root, &writer, action, |record, bytes| {
+        root.publish(&writer, record, bytes).map_err(Into::into)
+    });
+    if reservation.retire_confirmed().is_err() {
+        std::mem::forget(writer);
+        return Err(IdentityError::Endpoint);
+    }
+    result
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -307,7 +351,7 @@ pub fn run_stopped_identity_action(
     })
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn execute_stopped_action(
     root: &IdentityRoot,
     writer: &ExclusiveConfigurationRoot,
@@ -323,7 +367,7 @@ fn execute_stopped_action(
     )
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn execute_stopped_action_with_confirmation(
     root: &IdentityRoot,
     writer: &ExclusiveConfigurationRoot,
@@ -361,12 +405,12 @@ fn execute_stopped_action_with_confirmation(
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn encoded(record: &impl Serialize) -> Result<Vec<u8>, IdentityError> {
     serde_json::to_vec(record).map_err(|_| IdentityError::Storage)
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn fresh_identity(
     root: &IdentityRoot,
     mut publish: impl FnMut(IdentityRecord, &[u8]) -> Result<(), IdentityError>,
@@ -391,7 +435,7 @@ fn fresh_identity(
     commit_pending(root, &marker, &credential, || Pair::read(root), publish)
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn commit_pending(
     root: &IdentityRoot,
     expected: &Marker,
@@ -970,21 +1014,16 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_write_preflight_creates_no_identity_storage() {
-        let temp = tempfile::tempdir().unwrap();
+    fn windows_stopped_identity_initializes_and_finish_refuses_absent() {
+        let temp = tempfile::tempdir_in(std::env::var_os("APPDATA").unwrap()).unwrap();
         let paths = fixture(temp.path().canonicalize().unwrap().join("absent"));
-        for action in [
-            IdentityAction::InitializeLegacy,
-            IdentityAction::FinishPending,
-            IdentityAction::ResetAndRekey {
-                expected_target: None,
-            },
-        ] {
-            assert!(matches!(
-                run_stopped_identity_action(&paths, action),
-                Err(IdentityError::UnsupportedDurability)
-            ));
-        }
+        assert!(matches!(
+            run_stopped_identity_action(&paths, IdentityAction::FinishPending),
+            Err(IdentityError::Unadmitted)
+        ));
         assert!(!paths.root.exists());
+        let target = run_stopped_identity_action(&paths, IdentityAction::InitializeLegacy).unwrap();
+        assert_eq!(committed_identity(&paths).unwrap().target_id, target);
+        assert!(run_stopped_identity_action(&paths, IdentityAction::InitializeLegacy).is_err());
     }
 }

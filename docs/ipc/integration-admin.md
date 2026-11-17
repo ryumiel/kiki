@@ -132,8 +132,9 @@ Explicit user action is required to retry an unresolved effect.
 On macOS the host binds the protected endpoint at
 `<root>/runtime/integration-admin/integration.sock` before admitting flight or
 editable repair. A shorter protected `KIKI_DATA_DIR` is required when the
-native socket pathname exceeds its limit. Windows and Linux use local
-Integration settings and root custody.
+native socket pathname exceeds its limit. On Windows the named-pipe endpoint is
+derived from the protected configuration root and bound before runtime startup.
+Linux uses local Integration settings and root custody.
 
 Clients can hydrate `configuration_application` together with `operations`
 through the existing snapshot protocol. The application domain starts with a
@@ -184,7 +185,7 @@ the runtime. Existing native Connect/Start/PTT admission remains separate under
 [native behavior](../specs/native-client-voice-session.md). iOS shared state does
 not imply local Integration administration.
 
-### Frontend DCS observation on macOS
+### Frontend DCS observation on macOS and Windows
 
 The product owner publishes the `dcs_observation` domain through the same
 revision owner as settings. It carries runtime readiness, focused status,
@@ -364,9 +365,11 @@ and write permissions, and inspects Darwin extended ACLs. The conservative ACL
 policy accepts absent or deny-only ACLs and rejects every allow entry. Failed
 security lookups fail closed. Both ends check OS peer credentials. Bind refuses
 any existing endpoint; automatic stale-socket deletion is deliberately absent.
-Cleanup uses the captured directory and socket identity. This supports macOS
-only; `supported_host()` is false elsewhere and the development peer refuses to
-run. No Windows/security success follows from portable schema tests.
+Cleanup uses the captured directory and socket identity. On Windows the adapter
+checks the held root, protected named pipe and peer process SID. Native open
+absence permits a writer attempt; busy and failed negotiation do not. Both
+platforms require confirmed retirement before releasing owner custody. Portable
+schema tests alone do not establish native security.
 
 The transport reads bounded UTF-8 NDJSON before parsing, validates direction and
 unknown members, and bounds pending work plus frame/byte queues. Each attachment

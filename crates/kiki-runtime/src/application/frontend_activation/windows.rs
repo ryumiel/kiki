@@ -1058,13 +1058,15 @@ mod lifecycle;
 use super::{FrontendActivationAdmission as Admission, FrontendActivationFailure as Failure};
 pub use lifecycle::ShowRequest;
 use parking_lot::Mutex;
+#[cfg(test)]
+use std::time::Instant;
 use std::{
     os::windows::io::AsRawHandle,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 type Dispatch = Arc<dyn Fn(ShowRequest) -> bool + Send + Sync>;
 const ATTEMPT_MS: u64 = 5_000;
@@ -1280,6 +1282,7 @@ fn rollback_owned_show(custody: Arc<native::Pipe>, name: &str, pipe: native::Pip
         Failure::Namespace
     }
 }
+#[cfg(test)]
 fn notify(name: &str) -> bool {
     notify_until(name, native::tick().saturating_add(ATTEMPT_MS))
 }
@@ -1434,6 +1437,7 @@ fn handle_show_until(
         if let Some(dispatcher) = dispatch.lock().clone() {
             break dispatcher;
         }
+        #[cfg(test)]
         lifecycle.signal_setup_wait();
         std::thread::sleep(POLL);
     };

@@ -1,4 +1,4 @@
-//! Test-only Windows transport. Production admission remains disabled until composition qualifies.
+//! Protected Windows named-pipe transport.
 use super::AdminError;
 use kiki_core::configuration_storage::IdentityRoot;
 use std::{
@@ -26,16 +26,21 @@ impl Credential {
         super::credential_matches(&self.0, other)
     }
 }
+#[cfg(test)]
 type AttachmentOutcome = std::sync::mpsc::Sender<Result<(), AdminError>>;
+#[cfg(test)]
 type OutcomeObserver = std::sync::Arc<std::sync::Mutex<Option<AttachmentOutcome>>>;
 
 #[derive(Clone)]
 pub struct Endpoint {
     root: std::sync::Arc<IdentityRoot>,
     pub(super) name: String,
+    #[cfg(test)]
     evidence: Option<std::sync::Arc<std::sync::Mutex<Option<OpenEvidence>>>>,
+    #[cfg(test)]
     outcome: Option<OutcomeObserver>,
 }
+#[cfg(test)]
 #[derive(Clone, Copy)]
 struct OpenEvidence {
     handle: usize,
@@ -52,7 +57,9 @@ impl Endpoint {
         Ok(Self {
             root: std::sync::Arc::new(root),
             name,
+            #[cfg(test)]
             evidence: None,
+            #[cfg(test)]
             outcome: None,
         })
     }
@@ -89,17 +96,21 @@ impl Endpoint {
             listener: Some(self.create(true)?),
         })
     }
+    #[cfg(test)]
     fn observe_attachment(mut self, sender: AttachmentOutcome) -> Self {
         self.outcome = Some(std::sync::Arc::new(std::sync::Mutex::new(Some(sender))));
         self
     }
+    #[cfg(test)]
     pub(crate) fn take_outcome_observer(&self) -> Option<AttachmentOutcome> {
         self.outcome.as_ref()?.lock().unwrap().take()
     }
+    #[cfg(test)]
     fn observe_open(mut self) -> Self {
         self.evidence = Some(std::sync::Arc::new(std::sync::Mutex::new(None)));
         self
     }
+    #[cfg(test)]
     pub(crate) fn confirm_attached(&self, handle: usize) {
         if let Some(trace) = &self.evidence {
             let mut trace = trace.lock().unwrap();
@@ -119,6 +130,7 @@ impl Endpoint {
             &name,
             0x0012_0083,
             0x4000_0000 | 0x0010_0000 | 0x0001_0000,
+            #[cfg(test)]
             self.evidence.as_ref(),
         );
         if raw as isize == -1 {
@@ -138,7 +150,8 @@ impl Endpoint {
 }
 fn classify_open_error(code: Option<i32>) -> AdminError {
     match code {
-        Some(2 | 3 | 231) => AdminError::Unavailable,
+        Some(2 | 3) => AdminError::Unavailable,
+        Some(231) => AdminError::Io(std::io::Error::from_raw_os_error(231)),
         _ => AdminError::Security,
     }
 }
@@ -206,7 +219,7 @@ fn open_native(
     name: &[u16],
     access: u32,
     flags: u32,
-    evidence: Option<&std::sync::Arc<std::sync::Mutex<Option<OpenEvidence>>>>,
+    #[cfg(test)] evidence: Option<&std::sync::Arc<std::sync::Mutex<Option<OpenEvidence>>>>,
 ) -> Handle {
     // SAFETY: name is NUL-terminated and the open arguments are fixed.
     let handle = unsafe {
@@ -220,6 +233,7 @@ fn open_native(
             ptr::null_mut(),
         )
     };
+    #[cfg(test)]
     if handle as isize != -1 {
         if let Some(evidence) = evidence {
             *evidence.lock().unwrap() = Some(OpenEvidence {
@@ -329,6 +343,33 @@ mod tests {
         std::fs::remove_dir(path).unwrap();
     }
     #[tokio::test]
+    async fn connected_peer_closing_before_hello_is_not_native_absence() {
+        use tokio::io::AsyncReadExt;
+        let path = std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap())
+            .join(format!("kiki-hello-eof-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&path).unwrap();
+        let endpoint = Endpoint::new(&path).unwrap();
+        let server = endpoint.create(true).unwrap();
+        let task = tokio::spawn(async move {
+            server.connect().await.unwrap();
+            let mut stream = server;
+            let mut request = [0u8; 4096];
+            assert!(stream.read(&mut request).await.unwrap() > 0);
+            drop(stream);
+        });
+        let credential = Credential::from_native("test-secret".into()).unwrap();
+        let result =
+            super::super::AdminClient::connect(&endpoint, "test-target", &credential, vec![]).await;
+        assert!(
+            matches!(result, Err(AdminError::InvalidFrame)),
+            "{:?}",
+            result.err()
+        );
+        task.await.unwrap();
+        drop(endpoint);
+        std::fs::remove_dir(path).unwrap();
+    }
+    #[tokio::test]
     async fn native_open_reports_absent_busy_and_untrusted() {
         let path = std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap())
             .join(format!(".kiki-pipe-open-{}", uuid::Uuid::new_v4()));
@@ -358,7 +399,7 @@ mod tests {
         let first = endpoint.connect().await.unwrap();
         assert!(matches!(
             endpoint.connect().await,
-            Err(AdminError::Unavailable)
+            Err(AdminError::Io(error)) if error.raw_os_error() == Some(231)
         ));
         assert!(matches!(classify_open_error(None), AdminError::Security));
         drop(first);

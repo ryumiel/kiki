@@ -10,6 +10,7 @@ import { GlobalStatusBar } from "./components/layout/GlobalStatusBar";
 import { MainLayout } from "./components/layout/MainLayout";
 import { Sidebar } from "./components/layout/Sidebar";
 import { StateViewerModal } from "./components/StateViewerModal";
+import { FrontendSettingsHost } from "./components/settings/SettingsModule";
 import { ToastContainer } from "./components/toast/ToastContainer";
 import { ActionFeedbackView } from "./components/views/ActionFeedbackView";
 import { CallabilityView } from "./components/views/CallabilityView";
@@ -34,9 +35,11 @@ import {
   getBootstrap,
   getFrontendPreferences,
   saveFrontendView,
+  selectLocalIntegrationTarget,
 } from "./core/deploymentApi";
 import { nativeStateObservation } from "./core/nativeStateObservation";
 import * as processApi from "./core/processApi";
+import { useSettingsSession } from "./core/useSettingsSession";
 import { useConnectionStore } from "./stores/connectionStore";
 import { useSessionStore } from "./stores/sessionStore";
 import { showToast } from "./stores/toastStore";
@@ -252,6 +255,62 @@ async function connect(endpoint: string, release: () => Promise<unknown>) {
   }
 }
 
+function LocalIntegrationSettings() {
+  const [open, setOpen] = useState(false);
+  const [selecting, setSelecting] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const { view, retire } = useSettingsSession(open, true, true);
+  async function select() {
+    if (!view?.presentation || selecting) return;
+    setSelecting(true);
+    try {
+      const result = await selectLocalIntegrationTarget(view.presentation);
+      setMessage(
+        result.selected
+          ? "Local Integration selected."
+          : "Local Integration unavailable.",
+      );
+      if (result.changed) {
+        retire();
+        setOpen(false);
+      }
+    } catch (error) {
+      setMessage(String(error));
+      retire();
+      setOpen(false);
+    } finally {
+      setSelecting(false);
+    }
+  }
+  return (
+    <section aria-label="Integration settings">
+      <button
+        type="button"
+        onClick={() => {
+          if (open) retire();
+          setOpen(!open);
+        }}
+      >
+        {open ? "Close Settings" : "Settings"}
+      </button>
+      {open && (
+        <div>
+          <button
+            type="button"
+            disabled={!view?.presentation || selecting}
+            onClick={() => void select()}
+          >
+            Select local Integration
+          </button>
+          {view?.error && <p role="status">{view.error}</p>}
+          {view?.adapter && <FrontendSettingsHost adapter={view.adapter} />}
+        </div>
+      )}
+      {message && <p role="status">{message}</p>}
+    </section>
+  );
+}
+
 function NativeConversation({
   bootstrap,
   onBootstrap,
@@ -393,7 +452,14 @@ function App() {
   return (
     <FrontendShell
       native={native}
-      observation={canObserveDcs ? <DcsObservationView /> : undefined}
+      observation={
+        canObserveDcs ? (
+          <>
+            <DcsObservationView />
+            {!appleClient && <LocalIntegrationSettings />}
+          </>
+        ) : undefined
+      }
       initialView={frontendView ?? undefined}
       onViewChange={fixedFrontend ? saveFrontendView : undefined}
       conversation={(visible) => (
@@ -405,7 +471,7 @@ function App() {
         />
       )}
       unavailableSettings={
-        clientMode && !appleClient ? (
+        clientMode && !appleClient && !fixedFrontend ? (
           <DeploymentSettings bootstrap={bootstrap} onChange={setBootstrap} />
         ) : undefined
       }

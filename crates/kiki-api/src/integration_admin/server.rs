@@ -20,12 +20,12 @@ use super::wire::write_frame;
 
 #[derive(Clone, Default)]
 struct Completion {
-    #[cfg(all(windows, test))]
+    #[cfg(windows)]
     graceful: Arc<std::sync::atomic::AtomicBool>,
 }
 impl Completion {
     fn mark_graceful(&self) {
-        #[cfg(all(windows, test))]
+        #[cfg(windows)]
         self.graceful
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
@@ -48,7 +48,7 @@ impl AttachmentStream for tokio::net::UnixStream {
         self.into_split()
     }
 }
-#[cfg(all(windows, test))]
+#[cfg(windows)]
 impl AttachmentStream for super::endpoint::FencedStream {
     type Reader = tokio::io::ReadHalf<Self>;
     type Writer = tokio::io::WriteHalf<Self>;
@@ -216,7 +216,7 @@ impl BoundAdminServer {
                         Ok(accepted) => accepted,
                         Err(error) => break Err(error),
                     };
-                    #[cfg(all(windows, test))]
+                    #[cfg(windows)]
                     let peer = stream.check_peer();
                     #[cfg(target_os = "macos")]
                     let peer = check_peer(&stream);
@@ -234,7 +234,7 @@ impl BoundAdminServer {
                             let result = server.attach(stream, instance, readers).await;
                             #[cfg(all(windows, test))]
                             if let Some(outcome) = outcome { let _ = outcome.send(result); }
-                            #[cfg(target_os = "macos")]
+                            #[cfg(not(all(windows, test)))]
                             let _ = result;
                         });
                     }

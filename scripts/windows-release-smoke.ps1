@@ -43,6 +43,14 @@ $job = [SmokeJob]::new()
 $client = [Net.Http.HttpClient]::new()
 $client.Timeout = [TimeSpan]::FromSeconds(1)
 try {
+  if ([IO.Path]::GetFileName($Executable) -in @('kiki-desktop.exe', 'kiki-integration.exe')) {
+    $initializer = [SmokeJob]::new()
+    try {
+      $initializer.Start($Executable, ('"' + $Executable + '" --initialize-identity'), $repo, $block)
+      if (-not $initializer.Wait($TimeoutSeconds * 1000)) { throw 'Identity initialization timeout' }
+      if ($initializer.ExitCode -ne 0) { throw "Identity initialization failed: $($initializer.ExitCode)" }
+    } finally { try { $initializer.Stop() } finally { $initializer.Dispose() } }
+  }
   $job.Start($Executable, ('"' + $Executable + '"'), $repo, $block)
   $record.pid = $job.ProcessId
   $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)

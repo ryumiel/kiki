@@ -170,7 +170,7 @@ impl ProjectionOwner {
         });
         Ok(())
     }
-    #[cfg(any(test, target_os = "macos"))]
+    #[cfg(any(test, target_os = "macos", windows))]
     pub(crate) fn subscribe(&self, identity: Identity) -> Result<Arc<Queue>, AdminError> {
         let queue = Arc::new(Queue {
             identity,
@@ -261,7 +261,7 @@ impl Queue {
         drop(data);
         self.notify.notify_one();
     }
-    #[cfg(any(test, target_os = "macos"))]
+    #[cfg(any(test, target_os = "macos", windows))]
     pub(crate) async fn next(&self) -> Result<Value, AdminError> {
         loop {
             let ready = self.notify.notified();

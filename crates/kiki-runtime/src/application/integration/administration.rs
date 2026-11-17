@@ -13,14 +13,24 @@ use crate::{
     },
 };
 use futures_util::future::BoxFuture;
+#[cfg(target_os = "macos")]
+use kiki_api::integration_admin::Limits;
 use kiki_api::integration_admin::{
-    AdminClient, AdminError, AdminOwner, AdminServer, DomainReply, Endpoint, Identity, Limits,
+    AdminClient, AdminError, AdminOwner, AdminServer, DomainReply, Endpoint, Identity,
     ProjectionOwner, Request,
 };
 use kiki_core::paths::AppPaths;
+#[cfg(target_os = "macos")]
 use nix::libc;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Weak,
+};
+#[cfg(target_os = "macos")]
+use std::time::Duration;
+#[cfg(target_os = "macos")]
 use std::{
     ffi::{CStr, CString},
     fs::{self, File},
@@ -30,11 +40,6 @@ use std::{
         unix::{ffi::OsStrExt, fs::MetadataExt},
     },
     path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Weak,
-    },
-    time::Duration,
 };
 use tokio::{sync::watch, task::JoinHandle};
 use uuid::Uuid;
@@ -42,12 +47,14 @@ use uuid::Uuid;
 const APPLICATION: &str = "configuration_application";
 const OPERATIONS: &str = "operations";
 
+#[cfg(target_os = "macos")]
 fn locator(paths: &AppPaths) -> Result<PathBuf, AdminError> {
     let endpoint = paths.integration_admin_endpoint();
     Endpoint::check_path_length(&endpoint)?;
     Ok(endpoint)
 }
 
+#[cfg(target_os = "macos")]
 pub(super) async fn show_existing(paths: &AppPaths) -> Result<bool, AdminError> {
     let endpoint = locator(paths)?;
     match fs::symlink_metadata(&endpoint) {
@@ -76,6 +83,29 @@ pub(super) async fn show_existing(paths: &AppPaths) -> Result<bool, AdminError> 
     .map_err(|_| AdminError::Timeout)?
 }
 
+#[cfg(windows)]
+pub(super) async fn show_existing(paths: &AppPaths) -> Result<bool, AdminError> {
+    let identity = identity::committed_identity(paths).map_err(|_| AdminError::Security)?;
+    let credential = identity
+        .admin_credential()
+        .map_err(|_| AdminError::Security)?;
+    let endpoint = Endpoint::new(&paths.root)?;
+    let client = match AdminClient::connect(
+        &endpoint,
+        &identity.target_id.to_string(),
+        &credential,
+        vec![],
+    )
+    .await
+    {
+        Ok(client) => client,
+        Err(AdminError::Unavailable) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    client.request("show", json!({})).await?;
+    Ok(true)
+}
+
 pub(super) async fn connect_settings(
     paths: &AppPaths,
     selected: Option<Uuid>,
@@ -89,6 +119,7 @@ pub(super) async fn connect(
     domains: Vec<String>,
 ) -> Result<AdminClient, AdminError> {
     let target = selected.ok_or(AdminError::Security)?;
+    #[cfg(target_os = "macos")]
     let endpoint = locator(paths)?;
     let identity = identity::committed_identity(paths).map_err(|_| AdminError::Security)?;
     if identity.target_id != target {
@@ -97,16 +128,21 @@ pub(super) async fn connect(
     let credential = identity
         .admin_credential()
         .map_err(|_| AdminError::Security)?;
+    #[cfg(target_os = "macos")]
     let endpoint = Endpoint::new(endpoint.parent().ok_or(AdminError::Security)?)?;
+    #[cfg(windows)]
+    let endpoint = Endpoint::new(&paths.root)?;
     AdminClient::connect(&endpoint, &target.to_string(), &credential, domains).await
 }
 
+#[cfg(target_os = "macos")]
 struct EndpointDirectory<'a> {
     path: &'a Path,
     file: File,
     created: bool,
 }
 
+#[cfg(target_os = "macos")]
 impl EndpointDirectory<'_> {
     fn confirm(&self) -> Result<(), AdminError> {
         let observed = Endpoint::open_protected_ancestor(self.path)
@@ -127,11 +163,13 @@ impl EndpointDirectory<'_> {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn directory_name(path: &Path) -> Result<CString, AdminError> {
     CString::new(path.file_name().ok_or(AdminError::Security)?.as_bytes())
         .map_err(|_| AdminError::Security)
 }
 
+#[cfg(target_os = "macos")]
 fn open_directory(parent: &File, name: &CStr) -> io::Result<File> {
     // SAFETY: the parent owns the fd and name is a NUL-terminated basename.
     let fd = unsafe {
@@ -150,12 +188,14 @@ fn open_directory(parent: &File, name: &CStr) -> io::Result<File> {
 
 // Hold the root and each protected child before making a deeper change. The
 // transport separately owns the socket and its bind receipt.
+#[cfg(target_os = "macos")]
 struct EndpointAcquisition<'a> {
     owner: &'a ProductOwner,
     root: EndpointDirectory<'a>,
     directories: Vec<EndpointDirectory<'a>>,
 }
 
+#[cfg(target_os = "macos")]
 impl<'a> EndpointAcquisition<'a> {
     fn new(owner: &'a ProductOwner, endpoint: &'a Path) -> Result<Self, AdminError> {
         let root = endpoint.ancestors().nth(3).ok_or(AdminError::Security)?;
@@ -282,6 +322,7 @@ impl Administration {
         identity: IdentityAdmission,
         show: impl Fn() -> BoxFuture<'static, bool> + Send + Sync + 'static,
     ) -> Result<Self, AdminError> {
+        #[cfg(target_os = "macos")]
         let endpoint = locator(paths)?;
         let IdentityAdmission::Committed(identity) = identity else {
             return Err(AdminError::Security);
@@ -303,9 +344,13 @@ impl Administration {
             object(json!({"operations": [], "availability": "retained"})),
         )?;
 
+        #[cfg(target_os = "macos")]
         let mut acquisition = EndpointAcquisition::new(&owner, &endpoint)?;
+        #[cfg(target_os = "macos")]
         let directory = endpoint.parent().ok_or(AdminError::Security)?;
+        #[cfg(target_os = "macos")]
         let runtime = directory.parent().ok_or(AdminError::Security)?;
+        #[cfg(target_os = "macos")]
         let bound = (|| {
             acquisition.create_directory(runtime)?;
             acquisition.create_directory(directory)?;
@@ -322,6 +367,7 @@ impl Administration {
             )?
             .bind()
         })();
+        #[cfg(target_os = "macos")]
         let bound = match bound {
             Ok(bound) => bound,
             Err(AdminError::CleanupUnconfirmed) => return Err(AdminError::CleanupUnconfirmed),
@@ -330,7 +376,19 @@ impl Administration {
                 return Err(error);
             }
         };
+        #[cfg(target_os = "macos")]
         acquisition.confirm()?;
+        #[cfg(windows)]
+        let bound = AdminServer::new(
+            Endpoint::new(&paths.root)?,
+            identity.target_id.to_string(),
+            identity
+                .admin_credential()
+                .map_err(|_| AdminError::Security)?,
+            owner.clone(),
+            projections.clone(),
+        )?
+        .bind()?;
         log::info!("[administration] protected listener bound");
         let (shutdown, stop) = watch::channel(false);
         let (result, retirement) = watch::channel(None);
@@ -420,6 +478,19 @@ impl Administration {
         !self.owner.retiring.load(Ordering::Acquire)
     }
 
+    #[cfg(windows)]
+    pub(super) fn retire(&self) -> impl std::future::Future<Output = bool> + '_ {
+        self.owner.fence();
+        self.shutdown.send_replace(true);
+        let mut result = self.retirement.clone();
+        async move {
+            result
+                .wait_for(Option::is_some)
+                .await
+                .is_ok_and(|value| *value == Some(true))
+        }
+    }
+    #[cfg(target_os = "macos")]
     pub(super) async fn retire(&self) -> bool {
         self.owner.fence();
         self.shutdown.send_replace(true);
@@ -754,7 +825,7 @@ fn object(value: Value) -> Map<String, Value> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};

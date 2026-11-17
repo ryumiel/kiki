@@ -7,6 +7,7 @@ use tokio::sync::Notify;
 pub(super) struct Lifecycle {
     state: Mutex<State>,
     idle: Notify,
+    #[cfg(test)]
     setup_wait: Mutex<Option<std::sync::mpsc::Sender<()>>>,
 }
 struct State {
@@ -25,6 +26,7 @@ impl Lifecycle {
                 slot: None,
             }),
             idle: Notify::new(),
+            #[cfg(test)]
             setup_wait: Mutex::new(None),
         })
     }
@@ -49,9 +51,11 @@ impl Lifecycle {
         }
         accepted
     }
+    #[cfg(test)]
     pub fn observe_setup_wait(&self, signal: std::sync::mpsc::Sender<()>) {
         *self.setup_wait.lock() = Some(signal);
     }
+    #[cfg(test)]
     pub fn signal_setup_wait(&self) {
         if let Some(signal) = self.setup_wait.lock().take() {
             let _ = signal.send(());

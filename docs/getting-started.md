@@ -447,6 +447,20 @@ can invalidate an otherwise private child directory.
 
 ---
 
+## Windows desktop roles
+
+Build both roles from the repository root with
+`cargo build --locked -p kiki-desktop --no-default-features --bin kiki-frontend --bin kiki-integration`.
+Set an absolute `KIKI_DATA_DIR` to the desired protected root for both roles.
+Before the first Integration launch, run
+`target\debug\kiki-integration.exe --initialize-identity`. For a matching
+pending identity, run `--finish-pending-identity` instead while Integration is
+stopped. Ordinary launch refuses absent or invalid identity. Start Integration
+and Frontend separately, then select the local Integration in Frontend Settings.
+Closing Integration hides its window; use its tray Quit to stop it. Closing
+Frontend retires its own attachments and leaves Integration running. Windows
+native conversation media is not enabled by this workflow.
+
 ## Running the System
 
 Start all three services in separate terminals:

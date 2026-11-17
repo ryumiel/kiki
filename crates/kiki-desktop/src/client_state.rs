@@ -215,7 +215,7 @@ impl DocumentGate {
         Ok(state.epoch)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) async fn verify_frontend_document(
         &self,
         window: &Webview,
@@ -264,7 +264,7 @@ impl DocumentGate {
         );
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn close(&self) {
         self.advance(false, true);
     }
@@ -372,7 +372,7 @@ pub(crate) fn page_load(webview: &Webview, payload: &tauri::webview::PageLoadPay
         url.scheme() == "tauri" && url.host_str() == Some("localhost") && url.port().is_none()
     };
     app.state::<DocumentGate>().advance(dev || protocol, false);
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     crate::frontend_preferences::retire_observation(app);
     #[cfg(not(target_os = "ios"))]
     crate::settings::retire_active_view(app);

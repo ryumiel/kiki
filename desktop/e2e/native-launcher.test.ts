@@ -19,8 +19,13 @@ afterEach(async () => {
       .map((path) => rm(path, { recursive: true, force: true })),
   );
 });
-async function controller() {
-  const directory = await mkdtemp(join(tmpdir(), "kiki-launcher-gate-"));
+async function controller(initializer?: string, invalidRoot = false) {
+  const directory = await mkdtemp(
+    join(
+      process.platform === "win32" ? process.env.APPDATA! : tmpdir(),
+      "kiki-launcher-gate-",
+    ),
+  );
   directories.push(directory);
   const cli = join(directory, "fake-cli.cjs");
   const marker = join(directory, "started.json");
@@ -39,11 +44,22 @@ async function controller() {
   });
   const child = spawn(
     process.execPath,
-    [resolve("e2e/native-launcher.mjs"), cli, config, frontend, directory],
+    [
+      resolve("e2e/native-launcher.mjs"),
+      cli,
+      config,
+      frontend,
+      directory,
+      initializer ??
+        (process.platform === "win32"
+          ? resolve("../target/debug/kiki-desktop.exe")
+          : "/bin/true"),
+    ],
     {
       stdio: ["ignore", "ignore", "pipe", "ipc"],
       env: {
         ...process.env,
+        KIKI_DATA_DIR: invalidRoot ? cli : join(directory, "data"),
         GATE_MARKER: marker,
         FRONTEND_MARKER: frontendMarker,
         KIKI_E2E_FRONTEND_PORT: "32123",
@@ -88,4 +104,30 @@ it("starts exactly once after grant with selected configuration and environment"
   expect(records).toEqual([
     { args: ["dev", "--config", config], port: "32123" },
   ]);
+});
+
+it("refuses the ordinary launch when identity initialization fails", async () => {
+  const missing = join(tmpdir(), `kiki-no-initializer-${Date.now()}`);
+  const { child, exited, marker, frontendMarker } = await controller(missing);
+  child.send({ type: "start-frontend" });
+  await vi.waitFor(() => expect(existsSync(frontendMarker)).toBe(true));
+  child.send({ type: "start-application" });
+  expect(await exited).toBe(1);
+  expect(existsSync(marker)).toBe(false);
+});
+
+it("does not start the app after an initializer exits unsuccessfully", async () => {
+  const initializer =
+    process.platform === "win32"
+      ? resolve("../target/debug/kiki-desktop.exe")
+      : "/bin/false";
+  const { child, exited, marker, frontendMarker } = await controller(
+    initializer,
+    true,
+  );
+  child.send({ type: "start-frontend" });
+  await vi.waitFor(() => expect(existsSync(frontendMarker)).toBe(true));
+  child.send({ type: "start-application" });
+  expect(await exited).toBe(1);
+  expect(existsSync(marker)).toBe(false);
 });

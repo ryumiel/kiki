@@ -1,9 +1,9 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::LazyLock;
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(any(test, target_os = "macos", windows))]
 use std::time::Duration;
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(any(test, target_os = "macos", windows))]
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
 #[derive(Debug, thiserror::Error)]
@@ -59,7 +59,7 @@ impl Default for Limits {
     }
 }
 impl Limits {
-    #[cfg(any(test, target_os = "macos"))]
+    #[cfg(any(test, target_os = "macos", windows))]
     pub(crate) fn request_timeout(&self) -> Duration {
         Duration::from_millis(self.request_timeout_ms)
     }
@@ -89,7 +89,7 @@ pub(crate) fn validate(value: &Value, client: bool) -> Result<(), AdminError> {
 #[derive(Clone)]
 pub struct Request(Value);
 impl Request {
-    #[cfg(any(test, target_os = "macos"))]
+    #[cfg(any(test, target_os = "macos", windows))]
     pub(crate) fn new(value: Value) -> Result<Self, AdminError> {
         validate(&value, true)?;
         Ok(Self(value))
@@ -104,7 +104,7 @@ impl Request {
         is_mutation(self.operation())
     }
 }
-#[cfg(any(target_os = "macos", all(windows, test)))]
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) fn is_scoped_settings_operation(operation: &str) -> bool {
     matches!(
         operation,
@@ -139,7 +139,7 @@ impl DomainReply {
         }
     }
 }
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(any(test, target_os = "macos", windows))]
 pub(crate) async fn read_frame<R: AsyncBufRead + Unpin>(
     reader: &mut R,
     limits: &Limits,
@@ -167,7 +167,7 @@ pub(crate) async fn read_frame<R: AsyncBufRead + Unpin>(
     validate(&value, client)?;
     Ok(value)
 }
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(any(test, target_os = "macos", windows))]
 pub(crate) async fn write_frame<W: AsyncWrite + Unpin>(
     writer: &mut W,
     value: &Value,
@@ -186,7 +186,7 @@ pub(crate) async fn write_frame<W: AsyncWrite + Unpin>(
     Ok(())
 }
 
-#[cfg(any(target_os = "macos", all(windows, test)))]
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) struct Reader {
     frames: tokio::sync::mpsc::Receiver<(
         Result<Value, AdminError>,
@@ -194,7 +194,7 @@ pub(crate) struct Reader {
     )>,
     task: tokio::task::JoinHandle<()>,
 }
-#[cfg(any(target_os = "macos", all(windows, test)))]
+#[cfg(any(target_os = "macos", windows))]
 impl Reader {
     pub(crate) fn start<R: tokio::io::AsyncRead + Send + Unpin + 'static>(
         reader: R,
@@ -252,7 +252,7 @@ impl Reader {
         self.frames.recv().await.ok_or(AdminError::Unavailable)?.0
     }
 }
-#[cfg(any(target_os = "macos", all(windows, test)))]
+#[cfg(any(target_os = "macos", windows))]
 impl Drop for Reader {
     fn drop(&mut self) {
         self.task.abort();

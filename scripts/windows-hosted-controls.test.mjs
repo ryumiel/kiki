@@ -59,6 +59,20 @@ test("unwired Windows smoke source authenticates normal runtime and preserves ow
   assert.doesNotMatch(source, /Remove-Item|Stop-Process|taskkill/i);
 });
 
+test("Windows smoke initializes only desktop Integration aliases before launch", () => {
+  const source = readFileSync(
+    new URL("./windows-release-smoke.ps1", import.meta.url),
+    "utf8",
+  );
+  assert.match(source, /'kiki-desktop\.exe', 'kiki-integration\.exe'/);
+  const initialize = source.indexOf("$initializer.Start(");
+  const launch = source.indexOf("$job.Start($Executable,");
+  assert.ok(initialize >= 0 && initialize < launch);
+  assert.match(source, /\$initializer\.Wait\(\$TimeoutSeconds \* 1000\)/);
+  assert.match(source, /\$initializer\.ExitCode -ne 0/);
+  assert.match(source, /\$initializer\.Stop\(\).*\$initializer\.Dispose\(\)/);
+});
+
 test("Windows smoke leaf has no Release build dependency or ambient child credentials", () => {
   const source = readFileSync(
     new URL("./windows-release-smoke.ps1", import.meta.url),

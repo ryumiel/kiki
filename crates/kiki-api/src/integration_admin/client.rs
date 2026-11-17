@@ -73,7 +73,7 @@ impl AdminClient {
         };
         #[cfg(target_os = "macos")]
         let (reader, mut writer) = stream.into_split();
-        #[cfg(all(windows, test))]
+        #[cfg(windows)]
         let (reader, mut writer) = tokio::io::split(stream);
         let mut reader = BufReader::new(reader);
         write_frame(&mut writer,&json!({"type":"hello","request_id":"hello","protocol":"integration-admin","version":2,"role":"frontend","target_id":target,"credential":credential.value()}),&limits,true).await?;
@@ -82,7 +82,14 @@ impl AdminClient {
             read_frame(&mut reader, &limits, false),
         )
         .await
-        .map_err(|_| AdminError::Timeout)??;
+        .map_err(|_| AdminError::Timeout)?;
+        #[cfg(windows)]
+        let hello = hello.map_err(|error| match error {
+            AdminError::Unavailable => AdminError::InvalidFrame,
+            other => other,
+        })?;
+        #[cfg(not(windows))]
+        let hello = hello?;
         if hello["type"] == "error" {
             return Err(AdminError::Rejected(
                 hello["code"].as_str().unwrap_or("invalid_request").into(),

@@ -849,6 +849,7 @@ export async function startTauriDev(
           JSON.stringify(config),
           join(repoRoot, "desktop/node_modules/vite/bin/vite.js"),
           join(repoRoot, "desktop"),
+          join(repoRoot, "target/debug/kiki-desktop.exe"),
         ],
         {
           cwd: repoRoot,
