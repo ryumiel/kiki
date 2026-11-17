@@ -271,6 +271,57 @@ describe("shared settings hosts", () => {
     expect(f.adapter.acquireTemporary).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps a replacement rejection visible while the old preview is polled", async () => {
+    const f = previewFixture();
+    const acquire = vi.mocked(f.adapter.acquireTemporary);
+    acquire
+      .mockImplementationOnce(async (_session, _action, requestId) => ({
+        lease_id: "preview-lease",
+        acquire_request_id: requestId,
+        admission: "accepted",
+        kind: "vr_preview",
+        remaining_ms: 30000,
+        maximum_remaining_ms: 300000,
+      }))
+      .mockRejectedValueOnce({ code: "invalid_request" });
+    render(<IntegrationSettingsHost adapter={f.adapter} />);
+    const preview = await screen.findByRole("button", { name: "VR preview" });
+    await waitFor(() =>
+      expect((preview as HTMLButtonElement).disabled).toBe(false),
+    );
+    fireEvent.click(preview);
+    const [, action, requestId] = acquire.mock.calls[0];
+    if (action.kind !== "vr_preview") throw new Error("Unexpected lease kind");
+    f.updateStatus({
+      revision: 1,
+      leases: [
+        {
+          lease_id: "preview-lease",
+          acquire_request_id: requestId,
+          kind: "vr_preview",
+          state: "running",
+          outcome: "pending",
+          reason: null,
+          cleanup: "not_started",
+          remaining_ms: 29900,
+          maximum_remaining_ms: 299900,
+          result: { draft_id: action.parameters.draft_id, rendered: true },
+        },
+      ],
+    });
+    await screen.findByText("Preview is open on Integration.");
+    fireEvent.click(preview);
+    const rejection = "Preview request rejected (invalid_request).";
+    await screen.findByText(rejection);
+    const reads = vi.mocked(f.adapter.readTemporary).mock.calls.length;
+    await waitFor(() =>
+      expect(f.adapter.readTemporary).toHaveBeenCalledTimes(reads + 1),
+    );
+    expect(screen.getByText(rejection)).toBeTruthy();
+    expect(screen.getByText("Preview is open on Integration.")).toBeTruthy();
+    expect(f.adapter.releaseTemporary).not.toHaveBeenCalled();
+  });
+
   it("shows cleanup quarantine that develops after the view has reopened", async () => {
     const f = previewFixture();
     const capabilities = {

@@ -252,10 +252,10 @@ export function VrDraftPreview({
           reason === "shutting_down" ||
           reason === "cleanup_unconfirmed")
       ) {
+        setNotice(`Preview request rejected (${reason}).`);
         const fallback = target.previous;
         if (fallback) {
           current.current = fallback;
-          fallback.message = `Preview request rejected (${reason}).`;
           if (target.cancelling) {
             fallback.cancelling = true;
             await release(fallback);
@@ -263,7 +263,6 @@ export function VrDraftPreview({
         } else {
           current.current = null;
           setActive(false);
-          setNotice(`Preview request rejected (${reason}).`);
         }
       } else if (!target.leaseId) {
         target.message =
@@ -324,9 +323,8 @@ export function VrDraftPreview({
           limits, suppression, earcons, border color, or accessibility settings.
         </p>
       )}
-      {(attempt || notice) && (
-        <p role="status">{attempt ? describe(attempt) : notice}</p>
-      )}
+      {notice && <p role="status">{notice}</p>}
+      {attempt && <p role="status">{describe(attempt)}</p>}
     </div>
   );
 }

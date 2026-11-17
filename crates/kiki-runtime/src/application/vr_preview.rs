@@ -6,6 +6,8 @@ use std::process::Command;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
+use kiki_core::configuration_storage::IdentityRoot;
+use kiki_core::paths::AppPaths;
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::JobObjects::{
     CreateJobObjectW, JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
@@ -70,17 +72,24 @@ struct DraftPaths {
     directory: PathBuf,
     config: PathBuf,
     ready: PathBuf,
+    _root: IdentityRoot,
 }
 
 impl DraftPaths {
-    fn create() -> io::Result<Self> {
-        let directory =
-            std::env::temp_dir().join(format!("kiki-vr-preview-{}", uuid::Uuid::new_v4()));
+    fn create(data_root: &Path) -> io::Result<Self> {
+        // The validated Integration root rejects untrusted inheritable writes
+        // and retains Windows namespace handles for the lifetime of the draft.
+        let root = IdentityRoot::inspect(data_root)
+            .map_err(io::Error::other)?
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        let (protected_path, _) = root.observe().map_err(io::Error::other)?;
+        let directory = protected_path.join(format!("kiki-vr-preview-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&directory)?;
         Ok(Self {
             config: directory.join("draft.json"),
             ready: directory.join("displayed"),
             directory,
+            _root: root,
         })
     }
 
@@ -119,7 +128,9 @@ impl Preview {
             ));
         }
 
-        let paths = self.paths.insert(DraftPaths::create()?);
+        let paths = self
+            .paths
+            .insert(DraftPaths::create(&AppPaths::resolve()?.root)?);
         File::create_new(&paths.config)?.write_all(&self.config)?;
 
         let job = self.job.insert(create_job()?);
@@ -297,7 +308,13 @@ mod tests {
 
     #[tokio::test]
     async fn retirement_accepts_an_already_removed_draft_directory() {
-        let paths = DraftPaths::create().expect("create draft directory");
+        let local = std::env::var_os("LOCALAPPDATA").expect("Windows user data path");
+        let root = tempfile::tempdir_in(local).expect("create protected data root");
+        let paths = DraftPaths::create(root.path()).expect("create draft in protected data root");
+        assert_eq!(
+            paths.directory.parent(),
+            Some(root.path().canonicalize().unwrap().as_path())
+        );
         fs::remove_dir(&paths.directory).expect("remove draft directory before retirement");
         let mut preview = Preview {
             draft_id: "draft".into(),
