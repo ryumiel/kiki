@@ -9,6 +9,7 @@ use std::{
 pub(super) enum NativeError {
     Security,
     Io(std::io::Error),
+    Owned(Pipe),
 }
 type Handle = *mut c_void;
 #[link(name = "advapi32")]
@@ -359,6 +360,7 @@ pub(super) fn names() -> Result<(String, String), NativeError> {
 }
 
 /// A uniquely owned first pipe instance. It is never inherited or recycled.
+#[derive(Debug)]
 pub(super) struct Pipe(OwnedHandle);
 impl Pipe {
     pub fn claim(name: &str) -> Result<Self, NativeError> {
@@ -368,6 +370,18 @@ impl Pipe {
         Self::create(name, first, 2)
     }
     fn create(name: &str, first: bool, max_instances: u32) -> Result<Self, NativeError> {
+        Self::create_validated(name, first, max_instances, validate_handle)
+    }
+    #[cfg(test)]
+    pub fn show_failing_validation(name: &str) -> Result<Self, NativeError> {
+        Self::create_validated(name, true, 2, |_| Err(NativeError::Security))
+    }
+    fn create_validated(
+        name: &str,
+        first: bool,
+        max_instances: u32,
+        validate: impl FnOnce(Handle) -> Result<(), NativeError>,
+    ) -> Result<Self, NativeError> {
         let sd = descriptor()?;
         let mut attr = SecurityAttributes {
             length: std::mem::size_of::<SecurityAttributes>() as u32,
@@ -393,7 +407,9 @@ impl Pipe {
         }
         // SAFETY: success transfers ownership of the new native handle immediately.
         let pipe = Self(unsafe { OwnedHandle::from_raw_handle(raw) });
-        validate_handle(pipe.0.as_raw_handle())?;
+        if validate(pipe.0.as_raw_handle()).is_err() {
+            return Err(NativeError::Owned(pipe));
+        }
         Ok(pipe)
     }
     /// Poll connection establishment separately from peer authorization.
@@ -435,7 +451,10 @@ impl Pipe {
     pub fn disconnect(&self) -> Result<(), NativeError> {
         // SAFETY: this object owns the exact server instance to disconnect.
         if unsafe { DisconnectNamedPipe(self.0.as_raw_handle()) } == 0 {
-            return Err(NativeError::Io(std::io::Error::last_os_error()));
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() != Some(233) {
+                return Err(NativeError::Io(error));
+            }
         }
         Ok(())
     }
@@ -639,7 +658,27 @@ mod tests {
         // SAFETY: CreateFile transferred ownership of this unique handle.
         let client = unsafe { OwnedHandle::from_raw_handle(raw_client) };
         assert!(validate_handle(client.as_raw_handle()).is_err());
-        assert!(connect(&name).is_err());
+        drop(client);
+        // SAFETY: retire only the fixture's own server connection.
+        assert_ne!(unsafe { DisconnectNamedPipe(_server.as_raw_handle()) }, 0);
+        drop(_server);
+        // Create a fresh unsafe instance for the adapter's actual open.
+        let raw = unsafe {
+            CreateNamedPipeW(
+                wide.as_ptr(),
+                3 | 0x0008_0000,
+                0x4 | 0x2 | 0x8 | 1,
+                1,
+                4096,
+                4096,
+                0,
+                (&mut attr as *mut SecurityAttributes).cast(),
+            )
+        };
+        assert_ne!(raw as isize, -1);
+        // SAFETY: the newly created handle is uniquely owned.
+        let _fresh_server = unsafe { OwnedHandle::from_raw_handle(raw) };
+        assert!(matches!(connect(&name), Err(NativeError::Security)));
     }
     #[test]
     fn native_client_has_specific_access_and_identification_sqos() {

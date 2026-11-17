@@ -70,6 +70,28 @@ pub(super) struct Reservation {
     lifecycle: Arc<Lifecycle>,
     id: Arc<()>,
 }
+impl Reservation {
+    /// Observe destructively while holding the same lock used to start Show.
+    /// A failed observation removes the pending slot before the lock is released.
+    pub fn observe(&self, check: impl FnOnce() -> bool) -> bool {
+        let mut state = self.lifecycle.state.lock();
+        if !state.live {
+            return false;
+        }
+        if matches!(&state.slot, Some(Slot::Pending(id)) if Arc::ptr_eq(id, &self.id)) {
+            if !check() {
+                state.slot = None;
+                return false;
+            }
+            true
+        } else if matches!(state.slot, Some(Slot::Running)) {
+            check()
+        } else {
+            // A completed callback clears its slot before publishing its reply.
+            true
+        }
+    }
+}
 impl Drop for Reservation {
     fn drop(&mut self) {
         let mut state = self.lifecycle.state.lock();
@@ -149,6 +171,18 @@ mod tests {
                 connected.store(false, Ordering::SeqCst);
             }
             request.run(|| panic!("invalid request ran"));
+        }
+    }
+    #[test]
+    fn destructive_worker_observation_cannot_be_masked_by_later_empty_read() {
+        for _record in [Vec::new(), vec![7]] {
+            let lifecycle = Lifecycle::new();
+            let (reservation, request, _reply) = lifecycle
+                .reserve(Instant::now() + Duration::from_secs(1), Arc::new(|| true))
+                .unwrap();
+            // The worker consumed an extra message; a later observation would be empty.
+            assert!(!reservation.observe(|| false));
+            request.run(|| panic!("worker-detected extra record was masked"));
         }
     }
     #[tokio::test]
