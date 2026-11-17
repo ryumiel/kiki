@@ -176,7 +176,9 @@ pub(super) fn descriptor() -> Result<Local, AdminError> {
     }
     // SAFETY: len was measured within the live native allocation.
     let sid = unsafe { std::slice::from_raw_parts(text.0.cast::<u16>(), len) };
-    let mut sddl: Vec<u16> = "D:P(A;;GA;;;".encode_utf16().collect();
+    let mut sddl: Vec<u16> = "O:".encode_utf16().collect();
+    sddl.extend_from_slice(sid);
+    sddl.extend("D:P(A;;GA;;;".encode_utf16());
     sddl.extend_from_slice(sid);
     sddl.extend(")".encode_utf16());
     sddl.push(0);

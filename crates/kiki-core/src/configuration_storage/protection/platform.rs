@@ -25,6 +25,8 @@ unsafe extern "system" {
         sacl: *mut Handle,
         descriptor: *mut Handle,
     ) -> u32;
+    fn InitializeSecurityDescriptor(descriptor: Handle, revision: u32) -> i32;
+    fn SetSecurityDescriptorOwner(descriptor: Handle, owner: Handle, defaulted: i32) -> i32;
     fn IsValidAcl(acl: Handle) -> i32;
     fn GetAclInformation(acl: Handle, information: Handle, length: u32, class: u32) -> i32;
     fn GetAce(acl: Handle, index: u32, ace: *mut Handle) -> i32;
@@ -55,6 +57,34 @@ unsafe extern "system" {
 unsafe extern "system" {
     fn GetCurrentProcess() -> Handle;
     fn LocalFree(memory: Handle) -> Handle;
+}
+
+#[repr(C)]
+struct SecurityAttributes {
+    length: u32,
+    descriptor: Handle,
+    inherit: i32,
+}
+
+// The descriptor deliberately has no DACL: Windows applies the normal
+// inherited or token-default DACL while assigning the exact current user owner.
+pub(super) fn with_user_owner<T>(f: impl FnOnce(*mut c_void) -> T) -> Result<T, StorageError> {
+    let user = Sid::current()?;
+    let mut descriptor = [0usize; 5];
+    let raw = descriptor.as_mut_ptr().cast();
+    // SAFETY: the aligned buffer fits an absolute SECURITY_DESCRIPTOR; the SID
+    // and descriptor remain live throughout the creation callback.
+    if unsafe { InitializeSecurityDescriptor(raw, 1) } == 0
+        || unsafe { SetSecurityDescriptorOwner(raw, user.pointer(), 0) } == 0
+    {
+        return Err(StorageError::UnsafePath);
+    }
+    let mut attributes = SecurityAttributes {
+        length: std::mem::size_of::<SecurityAttributes>() as u32,
+        descriptor: raw,
+        inherit: 0,
+    };
+    Ok(f((&mut attributes as *mut SecurityAttributes).cast()))
 }
 
 struct Local(Handle);

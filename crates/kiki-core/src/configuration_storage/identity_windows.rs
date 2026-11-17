@@ -8,7 +8,11 @@ use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
     mem::{size_of, MaybeUninit},
-    os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
+    os::windows::{
+        ffi::OsStrExt,
+        fs::OpenOptionsExt,
+        io::{AsRawHandle, FromRawHandle},
+    },
     path::{Component, Path, PathBuf, Prefix},
     sync::{Arc, Mutex},
 };
@@ -30,7 +34,84 @@ const SHARE_WRITE: u32 = 2;
 const SHARE_DELETE: u32 = 4;
 const GENERIC_READ: u32 = 0x8000_0000;
 const GENERIC_WRITE: u32 = 0x4000_0000;
+const CREATE_NEW: u32 = 1;
+const OPEN_ALWAYS: u32 = 4;
 const STAGE: &str = ".integration-identity.stage";
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn CreateDirectoryW(path: *const u16, attributes: *mut std::ffi::c_void) -> i32;
+    fn CreateFileW(
+        path: *const u16,
+        access: u32,
+        share: u32,
+        attributes: *mut std::ffi::c_void,
+        disposition: u32,
+        flags: u32,
+        template: *mut std::ffi::c_void,
+    ) -> *mut std::ffi::c_void;
+}
+
+fn native_name(path: &Path) -> Vec<u16> {
+    let mut name = Vec::new();
+    if matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
+    {
+        name.extend(r"\\?\".encode_utf16());
+        name.extend(path.as_os_str().encode_wide().map(|unit| {
+            if unit == b'/' as u16 {
+                b'\\' as u16
+            } else {
+                unit
+            }
+        }));
+    } else {
+        name.extend(path.as_os_str().encode_wide());
+    }
+    name.push(0);
+    name
+}
+
+fn create_owned_dir(path: &Path) -> Result<(), StorageError> {
+    let name = native_name(path);
+    protection::with_user_owner(|attributes| {
+        // SAFETY: the path and security attributes remain valid through creation.
+        if unsafe { CreateDirectoryW(name.as_ptr(), attributes) } == 0 {
+            Err(StorageError::Io(io::Error::last_os_error()))
+        } else {
+            Ok(())
+        }
+    })?
+}
+
+fn open_owned(
+    path: &Path,
+    access: u32,
+    share: u32,
+    disposition: u32,
+    flags: u32,
+) -> Result<File, StorageError> {
+    let name = native_name(path);
+    protection::with_user_owner(|attributes| {
+        // SAFETY: the path and security attributes remain valid through creation.
+        let raw = unsafe {
+            CreateFileW(
+                name.as_ptr(),
+                access,
+                share,
+                attributes,
+                disposition,
+                flags | 0x80, // FILE_ATTRIBUTE_NORMAL, as used by OpenOptions.
+                std::ptr::null_mut(),
+            )
+        };
+        if raw as isize == -1 {
+            Err(StorageError::Io(io::Error::last_os_error()))
+        } else {
+            // SAFETY: CreateFileW returned a unique owned handle.
+            Ok(unsafe { File::from_raw_handle(raw) })
+        }
+    })?
+}
 
 fn unsafe_path() -> StorageError {
     StorageError::UnsafePath
@@ -144,31 +225,38 @@ fn validate_file(file: &File, path: &Path) -> Result<(), StorageError> {
 }
 
 fn stage_open(path: &Path, create: bool) -> Result<Option<File>, StorageError> {
-    let mut options = OpenOptions::new();
-    options
+    if create {
+        return open_owned(
+            path,
+            GENERIC_READ | GENERIC_WRITE | DELETE.0,
+            SHARE_READ | SHARE_WRITE | SHARE_DELETE,
+            CREATE_NEW,
+            FILE_FLAG_OPEN_REPARSE_POINT.0 | FILE_FLAG_WRITE_THROUGH.0,
+        )
+        .map(Some);
+    }
+    match OpenOptions::new()
         .read(true)
         .write(true)
         .access_mode(GENERIC_READ | GENERIC_WRITE | DELETE.0)
         .share_mode(SHARE_READ | SHARE_WRITE | SHARE_DELETE)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0 | FILE_FLAG_WRITE_THROUGH.0)
-        .create_new(create);
-    match options.open(path) {
+        .open(path)
+    {
         Ok(file) => Ok(Some(file)),
-        Err(e) if !create && e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(StorageError::Io(e)),
     }
 }
 
 fn migration_stage_open(path: &Path) -> Result<File, StorageError> {
-    OpenOptions::new()
-        .read(true)
-        .write(true)
-        .access_mode(GENERIC_READ | GENERIC_WRITE | DELETE.0)
-        .share_mode(SHARE_READ)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0 | FILE_FLAG_WRITE_THROUGH.0)
-        .create_new(true)
-        .open(path)
-        .map_err(StorageError::Io)
+    open_owned(
+        path,
+        GENERIC_READ | GENERIC_WRITE | DELETE.0,
+        SHARE_READ,
+        CREATE_NEW,
+        FILE_FLAG_OPEN_REPARSE_POINT.0 | FILE_FLAG_WRITE_THROUGH.0,
+    )
 }
 
 fn remove_stage(file: File, path: &Path) -> Result<(), StorageError> {
@@ -309,7 +397,7 @@ impl WindowsIdentityRoot {
                 None if !create => return Ok(None),
                 None if !matches!(component, Component::Normal(_)) => return Err(unsafe_path()),
                 None => {
-                    std::fs::create_dir(&path).map_err(StorageError::Io)?;
+                    create_owned_dir(&path)?;
                     protection::validate_identity_component(&path, true)?;
                     created_parents.push(handles.len().checked_sub(1).ok_or_else(unsafe_path)?);
                     open(&path, true)?.ok_or_else(unsafe_path)?
@@ -360,15 +448,14 @@ impl WindowsIdentityRoot {
     pub(super) fn acquire_writer(&self) -> Result<ExclusiveConfigurationRoot, StorageError> {
         self.verify()?;
         let path = self.path.join(".configuration.lock");
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .share_mode(SHARE_READ | SHARE_WRITE)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
-            .open(&path)
-            .map_err(StorageError::Io)?;
+        // OPEN_ALWAYS ignores the supplied descriptor when the lock already exists.
+        let lock = open_owned(
+            &path,
+            GENERIC_READ | GENERIC_WRITE,
+            SHARE_READ | SHARE_WRITE,
+            OPEN_ALWAYS,
+            FILE_FLAG_OPEN_REPARSE_POINT.0,
+        )?;
         self.verify_lock(&lock)?;
         let writer = ExclusiveConfigurationRoot::from_lock(self.canonical.clone(), lock)?;
         self.verify_custody(&writer)?;
@@ -424,7 +511,7 @@ impl WindowsIdentityRoot {
             return Ok(None);
         }
         self.verify()?;
-        std::fs::create_dir(&path).map_err(StorageError::Io)?;
+        create_owned_dir(&path)?;
         let file = open(&path, true)?.ok_or_else(unsafe_path)?;
         protection::validate_identity_component(&path, true)?;
         let file = Arc::new(file);
@@ -1163,13 +1250,26 @@ mod tests {
             .is_err());
     }
 
+    fn write_owned(path: &Path, bytes: &[u8]) {
+        let mut file = open_owned(
+            path,
+            GENERIC_WRITE,
+            SHARE_READ | SHARE_WRITE | SHARE_DELETE,
+            CREATE_NEW,
+            0,
+        )
+        .unwrap();
+        file.write_all(bytes).unwrap();
+    }
+
     #[test]
     fn migration_retains_and_replaces_guarded_settings() {
         use super::super::RecoveryResource;
         let temp = scratch();
         let path = temp.path().join("Kiki");
-        std::fs::create_dir_all(path.join("config")).unwrap();
-        std::fs::write(path.join("config/settings.json"), b"old").unwrap();
+        create_owned_dir(&path).unwrap();
+        create_owned_dir(&path.join("config")).unwrap();
+        write_owned(&path.join("config/settings.json"), b"old");
         let (root, writer) = super::super::IdentityRoot::acquire(&path).unwrap();
         writer
             .retain_legacy(RecoveryResource::Settings, b"old")
@@ -1211,8 +1311,10 @@ mod tests {
         use super::super::RecoveryResource;
         let temp = scratch();
         let path = temp.path().join("Kiki");
-        std::fs::create_dir_all(path.join("aircraft/F-14")).unwrap();
-        std::fs::write(path.join("aircraft/F-14/ptt-bindings.json"), b"old").unwrap();
+        create_owned_dir(&path).unwrap();
+        create_owned_dir(&path.join("aircraft")).unwrap();
+        create_owned_dir(&path.join("aircraft/F-14")).unwrap();
+        write_owned(&path.join("aircraft/F-14/ptt-bindings.json"), b"old");
         let (_root, writer) = super::super::IdentityRoot::acquire(&path).unwrap();
         writer
             .retain_legacy(RecoveryResource::Aircraft("F-14"), b"old")
@@ -1230,10 +1332,11 @@ mod tests {
         for point in [1, 2, 3, 4, 5] {
             let temp = scratch();
             let path = temp.path().join("Kiki");
-            std::fs::create_dir_all(path.join("config")).unwrap();
+            create_owned_dir(&path).unwrap();
+            create_owned_dir(&path.join("config")).unwrap();
             let authority = path.join("config/settings.json");
             let recovery = path.join("config/settings.legacy-recovery.json");
-            std::fs::write(&authority, b"old").unwrap();
+            write_owned(&authority, b"old");
             let (root, writer) = super::super::IdentityRoot::acquire(&path).unwrap();
             if point >= 3 {
                 writer
@@ -1302,11 +1405,12 @@ mod tests {
         use super::super::RecoveryResource;
         let temp = scratch();
         let path = temp.path().join("Kiki");
-        std::fs::create_dir_all(path.join("config")).unwrap();
+        create_owned_dir(&path).unwrap();
+        create_owned_dir(&path.join("config")).unwrap();
         let authority = path.join("config/settings.json");
         let recovery = path.join("config/settings.legacy-recovery.json");
-        std::fs::write(&authority, b"old").unwrap();
-        std::fs::write(&recovery, b"rival").unwrap();
+        write_owned(&authority, b"old");
+        write_owned(&recovery, b"rival");
         let (_root, writer) = super::super::IdentityRoot::acquire(&path).unwrap();
         assert!(writer
             .retain_legacy(RecoveryResource::Settings, b"old")
@@ -1324,7 +1428,7 @@ mod tests {
             .retain_legacy(RecoveryResource::Settings, b"old")
             .is_err());
         std::fs::remove_file(&recovery).unwrap();
-        std::fs::write(&recovery, b"old").unwrap();
+        write_owned(&recovery, b"old");
         std::fs::remove_file(&authority).unwrap();
         assert!(writer
             .retain_legacy(RecoveryResource::Settings, b"old")
@@ -1336,9 +1440,10 @@ mod tests {
     fn migration_handles_deny_concurrent_writes() {
         let temp = scratch();
         let path = temp.path().join("Kiki");
-        std::fs::create_dir_all(path.join("config")).unwrap();
+        create_owned_dir(&path).unwrap();
+        create_owned_dir(&path.join("config")).unwrap();
         let authority = path.join("config/settings.json");
-        std::fs::write(&authority, b"old").unwrap();
+        write_owned(&authority, b"old");
         let (root, writer) = super::super::IdentityRoot::acquire(&path).unwrap();
         let recovery = Path::new("config/settings.legacy-recovery.json");
         root.0
@@ -1363,8 +1468,9 @@ mod tests {
     fn migration_no_replace_race_preserves_conflicting_evidence() {
         let temp = scratch();
         let path = temp.path().join("Kiki");
-        std::fs::create_dir_all(path.join("config")).unwrap();
-        std::fs::write(path.join("config/settings.json"), b"old").unwrap();
+        create_owned_dir(&path).unwrap();
+        create_owned_dir(&path.join("config")).unwrap();
+        write_owned(&path.join("config/settings.json"), b"old");
         let (root, writer) = super::super::IdentityRoot::acquire(&path).unwrap();
         let relative = Path::new("config/settings.legacy-recovery.json");
         let recovery = path.join(relative);
@@ -1387,7 +1493,7 @@ mod tests {
         let temp = scratch();
         let path = temp.path().join("Kiki");
         let (root, writer) = super::super::IdentityRoot::acquire(&path).unwrap();
-        std::fs::create_dir(path.join("config")).unwrap();
+        create_owned_dir(&path.join("config")).unwrap();
         assert!(root
             .publish(&writer, IdentityRecord::Marker, b"bad")
             .is_err());

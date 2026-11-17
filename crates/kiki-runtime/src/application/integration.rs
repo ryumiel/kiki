@@ -242,9 +242,118 @@ pub(super) fn validate_resources(
 }
 
 #[cfg(all(test, windows))]
-mod windows_tests {
+pub(crate) mod windows_tests {
     use super::*;
     use kiki_core::paths::AppMode;
+
+    // Create legacy fixtures with the same owner required of guarded objects.
+    pub(crate) mod fixture {
+        use std::{
+            ffi::c_void,
+            fs::File,
+            io::Write,
+            os::windows::{
+                ffi::OsStrExt,
+                io::{FromRawHandle, OwnedHandle},
+            },
+            path::Path,
+            ptr,
+        };
+        type Handle = *mut c_void;
+        #[repr(C)]
+        struct Attributes {
+            length: u32,
+            descriptor: Handle,
+            inherit: i32,
+        }
+        #[link(name = "advapi32")]
+        unsafe extern "system" {
+            fn OpenProcessToken(process: Handle, access: u32, token: *mut Handle) -> i32;
+            fn GetTokenInformation(
+                token: Handle,
+                class: u32,
+                output: Handle,
+                length: u32,
+                needed: *mut u32,
+            ) -> i32;
+            fn InitializeSecurityDescriptor(sd: Handle, revision: u32) -> i32;
+            fn SetSecurityDescriptorOwner(sd: Handle, owner: Handle, defaulted: i32) -> i32;
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> Handle;
+            fn CreateDirectoryW(path: *const u16, attributes: *mut Attributes) -> i32;
+            fn CreateFileW(
+                path: *const u16,
+                access: u32,
+                share: u32,
+                attributes: Handle,
+                disposition: u32,
+                flags: u32,
+                template: Handle,
+            ) -> Handle;
+        }
+        fn create(path: &Path, bytes: Option<&[u8]>) {
+            use std::os::windows::io::AsRawHandle;
+            let mut token = ptr::null_mut();
+            // SAFETY: all native output buffers are kept alive throughout creation.
+            unsafe {
+                assert_ne!(OpenProcessToken(GetCurrentProcess(), 8, &mut token), 0);
+                let token = OwnedHandle::from_raw_handle(token);
+                let mut size = 0;
+                GetTokenInformation(token.as_raw_handle(), 1, ptr::null_mut(), 0, &mut size);
+                assert!(size > 0);
+                let mut buffer = vec![0u64; (size as usize).div_ceil(8)];
+                assert_ne!(
+                    GetTokenInformation(
+                        token.as_raw_handle(),
+                        1,
+                        buffer.as_mut_ptr().cast(),
+                        size,
+                        &mut size
+                    ),
+                    0
+                );
+                let sid = ptr::read(buffer.as_ptr().cast::<Handle>());
+                let mut sd = [0usize; 5];
+                let descriptor = sd.as_mut_ptr().cast();
+                assert_ne!(InitializeSecurityDescriptor(descriptor, 1), 0);
+                assert_ne!(SetSecurityDescriptorOwner(descriptor, sid, 0), 0);
+                let mut attr = Attributes {
+                    length: std::mem::size_of::<Attributes>() as u32,
+                    descriptor,
+                    inherit: 0,
+                };
+                let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+                if let Some(bytes) = bytes {
+                    let raw = CreateFileW(
+                        name.as_ptr(),
+                        0x4000_0000,
+                        7,
+                        (&mut attr as *mut Attributes).cast(),
+                        1,
+                        0,
+                        ptr::null_mut(),
+                    );
+                    assert_ne!(raw as isize, -1, "{:?}", std::io::Error::last_os_error());
+                    File::from_raw_handle(raw).write_all(bytes).unwrap();
+                } else {
+                    assert_ne!(
+                        CreateDirectoryW(name.as_ptr(), &mut attr),
+                        0,
+                        "{:?}",
+                        std::io::Error::last_os_error()
+                    );
+                }
+            }
+        }
+        pub(crate) fn dir(path: &Path) {
+            create(path, None);
+        }
+        pub(crate) fn write(path: &Path, bytes: &[u8]) {
+            create(path, Some(bytes));
+        }
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn unconfirmed_migration_with_failed_readback_refuses_startup() {
@@ -262,20 +371,21 @@ mod windows_tests {
                 mode: AppMode::Custom(root.clone()),
                 root: root.clone(),
             };
-            std::fs::create_dir_all(&paths.config).unwrap();
+            fixture::dir(&root);
+            fixture::dir(&paths.config);
             let original = br#"{ "version":2,"audio":{"input_volume":0.6,"output_volume":0.8,"agent_volume":0.7},"ptt":{"enabled":true,"bindings":{"Radio1":{"device_name":"stick","button_code":4,"display_name":"trigger"}}},"dcs":{"auto_detect":false},"services":{"auto_start":false,"start_on_boot":true} }"#;
-            std::fs::write(paths.config.join("settings.json"), original).unwrap();
+            fixture::write(&paths.config.join("settings.json"), original);
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let control = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            std::fs::write(
-                paths.env_file(),
+            fixture::write(
+                &paths.env_file(),
                 format!(
                     "CORE_HTTP_PORT={}\nCORE_WS_PORT={}\n",
                     listener.local_addr().unwrap().port(),
                     control.local_addr().unwrap().port()
-                ),
-            )
-            .unwrap();
+                )
+                .as_bytes(),
+            );
             drop(control);
             identity::run_stopped_identity_action(
                 &paths,
@@ -401,14 +511,15 @@ mod windows_tests {
             mode: AppMode::Custom(root.clone()),
             root: root.clone(),
         };
-        std::fs::create_dir_all(&paths.config).unwrap();
+        fixture::dir(&root);
+        fixture::dir(&paths.config);
         let settings = serde_json::to_vec(&crate::settings::Settings {
             version: 3,
             ..Default::default()
         })
         .unwrap();
         let path = paths.settings_file();
-        std::fs::write(&path, &settings).unwrap();
+        fixture::write(&path, &settings);
         identity::run_stopped_identity_action(&paths, identity::IdentityAction::InitializeLegacy)
             .unwrap();
         let IntegrationAdmission::Primary(host) =

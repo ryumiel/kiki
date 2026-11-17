@@ -2042,9 +2042,13 @@ mod tests {
         }
         let temp = tempfile::tempdir_in(std::env::var_os("APPDATA").unwrap()).unwrap();
         let paths = windows_paths(temp.path().join("Kiki"));
-        std::fs::create_dir_all(&paths.config).unwrap();
+        crate::application::integration::windows_tests::fixture::dir(&paths.root);
+        crate::application::integration::windows_tests::fixture::dir(&paths.config);
         let original = serde_json::to_vec(&legacy_fixture()).unwrap();
-        std::fs::write(paths.config.join("settings.json"), &original).unwrap();
+        crate::application::integration::windows_tests::fixture::write(
+            &paths.config.join("settings.json"),
+            &original,
+        );
         crate::application::identity::run_stopped_identity_action(
             &paths,
             crate::application::identity::IdentityAction::InitializeLegacy,
@@ -2099,13 +2103,14 @@ mod tests {
         for authority in [None, Some(b"{broken".as_slice())] {
             let temp = tempfile::tempdir_in(std::env::var_os("APPDATA").unwrap()).unwrap();
             let paths = windows_paths(temp.path().join("Kiki"));
-            std::fs::create_dir_all(&paths.config).unwrap();
+            crate::application::integration::windows_tests::fixture::dir(&paths.root);
+            crate::application::integration::windows_tests::fixture::dir(&paths.config);
             let original = serde_json::to_vec(&legacy_fixture()).unwrap();
             let recovery = paths.config.join("settings.legacy-recovery.json");
             let current = paths.config.join("settings.json");
-            std::fs::write(&recovery, &original).unwrap();
+            crate::application::integration::windows_tests::fixture::write(&recovery, &original);
             if let Some(bytes) = authority {
-                std::fs::write(&current, bytes).unwrap();
+                crate::application::integration::windows_tests::fixture::write(&current, bytes);
             }
             crate::application::identity::run_stopped_identity_action(
                 &paths,
@@ -2145,8 +2150,10 @@ mod tests {
             mode: AppMode::Custom(root.clone()),
             root: root.clone(),
         };
-        std::fs::create_dir_all(root.join("config")).unwrap();
-        std::fs::create_dir_all(root.join("aircraft/F-14")).unwrap();
+        crate::application::integration::windows_tests::fixture::dir(&root);
+        crate::application::integration::windows_tests::fixture::dir(&root.join("config"));
+        crate::application::integration::windows_tests::fixture::dir(&root.join("aircraft"));
+        crate::application::integration::windows_tests::fixture::dir(&root.join("aircraft/F-14"));
         let old = br#"{ "version":2,"audio":{"input_volume":0.6,"output_volume":0.8,"agent_volume":0.7},"ptt":{"enabled":true,"bindings":{"Radio1":{"device_name":"stick","button_code":4,"display_name":"trigger"}}},"dcs":{"auto_detect":false},"services":{"auto_start":false,"start_on_boot":true} }"#;
         let aircraft =
             br#"{"TX1":{"device_name":"stick","button_code":1,"display_name":"trigger"}}"#;
@@ -2156,10 +2163,19 @@ mod tests {
         )
         .unwrap();
         let (owner, _) = ConfigurationOwner::open_integration(&paths).unwrap();
-        std::fs::write(root.join("config/settings.json"), old).unwrap();
-        std::fs::write(root.join("aircraft/F-14/ptt-bindings.json"), aircraft).unwrap();
+        crate::application::integration::windows_tests::fixture::write(
+            &root.join("config/settings.json"),
+            old,
+        );
+        crate::application::integration::windows_tests::fixture::write(
+            &root.join("aircraft/F-14/ptt-bindings.json"),
+            aircraft,
+        );
         let environment = b"CORE_HTTP_PORT=7201\nCORE_WS_PORT=7202\n";
-        std::fs::write(root.join("config/.env"), environment).unwrap();
+        crate::application::integration::windows_tests::fixture::write(
+            &root.join("config/.env"),
+            environment,
+        );
         let stale = owner
             .read(ConfigurationResource::AircraftBindings {
                 resource_key: "F-14".into(),

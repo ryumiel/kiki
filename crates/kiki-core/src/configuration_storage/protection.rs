@@ -79,6 +79,13 @@ pub(super) fn validate_identity_component(path: &Path, owned: bool) -> Result<()
 }
 
 #[cfg(windows)]
+pub(super) fn with_user_owner<T>(
+    f: impl FnOnce(*mut std::ffi::c_void) -> T,
+) -> Result<T, StorageError> {
+    platform::with_user_owner(f)
+}
+
+#[cfg(windows)]
 pub(super) fn validate_identity_owner(path: &Path) -> Result<(), StorageError> {
     platform::validate_identity_owner(path)
 }
