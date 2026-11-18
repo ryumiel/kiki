@@ -80,6 +80,11 @@ impl SampleFeed {
             && !self.callback_gone.load(Ordering::Acquire)
     }
 
+    /// A later device failure cannot replace a callback-confirmed success.
+    pub fn live_or_drained(&self, owner: Owner) -> bool {
+        self.live() || self.outcome(owner) == Some(true)
+    }
+
     pub fn begin(&self) -> Result<Owner, SettingsSessionCode> {
         let mut writer = self.writer.lock();
         if !self.live() {
@@ -254,6 +259,29 @@ mod tests {
             .collect();
         callback.finish();
         samples
+    }
+
+    #[test]
+    fn native_failure_preserves_success_only_after_the_drain_boundary() {
+        for acknowledged in [false, true] {
+            let (feed, mut callback) = SampleFeed::new(48_000, 8);
+            let owner = feed.begin().unwrap();
+            feed.write(owner, &[0.2]).unwrap();
+            feed.finish(owner).unwrap();
+            assert_eq!(consume(&mut callback, 2), vec![0.2]);
+            // The worker can read pending, then resume after this boundary.
+            assert_eq!(feed.outcome(owner), None);
+            if acknowledged {
+                callback.begin();
+                assert_eq!(feed.outcome(owner), Some(true));
+            }
+            // The worker has not observed the callback result yet.
+            feed.fail();
+            assert!(!feed.live());
+            assert_eq!(feed.live_or_drained(owner), acknowledged);
+            callback.begin();
+            assert_eq!(feed.outcome(owner), Some(acknowledged));
+        }
     }
 
     #[test]

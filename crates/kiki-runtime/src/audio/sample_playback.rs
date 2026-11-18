@@ -274,7 +274,7 @@ fn run(
             // Startup may be waiting on a stalled native callback. Observe
             // revocation here so the retained start can reach cleanup too.
             activation.activate(|| ())?;
-            if cancel.load(Ordering::Acquire) || !feed.live() {
+            if cancel.load(Ordering::Acquire) || !feed.live_or_drained(owner) {
                 return Err(SettingsSessionCode::Unavailable);
             }
             if !running && feed.started(owner) {
@@ -304,7 +304,6 @@ fn run(
             match feed.outcome(owner) {
                 Some(true) => return Ok(()),
                 Some(false) => return Err(SettingsSessionCode::Unavailable),
-                None if !feed.live() => return Err(SettingsSessionCode::Unavailable),
                 None => thread::sleep(POLL),
             }
         }
