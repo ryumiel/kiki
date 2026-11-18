@@ -469,6 +469,19 @@ impl TemporaryActivation {
     }
 }
 
+/// In-process native-adapter tests use the real fence without opening storage
+/// or an administration endpoint. Production creation and revocation stay private.
+#[cfg(test)]
+pub(crate) fn temporary_activation_fixture(
+    span: Duration,
+) -> (TemporaryActivation, impl FnOnce() + Send) {
+    let activation = TemporaryActivation::new(watch::channel(Some(Instant::now() + span)).0);
+    let revocation = activation.clone();
+    (activation, move || {
+        let _ = revocation.close();
+    })
+}
+
 /// Preparation allocates only an isolated cleanup handle. The handle must
 /// remain sufficient to stop the operation if start is cancelled mid-poll.
 pub trait TemporaryDevice: Send {
@@ -1844,9 +1857,7 @@ mod lease_tests {
     fn activation_and_revocation_serialize_both_orders_on_blocking_workers() {
         use std::sync::mpsc;
 
-        let gate = TemporaryActivation::new(
-            watch::channel(Some(Instant::now() + Duration::from_secs(10))).0,
-        );
+        let (gate, revoke) = temporary_activation_fixture(Duration::from_secs(10));
         let (entered, observed) = mpsc::sync_channel(1);
         let (release, proceed) = mpsc::sync_channel(1);
         std::thread::scope(|scope| {
@@ -1859,10 +1870,9 @@ mod lease_tests {
             });
             observed.recv_timeout(Duration::from_secs(5)).unwrap();
             let (closing, attempted) = mpsc::sync_channel(1);
-            let revocation_gate = gate.clone();
             let revocation = scope.spawn(move || {
                 closing.send(()).unwrap();
-                let _ = revocation_gate.close();
+                revoke();
             });
             attempted.recv_timeout(Duration::from_secs(5)).unwrap();
             // The activation already owns admission; revocation cannot return
