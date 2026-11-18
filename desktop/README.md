@@ -13,6 +13,35 @@ Lightweight VR-ready native desktop application for Kiki. It handles audio captu
 - Shared runtime services for desktop and headless live under `crates/kiki-runtime/`.
 - Desktop-to-Rio audio transport is documented in [docs/ipc/desktop-rio-audio.md](../docs/ipc/desktop-rio-audio.md).
 
+## Integration audio devices on Windows
+
+Open Settings in either desktop role and find **Integration audio devices**.
+In Frontend, first select the local Integration. The input and output lists
+show the Integration's current devices, default and availability. Use
+**Refresh audio devices** after changing Windows audio devices. See
+[Integration administration](../docs/ipc/integration-admin.md#temporary-resources-and-lifecycle)
+for selection and admission behavior.
+
+Under **Temporary settings actions**, select an available **Test microphone**
+and choose **Start microphone test**. Both settings roles show the selected
+Integration input's RMS/peak level and private operation/cleanup status. Use
+**Stop microphone test** to end it; closing or hiding Settings also retires the
+session. Refresh the microphone inputs after hotplug or a stale selection, then
+select explicitly again. A flight-owned input reports in use and is not stopped
+by the test. The test measures levels without recording or speech recognition.
+
+The ignored native test
+`audio::discovery::tests::windows_native_retained_selections_reject_hotplug_without_retargeting`
+checks retained output selections across physical removal and reconnection.
+Set `KIKI_AUDIO_TEST_OUTPUT` to the exact Windows label and
+`KIKI_AUDIO_TEST_SIGNALS` to a fresh absolute directory. Run the test with
+`cargo test --locked -p kiki-runtime --lib windows_native_retained_selections -- --ignored --nocapture`.
+After the test creates `ready`, disconnect that device and create `unplugged`
+in the signal directory. After `removed-verified`, reconnect it and create
+`reconnected`. The test checks unavailable and stale results before refreshed
+selection, then confirms the restored exact endpoint. The operator wait is
+bounded to five minutes per signal.
+
 ## iOS client
 
 The same React/Ionic client view and Rust worker run in the iOS 26+ Tauri app.
@@ -70,6 +99,14 @@ conversation/history and diagnostics use a passive attachment, and Retry
 opens a fresh attachment after a disconnect. See the
 [feature map](../docs/arch/ui-observability.md#frontend-dcs-feature-map)
 for displayed data and history coverage.
+
+On Windows, standalone Integration and embedded Frontend settings render the
+[same settings module](src/components/settings/SettingsModule.tsx). The
+Frontend uses the selected Integration's settings session. See
+[Windows desktop roles](../docs/getting-started.md#windows-desktop-roles) for
+the two native entrypoints and
+[configuration recovery](../docs/specs/application-roles-and-lifecycle.md#app-03--safe-defaults-and-recoverability)
+for save and application outcomes.
 
 Client mode uses Ionic React for a bounded conversation screen. Start/End and
 hold-to-talk remain below the independently scrolling transcript; mode, session
@@ -189,6 +226,19 @@ See [temporary settings behavior](../docs/specs/application-roles-and-lifecycle.
 for cancellation and resource status. See [APP-02](../docs/specs/application-roles-and-lifecycle.md#app-02--one-configuration-authority)
 for writer/storage behavior and downgrade limits.
 
+Windows Integration and Frontend Settings provide **Sample playback** through
+the same scoped adapter. Choose an Integration output and a bundled sample,
+then **Play sample**. Admission displays starting; scoped status supplies native
+running, mixer-confirmed result and independent cleanup. **Cancel sample** stops
+only that contribution. Hardware audio already submitted may remain briefly
+audible. Missing/stale choices, output failure and unconfirmed cleanup remain
+visible; reopening never replays a sample. **Refresh sample choices** rereads the
+Integration catalog without an audio effect. Assets are embedded in the runtime
+binary, independent of loose resource paths. See the
+[temporary resources contract](../docs/ipc/integration-admin.md#temporary-resources-and-lifecycle)
+for exact output ownership and result semantics. Legacy global audio shortcuts
+remain separate from these isolated settings operations.
+
 Visible temporary controls share identical scoped status reads inside the existing
 adapter for the profile's minimum refresh interval. Only one wire read is in flight.
 Different selectors are never confused; a bounded rejected selector change can
@@ -217,8 +267,11 @@ cross-session cache, and retains session/revision fencing.
   - `useToastStore` owns transient frontend notification messages and dismissal state.
 - Cross-module signal ownership and event correlation live in
   [docs/arch/ui-observability.md](../docs/arch/ui-observability.md).
-- VR configuration exposes built-in overlay profiles (`Minimal`, `Standard`, `Full HUD`,
-  `Custom`) plus live preview; runtime behavior lives in [docs/arch/vr-system.md](../docs/arch/vr-system.md).
+- In Windows Integration or Frontend Settings, edit the VR fields in Runtime settings
+  and select **VR preview** to show the unsaved draft in a standalone window on
+  Integration. Select **Cancel preview** or close that window to retire it.
+  **Save Runtime settings** uses the normal configuration owner.
+  [VR preview architecture](../docs/arch/vr-system.md#9-vr-preview-and-config).
 
 Training displays its own mode and a brief Start/PTT guide. It uses the same
 native controls and measured playback as General/DCS. Rio owns all lesson state;

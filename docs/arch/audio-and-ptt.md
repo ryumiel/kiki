@@ -41,6 +41,10 @@ on demand). All lanes mix through a single CPAL output stream.
 - **SFX / System lanes**: pre-resampled at load time; these lanes use direct SPSC push
   (no drain thread). The CPAL callback hot-path is a pure sum+volume+clamp with no
   resampling and no mutex acquisition.
+  Isolated Windows settings samples instead use a separately tagged, backpressured
+  contribution in the System sum. See the
+  [mixer internals](../../crates/kiki-runtime/audio-mixer.md#isolated-settings-sample-contribution)
+  for its independent cancellation and callback acknowledgment.
 - Volume stored per lane in `AtomicU32` using `f32::to_bits()` for lock-free reads in the
   callback.
 - Final pads the open owner's leftover resampler chunk and seals its delivery.

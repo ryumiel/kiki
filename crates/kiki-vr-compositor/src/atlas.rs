@@ -250,6 +250,7 @@ impl ShelfPacker {
 
 #[derive(Debug)]
 pub enum AtlasError {
+    WidgetDoesNotFit,
     UnsupportedPlatform,
     #[cfg(windows)]
     Windows(windows::core::Error),
@@ -560,6 +561,23 @@ impl Atlas {
     }
 
     // ── Generic WidgetRenderer dispatch ─────────────────────────────
+
+    /// Render a widget only when its complete bitmap can be produced.
+    /// The leased preview uses this to reject incomplete draft atlases.
+    pub fn try_render_widget(
+        &mut self,
+        widget: &dyn crate::widgets::WidgetRenderer,
+        config: &StyleConfig,
+    ) -> Result<AtlasRect, AtlasError> {
+        let (width, height) = widget.measure(config);
+        let rect = self
+            .packer
+            .allocate(self.width, self.height, width, height)
+            .ok_or(AtlasError::WidgetDoesNotFit)?;
+        let bitmap = widget.render(width, height, config, self.renderer.as_ref())?;
+        self.blit_bgra_to_rgba(&rect, &bitmap);
+        Ok(rect)
+    }
 
     /// Measure, allocate, render, and blit a widget using its `WidgetRenderer`
     /// implementation. Returns the atlas rectangle (empty on packer exhaustion).

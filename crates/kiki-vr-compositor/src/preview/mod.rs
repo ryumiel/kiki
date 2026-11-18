@@ -1,6 +1,9 @@
 use eframe::egui;
 #[cfg(windows)]
 use log::debug;
+use std::path::PathBuf;
+use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
 
 use crate::layout::{compute_layout, CylinderConfig, LayoutWidget, WidgetPlacement};
 #[cfg(any(test, windows))]
@@ -59,12 +62,53 @@ pub struct PreviewApp {
     placements: Vec<WidgetPlacement>,
     slice_count: u8,
     fov_horizontal_rad: f32,
+    draft: Option<DraftFrame>,
     #[cfg(windows)]
     shm_consumer: Option<ShmConsumer>,
     #[cfg(windows)]
     shm_atlas_scratch: Vec<u8>,
     #[cfg(windows)]
     last_applied_frame_ref: u64,
+}
+
+struct DraftFrame {
+    ready_path: Option<PathBuf>,
+    capture_error: Sender<std::io::Error>,
+    capture_tag: egui::UserData,
+    next_capture: Instant,
+}
+
+impl DraftFrame {
+    fn acknowledge(&mut self, ctx: &egui::Context) {
+        if self.ready_path.is_none() {
+            return;
+        }
+
+        // Eframe returns this event only after a real GPU frame readback.
+        // Only the acknowledgement file leaves the renderer.
+        let captured = ctx.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Screenshot { user_data, image, .. }
+                        if *user_data == self.capture_tag && !image.pixels.is_empty()
+                )
+            })
+        });
+        if captured {
+            if let Some(path) = self.ready_path.take() {
+                if let Err(error) = std::fs::File::create_new(path) {
+                    let _ = self.capture_error.send(error);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        } else if Instant::now() >= self.next_capture {
+            const CAPTURE_RETRY: Duration = Duration::from_millis(250);
+            self.next_capture = Instant::now() + CAPTURE_RETRY;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(self.capture_tag.clone()));
+            ctx.request_repaint_after(CAPTURE_RETRY);
+        }
+    }
 }
 
 impl PreviewApp {
@@ -77,6 +121,7 @@ impl PreviewApp {
             placements: Vec::new(),
             slice_count: 12,
             fov_horizontal_rad: std::f32::consts::FRAC_PI_2,
+            draft: None,
             #[cfg(windows)]
             shm_consumer: None,
             #[cfg(windows)]
@@ -85,6 +130,38 @@ impl PreviewApp {
             last_applied_frame_ref: 0,
         };
         app.recompute_layout();
+        app
+    }
+
+    pub fn new_draft(
+        data: PreviewData,
+        cylinder: CylinderConfig,
+        ready_path: PathBuf,
+        capture_error: Sender<std::io::Error>,
+    ) -> Self {
+        let mut app = Self::new_standalone(data);
+        app.cylinder_config = cylinder;
+        app.placements = app
+            .data
+            .widgets
+            .iter()
+            .map(|widget| {
+                let [yaw_rad, height_m, width_m, depth_m] = widget.entry.cylinder_placement;
+                WidgetPlacement {
+                    yaw_rad,
+                    height_m,
+                    width_m,
+                    depth_m,
+                    radius_m: cylinder.radius_m,
+                }
+            })
+            .collect();
+        app.draft = Some(DraftFrame {
+            ready_path: Some(ready_path),
+            capture_error,
+            capture_tag: egui::UserData::new(()),
+            next_capture: Instant::now(),
+        });
         app
     }
 
@@ -103,6 +180,7 @@ impl PreviewApp {
             placements: Vec::new(),
             slice_count: 12,
             fov_horizontal_rad: std::f32::consts::FRAC_PI_2,
+            draft: None,
             shm_consumer: Some(consumer),
             shm_atlas_scratch: Vec::new(),
             last_applied_frame_ref: 0,
@@ -118,10 +196,14 @@ impl PreviewApp {
             return;
         }
 
-        let image = egui::ColorImage::from_rgba_unmultiplied(
-            [self.data.atlas_width, self.data.atlas_height],
-            &self.data.atlas_rgba,
-        );
+        let size = [self.data.atlas_width, self.data.atlas_height];
+        let rgba = &self.data.atlas_rgba;
+        let image = if cfg!(windows) && self.draft.is_some() {
+            // Direct2D supplies premultiplied alpha for the Windows atlas.
+            egui::ColorImage::from_rgba_premultiplied(size, rgba)
+        } else {
+            egui::ColorImage::from_rgba_unmultiplied(size, rgba)
+        };
         self.atlas_texture =
             Some(ctx.load_texture("preview-atlas", image, egui::TextureOptions::LINEAR));
     }
@@ -139,6 +221,9 @@ impl PreviewApp {
     }
 
     fn draw_controls(&mut self, ui: &mut egui::Ui) {
+        if self.draft.is_some() {
+            return;
+        }
         #[cfg(windows)]
         if self.shm_consumer.is_some() {
             return;
@@ -271,12 +356,15 @@ impl eframe::App for PreviewApp {
                         texture,
                         &self.data,
                         &self.placements,
-                        self.slice_count,
+                        self.draft.is_none().then_some(self.slice_count),
                         self.fov_horizontal_rad,
                     );
                 }
             }
         });
+        if let Some(draft) = self.draft.as_mut() {
+            draft.acknowledge(ctx);
+        }
     }
 }
 
@@ -284,6 +372,34 @@ impl eframe::App for PreviewApp {
 mod tests {
     use super::*;
     use crate::protocol::WidgetEntry;
+
+    #[cfg(windows)]
+    #[test]
+    fn draft_texture_keeps_direct2d_premultiplied_opacity() {
+        let pixel = [96, 64, 32, 128];
+        let mut app = PreviewApp::new_draft(
+            PreviewData {
+                atlas_width: 1,
+                atlas_height: 1,
+                atlas_rgba: pixel.to_vec(),
+                widgets: Vec::new(),
+            },
+            CylinderConfig::default(),
+            PathBuf::new(),
+            std::sync::mpsc::channel().0,
+        );
+        let context = egui::Context::default();
+        let output = context.run(egui::RawInput::default(), |ctx| app.ensure_texture(ctx));
+        let id = app.atlas_texture.as_ref().unwrap().id();
+        let (_, atlas) = output
+            .textures_delta
+            .set
+            .iter()
+            .find(|(texture, _)| *texture == id)
+            .unwrap();
+        let egui::ImageData::Color(image) = &atlas.image;
+        assert_eq!(image.pixels[0].to_array(), pixel);
+    }
 
     #[test]
     fn widget_entry_to_placement_conversion_uses_cylinder_radius() {

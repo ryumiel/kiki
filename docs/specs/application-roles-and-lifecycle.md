@@ -151,15 +151,17 @@ matching active aircraft/global context while no transmission is active. Device,
 speech, DCS, xAI, environment and VR edits initially report the relevant restart
 requirement; saving never restarts Rio/devices. Unsupported service/PTT-enable
 effects remain not-applicable. Per-field state retains mixed restart/apply-failed
-outcomes. The shared settings module disables temporary capture/listen/sample/VR
-preview until an isolated lease owner is supplied, preserving normal flight.
+outcomes. The shared settings module enables each temporary action only when
+Integration advertises its isolated lease owner.
 
 ### APP-03 — Safe defaults and recoverability
 
 Integration labels role-safe defaults when the local owner confirms that no
 settings have been saved for the resource. The remote Frontend omits storage
 provenance labels when the settings reply supplies no such evidence. Explicit
-saves still show the confirmed outcome in both presentations. Supported older
+saves still show the confirmed outcome in both presentations. When application
+details cannot be read, Settings shows that failure alongside any confirmed
+save result and offers a reload to check the current state. Supported older
 settings have one migration owner and recoverable retained input. Corrupt/newer unsupported
 settings remain intact and block affected writes rather than being overwritten
 with defaults. Recovery identifies the authoritative copy and handles superseded
@@ -251,6 +253,26 @@ different target closes the presentation and requires an explicit reopen. A
 presentation awaiting the selection result cannot reopen automatically on
 show. An uncertain result also requires an explicit reopen.
 
+On Windows, both Settings presentations list the selected Integration's audio
+inputs and outputs. Refresh reads the Integration's native inventory and shows
+empty, unavailable, in-use and unconfirmed-cleanup states. Discovery is a
+read-only operation. The existing flight audio owner retains
+endpoint claims through confirmed retirement and arbitrates temporary admission
+against both capture and output, including output replacement.
+
+Both Windows Settings hosts can explicitly select an Integration output and one
+bundled voice sample, play it, observe native start/result/failure and cancel it.
+Opening or refreshing choices never starts playback. The selected endpoint and
+sample generation are revalidated without name/default fallback. An existing
+flight output can accept an independently owned sample contribution; cancellation
+removes only that contribution and keeps flight/Rio output open. Completion means
+the mixer consumed all tagged sample frames and confirmed removal at a subsequent
+callback boundary. Audio already submitted to hardware may remain briefly audible
+after cancellation; completion does not assert a physical playback-cursor receipt.
+Output replacement reserves the incumbent generation before allocation, including
+when moving to another endpoint. An unfinished sample blocks conflicting replacement;
+retired or failed output never silently migrates or replays its sample.
+
 Window hide retires settings work even when the presentation stays mounted. A
 later show may open a fresh settings session for a presentation that is still
 open. Dismissal and disconnect retire only the affected session. Reopening
@@ -259,8 +281,13 @@ reloads current settings and never repeats an interrupted edit or device action.
 Conflicting flight media returns busy. Temporary actions cannot suspend flight,
 start normal flight capture, synthesize flight PTT, or stop native Rio sessions.
 Cleanup releases only the lease's resources and never reverts applied VR settings.
-A preview is not an applied/persisted VR change. Observation, Show and state
-recovery cannot acquire devices, media, PTT or provider authority.
+Both Windows Settings hosts can explicitly preview the current VR draft in a
+standalone window on Integration. Each lease captures one immutable draft.
+Requesting a new preview retires the previous preview from the same admission
+before opening it. A different admission cannot cancel or replace that preview.
+The window uses sample content independent of flight. It opens without applying,
+saving or restoring VR configuration. Observation, Show and state recovery
+cannot acquire devices, media, PTT or provider authority.
 
 #### Controller binding capture
 

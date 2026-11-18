@@ -15,7 +15,13 @@ import type { SettingsSession } from "../contracts/SettingsSession";
 import type { TemporarySettingsParameters } from "../contracts/TemporarySettingsParameters";
 import { invokeCommand } from "./invoke";
 
+export type AudioChoiceCategory = Extract<
+  SettingsChoiceCategory,
+  "audio_input" | "audio_output"
+>;
+
 export interface SettingsOperations {
+  audioChoices?(category: AudioChoiceCategory): Promise<SettingsChoices>;
   read(resource: ConfigurationResource): Promise<SettingsRead>;
   update(update: ConfigurationUpdate): Promise<ConfigurationCommit>;
   applicationState(): Promise<ConfigurationCommit[]>;
@@ -120,9 +126,16 @@ export function settingsAdapter(
       },
     );
   };
+  const choices = async (
+    category: SettingsChoiceCategory,
+    sessionId = session,
+  ) =>
+    result(await request({ action: "choices", category }, sessionId), "choices")
+      .value;
   return {
-    sessionId: session,
     ...settingsLifecycle,
+    audioChoices: (category) => choices(category),
+    sessionId: session,
     read: async (resource) =>
       result(await request({ action: "read", resource }), "read").value,
     update: async (update) =>
@@ -169,11 +182,7 @@ export function settingsAdapter(
         ),
         "lease",
       ).value,
-    settingsChoices: async (sessionId, category) =>
-      result(
-        await request({ action: "choices", category }, sessionId),
-        "choices",
-      ).value,
+    settingsChoices: (sessionId, category) => choices(category, sessionId),
     readTemporary: async (sessionId, lease_id) => {
       if (!isCurrent() || sessionId !== session)
         throw new Error("Settings session retired");

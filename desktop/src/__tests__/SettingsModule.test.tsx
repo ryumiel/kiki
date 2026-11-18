@@ -17,6 +17,8 @@ import type { ConfigurationCommit } from "../contracts/ConfigurationCommit";
 import type { ConfigurationSnapshot } from "../contracts/ConfigurationSnapshot";
 import type { LeaseStatusSnapshot } from "../contracts/LeaseStatusSnapshot";
 import type { Settings } from "../contracts/Settings";
+import type { SettingsChoices } from "../contracts/SettingsChoices";
+import type { SettingsLease } from "../contracts/SettingsLease";
 import { normalizeCommandError } from "../core/invoke";
 import type {
   SettingsHostAdapter,
@@ -151,8 +153,300 @@ function fixture() {
     current: () => settings,
   };
 }
+function previewFixture() {
+  const f = fixture();
+  let accept: (value: SettingsLease) => void = () => {};
+  let status: LeaseStatusSnapshot = { revision: 0, leases: [] };
+  const adapter: SettingsHostAdapter = {
+    ...f.adapter,
+    sessionId: "settings-session",
+    openSession: vi.fn(),
+    retireSettingsView: vi.fn(),
+    closeSession: vi.fn(),
+    settingsChoices: vi.fn(
+      async (): Promise<SettingsChoices> => ({
+        category: "capabilities",
+        generation: "capabilities",
+        supported_kinds: ["vr_preview"],
+        admission_health: "available",
+        entries: [],
+      }),
+    ),
+    acquireTemporary: vi.fn(
+      () =>
+        new Promise<SettingsLease>((resolve) => {
+          accept = resolve;
+        }),
+    ),
+    readTemporary: vi.fn(async () => status),
+    renewTemporary: vi.fn(),
+    releaseTemporary: vi.fn(async () => {}),
+  };
+  return {
+    ...f,
+    adapter,
+    acknowledge: (lease: SettingsLease) => accept(lease),
+    updateStatus: (next: LeaseStatusSnapshot) => {
+      status = next;
+    },
+  };
+}
+
 afterEach(cleanup);
 describe("shared settings hosts", () => {
+  it.each([
+    FrontendSettingsHost,
+    IntegrationSettingsHost,
+  ])("lists Integration audio through the scoped adapter in %s", async (Host) => {
+    const { adapter } = fixture();
+    let disconnected = false;
+    adapter.audioChoices = vi.fn<
+      NonNullable<SettingsOperations["audioChoices"]>
+    >(async (category) => {
+      if (disconnected) throw new Error("unavailable");
+      return {
+        category,
+        generation: "snapshot",
+        admission_health: "available",
+        supported_kinds: [],
+        entries:
+          category === "audio_input"
+            ? [
+                {
+                  id: "input-0",
+                  label: "Mic",
+                  is_default: true,
+                  availability: "available",
+                },
+                {
+                  id: "input-1",
+                  label: "Mic",
+                  is_default: false,
+                  availability: "busy",
+                },
+              ]
+            : [],
+      };
+    });
+    render(<Host adapter={adapter} />);
+
+    expect(await screen.findByText("Mic (1) · Default")).toBeTruthy();
+    expect(await screen.findByText("Mic (2) · In use")).toBeTruthy();
+    expect(await screen.findByText("No devices found.")).toBeTruthy();
+    expect(adapter.audioChoices).toHaveBeenCalledWith("audio_input");
+    expect(adapter.audioChoices).toHaveBeenCalledWith("audio_output");
+    expect(adapter.update).not.toHaveBeenCalled();
+
+    disconnected = true;
+    fireEvent.click(
+      screen.getByRole("button", { name: "Refresh audio devices" }),
+    );
+    expect(await screen.findAllByText("Device list unavailable.")).toHaveLength(
+      2,
+    );
+    expect(screen.queryByText("Mic (1) · Default")).toBeNull();
+    expect(screen.queryByText("No devices found.")).toBeNull();
+  });
+
+  it.each([
+    FrontendSettingsHost,
+    IntegrationSettingsHost,
+  ])("previews an unsaved immutable draft and waits for renderer feedback in %s", async (Host) => {
+    const f = previewFixture();
+    render(<Host adapter={f.adapter} />);
+    const preview = await screen.findByRole("button", { name: "VR preview" });
+    await waitFor(() =>
+      expect((preview as HTMLButtonElement).disabled).toBe(false),
+    );
+    const radius = screen.getByLabelText("vr.cylinder_radius_m");
+    fireEvent.change(radius, { target: { value: "2.3" } });
+    fireEvent.click(preview);
+
+    const [session, action, requestId] = vi.mocked(f.adapter.acquireTemporary)
+      .mock.calls[0];
+    expect(session).toBe(f.adapter.sessionId);
+    if (action.kind !== "vr_preview") throw new Error("Unexpected lease kind");
+    expect(action.parameters.settings.cylinder_radius_m).toBe(2.3);
+    fireEvent.change(radius, { target: { value: "2.5" } });
+    expect(action.parameters.settings.cylinder_radius_m).toBe(2.3);
+    expect(f.current().vr.cylinder_radius_m).toBe(1.5);
+    expect(f.adapter.update).not.toHaveBeenCalled();
+
+    await act(async () => {
+      f.acknowledge({
+        lease_id: "preview-lease",
+        acquire_request_id: requestId,
+        admission: "accepted",
+        kind: "vr_preview",
+        remaining_ms: 30000,
+        maximum_remaining_ms: 300000,
+      });
+    });
+    expect(screen.queryByText("Preview is open on Integration.")).toBeNull();
+    f.updateStatus({
+      revision: 1,
+      leases: [
+        {
+          lease_id: "preview-lease",
+          acquire_request_id: requestId,
+          kind: "vr_preview",
+          state: "running",
+          outcome: "pending",
+          reason: null,
+          cleanup: "not_started",
+          remaining_ms: 29900,
+          maximum_remaining_ms: 299900,
+          result: { draft_id: action.parameters.draft_id, rendered: true },
+        },
+      ],
+    });
+    await screen.findByText("Preview is open on Integration.");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel preview" }));
+    await waitFor(() =>
+      expect(f.adapter.releaseTemporary).toHaveBeenCalledWith(
+        session,
+        "preview-lease",
+      ),
+    );
+  });
+
+  it("permits a corrected draft after a definitive acquire rejection", async () => {
+    const f = previewFixture();
+    vi.mocked(f.adapter.acquireTemporary).mockRejectedValueOnce({
+      code: "unavailable",
+    });
+    render(<FrontendSettingsHost adapter={f.adapter} />);
+    const preview = await screen.findByRole("button", { name: "VR preview" });
+    await waitFor(() =>
+      expect((preview as HTMLButtonElement).disabled).toBe(false),
+    );
+    fireEvent.click(preview);
+    await screen.findByText("Preview request rejected (unavailable).");
+    expect((preview as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(preview);
+    expect(f.adapter.acquireTemporary).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a replacement rejection visible while the old preview is polled", async () => {
+    const f = previewFixture();
+    const acquire = vi.mocked(f.adapter.acquireTemporary);
+    acquire
+      .mockImplementationOnce(async (_session, _action, requestId) => ({
+        lease_id: "preview-lease",
+        acquire_request_id: requestId,
+        admission: "accepted",
+        kind: "vr_preview",
+        remaining_ms: 30000,
+        maximum_remaining_ms: 300000,
+      }))
+      .mockRejectedValueOnce({ code: "invalid_request" });
+    render(<IntegrationSettingsHost adapter={f.adapter} />);
+    const preview = await screen.findByRole("button", { name: "VR preview" });
+    await waitFor(() =>
+      expect((preview as HTMLButtonElement).disabled).toBe(false),
+    );
+    fireEvent.click(preview);
+    const [, action, requestId] = acquire.mock.calls[0];
+    if (action.kind !== "vr_preview") throw new Error("Unexpected lease kind");
+    f.updateStatus({
+      revision: 1,
+      leases: [
+        {
+          lease_id: "preview-lease",
+          acquire_request_id: requestId,
+          kind: "vr_preview",
+          state: "running",
+          outcome: "pending",
+          reason: null,
+          cleanup: "not_started",
+          remaining_ms: 29900,
+          maximum_remaining_ms: 299900,
+          result: { draft_id: action.parameters.draft_id, rendered: true },
+        },
+      ],
+    });
+    await screen.findByText("Preview is open on Integration.");
+    fireEvent.click(preview);
+    const rejection = "Preview request rejected (invalid_request).";
+    await screen.findByText(rejection);
+    const reads = vi.mocked(f.adapter.readTemporary).mock.calls.length;
+    await waitFor(() =>
+      expect(f.adapter.readTemporary).toHaveBeenCalledTimes(reads + 1),
+    );
+    expect(screen.getByText(rejection)).toBeTruthy();
+    expect(screen.getByText("Preview is open on Integration.")).toBeTruthy();
+    expect(f.adapter.releaseTemporary).not.toHaveBeenCalled();
+  });
+
+  it("shows cleanup quarantine that develops after the view has reopened", async () => {
+    const f = previewFixture();
+    const capabilities = {
+      category: "capabilities",
+      generation: "current",
+      supported_kinds: ["vr_preview"],
+      entries: [],
+    } satisfies Omit<SettingsChoices, "admission_health">;
+    let first = true;
+    let health: SettingsChoices["admission_health"] = "busy";
+    vi.mocked(f.adapter.settingsChoices).mockImplementation(
+      async (_session, category) => {
+        if (category === "capabilities" && first) {
+          first = false;
+          throw new Error("Initial capability read timed out");
+        }
+        return { ...capabilities, category, admission_health: health };
+      },
+    );
+    render(<FrontendSettingsHost adapter={f.adapter} />);
+    await act(async () => {});
+    health = "cleanup_unconfirmed";
+    await screen.findAllByText("Temporary resource cleanup is unconfirmed.");
+    health = "available";
+    await waitFor(() =>
+      expect(
+        screen.queryAllByText("Temporary resource cleanup is unconfirmed."),
+      ).toHaveLength(0),
+    );
+    expect(f.adapter.readTemporary).not.toHaveBeenCalled();
+    expect(f.adapter.acquireTemporary).not.toHaveBeenCalled();
+  });
+
+  it("retains pending cancellation through a failed draft reload", async () => {
+    const f = previewFixture();
+    render(<FrontendSettingsHost adapter={f.adapter} />);
+    const preview = await screen.findByRole("button", { name: "VR preview" });
+    await waitFor(() =>
+      expect((preview as HTMLButtonElement).disabled).toBe(false),
+    );
+    fireEvent.click(preview);
+    vi.mocked(f.adapter.read).mockRejectedValueOnce(new Error("Read failed"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Reload Runtime settings" }),
+    );
+    await screen.findByText("Read failed");
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel preview" }));
+    expect(f.adapter.releaseTemporary).not.toHaveBeenCalled();
+
+    const [session, , requestId] = vi.mocked(f.adapter.acquireTemporary).mock
+      .calls[0];
+    await act(async () => {
+      f.acknowledge({
+        lease_id: "late-preview",
+        acquire_request_id: requestId,
+        admission: "accepted",
+        kind: "vr_preview",
+        remaining_ms: 30000,
+        maximum_remaining_ms: 300000,
+      });
+    });
+    expect(f.adapter.releaseTemporary).toHaveBeenCalledWith(
+      session,
+      "late-preview",
+    );
+    expect(f.adapter.acquireTemporary).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     FrontendSettingsHost,
     IntegrationSettingsHost,
@@ -313,6 +607,43 @@ describe("shared settings hosts", () => {
     });
     expect(screen.getByText("Saved. restart required")).toBeTruthy();
   });
+  it.each([
+    "rejected",
+    "superseded",
+  ])("preserves the confirmed save when its application details are %s", async (detailOutcome) => {
+    const f = fixture();
+    f.adapter.applicationDetail =
+      detailOutcome === "rejected"
+        ? vi.fn().mockRejectedValue(new Error("unavailable"))
+        : vi.fn().mockResolvedValue([]);
+    f.adapter.update = vi.fn(
+      async (update): Promise<ConfigurationCommit> => ({
+        resource: update.resource,
+        status: "committed",
+        revision: "new",
+        application: "restart_required",
+        error: null,
+        fields: [],
+      }),
+    );
+    render(<FrontendSettingsHost adapter={f.adapter} />);
+    const runtime = within(
+      screen.getByRole("region", { name: "Runtime settings" }),
+    );
+    const detailFailure =
+      "Application details unavailable. Reload to check again.";
+    if (detailOutcome === "rejected") {
+      expect(await runtime.findByText(detailFailure)).toBeTruthy();
+    } else {
+      await runtime.findByLabelText("dcs.auto_detect");
+      expect(runtime.queryByText(detailFailure)).toBeNull();
+    }
+
+    fireEvent.click(runtime.getByLabelText("dcs.auto_detect"));
+    fireEvent.click(runtime.getByText("Save Runtime settings"));
+    expect(await runtime.findByText("Saved. restart required")).toBeTruthy();
+    expect(await runtime.findByText(detailFailure)).toBeTruthy();
+  });
   it("renders the same module in two hosts and rejects a stale editor plus non-UI change", async () => {
     const f = fixture();
     render(
@@ -422,11 +753,23 @@ describe("shared settings hosts", () => {
     expect(
       (screen.getByLabelText("audio.rio_volume") as HTMLInputElement).value,
     ).toBe("2");
+    fireEvent.change(screen.getByLabelText("audio.rio_volume"), {
+      target: { value: "0.7" },
+    });
+    fireEvent.click(screen.getByText("Save Runtime settings"));
+    expect(await screen.findByText("Saved. restart required")).toBeTruthy();
     f.adapter.update = vi.fn().mockRejectedValue(new Error("disconnected"));
+    fireEvent.change(screen.getByLabelText("audio.rio_volume"), {
+      target: { value: "0.8" },
+    });
     fireEvent.click(screen.getByText("Save Runtime settings"));
     await waitFor(() =>
       expect(screen.getByText(/Save outcome unknown/)).toBeTruthy(),
     );
+    expect(screen.queryByText("Saved. restart required")).toBeNull();
+    expect(
+      (screen.getByLabelText("audio.rio_volume") as HTMLInputElement).value,
+    ).toBe("0.8");
     expect(vi.mocked(f.adapter.update)).toHaveBeenCalledTimes(1);
   });
 });
@@ -486,19 +829,22 @@ function bindingFixture() {
     retireSettingsView: vi.fn(),
     closeSession: vi.fn(),
     settingsChoices: vi.fn<SettingsHostAdapter["settingsChoices"]>(
-      async () => ({
-        category: "gamepad",
+      async (_session, category) => ({
+        category,
         generation: "controller-generation",
         supported_kinds: ["binding_listen"],
         admission_health: "available",
-        entries: [
-          {
-            id: "controller-instance",
-            label: "Throttle",
-            availability: "available",
-            is_default: false,
-          },
-        ],
+        entries:
+          category === "gamepad"
+            ? [
+                {
+                  id: "controller-instance",
+                  label: "Throttle",
+                  availability: "available",
+                  is_default: false,
+                },
+              ]
+            : [],
       }),
     ),
     acquireTemporary: acquire,
@@ -764,20 +1110,25 @@ it("distinguishes same-name controllers and requests the selected ID", async () 
 
 it("accepts a scoped candidate when the OEM label differs from the backend name", async () => {
   const f = bindingFixture();
-  vi.mocked(f.adapter.settingsChoices).mockResolvedValue({
-    category: "gamepad",
-    generation: "controller-generation",
-    supported_kinds: ["binding_listen"],
-    admission_health: "available",
-    entries: [
-      {
-        id: "controller-instance",
-        label: "LEFT VPC Throttle MT-50CM3",
-        availability: "available",
-        is_default: false,
-      },
-    ],
-  });
+  vi.mocked(f.adapter.settingsChoices).mockImplementation(
+    async (_session, category) => ({
+      category,
+      generation: "controller-generation",
+      supported_kinds: ["binding_listen"],
+      admission_health: "available",
+      entries:
+        category === "gamepad"
+          ? [
+              {
+                id: "controller-instance",
+                label: "LEFT VPC Throttle MT-50CM3",
+                availability: "available",
+                is_default: false,
+              },
+            ]
+          : [],
+    }),
+  );
   f.status.mockImplementation(async () => f.captured());
   render(<FrontendSettingsHost adapter={f.adapter} />);
   await screen.findByRole("option", { name: "LEFT VPC Throttle MT-50CM3" });

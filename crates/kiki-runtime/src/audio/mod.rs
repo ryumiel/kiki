@@ -11,8 +11,20 @@ mod playback_diagnostics;
 #[cfg(feature = "audio-hardware")]
 pub mod sfx;
 
+#[cfg(all(feature = "audio-hardware", windows))]
+mod capture_test;
+#[cfg(all(feature = "audio-hardware", windows))]
+mod discovery;
 #[cfg(feature = "audio-hardware")]
 mod lifecycle;
+#[cfg(all(feature = "audio-hardware", windows))]
+mod sample;
+#[cfg(all(feature = "audio-hardware", windows))]
+mod sample_playback;
+#[cfg(all(feature = "audio-hardware", windows))]
+pub use discovery::{AudioDirection, IntegrationAudio, SelectedAudioDevice, SelectionError};
+#[cfg(all(feature = "audio-hardware", windows))]
+pub use lifecycle::AudioClaim;
 #[cfg(feature = "audio-hardware")]
 pub(crate) use lifecycle::{AudioAdmission, DesktopAdmission};
 #[cfg(feature = "audio-hardware")]

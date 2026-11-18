@@ -143,6 +143,11 @@ results from the configuration owner. It contains no settings documents or
 credentials. Direct Integration repair uses the same revision and credential
 checks as authenticated administration.
 
+Frontend Settings reads application details from its current administration
+subscription, scoped to the resource and revision it read or saved. A
+projection read failure leaves the confirmed command result available. The
+settings view discards late results after the attachment or request retires.
+
 ## State handoff and recovery
 
 Backend owners remain authoritative; Zustand stores are shared UI projections.
@@ -293,13 +298,81 @@ existing profile refresh interval. Capability discovery remains available when
 native adapters are absent. An absent or foreign lease ID returns the same
 sanitized `unavailable` result.
 
+On Windows, the audio choices provider reads active WASAPI capture and render
+endpoints in Integration. It reports the concrete default for each direction.
+Process-local choice IDs and generations bind temporary selections to an exact
+endpoint and current inventory. On acquisition, Integration re-enumerates and
+uses the resolved native handle. A stale generation is rejected, and a missing
+or ambiguous endpoint is unavailable. Equal labels can identify distinct
+native endpoints. Legacy saved names require a unique native match and retain
+their existing storage format. A failed or over-budget query returns unavailable
+for that category. Frontend uses the scoped reply from Integration for its list.
+
+The Windows sample provider embeds the existing Ara, Eve, Leo, Rex and Sal Opus
+assets in the runtime binary. Its process-bound catalog selections do not depend
+on the current directory or loose asset lookup. Unknown, stale or invalid sample
+choices fail visibly. The retained native worker decodes and fallibly resamples
+the complete asset, with bounded backpressure rather than sample truncation.
+Lease renewal/expiry retains the existing profile budgets, independent of asset
+duration.
+
+Playback uses an isolated tagged feed on the committed matching output generation.
+The existing audio claim gate admits compatible contributions, fences sample versus
+incumbent replacement even across different endpoints, and keeps actual conflicts
+busy. A different or unopened selected output uses the same mixer implementation
+with lease-owned native custody. Cancellation never flushes a lane or stops a
+shared flight stream. Success follows complete mixer consumption and a subsequent
+callback removal acknowledgment; native error or retirement before that boundary
+cannot become success. Callback destruction can confirm removal but cannot invent
+successful playback. Already submitted hardware audio is not retractable and may
+remain briefly audible. The active claim survives cleanup observation timeout and
+is released only after contribution/native retirement and the blocking-worker join.
+Uncertainty remains visible through the existing incomplete-cleanup health while
+the retained claim continues blocking aliases; no timeout resets the claim.
+
+The Windows microphone-test adapter consumes an explicit input selection from
+that inventory. It repeats resolution and admission in its retained native worker
+before opening the input, and owns a separate CPAL stream through release and
+worker join. Its callback computes RMS and peak across the interleaved input
+samples, clamps finite amplitudes to full scale, and retains only scalar levels.
+Non-finite input and native stream errors fail the test. Private lease status
+publishes the latest callback measurement at most once per profile refresh
+interval; no microphone media is carried over administration. Missing callback
+progress for the profile attachment timeout fails rather than repeating a stale
+level. This timeout detects a stalled stream; it does not limit test duration.
+The test otherwise follows explicit Stop and the existing lease bounds. Its
+cleanup never stops flight capture, changes PTT, or feeds ASR or Rio.
+
 Lease calls are subject to the profile's renewal, acquisition and cleanup
 bounds. Runtime admission checks
 conflicting normal flight/native media and returns busy rather than suspending it.
 Dismissal/hide, cancel, disconnect, expiry or Quit revokes the lease. Cleanup
 releases only leased resources; unconfirmed cleanup quarantines them. Applied VR
-settings and ordinary flight resources are independent. Current live-handle VR
-commands must not be assumed to implement isolated temporary preview.
+settings and ordinary flight resources are independent.
+
+The common settings owner passes a cloneable native activation fence to each
+adapter's startup. Queued or blocking work retains that fence until the actual
+activation/publication step. Revocation closes it synchronously; renewal updates
+its deadline without reopening expired or terminal work. A successful result
+also closes activation before cleanup. Allocation, queue waits and retirement
+remain outside the short activation critical section. Startup and cleanup
+workers remain owned through observation timeout, including late native results.
+For WASAPI through CPAL, `play()` submits a private backend command. The fence
+orders this submission against revocation; it cannot retract an accepted command
+or observe the later native start. An already submitted command may execute
+after revocation. The adapter keeps the stream and endpoint claim through actual
+release and worker join. Submission alone is never running/success/cleanup proof.
+An adapter that owns its command consumer carries the fence to actual resource
+publication instead of fencing only its enqueue.
+
+The Windows Integration preview owner validates the complete canonical VR draft
+against the configuration field rules and rejects unknown nested fields. It
+maps the draft to the standalone compositor configuration and starts the
+packaged renderer with lease-owned input and acknowledgement files. It never
+opens production shared memory. Status reports the matching draft as rendered
+after the renderer acknowledges drawing it. Integration retains the child and
+Windows job until both confirm retirement. Neither a failed terminate or wait,
+nor loss of the settings observer, releases that custody.
 
 Integration supplies the gamepad category from its flight input loop. Choice
 IDs identify connections in that runtime, and a changed inventory invalidates

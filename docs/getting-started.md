@@ -451,6 +451,9 @@ can invalidate an otherwise private child directory.
 
 Build both roles from the repository root with
 `cargo build --locked -p kiki-desktop --no-default-features --bin kiki-frontend --bin kiki-integration`.
+For VR draft preview, also build the sibling renderer with
+`cargo build --locked -p kiki-vr-compositor --bin preview`. The Windows NSIS
+bundle builds and installs that renderer alongside the desktop executable.
 Set an absolute `KIKI_DATA_DIR` to the desired protected root for both roles.
 Before the first Integration launch, run
 `target\debug\kiki-integration.exe --initialize-identity`. For a matching

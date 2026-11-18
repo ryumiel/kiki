@@ -3,14 +3,25 @@ import type { ConfigurationCommit } from "../../contracts/ConfigurationCommit";
 import type { ConfigurationDocument } from "../../contracts/ConfigurationDocument";
 import type { ConfigurationResource } from "../../contracts/ConfigurationResource";
 import type { CredentialStatus } from "../../contracts/CredentialStatus";
+import type { SettingsChoice } from "../../contracts/SettingsChoice";
 import type { SettingsRead } from "../../contracts/SettingsRead";
 import type {
+  AudioChoiceCategory,
   SettingsHostAdapter,
   SettingsOperations,
 } from "../../core/settingsHost";
 import { GamepadBinding } from "./GamepadBinding";
+import { MicrophoneTest } from "./MicrophoneTest";
+import { SamplePlayback } from "./SamplePlayback";
+import { VrDraftPreview } from "./VrDraftPreview";
 
-type SettingsSurface = SettingsOperations | SettingsHostAdapter;
+type HostOperations = SettingsOperations | SettingsHostAdapter;
+
+function hasTemporaryActions(
+  adapter: HostOperations,
+): adapter is SettingsHostAdapter {
+  return "sessionId" in adapter;
+}
 
 type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 const sections: { title: string; resource: ConfigurationResource }[] = [
@@ -216,13 +227,14 @@ function ResourceEditor({
   title,
   resource,
 }: {
-  adapter: SettingsSurface;
+  adapter: HostOperations;
   title: string;
   resource: ConfigurationResource;
 }) {
   const [snapshot, setSnapshot] = useState<SettingsRead | null>(null);
   const [draft, setDraft] = useState<ConfigurationDocument | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [applicationUnavailable, setApplicationUnavailable] = useState(false);
   const [result, setResult] = useState<ConfigurationCommit | null>(null);
   const [busy, setBusy] = useState(false);
   const [reloadRequired, setReloadRequired] = useState(false);
@@ -233,6 +245,7 @@ function ResourceEditor({
   const load = useCallback(async () => {
     const request = ++generation.current;
     setBusy(true);
+    setApplicationUnavailable(false);
     try {
       const next = await adapter.read(resource);
       if (
@@ -261,7 +274,10 @@ function ResourceEditor({
               ) ?? null,
             );
         })
-        .catch(() => {});
+        .catch(() => {
+          if (mounted.current && request === generation.current)
+            setApplicationUnavailable(true);
+        });
     } catch (e) {
       if (mounted.current && request === generation.current) {
         setError(message(e));
@@ -286,6 +302,8 @@ function ResourceEditor({
     const request = ++generation.current;
     setBusy(true);
     setError(null);
+    setResult(null);
+    setApplicationUnavailable(false);
     const source = adapter;
     try {
       const next = await source.update({
@@ -331,15 +349,25 @@ function ResourceEditor({
                     sameResource(entry.resource, resource) &&
                     entry.revision === next.revision,
                 );
-                if (detail)
+                if (detail) {
                   setResult({
                     ...next,
                     application: detail.application,
                     fields: detail.fields,
                   });
+                } else {
+                  setApplicationUnavailable(true);
+                }
               }
             })
-            .catch(() => {});
+            .catch(() => {
+              if (
+                mounted.current &&
+                request === generation.current &&
+                latestAdapter.current === source
+              )
+                setApplicationUnavailable(true);
+            });
         }
       }
     } catch {
@@ -371,6 +399,11 @@ function ResourceEditor({
         <p>Defaults — no saved configuration exists yet.</p>
       )}
       {error && <p role="alert">{error}</p>}
+      {applicationUnavailable && (
+        <p role="alert">
+          Application details unavailable. Reload to check again.
+        </p>
+      )}
       {!snapshot && (
         <p>Configuration unavailable. Dependent actions are disabled.</p>
       )}
@@ -404,6 +437,17 @@ function ResourceEditor({
           }}
         />
       )}
+      {resource.resource === "runtime_settings" &&
+        hasTemporaryActions(adapter) && (
+          <VrDraftPreview
+            key={adapter.sessionId}
+            adapter={adapter}
+            settings={
+              draft?.kind === "runtime_settings" ? draft.value.vr : null
+            }
+            disabled={busy || reloadRequired}
+          />
+        )}
       <button
         type="button"
         disabled={busy || !snapshot || !draft || reloadRequired}
@@ -536,8 +580,119 @@ function LegacyCredential({ adapter }: { adapter: SettingsOperations }) {
   );
 }
 
+type AudioChoiceState =
+  | { status: "loading" }
+  | { status: "failed"; error: string }
+  | { status: "ready"; entries: SettingsChoice[] };
+
+const choiceStatus: Record<SettingsChoice["availability"], string> = {
+  available: "",
+  unavailable: "Unavailable",
+  busy: "In use",
+  cleanup_unconfirmed: "Cleanup unconfirmed",
+};
+
+function AudioDevices({
+  title,
+  category,
+  read,
+}: {
+  title: string;
+  category: AudioChoiceCategory;
+  read: NonNullable<SettingsOperations["audioChoices"]>;
+}) {
+  const [choices, setChoices] = useState<AudioChoiceState>({
+    status: "loading",
+  });
+  useEffect(() => {
+    let current = true;
+    setChoices({ status: "loading" });
+    void read(category).then(
+      (reply) => {
+        if (current) setChoices({ status: "ready", entries: reply.entries });
+      },
+      (error: unknown) => {
+        if (current) setChoices({ status: "failed", error: message(error) });
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [category, read]);
+
+  const entries = choices.status === "ready" ? choices.entries : [];
+  const labelCounts = new Map<string, number>();
+  for (const entry of entries) {
+    labelCounts.set(entry.label, (labelCounts.get(entry.label) ?? 0) + 1);
+  }
+  const labelOccurrences = new Map<string, number>();
+
+  return (
+    <section aria-label={title}>
+      <h4>{title}</h4>
+      {choices.status === "loading" && <p role="status">Reading devices…</p>}
+      {choices.status === "failed" && (
+        <p role="status">
+          {choices.error === "unsupported"
+            ? "Audio discovery is unsupported by this Integration."
+            : "Device list unavailable."}
+        </p>
+      )}
+      {choices.status === "ready" &&
+        (entries.length === 0 ? (
+          <p role="status">No devices found.</p>
+        ) : (
+          <ul>
+            {entries.map((entry) => {
+              const occurrence = (labelOccurrences.get(entry.label) ?? 0) + 1;
+              labelOccurrences.set(entry.label, occurrence);
+              return (
+                <li key={entry.id}>
+                  {entry.label}
+                  {(labelCounts.get(entry.label) ?? 0) > 1 &&
+                    ` (${occurrence})`}
+                  {entry.is_default && " · Default"}
+                  {choiceStatus[entry.availability] &&
+                    ` · ${choiceStatus[entry.availability]}`}
+                </li>
+              );
+            })}
+          </ul>
+        ))}
+    </section>
+  );
+}
+
+function IntegrationAudioChoices({
+  read,
+}: {
+  read: NonNullable<SettingsOperations["audioChoices"]>;
+}) {
+  const [revision, setRevision] = useState(0);
+  return (
+    <section className="panel">
+      <h3>Integration audio devices</h3>
+      <AudioDevices
+        key={`inputs-${revision}`}
+        title="Inputs"
+        category="audio_input"
+        read={read}
+      />
+      <AudioDevices
+        key={`outputs-${revision}`}
+        title="Outputs"
+        category="audio_output"
+        read={read}
+      />
+      <button type="button" onClick={() => setRevision((value) => value + 1)}>
+        Refresh audio devices
+      </button>
+    </section>
+  );
+}
+
 /** Both hosts render this implementation. Native effects are adapter capabilities. */
-export function SettingsModule({ adapter }: { adapter: SettingsSurface }) {
+export function SettingsModule({ adapter }: { adapter: HostOperations }) {
   return (
     <div className="settings-module">
       <h2>Settings</h2>
@@ -549,19 +704,31 @@ export function SettingsModule({ adapter }: { adapter: SettingsSurface }) {
         <ResourceEditor key={section.title} adapter={adapter} {...section} />
       ))}
       <LegacyCredential adapter={adapter} />
+      {adapter.audioChoices && (
+        <IntegrationAudioChoices read={adapter.audioChoices} />
+      )}
       <section className="panel">
         <h3>Temporary settings actions</h3>
-        <p>Unavailable until the host supplies isolated temporary resources.</p>
+        <p>Actions become available when Integration supports the resource.</p>
+        {hasTemporaryActions(adapter) && (
+          <MicrophoneTest key={adapter.sessionId} adapter={adapter} />
+        )}
         {[
-          "Capture test",
-          ...("sessionId" in adapter ? [] : ["Listen for binding"]),
-          "Play sample",
-          "VR preview",
+          ...(!hasTemporaryActions(adapter) ? ["Capture test"] : []),
+          ...(!hasTemporaryActions(adapter) ? ["Listen for binding"] : []),
+          ...(!hasTemporaryActions(adapter) ? ["Play sample"] : []),
+          ...(!hasTemporaryActions(adapter) ? ["VR preview"] : []),
         ].map((label) => (
           <button key={label} type="button" disabled>
             {label}
           </button>
         ))}
+        {hasTemporaryActions(adapter) && (
+          <SamplePlayback
+            key={`sample:${adapter.sessionId}`}
+            adapter={adapter}
+          />
+        )}
       </section>
     </div>
   );
@@ -570,14 +737,10 @@ export function SettingsModule({ adapter }: { adapter: SettingsSurface }) {
 export function IntegrationSettingsHost({
   adapter,
 }: {
-  adapter: SettingsSurface;
+  adapter: HostOperations;
 }) {
   return <SettingsModule adapter={adapter} />;
 }
-export function FrontendSettingsHost({
-  adapter,
-}: {
-  adapter: SettingsSurface;
-}) {
+export function FrontendSettingsHost({ adapter }: { adapter: HostOperations }) {
   return <SettingsModule adapter={adapter} />;
 }

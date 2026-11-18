@@ -1,4 +1,4 @@
-//! Fixed-size, callback-safe owner words for Rio playback.
+//! Fixed-size, callback-safe owner words for tagged playback.
 //!
 //! Registry allocation and release are serialized by the writer. Entries in
 //! the audio queues carry only an index and epoch, so an old entry cannot act

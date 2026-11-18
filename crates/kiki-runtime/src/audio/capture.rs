@@ -448,6 +448,8 @@ pub struct AudioCaptureStatus {
 pub struct AudioCapture {
     operation: Mutex<()>,
     admission: Option<AudioAdmission>,
+    #[cfg(windows)]
+    claim: Mutex<Option<super::AudioClaim>>,
     stream: Mutex<Option<Box<dyn NativeStream>>>,
     ring_buffer: Arc<Mutex<HeapRb<i16>>>,
     ptt_active: Arc<AtomicBool>,
@@ -493,6 +495,8 @@ impl AudioCapture {
         Self {
             operation: Mutex::new(()),
             admission: None,
+            #[cfg(windows)]
+            claim: Mutex::new(None),
             stream: Mutex::new(None),
             ring_buffer: Arc::new(Mutex::new(HeapRb::new(PREROLL_SAMPLES))),
             ptt_active: Arc::new(AtomicBool::new(false)),
@@ -535,7 +539,43 @@ impl AudioCapture {
     }
 
     pub fn start(&self, device_name: Option<String>) -> Result<(), RuntimeError> {
+        #[cfg(windows)]
+        if let Some(owner) = self
+            .admission
+            .as_ref()
+            .and_then(AudioAdmission::integration_audio)
+        {
+            return self.start_integration(owner, device_name.as_deref());
+        }
         self.restart_with(|| self.start_device(device_name))
+    }
+
+    #[cfg(windows)]
+    fn start_integration(
+        &self,
+        owner: &super::IntegrationAudio,
+        device_name: Option<&str>,
+    ) -> Result<(), RuntimeError> {
+        let _operation = self.operation.lock();
+        self.check_admission()?;
+        let incumbent = self.claim.lock().as_ref().map(super::AudioClaim::id);
+        let selected =
+            owner.reserve_flight(super::AudioDirection::Input, device_name, incumbent)?;
+        if !self.stop_locked() {
+            selected.claim.finish(true);
+            return Err(AudioError::Hardware("capture cleanup failed".into()).into());
+        }
+
+        match self.start_on_device(&selected.device) {
+            Ok(()) => {
+                *self.claim.lock() = Some(selected.claim);
+                Ok(())
+            }
+            Err(error) => {
+                selected.claim.finish(self.cleanup_confirmed());
+                Err(error)
+            }
+        }
     }
 
     fn restart_with(
@@ -578,9 +618,13 @@ impl AudioCapture {
                 .ok_or(AudioError::NoDefaultInputDevice)?
         };
 
+        self.start_on_device(&device)
+    }
+
+    fn start_on_device(&self, device: &cpal::Device) -> Result<(), RuntimeError> {
         let actual_device_name = device.description().ok().map(|d| d.name().to_string());
 
-        let (supported_config, _needs_resampling) = select_device_config(&device)?;
+        let (supported_config, _needs_resampling) = select_device_config(device)?;
         let device_rate = supported_config.sample_rate();
         let device_channels = supported_config.channels();
 
@@ -918,6 +962,15 @@ impl AudioCapture {
         self.error_flag.store(false, Ordering::Release);
         *self.last_error.lock() = None;
         self.rms_level.store(0.0f32.to_bits(), Ordering::Relaxed);
+        let confirmed = self.cleanup_confirmed();
+        #[cfg(windows)]
+        if let Some(claim) = self.claim.lock().take() {
+            claim.finish(confirmed);
+        }
+        confirmed
+    }
+
+    fn cleanup_confirmed(&self) -> bool {
         !self.drain_join_failed.load(Ordering::Acquire)
             && !self.stream_release_failed.load(Ordering::Acquire)
     }

@@ -503,6 +503,8 @@ struct SpeechPipelineStageOutputs {
 pub(crate) struct HeadlessResources {
     integration: bool,
     pub(crate) admitted_model: Option<String>,
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    audio: Option<Arc<crate::audio::IntegrationAudio>>,
     core: Option<CoreResources>,
     services: Vec<JoinHandle<()>>,
     headless: bool,
@@ -658,6 +660,10 @@ impl HeadlessResources {
     ) -> Result<(), WiringError> {
         self.headless = desktop.is_none();
         self.desktop = desktop.is_some();
+        #[cfg(all(windows, feature = "audio-hardware"))]
+        {
+            self.audio = desktop.as_ref().and_then(|desktop| desktop.audio.clone());
+        }
         let admission = listeners.admission.clone();
         self.admission = Some(admission.clone());
         self.integration = integration;
@@ -1317,8 +1323,13 @@ impl RuntimeWiring {
         >,
     ) -> Result<ServicesStageOutputs, WiringError> {
         #[cfg(feature = "audio-hardware")]
-        let desktop_gate = (!resources.headless)
-            .then(|| Arc::new(DesktopAdmission::new(resources.admission.clone())));
+        let desktop_gate = (!resources.headless).then(|| {
+            Arc::new(DesktopAdmission::new(
+                resources.admission.clone(),
+                #[cfg(windows)]
+                resources.audio.clone(),
+            ))
+        });
         #[cfg(feature = "audio-hardware")]
         let admission = desktop_gate
             .clone()
