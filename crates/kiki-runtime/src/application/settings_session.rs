@@ -438,6 +438,8 @@ impl TemporaryActivation {
     /// Serialize a short synchronous activation with revocation. Do native
     /// allocation, queue waits and cleanup outside this closure. Never await,
     /// reenter this handle, or call settings-owner APIs from the closure.
+    /// For a backend with a private command queue, this fences submission, not
+    /// its later physical execution. Retain custody through native retirement.
     pub fn activate<T>(&self, activate: impl FnOnce() -> T) -> Result<T, SettingsSessionCode> {
         let deadline = self.0.lock();
         if deadline
@@ -1890,6 +1892,28 @@ mod lease_tests {
                 Err(SettingsSessionCode::Unavailable)
             );
         });
+    }
+
+    #[test]
+    fn revocation_fences_submission_without_retracting_accepted_backend_work() {
+        let (activation, revoke) = temporary_activation_fixture(Duration::from_secs(30));
+        let (submitted, backend) = std::sync::mpsc::sync_channel(1);
+        activation
+            .activate(|| submitted.try_send("accepted").unwrap())
+            .unwrap();
+        revoke();
+        assert_eq!(
+            activation.activate(|| submitted.try_send("late").unwrap()),
+            Err(SettingsSessionCode::Unavailable)
+        );
+        // A private backend can process an earlier accepted command afterward.
+        // Neither submission nor revocation is a physical-start/stop receipt.
+        assert_eq!(
+            std::thread::spawn(move || backend.recv().unwrap())
+                .join()
+                .unwrap(),
+            "accepted"
+        );
     }
 
     #[tokio::test(start_paused = true)]

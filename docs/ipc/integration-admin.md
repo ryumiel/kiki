@@ -322,6 +322,13 @@ its deadline without reopening expired or terminal work. A successful result
 also closes activation before cleanup. Allocation, queue waits and retirement
 remain outside the short activation critical section. Startup and cleanup
 workers remain owned through observation timeout, including late native results.
+For WASAPI through CPAL, `play()` submits a private backend command. The fence
+orders this submission against revocation; it cannot retract an accepted command
+or observe the later native start. An already submitted command may execute
+after revocation. The adapter keeps the stream and endpoint claim through actual
+release and worker join. Submission alone is never running/success/cleanup proof.
+An adapter that owns its command consumer carries the fence to actual resource
+publication instead of fencing only its enqueue.
 
 The Windows Integration preview owner validates the complete canonical VR draft
 against the configuration field rules and rejects unknown nested fields. It

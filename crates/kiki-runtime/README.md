@@ -72,6 +72,9 @@ synchronous: no native acquisition, queue wait, join, owner API call or fence re
 Revocation and successful completion close all clones; an expired lease cannot
 activate or renew. Native allocation and cleanup retain their existing custody
 outside this critical section. A timeout bounds observation, not worker lifetime.
+When a backend exposes only activation command submission, the fence orders
+submission; it cannot retract accepted private commands or prove physical start.
+Keep native custody and the endpoint claim through stream release and worker join.
 The Windows preview adapter allocates its suspended child first and fences only
 the final resume. See [temporary resources](../../docs/ipc/integration-admin.md#temporary-resources-and-lifecycle)
 for the owning lifecycle contract. Focused in-process checks run with
