@@ -374,6 +374,30 @@ after the renderer acknowledges drawing it. Integration retains the child and
 Windows job until both confirm retirement. Neither a failed terminate or wait,
 nor loss of the settings observer, releases that custody.
 
+Integration supplies the gamepad category from its flight input loop. Choice
+IDs identify connections in that runtime, and a changed inventory invalidates
+selections from the earlier generation. Controllers with indistinguishable
+stored binding identities are unavailable. Acquisition resolves the selection
+again on the input owner before attaching the observer. A press follows flight
+routing and is offered to the observer through a bounded one-shot handoff.
+
+On Windows, controller choices use the joystick OEM name registered for the
+reported vendor/product pair, with the backend name as fallback. The label is
+display metadata. Selection still resolves the connection ID, and captured
+bindings retain the existing backend identity. Matching labels receive a
+visible ordinal in the picker.
+
+Binding status carries the selected connection's candidate for the initiating
+aircraft, slot, draft and expected revision. The same owner removes the
+observer and confirms removal. Cleanup uncertainty remains visible through
+choices health after session retirement. Disconnect or runtime replacement
+retires the observer even if the backend later reuses a controller slot.
+
+The binding observer carries this fence through the input command queue and
+checks it on the input owner when installing the observer. A revoked Arm cannot
+install after an earlier Remove, even if Arm was still waiting for queue space.
+Ordinary button routing and removal acknowledgements retain their existing path.
+
 The desktop settings bridge registers each view generation before connecting.
 The Frontend resolves the selected target from native preferences and reads
 the committed identity in Runtime. It connects a dedicated admin client to

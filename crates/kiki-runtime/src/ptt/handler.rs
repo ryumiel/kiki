@@ -222,6 +222,14 @@ impl PttHandler {
         &self,
         button: &JoystickButton,
     ) -> Result<Option<PttTxSlot>, PttTxSlot> {
+        self.route_joystick_button_down(button).0
+    }
+
+    /// Also reports whether the legacy listener took this press.
+    pub(super) fn route_joystick_button_down(
+        &self,
+        button: &JoystickButton,
+    ) -> (Result<Option<PttTxSlot>, PttTxSlot>, bool) {
         // Listening mode: capture the button for the target channel
         {
             let mut state = self.state.lock();
@@ -251,7 +259,7 @@ impl PttHandler {
                     }
                 }
                 self.notify_state_change();
-                return Ok(None);
+                return (Ok(None), true);
             }
         }
 
@@ -265,7 +273,7 @@ impl PttHandler {
             .map(|(ch, _)| *ch);
 
         let Some(channel) = channel else {
-            return Ok(None);
+            return (Ok(None), false);
         };
 
         #[cfg(test)]
@@ -276,9 +284,9 @@ impl PttHandler {
         // First-press-wins policy
         if let Some(existing) = state.active_channel {
             if existing != channel {
-                return Err(existing);
+                return (Err(existing), false);
             }
-            return Ok(Some(channel));
+            return (Ok(Some(channel)), false);
         }
 
         state.active_channel = Some(channel);
@@ -295,7 +303,7 @@ impl PttHandler {
             }
         }
         self.notify_state_change();
-        Ok(Some(channel))
+        (Ok(Some(channel)), false)
     }
 
     /// Called when a joystick button is released.

@@ -10,6 +10,7 @@ import type {
   SettingsHostAdapter,
   SettingsOperations,
 } from "../../core/settingsHost";
+import { GamepadBinding } from "./GamepadBinding";
 import { MicrophoneTest } from "./MicrophoneTest";
 import { SamplePlayback } from "./SamplePlayback";
 import { VrDraftPreview } from "./VrDraftPreview";
@@ -419,6 +420,23 @@ function ResourceEditor({
           }
         />
       )}
+      {resource.resource === "aircraft_bindings" && "sessionId" in adapter && (
+        <GamepadBinding
+          key={adapter.sessionId}
+          adapter={adapter}
+          aircraft={resource.resource_key}
+          draft={draft}
+          revision={snapshot?.revision}
+          disabled={busy || reloadRequired}
+          accept={({ slot, binding }) => {
+            setDraft((current) =>
+              current === draft && current?.kind === "aircraft_bindings"
+                ? { ...current, value: { ...current.value, [slot]: binding } }
+                : current,
+            );
+          }}
+        />
+      )}
       {resource.resource === "runtime_settings" &&
         hasTemporaryActions(adapter) && (
           <VrDraftPreview
@@ -697,7 +715,7 @@ export function SettingsModule({ adapter }: { adapter: HostOperations }) {
         )}
         {[
           ...(!hasTemporaryActions(adapter) ? ["Capture test"] : []),
-          "Listen for binding",
+          ...(!hasTemporaryActions(adapter) ? ["Listen for binding"] : []),
           ...(!hasTemporaryActions(adapter) ? ["Play sample"] : []),
           ...(!hasTemporaryActions(adapter) ? ["VR preview"] : []),
         ].map((label) => (

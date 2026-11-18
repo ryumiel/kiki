@@ -814,6 +814,13 @@ fn main() -> std::process::ExitCode {
     }
 }
 
+async fn admit_product_integration(
+    paths: &kiki_core::paths::AppPaths,
+    show: impl Fn() -> futures_util::future::BoxFuture<'static, bool> + Send + Sync + 'static,
+) -> Result<IntegrationAdmission, Box<dyn std::error::Error>> {
+    IntegrationHost::admit(paths, show).await
+}
+
 fn run_product() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(all(test, windows))]
     let role = match std::env::var_os("KIKI_TEST_READY_FAILURE").as_deref() {
@@ -914,24 +921,7 @@ fn run_product_with_runtime(
                 shown.await.unwrap_or(false)
             })
         };
-        #[cfg(windows)]
-        let admission = {
-            let mut adapters =
-                kiki_runtime::application::settings_session::SettingsAdapters::default();
-            adapters
-                .register_vr_preview()
-                .expect("unique preview adapter");
-            adapters
-                .register_integration_audio()
-                .expect("unique Integration audio providers");
-            runtime.block_on(IntegrationHost::admit_with_settings_adapters(
-                &paths,
-                show_request,
-                adapters,
-            ))
-        };
-        #[cfg(not(windows))]
-        let admission = runtime.block_on(IntegrationHost::admit(&paths, show_request));
+        let admission = runtime.block_on(admit_product_integration(&paths, show_request));
         match admission? {
             IntegrationAdmission::ActivatedExisting => return Ok(()),
             IntegrationAdmission::Primary(host) => Some(Arc::new(host)),
@@ -1729,6 +1719,58 @@ mod tests {
                 };
                 assert!(host.retire().await);
             }
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn product_admission_preserves_all_temporary_settings_capabilities() {
+        use kiki_core::paths::{AppMode, AppPaths};
+        use kiki_runtime::application::identity::{run_stopped_identity_action, IdentityAction};
+        use kiki_runtime::application::settings_session::{
+            SettingsAction, SettingsChoiceCategory, SettingsOutcome, TemporarySettingsKind,
+        };
+        let temp = tempfile::tempdir_in(std::env::var_os("APPDATA").unwrap()).unwrap();
+        let root = temp.path().join("Kiki");
+        let paths = AppPaths {
+            config: root.join("config"),
+            logs: root.join("logs"),
+            dcs_backups: root.join("backups"),
+            dcs_patcher: root.join("patcher"),
+            runtime: root.join("runtime"),
+            sessions: root.join("sessions"),
+            mode: AppMode::Custom(root.clone()),
+            root,
+        };
+        run_stopped_identity_action(&paths, IdentityAction::InitializeLegacy).unwrap();
+        let IntegrationAdmission::Primary(host) =
+            admit_product_integration(&paths, || Box::pin(async { false }))
+                .await
+                .unwrap()
+        else {
+            panic!("expected primary Integration")
+        };
+        let session = host.open_settings_view(1).unwrap();
+        let outcome = host
+            .settings_request(
+                uuid::Uuid::parse_str(&session.session_id).unwrap(),
+                SettingsAction::Choices {
+                    category: SettingsChoiceCategory::Capabilities,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(host.retire().await);
+        let SettingsOutcome::Choices(choices) = outcome else {
+            panic!("expected production capabilities")
+        };
+        for kind in [
+            TemporarySettingsKind::CaptureTest,
+            TemporarySettingsKind::BindingListen,
+            TemporarySettingsKind::SamplePlayback,
+            TemporarySettingsKind::VrPreview,
+        ] {
+            assert!(choices.supported_kinds.contains(&kind), "missing {kind:?}");
         }
     }
 

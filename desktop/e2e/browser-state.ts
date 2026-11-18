@@ -53,6 +53,7 @@ export function installBrowserState() {
             (action === "choices" &&
               (request?.category === "audio_input" ||
                 request?.category === "audio_output" ||
+                request?.category === "gamepad" ||
                 request?.category === "voice_sample"))
           ) {
             throw new Error(

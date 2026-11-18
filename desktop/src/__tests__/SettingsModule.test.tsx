@@ -1,3 +1,4 @@
+import "@testing-library/jest-dom/vitest";
 import {
   act,
   cleanup,
@@ -18,6 +19,7 @@ import type { LeaseStatusSnapshot } from "../contracts/LeaseStatusSnapshot";
 import type { Settings } from "../contracts/Settings";
 import type { SettingsChoices } from "../contracts/SettingsChoices";
 import type { SettingsLease } from "../contracts/SettingsLease";
+import { normalizeCommandError } from "../core/invoke";
 import type {
   SettingsHostAdapter,
   SettingsOperations,
@@ -802,4 +804,345 @@ it.each([
     aircraft.queryByText(/no saved configuration exists yet/) !== null,
   ).toBe(label);
   expect(aircraft.queryByText(/^Saved\./)).toBeNull();
+});
+
+function bindingFixture() {
+  const base = fixture();
+  const acquire = vi.fn<SettingsHostAdapter["acquireTemporary"]>(
+    async (_session, parameters, acquire_request_id) => ({
+      lease_id: "binding-lease",
+      kind: parameters.kind,
+      acquire_request_id,
+      admission: "accepted",
+      remaining_ms: 30_000,
+      maximum_remaining_ms: 300_000,
+    }),
+  );
+  const status = vi.fn<SettingsHostAdapter["readTemporary"]>();
+  const release = vi.fn<SettingsHostAdapter["releaseTemporary"]>(
+    async () => {},
+  );
+  const adapter: SettingsHostAdapter = {
+    ...base.adapter,
+    sessionId: "visible-settings",
+    openSession: vi.fn(),
+    retireSettingsView: vi.fn(),
+    closeSession: vi.fn(),
+    settingsChoices: vi.fn<SettingsHostAdapter["settingsChoices"]>(
+      async (_session, category) => ({
+        category,
+        generation: "controller-generation",
+        supported_kinds: ["binding_listen"],
+        admission_health: "available",
+        entries:
+          category === "gamepad"
+            ? [
+                {
+                  id: "controller-instance",
+                  label: "Throttle",
+                  availability: "available",
+                  is_default: false,
+                },
+              ]
+            : [],
+      }),
+    ),
+    acquireTemporary: acquire,
+    readTemporary: status,
+    renewTemporary: vi.fn(),
+    releaseTemporary: release,
+  };
+
+  function captured(): LeaseStatusSnapshot {
+    const [, request, acquireId] =
+      acquire.mock.calls[acquire.mock.calls.length - 1];
+    if (request.kind !== "binding_listen")
+      throw new Error("Unexpected request kind");
+    return {
+      revision: 4,
+      leases: [
+        {
+          lease_id: "binding-lease",
+          acquire_request_id: acquireId,
+          kind: "binding_listen",
+          state: "retired",
+          outcome: "succeeded",
+          reason: null,
+          cleanup: "confirmed",
+          remaining_ms: 0,
+          maximum_remaining_ms: 0,
+          result: {
+            draft_id: request.parameters.draft_id,
+            expected_revision: request.parameters.expected_revision,
+            aircraft_key: request.parameters.aircraft_key,
+            slot: request.parameters.slot,
+            candidate: {
+              button: {
+                device_uuid: "controller-model",
+                device_name: "Throttle",
+                button_code: 7,
+              },
+              display_name: "Button 7",
+            },
+          },
+        },
+      ],
+    };
+  }
+
+  return { adapter, acquire, status, release, captured };
+}
+
+async function chooseBinding() {
+  await screen.findByRole("option", { name: "Throttle" });
+  fireEvent.change(screen.getByLabelText("Controller"), {
+    target: { value: "controller-instance" },
+  });
+  fireEvent.change(screen.getByLabelText("PTT slot"), {
+    target: { value: "TX2" },
+  });
+  const listen = screen.getByRole("button", { name: "Listen for binding" });
+  await waitFor(() => expect(listen).toBeEnabled());
+  fireEvent.click(listen);
+}
+
+describe.each([
+  FrontendSettingsHost,
+  IntegrationSettingsHost,
+])("controller capture in %p", (Host) => {
+  it.each([
+    "busy",
+    { code: "busy" },
+  ])("shows admission rejection %j and permits retry without status reconciliation", async (error) => {
+    const f = bindingFixture();
+    f.acquire.mockRejectedValueOnce(normalizeCommandError(error));
+    f.status.mockImplementation(async () => f.captured());
+    render(<Host adapter={f.adapter} />);
+    await chooseBinding();
+
+    expect(
+      await screen.findByText("Controller capture is already in use."),
+    ).toBeVisible();
+    expect(f.status).not.toHaveBeenCalled();
+    expect(f.release).not.toHaveBeenCalled();
+    const listen = screen.getByRole("button", { name: "Listen for binding" });
+    expect(listen).toBeEnabled();
+
+    fireEvent.click(listen);
+    expect(
+      await screen.findByRole("button", { name: "Accept binding" }),
+    ).toBeEnabled();
+    expect(f.acquire).toHaveBeenCalledTimes(2);
+    expect(f.adapter.update).not.toHaveBeenCalled();
+  });
+
+  it("accepts into the exact draft and uses an explicit CAS save", async () => {
+    const f = bindingFixture();
+    f.status.mockImplementation(async () => f.captured());
+    render(<Host adapter={f.adapter} />);
+    await chooseBinding();
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Accept binding" }),
+    );
+    expect(f.adapter.update).not.toHaveBeenCalled();
+    const aircraft = screen.getByRole("region", {
+      name: "Aircraft PTT bindings",
+    });
+    fireEvent.click(
+      within(aircraft).getByRole("button", {
+        name: "Save Aircraft PTT bindings",
+      }),
+    );
+
+    expect(f.adapter.update).toHaveBeenCalledWith({
+      resource: { resource: "aircraft_bindings", resource_key: "F-14" },
+      expected_revision: "aircraft",
+      document: {
+        kind: "aircraft_bindings",
+        value: {
+          TX2: {
+            device_uuid: "controller-model",
+            device_name: "Throttle",
+            button_code: 7,
+            display_name: "Button 7",
+          },
+        },
+      },
+    });
+  });
+});
+
+it("discards a candidate arriving after the aircraft draft was reloaded", async () => {
+  const f = bindingFixture();
+  let finish!: (result: LeaseStatusSnapshot) => void;
+  f.status.mockReturnValue(
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  );
+  render(<FrontendSettingsHost adapter={f.adapter} />);
+  await chooseBinding();
+  await waitFor(() => expect(f.status).toHaveBeenCalled());
+
+  fireEvent.click(
+    screen.getByRole("button", { name: "Reload Aircraft PTT bindings" }),
+  );
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "Reload Aircraft PTT bindings" }),
+    ).toBeEnabled(),
+  );
+  await act(async () => finish(f.captured()));
+
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "Listen for binding" }),
+    ).toBeEnabled(),
+  );
+  expect(screen.queryByRole("button", { name: "Accept binding" })).toBeNull();
+  expect(f.adapter.update).not.toHaveBeenCalled();
+});
+
+it("releases a lease admitted after the pilot cancelled", async () => {
+  const f = bindingFixture();
+  let admitted!: (
+    value: Awaited<ReturnType<SettingsHostAdapter["acquireTemporary"]>>,
+  ) => void;
+  f.acquire.mockReturnValue(
+    new Promise((resolve) => {
+      admitted = resolve;
+    }),
+  );
+  f.status.mockImplementation(async () => f.captured());
+  render(<IntegrationSettingsHost adapter={f.adapter} />);
+  await chooseBinding();
+
+  fireEvent.click(
+    screen.getByRole("button", { name: "Cancel binding capture" }),
+  );
+  const requestId = f.acquire.mock.calls[0][2];
+  await act(async () =>
+    admitted({
+      lease_id: "binding-lease",
+      kind: "binding_listen",
+      acquire_request_id: requestId,
+      admission: "accepted",
+      remaining_ms: 30_000,
+      maximum_remaining_ms: 300_000,
+    }),
+  );
+
+  await waitFor(() =>
+    expect(f.release).toHaveBeenCalledWith("visible-settings", "binding-lease"),
+  );
+  expect(await screen.findByText("Binding capture cancelled.")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Accept binding" })).toBeNull();
+});
+
+it("shows retained cleanup health when controller discovery is unavailable", async () => {
+  const f = bindingFixture();
+  vi.mocked(f.adapter.settingsChoices).mockImplementation(
+    async (_session, category) => {
+      if (category === "gamepad") throw new Error("discovery unavailable");
+      return {
+        category,
+        generation: "capabilities",
+        supported_kinds: ["binding_listen"],
+        admission_health: "cleanup_unconfirmed",
+        entries: [],
+      };
+    },
+  );
+  render(<FrontendSettingsHost adapter={f.adapter} />);
+  expect(
+    await screen.findByText(
+      "Integration reports incomplete temporary settings cleanup.",
+    ),
+  ).toBeVisible();
+  expect(
+    screen.getByRole("button", { name: "Listen for binding" }),
+  ).toBeDisabled();
+});
+
+it("distinguishes same-name controllers and requests the selected ID", async () => {
+  const f = bindingFixture();
+  vi.mocked(f.adapter.settingsChoices).mockImplementation(
+    async (_session, category) => ({
+      category,
+      generation: "controller-generation",
+      supported_kinds: ["binding_listen"],
+      admission_health: "available",
+      entries:
+        category === "gamepad"
+          ? ["first-controller", "second-controller"].map((id) => ({
+              id,
+              label: "Throttle",
+              availability: "available",
+              is_default: false,
+            }))
+          : [],
+    }),
+  );
+  f.status.mockImplementation(async () => f.captured());
+  render(<FrontendSettingsHost adapter={f.adapter} />);
+
+  expect(
+    await screen.findByRole("option", { name: "Throttle (1 of 2)" }),
+  ).toBeVisible();
+  expect(
+    screen.getByRole("option", { name: "Throttle (2 of 2)" }),
+  ).toBeVisible();
+  fireEvent.change(screen.getByLabelText("Controller"), {
+    target: { value: "second-controller" },
+  });
+  const listen = screen.getByRole("button", { name: "Listen for binding" });
+  await waitFor(() => expect(listen).toBeEnabled());
+  fireEvent.click(listen);
+
+  await screen.findByRole("button", { name: "Accept binding" });
+  expect(f.acquire.mock.calls[0][1]).toMatchObject({
+    parameters: {
+      gamepad: { id: "second-controller", generation: "controller-generation" },
+    },
+  });
+});
+
+it("accepts a scoped candidate when the OEM label differs from the backend name", async () => {
+  const f = bindingFixture();
+  vi.mocked(f.adapter.settingsChoices).mockImplementation(
+    async (_session, category) => ({
+      category,
+      generation: "controller-generation",
+      supported_kinds: ["binding_listen"],
+      admission_health: "available",
+      entries:
+        category === "gamepad"
+          ? [
+              {
+                id: "controller-instance",
+                label: "LEFT VPC Throttle MT-50CM3",
+                availability: "available",
+                is_default: false,
+              },
+            ]
+          : [],
+    }),
+  );
+  f.status.mockImplementation(async () => f.captured());
+  render(<FrontendSettingsHost adapter={f.adapter} />);
+  await screen.findByRole("option", { name: "LEFT VPC Throttle MT-50CM3" });
+  fireEvent.change(screen.getByLabelText("Controller"), {
+    target: { value: "controller-instance" },
+  });
+  const listen = screen.getByRole("button", { name: "Listen for binding" });
+  await waitFor(() => expect(listen).toBeEnabled());
+  fireEvent.click(listen);
+  expect(
+    await screen.findByRole("button", { name: "Accept binding" }),
+  ).toBeEnabled();
+  expect(
+    screen.getByText(/LEFT VPC Throttle MT-50CM3, Button 7 for TX1/),
+  ).toBeVisible();
+  expect(f.adapter.update).not.toHaveBeenCalled();
 });

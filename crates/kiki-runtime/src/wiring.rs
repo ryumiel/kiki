@@ -913,6 +913,8 @@ pub struct RuntimeWiring {
     pub mixer_handle: Arc<MixerHandle>,
     pub sfx_bank: Arc<Mutex<SfxBank>>,
     pub ptt_handler: Arc<PttHandler>,
+    #[cfg(feature = "gamepad")]
+    pub(crate) gamepad_source: crate::ptt::gamepad_source::GamepadSource,
     pub bridge_client: Arc<TokioMutex<BridgeClient>>,
     pub core_runtime: Arc<RwLock<CoreRuntime>>,
     pub world_model: Arc<RwLock<WorldModel>>,
@@ -1167,6 +1169,8 @@ impl RuntimeWiring {
             mixer_handle: services.mixer_handle,
             sfx_bank: services.sfx_bank,
             ptt_handler: services.ptt_handler,
+            #[cfg(feature = "gamepad")]
+            gamepad_source: Default::default(),
             bridge_client,
             core_runtime: bootstrap.core_runtime,
             world_model: bootstrap.world_model,
@@ -1994,6 +1998,13 @@ impl RuntimeWiring {
         // 2. Joystick listener
         if std::env::var("KIKI_DISABLE_JOYSTICK_LISTENER").is_err() {
             let joystick_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            #[cfg(feature = "gamepad")]
+            let thread = crate::ptt::start_source_listener(
+                self.ptt_handler.clone(),
+                joystick_stop.clone(),
+                self.gamepad_source.clone(),
+            );
+            #[cfg(not(feature = "gamepad"))]
             let thread = crate::ptt::start_joystick_listener(
                 self.ptt_handler.clone(),
                 joystick_stop.clone(),
@@ -3620,6 +3631,8 @@ mod tests {
             mixer_handle,
             sfx_bank: Arc::new(Mutex::new(sfx_bank)),
             ptt_handler: Arc::new(PttHandler::new()),
+            #[cfg(feature = "gamepad")]
+            gamepad_source: Default::default(),
             bridge_client: Arc::new(TokioMutex::new(BridgeClient::new(
                 audio_capture as Arc<dyn AudioSource>,
                 None,

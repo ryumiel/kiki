@@ -11,6 +11,10 @@ This crate exists so `kiki-desktop` and `kiki-headless` can share one runtime la
 - `runtime::CoreRuntime` and `runtime::CoreRuntimeConfig` — core orchestration, DCS task scheduling, and transport startup.
 - `runtime::RuntimeHandles` — task handles and shared state returned when the runtime starts.
 - `wiring::RuntimeWiring` — Tauri-free subsystem construction shared by desktop and headless.
+- `application::integration::IntegrationHost::admit` — production registration
+  of the platform's audio, VR preview and gamepad settings adapters before
+  guarded admission. The desktop bootstrap uses this path;
+  `admit_with_settings_adapters` retains explicit injected-adapter semantics.
 - `application::integration::IntegrationHost::start` — guarded Integration
   startup with Desktop event adapters. See [staged startup](architecture.md#1-staged-startup-via-runtimewiring)
   for how startup and restart obtain network settings.
