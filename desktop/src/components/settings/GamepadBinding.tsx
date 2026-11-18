@@ -274,10 +274,7 @@ export function GamepadBinding({
 
         let status: LeaseStatus | undefined;
         try {
-          const response = await adapter.readTemporary(
-            adapter.sessionId,
-            attempt.leaseId,
-          );
+          const response = await adapter.readTemporary(adapter.sessionId, null);
           status = response.leases.find(
             (entry) =>
               entry.kind === "binding_listen" &&

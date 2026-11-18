@@ -393,21 +393,6 @@ observer and confirms removal. Cleanup uncertainty remains visible through
 choices health after session retirement. Disconnect or runtime replacement
 retires the observer even if the backend later reuses a controller slot.
 
-The common settings owner passes a cloneable native activation fence to each
-adapter's startup. Queued or blocking work retains that fence until the actual
-activation/publication step. Revocation closes it synchronously; renewal updates
-its deadline without reopening expired or terminal work. A successful result
-also closes activation before cleanup. Allocation, queue waits and retirement
-remain outside the short activation critical section. Startup and cleanup
-workers remain owned through observation timeout, including late native results.
-For WASAPI through CPAL, `play()` submits a private backend command. The fence
-orders this submission against revocation; it cannot retract an accepted command
-or observe the later native start. An already submitted command may execute
-after revocation. The adapter keeps the stream and endpoint claim through actual
-release and worker join. Submission alone is never running/success/cleanup proof.
-An adapter that owns its command consumer carries the fence to actual resource
-publication instead of fencing only its enqueue.
-
 The binding observer carries this fence through the input command queue and
 checks it on the input owner when installing the observer. A revoked Arm cannot
 install after an earlier Remove, even if Arm was still waiting for queue space.
