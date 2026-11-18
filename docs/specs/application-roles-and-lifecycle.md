@@ -260,6 +260,19 @@ read-only operation. The existing flight audio owner retains
 endpoint claims through confirmed retirement and arbitrates temporary admission
 against both capture and output, including output replacement.
 
+Both Windows Settings hosts can explicitly select an Integration output and one
+bundled voice sample, play it, observe native start/result/failure and cancel it.
+Opening or refreshing choices never starts playback. The selected endpoint and
+sample generation are revalidated without name/default fallback. An existing
+flight output can accept an independently owned sample contribution; cancellation
+removes only that contribution and keeps flight/Rio output open. Completion means
+the mixer consumed all tagged sample frames and confirmed removal at a subsequent
+callback boundary. Audio already submitted to hardware may remain briefly audible
+after cancellation; completion does not assert a physical playback-cursor receipt.
+Output replacement reserves the incumbent generation before allocation, including
+when moving to another endpoint. An unfinished sample blocks conflicting replacement;
+retired or failed output never silently migrates or replays its sample.
+
 Window hide retires settings work even when the presentation stays mounted. A
 later show may open a fresh settings session for a presentation that is still
 open. Dismissal and disconnect retire only the affected session. Reopening

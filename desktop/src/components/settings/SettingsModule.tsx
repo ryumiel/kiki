@@ -11,6 +11,7 @@ import type {
   SettingsOperations,
 } from "../../core/settingsHost";
 import { MicrophoneTest } from "./MicrophoneTest";
+import { SamplePlayback } from "./SamplePlayback";
 import { VrDraftPreview } from "./VrDraftPreview";
 
 type HostOperations = SettingsOperations | SettingsHostAdapter;
@@ -697,13 +698,19 @@ export function SettingsModule({ adapter }: { adapter: HostOperations }) {
         {[
           ...(!hasTemporaryActions(adapter) ? ["Capture test"] : []),
           "Listen for binding",
-          "Play sample",
+          ...(!hasTemporaryActions(adapter) ? ["Play sample"] : []),
           ...(!hasTemporaryActions(adapter) ? ["VR preview"] : []),
         ].map((label) => (
           <button key={label} type="button" disabled>
             {label}
           </button>
         ))}
+        {hasTemporaryActions(adapter) && (
+          <SamplePlayback
+            key={`sample:${adapter.sessionId}`}
+            adapter={adapter}
+          />
+        )}
       </section>
     </div>
   );

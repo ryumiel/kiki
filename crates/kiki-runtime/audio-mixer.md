@@ -69,6 +69,27 @@ Lane-based `AudioMixer` with 3 fixed lanes supporting simultaneous multi-source 
 | **SFX** | 48kHz Opus | Sound effects (PTT, error, confirmed) | Pre-resampled at load time (SfxBank) |
 | **System** | 48kHz Opus | Voice samples (play_voice_sample) | Pre-resampled at decode time |
 
+## Isolated settings sample contribution
+
+On Windows, `audio/sample.rs` adds an independently tagged feed to the System
+lane's sum. The legacy System queue and Rio writer remain separate. Its bounded
+ring uses backpressure outside the producer mutex, not overflow truncation.
+Each feed retains its callback generation and each contribution its owner epoch.
+An End marker is only pending completion: the subsequent callback boundary
+arbitrates drain against abort and confirms removal. The callback-owned lifetime
+guard can confirm that no further selection is possible after native retirement;
+its destruction never converts incomplete playback to success.
+
+`audio/sample_playback.rs` registers the sample catalog and lease adapter through
+the existing Integration audio authority. The blocking worker retains the exact
+claim and optional standalone mixer through late acquisition and cleanup, while
+the common settings worker retains join observation. Claim release follows the
+outer worker join. Sharing is available only on a committed live flight output;
+replacement reserves its incumbent before allocating another endpoint. See the
+[administration contract](../../docs/ipc/integration-admin.md#temporary-resources-and-lifecycle)
+for completion, buffered hardware tail and quarantine behavior. This feed does
+not change the legacy unowned System queue's overflow policy.
+
 ## Volume Control
 
 - **Per-lane volume**: 0.0-1.0 (stored in AtomicU32 for lock-free access)

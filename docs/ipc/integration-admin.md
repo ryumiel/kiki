@@ -308,6 +308,28 @@ native endpoints. Legacy saved names require a unique native match and retain
 their existing storage format. A failed or over-budget query returns unavailable
 for that category. Frontend uses the scoped reply from Integration for its list.
 
+The Windows sample provider embeds the existing Ara, Eve, Leo, Rex and Sal Opus
+assets in the runtime binary. Its process-bound catalog selections do not depend
+on the current directory or loose asset lookup. Unknown, stale or invalid sample
+choices fail visibly. The retained native worker decodes and fallibly resamples
+the complete asset, with bounded backpressure rather than sample truncation.
+Lease renewal/expiry retains the existing profile budgets, independent of asset
+duration.
+
+Playback uses an isolated tagged feed on the committed matching output generation.
+The existing audio claim gate admits compatible contributions, fences sample versus
+incumbent replacement even across different endpoints, and keeps actual conflicts
+busy. A different or unopened selected output uses the same mixer implementation
+with lease-owned native custody. Cancellation never flushes a lane or stops a
+shared flight stream. Success follows complete mixer consumption and a subsequent
+callback removal acknowledgment; native error or retirement before that boundary
+cannot become success. Callback destruction can confirm removal but cannot invent
+successful playback. Already submitted hardware audio is not retractable and may
+remain briefly audible. The active claim survives cleanup observation timeout and
+is released only after contribution/native retirement and the blocking-worker join.
+Uncertainty remains visible through the existing incomplete-cleanup health while
+the retained claim continues blocking aliases; no timeout resets the claim.
+
 The Windows microphone-test adapter consumes an explicit input selection from
 that inventory. It repeats resolution and admission in its retained native worker
 before opening the input, and owns a separate CPAL stream through release and

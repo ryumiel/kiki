@@ -429,6 +429,10 @@ impl RioWriteState {
 // ── AudioMixer ──────────────────────────────────────────────────────
 
 pub struct AudioMixer {
+    #[cfg(windows)]
+    sample_feed: Arc<super::sample::SampleFeed>,
+    #[cfg(all(windows, test))]
+    test_sample: Option<Mutex<super::sample::SampleCallback>>,
     lanes: [Lane; 3],
     flush_flags: [Arc<AtomicBool>; 3],
     stream: Option<Box<dyn NativeStream>>,
@@ -491,6 +495,10 @@ struct Lane {
 /// Intermediate parts from [`AudioMixer::build_components`], before the
 /// Rio write target is decided (drain thread vs direct).
 struct MixerComponents {
+    #[cfg(windows)]
+    sample_feed: Arc<super::sample::SampleFeed>,
+    #[cfg(windows)]
+    sample_callback: super::sample::SampleCallback,
     diagnostics: Arc<PlaybackDiagnostics>,
     lanes: [Lane; 3],
     consumers: [HeapCons<f32>; 2],
@@ -516,6 +524,8 @@ impl AudioMixer {
     }
 
     pub(crate) fn take_stop(&mut self) -> MixerStop {
+        #[cfg(windows)]
+        self.sample_feed.retire();
         self.rio_drain_stop.store(true, Ordering::Release);
         let drain = self.rio_drain_thread.take();
         if let Some(handle) = &drain {
@@ -553,6 +563,18 @@ impl AudioMixer {
     #[cfg(windows)]
     pub(crate) fn claim_id(&self) -> Option<uuid::Uuid> {
         self.claim.as_ref().map(super::AudioClaim::id)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn sample_feed(&self) -> Arc<super::sample::SampleFeed> {
+        self.sample_feed.clone()
+    }
+
+    #[cfg(windows)]
+    pub(super) fn publish_sample_output(&self) {
+        if let Some(claim) = &self.claim {
+            claim.publish_output(&self.sample_feed);
+        }
     }
 
     pub(crate) fn new_with_incumbent(
@@ -601,7 +623,7 @@ impl AudioMixer {
         Self::new_on_device(&device, admission, cleanup_failed)
     }
 
-    fn new_on_device(
+    pub(super) fn new_on_device(
         device: &cpal::Device,
         admission: Option<&AudioAdmission>,
         cleanup_failed: &mut bool,
@@ -695,6 +717,10 @@ impl AudioMixer {
 
         let (mut fault_writer, faults) = fault_mailbox(FAULT_CAPACITY);
         let mut mixer = Self {
+            #[cfg(windows)]
+            sample_feed: parts.sample_feed.clone(),
+            #[cfg(all(windows, test))]
+            test_sample: None,
             lanes: parts.lanes,
             flush_flags: parts.flush_flags,
             stream: None,
@@ -739,6 +765,10 @@ impl AudioMixer {
 
             // ── CPAL output callback — ZERO mutex acquisitions ──
             let mut consumers = parts.consumers;
+            #[cfg(windows)]
+            let mut sample_callback = parts.sample_callback;
+            #[cfg(windows)]
+            let sample_faults = parts.sample_feed.clone();
             let mut rio_consumer = parts.rio_consumer;
             let cb_owners = parts.owners.clone();
             let lane_volumes: [Arc<AtomicU32>; 3] =
@@ -755,12 +785,16 @@ impl AudioMixer {
             let desktop_gate = admission.and_then(AudioAdmission::desktop_callback_gate);
             let output_stream = build(
                 Box::new(move |data: &mut [f32]| {
+                    #[cfg(windows)]
+                    sample_callback.begin();
                     if !callback_active.load(Ordering::Acquire)
                         || desktop_gate
                             .as_ref()
                             .is_some_and(|gate| !gate.load(Ordering::Acquire))
                     {
                         data.fill(0.0);
+                        #[cfg(windows)]
+                        sample_callback.finish();
                         return;
                     }
                     let now = Instant::now();
@@ -770,6 +804,8 @@ impl AudioMixer {
                     let mut rio_consumed = 0u64;
                     let mut rio_empty = 0u64;
                     let mut rio_budget = 2 * (data.len() / channels) + 64;
+                    #[cfg(windows)]
+                    let mut sample_budget = 2 * (data.len() / channels) + 64;
                     for frame in data.chunks_mut(channels) {
                         let mut mixed = 0.0f32;
                         let rio_sample =
@@ -799,6 +835,12 @@ impl AudioMixer {
                             mixed += sample * volume;
                         }
 
+                        #[cfg(windows)]
+                        if let Some(sample) = sample_callback.sample(&mut sample_budget) {
+                            mixed +=
+                                sample * f32::from_bits(lane_volumes[2].load(Ordering::Relaxed));
+                        }
+
                         let mixed = mixed.clamp(-1.0, 1.0);
                         for ch in frame.iter_mut() {
                             *ch = mixed;
@@ -810,8 +852,12 @@ impl AudioMixer {
                         rio_consumer.occupied_len(),
                         gap_us,
                     );
+                    #[cfg(windows)]
+                    sample_callback.finish();
                 }),
                 Box::new(move |err| {
+                    #[cfg(windows)]
+                    sample_faults.fail();
                     fault_writer.publish(err);
                 }),
             )?;
@@ -885,6 +931,10 @@ impl AudioMixer {
 
         (
             Self {
+                #[cfg(windows)]
+                sample_feed: parts.sample_feed.clone(),
+                #[cfg(all(windows, test))]
+                test_sample: Some(Mutex::new(parts.sample_callback)),
                 lanes: parts.lanes,
                 flush_flags: parts.flush_flags,
                 stream: None,
@@ -992,6 +1042,9 @@ impl AudioMixer {
     /// returned separately — callers wrap it in either a drain thread
     /// (production) or a direct `RioWriteTarget` (test).
     fn build_components(device_rate: u32) -> Result<MixerComponents, RuntimeError> {
+        #[cfg(windows)]
+        let (sample_feed, sample_callback) =
+            super::sample::SampleFeed::new(device_rate, RING_BUFFER_SAMPLES);
         let flush_flags: [Arc<AtomicBool>; 3] =
             std::array::from_fn(|_| Arc::new(AtomicBool::new(false)));
         let rio_drops = Arc::new(AtomicU64::new(0));
@@ -1030,6 +1083,10 @@ impl AudioMixer {
         let consumers = [sfx_consumer, sys_consumer];
 
         Ok(MixerComponents {
+            #[cfg(windows)]
+            sample_feed,
+            #[cfg(windows)]
+            sample_callback,
             diagnostics: Arc::new(PlaybackDiagnostics::new(device_rate)),
             lanes,
             consumers,
@@ -1080,6 +1137,12 @@ impl AudioMixer {
             .as_ref()
             .expect("mix_for_test requires new_test()");
         let mut out = Vec::with_capacity(frames);
+        #[cfg(windows)]
+        let mut sample = self.test_sample.as_ref().unwrap().lock();
+        #[cfg(windows)]
+        sample.begin();
+        #[cfg(windows)]
+        let mut sample_budget = 2 * frames + 64;
 
         let mut budget = 2 * frames + 64;
         let mut rio = self.test_rio_consumer.as_ref().unwrap().lock();
@@ -1098,8 +1161,15 @@ impl AudioMixer {
                 let volume = f32::from_bits(self.lanes[lane_idx].volume.load(Ordering::Relaxed));
                 mixed += sample * volume;
             }
+            #[cfg(windows)]
+            if let Some(value) = sample.sample(&mut sample_budget) {
+                mixed += value * f32::from_bits(self.lanes[2].volume.load(Ordering::Relaxed));
+            }
             out.push(mixed.clamp(-1.0, 1.0));
         }
+
+        #[cfg(windows)]
+        sample.finish();
 
         out
     }
@@ -1801,6 +1871,37 @@ mod tests {
         let (mixer, _rio_state) = AudioMixer::new_test(48_000);
         mixer.play_oneshot(AudioLane::Sfx, &[0.2, -0.2, 0.3]);
         assert_eq!(mixer.lane_buffer_len(AudioLane::Sfx), 3);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sample_cancellation_preserves_rio_sfx_and_legacy_system_queues() {
+        use crate::runtime::AudioPlaybackSink;
+        let (mixer, writer) = AudioMixer::new_test(24_000);
+        let rio = super::super::MixerHandle::new(writer);
+        let flight = rio.begin().unwrap();
+        let pcm: Vec<u8> = (0..32).flat_map(|_| 8192i16.to_le_bytes()).collect();
+        rio.write_samples(flight, &pcm).unwrap();
+        mixer.play_oneshot(AudioLane::Sfx, &[0.1; 32]);
+        mixer.play_oneshot(AudioLane::System, &[0.05; 32]);
+        let feed = mixer.sample_feed();
+        let sample = feed.begin().unwrap();
+        feed.write(sample, &[0.2; 8]).unwrap();
+        feed.finish(sample).unwrap();
+        assert!(mixer
+            .mix_for_test(4)
+            .iter()
+            .all(|value| (*value - 0.6).abs() < 0.0001));
+        feed.cancel(sample);
+        assert!(mixer
+            .mix_for_test(4)
+            .iter()
+            .all(|value| (*value - 0.4).abs() < 0.0001));
+        mixer.mix_for_test(1);
+        assert_eq!(feed.outcome(sample), Some(false));
+        assert!(feed.live());
+        assert!(rio.terminal(flight).is_none());
+        rio.write_samples(flight, &pcm).unwrap();
     }
 
     #[test]
