@@ -212,6 +212,25 @@ Temporary media/PTT/VR actions remain disabled until isolated leases
 are bound. See [APP-02](../docs/specs/application-roles-and-lifecycle.md#app-02--one-configuration-authority)
 for writer/storage behavior and downgrade limits.
 
+Windows Integration and Frontend Settings provide **Sample playback** through
+the same scoped adapter. Choose an Integration output and a bundled sample,
+then **Play sample**. Admission displays starting; scoped status supplies native
+running, mixer-confirmed result and independent cleanup. **Cancel sample** stops
+only that contribution. Hardware audio already submitted may remain briefly
+audible. Missing/stale choices, output failure and unconfirmed cleanup remain
+visible; reopening never replays a sample. **Refresh sample choices** rereads the
+Integration catalog without an audio effect. Assets are embedded in the runtime
+binary, independent of loose resource paths. See the
+[temporary resources contract](../docs/ipc/integration-admin.md#temporary-resources-and-lifecycle)
+for exact output ownership and result semantics. Legacy global audio shortcuts
+remain separate from these isolated settings operations.
+
+Visible temporary controls share identical scoped status reads inside the existing
+adapter for the profile's minimum refresh interval. Only one wire read is in flight.
+Different selectors are never confused; a bounded rejected selector change can
+retry after the interval. This lazy coalescing creates no background operation or
+cross-session cache, and retains session/revision fencing.
+
 ## Current UI Model
 
 - Navigation is grouped into **Pre-Flight**, **Settings**, and **Monitor & Debug** surfaces.

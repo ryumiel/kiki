@@ -16,6 +16,10 @@ mod discovery;
 #[cfg(feature = "audio-hardware")]
 mod lifecycle;
 #[cfg(all(feature = "audio-hardware", windows))]
+mod sample;
+#[cfg(all(feature = "audio-hardware", windows))]
+mod sample_playback;
+#[cfg(all(feature = "audio-hardware", windows))]
 pub use discovery::{AudioDirection, IntegrationAudio, SelectedAudioDevice, SelectionError};
 #[cfg(all(feature = "audio-hardware", windows))]
 pub use lifecycle::AudioClaim;

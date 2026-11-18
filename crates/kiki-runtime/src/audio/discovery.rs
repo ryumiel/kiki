@@ -197,6 +197,16 @@ pub struct SelectedAudioDevice {
     pub claim: AudioClaim,
 }
 
+pub(super) struct SelectedSampleOutput {
+    pub claim: AudioClaim,
+    pub output: SampleOutput,
+}
+
+pub(super) enum SampleOutput {
+    Shared(Arc<super::sample::SampleFeed>),
+    Native(Device),
+}
+
 /// One Integration audio authority, shared by settings and flight generations.
 pub struct IntegrationAudio {
     input: Mutex<Snapshot>,
@@ -222,7 +232,7 @@ impl IntegrationAudio {
                 owner.choices(direction, emit)
             })?;
         }
-        Ok(())
+        super::sample_playback::register(self, adapters)
     }
 
     fn snapshot(&self, direction: AudioDirection) -> &Mutex<Snapshot> {
@@ -263,6 +273,9 @@ impl IntegrationAudio {
                 .map_err(|_| SelectionError::Unavailable)?;
             let config = direction.supported_config(&device);
             let availability = match config {
+                Some(_) if direction == AudioDirection::Output => {
+                    self.claims.sample_availability(&endpoint)
+                }
                 Some(_) => self.claims.availability(&endpoint),
                 None => SettingsChoiceAvailability::Unavailable,
             };
@@ -327,6 +340,40 @@ impl IntegrationAudio {
         direction: AudioDirection,
         selection: &SettingsSelection,
     ) -> Result<SelectedAudioDevice, SelectionError> {
+        self.with_selection(direction, selection, |selected| {
+            let config = selected.config.ok_or(SelectionError::Unavailable)?;
+            let claim = self.claims.reserve(selected.identity.endpoint)?;
+            Ok(SelectedAudioDevice {
+                device: selected.device,
+                config,
+                claim,
+            })
+        })
+    }
+
+    pub(super) fn reserve_sample(
+        &self,
+        selection: &SettingsSelection,
+    ) -> Result<SelectedSampleOutput, SelectionError> {
+        self.with_selection(AudioDirection::Output, selection, |selected| {
+            if selected.config.is_none() {
+                return Err(SelectionError::Unavailable);
+            }
+            let (claim, shared) = self.claims.reserve_sample(selected.identity.endpoint)?;
+            let output = shared.map_or_else(
+                || SampleOutput::Native(selected.device),
+                SampleOutput::Shared,
+            );
+            Ok(SelectedSampleOutput { claim, output })
+        })
+    }
+
+    fn with_selection<T>(
+        &self,
+        direction: AudioDirection,
+        selection: &SettingsSelection,
+        reserve: impl FnOnce(ChoiceDevice) -> Result<T, SelectionError>,
+    ) -> Result<T, SelectionError> {
         let mut snapshot = self.snapshot(direction).lock();
         let endpoint = snapshot.endpoint(direction, selection)?;
         let devices = self
@@ -340,13 +387,7 @@ impl IntegrationAudio {
         if snapshot.generation.to_string() != selection.generation {
             return Err(SelectionError::Stale);
         }
-        let config = selected.config.ok_or(SelectionError::Unavailable)?;
-        let claim = self.claims.reserve(endpoint)?;
-        Ok(SelectedAudioDevice {
-            device: selected.device,
-            config,
-            claim,
-        })
+        reserve(selected)
     }
 
     pub(crate) fn reserve_flight(

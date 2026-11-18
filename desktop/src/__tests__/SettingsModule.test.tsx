@@ -384,15 +384,22 @@ describe("shared settings hosts", () => {
       supported_kinds: ["vr_preview"],
       entries: [],
     } satisfies Omit<SettingsChoices, "admission_health">;
-    vi.mocked(f.adapter.settingsChoices)
-      .mockRejectedValueOnce(new Error("Initial capability read timed out"))
-      .mockResolvedValueOnce({ ...capabilities, admission_health: "busy" })
-      .mockResolvedValueOnce({
-        ...capabilities,
-        admission_health: "cleanup_unconfirmed",
-      });
+    let first = true;
+    let health: SettingsChoices["admission_health"] = "busy";
+    vi.mocked(f.adapter.settingsChoices).mockImplementation(
+      async (_session, category) => {
+        if (category === "capabilities" && first) {
+          first = false;
+          throw new Error("Initial capability read timed out");
+        }
+        return { ...capabilities, category, admission_health: health };
+      },
+    );
     render(<FrontendSettingsHost adapter={f.adapter} />);
+    await act(async () => {});
+    health = "cleanup_unconfirmed";
     await screen.findByText("Temporary resource cleanup is unconfirmed.");
+    health = "available";
     await waitFor(() =>
       expect(
         screen.queryByText("Temporary resource cleanup is unconfirmed."),

@@ -151,6 +151,8 @@ impl DesktopAudioLifecycle {
         writer: Arc<MixerHandle>,
         sfx: Arc<Mutex<SfxBank>>,
     ) -> Self {
+        #[cfg(windows)]
+        mixer.lock().publish_sample_output();
         let (complete, completion) = watch::channel(None);
         Self(Arc::new(DesktopAudio {
             runtime,
@@ -266,6 +268,8 @@ impl DesktopAudioLifecycle {
             self.0.writer.swap_state_with(|current| {
                 self.0.gate.publish(|| {
                     std::mem::swap(&mut *mixer, &mut candidate);
+                    #[cfg(windows)]
+                    mixer.publish_sample_output();
                     std::mem::swap(&mut *bank, &mut sfx);
                     std::mem::replace(current, writer)
                 })
@@ -280,7 +284,10 @@ impl DesktopAudioLifecycle {
 }
 #[cfg(windows)]
 mod claims {
-    use std::{collections::HashMap, sync::Arc};
+    use std::{
+        collections::HashMap,
+        sync::{Arc, Weak},
+    };
 
     use parking_lot::Mutex;
     use uuid::Uuid;
@@ -288,23 +295,101 @@ mod claims {
     use crate::application::settings_session::SettingsChoiceAvailability;
 
     use super::super::discovery::{AudioDirection, SelectionError};
+    use super::super::sample::SampleFeed;
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     enum Use {
         Flight(AudioDirection),
         Temporary,
+        Sample(Uuid),
     }
 
     struct Claim {
         endpoint: String,
         usage: Use,
         quarantined: bool,
+        replaces: Option<Uuid>,
+        output: Option<Weak<SampleFeed>>,
     }
 
     #[derive(Default)]
     pub(in crate::audio) struct AudioClaims(Mutex<HashMap<Uuid, Claim>>);
 
     impl AudioClaims {
+        fn sample_target(
+            claims: &HashMap<Uuid, Claim>,
+            endpoint: &str,
+        ) -> Result<Option<(Uuid, Arc<SampleFeed>)>, SelectionError> {
+            let mut matching = claims
+                .iter()
+                .filter(|(_, claim)| claim.endpoint == endpoint);
+            if claims
+                .values()
+                .any(|claim| claim.endpoint == endpoint && claim.quarantined)
+            {
+                return Err(SelectionError::CleanupUnconfirmed);
+            }
+            let Some((id, claim)) = matching.next() else {
+                return Ok(None);
+            };
+            if matching.next().is_some()
+                || claim.usage != Use::Flight(AudioDirection::Output)
+                || claims
+                    .values()
+                    .any(|candidate| candidate.replaces == Some(*id))
+            {
+                return Err(SelectionError::Busy);
+            }
+            let output = claim
+                .output
+                .as_ref()
+                .and_then(Weak::upgrade)
+                .filter(|output| output.live())
+                .ok_or(SelectionError::Busy)?;
+            Ok(Some((*id, output)))
+        }
+
+        pub(in crate::audio) fn sample_availability(
+            &self,
+            endpoint: &str,
+        ) -> SettingsChoiceAvailability {
+            match Self::sample_target(&self.0.lock(), endpoint) {
+                Ok(_) => SettingsChoiceAvailability::Available,
+                Err(SelectionError::CleanupUnconfirmed) => {
+                    SettingsChoiceAvailability::CleanupUnconfirmed
+                }
+                Err(_) => SettingsChoiceAvailability::Busy,
+            }
+        }
+
+        pub(in crate::audio) fn reserve_sample(
+            self: &Arc<Self>,
+            endpoint: String,
+        ) -> Result<(AudioClaim, Option<Arc<SampleFeed>>), SelectionError> {
+            let mut claims = self.0.lock();
+            let target = Self::sample_target(&claims, &endpoint)?;
+            let id = Uuid::new_v4();
+            claims.insert(
+                id,
+                Claim {
+                    endpoint,
+                    usage: target
+                        .as_ref()
+                        .map_or(Use::Temporary, |(parent, _)| Use::Sample(*parent)),
+                    quarantined: false,
+                    replaces: None,
+                    output: None,
+                },
+            );
+            Ok((
+                AudioClaim {
+                    owner: self.clone(),
+                    id,
+                },
+                target.map(|(_, output)| output),
+            ))
+        }
+
         pub(in crate::audio) fn availability(&self, endpoint: &str) -> SettingsChoiceAvailability {
             let claims = self.0.lock();
             let mut status = SettingsChoiceAvailability::Available;
@@ -340,6 +425,19 @@ mod claims {
             incumbent: Option<Uuid>,
         ) -> Result<AudioClaim, SelectionError> {
             let mut claims = self.0.lock();
+            if let Some(incumbent) = incumbent {
+                let previous = claims.get(&incumbent).ok_or(SelectionError::Unavailable)?;
+                if previous.quarantined {
+                    return Err(SelectionError::CleanupUnconfirmed);
+                }
+                if previous.usage != usage
+                    || claims.values().any(|claim| {
+                        claim.usage == Use::Sample(incumbent) || claim.replaces == Some(incumbent)
+                    })
+                {
+                    return Err(SelectionError::Busy);
+                }
+            }
             // Wasapi enumerations prove native endpoint identity before reaching
             // here. A different endpoint is independent. The same endpoint
             // aliases across directions and always shares this conflict check.
@@ -362,6 +460,8 @@ mod claims {
                     endpoint,
                     usage,
                     quarantined: false,
+                    replaces: incumbent,
+                    output: None,
                 },
             );
             Ok(AudioClaim {
@@ -380,13 +480,35 @@ mod claims {
     }
 
     impl AudioClaim {
+        /// Only lifecycle publication makes a flight output shareable. The
+        /// incumbent reservation fences sample attachment even across endpoints.
+        pub(in crate::audio) fn publish_output(&self, output: &Arc<SampleFeed>) {
+            let mut claims = self.owner.0.lock();
+            let previous = claims.get(&self.id).and_then(|claim| claim.replaces);
+            if let Some(previous) = previous.and_then(|id| claims.get_mut(&id)) {
+                if let Some(output) = previous.output.take().and_then(|output| output.upgrade()) {
+                    output.retire();
+                }
+            }
+            if let Some(claim) = claims.get_mut(&self.id) {
+                claim.output = Some(Arc::downgrade(output));
+            }
+        }
+
         pub(in crate::audio) fn id(&self) -> Uuid {
             self.id
         }
 
         pub fn finish(self, confirmed: bool) {
             if confirmed {
-                self.owner.0.lock().remove(&self.id);
+                let mut claims = self.owner.0.lock();
+                claims.remove(&self.id);
+                for claim in claims
+                    .values_mut()
+                    .filter(|claim| claim.replaces == Some(self.id))
+                {
+                    claim.replaces = None;
+                }
             }
         }
     }
@@ -403,6 +525,81 @@ mod claims {
         use std::{sync::Barrier, thread};
 
         use super::*;
+
+        #[test]
+        fn only_committed_outputs_share_and_different_endpoint_replacement_is_fenced() {
+            let claims = Arc::new(AudioClaims::default());
+            let flight = claims
+                .reserve_flight("first".into(), AudioDirection::Output, None)
+                .unwrap();
+            assert!(matches!(
+                claims.reserve_sample("first".into()),
+                Err(SelectionError::Busy)
+            ));
+            let (feed, _callback) = SampleFeed::new(48_000, 8);
+            flight.publish_output(&feed);
+            let (sample, shared) = claims.reserve_sample("first".into()).unwrap();
+            assert!(Arc::ptr_eq(&shared.unwrap(), &feed));
+            assert!(matches!(
+                claims.reserve_flight("second".into(), AudioDirection::Output, Some(flight.id())),
+                Err(SelectionError::Busy)
+            ));
+            sample.finish(true);
+            let candidate = claims
+                .reserve_flight("second".into(), AudioDirection::Output, Some(flight.id()))
+                .unwrap();
+            assert!(matches!(
+                claims.reserve_sample("first".into()),
+                Err(SelectionError::Busy)
+            ));
+            candidate.finish(true); // Failed candidate restores incumbent eligibility.
+            let (sample, _) = claims.reserve_sample("first".into()).unwrap();
+            sample.finish(true);
+            let candidate = claims
+                .reserve_flight("second".into(), AudioDirection::Output, Some(flight.id()))
+                .unwrap();
+            let (next, _next_callback) = SampleFeed::new(48_000, 8);
+            candidate.publish_output(&next);
+            assert!(!feed.live());
+            assert!(matches!(
+                claims.reserve_sample("first".into()),
+                Err(SelectionError::Busy)
+            ));
+            let (sample, shared) = claims.reserve_sample("second".into()).unwrap();
+            assert!(Arc::ptr_eq(&shared.unwrap(), &next));
+            sample.finish(true);
+            flight.finish(true);
+            candidate.finish(true);
+        }
+
+        #[test]
+        fn sample_attachment_races_replacement_through_the_same_incumbent_reservation() {
+            let claims = Arc::new(AudioClaims::default());
+            let flight = claims
+                .reserve_flight("first".into(), AudioDirection::Output, None)
+                .unwrap();
+            let (feed, _callback) = SampleFeed::new(48_000, 8);
+            flight.publish_output(&feed);
+            let start = Barrier::new(2);
+            thread::scope(|scope| {
+                let sample = scope.spawn(|| {
+                    start.wait();
+                    claims.reserve_sample("first".into())
+                });
+                start.wait();
+                let replacement = claims.reserve_flight(
+                    "second".into(),
+                    AudioDirection::Output,
+                    Some(flight.id()),
+                );
+                match (sample.join().unwrap(), replacement) {
+                    (Ok((claim, Some(_))), Err(SelectionError::Busy))
+                    | (Err(SelectionError::Busy), Ok(claim)) => claim.finish(true),
+                    _ => panic!("sample and incumbent replacement cannot both be admitted"),
+                }
+            });
+            flight.finish(true);
+        }
 
         #[test]
         fn aliases_conflict_across_directions_but_independent_duplex_can_coexist() {
