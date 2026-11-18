@@ -14,6 +14,11 @@ previous `grok-2-realtime` default resolve to the pinned `grok-voice-3.0`;
 other configured model IDs are sent explicitly. `grok-voice-latest` is an opt-in
 alias whose acknowledged version may change upstream.
 
+Provider readiness requires a matching session acknowledgment, including manual
+turn mode. Failed setup emits bounded, attempt-correlated diagnostics without
+prompt or media content. See [configured-session readiness](../docs/arch/audio-and-ptt.md#xai-configured-session-readiness)
+for accepted acknowledgment forms, diagnostic fields and verification limits.
+
 Set `xai.reasoning-effort` to `high` or `none` through Kiki settings. The persisted
 JSON field is `xai.reasoning_effort`; old files default to `high`. Restart Rio to
 apply model, voice or reasoning changes. `none` disables provider reasoning but

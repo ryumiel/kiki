@@ -341,8 +341,15 @@ Opening the socket leaves the provider connecting. Only a current-generation
 `session.updated` matching the requested model, reasoning effort, instructions,
 24 kHz PCM input/output, JSON transport when echoed, manual turn mode and
 function-tool names resolves connection readiness. xAI can normalize tool names
-into nested function objects and manual turn mode into an empty object. The
-validator accepts those equivalent forms. Voice is requested but cannot be
+into nested function objects. Manual turn acknowledgments accept `null`, an empty
+object, a null/absent type, or `type: "client_controlled"`. The latter is an observed
+provider acknowledgment of the manual request; its interpretation follows the
+provider's manual commit contract, rather than an explicitly documented enum.
+Extra threshold, silence and padding fields do not select automatic mode. When
+turn detection is also echoed under `audio.input`, it must likewise be manual.
+Automatic modes such as `server_vad`, unknown types and malformed values fail
+verification. The request continues to use a null manual type.
+Voice is requested but cannot be
 verified from the current update acknowledgment, which does not echo it; tool
 parameter schemas are not compared by this check.
 
@@ -353,6 +360,23 @@ Disconnect, close, provider error and replacement settle pending setup; retired
 socket events cannot make a newer generation ready. Input and response submissions
 are ignored while setup is incomplete. Later context-only updates do not restart
 initial readiness or its deadline.
+
+Each failed pending setup emits one `Session setup failed` structured record with
+a local `setupAttemptId`, failure category and elapsed milliseconds. The attempt
+ID also appears in the socket-open log (or handshake rejection). Configuration
+mismatches identify fixed field paths: known safe enum values are included, while
+unknown strings/objects are summarized by type/length. Missing and malformed fields
+remain distinguishable. Instructions use equality, lengths and SHA-256 hashes;
+tool differences use counts. Credentials, prompt content, audio, transcripts and
+full session payloads are excluded. Other failure categories do not invent field
+mismatches; cancellation/replacement settle their own attempt, and stale socket
+events cannot diagnose a newer attempt. Diagnostics preserve readiness, failure
+classification, deadlines and retries.
+
+A configuration-only provider check sends `session.update`, verifies its
+acknowledgment and closes without submitting audio/text or requesting a response.
+It establishes session setup only, not audible playback or end-to-end voice
+readiness.
 
 The persisted `xai.reasoning_effort` setting (registry key
 `xai.reasoning-effort`) accepts `high` and `none`. Existing settings default to
