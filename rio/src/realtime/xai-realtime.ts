@@ -12,7 +12,11 @@ import { buildChannelSystemPrompt } from "../transport/audio-ws";
 import { ReconnectBackoff } from "../transport/reconnect-backoff";
 import { classifyConnectionFailure } from "./connection-error";
 import { ResponseWatchdog } from "./response-watchdog";
-import { resolveXaiModel, sessionMatches } from "./xai-session";
+import {
+  resolveXaiModel,
+  type SessionMismatch,
+  sessionMismatches,
+} from "./xai-session";
 
 const log = createLogger("rio:xai-realtime");
 let nextRequestToken = 0;
@@ -243,25 +247,61 @@ export class XaiRealtimeClient {
     this.state = "connecting";
 
     return new Promise((resolveConnection, rejectConnection) => {
+      const setupAttemptId = randomUUID();
+      const setupStartedAt = performance.now();
+      let setupSettled = false;
+      let sessionVerified = false;
       let setupTimer: ReturnType<typeof setTimeout> | null = null;
       const clearSetup = () => {
         if (setupTimer !== null) clearTimeout(setupTimer);
         setupTimer = null;
         if (this.acceptSession === accept) this.acceptSession = null;
       };
-      const reject = (error: Error) => {
+      const reject = (
+        error: Error,
+        category = "cancelled",
+        mismatches?: SessionMismatch[],
+      ) => {
+        if (category === "cancelled") {
+          if (error.message === "Connection attempt replaced")
+            category = "replaced";
+          else if (error.message === "xAI rejected session or response")
+            category = "provider_error";
+        }
+        if (!setupSettled && generation === this.generation) {
+          log.warn(
+            {
+              setupAttemptId,
+              category,
+              elapsedSetupMs: Math.max(
+                0,
+                Math.round(performance.now() - setupStartedAt),
+              ),
+              ...(mismatches ? { mismatches } : {}),
+            },
+            "Session setup failed",
+          );
+        }
+        setupSettled = true;
         clearSetup();
         if (this.cancelConnect === reject) this.cancelConnect = null;
         rejectConnection(error);
       };
       const resolve = () => {
+        setupSettled = true;
+        sessionVerified = true;
         clearSetup();
         if (this.cancelConnect === reject) this.cancelConnect = null;
         resolveConnection();
       };
-      const failSetup = (reason: string, fatal: boolean) => {
+      const failSetup = (
+        reason: string,
+        fatal: boolean,
+        category: string,
+        mismatches?: SessionMismatch[],
+      ) => {
         if (generation !== this.generation) return;
-        reject(new Error(reason));
+        reject(new Error(reason), category, mismatches);
         const socket = this.ws;
         this.ws = null;
         if (socket) {
@@ -279,10 +319,13 @@ export class XaiRealtimeClient {
       };
       const accept = (session: unknown) => {
         if (generation !== this.generation || setupTimer === null) return;
-        if (!sessionMatches(session, model, expected)) {
+        const mismatches = sessionMismatches(session, model, expected);
+        if (mismatches.length > 0) {
           failSetup(
             "xAI session acknowledgment does not match requested configuration",
             true,
+            "configuration_mismatch",
+            mismatches,
           );
           return;
         }
@@ -317,7 +360,10 @@ export class XaiRealtimeClient {
         // Drain the body so the underlying socket can be released.
         res.resume();
         const { fatal, reason } = classifyConnectionFailure({ status });
-        log.warn({ status, fatal }, "WebSocket handshake rejected");
+        log.warn(
+          { status, fatal, setupAttemptId },
+          "WebSocket handshake rejected",
+        );
         if (fatal) {
           this.markFatal(reason);
         } else {
@@ -342,7 +388,7 @@ export class XaiRealtimeClient {
         if (!fatal && this.connectionCallback) {
           this.connectionCallback(false);
         }
-        reject(new Error(reason));
+        reject(new Error(reason), "handshake_rejected");
         if (!fatal) this.scheduleReconnectRetry();
       });
 
@@ -354,9 +400,13 @@ export class XaiRealtimeClient {
         this.pendingCommit = false;
         this.clearResponseTimer();
         this.connectedAtMs = Date.now();
-        log.info("WebSocket open; waiting for session configuration");
+        log.info(
+          { setupAttemptId },
+          "WebSocket open; waiting for session configuration",
+        );
         setupTimer = setTimeout(
-          () => failSetup("xAI session configuration timed out", false),
+          () =>
+            failSetup("xAI session configuration timed out", false, "timeout"),
           10_000,
         );
         this.sendSessionConfig(expected);
@@ -367,7 +417,7 @@ export class XaiRealtimeClient {
         // Idempotency: once fatal, trailing events must not overwrite
         // lastError, state, or re-run side effects. First fatal wins.
         if (this.lastErrorFatal) {
-          reject(error);
+          reject(error, "transport_error");
           return;
         }
         this.state = "error";
@@ -397,7 +447,7 @@ export class XaiRealtimeClient {
         } else {
           log.error(
             {
-              err: error,
+              ...(sessionVerified ? { err: error } : { setupAttemptId }),
               ...(this.connectedAtMs !== null
                 ? { connectedDurationMs: Date.now() - this.connectedAtMs }
                 : {}),
@@ -405,12 +455,13 @@ export class XaiRealtimeClient {
             "Error",
           );
         }
-        reject(error);
+        reject(error, "transport_error");
       });
 
       this.ws.on("close", (code, reason) => {
         if (generation !== this.generation) return;
-        reject(new Error("Provider connection closed"));
+        const wasSettingUp = !sessionVerified;
+        reject(new Error("Provider connection closed"), "connection_closed");
         // Idempotency: once fatal, trailing close events (e.g., from a
         // stray terminate or a racing server-side close) must not clobber
         // the fatal state="error" or re-fire callbacks. First fatal wins.
@@ -446,7 +497,9 @@ export class XaiRealtimeClient {
         log.info(
           {
             code,
-            reason: reason.toString(),
+            ...(wasSettingUp
+              ? { setupAttemptId }
+              : { reason: reason.toString() }),
             fatal,
             ...(connectedDurationMs !== undefined
               ? { connectedDurationMs }
@@ -786,7 +839,12 @@ export class XaiRealtimeClient {
         }
 
         case "error":
-          log.error({ err: event.error }, "Error event");
+          log.error(
+            this.cancelConnect
+              ? { category: "provider_error" }
+              : { err: event.error },
+            "Error event",
+          );
           // A protocol error need not identify the failed response. Recover on
           // a new generation rather than admitting stale response/input state.
           this.cancelConnect?.(new Error("xAI rejected session or response"));
@@ -797,7 +855,10 @@ export class XaiRealtimeClient {
           break;
       }
     } catch (error) {
-      log.error({ err: error }, "Failed to parse message");
+      log.error(
+        this.cancelConnect ? { category: "malformed_message" } : { err: error },
+        "Failed to parse message",
+      );
     }
   }
 
