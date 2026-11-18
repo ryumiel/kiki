@@ -75,7 +75,8 @@ function readCandidate(
 
 function rejectionText(error: unknown): string | null {
   if (!(error instanceof CommandError)) return null;
-  switch (error.raw) {
+  const code = typeof error.raw === "string" ? error.raw : error.code;
+  switch (code) {
     case "busy":
       return "Controller capture is already in use.";
     case "cleanup_unconfirmed":

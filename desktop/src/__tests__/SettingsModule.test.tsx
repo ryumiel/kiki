@@ -17,6 +17,7 @@ import type { ConfigurationCommit } from "../contracts/ConfigurationCommit";
 import type { ConfigurationSnapshot } from "../contracts/ConfigurationSnapshot";
 import type { LeaseStatusSnapshot } from "../contracts/LeaseStatusSnapshot";
 import type { Settings } from "../contracts/Settings";
+import { normalizeCommandError } from "../core/invoke";
 import type {
   SettingsHostAdapter,
   SettingsOperations,
@@ -507,7 +508,8 @@ function bindingFixture() {
   };
 
   function captured(): LeaseStatusSnapshot {
-    const [, request, acquireId] = acquire.mock.calls[0];
+    const [, request, acquireId] =
+      acquire.mock.calls[acquire.mock.calls.length - 1];
     if (request.kind !== "binding_listen")
       throw new Error("Unexpected request kind");
     return {
@@ -562,6 +564,32 @@ describe.each([
   FrontendSettingsHost,
   IntegrationSettingsHost,
 ])("controller capture in %p", (Host) => {
+  it.each([
+    "busy",
+    { code: "busy" },
+  ])("shows admission rejection %j and permits retry without status reconciliation", async (error) => {
+    const f = bindingFixture();
+    f.acquire.mockRejectedValueOnce(normalizeCommandError(error));
+    f.status.mockImplementation(async () => f.captured());
+    render(<Host adapter={f.adapter} />);
+    await chooseBinding();
+
+    expect(
+      await screen.findByText("Controller capture is already in use."),
+    ).toBeVisible();
+    expect(f.status).not.toHaveBeenCalled();
+    expect(f.release).not.toHaveBeenCalled();
+    const listen = screen.getByRole("button", { name: "Listen for binding" });
+    expect(listen).toBeEnabled();
+
+    fireEvent.click(listen);
+    expect(
+      await screen.findByRole("button", { name: "Accept binding" }),
+    ).toBeEnabled();
+    expect(f.acquire).toHaveBeenCalledTimes(2);
+    expect(f.adapter.update).not.toHaveBeenCalled();
+  });
+
   it("accepts into the exact draft and uses an explicit CAS save", async () => {
     const f = bindingFixture();
     f.status.mockImplementation(async () => f.captured());
