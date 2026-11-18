@@ -52,7 +52,8 @@ export function installBrowserState() {
             action === "credential_status" ||
             (action === "choices" &&
               (request?.category === "audio_input" ||
-                request?.category === "audio_output"))
+                request?.category === "audio_output" ||
+                request?.category === "voice_sample"))
           ) {
             throw new Error(
               "Browser fixture: settings unavailable while disconnected",
