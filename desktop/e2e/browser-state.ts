@@ -47,7 +47,13 @@ export function installBrowserState() {
               },
             } satisfies SettingsOutcome;
           }
-          if (action === "read" || action === "credential_status") {
+          if (
+            action === "read" ||
+            action === "credential_status" ||
+            (action === "choices" &&
+              (request?.category === "audio_input" ||
+                request?.category === "audio_output"))
+          ) {
             throw new Error(
               "Browser fixture: settings unavailable while disconnected",
             );
