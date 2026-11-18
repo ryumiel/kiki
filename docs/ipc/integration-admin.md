@@ -315,6 +315,14 @@ Dismissal/hide, cancel, disconnect, expiry or Quit revokes the lease. Cleanup
 releases only leased resources; unconfirmed cleanup quarantines them. Applied VR
 settings and ordinary flight resources are independent.
 
+The common settings owner passes a cloneable native activation fence to each
+adapter's startup. Queued or blocking work retains that fence until the actual
+activation/publication step. Revocation closes it synchronously; renewal updates
+its deadline without reopening expired or terminal work. A successful result
+also closes activation before cleanup. Allocation, queue waits and retirement
+remain outside the short activation critical section. Startup and cleanup
+workers remain owned through observation timeout, including late native results.
+
 The Windows Integration preview owner validates the complete canonical VR draft
 against the configuration field rules and rejects unknown nested fields. It
 maps the draft to the standalone compositor configuration and starts the

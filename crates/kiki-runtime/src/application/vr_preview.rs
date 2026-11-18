@@ -17,8 +17,8 @@ use windows::Win32::System::JobObjects::{
 };
 
 use super::settings_session::{
-    LeaseResult, SettingsAdapters, SettingsSessionCode, TemporaryDevice, TemporaryDeviceCompletion,
-    TemporarySettingsKind, TemporarySettingsParameters,
+    LeaseResult, SettingsAdapters, SettingsSessionCode, TemporaryActivation, TemporaryDevice,
+    TemporaryDeviceCompletion, TemporarySettingsKind, TemporarySettingsParameters,
 };
 use crate::configuration::validate_vr_preview_draft;
 use crate::supervisor::process::windows_child::{self, Child};
@@ -119,7 +119,7 @@ struct Preview {
 }
 
 impl Preview {
-    fn launch(&mut self) -> io::Result<()> {
+    fn launch(&mut self, activation: &TemporaryActivation) -> io::Result<()> {
         let executable = std::env::current_exe()?.with_file_name("preview.exe");
         if !executable.is_file() {
             return Err(io::Error::new(
@@ -147,7 +147,9 @@ impl Preview {
             .child
             .insert(windows_child::spawn_preview(&command, job)?);
         child.confirm_job(job)?;
-        child.resume()?;
+        activation
+            .activate(|| child.resume())
+            .map_err(|_| io::Error::from(io::ErrorKind::Interrupted))??;
         Ok(())
     }
 
@@ -199,9 +201,12 @@ impl Preview {
 }
 
 impl TemporaryDevice for Preview {
-    fn start(&mut self) -> BoxFuture<'_, Result<(), SettingsSessionCode>> {
-        Box::pin(async {
-            self.launch().map_err(|error| {
+    fn start(
+        &mut self,
+        activation: TemporaryActivation,
+    ) -> BoxFuture<'_, Result<(), SettingsSessionCode>> {
+        Box::pin(async move {
+            self.launch(&activation).map_err(|error| {
                 log::warn!("VR draft renderer startup failed: {error}");
                 if error.kind() == io::ErrorKind::NotFound {
                     SettingsSessionCode::Unavailable

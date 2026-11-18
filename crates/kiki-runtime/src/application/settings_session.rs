@@ -425,10 +425,59 @@ pub enum TemporaryDeviceCompletion {
     Cancelled,
 }
 
+/// Owner-controlled admission for the final native activation/publication step.
+/// Clones may travel with blocking or queued work; none can reopen a retired lease.
+#[derive(Clone)]
+pub struct TemporaryActivation(Arc<Mutex<watch::Sender<Option<Instant>>>>);
+
+impl TemporaryActivation {
+    fn new(deadline: watch::Sender<Option<Instant>>) -> Self {
+        Self(Arc::new(Mutex::new(deadline)))
+    }
+
+    /// Serialize a short synchronous activation with revocation. Do native
+    /// allocation, queue waits and cleanup outside this closure. Never await,
+    /// reenter this handle, or call settings-owner APIs from the closure.
+    pub fn activate<T>(&self, activate: impl FnOnce() -> T) -> Result<T, SettingsSessionCode> {
+        let deadline = self.0.lock();
+        if deadline
+            .borrow()
+            .is_none_or(|until| until <= Instant::now())
+        {
+            return Err(SettingsSessionCode::Unavailable);
+        }
+        let result = activate();
+        drop(deadline);
+        Ok(result)
+    }
+
+    fn close(&self) -> Option<Instant> {
+        self.0.lock().send_replace(None)
+    }
+
+    fn renew(&self, span: Duration, maximum: Instant) -> Result<Instant, SettingsSessionCode> {
+        let deadline = self.0.lock();
+        // Contention may have crossed expiry. Sample time only after the lock.
+        let now = Instant::now();
+        let current = deadline
+            .borrow()
+            .filter(|until| *until > now)
+            .ok_or(SettingsSessionCode::Unavailable)?;
+        let renewed = current.max((now + span).min(maximum));
+        deadline.send_replace(Some(renewed));
+        Ok(renewed)
+    }
+}
+
 /// Preparation allocates only an isolated cleanup handle. The handle must
 /// remain sufficient to stop the operation if start is cancelled mid-poll.
 pub trait TemporaryDevice: Send {
-    fn start(&mut self) -> BoxFuture<'_, Result<(), SettingsSessionCode>>;
+    /// Retain the activation handle with any queued/blocking work and use it
+    /// at the actual native effect, not merely when scheduling that work.
+    fn start(
+        &mut self,
+        activation: TemporaryActivation,
+    ) -> BoxFuture<'_, Result<(), SettingsSessionCode>>;
     fn observe<'a>(
         &'a mut self,
         _report: &'a mut (dyn FnMut(LeaseResult) + Send),
@@ -568,6 +617,7 @@ struct Operation {
     kind: TemporarySettingsKind,
     maximum: Instant,
     deadline: watch::Sender<Option<Instant>>,
+    activation: TemporaryActivation,
     ready: bool,
     reason: Option<LeaseReason>,
     succeeded: bool,
@@ -753,19 +803,16 @@ impl State {
 
 impl Operation {
     fn revoke(&mut self, reason: LeaseReason) -> bool {
+        let deadline = self.activation.close();
         if self.reason.is_some() || self.succeeded {
             return false;
         }
-        let elapsed = self
-            .deadline
-            .borrow()
-            .is_some_and(|until| until <= Instant::now());
+        let elapsed = deadline.is_some_and(|until| until <= Instant::now());
         self.reason = Some(if elapsed {
             LeaseReason::Expired
         } else {
             reason
         });
-        self.deadline.send_replace(None);
         true
     }
 
@@ -1079,6 +1126,7 @@ impl SettingsSessionOwner {
         let now = Instant::now();
         let expires = now + self.lease_span();
         let (deadline, retirement) = watch::channel(Some(expires));
+        let activation = TemporaryActivation::new(deadline.clone());
         let (finished, cleanup) = watch::channel(None);
         let runtime = state.runtime_identity();
         state.operations.insert(
@@ -1090,6 +1138,7 @@ impl SettingsSessionOwner {
                 kind,
                 maximum: now + Duration::from_millis(self.limits.max_lease_acquisition_ms),
                 deadline,
+                activation: activation.clone(),
                 ready: false,
                 reason: None,
                 succeeded: false,
@@ -1100,7 +1149,10 @@ impl SettingsSessionOwner {
             },
         );
         state.advance_revision();
-        tokio::spawn(self.clone().run(id, device, retirement, finished));
+        tokio::spawn(
+            self.clone()
+                .run(id, device, activation, retirement, finished),
+        );
         Ok(lease(id, &state.operations[&id], expires, now))
     }
 
@@ -1124,15 +1176,10 @@ impl SettingsSessionOwner {
                 &op.scope == scope && !op.quarantined && op.runtime == state.runtime_identity()
             })
             .ok_or(SettingsSessionCode::Unavailable)?;
-        let now = Instant::now();
         let deadline = operation
-            .deadline
-            .borrow()
-            .filter(|deadline| *deadline > now)
-            .ok_or(SettingsSessionCode::Unavailable)?;
-        let deadline = deadline.max((now + self.lease_span()).min(operation.maximum));
-        operation.deadline.send_replace(Some(deadline));
-        let receipt = lease(id, operation, deadline, now);
+            .activation
+            .renew(self.lease_span(), operation.maximum)?;
+        let receipt = lease(id, operation, deadline, Instant::now());
         state.advance_revision();
         Ok(receipt)
     }
@@ -1262,6 +1309,7 @@ impl SettingsSessionOwner {
         self: Arc<Self>,
         id: Uuid,
         mut device: Box<dyn TemporaryDevice>,
+        activation: TemporaryActivation,
         mut retirement: watch::Receiver<Option<Instant>>,
         finished: watch::Sender<Option<Result<(), SettingsSessionCode>>>,
     ) {
@@ -1271,7 +1319,7 @@ impl SettingsSessionOwner {
             .borrow()
             .is_some_and(|until| until > Instant::now());
         if can_start {
-            let mut start = device.start();
+            let mut start = device.start(activation);
             let started = tokio::select! {
                 biased;
                 result = &mut start => match result {
@@ -1379,8 +1427,8 @@ impl SettingsSessionOwner {
                 if operation.result_scope.matches_completion(&result) =>
             {
                 operation.result = Some(result);
+                let _ = operation.activation.close();
                 operation.succeeded = true;
-                operation.deadline.send_replace(None);
             }
             Ok(TemporaryDeviceCompletion::Cancelled) => {
                 operation.revoke(LeaseReason::UserCancel);
@@ -1673,16 +1721,21 @@ mod lease_tests {
         cleanup_fails: bool,
         completes_sample: bool,
         cleanup_gate: Option<Notify>,
+        activation: Mutex<Option<TemporaryActivation>>,
     }
 
     struct Device(Arc<Probe>);
 
     impl TemporaryDevice for Device {
-        fn start(&mut self) -> BoxFuture<'_, Result<(), SettingsSessionCode>> {
-            Box::pin(async {
+        fn start(
+            &mut self,
+            activation: TemporaryActivation,
+        ) -> BoxFuture<'_, Result<(), SettingsSessionCode>> {
+            Box::pin(async move {
+                *self.0.activation.lock() = Some(activation.clone());
                 self.0.entered.notify_one();
                 self.0.proceed.notified().await;
-                self.0.started.fetch_add(1, Ordering::SeqCst);
+                activation.activate(|| self.0.started.fetch_add(1, Ordering::SeqCst))?;
                 Ok(())
             })
         }
@@ -1785,6 +1838,169 @@ mod lease_tests {
         ) -> Result<SettingsLease, SettingsSessionCode> {
             self.acquire(scope, parameters(kind), Uuid::new_v4().to_string())
         }
+    }
+
+    #[test]
+    fn activation_and_revocation_serialize_both_orders_on_blocking_workers() {
+        use std::sync::mpsc;
+
+        let gate = TemporaryActivation::new(
+            watch::channel(Some(Instant::now() + Duration::from_secs(10))).0,
+        );
+        let (entered, observed) = mpsc::sync_channel(1);
+        let (release, proceed) = mpsc::sync_channel(1);
+        std::thread::scope(|scope| {
+            let worker_gate = gate.clone();
+            let activation = scope.spawn(move || {
+                worker_gate.activate(|| {
+                    entered.send(()).unwrap();
+                    proceed.recv_timeout(Duration::from_secs(5)).unwrap();
+                })
+            });
+            observed.recv_timeout(Duration::from_secs(5)).unwrap();
+            let (closing, attempted) = mpsc::sync_channel(1);
+            let revocation_gate = gate.clone();
+            let revocation = scope.spawn(move || {
+                closing.send(()).unwrap();
+                let _ = revocation_gate.close();
+            });
+            attempted.recv_timeout(Duration::from_secs(5)).unwrap();
+            // The activation already owns admission; revocation cannot return
+            // until that final effect has finished.
+            assert!(!revocation.is_finished());
+            release.send(()).unwrap();
+            activation.join().unwrap().unwrap();
+            revocation.join().unwrap();
+            let later = gate.clone();
+            assert_eq!(
+                scope
+                    .spawn(move || later.activate(|| panic!("revoked activation")))
+                    .join()
+                    .unwrap(),
+                Err(SettingsSessionCode::Unavailable)
+            );
+        });
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn renewal_rechecks_expiry_after_waiting_for_activation() {
+        use std::sync::mpsc;
+
+        let start = Instant::now();
+        let gate =
+            TemporaryActivation::new(watch::channel(Some(start + Duration::from_secs(30))).0);
+        let (entered, observed) = mpsc::sync_channel(1);
+        let (release, proceed) = mpsc::sync_channel(1);
+        let held = gate.clone();
+        let holder = std::thread::spawn(move || {
+            held.activate(|| {
+                entered.send(()).unwrap();
+                proceed.recv_timeout(Duration::from_secs(5)).unwrap();
+            })
+            .unwrap();
+        });
+        observed.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (waiting, attempted) = mpsc::sync_channel(1);
+        let renewal_gate = gate.clone();
+        let runtime = tokio::runtime::Handle::current();
+        let renewal = std::thread::spawn(move || {
+            let _runtime = runtime.enter();
+            waiting.send(()).unwrap();
+            renewal_gate.renew(Duration::from_secs(30), start + Duration::from_secs(300))
+        });
+        attempted.recv_timeout(Duration::from_secs(5)).unwrap();
+        tokio::time::advance(Duration::from_secs(31)).await;
+        release.send(()).unwrap();
+        holder.join().unwrap();
+        assert_eq!(
+            renewal.join().unwrap(),
+            Err(SettingsSessionCode::Unavailable)
+        );
+        assert_eq!(
+            *gate.0.lock().borrow(),
+            Some(start + Duration::from_secs(30))
+        );
+        assert_eq!(gate.activate(|| ()), Err(SettingsSessionCode::Unavailable));
+    }
+
+    #[tokio::test]
+    async fn revoked_blocking_start_cannot_activate_after_cleanup_observation_expires() {
+        use std::sync::mpsc;
+
+        struct BlockingDevice {
+            proceed: Option<mpsc::Receiver<()>>,
+            probe: Arc<Probe>,
+        }
+        impl TemporaryDevice for BlockingDevice {
+            fn start(
+                &mut self,
+                activation: TemporaryActivation,
+            ) -> BoxFuture<'_, Result<(), SettingsSessionCode>> {
+                let proceed = self.proceed.take().unwrap();
+                let probe = self.probe.clone();
+                // The retained start future owns the blocking task's result.
+                // The worker carries the same fence to the actual effect.
+                let worker = tokio::task::spawn_blocking(move || {
+                    probe.entered.notify_one();
+                    proceed.recv_timeout(Duration::from_secs(5)).unwrap();
+                    activation.activate(|| probe.started.fetch_add(1, Ordering::SeqCst))?;
+                    Ok(())
+                });
+                Box::pin(async move { worker.await.unwrap() })
+            }
+            fn cleanup(&mut self) -> BoxFuture<'_, Result<(), SettingsSessionCode>> {
+                self.probe.cleaned.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        let (proceed, waiting) = mpsc::sync_channel(1);
+        let waiting = Mutex::new(Some(waiting));
+        let probe = Arc::new(Probe::default());
+        let mut owner = with_adapter(&[TemporarySettingsKind::CaptureTest], {
+            let probe = probe.clone();
+            move |_| {
+                Ok(Box::new(BlockingDevice {
+                    proceed: waiting.lock().take(),
+                    probe: probe.clone(),
+                }))
+            }
+        });
+        Arc::get_mut(&mut owner).unwrap().limits.cleanup_timeout_ms = 10;
+        let scope = SessionScope::Local(owner.open_local(1).unwrap());
+        let lease = owner
+            .acquire_test_kind(scope.clone(), TemporarySettingsKind::CaptureTest)
+            .unwrap();
+        let id = Uuid::parse_str(&lease.lease_id).unwrap();
+        probe.entered.notified().await;
+        owner.release(&scope, id).unwrap();
+        let mut cleanup = owner.state.lock().operations[&id].cleanup.clone();
+        assert_eq!(
+            *cleanup.wait_for(Option::is_some).await.unwrap(),
+            Some(Err(SettingsSessionCode::CleanupUnconfirmed))
+        );
+        assert_eq!(probe.cleaned.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            owner
+                .acquire_test_kind(scope.clone(), TemporarySettingsKind::CaptureTest)
+                .unwrap_err(),
+            SettingsSessionCode::CleanupUnconfirmed
+        );
+        proceed.send(()).unwrap();
+        cleanup
+            .wait_for(|result| *result == Some(Ok(())))
+            .await
+            .unwrap();
+        assert_eq!(probe.started.load(Ordering::SeqCst), 0);
+        assert_eq!(probe.cleaned.load(Ordering::SeqCst), 1);
+        let status = owner
+            .lease_status(&scope, Some(id))
+            .unwrap()
+            .leases
+            .remove(0);
+        assert!(matches!(status.outcome, LeaseOutcome::Cancelled));
+        assert!(matches!(status.reason, Some(LeaseReason::UserCancel)));
+        assert!(matches!(status.cleanup, LeaseCleanup::Confirmed));
     }
 
     #[tokio::test]
@@ -1926,7 +2142,7 @@ mod lease_tests {
         let snapshot = owner.lease_status(&scope, None).unwrap();
         assert_eq!(snapshot.leases.len(), 1);
         assert_eq!(snapshot.leases[0].lease_id, previous.lease_id);
-        assert_eq!(probe.started.load(Ordering::SeqCst), 1);
+        assert_eq!(probe.started.load(Ordering::SeqCst), 0);
 
         let fresh = owner
             .acquire_for_session(scope, parameters(kind), "fresh-preview".into())
@@ -1963,6 +2179,13 @@ mod lease_tests {
         let status = read();
         assert!(matches!(status.outcome, LeaseOutcome::Succeeded));
         assert!(status.reason.is_none());
+        assert!(probe
+            .activation
+            .lock()
+            .as_ref()
+            .unwrap()
+            .activate(|| ())
+            .is_err());
         assert!(matches!(status.cleanup, LeaseCleanup::Unconfirmed));
         assert!(matches!(status.result, Some(LeaseResult::Sample { .. })));
 
@@ -2048,7 +2271,7 @@ mod lease_tests {
         assert!(owner.renew(&first_scope, accepted_id).is_err());
         probe.proceed.notify_one();
         cleaned(&probe, 1).await;
-        assert_eq!(probe.started.load(Ordering::SeqCst), 1);
+        assert_eq!(probe.started.load(Ordering::SeqCst), 0);
 
         let successor = owner.open_local(2).unwrap();
         owner.retire_local(Some(1));
@@ -2058,14 +2281,14 @@ mod lease_tests {
         let granted = owner.acquire_test_kind(scope.clone(), kind).unwrap();
         let id = Uuid::parse_str(&granted.lease_id).unwrap();
         assert!(owner.renew(&scope, id).is_ok());
-        while probe.started.load(Ordering::SeqCst) < 2 {
+        while probe.started.load(Ordering::SeqCst) < 1 {
             tokio::task::yield_now().await;
         }
         owner.close_local(successor);
         owner.close_local(successor);
         assert!(owner.renew(&scope, id).is_err());
         cleaned(&probe, 2).await;
-        assert_eq!(probe.started.load(Ordering::SeqCst), 2);
+        assert_eq!(probe.started.load(Ordering::SeqCst), 1);
         assert_eq!(probe.cleaned.load(Ordering::SeqCst), 2);
     }
 
