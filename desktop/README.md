@@ -22,6 +22,18 @@ show the Integration's current devices, default and availability. Use
 [Integration administration](../docs/ipc/integration-admin.md#temporary-resources-and-lifecycle)
 for selection and admission behavior.
 
+The ignored native test
+`audio::discovery::tests::windows_native_retained_selections_reject_hotplug_without_retargeting`
+checks retained output selections across physical removal and reconnection.
+Set `KIKI_AUDIO_TEST_OUTPUT` to the exact Windows label and
+`KIKI_AUDIO_TEST_SIGNALS` to a fresh absolute directory. Run the test with
+`cargo test --locked -p kiki-runtime --lib windows_native_retained_selections -- --ignored --nocapture`.
+After the test creates `ready`, disconnect that device and create `unplugged`
+in the signal directory. After `removed-verified`, reconnect it and create
+`reconnected`. The test checks unavailable and stale results before refreshed
+selection, then confirms the restored exact endpoint. The operator wait is
+bounded to five minutes per signal.
+
 ## iOS client
 
 The same React/Ionic client view and Rust worker run in the iOS 26+ Tauri app.
@@ -79,6 +91,14 @@ conversation/history and diagnostics use a passive attachment, and Retry
 opens a fresh attachment after a disconnect. See the
 [feature map](../docs/arch/ui-observability.md#frontend-dcs-feature-map)
 for displayed data and history coverage.
+
+On Windows, standalone Integration and embedded Frontend settings render the
+[same settings module](src/components/settings/SettingsModule.tsx). The
+Frontend uses the selected Integration's settings session. See
+[Windows desktop roles](../docs/getting-started.md#windows-desktop-roles) for
+the two native entrypoints and
+[configuration recovery](../docs/specs/application-roles-and-lifecycle.md#app-03--safe-defaults-and-recoverability)
+for save and application outcomes.
 
 Client mode uses Ionic React for a bounded conversation screen. Start/End and
 hold-to-talk remain below the independently scrolling transcript; mode, session
@@ -214,8 +234,11 @@ for writer/storage behavior and downgrade limits.
   - `useToastStore` owns transient frontend notification messages and dismissal state.
 - Cross-module signal ownership and event correlation live in
   [docs/arch/ui-observability.md](../docs/arch/ui-observability.md).
-- VR configuration exposes built-in overlay profiles (`Minimal`, `Standard`, `Full HUD`,
-  `Custom`) plus live preview; runtime behavior lives in [docs/arch/vr-system.md](../docs/arch/vr-system.md).
+- In Windows Integration or Frontend Settings, edit the VR fields in Runtime settings
+  and select **VR preview** to show the unsaved draft in a standalone window on
+  Integration. Select **Cancel preview** or close that window to retire it.
+  **Save Runtime settings** uses the normal configuration owner.
+  [VR preview architecture](../docs/arch/vr-system.md#9-vr-preview-and-config).
 
 Training displays its own mode and a brief Start/PTT guide. It uses the same
 native controls and measured playback as General/DCS. Rio owns all lesson state;

@@ -452,10 +452,12 @@ async fn request(
             payload["subscription_id"] = json!(identity.subscription_id);
             payload["acquire_request_id"] = json!(acquire_request_id);
             let reply = submit("lease_acquire", payload).await?;
+            let unknown_outcome = || error(AdminError::OutcomeUnknown);
             if reply["acquire_request_id"] != acquire_request_id {
-                return Err(unavailable());
+                return Err(unknown_outcome());
             }
-            Ok(Outcome::Lease(read_lease(reply)?))
+            let lease = read_lease(reply).map_err(|_| unknown_outcome())?;
+            Ok(Outcome::Lease(lease))
         }
         Action::Choices { category } => {
             let reply = submit(

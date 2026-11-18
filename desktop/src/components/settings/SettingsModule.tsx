@@ -7,8 +7,18 @@ import type { SettingsChoice } from "../../contracts/SettingsChoice";
 import type { SettingsRead } from "../../contracts/SettingsRead";
 import type {
   AudioChoiceCategory,
+  SettingsHostAdapter,
   SettingsOperations,
 } from "../../core/settingsHost";
+import { VrDraftPreview } from "./VrDraftPreview";
+
+type HostOperations = SettingsOperations | SettingsHostAdapter;
+
+function hasTemporaryActions(
+  adapter: HostOperations,
+): adapter is SettingsHostAdapter {
+  return "sessionId" in adapter;
+}
 
 type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 const sections: { title: string; resource: ConfigurationResource }[] = [
@@ -214,13 +224,14 @@ function ResourceEditor({
   title,
   resource,
 }: {
-  adapter: SettingsOperations;
+  adapter: HostOperations;
   title: string;
   resource: ConfigurationResource;
 }) {
   const [snapshot, setSnapshot] = useState<SettingsRead | null>(null);
   const [draft, setDraft] = useState<ConfigurationDocument | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [applicationUnavailable, setApplicationUnavailable] = useState(false);
   const [result, setResult] = useState<ConfigurationCommit | null>(null);
   const [busy, setBusy] = useState(false);
   const [reloadRequired, setReloadRequired] = useState(false);
@@ -231,6 +242,7 @@ function ResourceEditor({
   const load = useCallback(async () => {
     const request = ++generation.current;
     setBusy(true);
+    setApplicationUnavailable(false);
     try {
       const next = await adapter.read(resource);
       if (
@@ -259,7 +271,10 @@ function ResourceEditor({
               ) ?? null,
             );
         })
-        .catch(() => {});
+        .catch(() => {
+          if (mounted.current && request === generation.current)
+            setApplicationUnavailable(true);
+        });
     } catch (e) {
       if (mounted.current && request === generation.current) {
         setError(message(e));
@@ -284,6 +299,8 @@ function ResourceEditor({
     const request = ++generation.current;
     setBusy(true);
     setError(null);
+    setResult(null);
+    setApplicationUnavailable(false);
     const source = adapter;
     try {
       const next = await source.update({
@@ -329,15 +346,25 @@ function ResourceEditor({
                     sameResource(entry.resource, resource) &&
                     entry.revision === next.revision,
                 );
-                if (detail)
+                if (detail) {
                   setResult({
                     ...next,
                     application: detail.application,
                     fields: detail.fields,
                   });
+                } else {
+                  setApplicationUnavailable(true);
+                }
               }
             })
-            .catch(() => {});
+            .catch(() => {
+              if (
+                mounted.current &&
+                request === generation.current &&
+                latestAdapter.current === source
+              )
+                setApplicationUnavailable(true);
+            });
         }
       }
     } catch {
@@ -369,6 +396,11 @@ function ResourceEditor({
         <p>Defaults — no saved configuration exists yet.</p>
       )}
       {error && <p role="alert">{error}</p>}
+      {applicationUnavailable && (
+        <p role="alert">
+          Application details unavailable. Reload to check again.
+        </p>
+      )}
       {!snapshot && (
         <p>Configuration unavailable. Dependent actions are disabled.</p>
       )}
@@ -385,6 +417,17 @@ function ResourceEditor({
           }
         />
       )}
+      {resource.resource === "runtime_settings" &&
+        hasTemporaryActions(adapter) && (
+          <VrDraftPreview
+            key={adapter.sessionId}
+            adapter={adapter}
+            settings={
+              draft?.kind === "runtime_settings" ? draft.value.vr : null
+            }
+            disabled={busy || reloadRequired}
+          />
+        )}
       <button
         type="button"
         disabled={busy || !snapshot || !draft || reloadRequired}
@@ -629,7 +672,7 @@ function IntegrationAudioChoices({
 }
 
 /** Both hosts render this implementation. Native effects are adapter capabilities. */
-export function SettingsModule({ adapter }: { adapter: SettingsOperations }) {
+export function SettingsModule({ adapter }: { adapter: HostOperations }) {
   return (
     <div className="settings-module">
       <h2>Settings</h2>
@@ -646,12 +689,12 @@ export function SettingsModule({ adapter }: { adapter: SettingsOperations }) {
       )}
       <section className="panel">
         <h3>Temporary settings actions</h3>
-        <p>Unavailable until the host supplies isolated temporary resources.</p>
+        <p>Actions become available when Integration supports the resource.</p>
         {[
           "Capture test",
           "Listen for binding",
           "Play sample",
-          "VR preview",
+          ...(!hasTemporaryActions(adapter) ? ["VR preview"] : []),
         ].map((label) => (
           <button key={label} type="button" disabled>
             {label}
@@ -665,14 +708,10 @@ export function SettingsModule({ adapter }: { adapter: SettingsOperations }) {
 export function IntegrationSettingsHost({
   adapter,
 }: {
-  adapter: SettingsOperations;
+  adapter: HostOperations;
 }) {
   return <SettingsModule adapter={adapter} />;
 }
-export function FrontendSettingsHost({
-  adapter,
-}: {
-  adapter: SettingsOperations;
-}) {
+export function FrontendSettingsHost({ adapter }: { adapter: HostOperations }) {
   return <SettingsModule adapter={adapter} />;
 }

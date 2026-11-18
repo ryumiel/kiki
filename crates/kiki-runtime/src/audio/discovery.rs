@@ -511,4 +511,140 @@ mod tests {
         snapshot.replace(rows[0..1].iter());
         assert_ne!(snapshot.generation, previous);
     }
+
+    #[test]
+    #[ignore = "requires an operator to disconnect and reconnect a named Windows output"]
+    fn windows_native_retained_selections_reject_hotplug_without_retargeting() {
+        use std::{
+            fs,
+            path::PathBuf,
+            thread,
+            time::{Duration, Instant},
+        };
+
+        fn wait_for_signal(directory: &std::path::Path, name: &str) {
+            let deadline = Instant::now() + Duration::from_secs(300);
+            while !directory.join(name).exists() {
+                assert!(
+                    Instant::now() < deadline,
+                    "operator signal {name} timed out"
+                );
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
+
+        fn read_outputs(owner: &IntegrationAudio) -> (String, Vec<SettingsChoice>) {
+            let mut entries = Vec::new();
+            let generation = owner
+                .choices(AudioDirection::Output, &mut |entry| {
+                    entries.push(entry);
+                    Ok(())
+                })
+                .expect("enumerate real Windows outputs");
+            (generation, entries)
+        }
+
+        let label =
+            std::env::var("KIKI_AUDIO_TEST_OUTPUT").expect("set the exact Windows output label");
+        let signals = PathBuf::from(
+            std::env::var_os("KIKI_AUDIO_TEST_SIGNALS")
+                .expect("set an empty operator signal directory"),
+        );
+        assert!(signals.is_absolute() && signals.is_dir());
+        assert!(
+            fs::read_dir(&signals).unwrap().next().is_none(),
+            "use a fresh signal directory"
+        );
+
+        let removed_owner = IntegrationAudio::new();
+        let surviving_owner = IntegrationAudio::new();
+        let (removed_generation, removed_entries) = read_outputs(&removed_owner);
+        let (surviving_generation, surviving_entries) = read_outputs(&surviving_owner);
+        let chosen: Vec<_> = removed_entries
+            .iter()
+            .filter(|entry| entry.label == label)
+            .collect();
+        assert_eq!(
+            chosen.len(),
+            1,
+            "the operator output must be uniquely labelled"
+        );
+        let removed = SettingsSelection {
+            id: chosen[0].id.clone(),
+            generation: removed_generation,
+        };
+        let original_endpoint = removed_owner
+            .snapshot(AudioDirection::Output)
+            .lock()
+            .endpoint(AudioDirection::Output, &removed)
+            .unwrap();
+        let survivor = surviving_entries
+            .iter()
+            .find(|entry| {
+                entry.label != label
+                    && matches!(entry.availability, SettingsChoiceAvailability::Available)
+            })
+            .expect("one other supported Windows output");
+        let surviving = SettingsSelection {
+            id: survivor.id.clone(),
+            generation: surviving_generation,
+        };
+        fs::write(signals.join("ready"), b"retained selections prepared").unwrap();
+        println!("READY_TO_UNPLUG");
+        wait_for_signal(&signals, "unplugged");
+
+        // Resolve directly from the retained selections before any choices refresh.
+        assert!(matches!(
+            removed_owner.reserve_selection(AudioDirection::Output, &removed),
+            Err(SelectionError::Unavailable)
+        ));
+        assert!(matches!(
+            surviving_owner.reserve_selection(AudioDirection::Output, &surviving),
+            Err(SelectionError::Stale)
+        ));
+        let (generation, entries) = read_outputs(&surviving_owner);
+        assert!(!entries.iter().any(|entry| entry.label == label));
+        let survivor = entries
+            .iter()
+            .find(|entry| entry.label == survivor.label)
+            .expect("the other Windows output remains present");
+        let fresh = SettingsSelection {
+            id: survivor.id.clone(),
+            generation,
+        };
+        surviving_owner
+            .reserve_selection(AudioDirection::Output, &fresh)
+            .expect("refreshed surviving output resolves")
+            .claim
+            .finish(true);
+        fs::write(
+            signals.join("removed-verified"),
+            b"unavailable and stale confirmed",
+        )
+        .unwrap();
+        println!("REMOVAL_VERIFIED");
+        wait_for_signal(&signals, "reconnected");
+
+        assert!(matches!(
+            removed_owner.reserve_selection(AudioDirection::Output, &removed),
+            Err(SelectionError::Stale)
+        ));
+        let (generation, entries) = read_outputs(&removed_owner);
+        let restored = entries
+            .iter()
+            .find(|entry| entry.label == label)
+            .expect("the operator output returned");
+        let fresh = SettingsSelection {
+            id: restored.id.clone(),
+            generation,
+        };
+        let resolved = removed_owner
+            .reserve_selection(AudioDirection::Output, &fresh)
+            .expect("fresh selection resolves to restored endpoint");
+        let DeviceInner::Wasapi(device) = resolved.device.as_inner();
+        assert_eq!(endpoint_id(device).unwrap(), original_endpoint);
+        resolved.claim.finish(true);
+        fs::write(signals.join("complete"), b"exact endpoint restored").unwrap();
+        println!("RECONNECT_VERIFIED");
+    }
 }

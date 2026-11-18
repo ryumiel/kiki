@@ -51,13 +51,12 @@ impl IntegrationHost {
         #[cfg(all(windows, feature = "audio-hardware"))]
         let adapters = {
             let mut adapters = SettingsAdapters::default();
-            let audio = Arc::new(crate::audio::IntegrationAudio::new());
-            audio.register(&mut adapters).map_err(|error| {
+            adapters.register_integration_audio().map_err(|error| {
                 std::io::Error::other(format!(
                     "could not register Integration audio choices: {error:?}"
                 ))
             })?;
-            adapters.audio = Some(audio);
+
             adapters
         };
         #[cfg(not(all(windows, feature = "audio-hardware")))]

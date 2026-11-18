@@ -604,6 +604,18 @@ struct RegisteredDevice {
 }
 
 impl SettingsAdapters {
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    pub fn register_integration_audio(&mut self) -> Result<(), SettingsSessionCode> {
+        let audio = Arc::new(crate::audio::IntegrationAudio::new());
+        audio.register(self)?;
+        self.audio = Some(audio);
+        Ok(())
+    }
+    #[cfg(windows)]
+    pub fn register_vr_preview(&mut self) -> Result<(), SettingsSessionCode> {
+        super::vr_preview::register(self)
+    }
+
     pub fn register_device(
         &mut self,
         kind: TemporarySettingsKind,
