@@ -308,6 +308,12 @@ stored binding identities are unavailable. Acquisition resolves the selection
 again on the input owner before attaching the observer. A press follows flight
 routing and is offered to the observer through a bounded one-shot handoff.
 
+On Windows, controller choices use the joystick OEM name registered for the
+reported vendor/product pair, with the backend name as fallback. The label is
+display metadata. Selection still resolves the connection ID, and captured
+bindings retain the existing backend identity. Matching labels receive a
+visible ordinal in the picker.
+
 Binding status carries the selected connection's candidate for the initiating
 aircraft, slot, draft and expected revision. The same owner removes the
 observer and confirms removal. Cleanup uncertainty remains visible through

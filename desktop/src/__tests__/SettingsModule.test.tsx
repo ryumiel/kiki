@@ -733,3 +733,37 @@ it("distinguishes same-name controllers and requests the selected ID", async () 
     },
   });
 });
+
+it("accepts a scoped candidate when the OEM label differs from the backend name", async () => {
+  const f = bindingFixture();
+  vi.mocked(f.adapter.settingsChoices).mockResolvedValue({
+    category: "gamepad",
+    generation: "controller-generation",
+    supported_kinds: ["binding_listen"],
+    admission_health: "available",
+    entries: [
+      {
+        id: "controller-instance",
+        label: "LEFT VPC Throttle MT-50CM3",
+        availability: "available",
+        is_default: false,
+      },
+    ],
+  });
+  f.status.mockImplementation(async () => f.captured());
+  render(<FrontendSettingsHost adapter={f.adapter} />);
+  await screen.findByRole("option", { name: "LEFT VPC Throttle MT-50CM3" });
+  fireEvent.change(screen.getByLabelText("Controller"), {
+    target: { value: "controller-instance" },
+  });
+  const listen = screen.getByRole("button", { name: "Listen for binding" });
+  await waitFor(() => expect(listen).toBeEnabled());
+  fireEvent.click(listen);
+  expect(
+    await screen.findByRole("button", { name: "Accept binding" }),
+  ).toBeEnabled();
+  expect(
+    screen.getByText(/LEFT VPC Throttle MT-50CM3, Button 7 for TX1/),
+  ).toBeVisible();
+  expect(f.adapter.update).not.toHaveBeenCalled();
+});

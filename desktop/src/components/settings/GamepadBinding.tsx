@@ -66,8 +66,7 @@ function readCandidate(
     result.draft_id !== attempt.draftId ||
     result.aircraft_key !== attempt.aircraft ||
     result.slot !== attempt.slot ||
-    result.expected_revision !== attempt.revision ||
-    result.candidate.button.device_name !== attempt.controllerLabel
+    result.expected_revision !== attempt.revision
   )
     return null;
   const { button, display_name } = result.candidate;
@@ -419,7 +418,7 @@ export function GamepadBinding({
       {visibleCandidate && (
         <>
           <p>
-            {visibleCandidate.value.binding.device_name},{" "}
+            {visibleCandidate.attempt.controllerLabel},{" "}
             {visibleCandidate.value.binding.display_name} for{" "}
             {visibleCandidate.value.slot}
           </p>

@@ -4,6 +4,8 @@ pub mod event_loop;
 pub mod feedback_event;
 pub mod handler;
 
+#[cfg(all(feature = "gamepad", windows))]
+mod controller_name;
 #[cfg(feature = "gamepad")]
 pub(crate) mod gamepad_source;
 #[cfg(feature = "gamepad")]

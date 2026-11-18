@@ -183,6 +183,8 @@ Under Aircraft PTT bindings, select a controller and TX slot and choose
 **Listen for binding**. Press the button, then choose **Accept binding** to add
 the candidate to the draft. Choose **Save Aircraft PTT bindings** to commit
 the draft. The button can still trigger its existing flight action during capture.
+On Windows, the picker shows registered joystick names when available. Button
+codes follow the existing input backend, which can number buttons from zero.
 See [temporary settings behavior](../docs/specs/application-roles-and-lifecycle.md#app-05--temporary-settings-actions)
 for cancellation and resource status. See [APP-02](../docs/specs/application-roles-and-lifecycle.md#app-02--one-configuration-authority)
 for writer/storage behavior and downgrade limits.

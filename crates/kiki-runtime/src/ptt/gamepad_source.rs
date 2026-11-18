@@ -19,6 +19,7 @@ pub(crate) type Candidate = Result<PttBinding, Code>;
 struct SourceDevice {
     choice_id: String,
     info: GamepadInfo,
+    label: String,
 }
 
 struct Catalog {
@@ -157,15 +158,25 @@ pub(super) struct InputOwner {
 
 impl InputOwner {
     pub(super) fn connect(&mut self, gilrs: &Gilrs, id: GamepadId) {
-        self.add_device(id.into(), super::joystick::gamepad_info(gilrs, id));
+        let info = super::joystick::gamepad_info(gilrs, id);
+        #[cfg(windows)]
+        let label = {
+            let device = gilrs.gamepad(id);
+            super::controller_name::registered_name(device.vendor_id(), device.product_id())
+                .unwrap_or_else(|| info.name.clone())
+        };
+        #[cfg(not(windows))]
+        let label = info.name.clone();
+        self.add_device(id.into(), info, label);
     }
 
-    fn add_device(&mut self, source: usize, info: GamepadInfo) {
+    fn add_device(&mut self, source: usize, info: GamepadInfo, label: String) {
         self.devices.insert(
             source,
             SourceDevice {
                 choice_id: Uuid::new_v4().to_string(),
                 info,
+                label,
             },
         );
         self.update_catalog();
@@ -286,7 +297,7 @@ impl InputOwner {
                     );
                 SettingsChoice {
                     id: device.choice_id.clone(),
-                    label: info.name.clone(),
+                    label: device.label.clone(),
                     is_default: false,
                     availability: if supported {
                         SettingsChoiceAvailability::Available
@@ -358,9 +369,13 @@ mod tests {
         let source = GamepadSource::default();
         let mut input = source.input_owner();
         let handler = PttHandler::new();
-        input.add_device(0, gamepad("Throttle"));
-        input.add_device(1, gamepad("Stick"));
+        input.add_device(0, gamepad("Throttle"), "LEFT VPC Throttle MT-50CM3".into());
+        input.add_device(1, gamepad("Stick"), "Stick".into());
         input.controls(&handler);
+        assert_eq!(
+            source.snapshot().unwrap().choices[0].label,
+            "LEFT VPC Throttle MT-50CM3"
+        );
         let mut capture = arm(&source, &mut input, &handler, selection(&source)).await;
 
         let button = JoystickButton {
@@ -399,12 +414,12 @@ mod tests {
         let source = GamepadSource::default();
         let mut input = source.input_owner();
         let handler = PttHandler::new();
-        input.add_device(0, gamepad("Throttle"));
+        input.add_device(0, gamepad("Throttle"), "LEFT VPC Throttle MT-50CM3".into());
         input.controls(&handler);
         let before = selection(&source);
         let capture = arm(&source, &mut input, &handler, before.clone()).await;
 
-        input.add_device(0, gamepad("Throttle"));
+        input.add_device(0, gamepad("Throttle"), "LEFT VPC Throttle MT-50CM3".into());
         input.controls(&handler);
         assert!(matches!(
             capture.await.expect("failure sent"),
@@ -413,7 +428,7 @@ mod tests {
         assert_eq!(source.resolve(&before), Err(Code::StaleRevision));
         assert_ne!(selection(&source).id, before.id);
 
-        input.add_device(1, gamepad("Throttle"));
+        input.add_device(1, gamepad("Throttle"), "LEFT VPC Throttle MT-50CM3".into());
         input.controls(&handler);
         assert_eq!(source.resolve(&selection(&source)), Err(Code::Unavailable));
         assert_eq!(source.snapshot().unwrap().choices.len(), 2);
@@ -424,7 +439,7 @@ mod tests {
         let source = GamepadSource::default();
         let mut input = source.input_owner();
         let handler = PttHandler::new();
-        input.add_device(0, gamepad("Throttle"));
+        input.add_device(0, gamepad("Throttle"), "LEFT VPC Throttle MT-50CM3".into());
         input.controls(&handler);
         let capture = arm(&source, &mut input, &handler, selection(&source)).await;
         let observer_id = input.observer.as_ref().unwrap().id;
