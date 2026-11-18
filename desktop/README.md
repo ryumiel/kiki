@@ -22,6 +22,14 @@ show the Integration's current devices, default and availability. Use
 [Integration administration](../docs/ipc/integration-admin.md#temporary-resources-and-lifecycle)
 for selection and admission behavior.
 
+Under **Temporary settings actions**, select an available **Test microphone**
+and choose **Start microphone test**. Both settings roles show the selected
+Integration input's RMS/peak level and private operation/cleanup status. Use
+**Stop microphone test** to end it; closing or hiding Settings also retires the
+session. Refresh the microphone inputs after hotplug or a stale selection, then
+select explicitly again. A flight-owned input reports in use and is not stopped
+by the test. The test measures levels without recording or speech recognition.
+
 The ignored native test
 `audio::discovery::tests::windows_native_retained_selections_reject_hotplug_without_retargeting`
 checks retained output selections across physical removal and reconnection.
