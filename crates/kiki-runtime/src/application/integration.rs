@@ -65,6 +65,14 @@ impl IntegrationHost {
         };
         #[cfg(not(all(windows, feature = "audio-hardware")))]
         let adapters = SettingsAdapters::default();
+        #[cfg(windows)]
+        let adapters = {
+            let mut adapters = adapters;
+            adapters.register_vr_preview().map_err(|code| {
+                std::io::Error::other(format!("VR preview adapter registration failed: {code:?}"))
+            })?;
+            adapters
+        };
         #[cfg(feature = "gamepad")]
         let (adapters, gamepad_application) = {
             let mut adapters = adapters;
