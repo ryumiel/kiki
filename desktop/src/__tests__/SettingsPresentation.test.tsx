@@ -230,7 +230,7 @@ it("keeps first target selection available on refusal and requires explicit reop
   expect(open).toHaveBeenCalledTimes(1);
   fireEvent.click(settings);
   expect(
-    await screen.findByRole("button", { name: "Capture test" }),
+    await screen.findByRole("button", { name: "Start microphone test" }),
   ).toBeDisabled();
   expect(open).toHaveBeenCalledTimes(2);
 });
@@ -242,7 +242,7 @@ it("reopens the mounted modal on native show and keeps selection available after
   }));
   render(<App />);
   fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
-  await screen.findByRole("button", { name: "Capture test" });
+  await screen.findByRole("button", { name: "Start microphone test" });
   const [first] = callArgs("open_settings_session");
   changeVisibility(false, 2);
   await waitFor(() =>
@@ -251,19 +251,25 @@ it("reopens the mounted modal on native show and keeps selection available after
     }),
   );
   expect(screen.getByRole("dialog")).toBeVisible();
-  expect(screen.queryByRole("button", { name: "Capture test" })).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Start microphone test" }),
+  ).toBeNull();
 
   changeVisibility(true, 3);
-  await screen.findByRole("button", { name: "Capture test" });
+  await screen.findByRole("button", { name: "Start microphone test" });
   const [, second] = callArgs("open_settings_session");
   expect(second.viewGeneration).toBeGreaterThan(first.viewGeneration);
   changeVisibility(false, 2);
-  expect(screen.getByRole("button", { name: "Capture test" })).toBeDisabled();
+  expect(
+    screen.getByRole("button", { name: "Start microphone test" }),
+  ).toBeDisabled();
   await act(async () => native.disconnect?.());
   expect(
     await screen.findByText(/Local Integration disconnected/),
   ).toBeVisible();
-  expect(screen.queryByRole("button", { name: "Capture test" })).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Start microphone test" }),
+  ).toBeNull();
   expect(callArgs("retire_settings_view")).toEqual([
     { viewGeneration: first.viewGeneration },
   ]);
@@ -292,7 +298,7 @@ it("retains the mounted Integration tab and opens a fresh view after native show
     temporary: "unsupported",
   }));
   render(<SettingsView active onRioRestart={async () => {}} />);
-  await screen.findByRole("button", { name: "Capture test" });
+  await screen.findByRole("button", { name: "Start microphone test" });
   const [first] = callArgs("open_settings_session");
   expect(callArgs("open_frontend_settings")).toEqual([]);
   changeVisibility(false, 7);
@@ -302,9 +308,11 @@ it("retains the mounted Integration tab and opens a fresh view after native show
       viewGeneration: first.viewGeneration,
     }),
   );
-  expect(screen.queryByRole("button", { name: "Capture test" })).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Start microphone test" }),
+  ).toBeNull();
   changeVisibility(true, 8);
-  await screen.findByRole("button", { name: "Capture test" });
+  await screen.findByRole("button", { name: "Start microphone test" });
   const [, second] = callArgs("open_settings_session");
   expect(second.viewGeneration).toBeGreaterThan(first.viewGeneration);
   expect(callArgs("wait_settings_disconnect")).toEqual([]);
@@ -445,7 +453,7 @@ it.each([
   render(<App />);
   const settings = await screen.findByRole("button", { name: "Settings" });
   fireEvent.click(settings);
-  await screen.findByRole("button", { name: "Capture test" });
+  await screen.findByRole("button", { name: "Start microphone test" });
   fireEvent.click(
     screen.getByRole("button", { name: "Select local Integration" }),
   );
@@ -466,7 +474,7 @@ it.each([
   expect(callArgs("open_settings_session")).toHaveLength(1);
 
   fireEvent.click(settings);
-  await screen.findByRole("button", { name: "Capture test" });
+  await screen.findByRole("button", { name: "Start microphone test" });
   expect(callArgs("open_settings_session")).toHaveLength(2);
 });
 
@@ -485,9 +493,11 @@ it("retains the session when the initial visibility sample fails after a native 
   render(<SettingsView active onRioRestart={async () => {}} />);
   await waitFor(() => expect(native.visible).toHaveBeenCalled());
   changeVisibility(true, 1);
-  await screen.findByRole("button", { name: "Capture test" });
+  await screen.findByRole("button", { name: "Start microphone test" });
   await act(async () => rejectSample(new Error("Stale visibility sample")));
-  expect(screen.getByRole("button", { name: "Capture test" })).toBeDisabled();
+  expect(
+    screen.getByRole("button", { name: "Start microphone test" }),
+  ).toBeDisabled();
   expect(callArgs("retire_settings_view")).toEqual([]);
 });
 
@@ -516,7 +526,7 @@ it.each([
   await waitFor(() => expect(open).toHaveBeenCalledTimes(1));
   changeVisibility(false, 5);
   changeVisibility(true, 6);
-  await screen.findByRole("button", { name: "Capture test" });
+  await screen.findByRole("button", { name: "Start microphone test" });
 
   const [first, successor] = callArgs("open_settings_session");
   expect(first.presentationRevision).toBe(4);
@@ -530,7 +540,9 @@ it.each([
   expect(callArgs("retire_settings_view")).toEqual([
     { viewGeneration: first.viewGeneration },
   ]);
-  expect(screen.getByRole("button", { name: "Capture test" })).toBeDisabled();
+  expect(
+    screen.getByRole("button", { name: "Start microphone test" }),
+  ).toBeDisabled();
 });
 
 it.each([
@@ -549,7 +561,7 @@ it.each([
   await waitFor(() => expect(native.visible).toHaveBeenCalled());
   changeVisibility(false, 8);
   changeVisibility(true, 9);
-  await screen.findByRole("button", { name: "Capture test" });
+  await screen.findByRole("button", { name: "Start microphone test" });
   await act(async () => sample({ visible, revision: 7 }));
   expect(callArgs("open_settings_session")).toEqual([
     expect.objectContaining({ presentationRevision: 9 }),

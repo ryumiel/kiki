@@ -30,6 +30,13 @@ The current launcher and VR feedback model centers on these user-facing surfaces
 The current desktop view layout and ownership boundaries are documented in
 [../../desktop/README.md](../../desktop/README.md).
 
+Settings microphone levels are private lease results from the selected
+Integration input, independent of ordinary flight audio health. Both Windows
+settings hosts render the same selector, test status and RMS/peak meter through
+the scoped settings adapter. Administration carries scalar measurements only;
+the [temporary-resource protocol](../ipc/integration-admin.md#temporary-resources-and-lifecycle)
+owns measurement bounds and retirement.
+
 ## State Ownership Model
 
 ### Common Frontend ownership

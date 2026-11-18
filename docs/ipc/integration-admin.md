@@ -308,6 +308,19 @@ native endpoints. Legacy saved names require a unique native match and retain
 their existing storage format. A failed or over-budget query returns unavailable
 for that category. Frontend uses the scoped reply from Integration for its list.
 
+The Windows microphone-test adapter consumes an explicit input selection from
+that inventory. It repeats resolution and admission in its retained native worker
+before opening the input, and owns a separate CPAL stream through release and
+worker join. Its callback computes RMS and peak across the interleaved input
+samples, clamps finite amplitudes to full scale, and retains only scalar levels.
+Non-finite input and native stream errors fail the test. Private lease status
+publishes the latest callback measurement at most once per profile refresh
+interval; no microphone media is carried over administration. Missing callback
+progress for the profile attachment timeout fails rather than repeating a stale
+level. This timeout detects a stalled stream; it does not limit test duration.
+The test otherwise follows explicit Stop and the existing lease bounds. Its
+cleanup never stops flight capture, changes PTT, or feeds ASR or Rio.
+
 Lease calls are subject to the profile's renewal, acquisition and cleanup
 bounds. Runtime admission checks
 conflicting normal flight/native media and returns busy rather than suspending it.

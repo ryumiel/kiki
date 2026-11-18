@@ -81,6 +81,10 @@ for the owning lifecycle contract. Focused in-process checks run with
 `cargo test -p kiki-runtime --no-default-features --lib application::settings_session::lease_tests`.
 
 - `audio/` — capture, mixer, codecs, sound effects, and null audio implementations.
+  Its Windows `capture_test` adapter owns a separate settings input stream and
+  admission claim inside a retained blocking worker. Only RMS/peak scalars leave
+  its callback; cleanup confirms native stream release and worker join before
+  releasing the claim. It does not use the flight capture or speech pipeline.
 - `ptt/` — PTT handler, joystick listener, event loop, channel resolution, per-aircraft binding store, and earcon feedback events.
 - `bridge/` and `rio_audio_sender.rs` — Rio WebSocket bridge and fallback audio handoff.
 - `runtime/` — `CoreRuntime`, HTTP and WebSocket serving, telemetry ingestion, and VAICOM/DCS task orchestration.

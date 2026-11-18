@@ -10,6 +10,7 @@ import type {
   SettingsHostAdapter,
   SettingsOperations,
 } from "../../core/settingsHost";
+import { MicrophoneTest } from "./MicrophoneTest";
 import { VrDraftPreview } from "./VrDraftPreview";
 
 type HostOperations = SettingsOperations | SettingsHostAdapter;
@@ -690,8 +691,11 @@ export function SettingsModule({ adapter }: { adapter: HostOperations }) {
       <section className="panel">
         <h3>Temporary settings actions</h3>
         <p>Actions become available when Integration supports the resource.</p>
+        {hasTemporaryActions(adapter) && (
+          <MicrophoneTest key={adapter.sessionId} adapter={adapter} />
+        )}
         {[
-          "Capture test",
+          ...(!hasTemporaryActions(adapter) ? ["Capture test"] : []),
           "Listen for binding",
           "Play sample",
           ...(!hasTemporaryActions(adapter) ? ["VR preview"] : []),

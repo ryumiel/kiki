@@ -71,7 +71,7 @@ test.describe("Integration-owned shared settings", () => {
       /sk-[a-zA-Z0-9]{10,}/,
     );
     for (const name of [
-      "Capture test",
+      "Start microphone test",
       "Listen for binding",
       "Play sample",
       "VR preview",
