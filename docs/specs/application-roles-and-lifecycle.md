@@ -230,7 +230,10 @@ session/instance-bound temporary leases under the
 [administration profile](../../contracts/integration-admin-profile.json).
 Cancel, settings dismissal/hide, disconnect, expiry and Quit revoke admission
 immediately. The owner retains the native worker through late startup and
-cleanup. If the cleanup observation expires, the resource stays quarantined
+cleanup. Startup carries the owner's activation fence into queued or blocking
+native work. Final activation is serialized with revocation and checks the
+current lease deadline; work that finishes allocating after revocation cannot
+activate. Successful completion closes this fence as well. If the cleanup observation expires, the resource stays quarantined
 until its worker confirms retirement. Quit also requires confirmed retirement
 of the administration endpoint and the application runtime.
 

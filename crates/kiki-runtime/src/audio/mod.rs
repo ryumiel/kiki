@@ -12,6 +12,8 @@ mod playback_diagnostics;
 pub mod sfx;
 
 #[cfg(all(feature = "audio-hardware", windows))]
+mod capture_test;
+#[cfg(all(feature = "audio-hardware", windows))]
 mod discovery;
 #[cfg(feature = "audio-hardware")]
 mod lifecycle;

@@ -1,3 +1,4 @@
+import profile from "../../../contracts/integration-admin-profile.json";
 import type { ConfigurationCommit } from "../contracts/ConfigurationCommit";
 import type { ConfigurationResource } from "../contracts/ConfigurationResource";
 import type { ConfigurationUpdate } from "../contracts/ConfigurationUpdate";
@@ -103,7 +104,12 @@ export function settingsAdapter(
   session: string,
   isCurrent: () => boolean,
 ): SettingsHostAdapter {
-  let readingLeaseStatus = false;
+  let statusRead: {
+    leaseId: string | null;
+    started: number;
+    pending: boolean;
+    promise: Promise<LeaseStatusSnapshot>;
+  } | null = null;
   let leaseStatusRevision = 0;
   const request = async (action: SettingsAction, sessionId = session) => {
     if (!isCurrent() || sessionId !== session) {
@@ -178,10 +184,23 @@ export function settingsAdapter(
       ).value,
     settingsChoices: (sessionId, category) => choices(category, sessionId),
     readTemporary: async (sessionId, lease_id) => {
-      if (readingLeaseStatus)
-        throw new Error("Lease status read already pending");
-      readingLeaseStatus = true;
-      try {
+      if (!isCurrent() || sessionId !== session)
+        throw new Error("Settings session retired");
+      if (
+        statusRead &&
+        (statusRead.pending ||
+          performance.now() - statusRead.started <
+            profile.limits.min_refresh_interval_ms)
+      ) {
+        if (statusRead.leaseId !== lease_id)
+          throw new Error("Lease status read already pending");
+        const snapshot = await statusRead.promise;
+        if (!isCurrent()) throw new Error("Settings session retired");
+        return snapshot;
+      }
+      // Simultaneous visible resource controls share one scoped snapshot. This
+      // is lazy coalescing; it creates no timer or automatic operation.
+      const promise = (async () => {
         const snapshot = result(
           await request({ action: "lease_read", lease_id }, sessionId),
           "lease_status",
@@ -191,8 +210,18 @@ export function settingsAdapter(
         }
         leaseStatusRevision = snapshot.revision;
         return snapshot;
+      })();
+      const reading = {
+        leaseId: lease_id,
+        started: performance.now(),
+        pending: true,
+        promise,
+      };
+      statusRead = reading;
+      try {
+        return await promise;
       } finally {
-        readingLeaseStatus = false;
+        reading.pending = false;
       }
     },
     renewTemporary: async (sessionId, lease_id) =>

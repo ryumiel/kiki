@@ -222,6 +222,7 @@ impl IntegrationAudio {
                 owner.choices(direction, emit)
             })?;
         }
+        super::capture_test::register(self, adapters)?;
         Ok(())
     }
 

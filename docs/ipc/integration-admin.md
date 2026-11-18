@@ -308,12 +308,40 @@ native endpoints. Legacy saved names require a unique native match and retain
 their existing storage format. A failed or over-budget query returns unavailable
 for that category. Frontend uses the scoped reply from Integration for its list.
 
+The Windows microphone-test adapter consumes an explicit input selection from
+that inventory. It repeats resolution and admission in its retained native worker
+before opening the input, and owns a separate CPAL stream through release and
+worker join. Its callback computes RMS and peak across the interleaved input
+samples, clamps finite amplitudes to full scale, and retains only scalar levels.
+Non-finite input and native stream errors fail the test. Private lease status
+publishes the latest callback measurement at most once per profile refresh
+interval; no microphone media is carried over administration. Missing callback
+progress for the profile attachment timeout fails rather than repeating a stale
+level. This timeout detects a stalled stream; it does not limit test duration.
+The test otherwise follows explicit Stop and the existing lease bounds. Its
+cleanup never stops flight capture, changes PTT, or feeds ASR or Rio.
+
 Lease calls are subject to the profile's renewal, acquisition and cleanup
 bounds. Runtime admission checks
 conflicting normal flight/native media and returns busy rather than suspending it.
 Dismissal/hide, cancel, disconnect, expiry or Quit revokes the lease. Cleanup
 releases only leased resources; unconfirmed cleanup quarantines them. Applied VR
 settings and ordinary flight resources are independent.
+
+The common settings owner passes a cloneable native activation fence to each
+adapter's startup. Queued or blocking work retains that fence until the actual
+activation/publication step. Revocation closes it synchronously; renewal updates
+its deadline without reopening expired or terminal work. A successful result
+also closes activation before cleanup. Allocation, queue waits and retirement
+remain outside the short activation critical section. Startup and cleanup
+workers remain owned through observation timeout, including late native results.
+For WASAPI through CPAL, `play()` submits a private backend command. The fence
+orders this submission against revocation; it cannot retract an accepted command
+or observe the later native start. An already submitted command may execute
+after revocation. The adapter keeps the stream and endpoint claim through actual
+release and worker join. Submission alone is never running/success/cleanup proof.
+An adapter that owns its command consumer carries the fence to actual resource
+publication instead of fencing only its enqueue.
 
 The Windows Integration preview owner validates the complete canonical VR draft
 against the configuration field rules and rejects unknown nested fields. It
