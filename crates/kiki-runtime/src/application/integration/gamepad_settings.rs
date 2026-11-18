@@ -1,6 +1,7 @@
 use super::super::settings_session::{
     LeaseResult, SettingsAdapters, SettingsChoiceCategory, SettingsSelection, SettingsSessionCode,
-    TemporaryDevice, TemporaryDeviceCompletion, TemporarySettingsKind, TemporarySettingsParameters,
+    TemporaryActivation, TemporaryDevice, TemporaryDeviceCompletion, TemporarySettingsKind,
+    TemporarySettingsParameters,
 };
 use super::DesktopApplication;
 use crate::ptt::gamepad_source::{Candidate, GamepadSource};
@@ -78,10 +79,14 @@ struct BindingObserver {
 }
 
 impl TemporaryDevice for BindingObserver {
-    fn start(&mut self) -> BoxFuture<'_, Result<(), Code>> {
-        Box::pin(async {
+    fn start(&mut self, activation: TemporaryActivation) -> BoxFuture<'_, Result<(), Code>> {
+        Box::pin(async move {
             self.requested = true;
-            self.result = Some(self.source.arm(self.selection.clone(), self.id).await?);
+            self.result = Some(
+                self.source
+                    .arm(self.selection.clone(), self.id, activation)
+                    .await?,
+            );
             Ok(())
         })
     }

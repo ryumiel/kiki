@@ -4,6 +4,7 @@ use super::joystick::GamepadInfo;
 use super::{JoystickButton, PttBinding, PttHandler, PttTxSlot};
 use crate::application::settings_session::{
     SettingsChoice, SettingsChoiceAvailability, SettingsSelection, SettingsSessionCode,
+    TemporaryActivation,
 };
 use gilrs::{GamepadId, Gilrs};
 use parking_lot::Mutex;
@@ -83,6 +84,7 @@ impl GamepadSource {
         &self,
         selection: SettingsSelection,
         observer_id: Uuid,
+        activation: TemporaryActivation,
     ) -> Result<oneshot::Receiver<Candidate>, Code> {
         let (candidate, observe) = oneshot::channel();
         let (accept, accepted) = oneshot::channel();
@@ -90,6 +92,7 @@ impl GamepadSource {
             .send(Command::Arm {
                 selection,
                 observer_id,
+                activation,
                 candidate,
                 accept,
             })
@@ -129,6 +132,7 @@ enum Command {
     Arm {
         selection: SettingsSelection,
         observer_id: Uuid,
+        activation: TemporaryActivation,
         candidate: oneshot::Sender<Candidate>,
         accept: oneshot::Sender<Result<(), Code>>,
     },
@@ -203,10 +207,11 @@ impl InputOwner {
             Ok(Command::Arm {
                 selection,
                 observer_id,
+                activation,
                 candidate,
                 accept,
             }) => {
-                let result = self.arm(&selection, observer_id, candidate, handler);
+                let result = self.arm(&selection, observer_id, candidate, handler, activation);
                 let _ = accept.send(result);
             }
             Ok(Command::Remove { observer_id, ack }) => {
@@ -225,6 +230,7 @@ impl InputOwner {
         observer_id: Uuid,
         candidate: oneshot::Sender<Candidate>,
         handler: &PttHandler,
+        activation: TemporaryActivation,
     ) -> Result<(), Code> {
         if self.observer.is_some() || handler.is_listening() {
             return Err(Code::Busy);
@@ -239,14 +245,17 @@ impl InputOwner {
             .iter()
             .find(|(_, device)| device.choice_id == selection.id)
             .ok_or(Code::Unavailable)?;
-        self.observer = Some(Observer {
-            id: observer_id,
-            source,
-            choice_id: selection.id.clone(),
-            armed_at: SystemTime::now(),
-            candidate,
-        });
-        Ok(())
+        let choice_id = selection.id.clone();
+        // Fence the actual publication, after queue waits and allocation.
+        activation.activate(|| {
+            self.observer = Some(Observer {
+                id: observer_id,
+                source,
+                choice_id,
+                armed_at: SystemTime::now(),
+                candidate,
+            });
+        })
     }
 
     pub(super) fn route_press(
@@ -335,6 +344,7 @@ impl Drop for InputOwner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::application::settings_session::temporary_activation_fixture;
     use std::time::Duration;
 
     fn gamepad(name: &str) -> GamepadInfo {
@@ -350,7 +360,8 @@ mod tests {
         handler: &PttHandler,
         selection: SettingsSelection,
     ) -> oneshot::Receiver<Candidate> {
-        let mut arm = Box::pin(source.arm(selection, Uuid::new_v4()));
+        let (activation, _revoke) = temporary_activation_fixture(Duration::from_secs(30));
+        let mut arm = Box::pin(source.arm(selection, Uuid::new_v4(), activation));
         assert!(futures_util::poll!(&mut arm).is_pending());
         input.controls(handler);
         arm.await.expect("source accepted observer")
@@ -432,6 +443,41 @@ mod tests {
         input.controls(&handler);
         assert_eq!(source.resolve(&selection(&source)), Err(Code::Unavailable));
         assert_eq!(source.snapshot().unwrap().choices.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn revoked_arm_cannot_publish_before_or_after_queue_admission() {
+        for remove_before_arm in [false, true] {
+            let source = GamepadSource::default();
+            let mut input = source.input_owner();
+            let handler = PttHandler::new();
+            input.add_device(0, gamepad("Throttle"), "Throttle".into());
+            input.controls(&handler);
+            let observer_id = Uuid::new_v4();
+            let (activation, revoke) = temporary_activation_fixture(Duration::from_secs(30));
+
+            let mut removal = remove_before_arm.then(|| Box::pin(source.remove(observer_id)));
+            if let Some(removal) = removal.as_mut() {
+                assert!(futures_util::poll!(removal).is_pending());
+            }
+            let mut pending = Box::pin(source.arm(selection(&source), observer_id, activation));
+            assert!(futures_util::poll!(&mut pending).is_pending());
+            // Revocation is synchronous while Arm is queued, or while a prior
+            // Remove fills the queue and Arm is still waiting to enqueue.
+            revoke();
+            if let Some(removal) = removal {
+                input.controls(&handler);
+                removal.await;
+                assert!(input.observer.is_none());
+                assert!(futures_util::poll!(&mut pending).is_pending());
+            }
+            input.controls(&handler);
+            assert!(matches!(pending.await, Err(Code::Unavailable)));
+            assert!(input.observer.is_none());
+
+            let _capture = arm(&source, &mut input, &handler, selection(&source)).await;
+            assert!(input.observer.is_some());
+        }
     }
 
     #[tokio::test]

@@ -64,6 +64,22 @@ Focused owner tests run with `cargo test -p kiki-runtime --no-default-features c
 
 ## Key Subsystems
 
+Temporary settings adapters implement `application::settings_session::TemporaryDevice`.
+Its `start(TemporaryActivation)` receives a cloneable owner-controlled fence.
+Carry it into queued commands or blocking workers and call `activate` at the
+actual final native activation/publication. The closure must be short and
+synchronous: no native acquisition, queue wait, join, owner API call or fence reentry.
+Revocation and successful completion close all clones; an expired lease cannot
+activate or renew. Native allocation and cleanup retain their existing custody
+outside this critical section. A timeout bounds observation, not worker lifetime.
+When a backend exposes only activation command submission, the fence orders
+submission; it cannot retract accepted private commands or prove physical start.
+Keep native custody and the endpoint claim through stream release and worker join.
+An adapter can allocate a suspended child first and fence only its final resume.
+See [temporary resources](../../docs/ipc/integration-admin.md#temporary-resources-and-lifecycle)
+for the owning lifecycle contract. Focused in-process checks run with
+`cargo test -p kiki-runtime --no-default-features --lib application::settings_session::lease_tests`.
+
 - `audio/` — capture, mixer, codecs, sound effects, and null audio implementations.
 - `ptt/` — PTT handler, joystick listener, event loop, channel resolution, per-aircraft binding store, and earcon feedback events.
 - `bridge/` and `rio_audio_sender.rs` — Rio WebSocket bridge and fallback audio handoff.
