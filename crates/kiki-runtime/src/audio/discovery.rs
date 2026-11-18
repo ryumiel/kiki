@@ -1,0 +1,650 @@
+//! Integration-side discovery of exact Windows audio endpoints.
+
+use std::{
+    collections::HashSet,
+    panic::{catch_unwind, AssertUnwindSafe},
+    sync::Arc,
+};
+
+use cpal::{
+    platform::{DeviceInner, WasapiHost},
+    traits::{DeviceTrait, HostTrait},
+    Device, SampleFormat, SupportedStreamConfig,
+};
+use parking_lot::Mutex;
+use uuid::Uuid;
+use windows::Win32::System::Com::CoTaskMemFree;
+
+use crate::{
+    application::settings_session::{
+        choice_entry_budget, choice_entry_bytes, SettingsAdapters, SettingsChoice,
+        SettingsChoiceAvailability, SettingsChoiceCategory, SettingsSelection, SettingsSessionCode,
+    },
+    AudioError, RuntimeError,
+};
+
+use super::{
+    capture::select_device_config,
+    lifecycle::{AudioClaim, AudioClaims},
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AudioDirection {
+    Input,
+    Output,
+}
+
+impl AudioDirection {
+    fn category(self) -> SettingsChoiceCategory {
+        match self {
+            Self::Input => SettingsChoiceCategory::AudioInput,
+            Self::Output => SettingsChoiceCategory::AudioOutput,
+        }
+    }
+
+    fn choice_id(self, index: usize) -> String {
+        match self {
+            Self::Input => format!("input-{index}"),
+            Self::Output => format!("output-{index}"),
+        }
+    }
+
+    fn devices(
+        self,
+        host: &WasapiHost,
+    ) -> Result<impl Iterator<Item = WasapiDevice>, SelectionError> {
+        // WASAPI enumerates active endpoints lazily. Filter by native flow;
+        // a render endpoint's loopback support does not make it a microphone.
+        let devices = host.devices().map_err(|_| SelectionError::Unavailable)?;
+        Ok(devices.filter(move |device| match self {
+            Self::Input => device.supports_input(),
+            Self::Output => device.supports_output(),
+        }))
+    }
+
+    fn default(self, host: &WasapiHost) -> Option<WasapiDevice> {
+        match self {
+            Self::Input => host.default_input_device(),
+            Self::Output => host.default_output_device(),
+        }
+    }
+
+    fn configured_error(self, name: Option<&str>) -> AudioError {
+        match (self, name) {
+            (Self::Input, Some(name)) => AudioError::InputDeviceNotFound(name.to_owned()),
+            (Self::Output, Some(name)) => AudioError::OutputDeviceNotFound(name.to_owned()),
+            (Self::Input, None) => AudioError::NoDefaultInputDevice,
+            (Self::Output, None) => AudioError::NoDefaultOutputDevice,
+        }
+    }
+
+    fn supported_config(self, device: &Device) -> Option<SupportedStreamConfig> {
+        let config = match self {
+            Self::Input => select_device_config(device).ok()?.0,
+            Self::Output => device.default_output_config().ok()?,
+        };
+        (config.sample_format() == SampleFormat::F32).then_some(config)
+    }
+}
+
+type WasapiDevice = <WasapiHost as HostTrait>::Device;
+
+fn endpoint_id(device: &WasapiDevice) -> Result<String, SelectionError> {
+    // SAFETY: GetId returns an owned, null-terminated UTF-16 string on
+    // success. Convert before releasing its storage in either outcome.
+    unsafe {
+        let id = device
+            .immdevice()
+            .GetId()
+            .map_err(|_| SelectionError::Unavailable)?;
+        let value = id.to_string();
+        CoTaskMemFree(Some(id.as_ptr().cast()));
+        value.map_err(|_| SelectionError::Unavailable)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SelectionError {
+    Unavailable,
+    Ambiguous,
+    Stale,
+    Busy,
+    CleanupUnconfirmed,
+}
+
+impl From<SelectionError> for SettingsSessionCode {
+    fn from(error: SelectionError) -> Self {
+        match error {
+            SelectionError::Unavailable | SelectionError::Ambiguous => Self::Unavailable,
+            SelectionError::Stale => Self::StaleRevision,
+            SelectionError::Busy => Self::Busy,
+            SelectionError::CleanupUnconfirmed => Self::CleanupUnconfirmed,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Identity {
+    endpoint: String,
+    label: String,
+    is_default: bool,
+    config: Option<(u32, u16)>,
+}
+
+struct ChoiceDevice {
+    identity: Identity,
+    availability: SettingsChoiceAvailability,
+    device: Device,
+    config: Option<SupportedStreamConfig>,
+}
+
+struct Snapshot {
+    generation: Uuid,
+    entries: Vec<Identity>,
+}
+
+impl Default for Snapshot {
+    fn default() -> Self {
+        Self {
+            generation: Uuid::new_v4(),
+            entries: Vec::new(),
+        }
+    }
+}
+
+impl Snapshot {
+    fn replace<'a>(&mut self, identities: impl Iterator<Item = &'a Identity> + Clone) {
+        if self.entries.iter().ne(identities.clone()) {
+            self.generation = Uuid::new_v4();
+            self.entries = identities.cloned().collect();
+        }
+    }
+
+    fn endpoint(
+        &self,
+        direction: AudioDirection,
+        selection: &SettingsSelection,
+    ) -> Result<String, SelectionError> {
+        if self.generation.to_string() != selection.generation {
+            return Err(SelectionError::Stale);
+        }
+        let (_, index) = selection
+            .id
+            .rsplit_once('-')
+            .ok_or(SelectionError::Unavailable)?;
+        let index: usize = index.parse().map_err(|_| SelectionError::Unavailable)?;
+        if direction.choice_id(index) != selection.id {
+            return Err(SelectionError::Unavailable);
+        }
+        self.entries
+            .get(index)
+            .map(|entry| entry.endpoint.clone())
+            .ok_or(SelectionError::Unavailable)
+    }
+}
+
+/// The exact device and its admission token. Keep custody until the media
+/// owner has confirmed retirement; dropping an unfinished token quarantines it.
+pub(crate) struct ClaimedAudioDevice {
+    pub device: Device,
+    pub claim: AudioClaim,
+}
+
+/// Revalidated native selection for a temporary audio controller.
+pub struct SelectedAudioDevice {
+    pub device: Device,
+    pub config: SupportedStreamConfig,
+    pub claim: AudioClaim,
+}
+
+/// One Integration audio authority, shared by settings and flight generations.
+pub struct IntegrationAudio {
+    input: Mutex<Snapshot>,
+    output: Mutex<Snapshot>,
+    claims: Arc<AudioClaims>,
+}
+
+impl IntegrationAudio {
+    pub(crate) fn new() -> Self {
+        Self {
+            input: Mutex::default(),
+            output: Mutex::default(),
+            claims: Arc::default(),
+        }
+    }
+    pub(crate) fn register(
+        self: &Arc<Self>,
+        adapters: &mut SettingsAdapters,
+    ) -> Result<(), SettingsSessionCode> {
+        for direction in [AudioDirection::Input, AudioDirection::Output] {
+            let owner = self.clone();
+            adapters.register_choices(direction.category(), move |emit| {
+                owner.choices(direction, emit)
+            })?;
+        }
+        Ok(())
+    }
+
+    fn snapshot(&self, direction: AudioDirection) -> &Mutex<Snapshot> {
+        match direction {
+            AudioDirection::Input => &self.input,
+            AudioDirection::Output => &self.output,
+        }
+    }
+
+    fn enumerate(&self, direction: AudioDirection) -> Result<Vec<ChoiceDevice>, SelectionError> {
+        // CPAL's WASAPI iterator and property queries can panic if Windows
+        // invalidates an endpoint during enumeration.
+        catch_unwind(AssertUnwindSafe(|| self.inspect_endpoints(direction)))
+            .unwrap_or(Err(SelectionError::Unavailable))
+    }
+
+    fn inspect_endpoints(
+        &self,
+        direction: AudioDirection,
+    ) -> Result<Vec<ChoiceDevice>, SelectionError> {
+        let host = WasapiHost::new().map_err(|_| SelectionError::Unavailable)?;
+        let default = direction
+            .default(&host)
+            .as_ref()
+            .map(endpoint_id)
+            .transpose()?;
+        let mut devices = Vec::new();
+        let mut endpoints = HashSet::new();
+        let mut remaining = choice_entry_budget(&kiki_api::integration_admin::Limits::default());
+        for native in direction.devices(&host)? {
+            let endpoint = endpoint_id(&native)?;
+            if !endpoints.insert(endpoint.clone()) {
+                return Err(SelectionError::Ambiguous);
+            }
+            let device = Device::from(DeviceInner::Wasapi(native));
+            let description = device
+                .description()
+                .map_err(|_| SelectionError::Unavailable)?;
+            let config = direction.supported_config(&device);
+            let availability = match config {
+                Some(_) => self.claims.availability(&endpoint),
+                None => SettingsChoiceAvailability::Unavailable,
+            };
+            let identity = Identity {
+                is_default: Some(&endpoint) == default.as_ref(),
+                endpoint,
+                label: description
+                    .extended()
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| description.name().to_owned()),
+                config: config
+                    .as_ref()
+                    .map(|config| (config.sample_rate(), config.channels())),
+            };
+            let entry = SettingsChoice {
+                id: direction.choice_id(devices.len()),
+                label: identity.label.clone(),
+                is_default: identity.is_default,
+                availability,
+            };
+            let bytes = choice_entry_bytes(&entry).map_err(|_| SelectionError::Unavailable)?;
+            remaining = remaining
+                .checked_sub(bytes)
+                .ok_or(SelectionError::Unavailable)?;
+            devices.push(ChoiceDevice {
+                identity,
+                availability,
+                device,
+                config,
+            });
+        }
+        devices.sort_unstable_by(|a, b| a.identity.endpoint.cmp(&b.identity.endpoint));
+        Ok(devices)
+    }
+
+    fn choices(
+        &self,
+        direction: AudioDirection,
+        emit: &mut dyn FnMut(SettingsChoice) -> Result<(), SettingsSessionCode>,
+    ) -> Result<String, SettingsSessionCode> {
+        let mut snapshot = self.snapshot(direction).lock();
+        let devices = self
+            .enumerate(direction)
+            .inspect_err(|_| *snapshot = Snapshot::default())?;
+        for (index, row) in devices.iter().enumerate() {
+            emit(SettingsChoice {
+                id: direction.choice_id(index),
+                label: row.identity.label.clone(),
+                is_default: row.identity.is_default,
+                availability: row.availability,
+            })?;
+        }
+        snapshot.replace(devices.iter().map(|row| &row.identity));
+        Ok(snapshot.generation.to_string())
+    }
+
+    /// Revalidate and reserve one typed selection for a temporary controller.
+    /// Native work is performed by the controller using the returned device.
+    pub fn reserve_selection(
+        &self,
+        direction: AudioDirection,
+        selection: &SettingsSelection,
+    ) -> Result<SelectedAudioDevice, SelectionError> {
+        let mut snapshot = self.snapshot(direction).lock();
+        let endpoint = snapshot.endpoint(direction, selection)?;
+        let devices = self
+            .enumerate(direction)
+            .inspect_err(|_| *snapshot = Snapshot::default())?;
+        snapshot.replace(devices.iter().map(|row| &row.identity));
+        let selected = devices
+            .into_iter()
+            .find(|row| row.identity.endpoint == endpoint)
+            .ok_or(SelectionError::Unavailable)?;
+        if snapshot.generation.to_string() != selection.generation {
+            return Err(SelectionError::Stale);
+        }
+        let config = selected.config.ok_or(SelectionError::Unavailable)?;
+        let claim = self.claims.reserve(endpoint)?;
+        Ok(SelectedAudioDevice {
+            device: selected.device,
+            config,
+            claim,
+        })
+    }
+
+    pub(crate) fn reserve_flight(
+        &self,
+        direction: AudioDirection,
+        name: Option<&str>,
+        incumbent: Option<Uuid>,
+    ) -> Result<ClaimedAudioDevice, RuntimeError> {
+        let host = WasapiHost::new().map_err(|error| AudioError::Hardware(error.to_string()))?;
+        let device = if let Some(name) = name {
+            let devices = direction
+                .devices(&host)
+                .map_err(|_| AudioError::Hardware("audio endpoint enumeration failed".into()))?;
+            let mut found = None;
+            for device in devices {
+                let description = device
+                    .description()
+                    .map_err(|error| AudioError::Hardware(error.to_string()))?;
+                if description.name() == name && found.replace(device).is_some() {
+                    return Err(AudioError::Config(
+                        "configured audio device name is ambiguous".into(),
+                    )
+                    .into());
+                }
+            }
+            found
+        } else {
+            direction.default(&host)
+        }
+        .ok_or_else(|| direction.configured_error(name))?;
+
+        let endpoint = endpoint_id(&device)
+            .map_err(|_| AudioError::Hardware("audio endpoint identity unavailable".into()))?;
+        let claim = self
+            .claims
+            .reserve_flight(endpoint, direction, incumbent)
+            .map_err(|error| {
+                AudioError::Hardware(
+                    match error {
+                        SelectionError::Busy => "audio endpoint is busy",
+                        SelectionError::CleanupUnconfirmed => {
+                            "audio endpoint cleanup is unconfirmed"
+                        }
+                        _ => "audio endpoint unavailable",
+                    }
+                    .into(),
+                )
+            })?;
+        Ok(ClaimedAudioDevice {
+            device: Device::from(DeviceInner::Wasapi(device)),
+            claim,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires active native Windows capture and render endpoints"]
+    fn windows_native_choices_resolve_to_the_observed_wasapi_endpoints() {
+        use std::time::Instant;
+
+        let owner = IntegrationAudio::new();
+        let mut claims = Vec::new();
+        for direction in [AudioDirection::Input, AudioDirection::Output] {
+            let started = Instant::now();
+            let mut entries = Vec::new();
+            let generation = owner
+                .choices(direction, &mut |entry| {
+                    entries.push(entry);
+                    Ok(())
+                })
+                .expect("enumerate active WASAPI endpoints");
+            let size: usize = entries
+                .iter()
+                .map(|entry| choice_entry_bytes(entry).unwrap())
+                .sum();
+            println!(
+                "{direction:?}: {} choices, {size} bytes, {:?}",
+                entries.len(),
+                started.elapsed()
+            );
+            let selected = entries
+                .iter()
+                .find(|entry| {
+                    !entry.is_default
+                        && matches!(entry.availability, SettingsChoiceAvailability::Available)
+                })
+                .or_else(|| {
+                    entries.iter().find(|entry| {
+                        matches!(entry.availability, SettingsChoiceAvailability::Available)
+                    })
+                })
+                .expect("one supported native endpoint");
+            let selection = SettingsSelection {
+                id: selected.id.clone(),
+                generation,
+            };
+            let expected = owner
+                .snapshot(direction)
+                .lock()
+                .endpoint(direction, &selection)
+                .unwrap();
+            let resolved = owner
+                .reserve_selection(direction, &selection)
+                .expect("exact endpoint reservation");
+            let DeviceInner::Wasapi(native) = resolved.device.as_inner();
+            assert_eq!(endpoint_id(native).unwrap(), expected);
+            assert_eq!(resolved.config.sample_format(), SampleFormat::F32);
+            claims.push(resolved.claim);
+        }
+        for claim in claims {
+            claim.finish(true);
+        }
+    }
+    #[test]
+    fn snapshots_fence_default_and_endpoint_changes_without_matching_by_label() {
+        let mut snapshot = Snapshot::default();
+        let mut rows = [
+            Identity {
+                endpoint: "first".into(),
+                label: "Microphone".into(),
+                is_default: true,
+                config: Some((48_000, 1)),
+            },
+            Identity {
+                endpoint: "second".into(),
+                label: "Microphone".into(),
+                is_default: false,
+                config: Some((48_000, 2)),
+            },
+        ];
+        let initial_generation = snapshot.generation;
+        snapshot.replace(rows.iter());
+        assert_ne!(snapshot.generation, initial_generation);
+        let selection = SettingsSelection {
+            id: AudioDirection::Input.choice_id(1),
+            generation: snapshot.generation.to_string(),
+        };
+        assert_eq!(
+            snapshot
+                .endpoint(AudioDirection::Input, &selection)
+                .unwrap(),
+            "second"
+        );
+        assert_eq!(
+            snapshot.endpoint(AudioDirection::Output, &selection),
+            Err(SelectionError::Unavailable)
+        );
+        snapshot.replace(rows.iter());
+        assert_eq!(snapshot.generation.to_string(), selection.generation);
+        rows[0].is_default = false;
+        rows[1].is_default = true;
+        snapshot.replace(rows.iter());
+        assert_eq!(
+            snapshot.endpoint(AudioDirection::Input, &selection),
+            Err(SelectionError::Stale)
+        );
+        let previous = snapshot.generation;
+        snapshot.replace(rows[0..1].iter());
+        assert_ne!(snapshot.generation, previous);
+    }
+
+    #[test]
+    #[ignore = "requires an operator to disconnect and reconnect a named Windows output"]
+    fn windows_native_retained_selections_reject_hotplug_without_retargeting() {
+        use std::{
+            fs,
+            path::PathBuf,
+            thread,
+            time::{Duration, Instant},
+        };
+
+        fn wait_for_signal(directory: &std::path::Path, name: &str) {
+            let deadline = Instant::now() + Duration::from_secs(300);
+            while !directory.join(name).exists() {
+                assert!(
+                    Instant::now() < deadline,
+                    "operator signal {name} timed out"
+                );
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
+
+        fn read_outputs(owner: &IntegrationAudio) -> (String, Vec<SettingsChoice>) {
+            let mut entries = Vec::new();
+            let generation = owner
+                .choices(AudioDirection::Output, &mut |entry| {
+                    entries.push(entry);
+                    Ok(())
+                })
+                .expect("enumerate real Windows outputs");
+            (generation, entries)
+        }
+
+        let label =
+            std::env::var("KIKI_AUDIO_TEST_OUTPUT").expect("set the exact Windows output label");
+        let signals = PathBuf::from(
+            std::env::var_os("KIKI_AUDIO_TEST_SIGNALS")
+                .expect("set an empty operator signal directory"),
+        );
+        assert!(signals.is_absolute() && signals.is_dir());
+        assert!(
+            fs::read_dir(&signals).unwrap().next().is_none(),
+            "use a fresh signal directory"
+        );
+
+        let removed_owner = IntegrationAudio::new();
+        let surviving_owner = IntegrationAudio::new();
+        let (removed_generation, removed_entries) = read_outputs(&removed_owner);
+        let (surviving_generation, surviving_entries) = read_outputs(&surviving_owner);
+        let chosen: Vec<_> = removed_entries
+            .iter()
+            .filter(|entry| entry.label == label)
+            .collect();
+        assert_eq!(
+            chosen.len(),
+            1,
+            "the operator output must be uniquely labelled"
+        );
+        let removed = SettingsSelection {
+            id: chosen[0].id.clone(),
+            generation: removed_generation,
+        };
+        let original_endpoint = removed_owner
+            .snapshot(AudioDirection::Output)
+            .lock()
+            .endpoint(AudioDirection::Output, &removed)
+            .unwrap();
+        let survivor = surviving_entries
+            .iter()
+            .find(|entry| {
+                entry.label != label
+                    && matches!(entry.availability, SettingsChoiceAvailability::Available)
+            })
+            .expect("one other supported Windows output");
+        let surviving = SettingsSelection {
+            id: survivor.id.clone(),
+            generation: surviving_generation,
+        };
+        fs::write(signals.join("ready"), b"retained selections prepared").unwrap();
+        println!("READY_TO_UNPLUG");
+        wait_for_signal(&signals, "unplugged");
+
+        // Resolve directly from the retained selections before any choices refresh.
+        assert!(matches!(
+            removed_owner.reserve_selection(AudioDirection::Output, &removed),
+            Err(SelectionError::Unavailable)
+        ));
+        assert!(matches!(
+            surviving_owner.reserve_selection(AudioDirection::Output, &surviving),
+            Err(SelectionError::Stale)
+        ));
+        let (generation, entries) = read_outputs(&surviving_owner);
+        assert!(!entries.iter().any(|entry| entry.label == label));
+        let survivor = entries
+            .iter()
+            .find(|entry| entry.label == survivor.label)
+            .expect("the other Windows output remains present");
+        let fresh = SettingsSelection {
+            id: survivor.id.clone(),
+            generation,
+        };
+        surviving_owner
+            .reserve_selection(AudioDirection::Output, &fresh)
+            .expect("refreshed surviving output resolves")
+            .claim
+            .finish(true);
+        fs::write(
+            signals.join("removed-verified"),
+            b"unavailable and stale confirmed",
+        )
+        .unwrap();
+        println!("REMOVAL_VERIFIED");
+        wait_for_signal(&signals, "reconnected");
+
+        assert!(matches!(
+            removed_owner.reserve_selection(AudioDirection::Output, &removed),
+            Err(SelectionError::Stale)
+        ));
+        let (generation, entries) = read_outputs(&removed_owner);
+        let restored = entries
+            .iter()
+            .find(|entry| entry.label == label)
+            .expect("the operator output returned");
+        let fresh = SettingsSelection {
+            id: restored.id.clone(),
+            generation,
+        };
+        let resolved = removed_owner
+            .reserve_selection(AudioDirection::Output, &fresh)
+            .expect("fresh selection resolves to restored endpoint");
+        let DeviceInner::Wasapi(device) = resolved.device.as_inner();
+        assert_eq!(endpoint_id(device).unwrap(), original_endpoint);
+        resolved.claim.finish(true);
+        fs::write(signals.join("complete"), b"exact endpoint restored").unwrap();
+        println!("RECONNECT_VERIFIED");
+    }
+}

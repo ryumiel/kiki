@@ -238,6 +238,8 @@ pub enum RuntimeRestartError {
 pub(crate) struct DesktopAdapters {
     pub sink: Arc<dyn UxEventSink>,
     pub bus: Arc<dyn RuntimeEventBus>,
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    pub audio: Option<Arc<crate::audio::IntegrationAudio>>,
 }
 
 #[derive(Clone)]
@@ -446,7 +448,12 @@ impl DesktopApplication {
             Application::start(
                 configuration,
                 StartupConfiguration::Supplied(network),
-                Some(DesktopAdapters { sink, bus }),
+                Some(DesktopAdapters {
+                    sink,
+                    bus,
+                    #[cfg(all(windows, feature = "audio-hardware"))]
+                    audio: None,
+                }),
             ),
             None,
         )
@@ -463,7 +470,12 @@ impl DesktopApplication {
             Application::start(
                 configuration,
                 StartupConfiguration::GuardedIntegration,
-                Some(DesktopAdapters { sink, bus }),
+                Some(DesktopAdapters {
+                    sink,
+                    bus,
+                    #[cfg(all(windows, feature = "audio-hardware"))]
+                    audio: settings.audio(),
+                }),
             ),
             Some(settings),
         )

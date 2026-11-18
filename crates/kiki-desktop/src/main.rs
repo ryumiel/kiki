@@ -921,6 +921,9 @@ fn run_product_with_runtime(
             adapters
                 .register_vr_preview()
                 .expect("unique preview adapter");
+            adapters
+                .register_integration_audio()
+                .expect("unique Integration audio providers");
             runtime.block_on(IntegrationHost::admit_with_settings_adapters(
                 &paths,
                 show_request,

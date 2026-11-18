@@ -402,6 +402,24 @@ type EnumerateChoices = dyn Fn(
 
 const MAX_STATUS_REVISION: u64 = (1 << 53) - 1;
 
+pub(crate) fn choice_entry_budget(limits: &Limits) -> usize {
+    // Reserve room for bounded scope IDs, escaping, and reply keys.
+    const ENVELOPE_BYTES: usize = 8192;
+    limits
+        .max_frame_bytes_including_lf
+        .saturating_sub(ENVELOPE_BYTES)
+}
+
+pub(crate) fn choice_entry_bytes(entry: &SettingsChoice) -> Result<usize, SettingsSessionCode> {
+    if !valid_settings_id(&entry.id) || entry.label.is_empty() || entry.label.chars().count() > 256
+    {
+        return Err(SettingsSessionCode::Unavailable);
+    }
+    serde_json::to_vec(entry)
+        .map(|json| json.len() + 1)
+        .map_err(|_| SettingsSessionCode::Unavailable)
+}
+
 pub enum TemporaryDeviceCompletion {
     Succeeded(LeaseResult),
     Cancelled,
@@ -576,6 +594,8 @@ struct State {
 pub struct SettingsAdapters {
     devices: HashMap<TemporarySettingsKind, RegisteredDevice>,
     providers: HashMap<SettingsChoiceCategory, Box<EnumerateChoices>>,
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    pub(crate) audio: Option<Arc<crate::audio::IntegrationAudio>>,
 }
 
 struct RegisteredDevice {
@@ -584,6 +604,13 @@ struct RegisteredDevice {
 }
 
 impl SettingsAdapters {
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    pub fn register_integration_audio(&mut self) -> Result<(), SettingsSessionCode> {
+        let audio = Arc::new(crate::audio::IntegrationAudio::new());
+        audio.register(self)?;
+        self.audio = Some(audio);
+        Ok(())
+    }
     #[cfg(windows)]
     pub fn register_vr_preview(&mut self) -> Result<(), SettingsSessionCode> {
         super::vr_preview::register(self)
@@ -658,6 +685,11 @@ impl Default for SettingsSessionOwner {
 }
 
 impl SettingsSessionOwner {
+    #[cfg(all(windows, feature = "audio-hardware"))]
+    pub(super) fn audio(&self) -> Option<Arc<crate::audio::IntegrationAudio>> {
+        self.adapters.audio.clone()
+    }
+
     pub(super) fn new(adapters: SettingsAdapters) -> Self {
         let supported_kinds = [
             TemporarySettingsKind::CaptureTest,
@@ -1162,32 +1194,19 @@ impl SettingsSessionOwner {
                 .providers
                 .get(&category)
                 .ok_or(SettingsSessionCode::Unsupported)?;
-            // Reserve the full allowance for bounded scope IDs and reply keys,
-            // including escaping. The producer stops before buffering another entry.
-            const ENVELOPE_BYTES: usize = 8192;
-            let mut remaining = self
-                .limits
-                .max_frame_bytes_including_lf
-                .saturating_sub(ENVELOPE_BYTES);
+            let mut remaining = choice_entry_budget(&self.limits);
             let mut exceeded = false;
             response.generation = provider(&mut |entry| {
-                if exceeded
-                    || !valid_settings_id(&entry.id)
-                    || entry.label.is_empty()
-                    || entry.label.chars().count() > 256
-                {
-                    exceeded = true;
-                    return Err(SettingsSessionCode::Unavailable);
+                let next = choice_entry_bytes(&entry)
+                    .ok()
+                    .and_then(|bytes| remaining.checked_sub(bytes));
+                match next {
+                    Some(next) if !exceeded => remaining = next,
+                    _ => {
+                        exceeded = true;
+                        return Err(SettingsSessionCode::Unavailable);
+                    }
                 }
-                let bytes = serde_json::to_vec(&entry)
-                    .map_err(|_| SettingsSessionCode::Unavailable)?
-                    .len()
-                    + 1;
-                if bytes > remaining {
-                    exceeded = true;
-                    return Err(SettingsSessionCode::Unavailable);
-                }
-                remaining -= bytes;
                 response.entries.push(entry);
                 Ok(())
             })?;

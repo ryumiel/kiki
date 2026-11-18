@@ -13,6 +13,27 @@ Lightweight VR-ready native desktop application for Kiki. It handles audio captu
 - Shared runtime services for desktop and headless live under `crates/kiki-runtime/`.
 - Desktop-to-Rio audio transport is documented in [docs/ipc/desktop-rio-audio.md](../docs/ipc/desktop-rio-audio.md).
 
+## Integration audio devices on Windows
+
+Open Settings in either desktop role and find **Integration audio devices**.
+In Frontend, first select the local Integration. The input and output lists
+show the Integration's current devices, default and availability. Use
+**Refresh audio devices** after changing Windows audio devices. See
+[Integration administration](../docs/ipc/integration-admin.md#temporary-resources-and-lifecycle)
+for selection and admission behavior.
+
+The ignored native test
+`audio::discovery::tests::windows_native_retained_selections_reject_hotplug_without_retargeting`
+checks retained output selections across physical removal and reconnection.
+Set `KIKI_AUDIO_TEST_OUTPUT` to the exact Windows label and
+`KIKI_AUDIO_TEST_SIGNALS` to a fresh absolute directory. Run the test with
+`cargo test --locked -p kiki-runtime --lib windows_native_retained_selections -- --ignored --nocapture`.
+After the test creates `ready`, disconnect that device and create `unplugged`
+in the signal directory. After `removed-verified`, reconnect it and create
+`reconnected`. The test checks unavailable and stale results before refreshed
+selection, then confirms the restored exact endpoint. The operator wait is
+bounded to five minutes per signal.
+
 ## iOS client
 
 The same React/Ionic client view and Rust worker run in the iOS 26+ Tauri app.
