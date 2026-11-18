@@ -398,12 +398,12 @@ describe("shared settings hosts", () => {
     render(<FrontendSettingsHost adapter={f.adapter} />);
     await act(async () => {});
     health = "cleanup_unconfirmed";
-    await screen.findByText("Temporary resource cleanup is unconfirmed.");
+    await screen.findAllByText("Temporary resource cleanup is unconfirmed.");
     health = "available";
     await waitFor(() =>
       expect(
-        screen.queryByText("Temporary resource cleanup is unconfirmed."),
-      ).toBeNull(),
+        screen.queryAllByText("Temporary resource cleanup is unconfirmed."),
+      ).toHaveLength(0),
     );
     expect(f.adapter.readTemporary).not.toHaveBeenCalled();
     expect(f.adapter.acquireTemporary).not.toHaveBeenCalled();

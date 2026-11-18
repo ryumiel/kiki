@@ -706,7 +706,10 @@ export function SettingsModule({ adapter }: { adapter: HostOperations }) {
           </button>
         ))}
         {hasTemporaryActions(adapter) && (
-          <SamplePlayback key={adapter.sessionId} adapter={adapter} />
+          <SamplePlayback
+            key={`sample:${adapter.sessionId}`}
+            adapter={adapter}
+          />
         )}
       </section>
     </div>
