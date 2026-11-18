@@ -272,6 +272,13 @@ impl InputOwner {
             .is_some_and(|observer| observer.source == source && time >= observer.armed_at);
         if eligible {
             let observer = self.observer.take().expect("matching observer");
+            // One record per observer, never a trace of the flight input stream.
+            // Keep backend event time distinct from observer installation time.
+            log::debug!(
+                "Settings binding press: source={source} code={} event_time={time:?} armed_at={:?} legacy_captured={legacy_captured}",
+                button.button_code,
+                observer.armed_at,
+            );
             let result = if legacy_captured {
                 Err(Code::Busy)
             } else {
@@ -418,6 +425,77 @@ mod tests {
         assert!(handler.is_pressed());
         handler.on_joystick_button_up(&button);
         assert!(!handler.is_pressed());
+    }
+
+    #[tokio::test]
+    async fn capture_preserves_event_order_without_changing_discrete_flight_input() {
+        // Codes are opaque here. On Windows WGI these represent a mapped
+        // axis-derived press and discrete button 19 respectively. This tests
+        // observer ordering, not the backend's reason for producing a press.
+        const MAPPED_PRESS: u32 = 65_539;
+        const DISCRETE_PRESS: u32 = 18;
+        for (first, stale_first, expected) in [
+            (MAPPED_PRESS, true, DISCRETE_PRESS),
+            (MAPPED_PRESS, false, MAPPED_PRESS),
+            (DISCRETE_PRESS, false, DISCRETE_PRESS),
+        ] {
+            let source = GamepadSource::default();
+            let mut input = source.input_owner();
+            let handler = PttHandler::new();
+            input.add_device(0, gamepad("Throttle"), "Throttle".into());
+            input.controls(&handler);
+            let button = |button_code| JoystickButton {
+                device_uuid: Some("controller-model".into()),
+                device_name: "Throttle".into(),
+                button_code,
+            };
+            handler.set_binding(
+                PttTxSlot::TX1,
+                Some(PttBinding {
+                    button: button(DISCRETE_PRESS),
+                    display_name: "Flight transmit".into(),
+                }),
+            );
+            let mut capture = arm(&source, &mut input, &handler, selection(&source)).await;
+            // Arming alone never replays an already-held state as a press.
+            assert!(matches!(
+                capture.try_recv(),
+                Err(oneshot::error::TryRecvError::Empty)
+            ));
+            let armed_at = input.observer.as_ref().unwrap().armed_at;
+            let first_time = if stale_first {
+                armed_at - Duration::from_millis(1)
+            } else {
+                armed_at + Duration::from_millis(1)
+            };
+            let first_result = input.route_press(&handler, 0, first_time, button(first));
+            assert_eq!(
+                first_result,
+                Ok((first == DISCRETE_PRESS).then_some(PttTxSlot::TX1))
+            );
+            if stale_first {
+                assert!(matches!(
+                    capture.try_recv(),
+                    Err(oneshot::error::TryRecvError::Empty)
+                ));
+            }
+            let second = if first == MAPPED_PRESS {
+                DISCRETE_PRESS
+            } else {
+                MAPPED_PRESS
+            };
+            let _ = input.route_press(
+                &handler,
+                0,
+                armed_at + Duration::from_millis(2),
+                button(second),
+            );
+            assert_eq!(capture.await.unwrap().unwrap().button, button(expected));
+            assert!(input.observer.is_none());
+            assert_eq!(handler.active_channel(), Some(PttTxSlot::TX1));
+            handler.on_joystick_button_up(&button(DISCRETE_PRESS));
+            assert!(!handler.is_pressed());
+        }
     }
 
     #[tokio::test]
