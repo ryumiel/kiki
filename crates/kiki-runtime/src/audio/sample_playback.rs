@@ -269,12 +269,23 @@ fn run(
         let samples = resample(&pcm, feed.rate)?;
         let owner = activation.activate(|| feed.begin())??;
         contribution = Some((feed.clone(), owner));
-        progress.send_replace(Progress::Running);
-        let mut offset = 0;
-        while offset < samples.len() {
-            if cancel.load(Ordering::Acquire) {
+        let mut running = false;
+        let mut observe_start = || {
+            // Startup may be waiting on a stalled native callback. Observe
+            // revocation here so the retained start can reach cleanup too.
+            activation.activate(|| ())?;
+            if cancel.load(Ordering::Acquire) || !feed.live() {
                 return Err(SettingsSessionCode::Unavailable);
             }
+            if !running && feed.started(owner) {
+                running = true;
+                progress.send_replace(Progress::Running);
+            }
+            Ok(())
+        };
+        let mut offset = 0;
+        while offset < samples.len() {
+            observe_start()?;
             let written = feed.write(owner, &samples[offset..])?;
             offset += written;
             if written == 0 {
@@ -282,18 +293,14 @@ fn run(
             }
         }
         loop {
-            if cancel.load(Ordering::Acquire) {
-                return Err(SettingsSessionCode::Unavailable);
-            }
+            observe_start()?;
             if feed.finish(owner)? {
                 break;
             }
             thread::sleep(POLL);
         }
         loop {
-            if cancel.load(Ordering::Acquire) {
-                return Err(SettingsSessionCode::Unavailable);
-            }
+            observe_start()?;
             match feed.outcome(owner) {
                 Some(true) => return Ok(()),
                 Some(false) => return Err(SettingsSessionCode::Unavailable),
@@ -406,6 +413,110 @@ mod tests {
         (mixer, playback, claims, flight)
     }
 
+    async fn start_with_callbacks(
+        mixer: &AudioMixer,
+        playback: &mut Playback,
+        activation: TemporaryActivation,
+    ) {
+        let mut startup = playback.start(activation);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if let std::task::Poll::Ready(result) = futures_util::poll!(&mut startup) {
+                    break result;
+                }
+                mixer.mix_for_test(128);
+                tokio::time::sleep(POLL).await;
+            }
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    }
+
+    async fn cleanup_with_callbacks(mixer: &AudioMixer, playback: &mut Playback) {
+        let mut cleanup = playback.cleanup();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if let std::task::Poll::Ready(result) = futures_util::poll!(&mut cleanup) {
+                    break result;
+                }
+                mixer.mix_for_test(4096);
+                tokio::time::sleep(POLL).await;
+            }
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn sample_start_remains_pending_until_its_output_callback_consumes_a_frame() {
+        let (mixer, mut playback, _claims, flight) = fixture();
+        let (activation, revoke) =
+            crate::application::settings_session::temporary_activation_fixture(
+                Duration::from_secs(30),
+            );
+        let mut startup = playback.start(activation);
+        let premature = tokio::time::timeout(Duration::from_secs(1), &mut startup)
+            .await
+            .is_ok();
+        if !premature {
+            tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    if let std::task::Poll::Ready(result) = futures_util::poll!(&mut startup) {
+                        break result;
+                    }
+                    mixer.mix_for_test(128);
+                    tokio::time::sleep(POLL).await;
+                }
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        }
+        drop(startup);
+        revoke();
+        cleanup_with_callbacks(&mixer, &mut playback).await;
+        flight.finish(true);
+        assert!(
+            !premature,
+            "logical submission is not a native-start receipt"
+        );
+    }
+
+    #[tokio::test]
+    async fn cancellation_and_native_failure_before_first_callback_fail_startup() {
+        for native_failure in [false, true] {
+            let (mixer, mut playback, _claims, flight) = fixture();
+            let (activation, revoke) =
+                crate::application::settings_session::temporary_activation_fixture(
+                    Duration::from_secs(30),
+                );
+            let mut revoke = Some(revoke);
+            let mut startup = playback.start(activation);
+            let premature = tokio::time::timeout(Duration::from_millis(30), &mut startup)
+                .await
+                .is_ok();
+            if native_failure {
+                mixer.sample_feed().fail();
+            } else {
+                (revoke.take().unwrap())();
+            }
+            let failed = !premature
+                && tokio::time::timeout(Duration::from_secs(3), &mut startup)
+                    .await
+                    .is_ok_and(|result| result.is_err());
+            drop(startup);
+            if let Some(revoke) = revoke {
+                revoke();
+            }
+            cleanup_with_callbacks(&mixer, &mut playback).await;
+            flight.finish(true);
+            assert!(!premature, "startup completed without a callback");
+            assert!(failed, "revoked or failed startup must reach cleanup");
+        }
+    }
+
     #[tokio::test]
     async fn stalled_callback_retains_the_real_sample_worker_and_claim_until_removal() {
         let (mixer, mut playback, claims, flight) = fixture();
@@ -413,7 +524,7 @@ mod tests {
             crate::application::settings_session::temporary_activation_fixture(
                 Duration::from_secs(30),
             );
-        playback.start(activation).await.unwrap();
+        start_with_callbacks(&mixer, &mut playback, activation).await;
         revoke();
         let mut cleanup = playback.cleanup();
         assert!(
@@ -467,7 +578,7 @@ mod tests {
             crate::application::settings_session::temporary_activation_fixture(
                 Duration::from_secs(30),
             );
-        playback.start(activation).await.unwrap();
+        start_with_callbacks(&mixer, &mut playback, activation).await;
         assert!(matches!(*playback.progress.borrow(), Progress::Running));
         let mut report = |_| {};
         let mut completion = playback.observe(&mut report);

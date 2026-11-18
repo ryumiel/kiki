@@ -28,6 +28,7 @@ pub(super) struct SampleFeed {
     next: AtomicU64,
     current: AtomicU64,
     producer_closed: AtomicU64,
+    started: AtomicU64,
     acknowledged: AtomicU64,
     retiring: AtomicBool,
     failed: AtomicBool,
@@ -58,6 +59,7 @@ impl SampleFeed {
             next: AtomicU64::new(1),
             current: AtomicU64::new(0),
             producer_closed: AtomicU64::new(0),
+            started: AtomicU64::new(0),
             acknowledged: AtomicU64::new(0),
             retiring: AtomicBool::new(false),
             failed: AtomicBool::new(false),
@@ -176,6 +178,11 @@ impl SampleFeed {
             || self.acknowledged.load(Ordering::Acquire) >= owner.epoch
     }
 
+    /// The actual output callback selected a frame from this contribution.
+    pub fn started(&self, owner: Owner) -> bool {
+        self.started.load(Ordering::Acquire) == owner.epoch
+    }
+
     pub fn outcome(&self, owner: Owner) -> Option<bool> {
         if self.acknowledged.load(Ordering::Acquire) >= owner.epoch {
             Some(self.owners.state(owner) == Some(OwnerState::Drained))
@@ -206,6 +213,11 @@ impl SampleCallback {
             *budget -= 1;
             if let Some(sample) = frame.sample {
                 if self.feed.owners.selects_sample(frame.owner) {
+                    if self.feed.started.load(Ordering::Relaxed) != frame.owner.epoch {
+                        self.feed
+                            .started
+                            .store(frame.owner.epoch, Ordering::Release);
+                    }
                     return Some(sample);
                 }
             }
@@ -318,17 +330,22 @@ mod tests {
     fn acknowledgments_cannot_cross_stream_generations_or_revive_old_epochs() {
         let (first, mut callback) = SampleFeed::new(48_000, 4);
         let old = first.begin().unwrap();
+        assert!(!first.started(old));
         first.finish(old).unwrap();
         consume(&mut callback, 1);
         callback.begin();
+        assert!(!first.started(old)); // An empty marker is not native sample startup.
         let next = first.begin().unwrap();
         first.cancel(old);
         first.write(next, &[0.5]).unwrap();
+        assert!(!first.started(next));
         assert_eq!(consume(&mut callback, 1), vec![0.5]);
+        assert!(first.started(next));
         assert_eq!(first.outcome(next), None);
         let (second, _other_callback) = SampleFeed::new(48_000, 4);
         let other = second.begin().unwrap();
         assert_eq!(other.epoch, old.epoch);
+        assert!(!second.started(other));
         assert_eq!(second.outcome(other), None);
     }
 }
