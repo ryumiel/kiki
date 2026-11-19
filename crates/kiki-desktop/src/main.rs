@@ -212,6 +212,10 @@ fn setup_integration_menu(app: &AppHandle) -> tauri::Result<()> {
 // Windows also uses it for the independent native window menu.
 #[allow(dead_code)]
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
+    #[cfg(all(test, windows))]
+    if tests::lifecycle_scenario() == Some(tests::LifecycleScenario::TrayUnavailable) {
+        return Err(std::io::Error::other("injected tray construction failure").into());
+    }
     let show_i = MenuItemBuilder::with_id("show", "Show").build(app)?;
     let hide_i = MenuItemBuilder::with_id("hide", "Hide").build(app)?;
     let quit_i = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
@@ -837,6 +841,7 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
     let role = match std::env::var_os("KIKI_TEST_READY_FAILURE").as_deref() {
         Some(stage) if stage == "integration" => ApplicationRole::Integration,
         Some(stage) if stage == "frontend" => ApplicationRole::Frontend,
+        _ if tests::lifecycle_scenario().is_some() => ApplicationRole::Integration,
         _ => ApplicationRole::from_target(env!("CARGO_BIN_NAME")).expect("known test role"),
     };
     #[cfg(not(all(test, windows)))]
@@ -1178,6 +1183,8 @@ fn run_product_with_runtime(
                 }
                 #[cfg(target_os = "macos")]
                 commands::process::show_main_window(app.handle());
+                #[cfg(all(test, windows))]
+                tests::start_lifecycle_driver(app.handle().clone())?;
                 Ok(())
             })();
             #[cfg(not(windows))]
@@ -1400,6 +1407,8 @@ fn run_product_with_runtime(
         let RunEvent::ExitRequested { api, code, .. } = event else {
             return;
         };
+        #[cfg(all(test, windows))]
+        tests::record_lifecycle_exit_request(app_handle);
         if exit_ready.load(Ordering::Acquire) {
             return;
         }
@@ -1560,7 +1569,10 @@ fn run_product_with_runtime(
             std::mem::forget(state.application.clone());
         }
         tauri::async_runtime::spawn(async move {
-            let mut administration = std::pin::pin!(integration.retire());
+            let administration = integration.retire();
+            #[cfg(all(test, windows))]
+            let administration = tests::controlled_administration(&app, administration);
+            let mut administration = std::pin::pin!(administration);
             let bounded_administration =
                 tokio::time::timeout(std::time::Duration::from_secs(5), &mut administration);
             let (runtime, bounded_administration) =
@@ -1640,6 +1652,338 @@ mod tests {
     use super::*;
     use audio::codec::decode_ogg_opus_pcm16_mono_48khz;
     use std::io::Cursor;
+
+    #[cfg(windows)]
+    pub(super) use lifecycle::{
+        controlled_administration, lifecycle_scenario, record_lifecycle_exit_request,
+        start_lifecycle_driver, LifecycleScenario,
+    };
+
+    #[cfg(windows)]
+    mod lifecycle {
+        use super::*;
+        use std::net::{SocketAddr, TcpListener};
+        use tokio::sync::oneshot;
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(crate) enum LifecycleScenario {
+            IncompleteThenComplete,
+            FailedCleanup,
+            TrayUnavailable,
+        }
+
+        pub(crate) fn lifecycle_scenario() -> Option<LifecycleScenario> {
+            match std::env::var("KIKI_TEST_LIFECYCLE_SCENARIO").ok()?.as_str() {
+                "incomplete" => Some(LifecycleScenario::IncompleteThenComplete),
+                "failed" => Some(LifecycleScenario::FailedCleanup),
+                "tray" => Some(LifecycleScenario::TrayUnavailable),
+                _ => panic!("unknown Windows lifecycle test scenario"),
+            }
+        }
+
+        struct LifecycleProbe {
+            scenario: LifecycleScenario,
+            requests: AtomicU64,
+            continuations: AtomicU64,
+            address: Option<SocketAddr>,
+            fixture: Mutex<Option<(TcpListener, oneshot::Receiver<bool>)>>,
+            release: Mutex<Option<oneshot::Sender<bool>>>,
+            quarantine: Mutex<Option<TcpListener>>,
+        }
+
+        // Only the test build adds a controlled resource after real administration
+        // retirement. The normal continuation owns this same future through its
+        // unchanged bounded observation and final completion.
+        pub(crate) async fn controlled_administration(
+            app: &AppHandle,
+            administration: impl std::future::Future<Output = bool>,
+        ) -> bool {
+            let actual = administration.await;
+            let Some(probe) = app.try_state::<Arc<LifecycleProbe>>() else {
+                return actual;
+            };
+            if probe.scenario == LifecycleScenario::TrayUnavailable {
+                return actual;
+            }
+            probe.continuations.fetch_add(1, Ordering::AcqRel);
+            let (resource, release) = probe.fixture.lock().take().expect("one retained fixture");
+            if release.await.unwrap_or(false) {
+                drop(resource);
+                assert!(TcpListener::bind(probe.address.unwrap()).is_ok());
+                eprintln!("[lifecycle-test] controlled resource retirement confirmed");
+                actual
+            } else {
+                *probe.quarantine.lock() = Some(resource);
+                eprintln!("[lifecycle-test] controlled resource retained after failure");
+                false
+            }
+        }
+
+        pub(crate) fn record_lifecycle_exit_request(app: &AppHandle) {
+            if let Some(probe) = app.try_state::<Arc<LifecycleProbe>>() {
+                probe.requests.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+
+        async fn on_main_thread<T: Send + 'static>(
+            app: &AppHandle,
+            action: impl FnOnce(&AppHandle) -> T + Send + 'static,
+        ) -> T {
+            let (reply, result) = oneshot::channel();
+            let target = app.clone();
+            app.run_on_main_thread(move || {
+                let _ = reply.send(action(&target));
+            })
+            .unwrap();
+            result.await.unwrap()
+        }
+
+        #[derive(Debug)]
+        struct NativeStatus {
+            visible: bool,
+            title: String,
+            fallback_menu: bool,
+            tray: bool,
+        }
+
+        async fn native_status(app: &AppHandle) -> NativeStatus {
+            on_main_thread(app, |app| {
+                let window = app.get_webview_window("main").unwrap();
+                let fallback_menu =
+                    app.menu()
+                        .and_then(|menu| menu.items().ok())
+                        .is_some_and(|items| {
+                            items.into_iter().any(|item| match item {
+                                tauri::menu::MenuItemKind::Submenu(menu) => {
+                                    ["show", "hide", "quit"]
+                                        .into_iter()
+                                        .all(|id| menu.get(id).is_some())
+                                }
+                                _ => false,
+                            })
+                        });
+                NativeStatus {
+                    visible: window.is_visible().unwrap(),
+                    title: window.title().unwrap(),
+                    fallback_menu,
+                    tray: app.tray_by_id("tray").is_some(),
+                }
+            })
+            .await
+        }
+
+        async fn wait_for_status(app: &AppHandle, title: &str) {
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                loop {
+                    let status = native_status(app).await;
+                    if status.visible && status.title == title {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("native shutdown status was not revealed");
+        }
+
+        async fn repeat_quit(app: &AppHandle, probe: &LifecycleProbe, requests: u64) {
+            app.exit(0);
+            tokio::time::timeout(std::time::Duration::from_secs(1), async {
+                while probe.requests.load(Ordering::Acquire) < requests {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("repeated ExitRequested was not delivered");
+            assert_eq!(probe.continuations.load(Ordering::Acquire), 1);
+            assert_eq!(
+                TcpListener::bind(probe.address.unwrap())
+                    .unwrap_err()
+                    .kind(),
+                std::io::ErrorKind::AddrInUse
+            );
+        }
+
+        pub(crate) fn start_lifecycle_driver(app: AppHandle) -> std::io::Result<()> {
+            let Some(scenario) = lifecycle_scenario() else {
+                return Ok(());
+            };
+            let (fixture, release, address) = if scenario == LifecycleScenario::TrayUnavailable {
+                (None, None, None)
+            } else {
+                let resource = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+                let address = resource.local_addr()?;
+                let (release, receiver) = oneshot::channel();
+                (Some((resource, receiver)), Some(release), Some(address))
+            };
+            let probe = Arc::new(LifecycleProbe {
+                scenario,
+                requests: AtomicU64::new(0),
+                continuations: AtomicU64::new(0),
+                address,
+                fixture: Mutex::new(fixture),
+                release: Mutex::new(release),
+                quarantine: Mutex::new(None),
+            });
+            assert!(app.manage(probe.clone()));
+            tauri::async_runtime::spawn(async move {
+                let status = native_status(&app).await;
+                assert!(status.fallback_menu, "fallback menu missing: {status:?}");
+                if scenario == LifecycleScenario::TrayUnavailable {
+                    assert!(status.visible && !status.tray, "tray fallback: {status:?}");
+                    eprintln!(
+                        "[lifecycle-test] injected tray failure revealed fallback menu/window"
+                    );
+                    app.exit(0);
+                    return;
+                }
+                on_main_thread(&app, |app| {
+                    assert!(commands::process::set_main_visibility(app, false));
+                })
+                .await;
+                assert!(!native_status(&app).await.visible);
+                app.exit(0);
+                wait_for_status(&app, "Kiki — Shutdown incomplete").await;
+                assert!(
+                    probe.fixture.lock().is_none(),
+                    "continuation must own fixture"
+                );
+                repeat_quit(&app, &probe, 2).await;
+                eprintln!(
+                    "[lifecycle-test] hidden incomplete status retained one continuation/resource"
+                );
+                probe
+                    .release
+                    .lock()
+                    .take()
+                    .unwrap()
+                    .send(scenario == LifecycleScenario::IncompleteThenComplete)
+                    .unwrap();
+                if scenario == LifecycleScenario::FailedCleanup {
+                    wait_for_status(&app, "Kiki — Shutdown failed").await;
+                    repeat_quit(&app, &probe, 3).await;
+                    assert!(probe.quarantine.lock().is_some());
+                    eprintln!("[lifecycle-test] failed status retained custody; test-only process containment follows");
+                    // Explicit test teardown of an injected terminal failure is
+                    // containment, not successful product Quit.
+                    std::process::exit(0);
+                }
+            });
+            Ok(())
+        }
+
+        #[test]
+        fn actual_lifecycle_fault_child() {
+            if lifecycle_scenario().is_none() {
+                return;
+            }
+            match run_product() {
+                Ok(()) => std::process::exit(0),
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(1);
+                }
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn actual_lifecycle_faults_retain_custody() {
+            use kiki_runtime::application::identity::{
+                run_stopped_identity_action, IdentityAction,
+            };
+            for scenario in ["incomplete", "failed", "tray"] {
+                let temp = tempfile::tempdir_in(std::env::var_os("APPDATA").unwrap()).unwrap();
+                let root = temp.path().join("Kiki");
+                let paths = kiki_core::paths::AppPaths {
+                    config: root.join("config"),
+                    logs: root.join("logs"),
+                    dcs_backups: root.join("backups"),
+                    dcs_patcher: root.join("patcher"),
+                    runtime: root.join("runtime"),
+                    sessions: root.join("sessions"),
+                    mode: kiki_core::paths::AppMode::Custom(root.clone()),
+                    root: root.clone(),
+                };
+                run_stopped_identity_action(&paths, IdentityAction::InitializeLegacy).unwrap();
+                let listeners: Vec<_> = (0..3)
+                    .map(|_| TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap())
+                    .collect();
+                let ports: Vec<_> = listeners
+                    .iter()
+                    .map(|listener| listener.local_addr().unwrap().port())
+                    .collect();
+                let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+                command.env_clear();
+                for name in [
+                    "SystemRoot",
+                    "WINDIR",
+                    "PATH",
+                    "PATHEXT",
+                    "TEMP",
+                    "TMP",
+                    "USERPROFILE",
+                    "APPDATA",
+                    "LOCALAPPDATA",
+                ] {
+                    if let Some(value) = std::env::var_os(name) {
+                        command.env(name, value);
+                    }
+                }
+                command
+                    .args([
+                        "--exact",
+                        "tests::lifecycle::actual_lifecycle_fault_child",
+                        "--nocapture",
+                    ])
+                    .env("KIKI_TEST_LIFECYCLE_SCENARIO", scenario)
+                    .env("KIKI_DATA_DIR", &root)
+                    .env("WEBVIEW2_USER_DATA_FOLDER", temp.path().join("webview"))
+                    .env("CORE_BIND_ADDR", "127.0.0.1")
+                    .env("CORE_WS_PORT", ports[0].to_string())
+                    .env("CORE_HTTP_PORT", ports[1].to_string())
+                    .env("CORE_AUDIO_WS_PORT", ports[2].to_string())
+                    .env("RUST_LOG", "info")
+                    // A private file cannot block the child on a full pipe or
+                    // make diagnostics wait for an inherited pipe's final EOF.
+                    .stderr(std::fs::File::create(temp.path().join("stderr.log")).unwrap());
+                drop(listeners);
+                let mut child = command.spawn().unwrap();
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+                let status = loop {
+                    if let Some(status) = child.try_wait().unwrap() {
+                        break Some(status);
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break None;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                };
+                let diagnostics = std::fs::read_to_string(temp.path().join("stderr.log")).unwrap();
+                assert_eq!(
+                    status.and_then(|status| status.code()),
+                    Some(0),
+                    "{scenario}: {diagnostics}"
+                );
+                let expected = match scenario {
+                    "incomplete" => "controlled resource retirement confirmed",
+                    "failed" => {
+                        "failed status retained custody; test-only process containment follows"
+                    }
+                    "tray" => "injected tray failure revealed fallback menu/window",
+                    _ => unreachable!(),
+                };
+                assert!(diagnostics.contains(expected), "{scenario}: {diagnostics}");
+                if scenario != "failed" {
+                    assert!(
+                        diagnostics.contains("[shutdown] Desktop retirement confirmed"),
+                        "{scenario}: {diagnostics}"
+                    );
+                }
+            }
+        }
+    }
 
     fn make_binding(device_name: &str, button_code: u32) -> PttBinding {
         PttBinding {

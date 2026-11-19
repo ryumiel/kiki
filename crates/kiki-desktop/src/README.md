@@ -295,6 +295,15 @@ also reveals the existing window while the lifecycle owner retains cleanup.
 See [Windows desktop roles](../../../docs/getting-started.md#windows-desktop-roles)
 for launch and recovery instructions.
 
+Windows child-driver tests inject an administration-retirement fixture into the
+same Quit continuation, after real administration retirement. They verify that a
+hidden window reveals incomplete or failed status, repeated Quit retains one
+continuation and its resource, and confirmed completion permits normal exit.
+Terminal injected failure ends through explicit test containment, not successful
+product Quit. A separate tray-construction fault checks the actual fallback menu
+and visible window. These test-only scenarios do not qualify real device cleanup
+or replace runtime late-acquisition tests and native lifecycle observations.
+
 ### Intent Testing
 - `list_recipient_classes()` → `Vec<RecipientClass>` — All loaded recipient classes
 - `list_intents_for_class(class: RecipientClass)` → `Vec<IntentEntry>` — Intents for a class
