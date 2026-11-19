@@ -296,6 +296,16 @@ The pilot selects a controller and a PTT slot and explicitly starts capture.
 The selected button still follows normal flight routing while Settings observes
 it. An unavailable or ambiguous controller requires a fresh selection.
 
+On Windows, only physical buttons and hat directions are eligible for capture.
+Analog-axis-derived presses, including mapped analog triggers, are ignored;
+capture keeps waiting for an eligible press, cancellation or its existing expiry.
+This applies to axis motion, startup-held positions followed by jitter, and
+threshold crossings. Hat directions remain eligible when the backend represents
+them as switches or converts directional axes into button events. Eligibility
+uses the originating native control, not its mapped button name. Existing saved
+bindings and ordinary flight press/release routing retain their semantics,
+including axis-derived bindings.
+
 A successful capture presents a candidate in the initiating aircraft draft.
 Accept adds it to that draft. Save submits the selected aircraft and read
 revision through the existing configuration owner. Edits, reloads and
