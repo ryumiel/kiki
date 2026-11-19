@@ -381,6 +381,15 @@ stored binding identities are unavailable. Acquisition resolves the selection
 again on the input owner before attaching the observer. A press follows flight
 routing and is offered to the observer through a bounded one-shot handoff.
 
+The Windows WGI input owner offers only physical buttons and hat directions to
+Settings capture. Analog-axis-derived mapped presses, including analog triggers,
+follow ordinary flight routing but do not consume the observer. Capture continues
+under the same lease after ignored input. Native provenance is retained through
+gilrs D-pad conversion, including a direction press queued behind a release;
+the mapped name and final synthesized code alone do not establish eligibility.
+The existing filter order and mapped state updates remain intact. This rule
+changes neither the candidate payload nor persisted bindings or release routing.
+
 On Windows, controller choices use the joystick OEM name registered for the
 reported vendor/product pair, with the backend name as fallback. The label is
 display metadata. Selection still resolves the connection ID, and captured
