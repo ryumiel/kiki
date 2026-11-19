@@ -3,6 +3,8 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+#[cfg(windows)]
+use gilrs::{ev::filter, Axis, Button, Event, Filter, GilrsBuilder};
 use gilrs::{EventType, GamepadId, Gilrs};
 use log::{error, info, warn};
 
@@ -40,6 +42,102 @@ fn make_joystick_button(info: &GamepadInfo, button_code: u32) -> JoystickButton 
     }
 }
 
+// gilrs-core 0.6.7's Windows WGI backend packs (kind << 16) | index:
+// Button=0, Axis=1, Switch=2. This is deliberately not a portable code mask.
+// Synthesized D-pad buttons have indices near u32::MAX and are not Axis-kind.
+#[cfg(windows)]
+fn is_wgi_analog_axis(code: u32) -> bool {
+    code >> 16 == 1
+}
+
+#[cfg(windows)]
+#[derive(Default)]
+struct CaptureProvenance {
+    // D-pad conversion can return a release while queuing the opposite press.
+    // gilrs drains its queue before reading another backend event, so at most
+    // one originating analog event needs a marker. Never retain an input trace.
+    ignored_dpad_press: Option<(usize, std::time::SystemTime, u32)>,
+}
+
+#[cfg(windows)]
+impl CaptureProvenance {
+    fn dpad_converted(
+        &mut self,
+        source: usize,
+        time: std::time::SystemTime,
+        axis: Axis,
+        value: f32,
+        code: u32,
+    ) {
+        if !is_wgi_analog_axis(code) {
+            return;
+        }
+        let button = match (axis, value) {
+            (Axis::DPadX, 1.0) => Button::DPadRight,
+            (Axis::DPadX, -1.0) => Button::DPadLeft,
+            (Axis::DPadY, 1.0) => Button::DPadUp,
+            (Axis::DPadY, -1.0) => Button::DPadDown,
+            _ => return,
+        };
+        self.ignored_dpad_press = Some((source, time, button.to_nec().unwrap().into_u32()));
+    }
+
+    fn press_is_eligible(&mut self, source: usize, time: std::time::SystemTime, code: u32) -> bool {
+        if self.ignored_dpad_press == Some((source, time, code)) {
+            self.ignored_dpad_press = None;
+            return false;
+        }
+        !is_wgi_analog_axis(code)
+    }
+
+    fn retire(&mut self, source: usize) {
+        if self
+            .ignored_dpad_press
+            .is_some_and(|press| press.0 == source)
+        {
+            self.ignored_dpad_press = None;
+        }
+    }
+
+    fn next_event(&mut self, gilrs: &mut Gilrs) -> Option<(Event, bool)> {
+        // Preserve gilrs 0.11.1's exact default-filter order and update timing.
+        // Observe provenance before axis_dpad_to_button replaces the native code.
+        loop {
+            let original = gilrs.next_event()?;
+            let converted = Some(original).filter_ev(&filter::axis_dpad_to_button, gilrs);
+            if !matches!(converted.map(|e| e.event), Some(EventType::AxisChanged(..))) {
+                if let EventType::AxisChanged(axis, value, code) = original.event {
+                    self.dpad_converted(
+                        original.id.into(),
+                        original.time,
+                        axis,
+                        value,
+                        code.into_u32(),
+                    );
+                }
+            }
+            let event = converted
+                .filter_ev(&filter::Jitter::new(), gilrs)
+                .filter_ev(&filter::deadzone, gilrs)?;
+            if event.is_dropped() {
+                continue;
+            }
+            gilrs.update(&event);
+            let eligible = match event.event {
+                EventType::ButtonPressed(_, code) => {
+                    self.press_is_eligible(event.id.into(), event.time, code.into_u32())
+                }
+                EventType::Connected | EventType::Disconnected => {
+                    self.retire(event.id.into());
+                    false
+                }
+                _ => false,
+            };
+            return Some((event, eligible));
+        }
+    }
+}
+
 /// Spawns a thread that polls gilrs for button events and dispatches
 /// them to `PttHandler`. Runs until `stop` is set to `true`.
 pub fn start_joystick_listener(
@@ -59,7 +157,14 @@ pub(crate) fn start_source_listener(
 
 fn run_joystick_loop(handler: Arc<PttHandler>, stop: Arc<AtomicBool>, source: GamepadSource) {
     let mut input = source.input_owner();
-    let mut gilrs = match Gilrs::new() {
+    #[cfg(windows)]
+    let context = GilrsBuilder::new()
+        .with_default_filters(false)
+        .set_update_state(false)
+        .build();
+    #[cfg(not(windows))]
+    let context = Gilrs::new();
+    let mut gilrs = match context {
         Ok(g) => g,
         Err(e) => {
             error!("Failed to initialise gilrs: {e}. Joystick PTT disabled.");
@@ -77,10 +182,16 @@ fn run_joystick_loop(handler: Arc<PttHandler>, stop: Arc<AtomicBool>, source: Ga
         );
     }
 
+    #[cfg(windows)]
+    let mut provenance = CaptureProvenance::default();
     while !stop.load(Ordering::Relaxed) {
         loop {
             input.controls(&handler);
-            let Some(event) = gilrs.next_event() else {
+            #[cfg(windows)]
+            let next = provenance.next_event(&mut gilrs);
+            #[cfg(not(windows))]
+            let next = gilrs.next_event().map(|event| (event, true));
+            let Some((event, capture_eligible)) = next else {
                 break;
             };
             let id = event.id;
@@ -90,7 +201,13 @@ fn run_joystick_loop(handler: Arc<PttHandler>, stop: Arc<AtomicBool>, source: Ga
                     let info = gamepad_info(&gilrs, id);
                     let button_code = code.into_u32();
                     let joy_btn = make_joystick_button(&info, button_code);
-                    let result = input.route_press(&handler, id.into(), event.time, joy_btn);
+                    let result = input.route_press(
+                        &handler,
+                        id.into(),
+                        event.time,
+                        joy_btn,
+                        capture_eligible,
+                    );
                     match result {
                         Ok(Some(ch)) => {
                             info!(
@@ -144,6 +261,77 @@ mod tests {
     use super::*;
     use crate::ptt::handler::{PttBinding, PttHandler, PttTxSlot};
     use std::sync::Arc;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_capture_uses_native_kind_instead_of_mapped_button_name() {
+        let mut provenance = CaptureProvenance::default();
+        let time = std::time::SystemTime::now();
+        // Mapped analog triggers and arbitrary remapped axes keep Axis-kind.
+        for code in [0x0001_0000, 0x0001_0003, 0x0001_0004, 0x0001_0015] {
+            assert!(!provenance.press_is_eligible(0, time, code));
+        }
+        // Physical buttons (including ones mapped to trigger names) and native
+        // switches mapped directly to buttons are discrete inputs.
+        for code in [0, 6, 18, 0x0002_0000, 0x0002_0001, 0x0002_0007] {
+            assert!(provenance.press_is_eligible(0, time, code));
+        }
+        for button in [
+            Button::DPadUp,
+            Button::DPadDown,
+            Button::DPadLeft,
+            Button::DPadRight,
+        ] {
+            let code = button.to_nec().unwrap().into_u32();
+            assert!(code >= u32::MAX - 3);
+            assert!(provenance.press_is_eligible(0, time, code));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dpad_origin_survives_diagonals_and_queued_opposite_direction_presses() {
+        let time = std::time::SystemTime::now();
+        for (axis, value, direction) in [
+            (Axis::DPadX, 1.0, Button::DPadRight),
+            (Axis::DPadX, -1.0, Button::DPadLeft),
+            (Axis::DPadY, 1.0, Button::DPadUp),
+            (Axis::DPadY, -1.0, Button::DPadDown),
+        ] {
+            let mut provenance = CaptureProvenance::default();
+            let code = direction.to_nec().unwrap().into_u32();
+            // An analog source can be remapped to DPadX/Y. Conversion returns
+            // its press immediately, or releases the opposite direction and
+            // queues the press. A release/ButtonChanged never consumes its mark.
+            provenance.dpad_converted(2, time, axis, value, 0x0001_0000);
+            assert!(provenance.ignored_dpad_press.is_some());
+            assert!(!provenance.press_is_eligible(2, time, code));
+            assert!(provenance.ignored_dpad_press.is_none());
+
+            // Native switch axes retain eligibility after synthesis. The two
+            // axis events of a diagonal remain independently eligible.
+            provenance.dpad_converted(2, time, axis, value, 0x0002_0000);
+            assert!(provenance.press_is_eligible(2, time, code));
+            // Neutral does not manufacture a pending press.
+            provenance.dpad_converted(2, time, axis, 0.0, 0x0001_0000);
+            assert!(provenance.ignored_dpad_press.is_none());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pending_dpad_origin_is_exact_and_retires_with_its_connection() {
+        let mut provenance = CaptureProvenance::default();
+        let time = std::time::SystemTime::now();
+        let code = Button::DPadRight.to_nec().unwrap().into_u32();
+        provenance.dpad_converted(2, time, Axis::DPadX, 1.0, 0x0001_0005);
+        assert!(provenance.press_is_eligible(1, time, code));
+        assert!(provenance.press_is_eligible(2, time + Duration::from_millis(1), code));
+        provenance.retire(1);
+        assert!(provenance.ignored_dpad_press.is_some());
+        provenance.retire(2);
+        assert!(provenance.press_is_eligible(2, time, code));
+    }
 
     // ── Helper factories ──
 

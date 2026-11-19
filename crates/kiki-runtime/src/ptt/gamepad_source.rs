@@ -264,12 +264,14 @@ impl InputOwner {
         source: usize,
         time: SystemTime,
         button: JoystickButton,
+        capture_eligible: bool,
     ) -> Result<Option<PttTxSlot>, PttTxSlot> {
         let (flight_result, legacy_captured) = handler.route_joystick_button_down(&button);
-        let eligible = self
-            .observer
-            .as_ref()
-            .is_some_and(|observer| observer.source == source && time >= observer.armed_at);
+        let eligible = capture_eligible
+            && self
+                .observer
+                .as_ref()
+                .is_some_and(|observer| observer.source == source && time >= observer.armed_at);
         if eligible {
             let observer = self.observer.take().expect("matching observer");
             // One record per observer, never a trace of the flight input stream.
@@ -409,8 +411,8 @@ mod tests {
             }),
         );
         let earlier = SystemTime::now() - Duration::from_secs(1);
-        let _ = input.route_press(&handler, 0, earlier, button.clone());
-        let _ = input.route_press(&handler, 1, SystemTime::now(), button.clone());
+        let _ = input.route_press(&handler, 0, earlier, button.clone(), true);
+        let _ = input.route_press(&handler, 1, SystemTime::now(), button.clone(), true);
         handler.on_joystick_button_up(&button);
         assert!(matches!(
             capture.try_recv(),
@@ -418,7 +420,7 @@ mod tests {
         ));
 
         assert_eq!(
-            input.route_press(&handler, 0, SystemTime::now(), button.clone()),
+            input.route_press(&handler, 0, SystemTime::now(), button.clone(), true),
             Ok(Some(PttTxSlot::TX2))
         );
         assert_eq!(capture.await.unwrap().unwrap().button, button);
@@ -428,16 +430,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn capture_preserves_event_order_without_changing_discrete_flight_input() {
-        // Codes are opaque here. On Windows WGI these represent a mapped
-        // axis-derived press and discrete button 19 respectively. This tests
-        // observer ordering, not the backend's reason for producing a press.
-        const MAPPED_PRESS: u32 = 65_539;
-        const DISCRETE_PRESS: u32 = 18;
-        for (first, stale_first, expected) in [
-            (MAPPED_PRESS, true, DISCRETE_PRESS),
-            (MAPPED_PRESS, false, MAPPED_PRESS),
-            (DISCRETE_PRESS, false, DISCRETE_PRESS),
+    async fn ignored_axis_presses_preserve_capture_and_existing_flight_bindings() {
+        // Injected mapped-stream fixtures, not raw hardware/threshold execution.
+        // Pinned gilrs can emit a press after a tiny change to an already-high
+        // axis with unknown mapped state, or after a fresh threshold crossing.
+        // A steady held reading emits nothing; arming must not replay it.
+        for (scenario, axis_code) in [
+            (
+                "already high, tiny jitter, unknown mapped state",
+                0x0001_0003,
+            ),
+            ("fresh trigger threshold crossing", 0x0001_0004),
+            ("another analog axis mapped as a button", 0x0001_0009),
         ] {
             let source = GamepadSource::default();
             let mut input = source.input_owner();
@@ -452,8 +456,15 @@ mod tests {
             handler.set_binding(
                 PttTxSlot::TX1,
                 Some(PttBinding {
-                    button: button(DISCRETE_PRESS),
-                    display_name: "Flight transmit".into(),
+                    button: button(axis_code),
+                    display_name: "Existing analog-derived flight binding".into(),
+                }),
+            );
+            handler.set_binding(
+                PttTxSlot::TX2,
+                Some(PttBinding {
+                    button: button(18),
+                    display_name: "Physical flight button".into(),
                 }),
             );
             let mut capture = arm(&source, &mut input, &handler, selection(&source)).await;
@@ -463,37 +474,111 @@ mod tests {
                 Err(oneshot::error::TryRecvError::Empty)
             ));
             let armed_at = input.observer.as_ref().unwrap().armed_at;
-            let first_time = if stale_first {
-                armed_at - Duration::from_millis(1)
-            } else {
-                armed_at + Duration::from_millis(1)
-            };
-            let first_result = input.route_press(&handler, 0, first_time, button(first));
             assert_eq!(
-                first_result,
-                Ok((first == DISCRETE_PRESS).then_some(PttTxSlot::TX1))
+                input.route_press(&handler, 0, armed_at, button(axis_code), false),
+                Ok(Some(PttTxSlot::TX1)),
+                "{scenario} still follows its persisted flight binding"
             );
-            if stale_first {
-                assert!(matches!(
-                    capture.try_recv(),
-                    Err(oneshot::error::TryRecvError::Empty)
-                ));
-            }
-            let second = if first == MAPPED_PRESS {
-                DISCRETE_PRESS
-            } else {
-                MAPPED_PRESS
-            };
-            let _ = input.route_press(
-                &handler,
-                0,
-                armed_at + Duration::from_millis(2),
-                button(second),
-            );
-            assert_eq!(capture.await.unwrap().unwrap().button, button(expected));
-            assert!(input.observer.is_none());
+            assert!(matches!(
+                capture.try_recv(),
+                Err(oneshot::error::TryRecvError::Empty)
+            ));
+            assert!(input.observer.is_some(), "{scenario} cannot retire capture");
             assert_eq!(handler.active_channel(), Some(PttTxSlot::TX1));
-            handler.on_joystick_button_up(&button(DISCRETE_PRESS));
+            handler.on_joystick_button_up(&button(axis_code));
+            assert!(!handler.is_pressed());
+
+            assert_eq!(
+                input.route_press(
+                    &handler,
+                    0,
+                    armed_at + Duration::from_millis(2),
+                    button(18),
+                    true
+                ),
+                Ok(Some(PttTxSlot::TX2))
+            );
+            assert_eq!(capture.await.unwrap().unwrap().button, button(18));
+            assert!(input.observer.is_none());
+            handler.on_joystick_button_up(&button(18));
+            assert!(!handler.is_pressed());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_steady_held_axis_is_not_replayed_when_capture_arms() {
+        let source = GamepadSource::default();
+        let mut input = source.input_owner();
+        let handler = PttHandler::new();
+        input.add_device(0, gamepad("Throttle"), "Throttle".into());
+        input.controls(&handler);
+        let button = |code| JoystickButton {
+            device_uuid: Some("controller-model".into()),
+            device_name: "Throttle".into(),
+            button_code: code,
+        };
+        let axis = button(0x0001_0003);
+        handler.set_binding(
+            PttTxSlot::TX1,
+            Some(PttBinding {
+                button: axis.clone(),
+                display_name: "Existing axis binding".into(),
+            }),
+        );
+        assert_eq!(
+            input.route_press(&handler, 0, SystemTime::now(), axis.clone(), false),
+            Ok(Some(PttTxSlot::TX1))
+        );
+        let mut capture = arm(&source, &mut input, &handler, selection(&source)).await;
+        // A steady raw reading gives the loop no new event. Processing control
+        // work cannot replay the already-pressed mapped state into the observer.
+        input.controls(&handler);
+        assert!(matches!(
+            capture.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        assert!(handler.is_pressed());
+        handler.on_joystick_button_up(&axis);
+        let _ = input.route_press(&handler, 0, SystemTime::now(), button(18), true);
+        assert_eq!(capture.await.unwrap().unwrap().button, button(18));
+    }
+
+    #[tokio::test]
+    async fn eligible_hat_directions_are_captured_without_consuming_flight_input() {
+        // Injected WGI switch and synthesized D-pad representations.
+        for code in [
+            0x0002_0000,
+            0x0002_0001,
+            u32::MAX - 3,
+            u32::MAX - 2,
+            u32::MAX - 1,
+            u32::MAX,
+        ] {
+            let source = GamepadSource::default();
+            let mut input = source.input_owner();
+            let handler = PttHandler::new();
+            input.add_device(0, gamepad("Throttle"), "Throttle".into());
+            input.controls(&handler);
+            let button = JoystickButton {
+                device_uuid: Some("controller-model".into()),
+                device_name: "Throttle".into(),
+                button_code: code,
+            };
+            handler.set_binding(
+                PttTxSlot::TX4,
+                Some(PttBinding {
+                    button: button.clone(),
+                    display_name: "Existing hat binding".into(),
+                }),
+            );
+            let capture = arm(&source, &mut input, &handler, selection(&source)).await;
+            assert_eq!(
+                input.route_press(&handler, 0, SystemTime::now(), button.clone(), true),
+                Ok(Some(PttTxSlot::TX4))
+            );
+            assert_eq!(capture.await.unwrap().unwrap().button, button);
+            assert!(handler.is_pressed());
+            handler.on_joystick_button_up(&button);
             assert!(!handler.is_pressed());
         }
     }
