@@ -304,6 +304,10 @@ product Quit. A separate tray-construction fault checks the actual fallback menu
 and visible window. These test-only scenarios do not qualify real device cleanup
 or replace runtime late-acquisition tests and native lifecycle observations.
 
+Native test children configure private WebView profiles through the Tauri API
+and do not open a CDP port. This preserves isolation on elevated Windows hosts,
+where WebView2 can ignore environment overrides. Production configuration is unchanged.
+
 ### Intent Testing
 - `list_recipient_classes()` → `Vec<RecipientClass>` — All loaded recipient classes
 - `list_intents_for_class(class: RecipientClass)` → `Vec<IntentEntry>` — Intents for a class

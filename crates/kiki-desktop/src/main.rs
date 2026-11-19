@@ -970,6 +970,8 @@ fn run_product_with_runtime(
     let frontend_quarantine_exit = frontend_quarantine.clone();
     #[cfg(windows)]
     let mut context = desktop_context(role);
+    #[cfg(all(test, windows))]
+    tests::configure_native_child_webviews(context.config_mut());
     #[cfg(windows)]
     let window_configs = context.config().app.windows.clone();
     #[cfg(windows)]
@@ -1031,7 +1033,13 @@ fn run_product_with_runtime(
                 }
                 #[cfg(windows)]
                 for config in window_configs.iter().filter(|config| config.create) {
-                    tauri::WebviewWindowBuilder::from_config(app, config)?.build()?;
+                    let window = tauri::WebviewWindowBuilder::from_config(app, config)?;
+                    #[cfg(all(test, windows))]
+                    // Elevated hosts can ignore WEBVIEW2_* environment overrides.
+                    // Use the builder API; this pinned runtime does not propagate
+                    // WindowConfig::data_directory into its WebviewAttributes.
+                    let window = window.data_directory(paths.root.join("webview"));
+                    window.build()?;
                 }
                 // Configured WebViews have been created; debugger readiness is still unknown.
                 #[cfg(all(debug_assertions, windows))]
@@ -1654,6 +1662,26 @@ mod tests {
     use std::io::Cursor;
 
     #[cfg(windows)]
+    pub(crate) fn configure_native_child_webviews(config: &mut tauri::utils::config::Config) {
+        for window in &mut config.app.windows {
+            // These children exercise native lifecycle, not CDP. The ordinary
+            // debug port must not become another shared process resource.
+            window.additional_browser_args = None;
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_child_webviews_disable_shared_cdp_port() {
+        for role in [ApplicationRole::Frontend, ApplicationRole::Integration] {
+            let mut context = desktop_context(role);
+            configure_native_child_webviews(context.config_mut());
+            for window in &context.config().app.windows {
+                assert!(window.additional_browser_args.is_none());
+            }
+        }
+    }
+    #[cfg(windows)]
     pub(super) use lifecycle::{
         controlled_administration, lifecycle_scenario, record_lifecycle_exit_request,
         start_lifecycle_driver, LifecycleScenario,
@@ -1937,7 +1965,6 @@ mod tests {
                     ])
                     .env("KIKI_TEST_LIFECYCLE_SCENARIO", scenario)
                     .env("KIKI_DATA_DIR", &root)
-                    .env("WEBVIEW2_USER_DATA_FOLDER", temp.path().join("webview"))
                     .env("CORE_BIND_ADDR", "127.0.0.1")
                     .env("CORE_WS_PORT", ports[0].to_string())
                     .env("CORE_HTTP_PORT", ports[1].to_string())
@@ -1965,6 +1992,10 @@ mod tests {
                     status.and_then(|status| status.code()),
                     Some(0),
                     "{scenario}: {diagnostics}"
+                );
+                assert!(
+                    root.join("webview").is_dir(),
+                    "private WebView profile missing"
                 );
                 let expected = match scenario {
                     "incomplete" => "controlled resource retirement confirmed",
@@ -2043,6 +2074,7 @@ mod tests {
                 .env("KIKI_TEST_READY_FAILURE", stage)
                 .env("KIKI_TEST_BLOCK_RUNTIME", "1")
                 .env("KIKI_DATA_DIR", &root)
+                .env_remove("WEBVIEW2_USER_DATA_FOLDER")
                 .stderr(std::process::Stdio::piped())
                 .spawn()
                 .unwrap();
@@ -2069,6 +2101,12 @@ mod tests {
                 }),
                 "unexpected failure: {error}"
             );
+            if stage == "integration" {
+                assert!(
+                    root.join("webview").is_dir(),
+                    "private WebView profile missing"
+                );
+            }
             if stage == "frontend" {
                 let FrontendActivationAdmission::Primary(guard) = claim_or_notify().await else {
                     panic!("Frontend custody not rebound")
