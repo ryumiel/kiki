@@ -1192,7 +1192,10 @@ fn run_product_with_runtime(
                 #[cfg(target_os = "macos")]
                 commands::process::show_main_window(app.handle());
                 #[cfg(all(test, windows))]
-                tests::start_lifecycle_driver(app.handle().clone())?;
+                tests::start_lifecycle_driver(
+                    app.handle().clone(),
+                    &paths.root.join("lifecycle-ready"),
+                )?;
                 Ok(())
             })();
             #[cfg(not(windows))]
@@ -1832,7 +1835,10 @@ mod tests {
             );
         }
 
-        pub(crate) fn start_lifecycle_driver(app: AppHandle) -> std::io::Result<()> {
+        pub(crate) fn start_lifecycle_driver(
+            app: AppHandle,
+            ready: &std::path::Path,
+        ) -> std::io::Result<()> {
             let Some(scenario) = lifecycle_scenario() else {
                 return Ok(());
             };
@@ -1854,6 +1860,9 @@ mod tests {
                 quarantine: Mutex::new(None),
             });
             assert!(app.manage(probe.clone()));
+            // Separate bounded native construction from the lifecycle scenario,
+            // which deliberately includes the production five-second observation.
+            std::fs::write(ready, b"ready")?;
             tauri::async_runtime::spawn(async move {
                 let status = native_status(&app).await;
                 assert!(status.fallback_menu, "fallback menu missing: {status:?}");
@@ -1975,15 +1984,22 @@ mod tests {
                     .stderr(std::fs::File::create(temp.path().join("stderr.log")).unwrap());
                 drop(listeners);
                 let mut child = command.spawn().unwrap();
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+                let ready = root.join("lifecycle-ready");
+                let budget = std::time::Duration::from_secs(12);
+                let startup_deadline = std::time::Instant::now() + budget;
+                let mut lifecycle_deadline = None;
                 let status = loop {
                     if let Some(status) = child.try_wait().unwrap() {
                         break Some(status);
                     }
-                    if std::time::Instant::now() >= deadline {
+                    let now = std::time::Instant::now();
+                    if now >= lifecycle_deadline.unwrap_or(startup_deadline) {
                         let _ = child.kill();
                         let _ = child.wait();
                         break None;
+                    }
+                    if lifecycle_deadline.is_none() && ready.is_file() {
+                        lifecycle_deadline = Some(now + budget);
                     }
                     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
                 };
@@ -1991,8 +2007,10 @@ mod tests {
                 assert_eq!(
                     status.and_then(|status| status.code()),
                     Some(0),
-                    "{scenario}: {diagnostics}"
+                    "{scenario}, lifecycle_ready={}: {diagnostics}",
+                    ready.is_file(),
                 );
+                assert!(ready.is_file(), "native driver did not become ready");
                 assert!(
                     root.join("webview").is_dir(),
                     "private WebView profile missing"

@@ -307,6 +307,9 @@ or replace runtime late-acquisition tests and native lifecycle observations.
 Native test children configure private WebView profiles through the Tauri API
 and do not open a CDP port. This preserves isolation on elevated Windows hosts,
 where WebView2 can ignore environment overrides. Production configuration is unchanged.
+The parent separately bounds native startup and the lifecycle scenario; the latter
+starts at the driver's ready signal so cold WebView startup cannot consume the
+required incomplete-shutdown observation. Both waits remain bounded.
 
 ### Intent Testing
 - `list_recipient_classes()` → `Vec<RecipientClass>` — All loaded recipient classes
