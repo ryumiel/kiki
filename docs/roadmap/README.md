@@ -266,8 +266,10 @@ Windows integration (B) now supplies separate application launch targets, existi
 migration, real runtime and temporary-settings bindings, and tray-independent lifecycle controls.
 B acceptance requires assembled window and tray behavior, independent Frontend lifetime,
 and confirmed resource cleanup on Windows; delivered bindings alone do not close that gate.
-[Windows lifecycle verification](https://github.com/ryumiel/kiki/issues/528) records real tray,
-device, and OpenXR observations separately from software and fixture results.
+[Windows lifecycle verification](https://github.com/ryumiel/kiki/issues/528) records real tray
+and device observations separately from software and fixture results. Live OpenXR lifecycle
+acceptance remains in [the dedicated B follow-up](https://github.com/ryumiel/kiki/issues/614)
+because the runtime and headset were unavailable; closing #528 does not complete B.
 Only after B acceptance does final verification (C) proceed. It covers physical DCS hardware
 and operational parity, including existing VR behavior, and physical Apple voice and observation
 behavior. The old
