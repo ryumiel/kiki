@@ -285,7 +285,15 @@ requires operator coordination.
 
 ### Window Management
 - `show_window()` — Restore and focus
-- `hide_window()` — Hide to tray
+- `hide_window()` — Hide and retire the temporary settings view, preserving runtime
+
+Windows Integration exposes Show/Hide/Quit through both its native window menu
+and tray, using one menu-event handler. Tray creation failure shows the existing
+window with its independent menu. Secure duplicate launch restores that window
+when hidden; it does not allocate another runtime. Incomplete or failed shutdown
+also reveals the existing window while the lifecycle owner retains cleanup.
+See [Windows desktop roles](../../../docs/getting-started.md#windows-desktop-roles)
+for launch and recovery instructions.
 
 ### Intent Testing
 - `list_recipient_classes()` → `Vec<RecipientClass>` — All loaded recipient classes

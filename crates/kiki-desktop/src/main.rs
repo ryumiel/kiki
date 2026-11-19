@@ -186,7 +186,30 @@ pub(crate) fn apply_ptt_binding_to_settings(
     }
 }
 
-// Tray setup is wired on Linux and Windows; macOS builds keep it type-checked.
+fn handle_presentation_menu(app: &AppHandle, event: tauri::menu::MenuEvent) {
+    match event.id.as_ref() {
+        "show" => commands::process::show_window(app.clone()),
+        "hide" => commands::process::hide_window(app.clone()),
+        "quit" => app.exit(0),
+        _ => {}
+    }
+}
+
+#[cfg(windows)]
+fn setup_integration_menu(app: &AppHandle) -> tauri::Result<()> {
+    let integration = tauri::menu::SubmenuBuilder::new(app, "Integration")
+        .text("show", "Show")
+        .text("hide", "Hide")
+        .separator()
+        .text("quit", "Quit Integration")
+        .build()?;
+    let menu = MenuBuilder::new(app).item(&integration).build()?;
+    app.set_menu(menu)?;
+    Ok(())
+}
+
+// Linux and Windows use the builder's single menu-event handler for the tray;
+// Windows also uses it for the independent native window menu.
 #[allow(dead_code)]
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let show_i = MenuItemBuilder::with_id("show", "Show").build(app)?;
@@ -201,18 +224,6 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         .icon(app.default_window_icon().unwrap().clone())
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .on_menu_event(move |app, event| match event.id.as_ref() {
-            "show" => {
-                commands::process::show_window(app.clone());
-            }
-            "hide" => {
-                commands::process::hide_window(app.clone());
-            }
-            "quit" => {
-                app.exit(0);
-            }
-            _ => {}
-        })
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
@@ -708,7 +719,6 @@ fn show_shutdown_status(app: &AppHandle, message: &str) {
             log::warn!("[shutdown] Failed to update window status: {error}");
         }
     }
-    #[cfg(target_os = "macos")]
     commands::process::show_window(app.clone());
 }
 
@@ -786,6 +796,7 @@ fn show_startup_error_if_unattended(error: &(dyn std::error::Error + 'static)) {
                 "WebView" => "Kiki could not create its WebView window. Check that WebView2 is installed and the window profile is accessible, then retry.",
                 "Show dispatcher" => "Kiki could not schedule Frontend window activation. Restart Kiki and retry.",
                 "Tray" => "Kiki could not create the Integration tray icon. Check that the Windows notification area is available, then retry.",
+                "Window menu" => "Kiki could not create the Integration window menu. Check the Windows desktop session, then retry.",
                 "Builder" => "Kiki could not build its desktop application. Check WebView2 and the desktop configuration, then retry.",
                 _ => "Kiki could not finish starting its runtime. Check the protected data root and runtime configuration, then retry.",
             }
@@ -998,6 +1009,7 @@ fn run_product_with_runtime(
     let app = builder
         .manage(client_state::DocumentGate::default())
         .manage(commands::process::PresentationRevision::default())
+        .on_menu_event(handle_presentation_menu)
         .on_page_load(client_state::page_load)
         .on_window_event(client_state::window_event)
         .plugin(tauri_plugin_opener::init())
@@ -1152,8 +1164,17 @@ fn run_product_with_runtime(
 
                 #[cfg(windows)]
                 {
+                    // Duplicate launch can Show this same window even if the
+                    // notification area is absent or later loses its icon.
+                    setup_stage = "Window menu";
+                    setup_integration_menu(app.handle())?;
                     setup_stage = "Tray";
-                    setup_tray(app.handle())?;
+                    if let Err(error) = setup_tray(app.handle()) {
+                        log::warn!("Tray unavailable: {error}; using the Integration window menu");
+                        if !commands::process::show_main_window(app.handle()) {
+                            return Err(error.into());
+                        }
+                    }
                 }
                 #[cfg(target_os = "macos")]
                 commands::process::show_main_window(app.handle());

@@ -462,7 +462,12 @@ stopped. Ordinary launch refuses absent or invalid identity. Start the debug Vit
 assets separately with `npm --prefix desktop run dev`, then run
 `target\debug\kiki-integration.exe` and `target\debug\kiki-frontend.exe` in
 separate terminals. Select the local Integration in Frontend Settings.
-Closing Integration hides its window; use its tray Quit to stop it. Closing
+Closing Integration hides its window; use tray **Quit** or the native
+**Integration → Quit Integration** menu to stop it. The menu also offers Show
+and Hide. If the notification area is unavailable, Integration opens its window
+with the menu available. Launch `kiki-integration.exe` again to show the existing
+window after X or Hide; this does not start another runtime. Minimize/restore
+keeps the same window and runtime. Closing
 Frontend retires its own attachments and leaves Integration running. Windows
 native conversation media is not enabled by this workflow.
 
@@ -698,7 +703,26 @@ MSVC environment.
 2. Click tray icon to toggle visibility
 3. Verify overlay is set to "always on top" in desktop settings
 
+On Windows, launch `kiki-integration.exe` again if its tray icon is unavailable.
+This restores the existing Integration window; use its **Integration** menu for
+Show, Hide or explicit Quit.
+
 > **WSL note:** On WSL, the system tray is typically non-functional (D-Bus socket unavailable). The launcher detects WSL and automatically shows the window instead of relying on the tray.
+
+### Windows shutdown incomplete or failed
+
+Integration reveals its window with **Shutdown incomplete** when the bounded
+cleanup observation expires. Cleanup still owns its resources and continues in
+the background. Wait for confirmed retirement; repeated Quit does not start
+another cleanup worker. A closed settings view or silent audio is not a cleanup
+receipt.
+
+If the title changes to **Shutdown failed**, retain the running instance and
+collect its logs before recovery. Restore unavailable hardware or services and
+inspect the reported failure; another Quit does not reset failed Integration
+cleanup or release its ownership. Do not launch a competing runtime or remove
+its protected identity while it retains resources. A forced process termination
+is outside graceful cleanup and does not prove resource retirement.
 
 ### Linux Troubleshooting
 
