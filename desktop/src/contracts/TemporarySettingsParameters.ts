@@ -22,4 +22,8 @@ export type TemporarySettingsParameters =
   | {
       kind: "vr_preview";
       parameters: { draft_id: string; settings: VrSettingsCompat };
+    }
+  | {
+      kind: "vr_headset_demo";
+      parameters: { draft_id: string; settings: VrSettingsCompat };
     };

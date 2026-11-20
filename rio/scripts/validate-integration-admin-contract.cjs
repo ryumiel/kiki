@@ -253,6 +253,41 @@ function validateIntegrationAdminContract() {
   assert(server(credential), JSON.stringify(server.errors));
   assert(!server({ ...credential, value: "must-not-be-returned" }));
   assert(!server({ ...changed, selection: { id: "i", generation: "g" } }));
+  const acquireDemo = {
+    ...base,
+    type: "lease_acquire",
+    subscription_id: identity.subscription_id,
+    acquire_request_id: "headset-demo-request",
+    kind: "vr_headset_demo",
+    parameters: { draft_id: "headset-draft", settings: {} },
+  };
+  assert(client(acquireDemo), JSON.stringify(client.errors));
+  assert(
+    !client({
+      ...acquireDemo,
+      parameters: { ...acquireDemo.parameters, hidden_command: "start" },
+    }),
+  );
+  const demoStatus = ajv.getSchema(`${schema.$id}#/$defs/lease_status`);
+  const publishedDemo = {
+    lease_id: "headset-demo",
+    acquire_request_id: "headset-demo-request",
+    kind: "vr_headset_demo",
+    state: "running",
+    outcome: "pending",
+    reason: null,
+    cleanup: "not_started",
+    remaining_ms: 1000,
+    maximum_remaining_ms: 1000,
+    result: { draft_id: "headset-draft", published: true },
+  };
+  assert(demoStatus(publishedDemo), JSON.stringify(demoStatus.errors));
+  assert(
+    !demoStatus({
+      ...publishedDemo,
+      result: { draft_id: "headset-draft", rendered: true },
+    }),
+  );
   assert(
     !server({
       ...changed,

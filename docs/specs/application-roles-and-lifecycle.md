@@ -322,6 +322,25 @@ The window uses sample content independent of flight. It opens without applying,
 saving or restoring VR configuration. Observation, Show and state recovery
 cannot acquire devices, media, PTT or provider authority.
 
+Both Windows Settings hosts can explicitly **Show demo in headset** using one
+immutable unsaved VR draft. This is a separate temporary kind from standalone
+preview. The existing ordinary VR worker publishes built-in sample widgets
+through its production shared-memory/OpenXR path; it creates no second producer
+or XR session. Ordinary widgets, applied settings and flight suppression remain
+independently owned. Ordinary content has priority over demo atlas and placement
+capacity. Disabled or unavailable VR, conflicting placement, exhausted capacity,
+or a draft cylinder radius different from the applied radius makes the demo
+unavailable. Apply a new radius and restart Integration before demonstrating it.
+
+Every demo-bearing publication is serialized with lease revocation. Status means
+a matching draft contributed to a committed frame, not that a headset displayed
+it. Cancel, Settings closure/hide, disconnect, expiry and Quit remove only that
+contribution. Removal is confirmed by an ordinary-only publication; failed
+publication retains custody and retries even without animation. Worker shutdown
+keeps this obligation before native producer retirement. Reopening or Show never
+replays a demo. Built-in sample checklist text does not execute Core checklist
+commands or establish their semantics.
+
 #### Controller binding capture
 
 Settings reads controller choices from the Integration that owns flight input.

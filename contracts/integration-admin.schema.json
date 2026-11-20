@@ -85,7 +85,8 @@
         "capture_test",
         "binding_listen",
         "sample_playback",
-        "vr_preview"
+        "vr_preview",
+        "vr_headset_demo"
       ]
     },
     "selection": {
@@ -348,6 +349,39 @@
                       }
                     },
                     "required": ["draft_id", "rendered"],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "vr_headset_demo"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "result": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "draft_id": {
+                        "$ref": "#/$defs/id"
+                      },
+                      "published": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": ["draft_id", "published"],
                     "additionalProperties": false
                   },
                   {
@@ -1235,6 +1269,32 @@
                 "properties": {
                   "kind": {
                     "const": "vr_preview"
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "draft_id": {
+                        "$ref": "#/$defs/id"
+                      },
+                      "settings": {
+                        "type": "object"
+                      }
+                    },
+                    "required": ["draft_id", "settings"],
+                    "additionalProperties": false
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "kind": {
+                    "const": "vr_headset_demo"
                   }
                 }
               },

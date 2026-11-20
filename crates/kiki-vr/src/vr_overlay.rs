@@ -34,6 +34,30 @@ fn is_warning_payload(payload: &OverlayPayload) -> bool {
 }
 
 impl VrOverlay {
+    #[cfg(test)]
+    pub(crate) fn with_test_bridge(bridge: VrBridge) -> Self {
+        Self {
+            bridge: Some(bridge),
+            settings: VrSettings::default(),
+            current_phase: FlightPhase::Startup,
+            dnd_queue: VecDeque::new(),
+        }
+    }
+    pub fn begin_headset_demo(&mut self, request: crate::headset_demo::HeadsetDemoRequest) {
+        match &mut self.bridge {
+            Some(bridge) => bridge.begin_headset_demo(request),
+            None => request
+                .operation
+                .record(crate::headset_demo::DemoStatus::Unavailable),
+        }
+    }
+
+    pub fn retire_headset_demo(&mut self) -> bool {
+        self.bridge
+            .as_mut()
+            .is_none_or(VrBridge::retire_headset_demo)
+    }
+
     pub fn new(enabled: bool) -> Self {
         let bridge = if enabled {
             match VrBridge::new() {

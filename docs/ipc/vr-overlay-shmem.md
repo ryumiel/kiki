@@ -136,6 +136,15 @@ Saved-config previewing now uses the preview binary's `--standalone --config <pa
 or `--headless --output <path> --config <path>` modes instead of a second SHM
 segment.
 
+The Settings **Show demo in headset** action is distinct from standalone
+preview: the existing live producer composes temporary built-in widgets after
+ordinary content. It adds no mapping, consumer role or protocol version. Ordinary
+placements and settings remain unchanged. Since the descriptor has one cylinder
+radius, a draft with a different radius is unavailable. Lease revocation fences
+every demo-bearing commit; removal requires a committed frame without that
+contribution. A full reservation set delays cleanup rather than confirming it
+from queue submission or producer disappearance. See [APP-05](../specs/application-roles-and-lifecycle.md#app-05--temporary-settings-actions).
+
 ## Invariants & edge cases
 
 - **SPSC only**: exactly one producer and one consumer are assumed per segment.

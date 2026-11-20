@@ -21,30 +21,36 @@ pub enum VrCommand {
     Payload(OverlayPayload),
     UpdateSettings(VrSettings),
     UpdatePhase(FlightPhase),
+    HeadsetDemo(crate::headset_demo::HeadsetDemoRequest),
 }
 
-fn handle_command(
-    vr_overlay: &mut VrOverlay,
-    command: VrCommand,
-    rx: &mpsc::Receiver<VrCommand>,
-    retired: impl Fn() -> bool,
-) {
+fn handle_command(vr_overlay: &mut VrOverlay, command: VrCommand) {
     match command {
         VrCommand::Payload(payload) => vr_overlay.update(payload),
         VrCommand::UpdatePhase(phase) => vr_overlay.update_phase(phase),
-        VrCommand::UpdateSettings(mut latest_settings) => {
-            while !retired() {
-                let Ok(cmd) = rx.try_recv() else { break };
-                match cmd {
-                    VrCommand::UpdateSettings(newer) => latest_settings = newer,
-                    VrCommand::Payload(payload) => vr_overlay.update(payload),
-                    VrCommand::UpdatePhase(phase) => vr_overlay.update_phase(phase),
-                }
-            }
-            if !retired() {
-                vr_overlay.update_settings(latest_settings);
-            }
+        VrCommand::UpdateSettings(settings) => vr_overlay.update_settings(settings),
+        VrCommand::HeadsetDemo(request) => vr_overlay.begin_headset_demo(request),
+    }
+}
+
+/// A bounded command endpoint pinned to one worker, without owning its handle.
+#[derive(Clone)]
+pub struct HeadsetDemoEndpoint {
+    tx: mpsc::SyncSender<VrCommand>,
+    stopping: Arc<AtomicBool>,
+}
+
+impl HeadsetDemoEndpoint {
+    pub fn begin(
+        &self,
+        request: crate::headset_demo::HeadsetDemoRequest,
+    ) -> Result<(), &'static str> {
+        if self.stopping.load(Ordering::Acquire) {
+            return Err("VR worker retiring");
         }
+        self.tx
+            .try_send(VrCommand::HeadsetDemo(request))
+            .map_err(|_| "VR worker unavailable")
     }
 }
 
@@ -229,7 +235,7 @@ impl VrOverlayHandle {
         let worker_stopping = stopping.clone();
         let thread = std::thread::spawn(move || {
             let gated = start.is_some();
-            let retired = || gated && (worker_stopping.load(Ordering::Acquire) || !admits_work());
+            let retired = || worker_stopping.load(Ordering::Acquire) || (gated && !admits_work());
             if let Some(start) = start {
                 loop {
                     if worker_stopping.load(Ordering::Acquire) {
@@ -270,11 +276,11 @@ impl VrOverlayHandle {
                         if retired() {
                             break;
                         }
-                        handle_command(&mut vr_overlay, command, &rx, retired);
+                        handle_command(&mut vr_overlay, command);
                         // Drain remaining messages to preserve throughput
                         while !retired() {
                             let Ok(command) = rx.try_recv() else { break };
-                            handle_command(&mut vr_overlay, command, &rx, retired);
+                            handle_command(&mut vr_overlay, command);
                         }
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -284,7 +290,7 @@ impl VrOverlayHandle {
                         // Channel disconnected; drain remaining and exit
                         while !retired() {
                             let Ok(command) = rx.try_recv() else { break };
-                            handle_command(&mut vr_overlay, command, &rx, retired);
+                            handle_command(&mut vr_overlay, command);
                         }
                         break;
                     }
@@ -302,6 +308,12 @@ impl VrOverlayHandle {
                     }
                 }
             }
+            // A published contribution remains owned until an ordinary-only
+            // commit succeeds. Closing admission does not waive this obligation.
+            while !vr_overlay.retire_headset_demo() {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            drop(vr_overlay);
             before_exit(&rx);
         });
 
@@ -311,6 +323,16 @@ impl VrOverlayHandle {
             thread: Some(thread),
             health,
         }
+    }
+
+    pub fn headset_demo_endpoint(&self) -> Option<HeadsetDemoEndpoint> {
+        if self.stopping.load(Ordering::Acquire) {
+            return None;
+        }
+        self.tx.lock().ok()?.as_ref().map(|tx| HeadsetDemoEndpoint {
+            tx: tx.clone(),
+            stopping: self.stopping.clone(),
+        })
     }
 
     /// Returns the latest health status of the VR overlay system.
@@ -383,6 +405,77 @@ impl Drop for VrOverlayHandle {
 #[cfg(test)]
 mod shutdown_tests {
     use super::*;
+
+    #[test]
+    fn headset_demo_quit_waits_for_failed_removal_publication_without_retaining_handle() {
+        use crate::headset_demo::*;
+        use kiki_vr_compositor::{
+            atlas::{Atlas, HeadlessAtlasRenderer},
+            protocol::{AtlasHeader, LayoutDescriptor},
+            publisher::OverlayPublisher,
+        };
+        struct Gate;
+        impl DemoPublicationGate for Gate {
+            fn publish(&self, commit: &mut dyn FnMut() -> bool) -> bool {
+                commit()
+            }
+        }
+        struct Publisher(Arc<AtomicBool>);
+        impl OverlayPublisher for Publisher {
+            fn write_atlas(&self, _: &[u8], _: &AtlasHeader) {}
+            fn write_layout(&self, _: &LayoutDescriptor) -> bool {
+                self.0.load(Ordering::Acquire)
+            }
+            fn update_heartbeat(&self) {}
+        }
+        let writable = Arc::new(AtomicBool::new(true));
+        let worker_writable = writable.clone();
+        let handle = VrOverlayHandle::spawn_worker(
+            None,
+            None,
+            || true,
+            move || {
+                let bridge = crate::vr_bridge::VrBridge::with_components(
+                    Box::new(Publisher(worker_writable)),
+                    Atlas::with_renderer(Box::new(HeadlessAtlasRenderer)).unwrap(),
+                    &VrSettings::default(),
+                )
+                .unwrap();
+                VrOverlay::with_test_bridge(bridge)
+            },
+            |_| {},
+        );
+        let endpoint = handle.headset_demo_endpoint().unwrap();
+        let operation = HeadsetDemoOperation::new(Arc::new(Gate));
+        endpoint
+            .begin(HeadsetDemoRequest {
+                settings: VrSettings::default(),
+                operation: operation.clone(),
+            })
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while operation.status() == DemoStatus::Queued && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(operation.status(), DemoStatus::Published);
+        writable.store(false, Ordering::Release);
+        handle.request_stop();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!handle.thread.as_ref().unwrap().is_finished());
+        assert_eq!(operation.status(), DemoStatus::Published);
+        writable.store(true, Ordering::Release);
+        assert!(handle.join().is_ok());
+        assert_eq!(operation.status(), DemoStatus::Removed);
+        // The endpoint did not keep the handle or revive a replacement worker.
+        let late = HeadsetDemoOperation::new(Arc::new(Gate));
+        assert!(endpoint
+            .begin(HeadsetDemoRequest {
+                settings: VrSettings::default(),
+                operation: late.clone()
+            })
+            .is_err());
+        assert_eq!(late.status(), DemoStatus::Removed);
+    }
 
     #[test]
     fn dropping_start_signal_skips_native_construction() {

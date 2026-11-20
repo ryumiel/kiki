@@ -423,6 +423,18 @@ after the renderer acknowledges drawing it. Integration retains the child and
 Windows job until both confirm retirement. Neither a failed terminate or wait,
 nor loss of the settings observer, releases that custody.
 
+The separate `vr_headset_demo` kind captures the same complete immutable draft
+but contributes built-in sample widgets to the current applied VR worker. Its
+`published` progress reports a committed production frame, not display visibility.
+Each operation pins that worker; cleanup never resolves or removes a successor.
+The lease fence surrounds every demo-bearing layout commit, including ticks and
+ordinary updates. An ordinary-only commit confirms removal; occupied SHM slots
+retain cleanup work for retry, including during Quit. Ordinary widget state and
+applied settings are never saved, reset or restored by this action. Admission
+requires an existing enabled worker, available atlas/placement capacity and the
+applied cylinder radius. See [APP-05](../specs/application-roles-and-lifecycle.md#app-05--temporary-settings-actions)
+for the user-facing behavior and availability constraints.
+
 Integration supplies the gamepad category from its flight input loop. Choice
 IDs identify connections in that runtime, and a changed inventory invalidates
 selections from the earlier generation. Controllers with indistinguishable

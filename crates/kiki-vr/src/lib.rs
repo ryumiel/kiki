@@ -1,3 +1,4 @@
+pub mod headset_demo;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod health;
 pub mod mock_data;

@@ -4,4 +4,5 @@ export type TemporarySettingsKind =
   | "capture_test"
   | "binding_listen"
   | "sample_playback"
-  | "vr_preview";
+  | "vr_preview"
+  | "vr_headset_demo";

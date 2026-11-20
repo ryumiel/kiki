@@ -167,7 +167,7 @@ function previewFixture() {
       async (): Promise<SettingsChoices> => ({
         category: "capabilities",
         generation: "capabilities",
-        supported_kinds: ["vr_preview"],
+        supported_kinds: ["vr_preview", "vr_headset_demo"],
         admission_health: "available",
         entries: [],
       }),
@@ -302,6 +302,78 @@ describe("shared settings hosts", () => {
     });
     await screen.findByText("Preview is open on Integration.");
     fireEvent.click(screen.getByRole("button", { name: "Cancel preview" }));
+    await waitFor(() =>
+      expect(f.adapter.releaseTemporary).toHaveBeenCalledWith(
+        session,
+        "preview-lease",
+      ),
+    );
+  });
+  it.each([
+    FrontendSettingsHost,
+    IntegrationSettingsHost,
+  ])("publishes an immutable headset demo draft only on explicit request in %s", async (Host) => {
+    const f = previewFixture();
+    render(<Host adapter={f.adapter} />);
+    const preview = await screen.findByRole("button", {
+      name: "Show demo in headset",
+    });
+    await waitFor(() =>
+      expect((preview as HTMLButtonElement).disabled).toBe(false),
+    );
+    const radius = screen.getByLabelText("vr.cylinder_radius_m");
+    fireEvent.change(radius, { target: { value: "2.3" } });
+    fireEvent.click(preview);
+
+    const [session, action, requestId] = vi.mocked(f.adapter.acquireTemporary)
+      .mock.calls[0];
+    expect(session).toBe(f.adapter.sessionId);
+    if (action.kind !== "vr_headset_demo")
+      throw new Error("Unexpected lease kind");
+    expect(action.parameters.settings.cylinder_radius_m).toBe(2.3);
+    fireEvent.change(radius, { target: { value: "2.5" } });
+    expect(action.parameters.settings.cylinder_radius_m).toBe(2.3);
+    expect(f.current().vr.cylinder_radius_m).toBe(1.5);
+    expect(f.adapter.update).not.toHaveBeenCalled();
+
+    await act(async () => {
+      f.acknowledge({
+        lease_id: "preview-lease",
+        acquire_request_id: requestId,
+        admission: "accepted",
+        kind: "vr_headset_demo",
+        remaining_ms: 30000,
+        maximum_remaining_ms: 300000,
+      });
+    });
+    expect(
+      screen.queryByText(
+        "Demo published to the headset overlay. Check its appearance in the headset or VR View.",
+      ),
+    ).toBeNull();
+    f.updateStatus({
+      revision: 1,
+      leases: [
+        {
+          lease_id: "preview-lease",
+          acquire_request_id: requestId,
+          kind: "vr_headset_demo",
+          state: "running",
+          outcome: "pending",
+          reason: null,
+          cleanup: "not_started",
+          remaining_ms: 29900,
+          maximum_remaining_ms: 299900,
+          result: { draft_id: action.parameters.draft_id, published: true },
+        },
+      ],
+    });
+    await screen.findByText(
+      "Demo published to the headset overlay. Check its appearance in the headset or VR View.",
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Cancel headset demo" }),
+    );
     await waitFor(() =>
       expect(f.adapter.releaseTemporary).toHaveBeenCalledWith(
         session,

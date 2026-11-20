@@ -12,4 +12,5 @@ export type LeaseResult =
       candidate: PttBinding;
     }
   | { sample_id: string; output_id: string }
+  | { draft_id: string; published: boolean }
   | { draft_id: string; rendered: boolean };
