@@ -82,6 +82,55 @@ pre-admission errors have no established connection identity.
 
 ## Mutation and configuration semantics
 
+### Windows lifecycle command delivery
+
+Windows Integration advertises `show`, `hide`, `quit` and `lifecycle_status`.
+The [schema](../../contracts/integration-admin.schema.json) owns their envelopes
+and lifecycle status fields. Every request retains the authenticated target,
+administration instance and connection binding. Status is read-only and starts no
+subscription, settings action or device. Show/Hide acknowledge observed native
+presentation; Quit acknowledges admission to the existing exit continuation.
+Repeated admitted Quit requests share that owner and its original cleanup deadline.
+Lost acknowledgement is unknown and is never automatically replayed.
+
+The CLI retains the process handle already verified for the connected Windows
+pipe peer through authenticated hello. `hello_reply.retirement_event` advertises
+one fresh per-target/per-administration-instance manual-reset event on Windows;
+it is null on macOS. The owner creates it nonsignaled before publishing the pipe,
+refuses existing objects, and uses a protected current-user-only owner/DACL. Its
+name is `Local\kiki-retired-{target_id}-{instance_id}`. Only the existing desktop
+cleanup owner publishes it after its successful runtime, settings and
+administration retirement conjunction, or successful host retirement without a
+runtime and without setup failure. Fencing, acknowledgement, endpoint retirement
+and object destruction do not signal completion.
+
+Before sending waiting Quit, the client recomputes the exact name from the
+authenticated target/instance, opens and validates its security, and retains a
+noninheritable `READ_CONTROL | SYNCHRONIZE` handle with no modify/reset capability.
+Ordinary observing clients do not open the event. Runtime retains the writer after
+listener retirement; observer handles preserve that exact object after server
+exit. Replacement instances cannot satisfy an older observation. The current-user
+DACL retains the existing trust boundary, not malicious-same-user attestation.
+
+After known Quit acknowledgement, one absolute five-second deadline covers
+attachment retirement and observation. Attachment closure is requested without
+waiting for its receipt before observing. Success requires exact-process zero exit
+and the retained event signaled before that deadline; sample the event after
+observing process exit. Nonzero exit or exited-without-signal is terminal
+unconfirmed failure. Lost acknowledgement stays unknown. Caller exit/timeout does
+not cancel cleanup. There is no durable receipt, additional failure event or
+administration-last reordering. [APP-04](../specs/application-roles-and-lifecycle.md#app-04--independent-lifetime)
+owns the observable guarantee.
+
+Status may be unavailable after endpoint retirement even while owned cleanup
+continues or its failure is visible in the native window. Confirmed not-running
+requires a valid existing protected identity, actual endpoint absence and a
+noncreating nonblocking probe of the validated existing configuration lock, with
+endpoint absence rechecked under that brief exclusion. Busy, missing or unsafe
+custody evidence and discovery/authentication/query errors never mean not-running.
+The probe releases immediately and never initializes storage. The
+[CLI guide](../tools/integration-lifecycle-cli.md) owns user output and exit codes.
+
 The [spec](../specs/application-roles-and-lifecycle.md#app-02--one-configuration-authority)
 owns writer custody and revision admission. Each mutation supplies its current
 resource revision. Owner serialization covers both validation and commit, including
@@ -282,11 +331,11 @@ cross-restart request ledger or distributed coordination is required.
 
 ## Temporary resources and lifecycle
 
-Administration v2 requires matched Integration and Frontend builds. Update
-and restart both applications together. A v1 hello is parsed for rejection with
-`version_mismatch` before admission. A v2 client rejects a v1 hello reply.
+Administration v3 requires matched Integration and Frontend builds. Update
+and restart both applications together. Older hellos are parsed for rejection with
+`version_mismatch` before admission. A v3 client rejects an older hello reply.
 Windows transport and backend consumers must repeat their applicable acceptance
-against the v2 boundary in [#526](https://github.com/ryumiel/kiki/issues/526)
+against the current boundary in [#526](https://github.com/ryumiel/kiki/issues/526)
 and [#589](https://github.com/ryumiel/kiki/issues/589).
 
 Lease and choices requests are explicit and bound to the connected target,

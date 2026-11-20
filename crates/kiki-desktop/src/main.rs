@@ -18,6 +18,8 @@ mod env_config;
 mod error;
 mod events;
 mod frontend_preferences;
+#[cfg(windows)]
+mod integration_cli;
 #[cfg(target_os = "macos")]
 mod macos_quit;
 #[cfg(any(target_os = "macos", test))]
@@ -818,6 +820,10 @@ fn show_startup_error_if_unattended(error: &(dyn std::error::Error + 'static)) {
 }
 
 fn main() -> std::process::ExitCode {
+    #[cfg(windows)]
+    if let Some(code) = integration_cli::run_if_requested() {
+        return std::process::ExitCode::from(code);
+    }
     match run_product() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
@@ -914,6 +920,10 @@ fn run_product_with_runtime(
     };
     let paths = kiki_core::paths::AppPaths::resolve()?;
     let (show, show_receiver) = tokio::sync::watch::channel(None::<tauri::AppHandle>);
+    #[cfg(windows)]
+    let exit_observation = Arc::new(integration_cli::ExitObservation::default());
+    #[cfg(windows)]
+    let controls = integration_cli::dispatcher(show_receiver.clone(), exit_observation.clone());
     let integration = if role == ApplicationRole::Integration {
         let show_request = move || -> futures_util::future::BoxFuture<'static, bool> {
             let mut receiver = show_receiver.clone();
@@ -927,7 +937,12 @@ fn run_product_with_runtime(
                 if app
                     .run_on_main_thread(move || {
                         if !reply.is_closed() {
-                            let _ = reply.send(commands::process::show_main_window(&target));
+                            let shown = commands::process::show_main_window(&target)
+                                && target
+                                    .get_webview_window("main")
+                                    .and_then(|window| window.is_visible().ok())
+                                    == Some(true);
+                            let _ = reply.send(shown);
                         }
                     })
                     .is_err()
@@ -940,7 +955,11 @@ fn run_product_with_runtime(
         let admission = runtime.block_on(admit_product_integration(&paths, show_request));
         match admission? {
             IntegrationAdmission::ActivatedExisting => return Ok(()),
-            IntegrationAdmission::Primary(host) => Some(Arc::new(host)),
+            IntegrationAdmission::Primary(host) => {
+                #[cfg(windows)]
+                host.set_lifecycle_dispatcher(controls);
+                Some(Arc::new(host))
+            }
         }
     } else {
         None
@@ -1541,15 +1560,28 @@ fn run_product_with_runtime(
                 let host = integration.clone().expect("admitted Integration");
                 let app = app_handle.clone();
                 let exit_ready = exit_ready.clone();
+                let observation = exit_observation.clone();
+                observation.phase(1);
                 tauri::async_runtime::spawn(async move {
                     if matches!(
                         tokio::time::timeout(std::time::Duration::from_secs(5), host.retire())
                             .await,
                         Ok(true)
                     ) {
+                        if !startup_failed {
+                            if let Err(error) = host.publish_retirement() {
+                                observation.phase(3);
+                                log::error!("[shutdown] retirement publication failed: {error}");
+                                exit_ready.store(true, Ordering::Release);
+                                app.exit(1);
+                                return;
+                            }
+                            observation.phase(4);
+                        }
                         exit_ready.store(true, Ordering::Release);
                         app.exit(code.unwrap_or(1));
                     } else {
+                        observation.phase(3);
                         log::error!("[shutdown] Integration startup rollback unconfirmed; retaining custody");
                         std::mem::forget(host);
                         exit_ready.store(true, Ordering::Release);
@@ -1575,6 +1607,10 @@ fn run_product_with_runtime(
         let app = app_handle.clone();
         let exit_ready = exit_ready.clone();
         let integration = integration.clone().expect("admitted Integration");
+        #[cfg(windows)]
+        let observation = exit_observation.clone();
+        #[cfg(windows)]
+        observation.phase(1);
         #[cfg(windows)]
         if startup_failed {
             std::mem::forget(state.application.clone());
@@ -1603,6 +1639,8 @@ fn run_product_with_runtime(
                 || !matches!(bounded_administration, Ok(true))
             {
                 log::warn!("[shutdown] Desktop retirement unconfirmed");
+                #[cfg(windows)]
+                observation.phase(2);
                 #[cfg(any(windows, target_os = "macos"))]
                 show_shutdown_status(&app, "Kiki — Shutdown incomplete");
             }
@@ -1625,10 +1663,23 @@ fn run_product_with_runtime(
 
             if runtime == HeadlessRetirement::Complete && administration {
                 log::info!("[shutdown] Desktop retirement confirmed");
+                #[cfg(windows)]
+                {
+                    if let Err(error) = integration.publish_retirement() {
+                        observation.phase(3);
+                        log::error!("[shutdown] retirement publication failed: {error}");
+                        exit_ready.store(true, Ordering::Release);
+                        app.exit(1);
+                        return;
+                    }
+                    observation.phase(4);
+                }
                 exit_ready.store(true, Ordering::Release);
                 app.exit(code.unwrap_or(0));
             } else {
                 log::error!("[shutdown] Desktop retirement failed");
+                #[cfg(windows)]
+                observation.phase(3);
                 #[cfg(any(windows, target_os = "macos"))]
                 show_shutdown_status(&app, "Kiki — Shutdown failed");
             }
@@ -1636,7 +1687,7 @@ fn run_product_with_runtime(
     };
     #[cfg(windows)]
     {
-        let _ = app.run_return(callback);
+        let native_code = app.run_return(callback);
         if let Some(guard) = frontend_outer.lock().take() {
             if frontend_quarantine.load(Ordering::Acquire) {
                 std::mem::forget(guard);
@@ -1651,6 +1702,9 @@ fn run_product_with_runtime(
         }
         if let Some(error) = setup_failure.lock().take() {
             return Err(Box::new(error));
+        }
+        if role == ApplicationRole::Integration && native_code != 0 {
+            return Err(format!("Integration native event loop failed ({native_code})").into());
         }
     }
     #[cfg(not(windows))]
@@ -1701,6 +1755,7 @@ mod tests {
             IncompleteThenComplete,
             FailedCleanup,
             TrayUnavailable,
+            SessionEnd,
         }
 
         pub(crate) fn lifecycle_scenario() -> Option<LifecycleScenario> {
@@ -1708,6 +1763,7 @@ mod tests {
                 "incomplete" => Some(LifecycleScenario::IncompleteThenComplete),
                 "failed" => Some(LifecycleScenario::FailedCleanup),
                 "tray" => Some(LifecycleScenario::TrayUnavailable),
+                "session-end" => Some(LifecycleScenario::SessionEnd),
                 _ => panic!("unknown Windows lifecycle test scenario"),
             }
         }
@@ -1864,6 +1920,53 @@ mod tests {
             // which deliberately includes the production five-second observation.
             std::fs::write(ready, b"ready")?;
             tauri::async_runtime::spawn(async move {
+                if scenario == LifecycleScenario::SessionEnd {
+                    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                        while probe.continuations.load(Ordering::Acquire) == 0 {
+                            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .expect("parent Quit did not reach owned retirement");
+                    assert!(probe.fixture.lock().is_none());
+                    assert!(TcpListener::bind(probe.address.unwrap()).is_err());
+                    on_main_thread(&app, |_| {
+                        use windows::Win32::{
+                            Foundation::{BOOL, HWND, LPARAM, WPARAM},
+                            System::Threading::GetCurrentThreadId,
+                            UI::WindowsAndMessaging::{EnumThreadWindows, GetClassNameW, GetWindowThreadProcessId, PostMessageW, WM_ENDSESSION},
+                        };
+                        unsafe extern "system" fn collect_target(window: HWND, context: LPARAM) -> BOOL {
+                            let mut class = [0; 64];
+                            // SAFETY: enumeration supplied a window and writable buffer.
+                            let length = unsafe { GetClassNameW(window, &mut class) };
+                            if length > 0 && String::from_utf16_lossy(&class[..length as usize]) == "Tao Thread Event Target" {
+                                // SAFETY: the caller retains this Vec for the synchronous enumeration.
+                                unsafe { &mut *(context.0 as *mut Vec<HWND>) }.push(window);
+                            }
+                            BOOL(1)
+                        }
+                        // SAFETY: reading this thread's own identity has no preconditions.
+                        let thread = unsafe { GetCurrentThreadId() };
+                        let mut targets = Vec::<HWND>::new();
+                        // SAFETY: enumerate ONLY this child's current UI thread;
+                        // context remains exclusively borrowed until it returns.
+                        assert!(unsafe { EnumThreadWindows(thread, Some(collect_target), LPARAM((&mut targets as *mut Vec<HWND>) as isize)) }.as_bool());
+                        assert_eq!(targets.len(), 1, "one owned Tao event target required");
+                        let handle = targets[0];
+                        let mut pid = 0;
+                        // SAFETY: selected live window and writable process-id output.
+                        assert_eq!(unsafe { GetWindowThreadProcessId(handle, Some(&mut pid)) }, thread);
+                        assert_eq!(pid, std::process::id());
+                        eprintln!("[lifecycle-test] session end before confirmed retirement; owned event target verified");
+                        // SAFETY: post ONLY to the identity-checked private child
+                        // event target, never broadcast or request OS shutdown.
+                        unsafe { PostMessageW(handle, WM_ENDSESSION, WPARAM(1), LPARAM(0)) }
+                            .unwrap();
+                    })
+                    .await;
+                    return;
+                }
                 let status = native_status(&app).await;
                 assert!(status.fallback_menu, "fallback menu missing: {status:?}");
                 if scenario == LifecycleScenario::TrayUnavailable {
@@ -1928,7 +2031,7 @@ mod tests {
             use kiki_runtime::application::identity::{
                 run_stopped_identity_action, IdentityAction,
             };
-            for scenario in ["incomplete", "failed", "tray"] {
+            for scenario in ["session-end", "incomplete", "failed", "tray"] {
                 let temp = tempfile::tempdir_in(std::env::var_os("APPDATA").unwrap()).unwrap();
                 let root = temp.path().join("Kiki");
                 let paths = kiki_core::paths::AppPaths {
@@ -1988,6 +2091,7 @@ mod tests {
                 let budget = std::time::Duration::from_secs(12);
                 let startup_deadline = std::time::Instant::now() + budget;
                 let mut lifecycle_deadline = None;
+                let mut waiting_quit = None;
                 let status = loop {
                     if let Some(status) = child.try_wait().unwrap() {
                         break Some(status);
@@ -2000,6 +2104,10 @@ mod tests {
                     }
                     if lifecycle_deadline.is_none() && ready.is_file() {
                         lifecycle_deadline = Some(now + budget);
+                        if scenario == "session-end" {
+                            waiting_quit =
+                                Some(crate::integration_cli::quit_wait_for_test(&paths).await);
+                        }
                     }
                     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
                 };
@@ -2021,10 +2129,18 @@ mod tests {
                         "failed status retained custody; test-only process containment follows"
                     }
                     "tray" => "injected tray failure revealed fallback menu/window",
+                    "session-end" => "session end before confirmed retirement",
                     _ => unreachable!(),
                 };
                 assert!(diagnostics.contains(expected), "{scenario}: {diagnostics}");
-                if scenario != "failed" {
+                if scenario == "session-end" {
+                    assert!(!diagnostics.contains("[shutdown] Desktop retirement confirmed"));
+                    let result = waiting_quit.expect("parent exercised waiting Quit");
+                    assert!(
+                        matches!(result, Err((6, ref text)) if text == "Integration exited without confirmed cleanup."),
+                        "{result:?}"
+                    );
+                } else if scenario != "failed" {
                     assert!(
                         diagnostics.contains("[shutdown] Desktop retirement confirmed"),
                         "{scenario}: {diagnostics}"
