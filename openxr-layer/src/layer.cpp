@@ -266,6 +266,11 @@ extern "C" XrResult XRAPI_CALL xrCreateApiLayerInstance(
         resolveWithGipa<PFN_xrCreateInstance>(nextGetInstanceProcAddr, XR_NULL_HANDLE, "xrCreateInstance");
   }
 
+  std::string appName;
+  std::string processName;
+  const bool active = evaluateAppActivation(instanceCreateInfo, &appName, &processName);
+  logMessage("xrCreateApiLayerInstance: App: " + appName + ", Process: " + processName +
+             ", Active: " + (active ? "yes" : "no"));
   logMessage("xrCreateApiLayerInstance: forwarding instance creation");
   const XrResult result = nextCreateApiLayerInstance(instanceCreateInfo, apiLayerInfo, instance);
   if (result != XR_SUCCESS) {
