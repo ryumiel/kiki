@@ -11,6 +11,8 @@ mod endpoint;
 mod endpoint_windows_native;
 #[cfg(windows)]
 pub use endpoint_windows_native::StoppedAdminReservation;
+#[cfg(windows)]
+pub use endpoint_windows_native::{PeerProcess, RetirementObserver, RetirementSignal};
 mod projection;
 #[cfg(any(target_os = "macos", windows))]
 mod server;

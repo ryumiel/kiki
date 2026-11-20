@@ -312,6 +312,17 @@ and tray, using one menu-event handler. Tray creation failure shows the existing
 window with its independent menu. Secure duplicate launch restores that window
 when hidden; it does not allocate another runtime. Incomplete or failed shutdown
 also reveals the existing window while the lifecycle owner retains cleanup.
+
+The [lifecycle CLI](../../../docs/tools/integration-lifecycle-cli.md) delivers
+explicit commands over authenticated local administration. Its command-only
+attachment creates no settings subscription. Waiting retains the verified pipe
+peer process and protected retirement-event handles before Quit. The existing
+cleanup owner alone publishes that event after its successful conjunction; waiting
+success requires known acknowledgement, signal and exact-process zero exit within
+one absolute deadline. Phase observations and `exit_ready` coordinate status and
+exit requests; they are not additional cleanup proofs. Native nonzero return and
+setup failure remain errors. Administration teardown can
+make Status unavailable while the native window retains cleanup failure details.
 See [Windows desktop roles](../../../docs/getting-started.md#windows-desktop-roles)
 for launch and recovery instructions.
 
@@ -319,6 +330,9 @@ Windows child-driver tests inject an administration-retirement fixture into the
 same Quit continuation, after real administration retirement. They verify that a
 hidden window reveals incomplete or failed status, repeated Quit retains one
 continuation and its resource, and confirmed completion permits normal exit.
+The same family posts session-end only to its owned child window while retirement
+is incomplete, verifying that framework zero exit without the signal fails the
+production waiting command path.
 Terminal injected failure ends through explicit test containment, not successful
 product Quit. A separate tray-construction fault checks the actual fallback menu
 and visible window. These test-only scenarios do not qualify real device cleanup

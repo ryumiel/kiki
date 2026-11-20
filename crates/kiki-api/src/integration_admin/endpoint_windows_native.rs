@@ -47,6 +47,12 @@ unsafe extern "system" {
 unsafe extern "system" {
     fn GetCurrentProcess() -> Handle;
     pub(super) fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
+    fn GetExitCodeProcess(process: Handle, code: *mut u32) -> i32;
+    fn CreateEventW(security: Handle, manual: i32, initial: i32, name: *const u16) -> Handle;
+    fn OpenEventW(access: u32, inherit: i32, name: *const u16) -> Handle;
+    fn SetEvent(event: Handle) -> i32;
+    fn SetLastError(error: u32);
+    fn GetLastError() -> u32;
     pub(super) fn CancelIoEx(handle: Handle, overlapped: Handle) -> i32;
     #[cfg(test)]
     pub(super) fn PeekNamedPipe(
@@ -261,6 +267,253 @@ pub(super) fn validate_handle(handle: Handle) -> Result<(), AdminError> {
     Ok(())
 }
 pub(super) fn peer(handle: Handle, server: bool) -> Result<(), AdminError> {
+    peer_process(handle, server).map(|_| ())
+}
+
+fn retirement_event_name(target: &str, instance: &str) -> Result<String, AdminError> {
+    if target.is_empty()
+        || target.len() > 128
+        || target.chars().any(|ch| matches!(ch, '\\' | '\0'))
+        || !uuid::Uuid::parse_str(instance).is_ok_and(|id| id.to_string() == instance)
+    {
+        return Err(AdminError::Security);
+    }
+    let name = format!(r"Local\kiki-retired-{target}-{instance}");
+    if name.encode_utf16().count() > 240 {
+        return Err(AdminError::Security);
+    }
+    Ok(name)
+}
+
+/// The existing cleanup owner retains this capability after listener retirement.
+#[derive(Clone)]
+pub struct RetirementSignal {
+    event: std::sync::Arc<OwnedHandle>,
+    name: String,
+}
+impl RetirementSignal {
+    pub(super) fn create(target: &str, instance: &str) -> Result<Self, AdminError> {
+        let name = retirement_event_name(target, instance)?;
+        let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+        let sd = descriptor()?;
+        let mut attributes = SecurityAttributes {
+            length: std::mem::size_of::<SecurityAttributes>() as u32,
+            descriptor: sd.0,
+            inherit: 0,
+        };
+        // SAFETY: name/descriptor/attributes are live; request one nonsignaled,
+        // manual-reset, noninheritable event with the protected current-SID DACL.
+        let (raw, error) = unsafe {
+            SetLastError(0);
+            let raw = CreateEventW(
+                (&mut attributes as *mut SecurityAttributes).cast(),
+                1,
+                0,
+                wide.as_ptr(),
+            );
+            (raw, GetLastError())
+        };
+        if raw.is_null() {
+            return Err(AdminError::Security);
+        }
+        // SAFETY: a nonnull result transfers one owned handle, including when an
+        // existing object was opened. The latter must be closed, never reused.
+        let event = unsafe { OwnedHandle::from_raw_handle(raw) };
+        if error == 183 {
+            return Err(AdminError::Security);
+        }
+        validate_handle(event.as_raw_handle())?;
+        Ok(Self {
+            event: std::sync::Arc::new(event),
+            name,
+        })
+    }
+
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Publish only after the existing product owner confirms all owned cleanup.
+    pub fn publish(&self) -> Result<(), AdminError> {
+        // SAFETY: the writer retains the event's creation handle and modify right.
+        if unsafe { SetEvent(self.event.as_raw_handle()) } == 0 {
+            return Err(AdminError::Unavailable);
+        }
+        Ok(())
+    }
+}
+
+/// Passive read-only custody of this authenticated incarnation's cleanup proof.
+pub struct RetirementObserver(OwnedHandle);
+impl RetirementObserver {
+    pub(super) fn open(target: &str, instance: &str, name: &str) -> Result<Self, AdminError> {
+        if retirement_event_name(target, instance)? != name {
+            return Err(AdminError::Security);
+        }
+        let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+        // SAFETY: terminated name; request only READ_CONTROL|SYNCHRONIZE and no inheritance.
+        let raw = unsafe { OpenEventW(0x0002_0000 | 0x0010_0000, 0, wide.as_ptr()) };
+        if raw.is_null() {
+            return Err(AdminError::Security);
+        }
+        // SAFETY: OpenEventW returned one owned handle.
+        let event = unsafe { OwnedHandle::from_raw_handle(raw) };
+        validate_handle(event.as_raw_handle())?;
+        Ok(Self(event))
+    }
+
+    pub fn is_signaled(&self) -> Result<bool, AdminError> {
+        // SAFETY: this observer retains the event with SYNCHRONIZE access.
+        match unsafe { WaitForSingleObject(self.0.as_raw_handle(), 0) } {
+            0 => Ok(true),
+            258 => Ok(false),
+            _ => Err(AdminError::Unavailable),
+        }
+    }
+
+    /// One absolute caller-owned deadline; endpoint loss never replaces either handle.
+    pub async fn wait_for_exit(
+        &self,
+        process: &PeerProcess,
+        deadline: tokio::time::Instant,
+    ) -> Result<Option<(u32, bool)>, AdminError> {
+        loop {
+            if tokio::time::Instant::now() >= deadline {
+                return Ok(None);
+            }
+            if let Some(code) = process.exit_status()? {
+                // Read the signal AFTER process exit, not an earlier racing snapshot.
+                let confirmed = code == 0 && self.is_signaled()?;
+                return Ok((tokio::time::Instant::now() < deadline).then_some((code, confirmed)));
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            tokio::time::sleep(remaining.min(std::time::Duration::from_millis(25))).await;
+        }
+    }
+}
+
+/// Passive custody of the exact process verified for a connected local pipe.
+#[derive(Clone)]
+pub struct PeerProcess {
+    process: std::sync::Arc<OwnedHandle>,
+    pid: u32,
+}
+
+impl PeerProcess {
+    pub fn id(&self) -> u32 {
+        self.pid
+    }
+
+    /// A missing status is still running, never evidence of successful cleanup.
+    pub fn exit_status(&self) -> Result<Option<u32>, AdminError> {
+        // SAFETY: this observer retains the verified process handle.
+        match unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) } {
+            258 => Ok(None),
+            0 => {
+                let mut code = 0;
+                // SAFETY: the process handle and writable output remain live.
+                if unsafe { GetExitCodeProcess(self.process.as_raw_handle(), &mut code) } == 0 {
+                    return Err(AdminError::Unavailable);
+                }
+                Ok(Some(code))
+            }
+            _ => Err(AdminError::Unavailable),
+        }
+    }
+}
+
+#[cfg(test)]
+mod retirement_tests {
+    use super::*;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetHandleInformation(handle: Handle, flags: *mut u32) -> i32;
+    }
+
+    #[test]
+    fn fresh_readonly_observer_retains_exact_manual_reset_signal() {
+        let instance = uuid::Uuid::new_v4().to_string();
+        let writer = RetirementSignal::create("target", &instance).unwrap();
+        let observer = RetirementObserver::open("target", &instance, writer.name()).unwrap();
+        assert!(!observer.is_signaled().unwrap());
+        assert!(RetirementObserver::open("other", &instance, writer.name()).is_err());
+        let next = uuid::Uuid::new_v4().to_string();
+        assert!(RetirementObserver::open("target", &next, writer.name()).is_err());
+        for handle in [writer.event.as_raw_handle(), observer.0.as_raw_handle()] {
+            let mut flags = 0;
+            // SAFETY: both handles are retained and flags is writable.
+            assert_ne!(unsafe { GetHandleInformation(handle, &mut flags) }, 0);
+            assert_eq!(flags & 1, 0, "native handles must not be inheritable");
+        }
+        // SAFETY: a live observer is deliberately missing EVENT_MODIFY_STATE.
+        assert_eq!(unsafe { SetEvent(observer.0.as_raw_handle()) }, 0);
+        writer.publish().unwrap();
+        assert!(observer.is_signaled().unwrap());
+        assert!(RetirementSignal::create("target", &instance).is_err());
+        assert!(
+            observer.is_signaled().unwrap(),
+            "collision must not reset proof"
+        );
+        drop(writer);
+        assert!(observer.is_signaled().unwrap());
+        assert!(RetirementSignal::create("target", &instance).is_err());
+        let replacement = RetirementSignal::create("target", &next).unwrap();
+        let replacement_observer =
+            RetirementObserver::open("target", &next, replacement.name()).unwrap();
+        assert!(!replacement_observer.is_signaled().unwrap());
+        assert!(observer.is_signaled().unwrap());
+    }
+
+    #[test]
+    fn rejects_foreign_acl_and_unsafe_or_unbound_names() {
+        for (target, instance) in [
+            ("bad\\target", uuid::Uuid::new_v4().to_string()),
+            ("target", "not-a-uuid".into()),
+        ] {
+            assert!(RetirementSignal::create(target, &instance).is_err());
+        }
+        let instance = uuid::Uuid::new_v4().to_string();
+        let name = retirement_event_name("target", &instance).unwrap();
+        let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+        let sddl: Vec<u16> = "D:P(A;;GA;;;WD)".encode_utf16().chain(Some(0)).collect();
+        let mut sd = Local(ptr::null_mut());
+        // SAFETY: valid terminated SDDL and writable LocalAlloc output. This
+        // private test object deliberately grants Everyone access for rejection.
+        assert_ne!(
+            unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    sddl.as_ptr(),
+                    1,
+                    &mut sd.0,
+                    ptr::null_mut(),
+                )
+            },
+            0
+        );
+        let mut attributes = SecurityAttributes {
+            length: std::mem::size_of::<SecurityAttributes>() as u32,
+            descriptor: sd.0,
+            inherit: 0,
+        };
+        // SAFETY: the descriptor, attributes and private name remain live.
+        let raw = unsafe {
+            CreateEventW(
+                (&mut attributes as *mut SecurityAttributes).cast(),
+                1,
+                0,
+                wide.as_ptr(),
+            )
+        };
+        assert!(!raw.is_null());
+        // SAFETY: creation transferred one owned handle.
+        let _foreign = unsafe { OwnedHandle::from_raw_handle(raw) };
+        assert!(RetirementObserver::open("target", &instance, &name).is_err());
+        assert!(RetirementObserver::open("target", &instance, "Global\\unrelated").is_err());
+    }
+}
+
+pub(super) fn peer_process(handle: Handle, server: bool) -> Result<PeerProcess, AdminError> {
     let mut pid = 0;
     // SAFETY: handle is a connected pipe and pid is a writable output.
     if unsafe {
@@ -306,7 +559,10 @@ pub(super) fn peer(handle: Handle, server: bool) -> Result<(), AdminError> {
     {
         return Err(AdminError::Security);
     }
-    Ok(())
+    Ok(PeerProcess {
+        process: std::sync::Arc::new(process),
+        pid,
+    })
 }
 
 use kiki_core::configuration_storage::{ExclusiveConfigurationRoot, IdentityRoot, RootFingerprint};
@@ -664,7 +920,7 @@ mod reservation_tests {
         assert_ne!(raw as isize, -1);
         // SAFETY: CreateFileW returned an owned client handle.
         let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
-        let hello = serde_json::json!({"type":"hello","request_id":"h","protocol":"integration-admin","version":2,"role":"frontend","target_id":"dummy-target","credential":"dummy-credential"});
+        let hello = serde_json::json!({"type":"hello","request_id":"h","protocol":"integration-admin","version":3,"role":"frontend","target_id":"dummy-target","credential":"dummy-credential"});
         super::super::wire::validate(&hello, true).unwrap();
         let frame = format!("{}\n", hello);
         assert!(frame.len() <= super::super::Limits::default().max_frame_bytes_including_lf);

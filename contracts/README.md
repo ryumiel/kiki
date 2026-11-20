@@ -54,6 +54,13 @@ both surfaces and their dependencies into `desktop/src/contracts/`. The
 [administration guide](../docs/ipc/integration-admin.md#temporary-resources-and-lifecycle)
 describes session admission and retirement.
 
+The Windows Integration CLI's format-1 JSON output is code-originated:
+`StatusOutput` in
+[`integration_cli.rs`](../crates/kiki-desktop/src/integration_cli.rs) owns its field
+names. It is a script stdout result, separate from administration wire envelopes,
+with no generated Tauri/TypeScript mirror. Its invocation and value meanings are
+documented in the [CLI guide](../docs/tools/integration-lifecycle-cli.md).
+
 ### Consumer-facing data contracts
 
 [`frontend-activation.schema.json`](frontend-activation.schema.json) owns the
@@ -64,8 +71,9 @@ custody, authentication and deadlines with local peers. See
 [Frontend activation](../docs/specs/application-roles-and-lifecycle.md#app-01--explicit-roles-and-activation).
 
 [`integration-admin.schema.json`](integration-admin.schema.json) owns the
-administration v2 wire envelopes for matched Integration and Frontend peers,
-including the scoped settings lease and discovery routes.
+administration v3 wire envelopes for matched Integration and Frontend peers,
+  including scoped settings leases, Windows lifecycle commands/status, and the
+  authenticated per-instance retirement-event metadata.
 [`integration-admin-profile.json`](integration-admin-profile.json) owns the
 protocol version, transport selection, and finite operational budgets. The
 macOS and Windows products use their private local endpoints. Existing domain owners validate

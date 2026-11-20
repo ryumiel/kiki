@@ -72,6 +72,18 @@ impl IdentityRoot {
         Ok(NativeIdentityRoot::open(root)?.map(|root| Self(std::sync::Arc::new(root))))
     }
 
+    /// Brief read-only discovery exclusion. Never creates a root or lock file.
+    #[cfg(windows)]
+    pub fn probe_existing_writer(
+        &self,
+    ) -> Result<Option<ExclusiveConfigurationRoot>, StorageError> {
+        let Some(mut writer) = self.0.probe_existing_writer()? else {
+            return Ok(None);
+        };
+        writer.identity_root = Some(Self(self.0.clone()));
+        Ok(Some(writer))
+    }
+
     /// Safely prepare the root and acquire its existing configuration writer lock.
     pub fn acquire(root: &Path) -> Result<(Self, ExclusiveConfigurationRoot), StorageError> {
         let root = std::sync::Arc::new(NativeIdentityRoot::ensure_present(root)?);

@@ -124,19 +124,36 @@ pub(crate) fn is_mutation(op: &str) -> bool {
             | "settings_choices"
             | "lease_read"
             | "credential_status"
+            | "lifecycle_status"
     )
 }
 /// Owner's domain result; the transport supplies correlation and attachment identity.
 pub struct DomainReply {
     pub kind: String,
     pub payload: serde_json::Map<String, Value>,
+    pub(crate) continuation: Option<ReplyContinuation>,
+}
+/// Owned admission survives failed writes and attachment cancellation. The
+/// transport keeps this through its bounded reply attempt, then releases it.
+pub(crate) struct ReplyContinuation(Option<Box<dyn FnOnce() + Send>>);
+impl Drop for ReplyContinuation {
+    fn drop(&mut self) {
+        if let Some(continue_owned) = self.0.take() {
+            continue_owned();
+        }
+    }
 }
 impl DomainReply {
     pub fn new(kind: &str, payload: serde_json::Map<String, Value>) -> Self {
         Self {
             kind: kind.into(),
             payload,
+            continuation: None,
         }
+    }
+    pub fn after_delivery(mut self, continue_owned: impl FnOnce() + Send + 'static) -> Self {
+        self.continuation = Some(ReplyContinuation(Some(Box::new(continue_owned))));
+        self
     }
 }
 #[cfg(any(test, target_os = "macos", windows))]
@@ -261,10 +278,51 @@ impl Drop for Reader {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lifecycle_status_is_read_only_and_rejects_private_or_unknown_fields() {
+        let request = serde_json::json!({"type":"lifecycle_status","request_id":"r",
+            "target_id":"t","instance_id":"i","connection_id":"c"});
+        assert!(super::validate(&request, true).is_ok());
+        assert!(!super::is_mutation("lifecycle_status"));
+        let mut reply = request.clone();
+        reply["type"] = serde_json::json!("lifecycle_status_reply");
+        for (key, value) in [
+            ("process_id", serde_json::json!(42)),
+            ("runtime_instance_id", serde_json::Value::Null),
+            ("runtime_state", serde_json::json!("starting")),
+            ("presentation_state", serde_json::json!("hidden")),
+            ("retirement_state", serde_json::json!("not_requested")),
+        ] {
+            reply[key] = value;
+        }
+        assert!(super::validate(&reply, false).is_ok());
+        reply["credential"] = serde_json::json!("must-not-appear");
+        assert!(super::validate(&reply, false).is_err());
+        reply.as_object_mut().unwrap().remove("credential");
+        reply["runtime_state"] = serde_json::json!("probably_ready");
+        assert!(super::validate(&reply, false).is_err());
+    }
+
+    #[test]
+    fn admitted_continuation_survives_dropped_reply_exactly_once() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        let completed = Arc::new(AtomicUsize::new(0));
+        let target = completed.clone();
+        let reply =
+            super::DomainReply::new("ack", serde_json::Map::new()).after_delivery(move || {
+                target.fetch_add(1, Ordering::SeqCst);
+            });
+        assert_eq!(completed.load(Ordering::SeqCst), 0);
+        drop(reply);
+        assert_eq!(completed.load(Ordering::SeqCst), 1);
+    }
     use super::*;
     #[tokio::test]
     async fn bounded_framing_preserves_fragmented_messages_and_rejects_wrong_direction() {
-        let value = json!({"type":"hello","request_id":"r","protocol":"integration-admin","version":2,"role":"frontend","target_id":"target","credential":"credential"});
+        let value = json!({"type":"hello","request_id":"r","protocol":"integration-admin","version":3,"role":"frontend","target_id":"target","credential":"credential"});
         assert!(Request::new(value.clone()).is_ok());
         assert!(validate(&value, false).is_err());
         let mut wrong = value.clone();
@@ -305,12 +363,13 @@ mod tests {
             "type": "hello_reply",
             "request_id": "r",
             "protocol": "integration-admin",
-            "version": 2,
+            "version": 3,
             "target_id": "target",
             "instance_id": "instance",
             "connection_id": "connection",
             "runtime_instance_id": null,
             "runtime_ready": false,
+            "retirement_event": null,
             "capabilities": []
         });
         assert!(validate(&reply, false).is_ok());

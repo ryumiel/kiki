@@ -307,6 +307,8 @@ impl<'a> EndpointAcquisition<'a> {
 }
 
 pub(super) struct Administration {
+    #[cfg(windows)]
+    retirement_signal: kiki_api::integration_admin::RetirementSignal,
     owner: Arc<ProductOwner>,
     shutdown: watch::Sender<bool>,
     retirement: watch::Receiver<Option<bool>>,
@@ -328,6 +330,8 @@ impl Administration {
             return Err(AdminError::Security);
         };
         let owner = Arc::new(ProductOwner {
+            #[cfg(windows)]
+            lifecycle: Mutex::new(None),
             configuration,
             settings,
             show: Box::new(show),
@@ -389,6 +393,8 @@ impl Administration {
             projections.clone(),
         )?
         .bind()?;
+        #[cfg(windows)]
+        let retirement_signal = bound.retirement_signal();
         log::info!("[administration] protected listener bound");
         let (shutdown, stop) = watch::channel(false);
         let (result, retirement) = watch::channel(None);
@@ -451,6 +457,8 @@ impl Administration {
             result.send_replace(Some(served.is_ok() && forwarded.is_ok()));
         });
         Ok(Self {
+            #[cfg(windows)]
+            retirement_signal,
             owner,
             shutdown,
             retirement,
@@ -476,6 +484,19 @@ impl Administration {
 
     pub(super) fn allows_settings(&self) -> bool {
         !self.owner.retiring.load(Ordering::Acquire)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn set_lifecycle_dispatcher(&self, dispatch: super::LifecycleDispatcher) {
+        *self.owner.lifecycle.lock() = Some(dispatch);
+    }
+
+    #[cfg(windows)]
+    pub(super) fn publish_retirement(&self) -> Result<(), AdminError> {
+        if *self.retirement.borrow() != Some(true) {
+            return Err(AdminError::Unavailable);
+        }
+        self.retirement_signal.publish()
     }
 
     #[cfg(windows)]
@@ -546,6 +567,8 @@ fn publish(
 }
 
 struct ProductOwner {
+    #[cfg(windows)]
+    lifecycle: Mutex<Option<super::LifecycleDispatcher>>,
     configuration: Arc<ConfigurationOwner>,
     settings: Arc<SettingsSessionOwner>,
     show: Box<dyn Fn() -> BoxFuture<'static, bool> + Send + Sync>,
@@ -555,7 +578,7 @@ struct ProductOwner {
 
 impl AdminOwner for ProductOwner {
     fn capabilities(&self) -> Vec<String> {
-        [
+        let capabilities = [
             "show",
             "history",
             "settings_read",
@@ -571,7 +594,13 @@ impl AdminOwner for ProductOwner {
         ]
         .into_iter()
         .map(str::to_owned)
-        .collect()
+        .collect::<Vec<_>>();
+        #[cfg(windows)]
+        let capabilities = capabilities
+            .into_iter()
+            .chain(["hide", "quit", "lifecycle_status"].map(str::to_owned))
+            .collect();
+        capabilities
     }
 
     fn runtime(&self) -> (Option<String>, bool) {
@@ -666,6 +695,60 @@ impl AdminOwner for ProductOwner {
 
     fn handle(&self, request: Request) -> BoxFuture<'_, Result<DomainReply, AdminError>> {
         Box::pin(async move {
+            #[cfg(windows)]
+            if matches!(request.operation(), "hide" | "quit" | "lifecycle_status") {
+                use super::LifecycleControl;
+                let operation = request.operation();
+                if operation == "hide" && self.retiring.load(Ordering::Acquire) {
+                    return Err(AdminError::Rejected("shutting_down".into()));
+                }
+                let dispatch = self.lifecycle.lock().clone();
+                if operation == "quit" {
+                    let dispatch = dispatch.ok_or(AdminError::Unavailable)?;
+                    // An initializing GUI without an exit dispatcher cannot admit Quit.
+                    dispatch(LifecycleControl::Status).await?;
+                    // Fence now, but let the transport attempt its acknowledgement
+                    // before the existing GUI exit continuation closes the endpoint.
+                    self.fence();
+                    return Ok(reply("ack", json!({"operation":"quit"})).after_delivery(
+                        move || {
+                            tokio::spawn(async move {
+                                if let Err(error) = dispatch(LifecycleControl::Quit).await {
+                                    log::error!("Integration Quit dispatch unavailable: {error}");
+                                }
+                            });
+                        },
+                    ));
+                }
+                let state = match dispatch {
+                    Some(dispatch) => {
+                        dispatch(match operation {
+                            "hide" => LifecycleControl::Hide,
+                            _ => LifecycleControl::Status,
+                        })
+                        .await?
+                    }
+                    None if operation == "lifecycle_status" => json!({
+                        "presentation_state":"initializing", "retirement_state":"not_requested"
+                    }),
+                    None => return Err(AdminError::Unavailable),
+                };
+                if operation == "lifecycle_status" {
+                    let application = self.application.lock().upgrade();
+                    let (runtime, phase) = application
+                        .as_ref()
+                        .map_or((None, "not_started"), |app| app.lifecycle_snapshot());
+                    return Ok(reply(
+                        "lifecycle_status_reply",
+                        json!({
+                            "process_id": std::process::id(), "runtime_instance_id":runtime,
+                            "runtime_state":phase, "presentation_state":state["presentation_state"],
+                            "retirement_state":state["retirement_state"]
+                        }),
+                    ));
+                }
+                return Ok(reply("ack", json!({"operation":operation})));
+            }
             if self.retiring.load(Ordering::Acquire) {
                 return Err(AdminError::Rejected("shutting_down".into()));
             }

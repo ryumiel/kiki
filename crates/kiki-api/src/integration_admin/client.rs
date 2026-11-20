@@ -44,6 +44,8 @@ struct PendingRequest {
 }
 #[derive(Clone)]
 pub struct AdminClient {
+    #[cfg(windows)]
+    peer_process: super::PeerProcess,
     commands: mpsc::Sender<Command>,
     observation: watch::Receiver<Observation>,
     budget: Arc<tokio::sync::Semaphore>,
@@ -59,13 +61,39 @@ impl AdminClient {
         credential: &Credential,
         domains: Vec<String>,
     ) -> Result<Self, AdminError> {
+        Self::connect_inner(endpoint, target, credential, domains, true).await
+    }
+    /// Authenticated one-shot commands without subscription/settings admission.
+    #[cfg(windows)]
+    pub async fn connect_commands(
+        endpoint: &Endpoint,
+        target: &str,
+        credential: &Credential,
+    ) -> Result<Self, AdminError> {
+        Self::connect_inner(endpoint, target, credential, vec![], false).await
+    }
+    async fn connect_inner(
+        endpoint: &Endpoint,
+        target: &str,
+        credential: &Credential,
+        domains: Vec<String>,
+        observing: bool,
+    ) -> Result<Self, AdminError> {
         let limits = Limits::default();
-        let stream = tokio::time::timeout(
+        #[cfg(target_os = "macos")]
+        let connecting = endpoint.connect();
+        #[cfg(windows)]
+        let connecting = endpoint.connect_observed();
+        let connected = tokio::time::timeout(
             Duration::from_millis(limits.attachment_timeout_ms),
-            endpoint.connect(),
+            connecting,
         )
         .await
         .map_err(|_| AdminError::Timeout)??;
+        #[cfg(windows)]
+        let (stream, peer_process) = connected;
+        #[cfg(target_os = "macos")]
+        let stream = connected;
         #[cfg(all(windows, test))]
         let native_handle = {
             use std::os::windows::io::AsRawHandle;
@@ -76,7 +104,7 @@ impl AdminClient {
         #[cfg(windows)]
         let (reader, mut writer) = tokio::io::split(stream);
         let mut reader = BufReader::new(reader);
-        write_frame(&mut writer,&json!({"type":"hello","request_id":"hello","protocol":"integration-admin","version":2,"role":"frontend","target_id":target,"credential":credential.value()}),&limits,true).await?;
+        write_frame(&mut writer,&json!({"type":"hello","request_id":"hello","protocol":"integration-admin","version":3,"role":"frontend","target_id":target,"credential":credential.value()}),&limits,true).await?;
         let hello = tokio::time::timeout(
             Duration::from_millis(limits.attachment_timeout_ms),
             read_frame(&mut reader, &limits, false),
@@ -127,6 +155,8 @@ impl AdminClient {
         let (close_requested, close) = watch::channel(false);
         let (finished, close_result) = watch::channel(None);
         let client = Self {
+            #[cfg(windows)]
+            peer_process,
             commands,
             observation,
             attachment: hello,
@@ -136,6 +166,7 @@ impl AdminClient {
             budget: Arc::new(tokio::sync::Semaphore::new(limits.max_queued_bytes)),
         };
         let mut coordinator = Coordinator {
+            observing,
             identity,
             domains,
             observation: state,
@@ -185,6 +216,24 @@ impl AdminClient {
     /// Schema-admitted hello reply: readiness/capabilities at attachment, not a live runtime guarantee.
     pub fn attachment(&self) -> &Value {
         &self.attachment
+    }
+    #[cfg(windows)]
+    pub fn peer_process(&self) -> super::PeerProcess {
+        self.peer_process.clone()
+    }
+    /// Admit a passive cleanup observer before submitting a waiting Quit.
+    #[cfg(windows)]
+    pub fn retirement_observer(&self) -> Result<super::RetirementObserver, AdminError> {
+        let text = |key: &str| {
+            self.attachment[key]
+                .as_str()
+                .ok_or(AdminError::InvalidFrame)
+        };
+        super::RetirementObserver::open(
+            text("target_id")?,
+            text("instance_id")?,
+            text("retirement_event")?,
+        )
     }
     pub fn observation(&self) -> watch::Receiver<Observation> {
         self.observation.clone()
@@ -258,6 +307,7 @@ impl AdminClient {
     }
 }
 struct Coordinator {
+    observing: bool,
     identity: Identity,
     domains: Vec<String>,
     observation: watch::Sender<Observation>,
@@ -290,17 +340,22 @@ impl Coordinator {
         reader: &mut Reader,
         writer: &mut W,
     ) -> Result<(), AdminError> {
-        write_frame(
-            writer,
-            &self.envelope(
-                "subscribe",
-                "subscribe",
-                json!({"subscription_id":self.identity.subscription_id}),
-            ),
-            &self.limits,
-            true,
-        )
-        .await?;
+        if self.observing {
+            write_frame(
+                writer,
+                &self.envelope(
+                    "subscribe",
+                    "subscribe",
+                    json!({"subscription_id":self.identity.subscription_id}),
+                ),
+                &self.limits,
+                true,
+            )
+            .await?;
+        } else {
+            self.subscription_ready = true;
+            self.ready.send_replace(Some(self.identity.clone()));
+        }
         let subscription_deadline = Instant::now() + self.limits.request_timeout();
         let mut tick = tokio::time::interval(Duration::from_millis(25));
         loop {
@@ -547,6 +602,9 @@ impl Coordinator {
         reader: &mut Reader,
         writer: &mut W,
     ) -> bool {
+        if !self.observing {
+            return true;
+        }
         let id = uuid::Uuid::new_v4().to_string();
         let request = self.envelope(
             "unsubscribe",
@@ -639,6 +697,25 @@ fn expected_reply(op: &str, reply: &str) -> bool {
             | ("lease_read", "lease_status_reply")
             | ("lease_acquire" | "lease_renew", "lease_reply")
             | ("lease_release", "lease_release_ack")
-            | ("show" | "quit", "ack")
+            | ("show" | "hide" | "quit", "ack")
+            | ("lifecycle_status", "lifecycle_status_reply")
     )
+}
+
+#[cfg(test)]
+mod lifecycle_reply_tests {
+    #[test]
+    fn lifecycle_replies_require_the_requested_semantics() {
+        assert!(super::expected_reply("hide", "ack"));
+        assert!(super::expected_reply("quit", "ack"));
+        assert!(super::expected_reply(
+            "lifecycle_status",
+            "lifecycle_status_reply"
+        ));
+        assert!(!super::expected_reply("lifecycle_status", "ack"));
+        assert!(!super::expected_reply(
+            "lifecycle_status",
+            "operation_admitted"
+        ));
+    }
 }

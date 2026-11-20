@@ -693,8 +693,9 @@ mod tests {
                 serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
             let response = json!({
                 "type": "hello_reply", "request_id": hello["request_id"],
-                "protocol": "integration-admin", "version": 2, "target_id": "target",
+                "protocol": "integration-admin", "version": 3, "target_id": "target",
                 "instance_id": "instance", "connection_id": "connection",
+                "retirement_event": null,
                 "runtime_instance_id": null, "runtime_ready": false,
                 "capabilities": ["subscribe", "unsubscribe"]
             });
