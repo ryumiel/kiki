@@ -453,7 +453,7 @@ mod macos {
             ("target_id", json!("wrong"), "target_mismatch"),
             ("version", json!(1), "version_mismatch"),
         ] {
-            let mut hello = json!({"type":"hello","request_id":"test","protocol":"integration-admin","version":2,"role":"frontend","target_id":"test-target","credential":"independent-integration-test-credential"});
+            let mut hello = json!({"type":"hello","request_id":"test","protocol":"integration-admin","version":3,"role":"frontend","target_id":"test-target","credential":"independent-integration-test-credential"});
             hello[field] = value;
             assert_eq!(raw_reply(&peer, hello).await["code"], code);
         }

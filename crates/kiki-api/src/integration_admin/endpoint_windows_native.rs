@@ -47,6 +47,7 @@ unsafe extern "system" {
 unsafe extern "system" {
     fn GetCurrentProcess() -> Handle;
     pub(super) fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
+    fn GetExitCodeProcess(process: Handle, code: *mut u32) -> i32;
     pub(super) fn CancelIoEx(handle: Handle, overlapped: Handle) -> i32;
     #[cfg(test)]
     pub(super) fn PeekNamedPipe(
@@ -261,6 +262,57 @@ pub(super) fn validate_handle(handle: Handle) -> Result<(), AdminError> {
     Ok(())
 }
 pub(super) fn peer(handle: Handle, server: bool) -> Result<(), AdminError> {
+    peer_process(handle, server).map(|_| ())
+}
+
+/// Passive custody of the exact process verified for a connected local pipe.
+#[derive(Clone)]
+pub struct PeerProcess {
+    process: std::sync::Arc<OwnedHandle>,
+    pid: u32,
+}
+
+impl PeerProcess {
+    pub fn id(&self) -> u32 {
+        self.pid
+    }
+
+    /// A missing status is still running, never evidence of successful cleanup.
+    pub fn exit_status(&self) -> Result<Option<u32>, AdminError> {
+        // SAFETY: this observer retains the verified process handle.
+        match unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) } {
+            258 => Ok(None),
+            0 => {
+                let mut code = 0;
+                // SAFETY: the process handle and writable output remain live.
+                if unsafe { GetExitCodeProcess(self.process.as_raw_handle(), &mut code) } == 0 {
+                    return Err(AdminError::Unavailable);
+                }
+                Ok(Some(code))
+            }
+            _ => Err(AdminError::Unavailable),
+        }
+    }
+
+    pub async fn wait(&self, bound: std::time::Duration) -> Result<Option<u32>, AdminError> {
+        let deadline = tokio::time::Instant::now() + bound;
+        loop {
+            if tokio::time::Instant::now() >= deadline {
+                return Ok(None);
+            }
+            if let Some(code) = self.exit_status()? {
+                return Ok(Some(code));
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Ok(None);
+            }
+            tokio::time::sleep(remaining.min(std::time::Duration::from_millis(25))).await;
+        }
+    }
+}
+
+pub(super) fn peer_process(handle: Handle, server: bool) -> Result<PeerProcess, AdminError> {
     let mut pid = 0;
     // SAFETY: handle is a connected pipe and pid is a writable output.
     if unsafe {
@@ -306,7 +358,10 @@ pub(super) fn peer(handle: Handle, server: bool) -> Result<(), AdminError> {
     {
         return Err(AdminError::Security);
     }
-    Ok(())
+    Ok(PeerProcess {
+        process: std::sync::Arc::new(process),
+        pid,
+    })
 }
 
 use kiki_core::configuration_storage::{ExclusiveConfigurationRoot, IdentityRoot, RootFingerprint};
@@ -664,7 +719,7 @@ mod reservation_tests {
         assert_ne!(raw as isize, -1);
         // SAFETY: CreateFileW returned an owned client handle.
         let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
-        let hello = serde_json::json!({"type":"hello","request_id":"h","protocol":"integration-admin","version":2,"role":"frontend","target_id":"dummy-target","credential":"dummy-credential"});
+        let hello = serde_json::json!({"type":"hello","request_id":"h","protocol":"integration-admin","version":3,"role":"frontend","target_id":"dummy-target","credential":"dummy-credential"});
         super::super::wire::validate(&hello, true).unwrap();
         let frame = format!("{}\n", hello);
         assert!(frame.len() <= super::super::Limits::default().max_frame_bytes_including_lf);

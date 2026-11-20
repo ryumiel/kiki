@@ -18,6 +18,8 @@ mod env_config;
 mod error;
 mod events;
 mod frontend_preferences;
+#[cfg(windows)]
+mod integration_cli;
 #[cfg(target_os = "macos")]
 mod macos_quit;
 #[cfg(any(target_os = "macos", test))]
@@ -818,6 +820,10 @@ fn show_startup_error_if_unattended(error: &(dyn std::error::Error + 'static)) {
 }
 
 fn main() -> std::process::ExitCode {
+    #[cfg(windows)]
+    if let Some(code) = integration_cli::run_if_requested() {
+        return std::process::ExitCode::from(code);
+    }
     match run_product() {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
@@ -914,6 +920,10 @@ fn run_product_with_runtime(
     };
     let paths = kiki_core::paths::AppPaths::resolve()?;
     let (show, show_receiver) = tokio::sync::watch::channel(None::<tauri::AppHandle>);
+    #[cfg(windows)]
+    let exit_observation = Arc::new(integration_cli::ExitObservation::default());
+    #[cfg(windows)]
+    let controls = integration_cli::dispatcher(show_receiver.clone(), exit_observation.clone());
     let integration = if role == ApplicationRole::Integration {
         let show_request = move || -> futures_util::future::BoxFuture<'static, bool> {
             let mut receiver = show_receiver.clone();
@@ -927,7 +937,12 @@ fn run_product_with_runtime(
                 if app
                     .run_on_main_thread(move || {
                         if !reply.is_closed() {
-                            let _ = reply.send(commands::process::show_main_window(&target));
+                            let shown = commands::process::show_main_window(&target)
+                                && target
+                                    .get_webview_window("main")
+                                    .and_then(|window| window.is_visible().ok())
+                                    == Some(true);
+                            let _ = reply.send(shown);
                         }
                     })
                     .is_err()
@@ -940,7 +955,11 @@ fn run_product_with_runtime(
         let admission = runtime.block_on(admit_product_integration(&paths, show_request));
         match admission? {
             IntegrationAdmission::ActivatedExisting => return Ok(()),
-            IntegrationAdmission::Primary(host) => Some(Arc::new(host)),
+            IntegrationAdmission::Primary(host) => {
+                #[cfg(windows)]
+                host.set_lifecycle_dispatcher(controls);
+                Some(Arc::new(host))
+            }
         }
     } else {
         None
@@ -1411,6 +1430,8 @@ fn run_product_with_runtime(
 
     let shutdown_started = Arc::new(AtomicBool::new(false));
     let exit_ready = Arc::new(AtomicBool::new(false));
+    #[cfg(windows)]
+    let exit_proof = exit_observation.clone();
     let callback = move |app_handle: &tauri::AppHandle, event| {
         if matches!(event, RunEvent::Exit) && !shutdown_started.swap(true, Ordering::AcqRel) {
             close_rio_client(app_handle);
@@ -1541,15 +1562,21 @@ fn run_product_with_runtime(
                 let host = integration.clone().expect("admitted Integration");
                 let app = app_handle.clone();
                 let exit_ready = exit_ready.clone();
+                let observation = exit_observation.clone();
+                observation.phase(1);
                 tauri::async_runtime::spawn(async move {
                     if matches!(
                         tokio::time::timeout(std::time::Duration::from_secs(5), host.retire())
                             .await,
                         Ok(true)
                     ) {
+                        if !startup_failed {
+                            observation.confirm();
+                        }
                         exit_ready.store(true, Ordering::Release);
                         app.exit(code.unwrap_or(1));
                     } else {
+                        observation.phase(3);
                         log::error!("[shutdown] Integration startup rollback unconfirmed; retaining custody");
                         std::mem::forget(host);
                         exit_ready.store(true, Ordering::Release);
@@ -1575,6 +1602,10 @@ fn run_product_with_runtime(
         let app = app_handle.clone();
         let exit_ready = exit_ready.clone();
         let integration = integration.clone().expect("admitted Integration");
+        #[cfg(windows)]
+        let observation = exit_observation.clone();
+        #[cfg(windows)]
+        observation.phase(1);
         #[cfg(windows)]
         if startup_failed {
             std::mem::forget(state.application.clone());
@@ -1603,6 +1634,8 @@ fn run_product_with_runtime(
                 || !matches!(bounded_administration, Ok(true))
             {
                 log::warn!("[shutdown] Desktop retirement unconfirmed");
+                #[cfg(windows)]
+                observation.phase(2);
                 #[cfg(any(windows, target_os = "macos"))]
                 show_shutdown_status(&app, "Kiki — Shutdown incomplete");
             }
@@ -1625,10 +1658,14 @@ fn run_product_with_runtime(
 
             if runtime == HeadlessRetirement::Complete && administration {
                 log::info!("[shutdown] Desktop retirement confirmed");
+                #[cfg(windows)]
+                observation.confirm();
                 exit_ready.store(true, Ordering::Release);
                 app.exit(code.unwrap_or(0));
             } else {
                 log::error!("[shutdown] Desktop retirement failed");
+                #[cfg(windows)]
+                observation.phase(3);
                 #[cfg(any(windows, target_os = "macos"))]
                 show_shutdown_status(&app, "Kiki — Shutdown failed");
             }
@@ -1636,7 +1673,7 @@ fn run_product_with_runtime(
     };
     #[cfg(windows)]
     {
-        let _ = app.run_return(callback);
+        let native_code = app.run_return(callback);
         if let Some(guard) = frontend_outer.lock().take() {
             if frontend_quarantine.load(Ordering::Acquire) {
                 std::mem::forget(guard);
@@ -1651,6 +1688,9 @@ fn run_product_with_runtime(
         }
         if let Some(error) = setup_failure.lock().take() {
             return Err(Box::new(error));
+        }
+        if role == ApplicationRole::Integration && !exit_proof.successful(native_code) {
+            return Err("Integration exited without confirmed successful retirement".into());
         }
     }
     #[cfg(not(windows))]

@@ -203,6 +203,24 @@ Integration startup requires the matching committed pair.
 
 ### APP-04 — Independent lifetime
 
+Windows Integration accepts explicit Show, Hide, Quit and Status CLI actions for
+the selected existing local identity. Command invocation never launches a primary,
+initializes or repairs identity, or acquires devices. Show/Hide use the existing
+window and presentation handlers; Status observes without focus or recovery.
+Runtime readiness, presentation and retirement are independent observations.
+See the [CLI guide](../tools/integration-lifecycle-cli.md) for invocation and output.
+
+Nonwaiting Quit success acknowledges admission only. Waiting Quit requires known
+admission followed by normal zero exit of the authenticated exact process within
+one five-second post-acknowledgement bound. The primary's zero return requires
+confirmed owned cleanup, a zero native event-loop result and no setup failure.
+Unexpected loop return, nonzero failure exit, disconnect and timeout cannot imply
+successful retirement. The caller never reconnects to a replacement, cancels owned
+cleanup or force-kills the application. The existing local trust boundary excludes
+externally forced zero-code termination; this is not tamper-proof exit attribution.
+During administration teardown, Status may report query-unavailable. Endpoint
+absence alone is not proof of not-running while configuration custody is held.
+
 Closing or hiding Integration hides its window while preserving runtime,
 administration and flight resources. Show activates that window without restarting
 runtime or acquiring media. Frontend exit releases its own native operation and

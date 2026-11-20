@@ -449,6 +449,9 @@ can invalidate an otherwise private child directory.
 
 ## Windows desktop roles
 
+For scripted Integration Show/Hide/Quit/Status and captured release output,
+see the [lifecycle CLI guide](tools/integration-lifecycle-cli.md).
+
 Build both roles from the repository root with
 `cargo build --locked -p kiki-desktop --no-default-features --bin kiki-frontend --bin kiki-integration`.
 For VR draft preview, also build the sibling renderer with

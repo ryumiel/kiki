@@ -29,6 +29,62 @@ mod frontend_settings;
 mod gamepad_settings;
 pub use frontend_settings::FrontendSettings;
 
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+pub enum LifecycleControl {
+    Hide,
+    Quit,
+    Status,
+}
+
+#[cfg(windows)]
+pub type LifecycleDispatcher = Arc<
+    dyn Fn(
+            LifecycleControl,
+        ) -> futures_util::future::BoxFuture<
+            'static,
+            Result<serde_json::Value, kiki_api::integration_admin::AdminError>,
+        > + Send
+        + Sync,
+>;
+
+/// Attach only to the selected committed identity, with conservative no-instance proof.
+#[cfg(windows)]
+pub async fn connect_lifecycle(
+    paths: &AppPaths,
+) -> Result<
+    (Uuid, Option<kiki_api::integration_admin::AdminClient>),
+    kiki_api::integration_admin::AdminError,
+> {
+    use kiki_api::integration_admin::{AdminClient, AdminError, Endpoint};
+    use kiki_core::configuration_storage::IdentityRoot;
+    let identity = identity::committed_identity(paths).map_err(|_| AdminError::Security)?;
+    let credential = identity
+        .admin_credential()
+        .map_err(|_| AdminError::Security)?;
+    let endpoint = Endpoint::new(&paths.root)?;
+    let target = identity.target_id.to_string();
+    let connect = || AdminClient::connect_commands(&endpoint, &target, &credential);
+    match connect().await {
+        Ok(client) => return Ok((identity.target_id, Some(client))),
+        Err(AdminError::Unavailable) => {}
+        Err(error) => return Err(error),
+    }
+    let root = IdentityRoot::inspect(&paths.root)
+        .map_err(|_| AdminError::Security)?
+        .ok_or(AdminError::Security)?;
+    let _probe = root
+        .probe_existing_writer()
+        .map_err(|_| AdminError::Security)?
+        .ok_or(AdminError::Unavailable)?;
+    // A primary cannot start under the held exclusion. Recheck actual pipe absence.
+    match connect().await {
+        Err(AdminError::Unavailable) => Ok((identity.target_id, None)),
+        Err(error) => Err(error),
+        Ok(_) => Err(AdminError::Unavailable),
+    }
+}
+
 pub fn local_target(paths: &AppPaths) -> Result<Uuid, identity::IdentityError> {
     Ok(identity::committed_identity(paths)?.target_id)
 }
@@ -48,6 +104,10 @@ pub struct IntegrationHost {
 }
 
 impl IntegrationHost {
+    #[cfg(windows)]
+    pub fn set_lifecycle_dispatcher(&self, dispatch: LifecycleDispatcher) {
+        self.administration.set_lifecycle_dispatcher(dispatch);
+    }
     pub async fn admit(
         paths: &AppPaths,
         show: impl Fn() -> futures_util::future::BoxFuture<'static, bool> + Send + Sync + 'static,
@@ -312,6 +372,63 @@ pub(super) fn validate_resources(
 pub(crate) mod windows_tests {
     use super::*;
     use kiki_core::paths::AppMode;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn lifecycle_discovery_distinguishes_absence_from_retiring_custody() {
+        let temp = tempfile::tempdir_in(std::env::var_os("APPDATA").unwrap()).unwrap();
+        let root = temp.path().join("Kiki");
+        let paths = AppPaths {
+            config: root.join("config"),
+            logs: root.join("logs"),
+            dcs_backups: root.join("dcs-backups"),
+            dcs_patcher: root.join("dcs-patcher"),
+            runtime: root.join("runtime"),
+            sessions: root.join("sessions"),
+            mode: AppMode::Custom(root.clone()),
+            root: root.clone(),
+        };
+        assert!(connect_lifecycle(&paths).await.is_err());
+        assert!(
+            !root.exists(),
+            "discovery must not initialize missing storage"
+        );
+        identity::run_stopped_identity_action(&paths, identity::IdentityAction::InitializeLegacy)
+            .unwrap();
+        assert!(connect_lifecycle(&paths).await.unwrap().1.is_none());
+        let IntegrationAdmission::Primary(host) =
+            IntegrationHost::admit(&paths, || Box::pin(async { false }))
+                .await
+                .unwrap()
+        else {
+            panic!("primary expected")
+        };
+        host.set_lifecycle_dispatcher(Arc::new(|action|Box::pin(async move {
+            match action {
+                LifecycleControl::Status => Ok(serde_json::json!({"presentation_state":"hidden","retirement_state":"not_requested"})),
+                _ => Ok(serde_json::json!({})),
+            }
+        })));
+        let (_, client) = connect_lifecycle(&paths).await.unwrap();
+        let client = client.unwrap();
+        let status = client
+            .request("lifecycle_status", serde_json::json!({}))
+            .await
+            .unwrap();
+        assert_eq!(status["runtime_state"], "not_started");
+        assert_eq!(status["presentation_state"], "hidden");
+        assert_eq!(status["process_id"], std::process::id());
+        for _ in 0..2 {
+            assert!(client.request("hide", serde_json::json!({})).await.is_ok());
+        }
+        client.close().await.unwrap();
+        assert!(host.retire().await);
+        assert!(
+            connect_lifecycle(&paths).await.is_err(),
+            "endpoint absence with retained root is unavailable"
+        );
+        drop(host);
+        assert!(connect_lifecycle(&paths).await.unwrap().1.is_none());
+    }
 
     // Create legacy fixtures with the same owner required of guarded objects.
     pub(crate) mod fixture {

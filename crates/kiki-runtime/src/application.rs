@@ -438,6 +438,26 @@ pub struct DesktopApplication(
 );
 
 impl DesktopApplication {
+    /// Current lifecycle facts only; does not await startup or acquire resources.
+    #[cfg(windows)]
+    pub(crate) fn lifecycle_snapshot(&self) -> (Option<String>, &'static str) {
+        let owner = self.0.current.lock();
+        let state = owner.state.borrow();
+        let phase = if state.quit_at.is_some() {
+            "stopped"
+        } else {
+            match &state.startup {
+                Some(HeadlessStartup::Ready) if ready(&state) => "ready",
+                Some(HeadlessStartup::Failed(_)) => "failed",
+                Some(HeadlessStartup::Retiring) => "stopped",
+                _ => "starting",
+            }
+        };
+        (
+            state.wiring.as_ref().map(|w| w.runtime_instance_id.clone()),
+            phase,
+        )
+    }
     pub fn start(
         configuration: Arc<ConfigurationOwner>,
         network: NetworkConfig,

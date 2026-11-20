@@ -1,6 +1,6 @@
 {
   "protocol": "integration-admin",
-  "version": 2,
+  "version": 3,
   "schema": "integration-admin.schema.json",
   "transport": {
     "macos": "private_unix_stream_ndjson",

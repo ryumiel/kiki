@@ -462,6 +462,28 @@ impl WindowsIdentityRoot {
         Ok(writer)
     }
 
+    pub(super) fn probe_existing_writer(
+        &self,
+    ) -> Result<Option<ExclusiveConfigurationRoot>, StorageError> {
+        self.verify()?;
+        let path = self.path.join(".configuration.lock");
+        let lock = open_owned(
+            &path,
+            GENERIC_READ | GENERIC_WRITE,
+            SHARE_READ | SHARE_WRITE,
+            3, // OPEN_EXISTING: discovery never initializes storage.
+            FILE_FLAG_OPEN_REPARSE_POINT.0,
+        )?;
+        self.verify_lock(&lock)?;
+        let writer = match ExclusiveConfigurationRoot::from_lock(self.canonical.clone(), lock) {
+            Ok(writer) => writer,
+            Err(StorageError::Busy) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        self.verify_custody(&writer)?;
+        Ok(Some(writer))
+    }
+
     fn verify_lock(&self, held: &File) -> Result<(), StorageError> {
         let path = self.path.join(".configuration.lock");
         let info = information(held)?;
@@ -1198,6 +1220,20 @@ impl WindowsIdentityRoot {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn read_only_writer_probe_never_creates_and_respects_custody() {
+        let scratch = scratch();
+        let path = scratch.path().join("probe");
+        let (root, writer) = super::super::IdentityRoot::acquire(&path).unwrap();
+        assert!(root.probe_existing_writer().unwrap().is_none());
+        drop(writer);
+        let probe = root.probe_existing_writer().unwrap().unwrap();
+        assert!(root.probe_existing_writer().unwrap().is_none());
+        drop(probe);
+        std::fs::remove_file(path.join(".configuration.lock")).unwrap();
+        assert!(root.probe_existing_writer().is_err());
+        assert!(!path.join(".configuration.lock").exists());
+    }
     use super::*;
 
     #[test]

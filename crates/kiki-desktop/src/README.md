@@ -292,6 +292,15 @@ and tray, using one menu-event handler. Tray creation failure shows the existing
 window with its independent menu. Secure duplicate launch restores that window
 when hidden; it does not allocate another runtime. Incomplete or failed shutdown
 also reveals the existing window while the lifecycle owner retains cleanup.
+
+The [lifecycle CLI](../../../docs/tools/integration-lifecycle-cli.md) delivers
+explicit commands over authenticated local administration. Its command-only
+attachment creates no settings subscription. Waiting retains the verified pipe
+peer process handle. Primary Integration returns zero only after the existing
+cleanup owner confirms retirement and the native event loop returns zero without
+a setup error; `exit_ready` alone is not cleanup evidence. Unexpected event-loop
+return and unconfirmed startup rollback fail closed. Administration teardown can
+make Status unavailable while the native window retains cleanup failure details.
 See [Windows desktop roles](../../../docs/getting-started.md#windows-desktop-roles)
 for launch and recovery instructions.
 

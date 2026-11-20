@@ -68,6 +68,23 @@ function validateIntegrationAdminContract() {
   };
   assert(server(ready), JSON.stringify(server.errors));
   assert(!server({ ...ready, version: profile.version + 1 }));
+  for (const type of ["show", "hide", "quit", "lifecycle_status"]) {
+    assert(client({ type, ...base }));
+    assert(!client({ type, ...base, path: "arbitrary" }));
+  }
+  const lifecycle = {
+    type: "lifecycle_status_reply",
+    ...base,
+    process_id: 42,
+    runtime_instance_id: null,
+    runtime_state: "starting",
+    presentation_state: "hidden",
+    retirement_state: "not_requested",
+  };
+  assert(server(lifecycle), JSON.stringify(server.errors));
+  assert(!server({ ...lifecycle, credential: "private" }));
+  assert(!server({ ...lifecycle, process_id: 0 }));
+  assert(!server({ ...lifecycle, retirement_state: "assumed_complete" }));
   const update = {
     type: "settings_update",
     ...base,

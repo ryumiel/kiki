@@ -122,7 +122,13 @@ impl Endpoint {
             entry.attached = true;
         }
     }
+    #[cfg(test)]
     pub(crate) async fn connect(&self) -> Result<NamedPipeClient, AdminError> {
+        self.connect_observed().await.map(|(stream, _)| stream)
+    }
+    pub(crate) async fn connect_observed(
+        &self,
+    ) -> Result<(NamedPipeClient, PeerProcess), AdminError> {
         self.verify_root()?;
         let name: Vec<u16> = self.name.encode_utf16().chain(Some(0)).collect();
         // Specific file rights deliberately exclude FILE_CREATE_PIPE_INSTANCE (0x4).
@@ -141,11 +147,14 @@ impl Endpoint {
         // SAFETY: CreateFileW returned a unique live handle.
         let owned = unsafe { OwnedHandle::from_raw_handle(raw) };
         validate_handle(owned.as_raw_handle())?;
-        peer(owned.as_raw_handle(), false)?;
+        let process = peer_process(owned.as_raw_handle(), false)?;
         self.verify_root()?;
         use std::os::windows::io::IntoRawHandle;
         // SAFETY: ownership of the overlapped pipe handle transfers to Tokio.
-        Ok(unsafe { NamedPipeClient::from_raw_handle(owned.into_raw_handle()) }?)
+        Ok((
+            unsafe { NamedPipeClient::from_raw_handle(owned.into_raw_handle()) }?,
+            process,
+        ))
     }
 }
 fn classify_open_error(code: Option<i32>) -> AdminError {
@@ -320,6 +329,78 @@ fn exclusive_probe(pipe_name: &str) -> Result<bool, AdminError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn lifecycle_commands_retain_peer_without_subscription_admission() {
+        struct Commands;
+        impl super::super::AdminOwner for Commands {
+            fn capabilities(&self) -> Vec<String> {
+                vec!["hide".into(), "quit".into(), "lifecycle_status".into()]
+            }
+            fn runtime(&self) -> (Option<String>, bool) {
+                (None, false)
+            }
+            fn admit_subscription(&self) -> Result<(), AdminError> {
+                panic!("command-only clients must not subscribe")
+            }
+            fn handle(
+                &self,
+                request: super::super::Request,
+            ) -> futures_util::future::BoxFuture<'_, Result<super::super::DomainReply, AdminError>>
+            {
+                Box::pin(async move {
+                    Ok(super::super::DomainReply::new(
+                        "ack",
+                        serde_json::json!({"operation":request.operation()})
+                            .as_object()
+                            .unwrap()
+                            .clone(),
+                    ))
+                })
+            }
+        }
+        let path = std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap())
+            .join(format!("kiki-command-peer-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&path).unwrap();
+        let endpoint = Endpoint::new(&path).unwrap();
+        let credential = || Credential::from_native("command-test-secret".into()).unwrap();
+        let server = super::super::AdminServer::new(
+            endpoint.clone(),
+            "target".into(),
+            credential(),
+            std::sync::Arc::new(Commands),
+            super::super::ProjectionOwner::new(),
+        )
+        .unwrap()
+        .bind()
+        .unwrap();
+        let (stop, stopping) = tokio::sync::watch::channel(false);
+        let worker = tokio::spawn(server.serve(stopping));
+        let client =
+            super::super::AdminClient::connect_commands(&endpoint, "target", &credential())
+                .await
+                .unwrap();
+        assert_eq!(client.peer_process().id(), std::process::id());
+        assert_eq!(
+            client
+                .peer_process()
+                .wait(std::time::Duration::ZERO)
+                .await
+                .unwrap(),
+            None
+        );
+        for _ in 0..2 {
+            assert_eq!(
+                client.request("hide", serde_json::json!({})).await.unwrap()["operation"],
+                "hide"
+            );
+        }
+        assert!(client.close().await.is_ok());
+        stop.send_replace(true);
+        worker.await.unwrap().unwrap();
+        drop(client);
+        drop(endpoint);
+        std::fs::remove_dir(path).unwrap();
+    }
     #[tokio::test]
     async fn unprotected_foreign_pipe_is_not_trusted() {
         let path = std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap())
@@ -687,7 +768,7 @@ mod process_tests {
             let (read, mut write) = tokio::io::split(stream);
             let mut read = tokio::io::BufReader::new(read);
             let limits = super::super::Limits::default();
-            super::super::wire::write_frame(&mut write, &json!({"type":"hello","request_id":"h","protocol":"integration-admin","version":2,"role":"frontend","target_id":"target","credential":"secret"}), &limits, true).await.unwrap();
+            super::super::wire::write_frame(&mut write, &json!({"type":"hello","request_id":"h","protocol":"integration-admin","version":3,"role":"frontend","target_id":"target","credential":"secret"}), &limits, true).await.unwrap();
             let hello = super::super::wire::read_frame(&mut read, &limits, false).await.unwrap();
             super::super::wire::write_frame(&mut write, &json!({"type":"settings_read","request_id":"r","target_id":"target","instance_id":hello["instance_id"],"connection_id":hello["connection_id"],"resource":"runtime_settings"}), &limits, true).await.unwrap();
             super::super::wire::write_frame(&mut write, &json!({"type":"settings_read","request_id":"r2","target_id":"target","instance_id":hello["instance_id"],"connection_id":hello["connection_id"],"resource":"runtime_settings"}), &limits, true).await.unwrap();
@@ -890,7 +971,7 @@ mod process_tests {
             let (read, mut write) = tokio::io::split(stream);
             let mut read = tokio::io::BufReader::new(read);
             let limits = super::super::Limits::default();
-            super::super::wire::write_frame(&mut write, &json!({"type":"hello","request_id":"binding-hello","protocol":"integration-admin","version":2,"role":"frontend","target_id":"target","credential":"secret"}), &limits, true).await.unwrap();
+            super::super::wire::write_frame(&mut write, &json!({"type":"hello","request_id":"binding-hello","protocol":"integration-admin","version":3,"role":"frontend","target_id":"target","credential":"secret"}), &limits, true).await.unwrap();
             let hello = super::super::wire::read_frame(&mut read, &limits, false)
                 .await
                 .unwrap();
@@ -908,7 +989,7 @@ mod process_tests {
         let (read, mut write) = tokio::io::split(stream);
         let mut read = tokio::io::BufReader::new(read);
         let limits = super::super::Limits::default();
-        super::super::wire::write_frame(&mut write, &json!({"type":"hello","request_id":"oversize","protocol":"integration-admin","version":2,"role":"frontend","target_id":"target","credential":"secret"}), &limits, true).await.unwrap();
+        super::super::wire::write_frame(&mut write, &json!({"type":"hello","request_id":"oversize","protocol":"integration-admin","version":3,"role":"frontend","target_id":"target","credential":"secret"}), &limits, true).await.unwrap();
         super::super::wire::read_frame(&mut read, &limits, false)
             .await
             .unwrap();
@@ -935,6 +1016,8 @@ mod process_tests {
         )
         .await
         .unwrap();
+        let exact_process = client.peer_process();
+        assert_eq!(exact_process.id(), child.0.id());
         let evidence = traced.evidence.as_ref().unwrap().lock().unwrap().unwrap();
         assert!(evidence.attached);
         assert_eq!(evidence.access & (0x4 | 0xf000_0000 | 0x0200_0000), 0);
@@ -985,6 +1068,11 @@ mod process_tests {
             child.0.try_wait().unwrap().is_none(),
             "server process exited before retirement proof"
         );
+        assert_eq!(
+            exact_process.wait(std::time::Duration::ZERO).await.unwrap(),
+            None,
+            "endpoint disappearance alone cannot confirm process exit"
+        );
         let mut reclaimed = endpoint.bind().unwrap();
         reclaimed.retire_confirmed().await.unwrap();
         drop(reclaimed);
@@ -1004,5 +1092,12 @@ mod process_tests {
         }
         drop(endpoint);
         std::fs::remove_dir(&path).unwrap();
+        assert_eq!(
+            exact_process
+                .wait(std::time::Duration::from_secs(1))
+                .await
+                .unwrap(),
+            Some(0)
+        );
     }
 }

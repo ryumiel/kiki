@@ -492,7 +492,7 @@ mod tests {
                 "type": "hello",
                 "request_id": "hello",
                 "protocol": "integration-admin",
-                "version": 2,
+                "version": 3,
                 "role": "frontend",
                 "target_id": target,
                 "credential": credential,

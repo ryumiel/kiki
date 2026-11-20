@@ -82,6 +82,36 @@ pre-admission errors have no established connection identity.
 
 ## Mutation and configuration semantics
 
+### Windows lifecycle command delivery
+
+Windows Integration advertises `show`, `hide`, `quit` and `lifecycle_status`.
+The [schema](../../contracts/integration-admin.schema.json) owns their envelopes
+and lifecycle status fields. Every request retains the authenticated target,
+administration instance and connection binding. Status is read-only and starts no
+subscription, settings action or device. Show/Hide acknowledge observed native
+presentation; Quit acknowledges admission to the existing exit continuation.
+Repeated admitted Quit requests share that owner and its original cleanup deadline.
+Lost acknowledgement is unknown and is never automatically replayed.
+
+The CLI retains the process handle already verified for the connected Windows
+pipe peer through authenticated hello. Waiting begins after a known Quit
+acknowledgement and ends within the profile's cleanup observation budget. It never
+reopens a reported PID or follows another instance. Normal zero process exit is
+usable only with the host invariant in
+[APP-04](../specs/application-roles-and-lifecycle.md#app-04--independent-lifetime).
+There is no new completion event, durable receipt or administration-last ordering.
+Arbitrary externally forced zero-code termination cannot be attributed by this
+observer and remains outside the existing local trust boundary.
+
+Status may be unavailable after endpoint retirement even while owned cleanup
+continues or its failure is visible in the native window. Confirmed not-running
+requires a valid existing protected identity, actual endpoint absence and a
+noncreating nonblocking probe of the validated existing configuration lock, with
+endpoint absence rechecked under that brief exclusion. Busy, missing or unsafe
+custody evidence and discovery/authentication/query errors never mean not-running.
+The probe releases immediately and never initializes storage. The
+[CLI guide](../tools/integration-lifecycle-cli.md) owns user output and exit codes.
+
 The [spec](../specs/application-roles-and-lifecycle.md#app-02--one-configuration-authority)
 owns writer custody and revision admission. Each mutation supplies its current
 resource revision. Owner serialization covers both validation and commit, including
@@ -282,11 +312,11 @@ cross-restart request ledger or distributed coordination is required.
 
 ## Temporary resources and lifecycle
 
-Administration v2 requires matched Integration and Frontend builds. Update
-and restart both applications together. A v1 hello is parsed for rejection with
-`version_mismatch` before admission. A v2 client rejects a v1 hello reply.
+Administration v3 requires matched Integration and Frontend builds. Update
+and restart both applications together. Older hellos are parsed for rejection with
+`version_mismatch` before admission. A v3 client rejects an older hello reply.
 Windows transport and backend consumers must repeat their applicable acceptance
-against the v2 boundary in [#526](https://github.com/ryumiel/kiki/issues/526)
+against the current boundary in [#526](https://github.com/ryumiel/kiki/issues/526)
 and [#589](https://github.com/ryumiel/kiki/issues/589).
 
 Lease and choices requests are explicit and bound to the connected target,
