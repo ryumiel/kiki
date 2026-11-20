@@ -1,5 +1,6 @@
 #include "overlay_renderer.h"
 #include "quad_math.h"
+#include "atlas_upload.h"
 
 #include <algorithm>
 #include <cmath>
@@ -11,6 +12,7 @@ OverlayRenderer::OverlayRenderer(
     XrSwapchain overlaySwapchain,
     XrSpace viewSpace,
     uint32_t maxLayerCount,
+    int64_t swapchainFormat,
     PFN_xrAcquireSwapchainImage acquireSwapchainImage,
     PFN_xrWaitSwapchainImage waitSwapchainImage,
     PFN_xrReleaseSwapchainImage releaseSwapchainImage,
@@ -21,6 +23,7 @@ OverlayRenderer::OverlayRenderer(
       m_overlaySwapchain(overlaySwapchain),
       m_viewSpace(viewSpace),
       m_maxLayerCount(maxLayerCount),
+      m_swapchainFormat(swapchainFormat),
       m_acquireSwapchainImage(acquireSwapchainImage),
       m_waitSwapchainImage(waitSwapchainImage),
       m_releaseSwapchainImage(releaseSwapchainImage),
@@ -97,6 +100,11 @@ bool OverlayRenderer::upload_atlas_if_needed(ShmReader& shmReader) {
     return false;
   }
 
+  if (!packAtlasUpload(m_swapchainFormat, *atlasHeader,
+                       std::span<const uint8_t>(atlasPixels, ATLAS_PIXEL_BYTES), m_uploadPixels)) {
+    return false;
+  }
+
   XrSwapchainImageAcquireInfo acquireInfo{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
   uint32_t imageIndex = 0;
   XrResult xrResult = m_acquireSwapchainImage(m_overlaySwapchain, &acquireInfo, &imageIndex);
@@ -126,12 +134,13 @@ bool OverlayRenderer::upload_atlas_if_needed(ShmReader& shmReader) {
     return false;
   }
 
+  const D3D11_BOX uploadBox{0, 0, 0, atlasHeader->width, atlasHeader->height, 1};
   m_deviceContext->UpdateSubresource(
       targetTexture,
       0,
-      nullptr,
-      atlasPixels,
-      atlasHeader->stride,
+      &uploadBox,
+      m_uploadPixels.data(),
+      atlasHeader->width * 4,
       0);
 
   XrSwapchainImageReleaseInfo releaseInfo{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
@@ -156,7 +165,8 @@ void OverlayRenderer::rebuild_quad_layers(
     const QuadGeometry& g = geoms[i];
     XrCompositionLayerQuad& quad = m_quadLayers[i];
     quad = {XR_TYPE_COMPOSITION_LAYER_QUAD};
-    quad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+    quad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT |
+                      XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT;
     quad.space = m_viewSpace;
     quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
     quad.subImage.swapchain = m_overlaySwapchain;

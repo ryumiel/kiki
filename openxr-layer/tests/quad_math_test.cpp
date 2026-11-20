@@ -187,6 +187,32 @@ static int test_cylinder_radius_fallback() {
 // main
 // ---------------------------------------------------------------------------
 
+static int test_slices_face_the_cylinder_axis() {
+    for (float yaw : {-0.785398163f, 0.0f, 0.785398163f}) {
+        LayoutDescriptor layout = make_empty_layout();
+        layout.cylinder_radius_m = 1.5f;
+        layout.widget_count = 1;
+        layout.widgets[0] = make_widget(yaw, 0.2f, 0.6f, 0.0f, 0.0f, 0.3f, 0.15f, 3, 1);
+        const auto geoms = compute_quad_layers(&layout, 2048, 2048, 64);
+        if (geoms.size() != 3) {
+            std::fputs("  FAIL: expected three cylinder slices\n", stderr);
+            return 1;
+        }
+        for (const auto& geom : geoms) {
+            // OpenXR's visible front normal is local +Z rotated by the quaternion.
+            const float normalX = 2.0f * geom.orientation[1] * geom.orientation[3];
+            const float normalZ = 1.0f - 2.0f * geom.orientation[1] * geom.orientation[1];
+            const float inwardDot = (-geom.position[0] * normalX - geom.position[2] * normalZ) / 1.5f;
+            if (inwardDot < 0.9999f) {
+                std::fprintf(stderr, "  FAIL: yaw %.3f slice normal faces away from axis (dot %.3f)\n", yaw, inwardDot);
+                return 1;
+            }
+        }
+    }
+    std::puts("  PASS: test_slices_face_the_cylinder_axis");
+    return 0;
+}
+
 int main() {
     std::printf("Running quad_math tests...\n");
 
@@ -214,6 +240,8 @@ int main() {
         "test_max_quads_cap_respected");
     run(test_cylinder_radius_fallback,
         "test_cylinder_radius_fallback");
+    run(test_slices_face_the_cylinder_axis,
+        "test_slices_face_the_cylinder_axis");
 
     if (failures == 0) {
         std::printf("All tests passed.\n");

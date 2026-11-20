@@ -19,6 +19,25 @@ This module is the shared-memory consumer in the VR pipeline:
 
 `Core/Launcher -> kiki-vr -> vr-compositor (producer) -> openxr-layer (consumer)`
 
+Cylinder slices keep their existing positions and atlas rectangles. Their
+OpenXR front normals point inward toward the cylinder axis, so off-center
+widgets face the viewer rather than turning edge-on.
+
+## Swapchain color and upload
+
+The layer chooses the first advertised format it supports: RGBA8 or BGRA8,
+with either sRGB or UNORM encoding. Unsupported lists retain host forwarding
+without overlay setup. The runtime/API-layer chain determines the available
+formats; one SteamVR configuration does not establish support for every chain.
+
+The current Windows producer publishes encoded, premultiplied RGBA pixels.
+The consumer recovers straight RGB before color conversion, preserves alpha,
+and swaps red/blue only for a BGRA destination. sRGB swapchains receive encoded
+RGB; legacy UNORM swapchains receive linear RGB. Quads declare unpremultiplied
+alpha so the runtime blends in linear space. The CPU upload copies packed bytes
+without an additional shader/view gamma conversion. Shared-memory layout and
+protocol version are unchanged.
+
 ## Build
 
 From this directory:
@@ -34,10 +53,10 @@ Output DLL:
 
 ## Test
 
-CTest covers shared-memory reading, quad math and loader-facing app activation:
+CTest covers shared-memory reading, quad math, loader-facing activation and atlas upload:
 
 ```powershell
-cmake --build --preset release --target shmem_smoke quad_math_test app_activation_test
+cmake --build --preset release --target shmem_smoke quad_math_test app_activation_test atlas_upload_test
 ctest --preset release --output-on-failure
 ```
 
@@ -46,6 +65,12 @@ executable with a nonmatching application name. It checks the real creation
 callback and existing Windows executable fallback without starting an OpenXR
 runtime. These focused tests do not establish visible overlay composition or
 physical-headset acceptance.
+
+`atlas_upload_test` covers the observed sRGB-only format list, legacy formats,
+runtime preference, unsupported formats, RGBA/BGRA channel order, source stride,
+transparent/partial/opaque alpha and known color conversions. Producer tests in
+`kiki-vr-compositor` cover native Direct2D bytes and native/headless shape
+composition. These checks do not replace actual changing quads in SteamVR.
 
 ## Install / Toggle / Uninstall (Windows)
 

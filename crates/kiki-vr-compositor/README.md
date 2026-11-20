@@ -6,6 +6,13 @@
 
 This crate is intentionally **standalone** and does not depend on `kiki-core`. The desktop app hosts the bridge that maps `OverlayPayload` into `kiki-vr-compositor` widget types.
 
+The Windows Direct2D renderer produces encoded, premultiplied BGRA pixels;
+atlas packing exchanges red/blue into RGBA without changing alpha. Its optional
+shape overlay preserves that premultiplication. The headless renderer keeps its
+existing straight-alpha representation. The Windows preview and OpenXR upload
+interpret the native representation at their own rendering boundaries; see the
+[OpenXR upload guide](../../openxr-layer/README.md#swapchain-color-and-upload).
+
 ## Public API / Entry Points
 
 ### Library modules

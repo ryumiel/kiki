@@ -267,9 +267,10 @@ migration, real runtime and temporary-settings bindings, and tray-independent li
 B acceptance requires assembled window and tray behavior, independent Frontend lifetime,
 and confirmed resource cleanup on Windows; delivered bindings alone do not close that gate.
 [Windows lifecycle verification](https://github.com/ryumiel/kiki/issues/528) records real tray
-and device observations separately from software and fixture results. Live OpenXR lifecycle
-acceptance remains in [the dedicated B follow-up](https://github.com/ryumiel/kiki/issues/614)
-because the runtime and headset were unavailable; closing #528 does not complete B.
+and device observations separately from software and fixture results. SteamVR virtual-HMD
+software qualification remains in [the software follow-up](https://github.com/ryumiel/kiki/issues/614).
+Physical-headset lifecycle acceptance remains in [the dedicated B follow-up](https://github.com/ryumiel/kiki/issues/620);
+closing #528 or completing the virtual-HMD work does not complete B.
 Only after B acceptance does final verification (C) proceed. It covers physical DCS hardware
 and operational parity, including existing VR behavior, and physical Apple voice and observation
 behavior. The old
