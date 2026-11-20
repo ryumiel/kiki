@@ -19,6 +19,10 @@ This module is the shared-memory consumer in the VR pipeline:
 
 `Core/Launcher -> kiki-vr -> vr-compositor (producer) -> openxr-layer (consumer)`
 
+Cylinder slices keep their existing positions and atlas rectangles. Their
+OpenXR front normals point inward toward the cylinder axis, so off-center
+widgets face the viewer rather than turning edge-on.
+
 ## Swapchain color and upload
 
 The layer chooses the first advertised format it supports: RGBA8 or BGRA8,

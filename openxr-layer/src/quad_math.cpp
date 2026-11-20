@@ -92,9 +92,9 @@ std::vector<QuadGeometry> compute_quad_layers(
 
             QuadGeometry geom{};
 
-            // Orientation: Y-axis rotation quaternion
+            // OpenXR front faces point along local +Z, toward the cylinder axis.
             geom.orientation[0] = 0.0f;
-            geom.orientation[1] = std::sin(halfYaw);
+            geom.orientation[1] = -std::sin(halfYaw);
             geom.orientation[2] = 0.0f;
             geom.orientation[3] = std::cos(halfYaw);
 
