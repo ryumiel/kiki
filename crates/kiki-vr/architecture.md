@@ -33,12 +33,12 @@ Preview app / OpenXR layer consumers
 
 ### 1. Dedicated-thread isolation for `!Send` overlay state
 
-`VrOverlay`, DirectWrite-backed atlas state, and the Windows shared-memory producer stay on one OS thread. `VrOverlayHandle` is the only `Send + Sync` boundary exported to callers.
+`VrOverlay`, DirectWrite-backed atlas state, and the Windows shared-memory producer stay on one OS thread. The `Send + Sync` `VrOverlayHandle` owns that worker's lifetime; its cloneable `HeadsetDemoEndpoint` submits demo commands to the same pinned worker without owning its handle or resolving a successor.
 
-### 2. Bounded command delivery with coalescing
+### 2. Bounded command delivery in queue order
 
 - `VrOverlayHandle::send()` uses a bounded `sync_channel(64)` so the desktop event loop never blocks on VR rendering.
-- `UpdateSettings` commands coalesce by draining newer settings updates before applying them, so only the latest config is committed.
+- `UpdateSettings` commands are applied in queue order without coalescing, preserving their ordering relative to headset-demo lifecycle commands.
 
 ### 3. Phase-aware suppression in `VrOverlay`
 

@@ -38,6 +38,7 @@ use kiki_vr_compositor::{
 #[cfg(windows)]
 use kiki_vr_compositor::shmem::{ShmProducer, DEFAULT_SHM_NAME};
 
+use crate::headset_demo::{DemoStatus, HeadsetDemoRequest};
 use crate::vr_settings::{VrSettings, ZoneConfig};
 use log::warn;
 
@@ -262,7 +263,14 @@ fn style_from_settings(settings: &VrSettings) -> StyleConfig {
 }
 
 /// VR bridge that translates OverlayPayload to VR widgets.
+struct DemoRender {
+    request: HeadsetDemoRequest,
+    widgets: Vec<Box<dyn WidgetRenderer>>,
+    style: StyleConfig,
+}
+
 pub struct VrBridge {
+    demo: Option<DemoRender>,
     publisher: Box<dyn OverlayPublisher>,
     atlas: Atlas,
     cylinder_config: CylinderConfig,
@@ -312,6 +320,7 @@ impl VrBridge {
         let style = style_from_settings(settings);
 
         Ok(Self {
+            demo: None,
             publisher,
             atlas,
             cylinder_config,
@@ -324,6 +333,39 @@ impl VrBridge {
             comms_zone: ZoneState::new(settings.comms_card.clone()),
             checklist_zone: ZoneState::new(settings.checklist.clone()),
         })
+    }
+
+    /// Admit an immutable contribution without changing ordinary widget state.
+    pub fn begin_headset_demo(&mut self, request: HeadsetDemoRequest) {
+        if self.demo.is_some()
+            || request.operation.cancelled()
+            || request.settings.cylinder_radius_m != self.cylinder_config.radius_m
+        {
+            request.operation.record(DemoStatus::Unavailable);
+            return;
+        }
+        let style = style_from_settings(&request.settings);
+        let widgets = crate::mock_data::mock_widgets()
+            .into_iter()
+            .map(payload_to_widget)
+            .collect();
+        self.demo = Some(DemoRender {
+            request,
+            widgets,
+            style,
+        });
+        self.full_render();
+    }
+
+    /// Retain custody until an ordinary-only frame is committed.
+    pub fn retire_headset_demo(&mut self) -> bool {
+        if let Some(demo) = &self.demo {
+            demo.request.operation.cancel();
+        }
+        if self.demo.is_some() {
+            self.full_render();
+        }
+        self.demo.is_none()
     }
 
     pub fn update_settings(&mut self, settings: &VrSettings) {
@@ -446,7 +488,7 @@ impl VrBridge {
             || self.comms_zone.has_active_animation(now)
             || self.checklist_zone.has_active_animation(now);
 
-        if structural_change {
+        if structural_change || self.demo.is_some() {
             self.full_render()
         } else if anim_change {
             self.update_layout_only(now)
@@ -461,6 +503,9 @@ impl VrBridge {
     /// Iterates active widgets in the same order as `full_render()` and
     /// patches each `WidgetEntry::visibility` from the current `AnimState`.
     fn update_layout_only(&mut self, now: Instant) -> bool {
+        if self.demo.is_some() {
+            return self.full_render();
+        }
         let mut idx = 0usize;
         let zones: [&ZoneState; 3] = [&self.subtitle_zone, &self.comms_zone, &self.checklist_zone];
 
@@ -611,31 +656,95 @@ impl VrBridge {
             rendered.push((*anchor, rect, *kind, cfg.clone(), opacity));
         }
 
-        if rendered.is_empty() {
-            let atlas_header = self.atlas.header();
-            self.publisher
-                .write_atlas(self.atlas.pixels(), &atlas_header);
-            let published = self.publisher.write_layout(&LayoutDescriptor::default());
-            if published {
-                self.last_publication_time = Some(Instant::now());
-            }
-            self.publisher.update_heartbeat();
-            return published;
-        }
-
         let placement_input: Vec<(AnchorZone, f32, f32)> = rendered
             .iter()
             .map(|(anchor, _rect, _kind, cfg, _opacity)| (*anchor, cfg.width_m, cfg.depth_m))
             .collect();
 
-        let placements = compute_zone_placements(
+        let mut placements = compute_zone_placements(
             &placement_input,
             self.safe_zone_deg,
             &self.cylinder_config,
             ZONE_SPACING_M,
         );
 
+        // Ordinary layout/allocation has priority; demo cannot move its entries.
+        let ordinary_count = rendered.len();
+        let mut demo_count = 0;
+        if let Some(demo) = &self.demo {
+            let settings = &demo.request.settings;
+            if settings.cylinder_radius_m != self.cylinder_config.radius_m {
+                demo.request.operation.cancel();
+            }
+            if !demo.request.operation.cancelled() {
+                let ordinary_anchors: Vec<_> = rendered.iter().map(|entry| entry.0).collect();
+                let mut demo_input = Vec::new();
+                for widget in &demo.widgets {
+                    if rendered.len() >= MAX_WIDGETS {
+                        break;
+                    }
+                    let cfg = match widget.kind() {
+                        "subtitle" => &settings.subtitle,
+                        "comms_card" => &settings.comms_card,
+                        _ => &settings.checklist,
+                    };
+                    let anchor = AnchorZone::from_settings_str(&cfg.anchor);
+                    if !cfg.enabled || ordinary_anchors.contains(&anchor) {
+                        continue;
+                    }
+                    let rect = self.atlas.render_widget(widget.as_ref(), &demo.style);
+                    if rect.is_empty() {
+                        continue;
+                    }
+                    demo_input.push((anchor, cfg.width_m, cfg.depth_m));
+                    rendered.push((anchor, rect, widget.kind_id(), cfg.clone(), 255));
+                    demo_count += 1;
+                }
+                placements.extend(compute_zone_placements(
+                    &demo_input,
+                    settings.safe_zone_deg,
+                    &CylinderConfig {
+                        radius_m: settings.cylinder_radius_m,
+                        center_yaw: 0.0,
+                        vertical_offset_m: settings.cylinder_vertical_offset_m,
+                    },
+                    ZONE_SPACING_M,
+                ));
+            }
+        }
+
+        // Different anchors can still overlap with wide drafts. Omit only the
+        // demo rectangles that would cover existing ordinary/demo geometry.
         let atlas_header = self.atlas.header();
+        // Match quad_math.cpp: physical height comes from normalized UV aspect.
+        // Configured depth controls stacking and is reserved by the XR renderer.
+        let rendered_height = |entry: &(AnchorZone, AtlasRect, u8, ZoneConfig, u8)| {
+            entry.3.width_m * (entry.1.height as f32 / atlas_header.height as f32)
+                / (entry.1.width as f32 / atlas_header.width as f32)
+        };
+        let mut index = ordinary_count;
+        while index < rendered.len() {
+            let candidate = &placements[index];
+            let overlaps = placements[..index]
+                .iter()
+                .enumerate()
+                .any(|(other_index, other)| {
+                    (candidate.yaw_rad - other.yaw_rad).abs() * self.cylinder_config.radius_m
+                        < (candidate.width_m + other.width_m) / 2.0
+                        && (candidate.height_m - other.height_m).abs()
+                            < (rendered_height(&rendered[index])
+                                + rendered_height(&rendered[other_index]))
+                                / 2.0
+                });
+            if overlaps {
+                placements.remove(index);
+                rendered.remove(index);
+                demo_count -= 1;
+            } else {
+                index += 1;
+            }
+        }
+
         let atlas_width = atlas_header.width as f32;
         let atlas_height = atlas_header.height as f32;
 
@@ -676,11 +785,40 @@ impl VrBridge {
         self.last_layout = layout;
         self.publisher
             .write_atlas(self.atlas.pixels(), &atlas_header);
-        let published = self.publisher.write_layout(&self.last_layout);
+        let published = if demo_count > 0 {
+            let operation = &self.demo.as_ref().expect("demo render").request.operation;
+            let published =
+                operation.publish(&mut || self.publisher.write_layout(&self.last_layout));
+            if published {
+                operation.record(DemoStatus::Published);
+            } else {
+                operation.cancel();
+            }
+            published
+        } else {
+            self.publisher.write_layout(&self.last_layout)
+        };
         if published {
             self.last_publication_time = Some(Instant::now());
+            if demo_count == 0 {
+                if let Some(demo) = self.demo.take() {
+                    let status = if demo.request.operation.status() == DemoStatus::Queued
+                        && !demo.request.operation.cancelled()
+                    {
+                        DemoStatus::Unavailable
+                    } else {
+                        DemoStatus::Removed
+                    };
+                    demo.request.operation.record(status);
+                }
+            }
         }
         self.publisher.update_heartbeat();
+        // Revocation or a failed demo commit is followed by ordinary-only output.
+        // Failed removal remains owned and retried on subsequent worker ticks.
+        if !published && demo_count > 0 {
+            return self.full_render();
+        }
         published
     }
 }
@@ -834,6 +972,230 @@ mod tests {
     use super::*;
     use kiki_vr_compositor::atlas::HeadlessAtlasRenderer;
     use kiki_vr_compositor::publisher::NullPublisher;
+
+    fn demo_bridge(settings: &VrSettings) -> VrBridge {
+        struct Publisher;
+        impl OverlayPublisher for Publisher {
+            fn write_atlas(&self, _: &[u8], _: &kiki_vr_compositor::protocol::AtlasHeader) {}
+            fn write_layout(&self, _: &LayoutDescriptor) -> bool {
+                true
+            }
+            fn update_heartbeat(&self) {}
+        }
+        VrBridge::with_components(
+            Box::new(Publisher),
+            Atlas::with_renderer(Box::new(HeadlessAtlasRenderer)).unwrap(),
+            settings,
+        )
+        .unwrap()
+    }
+
+    struct DemoGate(std::sync::Arc<std::sync::atomic::AtomicBool>);
+    impl crate::headset_demo::DemoPublicationGate for DemoGate {
+        fn publish(&self, commit: &mut dyn FnMut() -> bool) -> bool {
+            self.0.load(std::sync::atomic::Ordering::Acquire) && commit()
+        }
+    }
+
+    fn demo_request(
+        settings: VrSettings,
+    ) -> (
+        HeadsetDemoRequest,
+        std::sync::Arc<crate::headset_demo::HeadsetDemoOperation>,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        use std::sync::{atomic::AtomicBool, Arc};
+        let admitted = Arc::new(AtomicBool::new(true));
+        let operation =
+            crate::headset_demo::HeadsetDemoOperation::new(Arc::new(DemoGate(admitted.clone())));
+        (
+            HeadsetDemoRequest {
+                settings,
+                operation: operation.clone(),
+            },
+            operation,
+            admitted,
+        )
+    }
+
+    #[test]
+    fn headset_demo_preserves_ordinary_widgets_and_placements_and_removes_only_itself() {
+        let mut settings = VrSettings::default();
+        settings.subtitle.dismiss_ms = 0;
+        let mut bridge = demo_bridge(&settings);
+        bridge.update(make_subtitle_payload("ordinary"));
+        let ordinary = bridge.last_layout.widgets[0].cylinder_placement;
+        let (request, operation, _) = demo_request(settings);
+        bridge.begin_headset_demo(request);
+        assert_eq!(operation.status(), DemoStatus::Published);
+        assert_eq!(bridge.total_widgets(), 1);
+        assert_eq!(bridge.last_layout.widgets[0].cylinder_placement, ordinary);
+        assert!(bridge.last_layout.widget_count > 1);
+        operation.cancel();
+        bridge.tick();
+        assert_eq!(operation.status(), DemoStatus::Removed);
+        assert_eq!(bridge.last_layout.widget_count, 1);
+        assert_eq!(bridge.last_layout.widgets[0].cylinder_placement, ordinary);
+    }
+
+    #[test]
+    fn headset_demo_revocation_fences_subsequent_ticks_and_never_replays() {
+        use std::sync::atomic::Ordering;
+        let settings = VrSettings::default();
+        let mut bridge = demo_bridge(&settings);
+        let (request, operation, admitted) = demo_request(settings);
+        bridge.begin_headset_demo(request);
+        assert_eq!(operation.status(), DemoStatus::Published);
+        admitted.store(false, Ordering::Release);
+        bridge.tick();
+        assert_eq!(operation.status(), DemoStatus::Removed);
+        assert_eq!(bridge.last_layout.widget_count, 0);
+        admitted.store(true, Ordering::Release);
+        bridge.tick();
+        assert_eq!(bridge.last_layout.widget_count, 0);
+    }
+
+    #[test]
+    fn headset_demo_rejects_radius_mismatch_and_retires_on_applied_radius_change() {
+        let settings = VrSettings::default();
+        let mut bridge = demo_bridge(&settings);
+        let mut draft = settings.clone();
+        draft.cylinder_radius_m += 0.5;
+        let (request, operation, _) = demo_request(draft.clone());
+        bridge.begin_headset_demo(request);
+        assert_eq!(operation.status(), DemoStatus::Unavailable);
+        let (request, operation, _) = demo_request(settings);
+        bridge.begin_headset_demo(request);
+        bridge.update_settings(&draft);
+        assert_eq!(operation.status(), DemoStatus::Removed);
+        assert!(bridge.demo.is_none());
+    }
+
+    #[test]
+    fn headset_demo_failed_removal_keeps_custody_and_retries_without_animation() {
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
+        struct Publisher(Arc<AtomicBool>);
+        impl OverlayPublisher for Publisher {
+            fn write_atlas(&self, _: &[u8], _: &kiki_vr_compositor::protocol::AtlasHeader) {}
+            fn write_layout(&self, _: &LayoutDescriptor) -> bool {
+                self.0.load(Ordering::Acquire)
+            }
+            fn update_heartbeat(&self) {}
+        }
+        let writable = Arc::new(AtomicBool::new(true));
+        let settings = VrSettings::default();
+        let atlas = Atlas::with_renderer(Box::new(HeadlessAtlasRenderer)).unwrap();
+        let mut bridge =
+            VrBridge::with_components(Box::new(Publisher(writable.clone())), atlas, &settings)
+                .unwrap();
+        let (request, operation, _) = demo_request(settings);
+        bridge.begin_headset_demo(request);
+        writable.store(false, Ordering::Release);
+        assert!(!bridge.retire_headset_demo());
+        assert_eq!(operation.status(), DemoStatus::Published);
+        writable.store(true, Ordering::Release);
+        bridge.tick();
+        assert_eq!(operation.status(), DemoStatus::Removed);
+        assert!(bridge.demo.is_none());
+    }
+
+    #[test]
+    fn headset_demo_revoked_after_atlas_staging_never_commits_demo_layout() {
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc, Mutex,
+        };
+        struct Publisher {
+            gate: Arc<AtomicBool>,
+            counts: Arc<Mutex<Vec<u32>>>,
+        }
+        impl OverlayPublisher for Publisher {
+            fn write_atlas(&self, _: &[u8], _: &kiki_vr_compositor::protocol::AtlasHeader) {
+                self.gate.store(false, Ordering::Release);
+            }
+            fn write_layout(&self, layout: &LayoutDescriptor) -> bool {
+                self.counts.lock().unwrap().push(layout.widget_count);
+                true
+            }
+            fn update_heartbeat(&self) {}
+        }
+        let settings = VrSettings::default();
+        let (request, operation, gate) = demo_request(settings.clone());
+        let counts = Arc::new(Mutex::new(Vec::new()));
+        let atlas = Atlas::with_renderer(Box::new(HeadlessAtlasRenderer)).unwrap();
+        let mut bridge = VrBridge::with_components(
+            Box::new(Publisher {
+                gate,
+                counts: counts.clone(),
+            }),
+            atlas,
+            &settings,
+        )
+        .unwrap();
+        bridge.begin_headset_demo(request);
+        assert_eq!(*counts.lock().unwrap(), vec![0]);
+        assert_eq!(operation.status(), DemoStatus::Removed);
+    }
+
+    #[test]
+    fn headset_demo_no_capacity_and_stale_cancel_cannot_displace_ordinary_or_successor() {
+        let settings = VrSettings::default();
+        let mut bridge = demo_bridge(&settings);
+        let (request, old, _) = demo_request(settings.clone());
+        bridge.begin_headset_demo(request);
+        old.cancel();
+        bridge.tick();
+        let (request, next, _) = demo_request(settings.clone());
+        bridge.begin_headset_demo(request);
+        old.cancel();
+        bridge.tick();
+        assert_eq!(next.status(), DemoStatus::Published);
+        next.cancel();
+        bridge.tick();
+        // All three ordinary anchor zones are occupied by real data.
+        for payload in crate::mock_data::mock_widgets() {
+            bridge.update(payload);
+        }
+        let count = bridge.total_widgets();
+        let (request, operation, _) = demo_request(settings);
+        bridge.begin_headset_demo(request);
+        assert_eq!(operation.status(), DemoStatus::Unavailable);
+        assert_eq!(bridge.total_widgets(), count);
+    }
+
+    #[test]
+    fn headset_demo_overlap_uses_rendered_height_instead_of_reserved_depth() {
+        let mut settings = VrSettings::default();
+        settings.subtitle.enabled = false;
+        settings.comms_card.enabled = false;
+        settings.checklist.anchor = "center".into();
+        settings.checklist.depth_m = 0.01;
+        settings.checklist.dismiss_ms = 0;
+        let mut bridge = demo_bridge(&settings);
+        let checklist = crate::mock_data::mock_widgets()
+            .into_iter()
+            .find(|payload| matches!(payload, OverlayPayload::Checklist { .. }))
+            .unwrap();
+        bridge.update(checklist);
+        let ordinary = bridge.last_layout.widgets[0].cylinder_placement;
+        let mut draft = settings;
+        draft.checklist.enabled = false;
+        draft.comms_card.enabled = true;
+        draft.comms_card.anchor = "top-center".into();
+        draft.comms_card.width_m = 0.95;
+        draft.comms_card.depth_m = 0.01;
+        // Distinct anchors, centers 0.1m apart, configured depths only 0.01m.
+        // The actual atlas-derived quad heights overlap at these valid values.
+        draft.cylinder_vertical_offset_m = -0.2;
+        let (request, operation, _) = demo_request(draft);
+        bridge.begin_headset_demo(request);
+        assert_eq!(operation.status(), DemoStatus::Unavailable);
+        assert_eq!(bridge.last_layout.widget_count, 1);
+        assert_eq!(bridge.last_layout.widgets[0].cylinder_placement, ordinary);
+    }
 
     /// Create a headless VrBridge for testing (works on all platforms).
     fn test_bridge(settings: &VrSettings) -> VrBridge {

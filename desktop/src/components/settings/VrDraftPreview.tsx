@@ -36,7 +36,7 @@ function blocksPreview(attempt: Attempt | null): boolean {
   );
 }
 
-function describe(attempt: Attempt): string {
+function describe(attempt: Attempt, headset: boolean): string {
   const status = attempt.status;
   if (status?.cleanup === "unconfirmed")
     return "Preview cleanup is unconfirmed.";
@@ -48,6 +48,15 @@ function describe(attempt: Attempt): string {
   if (attempt.message) return attempt.message;
   if (attempt.cancelling || status?.state === "retiring")
     return "Closing preview…";
+  if (
+    headset &&
+    attempt.status?.state === "running" &&
+    attempt.status.result &&
+    "published" in attempt.status.result &&
+    attempt.status.result.draft_id === attempt.draftId &&
+    attempt.status.result.published
+  )
+    return "Demo published to the headset overlay. Check its appearance in the headset or VR View.";
   if (
     status?.state === "running" &&
     status.result &&
@@ -63,11 +72,14 @@ export function VrDraftPreview({
   adapter,
   settings,
   disabled,
+  kind = "vr_preview",
 }: {
   adapter: SettingsHostAdapter;
   settings: VrSettingsCompat | null;
   disabled: boolean;
+  kind?: "vr_preview" | "vr_headset_demo";
 }) {
+  const headset = kind === "vr_headset_demo";
   const session = adapter.sessionId;
   const current = useRef<Attempt | null>(null);
   const mounted = useRef(false);
@@ -75,8 +87,7 @@ export function VrDraftPreview({
     null,
   );
   const [unavailable, setUnavailable] = useState(false);
-  const supported =
-    capabilities?.supported_kinds.includes("vr_preview") ?? false;
+  const supported = capabilities?.supported_kinds.includes(kind) ?? false;
   const [active, setActive] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [, refresh] = useReducer((version: number) => version + 1, 0);
@@ -96,7 +107,7 @@ export function VrDraftPreview({
         // A successor can open while the predecessor is still retiring.
         // Observe only coarse health until Integration confirms availability.
         watchingRetirement =
-          choices.supported_kinds.includes("vr_preview") &&
+          choices.supported_kinds.includes(kind) &&
           choices.admission_health !== "available";
       } catch {
         if (valid) setUnavailable(true);
@@ -116,7 +127,7 @@ export function VrDraftPreview({
       current.current = null;
       // Native Settings retirement also fences pending acquisitions.
     };
-  }, [adapter, session]);
+  }, [adapter, session, kind]);
 
   const release = useCallback(
     async (target: Attempt) => {
@@ -147,9 +158,7 @@ export function VrDraftPreview({
       try {
         const snapshot = await adapter.readTemporary(session, null);
         if (disposed || current.current !== target) return;
-        const statuses = snapshot.leases.filter(
-          (item) => item.kind === "vr_preview",
-        );
+        const statuses = snapshot.leases.filter((item) => item.kind === kind);
         const status = statuses.find(
           (item) => item.acquire_request_id === target.requestId,
         );
@@ -203,7 +212,7 @@ export function VrDraftPreview({
       disposed = true;
       window.clearInterval(timer);
     };
-  }, [active, adapter, release, session]);
+  }, [active, adapter, release, session, kind]);
 
   async function preview() {
     const previous = current.current;
@@ -226,16 +235,13 @@ export function VrDraftPreview({
       const lease = await adapter.acquireTemporary(
         session,
         {
-          kind: "vr_preview",
+          kind,
           parameters: { draft_id: target.draftId, settings },
         },
         target.requestId,
       );
       if (current.current !== target) return;
-      if (
-        lease.kind !== "vr_preview" ||
-        lease.acquire_request_id !== target.requestId
-      )
+      if (lease.kind !== kind || lease.acquire_request_id !== target.requestId)
         throw new Error("Preview response mismatch");
       target.leaseId = lease.lease_id;
       target.previous = null;
@@ -296,7 +302,7 @@ export function VrDraftPreview({
           void preview();
         }}
       >
-        VR preview
+        {headset ? "Show demo in headset" : "VR preview"}
       </button>
       {active && (
         <button
@@ -307,24 +313,37 @@ export function VrDraftPreview({
           }
           onClick={cancel}
         >
-          Cancel preview
+          {headset ? "Cancel headset demo" : "Cancel preview"}
         </button>
       )}
       {(unavailable || (capabilities && !supported)) && (
-        <p>Isolated VR preview is unavailable.</p>
+        <p>
+          {headset
+            ? "Headset demo is unavailable."
+            : "Isolated VR preview is unavailable."}
+        </p>
       )}
       {capabilities?.admission_health === "cleanup_unconfirmed" && (
         <p role="alert">Temporary resource cleanup is unconfirmed.</p>
       )}
-      {supported && (
+      {supported && !headset && (
         <p>
           Opens an unsaved draft on Integration. The standalone window shows
           sample widgets and layout. It does not show flight timing, stacking
           limits, suppression, earcons, border color, or accessibility settings.
         </p>
       )}
+      {supported && headset && (
+        <p>
+          Shows built-in sample widgets using this unsaved draft on the current
+          headset overlay. Ordinary overlays and saved settings stay in place.
+          Keep the applied cylinder radius; save and restart Integration first
+          to change it. A disabled overlay, occupied placement or full atlas can
+          make the demo unavailable. Cancel or close Settings to remove it.
+        </p>
+      )}
       {notice && <p role="status">{notice}</p>}
-      {attempt && <p role="status">{describe(attempt)}</p>}
+      {attempt && <p role="status">{describe(attempt, headset)}</p>}
     </div>
   );
 }

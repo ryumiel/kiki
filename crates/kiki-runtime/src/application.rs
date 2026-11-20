@@ -5,6 +5,8 @@ pub mod frontend_activation;
 pub mod integration;
 pub mod settings_session;
 #[cfg(windows)]
+mod vr_headset_demo;
+#[cfg(windows)]
 mod vr_preview;
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]

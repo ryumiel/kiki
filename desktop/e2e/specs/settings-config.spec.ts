@@ -75,6 +75,7 @@ test.describe("Integration-owned shared settings", () => {
       "Listen for binding",
       "Play sample",
       "VR preview",
+      "Show demo in headset",
     ]) {
       await expect(
         tauriPage.getByRole("button", { name, exact: true }),

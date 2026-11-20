@@ -439,14 +439,25 @@ function ResourceEditor({
       )}
       {resource.resource === "runtime_settings" &&
         hasTemporaryActions(adapter) && (
-          <VrDraftPreview
-            key={adapter.sessionId}
-            adapter={adapter}
-            settings={
-              draft?.kind === "runtime_settings" ? draft.value.vr : null
-            }
-            disabled={busy || reloadRequired}
-          />
+          <>
+            <VrDraftPreview
+              key={adapter.sessionId}
+              adapter={adapter}
+              settings={
+                draft?.kind === "runtime_settings" ? draft.value.vr : null
+              }
+              disabled={busy || reloadRequired}
+            />
+            <VrDraftPreview
+              key={`${adapter.sessionId}-headset`}
+              kind="vr_headset_demo"
+              adapter={adapter}
+              settings={
+                draft?.kind === "runtime_settings" ? draft.value.vr : null
+              }
+              disabled={busy || reloadRequired}
+            />
+          </>
         )}
       <button
         type="button"

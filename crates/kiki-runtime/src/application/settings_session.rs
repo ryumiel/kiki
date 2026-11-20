@@ -12,6 +12,7 @@ pub enum TemporarySettingsKind {
     BindingListen,
     SamplePlayback,
     VrPreview,
+    VrHeadsetDemo,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -46,6 +47,11 @@ pub enum TemporarySettingsParameters {
         #[cfg_attr(feature = "typegen", ts(as = "crate::settings::VrSettingsCompat"))]
         settings: serde_json::Value,
     },
+    VrHeadsetDemo {
+        draft_id: String,
+        #[cfg_attr(feature = "typegen", ts(as = "crate::settings::VrSettingsCompat"))]
+        settings: serde_json::Value,
+    },
 }
 
 fn valid_settings_id(id: &str) -> bool {
@@ -65,6 +71,7 @@ impl TemporarySettingsParameters {
             Self::BindingListen { .. } => TemporarySettingsKind::BindingListen,
             Self::SamplePlayback { .. } => TemporarySettingsKind::SamplePlayback,
             Self::VrPreview { .. } => TemporarySettingsKind::VrPreview,
+            Self::VrHeadsetDemo { .. } => TemporarySettingsKind::VrHeadsetDemo,
         }
     }
 
@@ -84,7 +91,7 @@ impl TemporarySettingsParameters {
                     && valid_settings_id(expected_revision)
             }
             Self::SamplePlayback { output, sample } => output.valid() && sample.valid(),
-            Self::VrPreview { draft_id, settings } => {
+            Self::VrPreview { draft_id, settings } | Self::VrHeadsetDemo { draft_id, settings } => {
                 valid_settings_id(draft_id) && settings.is_object()
             }
         }
@@ -331,6 +338,10 @@ pub enum LeaseResult {
         sample_id: String,
         output_id: String,
     },
+    HeadsetDemo {
+        draft_id: String,
+        published: bool,
+    },
     Vr {
         draft_id: String,
         rendered: bool,
@@ -537,6 +548,9 @@ enum LeaseResultScope {
         output_id: String,
         sample_id: String,
     },
+    HeadsetDemo {
+        draft_id: String,
+    },
     Vr {
         draft_id: String,
     },
@@ -563,6 +577,9 @@ impl From<TemporarySettingsParameters> for LeaseResultScope {
                 sample_id: sample.id,
             },
             TemporarySettingsParameters::VrPreview { draft_id, .. } => Self::Vr { draft_id },
+            TemporarySettingsParameters::VrHeadsetDemo { draft_id, .. } => {
+                Self::HeadsetDemo { draft_id }
+            }
         }
     }
 }
@@ -570,6 +587,12 @@ impl From<TemporarySettingsParameters> for LeaseResultScope {
 impl LeaseResultScope {
     fn matches_progress(&self, result: &LeaseResult) -> bool {
         match (self, result) {
+            (
+                Self::HeadsetDemo { draft_id },
+                LeaseResult::HeadsetDemo {
+                    draft_id: observed, ..
+                },
+            ) => draft_id == observed,
             (Self::Capture, LeaseResult::Capture { rms, peak }) => {
                 (0.0..=1.0).contains(rms) && (0.0..=1.0).contains(peak)
             }
@@ -657,6 +680,8 @@ struct State {
 
 #[derive(Default)]
 pub struct SettingsAdapters {
+    #[cfg(windows)]
+    pub(super) headset_demo_application: Arc<Mutex<Weak<super::DesktopApplication>>>,
     devices: HashMap<TemporarySettingsKind, RegisteredDevice>,
     providers: HashMap<SettingsChoiceCategory, Box<EnumerateChoices>>,
     #[cfg(all(windows, feature = "audio-hardware"))]
@@ -678,7 +703,8 @@ impl SettingsAdapters {
     }
     #[cfg(windows)]
     pub fn register_vr_preview(&mut self) -> Result<(), SettingsSessionCode> {
-        super::vr_preview::register(self)
+        super::vr_preview::register(self)?;
+        super::vr_headset_demo::register(self)
     }
 
     pub fn register_device(
@@ -761,6 +787,7 @@ impl SettingsSessionOwner {
             TemporarySettingsKind::BindingListen,
             TemporarySettingsKind::SamplePlayback,
             TemporarySettingsKind::VrPreview,
+            TemporarySettingsKind::VrHeadsetDemo,
         ]
         .into_iter()
         .filter(|kind| adapters.devices.contains_key(kind))
@@ -867,6 +894,10 @@ impl Operation {
 impl SettingsSessionOwner {
     pub(super) fn bind_application(&self, application: &Arc<super::DesktopApplication>) {
         self.state.lock().application = Arc::downgrade(application);
+        #[cfg(windows)]
+        {
+            *self.adapters.headset_demo_application.lock() = Arc::downgrade(application);
+        }
     }
 
     pub(super) fn local_active(&self, id: Uuid) -> bool {
@@ -1011,7 +1042,11 @@ impl SettingsSessionOwner {
         parameters: TemporarySettingsParameters,
         acquire_request_id: String,
     ) -> Result<SettingsLease, SettingsSessionCode> {
-        if parameters.kind() != TemporarySettingsKind::VrPreview {
+        let kind = parameters.kind();
+        if !matches!(
+            kind,
+            TemporarySettingsKind::VrPreview | TemporarySettingsKind::VrHeadsetDemo
+        ) {
             return self.acquire(scope, parameters, acquire_request_id);
         }
 
@@ -1025,12 +1060,11 @@ impl SettingsSessionOwner {
             let adapter = self
                 .adapters
                 .devices
-                .get(&TemporarySettingsKind::VrPreview)
+                .get(&kind)
                 .ok_or(SettingsSessionCode::Unsupported)?;
             (adapter.validate)(&parameters)?;
             let active = state.operations.values_mut().find(|operation| {
-                operation.kind == TemporarySettingsKind::VrPreview
-                    && *operation.cleanup.borrow() != Some(Ok(()))
+                operation.kind == kind && *operation.cleanup.borrow() != Some(Ok(()))
             });
             let previous = if let Some(previous) = active {
                 if previous.quarantined {
@@ -1813,6 +1847,7 @@ mod lease_tests {
                 TemporarySettingsKind::BindingListen,
                 TemporarySettingsKind::SamplePlayback,
                 TemporarySettingsKind::VrPreview,
+                TemporarySettingsKind::VrHeadsetDemo,
             ],
             move |_| Ok(Box::new(Device(probe.clone()))),
         )
@@ -1837,6 +1872,10 @@ mod lease_tests {
             TemporarySettingsKind::SamplePlayback => TemporarySettingsParameters::SamplePlayback {
                 output: selection(),
                 sample: selection(),
+            },
+            TemporarySettingsKind::VrHeadsetDemo => TemporarySettingsParameters::VrHeadsetDemo {
+                draft_id: "headset-draft".into(),
+                settings: serde_json::json!({}),
             },
             TemporarySettingsKind::VrPreview => TemporarySettingsParameters::VrPreview {
                 draft_id: "draft".into(),
@@ -2144,6 +2183,46 @@ mod lease_tests {
         ));
     }
 
+    #[tokio::test]
+    async fn an_explicit_headset_demo_replacement_retires_only_its_own_predecessor() {
+        let owner = fixture(Arc::new(Probe::default()));
+        let scope = SessionScope::Local(owner.open_local(1).unwrap());
+        let identity = Identity {
+            target_id: "target".into(),
+            instance_id: "instance".into(),
+            connection_id: "connection".into(),
+            subscription_id: "subscription".into(),
+        };
+        let admission = Uuid::new_v4();
+        owner.attach(&identity, admission).unwrap();
+        let remote = SessionScope::Remote {
+            identity,
+            admission,
+        };
+        let kind = TemporarySettingsKind::VrHeadsetDemo;
+        let previous = owner
+            .acquire_for_session(scope.clone(), parameters(kind), "preview-one".into())
+            .await
+            .unwrap();
+        assert_eq!(
+            owner
+                .acquire_for_session(remote, parameters(kind), "foreign".into())
+                .await
+                .unwrap_err(),
+            SettingsSessionCode::Busy
+        );
+        let next = owner
+            .acquire_for_session(scope.clone(), parameters(kind), "preview-two".into())
+            .await
+            .unwrap();
+        assert_ne!(previous.lease_id, next.lease_id);
+        let previous = Uuid::parse_str(&previous.lease_id).unwrap();
+        assert!(matches!(
+            owner.lease_status(&scope, Some(previous)).unwrap().leases[0].state,
+            LeaseState::Retired
+        ));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn runtime_retirement_fences_a_parked_vr_replacement() {
         let probe = Arc::new(Probe {
@@ -2153,6 +2232,47 @@ mod lease_tests {
         let owner = fixture(probe.clone());
         let scope = SessionScope::Local(owner.open_local(1).unwrap());
         let kind = TemporarySettingsKind::VrPreview;
+        let previous = owner
+            .acquire_for_session(scope.clone(), parameters(kind), "previous".into())
+            .await
+            .unwrap();
+        probe.entered.notified().await;
+        probe.proceed.notify_one();
+
+        let mut replacement = std::pin::pin!(owner.acquire_for_session(
+            scope.clone(),
+            parameters(kind),
+            "stale-replacement".into(),
+        ));
+        assert!(futures_util::poll!(replacement.as_mut()).is_pending());
+        owner.retire_runtime(|| {});
+        probe.cleanup_gate.as_ref().unwrap().notify_one();
+
+        assert!(matches!(
+            replacement.await,
+            Err(SettingsSessionCode::Unavailable)
+        ));
+        let snapshot = owner.lease_status(&scope, None).unwrap();
+        assert_eq!(snapshot.leases.len(), 1);
+        assert_eq!(snapshot.leases[0].lease_id, previous.lease_id);
+        assert_eq!(probe.started.load(Ordering::SeqCst), 0);
+
+        let fresh = owner
+            .acquire_for_session(scope, parameters(kind), "fresh-preview".into())
+            .await
+            .unwrap();
+        assert_ne!(fresh.lease_id, previous.lease_id);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn runtime_retirement_fences_a_parked_headset_demo_replacement() {
+        let probe = Arc::new(Probe {
+            cleanup_gate: Some(Notify::new()),
+            ..Probe::default()
+        });
+        let owner = fixture(probe.clone());
+        let scope = SessionScope::Local(owner.open_local(1).unwrap());
+        let kind = TemporarySettingsKind::VrHeadsetDemo;
         let previous = owner
             .acquire_for_session(scope.clone(), parameters(kind), "previous".into())
             .await
