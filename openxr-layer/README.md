@@ -10,6 +10,11 @@ OpenXR implicit API layer for Kiki VR overlays.
 - Injects overlay quads into `xrEndFrame`
 - Applies app filtering so overlay rendering is limited to target XR applications
 
+The loader-facing `xrCreateApiLayerInstance` callback evaluates the existing
+case-insensitive DCS application-name or executable-basename filter before
+session setup. It does not rely on a separate intercepted `xrCreateInstance`
+call. The session still requires a D3D11 binding.
+
 This module is the shared-memory consumer in the VR pipeline:
 
 `Core/Launcher -> kiki-vr -> vr-compositor (producer) -> openxr-layer (consumer)`
@@ -29,12 +34,18 @@ Output DLL:
 
 ## Test
 
-The module includes a CTest smoke test target (`shmem_smoke`):
+CTest covers shared-memory reading, quad math and loader-facing app activation:
 
 ```powershell
-cmake --build --preset release --target shmem_smoke
+cmake --build --preset release --target shmem_smoke quad_math_test app_activation_test
 ctest --preset release --output-on-failure
 ```
+
+`app_activation_test` uses downstream function stubs and a DCS-prefixed test
+executable with a nonmatching application name. It checks the real creation
+callback and existing Windows executable fallback without starting an OpenXR
+runtime. These focused tests do not establish visible overlay composition or
+physical-headset acceptance.
 
 ## Install / Toggle / Uninstall (Windows)
 

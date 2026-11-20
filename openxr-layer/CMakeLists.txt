@@ -92,3 +92,23 @@ target_include_directories(quad_math_test PRIVATE
 target_compile_features(quad_math_test PRIVATE cxx_std_20)
 target_compile_definitions(quad_math_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 add_test(NAME quad_math_test COMMAND quad_math_test)
+
+add_executable(app_activation_test
+  tests/app_activation_test.cpp
+  src/app_filter.cpp
+  src/layer.cpp
+  src/overlay_renderer.cpp
+  src/quad_math.cpp
+  src/shmem_reader.cpp
+)
+target_include_directories(app_activation_test PRIVATE
+  include src ${openxr_sdk_SOURCE_DIR}/include
+)
+target_compile_features(app_activation_test PRIVATE cxx_std_20)
+target_compile_definitions(app_activation_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+# Exercise the existing executable-name fallback with a nonmatching app name.
+set_target_properties(app_activation_test PROPERTIES OUTPUT_NAME "DCS-app_activation_test")
+add_test(NAME app_activation_test COMMAND app_activation_test)
+set_tests_properties(app_activation_test PROPERTIES
+  ENVIRONMENT "KIKI_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app_activation_test-data"
+)
