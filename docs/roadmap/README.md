@@ -269,8 +269,14 @@ and confirmed resource cleanup on Windows; delivered bindings alone do not close
 [Windows lifecycle verification](https://github.com/ryumiel/kiki/issues/528) records real tray
 and device observations separately from software and fixture results. SteamVR virtual-HMD
 software qualification remains in [the software follow-up](https://github.com/ryumiel/kiki/issues/614).
-Physical-headset lifecycle acceptance remains in [the dedicated B follow-up](https://github.com/ryumiel/kiki/issues/620);
-closing #528 or completing the virtual-HMD work does not complete B.
+The [dedicated B follow-up](https://github.com/ryumiel/kiki/issues/620) owns the
+physical-headset lifecycle gate, including the Settings-owned headset demo. Its
+accepted method observes composition and intentional changes through VR View on
+the connected physical runtime, with separate confirmation of native retirement
+and restoration. It does not establish through-lens optical or subjective tracking
+quality. Closing #528, virtual-HMD software results or the demo implementation
+alone does not satisfy this gate. B acceptance is complete only when that physical
+evidence and the other Windows lifecycle criteria are recorded as passed.
 Only after B acceptance does final verification (C) proceed. It covers physical DCS hardware
 and operational parity, including existing VR behavior, and physical Apple voice and observation
 behavior. The old
