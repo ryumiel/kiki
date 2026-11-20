@@ -49,7 +49,7 @@ pub fn run() {
             client::client_end,
             client::client_select_device,
         ])
-        .build(tauri::generate_context!())
+        .build(tauri::tauri_build_context!())
         .expect("cannot start Kiki iOS client")
         .run(|_, event| {
             if matches!(event, tauri::RunEvent::Exit) {

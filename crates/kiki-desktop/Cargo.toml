@@ -23,7 +23,7 @@ name = "kiki-integration"
 path = "src/main.rs"
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2", features = ["codegen"] }
 
 [features]
 default = ["vosk-recognition"]

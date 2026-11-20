@@ -22,6 +22,26 @@ binary harness; the iOS library-test target supplies separate unsigned compile/l
 evidence. Existing offline peer journeys do not substitute for packaged app
 startup/cleanup proof, and neither route establishes physical audio behavior.
 
+## Embedded frontend assets
+
+`build.rs` generates the Tauri context once per package build; desktop role
+binaries and the iOS library include it with `tauri_build_context!`. This keeps
+parallel role compilations from writing the same compressed asset concurrently.
+Tauri's build-script context generator also watches the frontend distribution
+directory so asset membership changes regenerate the included context.
+
+Build the complete frontend before native compilation and keep it unchanged
+until compilation finishes. Raw Cargo builds do not run Tauri's
+`beforeBuildCommand`; follow the [desktop build guidance](../../../desktop/README.md#quick-start).
+Compiler caching remains supported; a broad cache purge is not required.
+The `embedded_scripts_match_current_frontend_bundle` test checks embedded script
+decoding and current bundle bytes with `tauri/custom-protocol` enabled, without
+starting a WebView. Actual stock script responses and UI mounting require
+separate native verification.
+
+After producing the frontend bundle, run the focused check from the repository
+root with `cargo test --locked -p kiki-desktop --bins --features tauri/custom-protocol embedded_scripts_match_current_frontend_bundle`.
+
 ## Public API
 
 All `#[tauri::command]` functions are exported to the frontend via IPC:
