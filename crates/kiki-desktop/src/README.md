@@ -285,7 +285,31 @@ requires operator coordination.
 
 ### Window Management
 - `show_window()` — Restore and focus
-- `hide_window()` — Hide to tray
+- `hide_window()` — Hide and retire the temporary settings view, preserving runtime
+
+Windows Integration exposes Show/Hide/Quit through both its native window menu
+and tray, using one menu-event handler. Tray creation failure shows the existing
+window with its independent menu. Secure duplicate launch restores that window
+when hidden; it does not allocate another runtime. Incomplete or failed shutdown
+also reveals the existing window while the lifecycle owner retains cleanup.
+See [Windows desktop roles](../../../docs/getting-started.md#windows-desktop-roles)
+for launch and recovery instructions.
+
+Windows child-driver tests inject an administration-retirement fixture into the
+same Quit continuation, after real administration retirement. They verify that a
+hidden window reveals incomplete or failed status, repeated Quit retains one
+continuation and its resource, and confirmed completion permits normal exit.
+Terminal injected failure ends through explicit test containment, not successful
+product Quit. A separate tray-construction fault checks the actual fallback menu
+and visible window. These test-only scenarios do not qualify real device cleanup
+or replace runtime late-acquisition tests and native lifecycle observations.
+
+Native test children configure private WebView profiles through the Tauri API
+and do not open a CDP port. This preserves isolation on elevated Windows hosts,
+where WebView2 can ignore environment overrides. Production configuration is unchanged.
+The parent separately bounds native startup and the lifecycle scenario; the latter
+starts at the driver's ready signal so cold WebView startup cannot consume the
+required incomplete-shutdown observation. Both waits remain bounded.
 
 ### Intent Testing
 - `list_recipient_classes()` → `Vec<RecipientClass>` — All loaded recipient classes

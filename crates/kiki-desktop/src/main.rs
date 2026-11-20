@@ -186,9 +186,36 @@ pub(crate) fn apply_ptt_binding_to_settings(
     }
 }
 
-// Tray setup is wired on Linux and Windows; macOS builds keep it type-checked.
+fn handle_presentation_menu(app: &AppHandle, event: tauri::menu::MenuEvent) {
+    match event.id.as_ref() {
+        "show" => commands::process::show_window(app.clone()),
+        "hide" => commands::process::hide_window(app.clone()),
+        "quit" => app.exit(0),
+        _ => {}
+    }
+}
+
+#[cfg(windows)]
+fn setup_integration_menu(app: &AppHandle) -> tauri::Result<()> {
+    let integration = tauri::menu::SubmenuBuilder::new(app, "Integration")
+        .text("show", "Show")
+        .text("hide", "Hide")
+        .separator()
+        .text("quit", "Quit Integration")
+        .build()?;
+    let menu = MenuBuilder::new(app).item(&integration).build()?;
+    app.set_menu(menu)?;
+    Ok(())
+}
+
+// Linux and Windows use the builder's single menu-event handler for the tray;
+// Windows also uses it for the independent native window menu.
 #[allow(dead_code)]
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
+    #[cfg(all(test, windows))]
+    if tests::lifecycle_scenario() == Some(tests::LifecycleScenario::TrayUnavailable) {
+        return Err(std::io::Error::other("injected tray construction failure").into());
+    }
     let show_i = MenuItemBuilder::with_id("show", "Show").build(app)?;
     let hide_i = MenuItemBuilder::with_id("hide", "Hide").build(app)?;
     let quit_i = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
@@ -201,18 +228,6 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         .icon(app.default_window_icon().unwrap().clone())
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .on_menu_event(move |app, event| match event.id.as_ref() {
-            "show" => {
-                commands::process::show_window(app.clone());
-            }
-            "hide" => {
-                commands::process::hide_window(app.clone());
-            }
-            "quit" => {
-                app.exit(0);
-            }
-            _ => {}
-        })
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
@@ -708,7 +723,6 @@ fn show_shutdown_status(app: &AppHandle, message: &str) {
             log::warn!("[shutdown] Failed to update window status: {error}");
         }
     }
-    #[cfg(target_os = "macos")]
     commands::process::show_window(app.clone());
 }
 
@@ -786,6 +800,7 @@ fn show_startup_error_if_unattended(error: &(dyn std::error::Error + 'static)) {
                 "WebView" => "Kiki could not create its WebView window. Check that WebView2 is installed and the window profile is accessible, then retry.",
                 "Show dispatcher" => "Kiki could not schedule Frontend window activation. Restart Kiki and retry.",
                 "Tray" => "Kiki could not create the Integration tray icon. Check that the Windows notification area is available, then retry.",
+                "Window menu" => "Kiki could not create the Integration window menu. Check the Windows desktop session, then retry.",
                 "Builder" => "Kiki could not build its desktop application. Check WebView2 and the desktop configuration, then retry.",
                 _ => "Kiki could not finish starting its runtime. Check the protected data root and runtime configuration, then retry.",
             }
@@ -826,6 +841,7 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
     let role = match std::env::var_os("KIKI_TEST_READY_FAILURE").as_deref() {
         Some(stage) if stage == "integration" => ApplicationRole::Integration,
         Some(stage) if stage == "frontend" => ApplicationRole::Frontend,
+        _ if tests::lifecycle_scenario().is_some() => ApplicationRole::Integration,
         _ => ApplicationRole::from_target(env!("CARGO_BIN_NAME")).expect("known test role"),
     };
     #[cfg(not(all(test, windows)))]
@@ -954,6 +970,8 @@ fn run_product_with_runtime(
     let frontend_quarantine_exit = frontend_quarantine.clone();
     #[cfg(windows)]
     let mut context = desktop_context(role);
+    #[cfg(all(test, windows))]
+    tests::configure_native_child_webviews(context.config_mut());
     #[cfg(windows)]
     let window_configs = context.config().app.windows.clone();
     #[cfg(windows)]
@@ -998,6 +1016,7 @@ fn run_product_with_runtime(
     let app = builder
         .manage(client_state::DocumentGate::default())
         .manage(commands::process::PresentationRevision::default())
+        .on_menu_event(handle_presentation_menu)
         .on_page_load(client_state::page_load)
         .on_window_event(client_state::window_event)
         .plugin(tauri_plugin_opener::init())
@@ -1014,7 +1033,13 @@ fn run_product_with_runtime(
                 }
                 #[cfg(windows)]
                 for config in window_configs.iter().filter(|config| config.create) {
-                    tauri::WebviewWindowBuilder::from_config(app, config)?.build()?;
+                    let window = tauri::WebviewWindowBuilder::from_config(app, config)?;
+                    #[cfg(all(test, windows))]
+                    // Elevated hosts can ignore WEBVIEW2_* environment overrides.
+                    // Use the builder API; this pinned runtime does not propagate
+                    // WindowConfig::data_directory into its WebviewAttributes.
+                    let window = window.data_directory(paths.root.join("webview"));
+                    window.build()?;
                 }
                 // Configured WebViews have been created; debugger readiness is still unknown.
                 #[cfg(all(debug_assertions, windows))]
@@ -1152,11 +1177,25 @@ fn run_product_with_runtime(
 
                 #[cfg(windows)]
                 {
+                    // Duplicate launch can Show this same window even if the
+                    // notification area is absent or later loses its icon.
+                    setup_stage = "Window menu";
+                    setup_integration_menu(app.handle())?;
                     setup_stage = "Tray";
-                    setup_tray(app.handle())?;
+                    if let Err(error) = setup_tray(app.handle()) {
+                        log::warn!("Tray unavailable: {error}; using the Integration window menu");
+                        if !commands::process::show_main_window(app.handle()) {
+                            return Err(error.into());
+                        }
+                    }
                 }
                 #[cfg(target_os = "macos")]
                 commands::process::show_main_window(app.handle());
+                #[cfg(all(test, windows))]
+                tests::start_lifecycle_driver(
+                    app.handle().clone(),
+                    &paths.root.join("lifecycle-ready"),
+                )?;
                 Ok(())
             })();
             #[cfg(not(windows))]
@@ -1379,6 +1418,8 @@ fn run_product_with_runtime(
         let RunEvent::ExitRequested { api, code, .. } = event else {
             return;
         };
+        #[cfg(all(test, windows))]
+        tests::record_lifecycle_exit_request(app_handle);
         if exit_ready.load(Ordering::Acquire) {
             return;
         }
@@ -1539,7 +1580,10 @@ fn run_product_with_runtime(
             std::mem::forget(state.application.clone());
         }
         tauri::async_runtime::spawn(async move {
-            let mut administration = std::pin::pin!(integration.retire());
+            let administration = integration.retire();
+            #[cfg(all(test, windows))]
+            let administration = tests::controlled_administration(&app, administration);
+            let mut administration = std::pin::pin!(administration);
             let bounded_administration =
                 tokio::time::timeout(std::time::Duration::from_secs(5), &mut administration);
             let (runtime, bounded_administration) =
@@ -1620,6 +1664,376 @@ mod tests {
     use audio::codec::decode_ogg_opus_pcm16_mono_48khz;
     use std::io::Cursor;
 
+    #[cfg(windows)]
+    pub(crate) fn configure_native_child_webviews(config: &mut tauri::utils::config::Config) {
+        for window in &mut config.app.windows {
+            // These children exercise native lifecycle, not CDP. The ordinary
+            // debug port must not become another shared process resource.
+            window.additional_browser_args = None;
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_child_webviews_disable_shared_cdp_port() {
+        for role in [ApplicationRole::Frontend, ApplicationRole::Integration] {
+            let mut context = desktop_context(role);
+            configure_native_child_webviews(context.config_mut());
+            for window in &context.config().app.windows {
+                assert!(window.additional_browser_args.is_none());
+            }
+        }
+    }
+    #[cfg(windows)]
+    pub(super) use lifecycle::{
+        controlled_administration, lifecycle_scenario, record_lifecycle_exit_request,
+        start_lifecycle_driver, LifecycleScenario,
+    };
+
+    #[cfg(windows)]
+    mod lifecycle {
+        use super::*;
+        use std::net::{SocketAddr, TcpListener};
+        use tokio::sync::oneshot;
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(crate) enum LifecycleScenario {
+            IncompleteThenComplete,
+            FailedCleanup,
+            TrayUnavailable,
+        }
+
+        pub(crate) fn lifecycle_scenario() -> Option<LifecycleScenario> {
+            match std::env::var("KIKI_TEST_LIFECYCLE_SCENARIO").ok()?.as_str() {
+                "incomplete" => Some(LifecycleScenario::IncompleteThenComplete),
+                "failed" => Some(LifecycleScenario::FailedCleanup),
+                "tray" => Some(LifecycleScenario::TrayUnavailable),
+                _ => panic!("unknown Windows lifecycle test scenario"),
+            }
+        }
+
+        struct LifecycleProbe {
+            scenario: LifecycleScenario,
+            requests: AtomicU64,
+            continuations: AtomicU64,
+            address: Option<SocketAddr>,
+            fixture: Mutex<Option<(TcpListener, oneshot::Receiver<bool>)>>,
+            release: Mutex<Option<oneshot::Sender<bool>>>,
+            quarantine: Mutex<Option<TcpListener>>,
+        }
+
+        // Only the test build adds a controlled resource after real administration
+        // retirement. The normal continuation owns this same future through its
+        // unchanged bounded observation and final completion.
+        pub(crate) async fn controlled_administration(
+            app: &AppHandle,
+            administration: impl std::future::Future<Output = bool>,
+        ) -> bool {
+            let actual = administration.await;
+            let Some(probe) = app.try_state::<Arc<LifecycleProbe>>() else {
+                return actual;
+            };
+            if probe.scenario == LifecycleScenario::TrayUnavailable {
+                return actual;
+            }
+            probe.continuations.fetch_add(1, Ordering::AcqRel);
+            let (resource, release) = probe.fixture.lock().take().expect("one retained fixture");
+            if release.await.unwrap_or(false) {
+                drop(resource);
+                assert!(TcpListener::bind(probe.address.unwrap()).is_ok());
+                eprintln!("[lifecycle-test] controlled resource retirement confirmed");
+                actual
+            } else {
+                *probe.quarantine.lock() = Some(resource);
+                eprintln!("[lifecycle-test] controlled resource retained after failure");
+                false
+            }
+        }
+
+        pub(crate) fn record_lifecycle_exit_request(app: &AppHandle) {
+            if let Some(probe) = app.try_state::<Arc<LifecycleProbe>>() {
+                probe.requests.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+
+        async fn on_main_thread<T: Send + 'static>(
+            app: &AppHandle,
+            action: impl FnOnce(&AppHandle) -> T + Send + 'static,
+        ) -> T {
+            let (reply, result) = oneshot::channel();
+            let target = app.clone();
+            app.run_on_main_thread(move || {
+                let _ = reply.send(action(&target));
+            })
+            .unwrap();
+            result.await.unwrap()
+        }
+
+        #[derive(Debug)]
+        struct NativeStatus {
+            visible: bool,
+            title: String,
+            fallback_menu: bool,
+            tray: bool,
+        }
+
+        async fn native_status(app: &AppHandle) -> NativeStatus {
+            on_main_thread(app, |app| {
+                let window = app.get_webview_window("main").unwrap();
+                let fallback_menu =
+                    app.menu()
+                        .and_then(|menu| menu.items().ok())
+                        .is_some_and(|items| {
+                            items.into_iter().any(|item| match item {
+                                tauri::menu::MenuItemKind::Submenu(menu) => {
+                                    ["show", "hide", "quit"]
+                                        .into_iter()
+                                        .all(|id| menu.get(id).is_some())
+                                }
+                                _ => false,
+                            })
+                        });
+                NativeStatus {
+                    visible: window.is_visible().unwrap(),
+                    title: window.title().unwrap(),
+                    fallback_menu,
+                    tray: app.tray_by_id("tray").is_some(),
+                }
+            })
+            .await
+        }
+
+        async fn wait_for_status(app: &AppHandle, title: &str) {
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                loop {
+                    let status = native_status(app).await;
+                    if status.visible && status.title == title {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("native shutdown status was not revealed");
+        }
+
+        async fn repeat_quit(app: &AppHandle, probe: &LifecycleProbe, requests: u64) {
+            app.exit(0);
+            tokio::time::timeout(std::time::Duration::from_secs(1), async {
+                while probe.requests.load(Ordering::Acquire) < requests {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("repeated ExitRequested was not delivered");
+            assert_eq!(probe.continuations.load(Ordering::Acquire), 1);
+            assert_eq!(
+                TcpListener::bind(probe.address.unwrap())
+                    .unwrap_err()
+                    .kind(),
+                std::io::ErrorKind::AddrInUse
+            );
+        }
+
+        pub(crate) fn start_lifecycle_driver(
+            app: AppHandle,
+            ready: &std::path::Path,
+        ) -> std::io::Result<()> {
+            let Some(scenario) = lifecycle_scenario() else {
+                return Ok(());
+            };
+            let (fixture, release, address) = if scenario == LifecycleScenario::TrayUnavailable {
+                (None, None, None)
+            } else {
+                let resource = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+                let address = resource.local_addr()?;
+                let (release, receiver) = oneshot::channel();
+                (Some((resource, receiver)), Some(release), Some(address))
+            };
+            let probe = Arc::new(LifecycleProbe {
+                scenario,
+                requests: AtomicU64::new(0),
+                continuations: AtomicU64::new(0),
+                address,
+                fixture: Mutex::new(fixture),
+                release: Mutex::new(release),
+                quarantine: Mutex::new(None),
+            });
+            assert!(app.manage(probe.clone()));
+            // Separate bounded native construction from the lifecycle scenario,
+            // which deliberately includes the production five-second observation.
+            std::fs::write(ready, b"ready")?;
+            tauri::async_runtime::spawn(async move {
+                let status = native_status(&app).await;
+                assert!(status.fallback_menu, "fallback menu missing: {status:?}");
+                if scenario == LifecycleScenario::TrayUnavailable {
+                    assert!(status.visible && !status.tray, "tray fallback: {status:?}");
+                    eprintln!(
+                        "[lifecycle-test] injected tray failure revealed fallback menu/window"
+                    );
+                    app.exit(0);
+                    return;
+                }
+                on_main_thread(&app, |app| {
+                    assert!(commands::process::set_main_visibility(app, false));
+                })
+                .await;
+                assert!(!native_status(&app).await.visible);
+                app.exit(0);
+                wait_for_status(&app, "Kiki — Shutdown incomplete").await;
+                assert!(
+                    probe.fixture.lock().is_none(),
+                    "continuation must own fixture"
+                );
+                repeat_quit(&app, &probe, 2).await;
+                eprintln!(
+                    "[lifecycle-test] hidden incomplete status retained one continuation/resource"
+                );
+                probe
+                    .release
+                    .lock()
+                    .take()
+                    .unwrap()
+                    .send(scenario == LifecycleScenario::IncompleteThenComplete)
+                    .unwrap();
+                if scenario == LifecycleScenario::FailedCleanup {
+                    wait_for_status(&app, "Kiki — Shutdown failed").await;
+                    repeat_quit(&app, &probe, 3).await;
+                    assert!(probe.quarantine.lock().is_some());
+                    eprintln!("[lifecycle-test] failed status retained custody; test-only process containment follows");
+                    // Explicit test teardown of an injected terminal failure is
+                    // containment, not successful product Quit.
+                    std::process::exit(0);
+                }
+            });
+            Ok(())
+        }
+
+        #[test]
+        fn actual_lifecycle_fault_child() {
+            if lifecycle_scenario().is_none() {
+                return;
+            }
+            match run_product() {
+                Ok(()) => std::process::exit(0),
+                Err(error) => {
+                    eprintln!("{error}");
+                    std::process::exit(1);
+                }
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn actual_lifecycle_faults_retain_custody() {
+            use kiki_runtime::application::identity::{
+                run_stopped_identity_action, IdentityAction,
+            };
+            for scenario in ["incomplete", "failed", "tray"] {
+                let temp = tempfile::tempdir_in(std::env::var_os("APPDATA").unwrap()).unwrap();
+                let root = temp.path().join("Kiki");
+                let paths = kiki_core::paths::AppPaths {
+                    config: root.join("config"),
+                    logs: root.join("logs"),
+                    dcs_backups: root.join("backups"),
+                    dcs_patcher: root.join("patcher"),
+                    runtime: root.join("runtime"),
+                    sessions: root.join("sessions"),
+                    mode: kiki_core::paths::AppMode::Custom(root.clone()),
+                    root: root.clone(),
+                };
+                run_stopped_identity_action(&paths, IdentityAction::InitializeLegacy).unwrap();
+                let listeners: Vec<_> = (0..3)
+                    .map(|_| TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap())
+                    .collect();
+                let ports: Vec<_> = listeners
+                    .iter()
+                    .map(|listener| listener.local_addr().unwrap().port())
+                    .collect();
+                let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+                command.env_clear();
+                for name in [
+                    "SystemRoot",
+                    "WINDIR",
+                    "PATH",
+                    "PATHEXT",
+                    "TEMP",
+                    "TMP",
+                    "USERPROFILE",
+                    "APPDATA",
+                    "LOCALAPPDATA",
+                ] {
+                    if let Some(value) = std::env::var_os(name) {
+                        command.env(name, value);
+                    }
+                }
+                command
+                    .args([
+                        "--exact",
+                        "tests::lifecycle::actual_lifecycle_fault_child",
+                        "--nocapture",
+                    ])
+                    .env("KIKI_TEST_LIFECYCLE_SCENARIO", scenario)
+                    .env("KIKI_DATA_DIR", &root)
+                    .env("CORE_BIND_ADDR", "127.0.0.1")
+                    .env("CORE_WS_PORT", ports[0].to_string())
+                    .env("CORE_HTTP_PORT", ports[1].to_string())
+                    .env("CORE_AUDIO_WS_PORT", ports[2].to_string())
+                    .env("RUST_LOG", "info")
+                    // A private file cannot block the child on a full pipe or
+                    // make diagnostics wait for an inherited pipe's final EOF.
+                    .stderr(std::fs::File::create(temp.path().join("stderr.log")).unwrap());
+                drop(listeners);
+                let mut child = command.spawn().unwrap();
+                let ready = root.join("lifecycle-ready");
+                let budget = std::time::Duration::from_secs(12);
+                let startup_deadline = std::time::Instant::now() + budget;
+                let mut lifecycle_deadline = None;
+                let status = loop {
+                    if let Some(status) = child.try_wait().unwrap() {
+                        break Some(status);
+                    }
+                    let now = std::time::Instant::now();
+                    if now >= lifecycle_deadline.unwrap_or(startup_deadline) {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break None;
+                    }
+                    if lifecycle_deadline.is_none() && ready.is_file() {
+                        lifecycle_deadline = Some(now + budget);
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                };
+                let diagnostics = std::fs::read_to_string(temp.path().join("stderr.log")).unwrap();
+                assert_eq!(
+                    status.and_then(|status| status.code()),
+                    Some(0),
+                    "{scenario}, lifecycle_ready={}: {diagnostics}",
+                    ready.is_file(),
+                );
+                assert!(ready.is_file(), "native driver did not become ready");
+                assert!(
+                    root.join("webview").is_dir(),
+                    "private WebView profile missing"
+                );
+                let expected = match scenario {
+                    "incomplete" => "controlled resource retirement confirmed",
+                    "failed" => {
+                        "failed status retained custody; test-only process containment follows"
+                    }
+                    "tray" => "injected tray failure revealed fallback menu/window",
+                    _ => unreachable!(),
+                };
+                assert!(diagnostics.contains(expected), "{scenario}: {diagnostics}");
+                if scenario != "failed" {
+                    assert!(
+                        diagnostics.contains("[shutdown] Desktop retirement confirmed"),
+                        "{scenario}: {diagnostics}"
+                    );
+                }
+            }
+        }
+    }
+
     fn make_binding(device_name: &str, button_code: u32) -> PttBinding {
         PttBinding {
             button: ptt::JoystickButton {
@@ -1678,6 +2092,7 @@ mod tests {
                 .env("KIKI_TEST_READY_FAILURE", stage)
                 .env("KIKI_TEST_BLOCK_RUNTIME", "1")
                 .env("KIKI_DATA_DIR", &root)
+                .env_remove("WEBVIEW2_USER_DATA_FOLDER")
                 .stderr(std::process::Stdio::piped())
                 .spawn()
                 .unwrap();
@@ -1704,6 +2119,12 @@ mod tests {
                 }),
                 "unexpected failure: {error}"
             );
+            if stage == "integration" {
+                assert!(
+                    root.join("webview").is_dir(),
+                    "private WebView profile missing"
+                );
+            }
             if stage == "frontend" {
                 let FrontendActivationAdmission::Primary(guard) = claim_or_notify().await else {
                     panic!("Frontend custody not rebound")

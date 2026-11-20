@@ -208,6 +208,12 @@ administration and flight resources. Show activates that window without restarti
 runtime or acquiring media. Frontend exit releases its own native operation and
 temporary leases but leaves Integration and externally owned Rio running.
 
+On Windows, Integration has Show, Hide and explicit Quit in its native window
+menu independently of its tray icon. If tray creation fails, the same window
+opens with that menu available. Launching Integration again shows the existing
+window, including after X or Hide when the tray is unavailable. Minimize/restore
+remains distinct from hide/reopen and does not restart runtime.
+
 Explicit user-initiated authorized Quit, including through the local adapter,
 stops new Integration work, revokes temporary leases, stops its runtime and owned
 children, then exits. It does not kill externally launched Rio or undo already
@@ -222,6 +228,12 @@ remains available for repair after supported endpoint admission. **Restart
 runtime** in Integration Settings requests a fresh runtime after confirmed
 flight retirement. Application Quit permanently closes restart admission. Unsafe storage or endpoint ownership aborts before
 dependent startup. Shutdown failure remains visible.
+
+Incomplete Windows shutdown reveals the existing window and keeps cleanup
+ownership. A bounded observation timeout does not imply release: pending cleanup
+continues and exits only after confirmation. Repeated Quit does not create
+another Integration cleanup worker. Terminal cleanup failure remains visible
+and retains ownership rather than reporting successful exit.
 
 ### APP-05 — Temporary settings actions
 

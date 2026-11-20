@@ -1918,7 +1918,16 @@ mod tests {
         .await
         .unwrap()
         .unwrap();
-        assert!(TcpListener::bind(addr).await.is_ok());
+        assert!(TcpListener::bind(addr)
+            .await
+            .inspect_err(|error| {
+                eprintln!(
+                    "immediate TCP rebind failed: addr={addr}, kind={:?}, raw_os_error={:?}, error={error}; shutdown sent, server task joined, client EOF read completed; client BufReader<TcpStream> remains in scope",
+                    error.kind(),
+                    error.raw_os_error(),
+                );
+            })
+            .is_ok());
     }
 
     /// Build a minimal router that mirrors the auth split in run_http_server:
