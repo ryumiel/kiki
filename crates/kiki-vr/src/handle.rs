@@ -44,13 +44,16 @@ impl HeadsetDemoEndpoint {
     pub fn begin(
         &self,
         request: crate::headset_demo::HeadsetDemoRequest,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), crate::VrWorkerError> {
         if self.stopping.load(Ordering::Acquire) {
-            return Err("VR worker retiring");
+            return Err(crate::VrWorkerError::Retiring);
         }
         self.tx
             .try_send(VrCommand::HeadsetDemo(request))
-            .map_err(|_| "VR worker unavailable")
+            .map_err(|error| match error {
+                mpsc::TrySendError::Full(_) => crate::VrWorkerError::QueueFull,
+                mpsc::TrySendError::Disconnected(_) => crate::VrWorkerError::Disconnected,
+            })
     }
 }
 
@@ -405,6 +408,51 @@ impl Drop for VrOverlayHandle {
 #[cfg(test)]
 mod shutdown_tests {
     use super::*;
+
+    #[test]
+    fn rejected_demo_submissions_report_typed_causes_and_retire_queued_receipts() {
+        use crate::headset_demo::*;
+        struct Gate;
+        impl DemoPublicationGate for Gate {
+            fn publish(&self, _: &mut dyn FnMut() -> bool) -> bool {
+                panic!("rejected requests must not publish");
+            }
+        }
+        for expected in [
+            crate::VrWorkerError::Retiring,
+            crate::VrWorkerError::QueueFull,
+            crate::VrWorkerError::Disconnected,
+        ] {
+            let (tx, rx) = mpsc::sync_channel(1);
+            let receiver = (expected != crate::VrWorkerError::Disconnected).then_some(rx);
+            if expected == crate::VrWorkerError::QueueFull {
+                tx.try_send(VrCommand::UpdateSettings(VrSettings::default()))
+                    .unwrap();
+            }
+            let endpoint = HeadsetDemoEndpoint {
+                tx,
+                stopping: Arc::new(AtomicBool::new(expected == crate::VrWorkerError::Retiring)),
+            };
+            let operation = HeadsetDemoOperation::new(Arc::new(Gate));
+            assert_eq!(
+                endpoint.begin(HeadsetDemoRequest {
+                    settings: VrSettings::default(),
+                    operation: operation.clone(),
+                }),
+                Err(expected)
+            );
+            assert_eq!(operation.status(), DemoStatus::Removed);
+            if let Some(receiver) = receiver {
+                if expected == crate::VrWorkerError::QueueFull {
+                    assert!(matches!(
+                        receiver.try_recv(),
+                        Ok(VrCommand::UpdateSettings(_))
+                    ));
+                }
+                assert!(receiver.try_recv().is_err());
+            }
+        }
+    }
 
     #[test]
     fn headset_demo_quit_waits_for_failed_removal_publication_without_retaining_handle() {

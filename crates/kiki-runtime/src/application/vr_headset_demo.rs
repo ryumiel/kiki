@@ -108,7 +108,11 @@ impl TemporaryDevice for Demo {
                     settings: self.settings.clone(),
                     operation,
                 })
-                .map_err(|_| SettingsSessionCode::Unavailable)
+                .map_err(|error| match error {
+                    kiki_vr::VrWorkerError::Retiring
+                    | kiki_vr::VrWorkerError::QueueFull
+                    | kiki_vr::VrWorkerError::Disconnected => SettingsSessionCode::Unavailable,
+                })
         })
     }
 

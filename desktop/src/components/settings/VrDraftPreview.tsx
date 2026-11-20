@@ -37,15 +37,6 @@ function blocksPreview(attempt: Attempt | null): boolean {
 }
 
 function describe(attempt: Attempt, headset: boolean): string {
-  if (
-    headset &&
-    attempt.status?.state === "running" &&
-    attempt.status.result &&
-    "published" in attempt.status.result &&
-    attempt.status.result.draft_id === attempt.draftId &&
-    attempt.status.result.published
-  )
-    return "Demo published to the headset overlay. Check its appearance in the headset or VR View.";
   const status = attempt.status;
   if (status?.cleanup === "unconfirmed")
     return "Preview cleanup is unconfirmed.";
@@ -57,6 +48,15 @@ function describe(attempt: Attempt, headset: boolean): string {
   if (attempt.message) return attempt.message;
   if (attempt.cancelling || status?.state === "retiring")
     return "Closing preview…";
+  if (
+    headset &&
+    attempt.status?.state === "running" &&
+    attempt.status.result &&
+    "published" in attempt.status.result &&
+    attempt.status.result.draft_id === attempt.draftId &&
+    attempt.status.result.published
+  )
+    return "Demo published to the headset overlay. Check its appearance in the headset or VR View.";
   if (
     status?.state === "running" &&
     status.result &&

@@ -35,9 +35,10 @@ VR Thread
 **Backpressure**: If the channel is full (64 messages), `send()` returns `TrySendError::Full` and the payload is dropped. At 250ms tick rate, this represents ~16 seconds of stall before any data loss.
 
 **Shutdown**: `request_stop()` closes the command channel. `join()` waits for
-the worker to exit and reports a worker panic. The gated worker discards
-queued work after retirement. The legacy worker drains it before exiting.
-`Drop` disconnects before joining as a fallback.
+the worker to exit and reports a worker panic. Both gated and legacy workers
+discard queued work after retirement. A published headset demo retains its
+removal obligation until an ordinary-only frame commits, retrying failed writes
+before the worker exits. `Drop` disconnects before joining as a fallback.
 
 **Health**: The handle records completed worker observations with a five-second monotonic expiry.
 Payload receipt and coherent publication are historical observations; they do not prove a consumer

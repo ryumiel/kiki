@@ -371,15 +371,49 @@ describe("shared settings hosts", () => {
     await screen.findByText(
       "Demo published to the headset overlay. Check its appearance in the headset or VR View.",
     );
+    vi.mocked(f.adapter.readTemporary).mockRejectedValueOnce(
+      new Error("status response lost"),
+    );
+    await screen.findByText("Preview status unavailable. Checking again.");
+    expect(
+      screen.queryByText(
+        "Demo published to the headset overlay. Check its appearance in the headset or VR View.",
+      ),
+    ).toBeNull();
+    await screen.findByText(
+      "Demo published to the headset overlay. Check its appearance in the headset or VR View.",
+    );
+    let rejectCancel: (error: Error) => void = () => {};
+    vi.mocked(f.adapter.releaseTemporary).mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectCancel = reject;
+        }),
+    );
     fireEvent.click(
       screen.getByRole("button", { name: "Cancel headset demo" }),
     );
+    expect(screen.getByText("Closing preview…")).toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        "Demo published to the headset overlay. Check its appearance in the headset or VR View.",
+      ),
+    ).toBeNull();
     await waitFor(() =>
       expect(f.adapter.releaseTemporary).toHaveBeenCalledWith(
         session,
         "preview-lease",
       ),
     );
+    await act(async () => rejectCancel(new Error("cancel response lost")));
+    await screen.findByText(
+      "Cancel response unavailable. Checking preview status.",
+    );
+    expect(
+      screen.queryByText(
+        "Demo published to the headset overlay. Check its appearance in the headset or VR View.",
+      ),
+    ).toBeNull();
   });
 
   it("permits a corrected draft after a definitive acquire rejection", async () => {
