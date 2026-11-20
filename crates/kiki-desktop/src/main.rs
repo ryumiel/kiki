@@ -2056,6 +2056,7 @@ mod tests {
                 command.env_clear();
                 for name in [
                     "SystemRoot",
+                    "SystemDrive",
                     "WINDIR",
                     "PATH",
                     "PATHEXT",
@@ -2070,6 +2071,7 @@ mod tests {
                     }
                 }
                 command
+                    .current_dir(temp.path())
                     .args([
                         "--exact",
                         "tests::lifecycle::actual_lifecycle_fault_child",
@@ -2119,6 +2121,10 @@ mod tests {
                     ready.is_file(),
                 );
                 assert!(ready.is_file(), "native driver did not become ready");
+                assert!(
+                    !temp.path().join("%SystemDrive%").exists(),
+                    "{scenario}: native child created an unexpanded Windows cache path"
+                );
                 assert!(
                     root.join("webview").is_dir(),
                     "private WebView profile missing"
