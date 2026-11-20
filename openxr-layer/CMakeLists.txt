@@ -16,6 +16,7 @@ FetchContent_MakeAvailable(openxr_sdk)
 add_library(KikiVROverlay SHARED
   src/dllmain.cpp
   src/app_filter.cpp
+  src/atlas_upload.cpp
   src/layer.cpp
   src/overlay_renderer.cpp
   src/quad_math.cpp
@@ -96,6 +97,7 @@ add_test(NAME quad_math_test COMMAND quad_math_test)
 add_executable(app_activation_test
   tests/app_activation_test.cpp
   src/app_filter.cpp
+  src/atlas_upload.cpp
   src/layer.cpp
   src/overlay_renderer.cpp
   src/quad_math.cpp
@@ -112,3 +114,9 @@ add_test(NAME app_activation_test COMMAND app_activation_test)
 set_tests_properties(app_activation_test PROPERTIES
   ENVIRONMENT "KIKI_DATA_DIR=${CMAKE_CURRENT_BINARY_DIR}/app_activation_test-data"
 )
+
+add_executable(atlas_upload_test tests/atlas_upload_test.cpp src/atlas_upload.cpp)
+target_include_directories(atlas_upload_test PRIVATE include src)
+target_compile_features(atlas_upload_test PRIVATE cxx_std_20)
+target_compile_definitions(atlas_upload_test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+add_test(NAME atlas_upload_test COMMAND atlas_upload_test)

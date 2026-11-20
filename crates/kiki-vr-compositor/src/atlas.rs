@@ -94,10 +94,12 @@ pub fn render_xmark_bgra(size: u32, color: [u8; 4]) -> Vec<u8> {
     buf
 }
 
-/// Alpha-composite `src` (BGRA, `src_w × src_h`) onto `dst` (BGRA, `dst_w × dst_h`)
-/// starting at pixel offset `(off_x, off_y)` in `dst`.
+/// Alpha-composite straight-alpha `src` onto BGRA `dst`.
+/// Starts at pixel offset `(off_x, off_y)` in `dst`. Native Direct2D destinations
+/// are premultiplied; headless destinations are straight.
 ///
 /// `dst_dims` is `(dst_w, dst_h)`.
+#[allow(clippy::too_many_arguments)]
 fn alpha_composite_bgra(
     dst: &mut [u8],
     dst_dims: (u32, u32),
@@ -106,6 +108,7 @@ fn alpha_composite_bgra(
     src_h: u32,
     off_x: u32,
     off_y: u32,
+    premultiplied_dst: bool,
 ) {
     let (dst_w, dst_h) = dst_dims;
     for sy in 0..src_h {
@@ -133,7 +136,12 @@ fn alpha_composite_bgra(
             for c in 0..3 {
                 let sc = src[s + c] as f32 / 255.0;
                 let dc = dst[d + c] as f32 / 255.0;
-                dst[d + c] = ((sc * sa + dc * da * (1.0 - sa)) / out_a * 255.0).round() as u8;
+                let blended = if premultiplied_dst {
+                    sc * sa + dc * (1.0 - sa)
+                } else {
+                    (sc * sa + dc * da * (1.0 - sa)) / out_a
+                };
+                dst[d + c] = (blended * 255.0).round() as u8;
             }
             dst[d + 3] = (out_a * 255.0).round() as u8;
         }
@@ -150,6 +158,7 @@ fn blit_shape_indicator(
     bmp_h: u32,
     severity: Severity,
     config: &StyleConfig,
+    premultiplied_dst: bool,
 ) -> u32 {
     let shape = severity_to_shape(severity);
     let sz = config.shape_size;
@@ -159,9 +168,9 @@ fn blit_shape_indicator(
         Severity::Error => config.text_error,
     };
     let color = [
-        (color_f[0] * 255.0) as u8,
-        (color_f[1] * 255.0) as u8,
         (color_f[2] * 255.0) as u8,
+        (color_f[1] * 255.0) as u8,
+        (color_f[0] * 255.0) as u8,
         (color_f[3] * 255.0) as u8,
     ];
     let shape_bitmap = match shape {
@@ -171,7 +180,16 @@ fn blit_shape_indicator(
     };
     let off_x = 0;
     let off_y = if bmp_h > sz { (bmp_h - sz) / 2 } else { 0 };
-    alpha_composite_bgra(bitmap, (bmp_w, bmp_h), &shape_bitmap, sz, sz, off_x, off_y);
+    alpha_composite_bgra(
+        bitmap,
+        (bmp_w, bmp_h),
+        &shape_bitmap,
+        sz,
+        sz,
+        off_x,
+        off_y,
+        premultiplied_dst,
+    );
     sz + config.shape_padding
 }
 
@@ -321,7 +339,7 @@ impl AtlasRenderer for HeadlessAtlasRenderer {
     ) -> Result<Vec<u8>, AtlasError> {
         let mut bitmap = fill_solid_bgra(width, height, severity_color(severity, config));
         if config.shape_coding_enabled {
-            blit_shape_indicator(&mut bitmap, width, height, severity, config);
+            blit_shape_indicator(&mut bitmap, width, height, severity, config, false);
         }
         Ok(bitmap)
     }
@@ -1083,7 +1101,7 @@ mod windows_impl {
                 .render_subtitle_styled(width, height, text, severity, config)
                 .map_err(super::AtlasError::Windows)?;
             if config.shape_coding_enabled {
-                super::blit_shape_indicator(&mut bitmap, width, height, severity, config);
+                super::blit_shape_indicator(&mut bitmap, width, height, severity, config, true);
             }
             Ok(bitmap)
         }
@@ -1266,6 +1284,117 @@ mod windows_impl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shape_composition_preserves_native_premultiplied_and_headless_straight_alpha() {
+        let source = [0, 0, 255, 64];
+        let mut native = [128, 0, 0, 128];
+        alpha_composite_bgra(&mut native, (1, 1), &source, 1, 1, 0, 0, true);
+        assert_eq!(native, [96, 0, 64, 160]);
+        let mut headless = [255, 0, 0, 128];
+        alpha_composite_bgra(&mut headless, (1, 1), &source, 1, 1, 0, 0, false);
+        assert_eq!(headless, [153, 0, 102, 160]);
+        for premultiplied in [false, true] {
+            let mut pixel = [17, 23, 31, 128];
+            alpha_composite_bgra(
+                &mut pixel,
+                (1, 1),
+                &[255, 255, 255, 0],
+                1,
+                1,
+                0,
+                0,
+                premultiplied,
+            );
+            assert_eq!(pixel, [17, 23, 31, 128]);
+            alpha_composite_bgra(
+                &mut pixel,
+                (1, 1),
+                &[10, 20, 30, 255],
+                1,
+                1,
+                0,
+                0,
+                premultiplied,
+            );
+            assert_eq!(pixel, [10, 20, 30, 255]);
+        }
+    }
+
+    #[test]
+    fn shape_indicator_packs_red_as_bgra_for_both_alpha_modes() {
+        let config = StyleConfig {
+            text_info: [1.0, 0.0, 0.0, 0.5],
+            shape_size: 8,
+            ..StyleConfig::default()
+        };
+        for (premultiplied, red) in [(true, 127), (false, 255)] {
+            let mut bitmap = vec![0; 8 * 8 * 4];
+            blit_shape_indicator(&mut bitmap, 8, 8, Severity::Info, &config, premultiplied);
+            assert_eq!(
+                &bitmap[(4 * 8 + 4) * 4..(4 * 8 + 4) * 4 + 4],
+                &[0, 0, red, 127]
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_checklist_atlas_keeps_encoded_premultiplied_rgba() {
+        let mut atlas = Atlas::new().expect("native atlas should initialize");
+        let config = StyleConfig {
+            background_panel: [0.4, 0.2, 0.1, 0.5],
+            ..StyleConfig::default()
+        };
+        let rect = atlas.render_checklist_styled(
+            "Fixture",
+            ChecklistStatus::Active,
+            "First",
+            None,
+            &config,
+        );
+        assert!(!rect.is_empty());
+        let offset = ((rect.y * atlas.width + rect.x) * 4) as usize;
+        let pixel = &atlas.pixels[offset..offset + 4];
+        for (actual, expected) in pixel.iter().zip([51_u8, 26, 13, 128]) {
+            assert!(
+                actual.abs_diff(expected) <= 1,
+                "native RGBA pixel: {pixel:?}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_subtitle_and_shape_keep_the_same_premultiplied_channels() {
+        let mut atlas = Atlas::new().expect("native atlas should initialize");
+        let config = StyleConfig {
+            background_panel: [0.0, 0.0, 0.0, 0.0],
+            text_info: [1.0, 0.5, 0.25, 0.5],
+            shape_coding_enabled: true,
+            ..StyleConfig::default()
+        };
+        let rect = atlas.render_subtitle_styled("Fixture", Severity::Info, &config);
+        assert!(!rect.is_empty());
+        let mut colored_pixels = 0;
+        for pixel in atlas
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|pixel| pixel[3] > 0)
+        {
+            assert!(pixel[0] <= pixel[3] && pixel[1] <= pixel[3] && pixel[2] <= pixel[3]);
+            if pixel[3] > 32 {
+                assert!(
+                    pixel[0] > pixel[1] && pixel[1] > pixel[2],
+                    "RGBA: {pixel:?}"
+                );
+                colored_pixels += 1;
+            }
+        }
+        assert!(colored_pixels > 0);
+    }
 
     #[cfg(windows)]
     #[test]

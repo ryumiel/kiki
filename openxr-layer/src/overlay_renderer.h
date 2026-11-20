@@ -14,6 +14,7 @@ public:
       XrSwapchain overlaySwapchain,
       XrSpace viewSpace,
       uint32_t maxLayerCount,
+      int64_t swapchainFormat,
       PFN_xrAcquireSwapchainImage acquireSwapchainImage,
       PFN_xrWaitSwapchainImage waitSwapchainImage,
       PFN_xrReleaseSwapchainImage releaseSwapchainImage,
@@ -31,6 +32,8 @@ private:
   XrSwapchain m_overlaySwapchain{XR_NULL_HANDLE};
   XrSpace m_viewSpace{XR_NULL_HANDLE};
   uint32_t m_maxLayerCount{0};
+  int64_t m_swapchainFormat{0};
+  std::vector<uint8_t> m_uploadPixels;
   PFN_xrAcquireSwapchainImage m_acquireSwapchainImage{nullptr};
   PFN_xrWaitSwapchainImage m_waitSwapchainImage{nullptr};
   PFN_xrReleaseSwapchainImage m_releaseSwapchainImage{nullptr};

@@ -2,6 +2,7 @@
 
 #include "app_filter.h"
 #include "overlay_renderer.h"
+#include "atlas_upload.h"
 #include "shmem_reader.h"
 
 #include <chrono>
@@ -167,6 +168,12 @@ const XrGraphicsBindingD3D11KHR* findD3D11Binding(const XrSessionCreateInfo* cre
 }
 
 const char* formatName(int64_t format) {
+  if (format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB) {
+    return "DXGI_FORMAT_R8G8B8A8_UNORM_SRGB";
+  }
+  if (format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) {
+    return "DXGI_FORMAT_B8G8R8A8_UNORM_SRGB";
+  }
   if (format == DXGI_FORMAT_B8G8R8A8_UNORM) {
     return "DXGI_FORMAT_B8G8R8A8_UNORM";
   }
@@ -520,25 +527,11 @@ XrResult XRAPI_CALL xrCreateSession(
     return XR_SUCCESS;
   }
 
-  int64_t selectedFormat = DXGI_FORMAT_UNKNOWN;
-  for (int64_t format : formats) {
-    if (format == DXGI_FORMAT_B8G8R8A8_UNORM) {
-      selectedFormat = format;
-      break;
-    }
-  }
-  if (selectedFormat == DXGI_FORMAT_UNKNOWN) {
-    for (int64_t format : formats) {
-      if (format == DXGI_FORMAT_R8G8B8A8_UNORM) {
-        selectedFormat = format;
-        break;
-      }
-    }
-  }
+  const int64_t selectedFormat = selectOverlayFormat(formats);
 
   if (selectedFormat == DXGI_FORMAT_UNKNOWN) {
     d3d11Device->Release();
-    logMessage("xrCreateSession: missing BGRA8/RGBA8 runtime support, forwarding only");
+    logMessage("xrCreateSession: missing supported RGBA8/BGRA8 UNORM or sRGB format, forwarding only");
     return XR_SUCCESS;
   }
   logMessage(std::string("xrCreateSession: selected format ") + formatName(selectedFormat));
@@ -660,6 +653,7 @@ XrResult XRAPI_CALL xrCreateSession(
       state.overlaySwapchain,
       state.viewSpace,
       state.maxLayerCount,
+      state.selectedFormat,
       nextAcquireSwapchainImage,
       nextWaitSwapchainImage,
       nextReleaseSwapchainImage,
