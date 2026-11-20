@@ -223,6 +223,28 @@ pub(crate) struct ExitObservation {
     confirmed: AtomicBool,
 }
 impl ExitObservation {
+    // Tauri can call process::exit with the requested code when posting its
+    // ExitRequested event fails. Before owned cleanup, zero must therefore be
+    // represented by a nonzero request; the existing cleanup owner interprets
+    // that request as an ordinary successful Quit only after retirement.
+    pub(crate) const RETIREMENT_REQUEST: i32 = 125;
+
+    pub(crate) fn request_code(&self, code: i32) -> i32 {
+        if code == 0 && !self.confirmed.load(Ordering::Acquire) {
+            Self::RETIREMENT_REQUEST
+        } else {
+            code
+        }
+    }
+
+    pub(crate) fn completion_code(code: i32) -> i32 {
+        if code == Self::RETIREMENT_REQUEST {
+            0
+        } else {
+            code
+        }
+    }
+
     pub(crate) fn phase(&self, phase: u8) {
         self.phase.store(phase, Ordering::Release);
     }
@@ -290,7 +312,7 @@ fn control_on_main(
         }
         LifecycleControl::Hide => Err(IntegrationAdminError::Rejected("shutting_down".into())),
         LifecycleControl::Quit => {
-            app.exit(0);
+            crate::request_product_exit(app, 0);
             Ok(json!({}))
         }
         LifecycleControl::Status => {
@@ -351,6 +373,23 @@ mod tests {
         assert!(observation.successful(0));
         for code in [1, 256, -1, i32::MIN] {
             assert!(!observation.successful(code));
+        }
+    }
+    #[test]
+    fn framework_fallback_cannot_report_zero_before_owned_cleanup() {
+        let observation = ExitObservation::default();
+        for phase in 0..=3 {
+            observation.phase(phase);
+            let fallback = observation.request_code(0);
+            assert_ne!(fallback, 0);
+            assert!(!observation.successful(fallback));
+            assert_eq!(ExitObservation::completion_code(fallback), 0);
+        }
+        observation.confirm();
+        assert_eq!(observation.request_code(0), 0);
+        for code in [1, 6, -1] {
+            assert_eq!(observation.request_code(code), code);
+            assert_eq!(ExitObservation::completion_code(code), code);
         }
     }
     #[test]

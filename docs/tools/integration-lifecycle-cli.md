@@ -86,8 +86,12 @@ The [profile](../../contracts/integration-admin-profile.json) bounds attachment 
 at accepted Quit acknowledgement; it does not reset the owner's original cleanup
 deadline. The CLI releases its administration attachment and observes the retained
 exact server process handle, without reconnect, replay or replacement following.
-Zero exit is successful only under the primary's confirmed-cleanup normal-return
-invariant. A nonzero crash/failure exit fails. Lost acknowledgement remains unknown,
+The primary guards every framework exit request with a nonzero provisional code
+until owned cleanup is confirmed. If the framework cannot post its initial exit
+event and terminates directly, that fallback therefore cannot report success.
+The existing cleanup owner converts an ordinary Quit to zero after retirement;
+normal event-loop return additionally requires a zero native result and successful
+setup. A nonzero crash/failure exit fails. Lost acknowledgement remains unknown,
 even if the process subsequently exits. Timeout/caller exit does not cancel owned
 cleanup, force termination or stop externally owned Rio.
 

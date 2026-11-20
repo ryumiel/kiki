@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:kiki:integration-admin:v2",
-  "title": "Integration administration v2",
-  "description": "Administration v2 envelopes for matched Integration and Frontend peers. Domain payloads use their owning validators. Framing, admission, and ordering are runtime obligations.",
+  "$id": "urn:kiki:integration-admin:v3",
+  "title": "Integration administration v3",
+  "description": "Administration v3 envelopes for matched Integration and Frontend peers. Domain payloads use their owning validators. Framing, admission, and ordering are runtime obligations.",
   "oneOf": [
     {
       "$ref": "#/$defs/client"
