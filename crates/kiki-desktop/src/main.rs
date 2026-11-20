@@ -682,7 +682,7 @@ fn configure_debug_webviews(config: &mut tauri::utils::config::Config) {
 }
 
 fn desktop_context(role: ApplicationRole) -> tauri::Context<tauri::Wry> {
-    let mut context = tauri::generate_context!();
+    let mut context = tauri::tauri_build_context!();
     let (identifier, title) = role.presentation();
     let config = context.config_mut();
     config.identifier = identifier.into();
@@ -2386,6 +2386,49 @@ mod tests {
         apply_ptt_binding_to_settings(&mut settings, PttTxSlot::TX2, None);
 
         assert!(!settings.ptt.bindings.contains_key(&PttTxSlot::TX2));
+    }
+
+    #[cfg(not(dev))]
+    #[test]
+    fn embedded_scripts_match_current_frontend_bundle() {
+        let context = desktop_context(ApplicationRole::Integration);
+        let dist = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../desktop/dist");
+        let index = context
+            .assets()
+            .get(&"/index.html".into())
+            .expect("embedded index must decode");
+        let index = std::str::from_utf8(&index).expect("embedded index must be UTF-8");
+        let mut scripts = 0;
+        for script in index.split("<script").skip(1) {
+            let attributes = script.split('>').next().unwrap();
+            if let Some((_, source)) = attributes.split_once("src=\"") {
+                let source = source.split('"').next().unwrap();
+                let embedded = context
+                    .assets()
+                    .get(&source.into())
+                    .unwrap_or_else(|| panic!("index script {source} must exist and decode"));
+                let expected = std::fs::read(dist.join(source.trim_start_matches('/')))
+                    .expect("current frontend script must exist");
+                assert!(embedded.as_ref() == expected, "stale script {source}");
+                scripts += 1;
+            }
+        }
+        assert!(scripts > 0, "production index must reference JavaScript");
+        // Cover newly added lazy chunks as well as the index entry point.
+        for entry in std::fs::read_dir(dist.join("assets")).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|extension| extension == "js") {
+                let key = format!("/assets/{}", path.file_name().unwrap().to_str().unwrap());
+                let embedded = context
+                    .assets()
+                    .get(&key.as_str().into())
+                    .unwrap_or_else(|| panic!("script {key} must exist and decode"));
+                assert!(
+                    embedded.as_ref() == std::fs::read(&path).unwrap(),
+                    "stale {key}"
+                );
+            }
+        }
     }
 
     #[cfg(all(debug_assertions, windows))]
