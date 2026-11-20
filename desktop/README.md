@@ -295,6 +295,13 @@ exercise and qualification boundary.
 For Windows role builds, same-root stopped identity initialization and launch,
 follow [Windows desktop roles](../docs/getting-started.md#windows-desktop-roles).
 
+Before a raw Cargo production build, run `npm --prefix desktop run build` from
+the repository root, then build the role binaries with `tauri/custom-protocol`.
+Keep `desktop/dist` unchanged until the native build finishes. The Tauri CLI runs
+the frontend build command automatically. The native package generates one
+[shared embedded context](../crates/kiki-desktop/src/README.md#embedded-frontend-assets)
+for parallel role builds; ordinary compiler caching can stay enabled.
+
 
 ```powershell
 # Install frontend dependencies (from desktop/)

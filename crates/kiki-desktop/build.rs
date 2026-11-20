@@ -77,5 +77,8 @@ fn main() {
         // Mach-O Swift objects carry LC_LINKER_OPTION entries for their
         // runtime libraries/frameworks; Apple's linker consumes these directly.
     }
-    tauri_build::build()
+    // Generate shared assets once before the role binaries compile. Expanding
+    // generate_context! in each binary can read another compiler's partial output.
+    let attributes = tauri_build::Attributes::new().codegen(tauri_build::CodegenContext::new());
+    tauri_build::try_build(attributes).expect("failed to generate Tauri build context");
 }
