@@ -369,6 +369,7 @@ mod tests {
             "connection_id": "connection",
             "runtime_instance_id": null,
             "runtime_ready": false,
+            "retirement_event": null,
             "capabilities": []
         });
         assert!(validate(&reply, false).is_ok());

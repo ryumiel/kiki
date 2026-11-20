@@ -79,28 +79,26 @@ owns lifecycle guarantees.
 | `3` | Confirmed no instance for Show/Hide/Quit |
 | `4` | Identity/discovery/authentication/protocol/query/dispatch error or unknown acknowledgement |
 | `5` | Five-second wait expired without confirmed successful exit |
-| `6` | Observed nonzero process exit or positively observed terminal failure |
+| `6` | Observed nonzero process exit, exit without cleanup confirmation, or positively observed terminal failure |
 
 The [profile](../../contracts/integration-admin-profile.json) bounds attachment at
 5,000 ms and requests at 10,000 ms. Waiting then uses one 5,000 ms deadline starting
 at accepted Quit acknowledgement; it does not reset the owner's original cleanup
-deadline. The CLI releases its administration attachment and observes the retained
-exact server process handle, without reconnect, replay or replacement following.
-The primary guards every framework exit request with a nonzero provisional code
-until owned cleanup is confirmed. If the framework cannot post its initial exit
-event and terminates directly, that fallback therefore cannot report success.
-The existing cleanup owner converts an ordinary Quit to zero after retirement;
-normal event-loop return additionally requires a zero native result and successful
-setup. A nonzero crash/failure exit fails. Lost acknowledgement remains unknown,
+deadline. Before sending waiting Quit, the CLI validates and retains this
+authenticated instance's protected cleanup-event handle alongside the exact server
+process handle. It requests attachment closure and observes without reconnect,
+replay or replacement following. Success requires both the event signaled by the
+existing confirmed-cleanup owner and exact-process zero exit. Framework or Windows
+session-end zero exit without the signal fails. Normal event-loop return preserves
+native nonzero and setup-failure outcomes. Lost acknowledgement remains unknown,
 even if the process subsequently exits. Timeout/caller exit does not cancel owned
 cleanup, force termination or stop externally owned Rio.
 
 An incomplete or failed owner can remain alive after administration has retired;
 the caller then reports bounded unconfirmed exit, not invented detailed failure.
 The existing local trust boundary excludes malicious same-user processes and
-compromised accounts. An arbitrary externally forced zero-code termination cannot
-be distinguished from normal zero exit; this observer is not tamper-proof crash
-attribution.
+compromised accounts. The signal confirms owned cleanup, not crash attribution or
+executable attestation; it does not make this observer tamper-proof.
 
 ## Troubleshooting
 

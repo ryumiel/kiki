@@ -380,10 +380,12 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(client.peer_process().id(), std::process::id());
+        assert_eq!(client.peer_process().exit_status().unwrap(), None);
+        let retirement = client.retirement_observer().unwrap();
+        assert!(!retirement.is_signaled().unwrap());
         assert_eq!(
-            client
-                .peer_process()
-                .wait(std::time::Duration::ZERO)
+            retirement
+                .wait_for_exit(&client.peer_process(), tokio::time::Instant::now())
                 .await
                 .unwrap(),
             None
@@ -1017,6 +1019,7 @@ mod process_tests {
         .await
         .unwrap();
         let exact_process = client.peer_process();
+        let retirement = client.retirement_observer().unwrap();
         assert_eq!(exact_process.id(), child.0.id());
         let evidence = traced.evidence.as_ref().unwrap().lock().unwrap().unwrap();
         assert!(evidence.attached);
@@ -1069,7 +1072,7 @@ mod process_tests {
             "server process exited before retirement proof"
         );
         assert_eq!(
-            exact_process.wait(std::time::Duration::ZERO).await.unwrap(),
+            exact_process.exit_status().unwrap(),
             None,
             "endpoint disappearance alone cannot confirm process exit"
         );
@@ -1093,11 +1096,15 @@ mod process_tests {
         drop(endpoint);
         std::fs::remove_dir(&path).unwrap();
         assert_eq!(
-            exact_process
-                .wait(std::time::Duration::from_secs(1))
+            retirement
+                .wait_for_exit(
+                    &exact_process,
+                    tokio::time::Instant::now() + std::time::Duration::from_secs(1)
+                )
                 .await
                 .unwrap(),
-            Some(0)
+            Some((0, false)),
+            "transport retirement and process zero never publish product cleanup"
         );
     }
 }

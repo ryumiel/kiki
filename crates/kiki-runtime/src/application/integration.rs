@@ -104,6 +104,13 @@ pub struct IntegrationHost {
 }
 
 impl IntegrationHost {
+    /// Only the existing desktop cleanup owner publishes after its full conjunction.
+    /// This neither initiates cleanup nor changes transport/settings retirement order.
+    #[cfg(windows)]
+    pub fn publish_retirement(&self) -> Result<(), kiki_api::integration_admin::AdminError> {
+        self.administration.publish_retirement()
+    }
+
     #[cfg(windows)]
     pub fn set_lifecycle_dispatcher(&self, dispatch: LifecycleDispatcher) {
         self.administration.set_lifecycle_dispatcher(dispatch);

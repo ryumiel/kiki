@@ -210,14 +210,17 @@ window and presentation handlers; Status observes without focus or recovery.
 Runtime readiness, presentation and retirement are independent observations.
 See the [CLI guide](../tools/integration-lifecycle-cli.md) for invocation and output.
 
-Nonwaiting Quit success acknowledges admission only. Waiting Quit requires known
-admission followed by normal zero exit of the authenticated exact process within
-one five-second post-acknowledgement bound. The primary's zero return requires
-confirmed owned cleanup, a zero native event-loop result and no setup failure.
-Unexpected loop return, nonzero failure exit, disconnect and timeout cannot imply
-successful retirement. The caller never reconnects to a replacement, cancels owned
-cleanup or force-kills the application. The existing local trust boundary excludes
-externally forced zero-code termination; this is not tamper-proof exit attribution.
+Nonwaiting Quit success acknowledges admission only. Before submitting waiting
+Quit, the caller validates and retains this authenticated instance's protected
+retirement event and exact process handle. Success requires known acknowledgement
+followed by both the event published by the existing confirmed-cleanup owner and
+normal zero exit of that exact process within one five-second post-acknowledgement
+deadline. Zero exit alone, including framework or OS session-end termination, does
+not confirm retirement. Ordinary event-loop return preserves native nonzero and
+setup-failure outcomes. Disconnect and timeout cannot imply successful retirement.
+The caller never reconnects to a replacement, cancels owned cleanup or force-kills
+the application. Malicious same-user processes and compromised accounts remain
+outside the local trust boundary; this is not tamper-proof exit attribution.
 During administration teardown, Status may report query-unavailable. Endpoint
 absence alone is not proof of not-running while configuration custody is held.
 

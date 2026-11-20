@@ -420,7 +420,7 @@ mod macos {
             let mut line = String::new();
             read.read_line(&mut line).await.unwrap();
             let hello: Value = serde_json::from_str(&line).unwrap();
-            assert_eq!(hello["version"], 2);
+            assert_eq!(hello["version"], 3);
             let old_reply = json!({
                 "type":"hello_reply", "request_id":hello["request_id"],
                 "protocol":"integration-admin", "version":1,

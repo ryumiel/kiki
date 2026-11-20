@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use std::{
     ffi::OsString,
     sync::{
-        atomic::{AtomicBool, AtomicU8, Ordering},
+        atomic::{AtomicU8, Ordering},
         Arc,
     },
 };
@@ -103,6 +103,22 @@ pub(crate) fn run_if_requested() -> Option<u8> {
     })
 }
 
+/// Exercise the production command path from the existing native lifecycle family.
+#[cfg(test)]
+pub(crate) async fn quit_wait_for_test(
+    paths: &kiki_core::paths::AppPaths,
+) -> Result<String, (u8, String)> {
+    execute(
+        paths,
+        &Invocation {
+            action: Action::Quit,
+            wait: true,
+            json: false,
+        },
+    )
+    .await
+}
+
 /// Source authority for the CLI's format-1 output, separate from wire envelopes.
 #[derive(serde::Serialize)]
 struct StatusOutput<'a> {
@@ -153,6 +169,11 @@ async fn execute(
     };
     // This is the same retained native observer admitted through authenticated hello.
     let process = client.peer_process();
+    let retirement = if invocation.wait {
+        Some(client.retirement_observer().map_err(failure)?)
+    } else {
+        None
+    };
     let result = match invocation.action {
         Action::Status => {
             let reply = client
@@ -190,17 +211,16 @@ async fn execute(
             if invocation.wait {
                 // Start exactly once after known acknowledgement. Releasing client must not
                 // hold a pipe handle open and obstruct the owner's endpoint retirement.
-                let started = tokio::time::Instant::now();
-                let closing = client.begin_retirement();
+                let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+                // Closure is requested synchronously. Its receipt is not another
+                // success condition and must not delay the passive native wait.
+                drop(client.begin_retirement());
                 drop(client);
-                let _ =
-                    tokio::time::timeout_at(started + std::time::Duration::from_secs(5), closing)
-                        .await;
-                let remaining = (started + std::time::Duration::from_secs(5))
-                    .saturating_duration_since(tokio::time::Instant::now());
-                return match process.wait(remaining).await.map_err(failure)? {
-                    Some(0) => Ok("Integration retired and exited.".into()),
-                    Some(code) => Err((6, format!("Integration exited unsuccessfully ({code}); cleanup is not confirmed."))),
+                return match retirement.expect("waiting observer admitted before Quit")
+                    .wait_for_exit(&process, deadline).await.map_err(failure)? {
+                    Some((0, true)) => Ok("Integration retired and exited.".into()),
+                    Some((0, false)) => Err((6, "Integration exited without confirmed cleanup.".into())),
+                    Some((code, _)) => Err((6, format!("Integration exited unsuccessfully ({code}); successful retirement/exit is not confirmed."))),
                     None => Err((5, "Integration retirement/exit was not confirmed within five seconds; owned cleanup continues.".into())),
                 };
             }
@@ -216,44 +236,14 @@ async fn execute(
     Ok(result)
 }
 
-/// Observation of the existing desktop cleanup owner, never permission to exit.
+/// Status and Hide fencing for the existing cleanup owner, never completion proof.
 #[derive(Default)]
 pub(crate) struct ExitObservation {
     phase: AtomicU8,
-    confirmed: AtomicBool,
 }
 impl ExitObservation {
-    // Tauri can call process::exit with the requested code when posting its
-    // ExitRequested event fails. Before owned cleanup, zero must therefore be
-    // represented by a nonzero request; the existing cleanup owner interprets
-    // that request as an ordinary successful Quit only after retirement.
-    pub(crate) const RETIREMENT_REQUEST: i32 = 125;
-
-    pub(crate) fn request_code(&self, code: i32) -> i32 {
-        if code == 0 && !self.confirmed.load(Ordering::Acquire) {
-            Self::RETIREMENT_REQUEST
-        } else {
-            code
-        }
-    }
-
-    pub(crate) fn completion_code(code: i32) -> i32 {
-        if code == Self::RETIREMENT_REQUEST {
-            0
-        } else {
-            code
-        }
-    }
-
     pub(crate) fn phase(&self, phase: u8) {
         self.phase.store(phase, Ordering::Release);
-    }
-    pub(crate) fn confirm(&self) {
-        self.confirmed.store(true, Ordering::Release);
-        self.phase(4);
-    }
-    pub(crate) fn successful(&self, native_code: i32) -> bool {
-        native_code == 0 && self.confirmed.load(Ordering::Acquire)
     }
     fn retirement(&self) -> &'static str {
         match self.phase.load(Ordering::Acquire) {
@@ -312,7 +302,7 @@ fn control_on_main(
         }
         LifecycleControl::Hide => Err(IntegrationAdminError::Rejected("shutting_down".into())),
         LifecycleControl::Quit => {
-            crate::request_product_exit(app, 0);
+            app.exit(0);
             Ok(json!({}))
         }
         LifecycleControl::Status => {
@@ -360,37 +350,6 @@ mod tests {
             }
         );
         assert!(parse(&args(&["--status", "--json"])).unwrap().json);
-    }
-    #[test]
-    fn zero_exit_requires_confirmed_cleanup_not_just_permission_or_loop_return() {
-        let observation = ExitObservation::default();
-        assert!(!observation.successful(0));
-        for phase in 1..=3 {
-            observation.phase(phase);
-            assert!(!observation.successful(0));
-        }
-        observation.confirm();
-        assert!(observation.successful(0));
-        for code in [1, 256, -1, i32::MIN] {
-            assert!(!observation.successful(code));
-        }
-    }
-    #[test]
-    fn framework_fallback_cannot_report_zero_before_owned_cleanup() {
-        let observation = ExitObservation::default();
-        for phase in 0..=3 {
-            observation.phase(phase);
-            let fallback = observation.request_code(0);
-            assert_ne!(fallback, 0);
-            assert!(!observation.successful(fallback));
-            assert_eq!(ExitObservation::completion_code(fallback), 0);
-        }
-        observation.confirm();
-        assert_eq!(observation.request_code(0), 0);
-        for code in [1, 6, -1] {
-            assert_eq!(observation.request_code(code), code);
-            assert_eq!(ExitObservation::completion_code(code), code);
-        }
     }
     #[test]
     fn not_running_json_does_not_invent_runtime_or_presentation() {

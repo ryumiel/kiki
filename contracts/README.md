@@ -72,7 +72,8 @@ custody, authentication and deadlines with local peers. See
 
 [`integration-admin.schema.json`](integration-admin.schema.json) owns the
 administration v3 wire envelopes for matched Integration and Frontend peers,
-including scoped settings leases and Windows lifecycle commands/status.
+  including scoped settings leases, Windows lifecycle commands/status, and the
+  authenticated per-instance retirement-event metadata.
 [`integration-admin-profile.json`](integration-admin-profile.json) owns the
 protocol version, transport selection, and finite operational budgets. The
 macOS and Windows products use their private local endpoints. Existing domain owners validate

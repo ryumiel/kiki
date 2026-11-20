@@ -165,11 +165,16 @@ impl AdminServer {
         })
     }
     pub fn bind(self) -> Result<BoundAdminServer, AdminError> {
+        let instance = uuid::Uuid::new_v4().to_string();
+        #[cfg(windows)]
+        let retirement_signal = super::RetirementSignal::create(&self.target, &instance)?;
         let endpoint = self.endpoint.bind()?;
         Ok(BoundAdminServer {
             server: self,
             endpoint,
-            instance: uuid::Uuid::new_v4().to_string(),
+            instance,
+            #[cfg(windows)]
+            retirement_signal,
         })
     }
 
@@ -183,8 +188,15 @@ pub struct BoundAdminServer {
     server: AdminServer,
     endpoint: BoundEndpoint,
     instance: String,
+    #[cfg(windows)]
+    retirement_signal: super::RetirementSignal,
 }
 impl BoundAdminServer {
+    #[cfg(windows)]
+    pub fn retirement_signal(&self) -> super::RetirementSignal {
+        self.retirement_signal.clone()
+    }
+
     pub fn instance_id(&self) -> &str {
         &self.instance
     }
@@ -204,7 +216,13 @@ impl BoundAdminServer {
             server,
             mut endpoint,
             instance,
+            #[cfg(windows)]
+            retirement_signal,
         } = self;
+        #[cfg(windows)]
+        let retirement_event = Some(retirement_signal.name().to_owned());
+        #[cfg(target_os = "macos")]
+        let retirement_event: Option<String> = None;
         let server = Arc::new(server);
         // This is a host resource guard, not a new negotiated protocol setting.
         let permits = Arc::new(Semaphore::new(8));
@@ -235,9 +253,10 @@ impl BoundAdminServer {
                         let server = server.clone();
                         let instance = instance.clone();
                         let readers = readers.clone();
+                        let retirement_event = retirement_event.clone();
                         attachments.spawn(async move {
                             let _permit = permit;
-                            let result = server.attach(stream, instance, readers).await;
+                            let result = server.attach(stream, instance, readers, retirement_event).await;
                             #[cfg(all(windows, test))]
                             if let Some(outcome) = outcome { let _ = outcome.send(result); }
                             #[cfg(not(all(windows, test)))]
@@ -265,6 +284,7 @@ impl AdminServer {
         stream: S,
         instance: String,
         readers: Arc<Semaphore>,
+        retirement_event: Option<String>,
     ) -> Result<(), AdminError>
     where
         S: AttachmentStream,
@@ -312,7 +332,7 @@ impl AdminServer {
         capabilities.sort();
         capabilities.dedup();
         let (runtime, ready) = self.owner.runtime();
-        write_frame(&mut writer,&json!({"type":"hello_reply","request_id":hello["request_id"],"protocol":"integration-admin","version":3,"target_id":self.target,"instance_id":instance,"connection_id":connection,"runtime_instance_id":runtime,"runtime_ready":ready,"capabilities":capabilities}),&limits,false).await?;
+        write_frame(&mut writer,&json!({"type":"hello_reply","request_id":hello["request_id"],"protocol":"integration-admin","version":3,"target_id":self.target,"instance_id":instance,"connection_id":connection,"retirement_event":retirement_event,"runtime_instance_id":runtime,"runtime_ready":ready,"capabilities":capabilities}),&limits,false).await?;
         let base =
             json!({"target_id":self.target,"instance_id":instance,"connection_id":connection});
         let mut subscription: Option<Subscription> = None;
@@ -835,7 +855,7 @@ mod tests {
         let (client, stream) = UnixStream::pair().unwrap();
         let mut task = tokio::spawn(async move {
             server
-                .attach(stream, "instance".into(), Arc::new(Semaphore::new(1)))
+                .attach(stream, "instance".into(), Arc::new(Semaphore::new(1)), None)
                 .await
         });
         let (read, mut write) = client.into_split();
@@ -1005,7 +1025,7 @@ mod tests {
         let (client, stream) = UnixStream::pair().unwrap();
         let mut task = tokio::spawn(async move {
             server
-                .attach(stream, "instance".into(), Arc::new(Semaphore::new(1)))
+                .attach(stream, "instance".into(), Arc::new(Semaphore::new(1)), None)
                 .await
         });
         let (reader, mut writer) = client.into_split();
@@ -1222,7 +1242,7 @@ mod tests {
             let (client, stream) = UnixStream::pair().unwrap();
             let mut task = tokio::spawn(async move {
                 server
-                    .attach(stream, "instance".into(), Arc::new(Semaphore::new(1)))
+                    .attach(stream, "instance".into(), Arc::new(Semaphore::new(1)), None)
                     .await
             });
             let (reader, mut writer) = client.into_split();
@@ -1488,7 +1508,7 @@ mod windows_lease_tests {
         let stream = stream.unwrap();
         let mut task = tokio::spawn(async move {
             server
-                .attach(stream, "instance".into(), Arc::new(Semaphore::new(1)))
+                .attach(stream, "instance".into(), Arc::new(Semaphore::new(1)), None)
                 .await
         });
         let (read, mut write) = tokio::io::split(client);

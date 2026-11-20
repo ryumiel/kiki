@@ -65,8 +65,19 @@ function validateIntegrationAdminContract() {
     runtime_instance_id: null,
     capabilities: ["snapshot"],
     runtime_ready: false,
+    retirement_event: null,
   };
   assert(server(ready), JSON.stringify(server.errors));
+  assert(
+    server({
+      ...ready,
+      retirement_event: "Local\\kiki-retired-target-instance",
+    }),
+  );
+  assert(!server({ ...ready, retirement_event: "Global\\unrelated" }));
+  const withoutRetirement = { ...ready };
+  delete withoutRetirement.retirement_event;
+  assert(!server(withoutRetirement));
   assert(!server({ ...ready, version: profile.version + 1 }));
   for (const type of ["show", "hide", "quit", "lifecycle_status"]) {
     assert(client({ type, ...base }));

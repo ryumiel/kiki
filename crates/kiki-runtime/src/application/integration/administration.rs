@@ -307,6 +307,8 @@ impl<'a> EndpointAcquisition<'a> {
 }
 
 pub(super) struct Administration {
+    #[cfg(windows)]
+    retirement_signal: kiki_api::integration_admin::RetirementSignal,
     owner: Arc<ProductOwner>,
     shutdown: watch::Sender<bool>,
     retirement: watch::Receiver<Option<bool>>,
@@ -391,6 +393,8 @@ impl Administration {
             projections.clone(),
         )?
         .bind()?;
+        #[cfg(windows)]
+        let retirement_signal = bound.retirement_signal();
         log::info!("[administration] protected listener bound");
         let (shutdown, stop) = watch::channel(false);
         let (result, retirement) = watch::channel(None);
@@ -453,6 +457,8 @@ impl Administration {
             result.send_replace(Some(served.is_ok() && forwarded.is_ok()));
         });
         Ok(Self {
+            #[cfg(windows)]
+            retirement_signal,
             owner,
             shutdown,
             retirement,
@@ -483,6 +489,14 @@ impl Administration {
     #[cfg(windows)]
     pub(super) fn set_lifecycle_dispatcher(&self, dispatch: super::LifecycleDispatcher) {
         *self.owner.lifecycle.lock() = Some(dispatch);
+    }
+
+    #[cfg(windows)]
+    pub(super) fn publish_retirement(&self) -> Result<(), AdminError> {
+        if *self.retirement.borrow() != Some(true) {
+            return Err(AdminError::Unavailable);
+        }
+        self.retirement_signal.publish()
     }
 
     #[cfg(windows)]

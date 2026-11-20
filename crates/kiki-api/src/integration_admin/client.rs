@@ -221,6 +221,20 @@ impl AdminClient {
     pub fn peer_process(&self) -> super::PeerProcess {
         self.peer_process.clone()
     }
+    /// Admit a passive cleanup observer before submitting a waiting Quit.
+    #[cfg(windows)]
+    pub fn retirement_observer(&self) -> Result<super::RetirementObserver, AdminError> {
+        let text = |key: &str| {
+            self.attachment[key]
+                .as_str()
+                .ok_or(AdminError::InvalidFrame)
+        };
+        super::RetirementObserver::open(
+            text("target_id")?,
+            text("instance_id")?,
+            text("retirement_event")?,
+        )
+    }
     pub fn observation(&self) -> watch::Receiver<Observation> {
         self.observation.clone()
     }

@@ -1509,6 +1509,18 @@
             },
             "runtime_ready": {
               "type": "boolean"
+            },
+            "retirement_event": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^Local\\\\kiki-retired-",
+                  "maxLength": 240
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
@@ -1521,7 +1533,8 @@
             "connection_id",
             "runtime_instance_id",
             "capabilities",
-            "runtime_ready"
+            "runtime_ready",
+            "retirement_event"
           ],
           "additionalProperties": false
         },
