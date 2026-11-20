@@ -33,7 +33,7 @@ Preview app / OpenXR layer consumers
 
 ### 1. Dedicated-thread isolation for `!Send` overlay state
 
-`VrOverlay`, DirectWrite-backed atlas state, and the Windows shared-memory producer stay on one OS thread. `VrOverlayHandle` is the only `Send + Sync` boundary exported to callers.
+`VrOverlay`, DirectWrite-backed atlas state, and the Windows shared-memory producer stay on one OS thread. The `Send + Sync` `VrOverlayHandle` owns that worker's lifetime; its cloneable `HeadsetDemoEndpoint` submits demo commands to the same pinned worker without owning its handle or resolving a successor.
 
 ### 2. Bounded command delivery in queue order
 
