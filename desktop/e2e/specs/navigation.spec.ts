@@ -1,3 +1,11 @@
+interface SidebarScenarioWindow extends Window {
+  __KIKI_SIDEBAR_SCENARIO__: {
+    hydrationReads: Set<string>;
+    releaseHydration: () => void;
+    updateHealth: () => Promise<void>;
+  };
+}
+
 import { expectDevBadge } from "../dev-badge";
 import { expect, test } from "../fixtures";
 
@@ -100,5 +108,143 @@ test.describe("Kiki Launcher - Tab Navigation", () => {
 
   test("should display DEV badge in dev mode", async ({ tauriPage }) => {
     await expectDevBadge(tauriPage);
+  });
+});
+
+test.describe("Manual Monitor & Debug collapse", () => {
+  test("keeps the selected view and current item through pointer and keyboard toggles", async ({
+    tauriPage,
+  }) => {
+    await expandMonitorSection(tauriPage);
+    const telemetry = tauriPage.getByRole("button", {
+      name: "Telemetry",
+      exact: true,
+    });
+    await telemetry.click();
+    const view = await tauriPage.locator(".status-tab").elementHandle();
+    const toggle = tauriPage.getByRole("button", { name: "Monitor & Debug" });
+    for (const gesture of ["click", "Enter", "Space"]) {
+      await toggle.focus();
+      if (gesture === "click") await toggle.click();
+      else await toggle.press(gesture);
+      await expect(toggle).toHaveAttribute("aria-expanded", "false");
+      await expect(toggle).toBeFocused();
+      await expect(telemetry).toHaveCount(1);
+      await expect(telemetry).toHaveAttribute("aria-current", "page");
+      await expect(telemetry).toHaveClass("active");
+      await expect(
+        tauriPage.getByRole("button", { name: "Dashboard", exact: true }),
+      ).toHaveCount(0);
+      expect(await view?.evaluate((node) => node.isConnected)).toBe(true);
+      if (gesture === "click") await toggle.click();
+      else await toggle.press(gesture);
+      await expect(toggle).toHaveAttribute("aria-expanded", "true");
+      await expect(toggle).toBeFocused();
+    }
+    await toggle.click();
+    await tauriPage.keyboard.press("Control+9");
+    const feed = tauriPage.getByRole("button", {
+      name: "Action Feed",
+      exact: true,
+    });
+    await expect(feed).toHaveAttribute("aria-current", "page");
+    await expect(telemetry).toHaveCount(0);
+    await tauriPage.keyboard.press("Control+h");
+    await expect(
+      tauriPage.getByRole("button", { name: "Launch Readiness", exact: true }),
+    ).toHaveAttribute("aria-current", "page");
+    await expect(feed).toHaveCount(0);
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  });
+
+  // Browser qualification holds the reads until after selection; the native
+  // fixture provides an already hydrated, owned runtime for these checks.
+  for (const collapsed of [false, true]) {
+    test(`preserves collapsed=${collapsed} through successful multi-read hydration and health`, async ({
+      tauriPage,
+    }) => {
+      const browserFixture = process.env.KIKI_E2E_BROWSER === "1";
+      if (browserFixture) await tauriPage.goto("/?sidebar-hydration=1");
+      const telemetry = tauriPage.getByRole("button", {
+        name: "Telemetry",
+        exact: true,
+      });
+      await telemetry.click();
+      const toggle = tauriPage.getByRole("button", { name: "Monitor & Debug" });
+      if (collapsed) await toggle.click();
+      const view = await tauriPage.locator(".status-tab").elementHandle();
+      if (browserFixture) {
+        await expect
+          .poll(() =>
+            tauriPage.evaluate(
+              () =>
+                (window as unknown as SidebarScenarioWindow)
+                  .__KIKI_SIDEBAR_SCENARIO__.hydrationReads.size,
+            ),
+          )
+          .toBe(6);
+        await tauriPage.evaluate(() =>
+          (
+            window as unknown as SidebarScenarioWindow
+          ).__KIKI_SIDEBAR_SCENARIO__.releaseHydration(),
+        );
+      }
+      await expect(tauriPage.locator(".header-status-pills")).toContainText(
+        "Core: OK",
+      );
+      await expect(
+        tauriPage.locator(".state-row").filter({ hasText: "DCS:" }),
+      ).toContainText("Disconnected");
+      const viewState = tauriPage.getByRole("button", {
+        name: "View State",
+        exact: true,
+      });
+      await expect(viewState).toBeVisible();
+      await expect(
+        tauriPage.getByRole("button", { name: "Copy JSON", exact: true }),
+      ).toBeVisible();
+      if (browserFixture) {
+        await tauriPage.evaluate(() =>
+          (
+            window as unknown as SidebarScenarioWindow
+          ).__KIKI_SIDEBAR_SCENARIO__.updateHealth(),
+        );
+        await expect(tauriPage.locator(".header-status-pills")).toContainText(
+          "Rio: OK",
+        );
+      }
+      await expect(toggle).toHaveAttribute("aria-expanded", String(!collapsed));
+      await expect(telemetry).toHaveCount(1);
+      await expect(telemetry).toHaveAttribute("aria-current", "page");
+      expect(await view?.evaluate((node) => node.isConnected)).toBe(true);
+      await toggle.click();
+      await expect(viewState).toBeVisible();
+      expect(await view?.evaluate((node) => node.isConnected)).toBe(true);
+    });
+  }
+
+  test("preserves an unsaved Settings draft while folding and reopening", async ({
+    tauriPage,
+  }) => {
+    if (process.env.KIKI_E2E_BROWSER === "1") {
+      await tauriPage.goto("/?sidebar-hydration=1");
+    }
+    await tauriPage
+      .getByRole("button", { name: "Settings", exact: true })
+      .click();
+    const input = tauriPage.getByLabel("audio.input_volume", { exact: true });
+    await input.fill("0.42");
+    const field = await input.elementHandle();
+    const toggle = tauriPage.getByRole("button", { name: "Monitor & Debug" });
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(input).toHaveValue("0.42");
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(input).toHaveValue("0.42");
+    expect(await field?.evaluate((node) => node.isConnected)).toBe(true);
+    await expect(
+      tauriPage.getByRole("button", { name: "Settings", exact: true }),
+    ).toHaveAttribute("aria-current", "page");
   });
 });

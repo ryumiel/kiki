@@ -351,6 +351,7 @@ impl RecognizerBackend for IntentReturningBackend {
 pub(crate) struct PartialEmittingBackend {
     next_handle: std::sync::atomic::AtomicU64,
     partial_texts: std::sync::Mutex<std::collections::VecDeque<String>>,
+    partial_checkpoint: TokioMutex<Option<DeterministicCheckpoint>>,
 }
 
 impl PartialEmittingBackend {
@@ -358,6 +359,14 @@ impl PartialEmittingBackend {
         Self {
             next_handle: std::sync::atomic::AtomicU64::new(1),
             partial_texts: std::sync::Mutex::new(partials.into()),
+            partial_checkpoint: TokioMutex::new(None),
+        }
+    }
+
+    pub(crate) fn with_partial_checkpoint(self, checkpoint: DeterministicCheckpoint) -> Self {
+        Self {
+            partial_checkpoint: TokioMutex::new(Some(checkpoint)),
+            ..self
         }
     }
 }
@@ -383,6 +392,9 @@ impl RecognizerBackend for PartialEmittingBackend {
     }
 
     async fn partial_result(&self, _session: &SessionHandle) -> Result<String, SpeechError> {
+        if let Some(mut checkpoint) = self.partial_checkpoint.lock().await.take() {
+            checkpoint.wait().await;
+        }
         Ok(self
             .partial_texts
             .lock()
