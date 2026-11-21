@@ -1,6 +1,8 @@
 import type { ConfigurationCommit } from "../src/contracts/ConfigurationCommit";
 import type { ConfigurationResource } from "../src/contracts/ConfigurationResource";
 import type { ConfigurationUpdate } from "../src/contracts/ConfigurationUpdate";
+import type { SettingsAction } from "../src/contracts/SettingsAction";
+import type { SettingsOutcome } from "../src/contracts/SettingsOutcome";
 import type { SettingsRead } from "../src/contracts/SettingsRead";
 import type { SettingsOperations } from "../src/core/settingsHost";
 
@@ -22,6 +24,10 @@ export function runtimeSettingsFake() {
     [];
   const updates: ConfigurationUpdate[] = [];
   const violations: string[] = [];
+  const scripts = new Map<
+    SettingsAction["action"],
+    (action: SettingsAction) => Promise<SettingsOutcome>
+  >();
   function unexpected(message: string): never {
     violations.push(message);
     throw new Error(message);
@@ -66,6 +72,23 @@ export function runtimeSettingsFake() {
   };
   return {
     adapter,
+    /** Explicit scripts extend the same strict fake for actual-host IPC checks. */
+    script<K extends SettingsAction["action"]>(
+      kind: K,
+      reply: (
+        action: Extract<SettingsAction, { action: K }>,
+      ) => Promise<SettingsOutcome>,
+    ) {
+      scripts.set(kind, (action) =>
+        reply(action as Extract<SettingsAction, { action: K }>),
+      );
+    },
+    async handle(action: SettingsAction): Promise<SettingsOutcome> {
+      const script = scripts.get(action.action);
+      if (!script)
+        return unexpected(`Unplanned settings action: ${action.action}`);
+      return script(structuredClone(action));
+    },
     updates,
     read: (reply: Promise<SettingsRead>) => reads.push(reply),
     save: (reply: Promise<ConfigurationCommit>) => saves.push(reply),

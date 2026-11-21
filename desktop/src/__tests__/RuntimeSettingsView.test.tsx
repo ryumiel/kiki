@@ -144,3 +144,11 @@ it("rejects unsupported and unplanned operations in the strict harness", async (
     "Unexpected",
   );
 });
+
+it("retains unplanned actual-host action violations after a caller catches them", async () => {
+  const fake = runtimeSettingsFake();
+  await expect(
+    fake.handle({ action: "release", lease_id: "unplanned" }),
+  ).rejects.toThrow("Unplanned");
+  expect(() => fake.assertConsumed()).toThrow("Unplanned");
+});

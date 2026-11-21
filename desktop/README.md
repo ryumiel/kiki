@@ -275,6 +275,55 @@ preview/fake sources; ordinary builds have only the production entry and reject
 preview/fake modules in their graph. Preview builds do not write an application
 distribution.
 
+### Actual settings host browser scenarios
+
+Run `npm run dev:settings-hosts` from `desktop/`, then open
+`http://127.0.0.1:1436/hosts.html?host=integration&scenario=healthy`.
+This second entry in the existing preview tooling imports the real App after
+installing explicit Tauri IPC/event substitutes. It keeps the passive preview's
+graph separate. `host=frontend` selects the fixed desktop Frontend conversation
+and its real Ionic modal; `host=windows` selects the fixed Windows Frontend's
+DCS observation surface and inline editor. The platform declaration is fixture
+input, independent of the browser's actual OS.
+
+The typed [host scenarios](preview/hostScenarios.ts) provide `healthy`, `partial`
+(Environment unavailable independently), `unsupported` (temporary capability),
+`mixed` (saved/applied/restart-required/failed fields), `temporary` and
+`late-read` (manually released Environment replies). Device catalogs include
+duplicate labels, busy and unplugged devices. Each document/session gets fresh
+resource objects and operation controls. Navigate to another scenario URL or
+reload to dispose/reset the document; no action replays on reopen.
+
+Run `npm run test:settings-hosts:browser` for the actual compositions. The suite
+uses the same [strict fake](test-support/runtimeSettingsFake.ts) as controller
+tests, with explicit typed scripts; unplanned commands/actions fail verification.
+It controls admission replies, operation state, revocation acknowledgement and
+cleanup status separately. Checks exercise cancellation before a late acquire,
+retired replies, Integration tab hide/reopen, modal Done/Escape dismissal and
+native visibility retirement. The Windows inline check closes/reopens Settings,
+selects a changed local target, releases retired responses, and requires an
+explicit reopen bound to the new target.
+
+The actual desktop compositions run at 800×600. The real client modal also runs
+at 390×700 with production controls/styles, focus and vertical scrolling; shared
+settings fields wrap within their host. This does not qualify the full fixed
+250-pixel-sidebar Integration shell for mobile use. Browser runs save a small
+set of Integration/modal PNGs under `test-results/settings-hosts/`, plus render
+environment attachments (Chromium version, OS release, viewport and font stack)
+and IPC diagnostics. Review these run-specific screenshots alongside assertions;
+they are not cross-platform pixel baselines.
+
+Native window visibility notifications, settings grants/sessions, target
+selection, resource reads/writes, device catalogs and temporary operation/status
+replies are substituted. Native conversation observation is explicitly
+unavailable; DCS observation admission is inert. No service, hardware, socket,
+audio stream, PTT operation or native cleanup runs. A release acknowledgement
+does not prove execution or cleanup success. Browser requests are confined to
+the local Vite origin. Existing native/adapter tests and native scenario
+inventory remain separate. Production graphs, output and ordinary development
+URLs exclude both preview entries and their scripts/fake; `npm test` checks all
+three graphs and ordinary URL exclusion.
+
 ### Connected hosts and configuration ownership
 
 [SettingsModule](src/components/settings/SettingsModule.tsx) renders in the
