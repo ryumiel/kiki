@@ -1,0 +1,13 @@
+.dcs-observation-screen {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.dcs-observation-screen pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.dcs-observation-screen input,
+.dcs-observation-screen select {
+  max-width: 100%;
+  min-width: 0;
+}
