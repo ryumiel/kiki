@@ -262,22 +262,18 @@ Windows/local/Grok operation remains available; the Mac client does not imply Wi
 OpenAI parity or change its default.
 
 **Frontend and DCS Integration transition.** The shared macOS baseline completes milestone A.
-Windows integration (B) now supplies separate application launch targets, existing-install
+Windows integration (B) is complete: separate application launch targets, existing-install
 migration, real runtime and temporary-settings bindings, and tray-independent lifecycle controls.
-B acceptance requires assembled window and tray behavior, independent Frontend lifetime,
-and confirmed resource cleanup on Windows; delivered bindings alone do not close that gate.
 [Windows lifecycle verification](https://github.com/ryumiel/kiki/issues/528) records real tray
 and device observations separately from software and fixture results. SteamVR virtual-HMD
 software qualification remains in [the software follow-up](https://github.com/ryumiel/kiki/issues/614).
-The [dedicated B follow-up](https://github.com/ryumiel/kiki/issues/620) owns the
-physical-headset lifecycle gate, including the Settings-owned headset demo. Its
-accepted method observes composition and intentional changes through VR View on
-the connected physical runtime, with separate confirmation of native retirement
-and restoration. It does not establish through-lens optical or subjective tracking
-quality. Closing #528, virtual-HMD software results or the demo implementation
-alone does not satisfy this gate. B acceptance is complete only when that physical
-evidence and the other Windows lifecycle criteria are recorded as passed.
-Only after B acceptance does final verification (C) proceed. It covers physical DCS hardware
+The [accepted B follow-up](https://github.com/ryumiel/kiki/issues/620) combines physical-runtime
+VR View composition, intentional changes and headset-demo continuity with ordinary-content
+preservation tests and the software follow-up's ordinary-overlay continuity evidence, each with
+its original attribution. Native retirement and state restoration were confirmed separately.
+This accepted evidence does not establish a separate ordinary-overlay physical observation,
+through-lens optical quality or subjective tracking quality.
+Final verification (C) remains the next gate. It covers physical DCS hardware
 and operational parity, including existing VR behavior, and physical Apple voice and observation
 behavior. The old
 runtime UI narrows after parity is verified. Physical macOS window focus and presentation still
