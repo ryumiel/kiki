@@ -30,6 +30,11 @@ session. Refresh the microphone inputs after hotplug or a stale selection, then
 select explicitly again. A flight-owned input reports in use and is not stopped
 by the test. The test measures levels without recording or speech recognition.
 
+In Runtime tools → Launch Readiness, **Open microphone test in Settings** opens
+these temporary actions in the runtime's Settings session. Navigation acquires
+no microphone; select an available input and explicitly choose **Start microphone
+test** there. Ordinary flight capture continues independently.
+
 The ignored native test
 `audio::discovery::tests::windows_native_retained_selections_reject_hotplug_without_retargeting`
 checks retained output selections across physical removal and reconnection.

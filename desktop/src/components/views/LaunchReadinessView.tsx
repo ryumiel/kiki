@@ -1,6 +1,5 @@
 import type React from "react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import * as audioApi from "../../core/audioApi";
+import { useCallback, useMemo } from "react";
 import { vrHealthDiagnostics } from "../../core/vrHealthDiagnostics";
 import { useVrHealth } from "../../hooks/useVrHealth";
 import { useConnectionStore } from "../../stores/connectionStore";
@@ -52,15 +51,6 @@ export const LaunchReadinessView: React.FC = () => {
   const { setActiveTab, setSettingsScrollTarget } = useUiStore();
 
   const vrHealth = useVrHealth();
-  const [micTesting, setMicTesting] = useState(false);
-  const micTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  // Cleanup mic timer on unmount
-  useEffect(() => {
-    return () => {
-      if (micTimerRef.current) clearTimeout(micTimerRef.current);
-    };
-  }, []);
 
   const navigateToSettings = useCallback(
     (section: string) => {
@@ -69,29 +59,6 @@ export const LaunchReadinessView: React.FC = () => {
     },
     [setActiveTab, setSettingsScrollTarget],
   );
-
-  const handleMicTest = async () => {
-    if (micTesting) return;
-    setMicTesting(true);
-    try {
-      const wasRunning = audioHealth?.is_running ?? false;
-      if (!wasRunning) {
-        await audioApi.startAudioCapture(audioHealth?.device_name ?? null);
-      }
-      micTimerRef.current = setTimeout(async () => {
-        if (!wasRunning) {
-          try {
-            await audioApi.stopAudioCapture();
-          } catch {
-            /* ignore */
-          }
-        }
-        setMicTesting(false);
-      }, 3000);
-    } catch {
-      setMicTesting(false);
-    }
-  };
 
   const checks = useMemo<CheckItem[]>(() => {
     const items: CheckItem[] = [];
@@ -276,17 +243,12 @@ export const LaunchReadinessView: React.FC = () => {
       <div className="launch-readiness-mic-test">
         <button
           type="button"
-          className={`control-btn${micTesting ? " stop" : " start"}`}
-          onClick={handleMicTest}
-          disabled={micTesting}
+          className="control-btn"
+          onClick={() => navigateToSettings("microphone-test")}
         >
-          {micTesting ? "Recording... (3s)" : "Test Mic"}
+          Open microphone test in Settings
         </button>
-        {micTesting && (
-          <span className="launch-readiness-mic-indicator">
-            Listening for audio signal...
-          </span>
-        )}
+        <span>Select an input and choose Start microphone test there.</span>
       </div>
 
       {/* Checklist */}

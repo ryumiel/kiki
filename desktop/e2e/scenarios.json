@@ -191,6 +191,17 @@
     },
     {
       "file": "navigation.spec.ts",
+      "title": "opens the scoped microphone Settings action without starting capture",
+      "classification": "portable-candidate",
+      "execution_owner": "windows-native",
+      "fixture_owner": "desktop/e2e/global-setup.ts",
+      "fixture": "navigation to scoped Settings without media acquisition",
+      "browser_qualification": true,
+      "advisory_followup": "demonstrate matched Linux/Windows assertion outcomes before retiring native selection",
+      "exclusion": null
+    },
+    {
+      "file": "navigation.spec.ts",
       "title": "should navigate to Dashboard tab (Monitor section)",
       "classification": "portable-candidate",
       "execution_owner": "windows-native",
