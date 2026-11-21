@@ -575,3 +575,40 @@ its reliability and intentional-failure evidence.
 - Bring-up issues, mode selection, and port/process conflicts: [docs/getting-started.md](../docs/getting-started.md#troubleshooting)
 - Audio bridge failure modes: [docs/ipc/desktop-rio-audio.md](../docs/ipc/desktop-rio-audio.md#failure-modes)
 - VR shared-memory transport: [docs/ipc/vr-overlay-shmem.md](../docs/ipc/vr-overlay-shmem.md)
+
+
+### DCS observation presentation preview
+
+The connected `DcsObservationView` owns observation activation and clipboard
+writes. Its passive `DcsObservationScreen` renders accepted projections and
+history with local tab/search/category state and retry/copy callbacks. The
+separate `RadioPanel` and `CallabilityPanel` renderers are shared with the legacy
+flight-store and polling wrappers; importing the passive screen does not load
+those wrappers, native observation, or capability polling.
+
+Start the existing presentation server with `npm --prefix desktop run
+dev:settings-preview`, then open
+`http://127.0.0.1:1435/dcs.html?scenario=current&host=frontend`.
+The settings preview at `/` remains available. DCS scenarios cover `no-target`,
+`hydrating`, `current`, `stale`, `disconnected`, `runtime-unavailable`,
+`state-unavailable`, `partial-sources`, `empty-history`, `truncated-history`,
+`unknown-history`, `blocked-action` and `long-text`.
+
+The URL selects initial scenario and host styling. Scenario changes, Reset
+scenario and host changes remount all scenario-owned UI state with fresh typed
+data, following the [runtime settings convention](#runtime-settings-presentation-preview).
+Retry and copy callbacks produce local preview feedback; they never start an
+observation or write the clipboard. Production continues to own source/mission/
+subscription fencing, attachment lifetime and actual external effects.
+Host styling is presentation evidence only.
+
+Run the DCS browser checks from `desktop/` with
+`npx --no-install playwright test --config e2e/dcs-preview.config.ts`.
+This suite starts its own preview server on port 1437 and lives outside native
+`e2e/specs`. It checks populated radio and capability rendering, filters, local
+copy intents, scenario/host resets and long text at narrow widths. The
+`DcsObservationScreen`, `DcsObservationView`, `CallabilityView`, `RadioPanelView`
+and `settingsPreviewIsolation` Vitest suites cover passive semantics, actual
+connected recovery/effects, legacy consumers, complete preview import graphs,
+production build/output separation and ordinary-URL exclusion. Browser preview
+checks do not qualify native attachment, DCS, radio devices or clipboard access.

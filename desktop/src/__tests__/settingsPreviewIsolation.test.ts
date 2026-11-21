@@ -41,6 +41,42 @@ it("keeps native initialization out of the entire preview build graph", async ()
   expect(output).toBeDefined();
 }, 30000);
 
+it("keeps connected observation, flight store and capability API out of populated DCS preview graph", async () => {
+  const modules: string[] = [];
+  await build({
+    configFile: previewConfig,
+    logLevel: "silent",
+    build: {
+      rollupOptions: {
+        input: fileURLToPath(
+          new URL("../../preview/dcs.html", import.meta.url),
+        ),
+      },
+    },
+    plugins: [
+      {
+        name: "inspect-dcs-preview-graph",
+        generateBundle() {
+          modules.push(...this.getModuleIds());
+        },
+      },
+    ],
+  });
+  for (const name of [
+    "DcsObservationScreen.tsx",
+    "RadioPanel.tsx",
+    "CallabilityPanel.tsx",
+  ])
+    expect(modules.some((id) => id.endsWith(name))).toBe(true);
+  expect(
+    modules.filter((id) =>
+      /DcsObservationView|RadioPanelView|CallabilityView|\/stores\/|\/core\/|@tauri|test-support/.test(
+        normalize(id),
+      ),
+    ),
+  ).toEqual([]);
+}, 30000);
+
 it("excludes preview and fake modules and entries from the production graph/output", async () => {
   const modules: string[] = [];
   const result = await build({
@@ -58,6 +94,9 @@ it("excludes preview and fake modules and entries from the production graph/outp
     ],
   });
   expect(modules.some((id) => id.endsWith("RuntimeSettingsView.tsx"))).toBe(
+    true,
+  );
+  expect(modules.some((id) => id.endsWith("DcsObservationScreen.tsx"))).toBe(
     true,
   );
   expect(
@@ -92,6 +131,9 @@ it("refuses preview/fake source paths on normal development URLs", async () => {
       "preview/index.html",
       "preview/main.tsx",
       "preview/scenarios.ts",
+      "preview/dcs.html",
+      "preview/dcs.tsx",
+      "preview/dcs-scenarios.ts",
       "preview/hosts.html",
       "preview/hosts.tsx",
       "preview/hostsTransport.ts",
