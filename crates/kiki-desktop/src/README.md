@@ -443,6 +443,8 @@ elapsed time, native startup stages and lifecycle readiness. Output collection
 does not wait for inherited pipe EOF. The parent retains finite startup/scenario
 deadlines and terminates/reaps its owned child on timeout or early return;
 stage receipts describe progress and never replace readiness or custody assertions.
+The negative retirement-receipt check scans the complete output with bounded
+memory; truncating the displayed tail does not narrow that assertion.
 
 ## Related Documentation
 

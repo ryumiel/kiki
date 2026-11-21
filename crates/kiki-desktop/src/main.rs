@@ -1788,6 +1788,31 @@ mod tests {
             )
         }
 
+        fn output_contains(&self, text: &str) -> bool {
+            use std::io::Read;
+            let needle = text.as_bytes();
+            if needle.is_empty() {
+                return true;
+            }
+            let mut file = std::fs::File::open(&self.output).unwrap();
+            let mut chunk = [0; 4096];
+            let mut window = Vec::with_capacity(chunk.len() + needle.len());
+            loop {
+                let count = file.read(&mut chunk).unwrap();
+                if count == 0 {
+                    return false;
+                }
+                window.extend_from_slice(&chunk[..count]);
+                if window.windows(needle.len()).any(|part| part == needle) {
+                    return true;
+                }
+                // Preserve matches that straddle reads, without retaining the
+                // complete output or restricting assertions to the display tail.
+                let consumed = window.len().saturating_sub(needle.len() - 1);
+                window.drain(..consumed);
+            }
+        }
+
         fn terminate(&mut self) -> std::io::Result<()> {
             if self.process.try_wait()?.is_none() {
                 self.process.kill()?;
@@ -1817,6 +1842,8 @@ mod tests {
         use std::io::Write;
         match std::env::var("KIKI_TEST_NATIVE_OUTPUT").as_deref() {
             Ok("flood") => {
+                std::io::stderr().write_all(&[b'x'; 4090]).unwrap();
+                eprintln!("[shutdown] Desktop retirement confirmed");
                 std::io::stderr().write_all(&[b'x'; 128 * 1024]).unwrap();
                 eprintln!("\n[native-test] stage=output-complete");
             }
@@ -1865,6 +1892,8 @@ mod tests {
                     assert!(diagnostics.contains("stage=output-complete"));
                     assert!(diagnostics.contains("truncated=true"));
                     assert!(diagnostics.len() < 17 * 1024);
+                    assert!(!diagnostics.contains("[shutdown] Desktop retirement confirmed"));
+                    assert!(child.output_contains("[shutdown] Desktop retirement confirmed"));
                     break;
                 }
                 assert!(
@@ -2304,7 +2333,7 @@ mod tests {
                 };
                 assert!(diagnostics.contains(expected), "{scenario}: {diagnostics}");
                 if scenario == "session-end" {
-                    assert!(!diagnostics.contains("[shutdown] Desktop retirement confirmed"));
+                    assert!(!child.output_contains("[shutdown] Desktop retirement confirmed"));
                     let result = waiting_quit.expect("parent exercised waiting Quit");
                     assert!(
                         matches!(result, Err((6, ref text)) if text == "Integration exited without confirmed cleanup."),
