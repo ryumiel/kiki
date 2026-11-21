@@ -844,6 +844,8 @@ async fn admit_product_integration(
 
 fn run_product() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(all(test, windows))]
+    tests::native_child_stage("child-entry");
+    #[cfg(all(test, windows))]
     let role = match std::env::var_os("KIKI_TEST_READY_FAILURE").as_deref() {
         Some(stage) if stage == "integration" => ApplicationRole::Integration,
         Some(stage) if stage == "frontend" => ApplicationRole::Frontend,
@@ -880,6 +882,8 @@ fn run_product() -> Result<(), Box<dyn std::error::Error>> {
     }
     kiki_runtime::logging::init_logging();
     let runtime = tokio::runtime::Runtime::new()?;
+    #[cfg(all(test, windows))]
+    tests::native_child_stage("runtime-ready");
     #[cfg(all(test, windows))]
     if std::env::var_os("KIKI_TEST_BLOCK_RUNTIME").is_some() {
         let (started, wait) = std::sync::mpsc::channel();
@@ -1041,6 +1045,8 @@ fn run_product_with_runtime(
         .plugin(tauri_plugin_opener::init())
         .manage(bootstrap)
         .setup(move |app| {
+            #[cfg(all(test, windows))]
+            tests::native_child_stage("setup-entry");
             #[cfg(windows)]
             let mut setup_stage = "WebView";
             let setup_result: Result<(), Box<dyn std::error::Error>> = (|| {
@@ -1048,10 +1054,13 @@ fn run_product_with_runtime(
                 if std::env::var_os("KIKI_TEST_READY_FAILURE").as_deref()
                     == Some(std::ffi::OsStr::new("frontend"))
                 {
+                    tests::native_child_stage("frontend-failure-injected");
                     return Err(std::io::Error::other("injected pre-window failure").into());
                 }
                 #[cfg(windows)]
                 for config in window_configs.iter().filter(|config| config.create) {
+                    #[cfg(all(test, windows))]
+                    tests::native_child_stage("webview-build-entry");
                     let window = tauri::WebviewWindowBuilder::from_config(app, config)?;
                     #[cfg(all(test, windows))]
                     // Elevated hosts can ignore WEBVIEW2_* environment overrides.
@@ -1059,6 +1068,8 @@ fn run_product_with_runtime(
                     // WindowConfig::data_directory into its WebviewAttributes.
                     let window = window.data_directory(paths.root.join("webview"));
                     window.build()?;
+                    #[cfg(all(test, windows))]
+                    tests::native_child_stage("webview-ready");
                 }
                 // Configured WebViews have been created; debugger readiness is still unknown.
                 #[cfg(all(debug_assertions, windows))]
@@ -1161,6 +1172,7 @@ fn run_product_with_runtime(
                 if std::env::var_os("KIKI_TEST_READY_FAILURE").as_deref()
                     == Some(std::ffi::OsStr::new("integration"))
                 {
+                    tests::native_child_stage("integration-failure-injected");
                     return Err(
                         std::io::Error::other("injected partial Integration failure").into(),
                     );
@@ -1427,6 +1439,8 @@ fn run_product_with_runtime(
     };
     #[cfg(not(windows))]
     let app = app?;
+    #[cfg(all(test, windows))]
+    tests::native_child_stage("builder-ready");
 
     let shutdown_started = Arc::new(AtomicBool::new(false));
     let exit_ready = Arc::new(AtomicBool::new(false));
@@ -1687,7 +1701,11 @@ fn run_product_with_runtime(
     };
     #[cfg(windows)]
     {
+        #[cfg(test)]
+        tests::native_child_stage("event-loop-entry");
         let native_code = app.run_return(callback);
+        #[cfg(test)]
+        tests::native_child_stage("event-loop-returned");
         if let Some(guard) = frontend_outer.lock().take() {
             if frontend_quarantine.load(Ordering::Acquire) {
                 std::mem::forget(guard);
@@ -1717,6 +1735,154 @@ mod tests {
     use super::*;
     use audio::codec::decode_ogg_opus_pcm16_mono_48khz;
     use std::io::Cursor;
+
+    #[cfg(windows)]
+    pub(super) fn native_child_stage(stage: &str) {
+        if std::env::var_os("KIKI_TEST_READY_FAILURE").is_none() && lifecycle_scenario().is_none() {
+            return;
+        }
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        let elapsed = START.get_or_init(std::time::Instant::now).elapsed();
+        eprintln!(
+            "[native-test] stage={stage} elapsed_ms={}",
+            elapsed.as_millis()
+        );
+    }
+
+    #[cfg(windows)]
+    struct NativeTestChild {
+        process: std::process::Child,
+        output: std::path::PathBuf,
+        started: std::time::Instant,
+    }
+
+    #[cfg(windows)]
+    impl NativeTestChild {
+        fn spawn(command: &mut std::process::Command, output: std::path::PathBuf) -> Self {
+            let file = std::fs::File::create(&output).unwrap();
+            // No pipe can fill while the parent polls or remain open in a
+            // WebView descendant after the owned child exits.
+            command.stdout(file.try_clone().unwrap()).stderr(file);
+            let started = std::time::Instant::now();
+            Self {
+                process: command.spawn().unwrap(),
+                output,
+                started,
+            }
+        }
+
+        fn diagnostics(&self) -> String {
+            use std::io::{Read, Seek, SeekFrom};
+            const LIMIT: u64 = 16 * 1024;
+            let mut file = std::fs::File::open(&self.output).unwrap();
+            let offset = file.metadata().unwrap().len().saturating_sub(LIMIT);
+            file.seek(SeekFrom::Start(offset)).unwrap();
+            let mut bytes = Vec::new();
+            file.take(LIMIT).read_to_end(&mut bytes).unwrap();
+            format!(
+                "pid={} elapsed_ms={} truncated={}\n{}",
+                self.process.id(),
+                self.started.elapsed().as_millis(),
+                offset != 0,
+                String::from_utf8_lossy(&bytes)
+            )
+        }
+
+        fn terminate(&mut self) -> std::io::Result<()> {
+            if self.process.try_wait()?.is_none() {
+                self.process.kill()?;
+            }
+            self.process.wait()?;
+            Ok(())
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for NativeTestChild {
+        fn drop(&mut self) {
+            if let Err(error) = self.terminate() {
+                // Do not wait indefinitely after a failed termination request,
+                // or panic a second time while containing a parent failure.
+                eprintln!(
+                    "native child {} containment failed: {error}",
+                    self.process.id()
+                );
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_output_fixture_child() {
+        use std::io::Write;
+        match std::env::var("KIKI_TEST_NATIVE_OUTPUT").as_deref() {
+            Ok("flood") => {
+                std::io::stderr().write_all(&[b'x'; 128 * 1024]).unwrap();
+                eprintln!("\n[native-test] stage=output-complete");
+            }
+            Ok("stall") => {
+                eprintln!("[native-test] stage=controlled-stall");
+                loop {
+                    std::thread::park();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn native_child_output_is_bounded_and_early_drop_reaps() {
+        use std::os::windows::io::{AsHandle, AsRawHandle};
+        use windows::Win32::{
+            Foundation::{HANDLE, WAIT_OBJECT_0},
+            System::Threading::WaitForSingleObject,
+        };
+        let temp = tempfile::tempdir().unwrap();
+        for mode in ["flood", "stall"] {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "tests::native_output_fixture_child",
+                    "--nocapture",
+                ])
+                .env("KIKI_TEST_NATIVE_OUTPUT", mode);
+            let mut child = NativeTestChild::spawn(&mut command, temp.path().join(mode));
+            let handle = child.process.as_handle().try_clone_to_owned().unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let diagnostics = child.diagnostics();
+                if mode == "stall" && diagnostics.contains("stage=controlled-stall") {
+                    assert!(child.process.try_wait().unwrap().is_none());
+                    assert!(diagnostics.contains("truncated=false"));
+                    break;
+                }
+                if let Some(status) = child.process.try_wait().unwrap() {
+                    assert_eq!(mode, "flood", "{diagnostics}");
+                    assert!(status.success(), "{diagnostics}");
+                    let diagnostics = child.diagnostics();
+                    assert!(diagnostics.contains("stage=output-complete"));
+                    assert!(diagnostics.contains("truncated=true"));
+                    assert!(diagnostics.len() < 17 * 1024);
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{mode}: {diagnostics}"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            // Simulate the parent returning early while its owned child is
+            // stalled. Keep a handle to prove Drop actually ended that process.
+            drop(child);
+            // SAFETY: handle owns a live reference to this exact child process.
+            assert_eq!(
+                unsafe { WaitForSingleObject(HANDLE(handle.as_raw_handle()), 0) },
+                WAIT_OBJECT_0
+            );
+        }
+    }
 
     #[cfg(windows)]
     pub(crate) fn configure_native_child_webviews(config: &mut tauri::utils::config::Config) {
@@ -1918,6 +2084,7 @@ mod tests {
             assert!(app.manage(probe.clone()));
             // Separate bounded native construction from the lifecycle scenario,
             // which deliberately includes the production five-second observation.
+            native_child_stage("lifecycle-ready");
             std::fs::write(ready, b"ready")?;
             tauri::async_runtime::spawn(async move {
                 if scenario == LifecycleScenario::SessionEnd {
@@ -2083,25 +2250,21 @@ mod tests {
                     .env("CORE_WS_PORT", ports[0].to_string())
                     .env("CORE_HTTP_PORT", ports[1].to_string())
                     .env("CORE_AUDIO_WS_PORT", ports[2].to_string())
-                    .env("RUST_LOG", "info")
-                    // A private file cannot block the child on a full pipe or
-                    // make diagnostics wait for an inherited pipe's final EOF.
-                    .stderr(std::fs::File::create(temp.path().join("stderr.log")).unwrap());
+                    .env("RUST_LOG", "info");
                 drop(listeners);
-                let mut child = command.spawn().unwrap();
+                let mut child = NativeTestChild::spawn(&mut command, temp.path().join("child.log"));
                 let ready = root.join("lifecycle-ready");
                 let budget = std::time::Duration::from_secs(12);
                 let startup_deadline = std::time::Instant::now() + budget;
                 let mut lifecycle_deadline = None;
                 let mut waiting_quit = None;
                 let status = loop {
-                    if let Some(status) = child.try_wait().unwrap() {
+                    if let Some(status) = child.process.try_wait().unwrap() {
                         break Some(status);
                     }
                     let now = std::time::Instant::now();
                     if now >= lifecycle_deadline.unwrap_or(startup_deadline) {
-                        let _ = child.kill();
-                        let _ = child.wait();
+                        child.terminate().expect("contain lifecycle child");
                         break None;
                     }
                     if lifecycle_deadline.is_none() && ready.is_file() {
@@ -2113,7 +2276,8 @@ mod tests {
                     }
                     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
                 };
-                let diagnostics = std::fs::read_to_string(temp.path().join("stderr.log")).unwrap();
+                let diagnostics = child.diagnostics();
+                eprintln!("{scenario}: {diagnostics}");
                 assert_eq!(
                     status.and_then(|status| status.code()),
                     Some(0),
@@ -2205,7 +2369,8 @@ mod tests {
             if stage == "integration" {
                 run_stopped_identity_action(&paths, IdentityAction::InitializeLegacy).unwrap();
             }
-            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
                 .args([
                     "--exact",
                     "tests::actual_setup_failure_child",
@@ -2214,25 +2379,26 @@ mod tests {
                 .env("KIKI_TEST_READY_FAILURE", stage)
                 .env("KIKI_TEST_BLOCK_RUNTIME", "1")
                 .env("KIKI_DATA_DIR", &root)
-                .env_remove("WEBVIEW2_USER_DATA_FOLDER")
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-                .unwrap();
+                .env_remove("WEBVIEW2_USER_DATA_FOLDER");
+            let mut child =
+                NativeTestChild::spawn(&mut command, temp.path().join(format!("{stage}.log")));
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
             let status = loop {
-                if let Some(status) = child.try_wait().unwrap() {
+                if let Some(status) = child.process.try_wait().unwrap() {
                     break status;
                 }
                 if std::time::Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    panic!("setup failure did not exit");
+                    child.terminate().expect("contain setup-failure child");
+                    panic!(
+                        "{stage}: setup failure did not exit: {}",
+                        child.diagnostics()
+                    );
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             };
-            assert_eq!(status.code(), Some(1));
-            let mut error = String::new();
-            std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut error).unwrap();
+            let error = child.diagnostics();
+            eprintln!("{stage}: {error}");
+            assert_eq!(status.code(), Some(1), "{stage}: {error}");
             assert!(
                 error.contains(if stage == "frontend" {
                     "injected pre-window failure"

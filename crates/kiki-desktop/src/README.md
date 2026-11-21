@@ -435,6 +435,15 @@ editing, preview-process management, and event emission.
 thread behind a `VrOverlayHandle`; this crate only forwards commands and health
 queries through Tauri.
 
+## Native test diagnostics
+
+Windows native startup tests in `main.rs` launch the actual role-binary test
+executables with private child-output files. Failures report the last 16 KiB,
+elapsed time, native startup stages and lifecycle readiness. Output collection
+does not wait for inherited pipe EOF. The parent retains finite startup/scenario
+deadlines and terminates/reaps its owned child on timeout or early return;
+stage receipts describe progress and never replace readiness or custody assertions.
+
 ## Related Documentation
 
 - [`kiki-runtime/src/bridge/`](../../kiki-runtime/src/bridge/) (bridge implementation)
