@@ -1840,9 +1840,19 @@ mod tests {
     #[test]
     fn native_output_fixture_child() {
         use std::io::Write;
+        use std::os::windows::io::AsHandle;
         match std::env::var("KIKI_TEST_NATIVE_OUTPUT").as_deref() {
             Ok("flood") => {
-                std::io::stderr().write_all(&[b'x'; 4090]).unwrap();
+                // Account for libtest's stdout header in the shared file so the
+                // only retirement receipt really straddles a 4096-byte read.
+                let prefix = std::fs::File::from(
+                    std::io::stderr().as_handle().try_clone_to_owned().unwrap(),
+                )
+                .metadata()
+                .map(|metadata| metadata.len() % 4096)
+                .unwrap_or(0) as usize;
+                let padding = (4096 + 4090 - prefix) % 4096;
+                std::io::stderr().write_all(&vec![b'x'; padding]).unwrap();
                 eprintln!("[shutdown] Desktop retirement confirmed");
                 std::io::stderr().write_all(&[b'x'; 128 * 1024]).unwrap();
                 eprintln!("\n[native-test] stage=output-complete");
@@ -1894,6 +1904,14 @@ mod tests {
                     assert!(diagnostics.len() < 17 * 1024);
                     assert!(!diagnostics.contains("[shutdown] Desktop retirement confirmed"));
                     assert!(child.output_contains("[shutdown] Desktop retirement confirmed"));
+                    let output = std::fs::read_to_string(&child.output).unwrap();
+                    assert_eq!(
+                        output
+                            .find("[shutdown] Desktop retirement confirmed")
+                            .unwrap()
+                            % 4096,
+                        4090
+                    );
                     break;
                 }
                 assert!(
