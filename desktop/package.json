@@ -14,7 +14,9 @@
     "test:watch": "vitest",
     "test:e2e:browser": "playwright test --config e2e/browser.config.ts",
     "test:e2e": "playwright test --config e2e/playwright.config.ts",
-    "test:e2e:headed": "playwright test --config e2e/playwright.config.ts --headed"
+    "test:e2e:headed": "playwright test --config e2e/playwright.config.ts --headed",
+    "dev:settings-hosts": "vite --config preview/hosts.vite.config.ts",
+    "test:settings-hosts:browser": "playwright test --config e2e/settings-hosts.config.ts"
   },
   "dependencies": {
     "@ionic/react": "9.0.9",

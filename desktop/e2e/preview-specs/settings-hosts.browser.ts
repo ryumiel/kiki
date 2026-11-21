@@ -1,0 +1,450 @@
+import { release } from "node:os";
+import { expect, type Page, test } from "@playwright/test";
+import type { SettingsHostFixture } from "../../preview/hostsTransport";
+
+declare global {
+  interface Window {
+    __KIKI_SETTINGS_HOST__: SettingsHostFixture;
+  }
+}
+
+test.beforeEach(async ({ page }) => {
+  const denied: string[] = [];
+  const crashes: string[] = [];
+  page.on("pageerror", (error) => crashes.push(error.message));
+  await page.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin === "http://127.0.0.1:1436") return route.continue();
+    denied.push(url.origin);
+    return route.abort();
+  });
+  Object.assign(page, { settingsDiagnostics: { denied, crashes } });
+});
+
+test.afterEach(async ({ page }, info) => {
+  const diagnostics = await page.evaluate(() => ({
+    unexpected: window.__KIKI_SETTINGS_HOST__.verify(),
+    calls: window.__KIKI_SETTINGS_HOST__.calls,
+  }));
+  await info.attach("actual-host-IPC", {
+    body: JSON.stringify(diagnostics, null, 2),
+    contentType: "application/json",
+  });
+  expect(diagnostics.unexpected).toEqual([]);
+  expect(
+    (page as Page & { settingsDiagnostics: unknown }).settingsDiagnostics,
+  ).toEqual({ denied: [], crashes: [] });
+});
+
+async function open(page: Page, host = "integration", scenario = "healthy") {
+  if (page.url().includes("/hosts.html")) {
+    expect(
+      await page.evaluate(() => window.__KIKI_SETTINGS_HOST__.verify()),
+    ).toEqual([]);
+  }
+  await page.goto(`/hosts.html?host=${host}&scenario=${scenario}`);
+  if (host === "integration")
+    await page
+      .locator(".sidebar-nav")
+      .getByRole("button", { name: "Settings", exact: true })
+      .click();
+  else
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Save Runtime settings", exact: true }),
+  ).toBeVisible();
+}
+
+async function chooseSample(page: Page) {
+  await page
+    .getByLabel("Sample output", { exact: true })
+    .selectOption("device-1");
+  await page
+    .getByLabel("Voice sample", { exact: true })
+    .selectOption("sample-1");
+  await page.getByRole("button", { name: "Play sample", exact: true }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          window.__KIKI_SETTINGS_HOST__.calls.filter(
+            (c) =>
+              c.command === "settings_action" &&
+              (c.args as { action: { action: string } }).action.action ===
+                "acquire",
+          ).length,
+      ),
+    )
+    .toBe(1);
+}
+
+test("Integration actual tab retains independent resources, labels, keyboard and overflow", async ({
+  page,
+}) => {
+  await open(page, "integration", "partial");
+  await expect(
+    page.getByRole("region", { name: "Environment", exact: true }),
+  ).toContainText("unavailable");
+  await expect(
+    page.getByRole("button", { name: "Save Environment", exact: true }),
+  ).toBeDisabled();
+  await expect(
+    page.getByRole("button", { name: "Save Runtime settings", exact: true }),
+  ).toBeEnabled();
+  await expect(
+    page.getByRole("region", { name: "Outputs", exact: true }),
+  ).toContainText("Scenario headset (1)");
+  await expect(
+    page.getByRole("region", { name: "Outputs", exact: true }),
+  ).toContainText("Scenario headset (2) · In use");
+  await expect(
+    page.getByRole("region", { name: "Outputs", exact: true }),
+  ).toContainText("Unplugged device · Unavailable");
+  await expect(
+    page
+      .getByLabel("Sample output", { exact: true })
+      .locator('option[value="device-2"]'),
+  ).toBeDisabled();
+  await expect(
+    page
+      .getByLabel("Sample output", { exact: true })
+      .locator('option[value="device-3"]'),
+  ).toBeDisabled();
+  const field = page.getByLabel("audio.rio_volume", { exact: true });
+  await field.focus();
+  await expect(field).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(field).not.toBeFocused();
+  await page
+    .getByRole("button", { name: "Refresh sample choices" })
+    .scrollIntoViewIfNeeded();
+  await expect(
+    page.getByRole("button", { name: "Refresh sample choices" }),
+  ).toBeInViewport();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+  expect(
+    await page
+      .locator(".app-content")
+      .evaluate((el) => el.scrollWidth <= el.clientWidth),
+  ).toBe(true);
+});
+
+test("Integration tab hide/reopen retires and never replays a temporary action", async ({
+  page,
+}) => {
+  await open(page, "integration", "temporary");
+  await chooseSample(page);
+  await page
+    .locator(".sidebar-nav")
+    .getByRole("button", { name: "Telemetry", exact: true })
+    .click();
+  await expect
+    .poll(() =>
+      page.evaluate(() => window.__KIKI_SETTINGS_HOST__.retired.length),
+    )
+    .toBeGreaterThan(0);
+  await page.evaluate(() => window.__KIKI_SETTINGS_HOST__.acceptAcquire());
+  await page
+    .locator(".sidebar-nav")
+    .getByRole("button", { name: "Settings", exact: true })
+    .click();
+  await expect(
+    page.getByRole("button", { name: "Play sample", exact: true }),
+  ).toBeDisabled();
+  expect(
+    await page.evaluate(
+      () =>
+        window.__KIKI_SETTINGS_HOST__.calls.filter(
+          (c) =>
+            c.command === "settings_action" &&
+            (c.args as { action: { action: string } }).action.action ===
+              "acquire",
+        ).length,
+    ),
+  ).toBe(1);
+  await expect(
+    page.getByText("Starting sample…", { exact: false }),
+  ).toHaveCount(0);
+});
+
+test("real Ionic Frontend modal opens, Done dismisses, Escape dismisses, native hide retires", async ({
+  page,
+}) => {
+  await open(page, "frontend");
+  const modal = page.locator("ion-modal");
+  await expect(
+    page.getByRole("dialog", { name: "Conversation settings" }),
+  ).toBeVisible();
+  await expect
+    .poll(() =>
+      page
+        .locator("ion-modal")
+        .evaluate(
+          (el) =>
+            el === document.activeElement ||
+            el.contains(document.activeElement),
+        ),
+    )
+    .toBeTruthy();
+  await modal.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(modal).not.toBeVisible();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await expect(modal).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(modal).not.toBeVisible();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await expect(
+    modal.getByRole("button", { name: "Save Runtime settings", exact: true }),
+  ).toBeVisible();
+  const old = await page.evaluate(
+    () => window.__KIKI_SETTINGS_HOST__.retired.length,
+  );
+  await page.evaluate(() => window.__KIKI_SETTINGS_HOST__.visibility(false));
+  await expect
+    .poll(() =>
+      page.evaluate(() => window.__KIKI_SETTINGS_HOST__.retired.length),
+    )
+    .toBeGreaterThan(old);
+  await expect(
+    modal.getByRole("button", { name: "Save Runtime settings", exact: true }),
+  ).toHaveCount(0);
+});
+
+for (const viewport of [
+  { width: 800, height: 600 },
+  { width: 390, height: 700 },
+])
+  test(`production modal content and scroll at ${viewport.width}x${viewport.height}`, async ({
+    page,
+    browser,
+  }, info) => {
+    await page.setViewportSize(viewport);
+    await open(page, "frontend", "mixed");
+    const modal = page.locator("ion-modal");
+    await expect(
+      page.getByRole("dialog", { name: "Conversation settings" }),
+    ).toBeVisible();
+    await page.getByLabel("audio.rio_volume", { exact: true }).focus();
+    await expect(
+      page.getByLabel("audio.rio_volume", { exact: true }),
+    ).toBeFocused();
+    const content = modal.locator("ion-content");
+    const overflow = await content.evaluate(async (el) => {
+      const scroll = await (
+        el as HTMLElement & { getScrollElement(): Promise<HTMLElement> }
+      ).getScrollElement();
+      return {
+        horizontal: scroll.scrollWidth > scroll.clientWidth,
+        vertical: scroll.scrollHeight > scroll.clientHeight,
+      };
+    });
+    expect(overflow).toEqual({ horizontal: false, vertical: true });
+    await info.attach("render-environment", {
+      body: JSON.stringify({
+        browser: browser.version(),
+        os: `Windows ${release()}`,
+        viewport,
+        font: await page.evaluate(
+          () => getComputedStyle(document.body).fontFamily,
+        ),
+        fontReady: await page.evaluate(() =>
+          document.fonts.ready.then(() => document.fonts.status),
+        ),
+      }),
+      contentType: "application/json",
+    });
+    await page.screenshot({
+      path: info.outputPath(`modal-${viewport.width}x${viewport.height}.png`),
+      animations: "disabled",
+    });
+    await modal
+      .getByRole("button", { name: "Refresh sample choices" })
+      .scrollIntoViewIfNeeded();
+    await expect(
+      modal.getByRole("button", { name: "Refresh sample choices" }),
+    ).toBeInViewport();
+    await modal.getByRole("button", { name: "Done", exact: true }).click();
+    await expect(modal).not.toBeVisible();
+  });
+
+test("scenario switch disposes pending work and actual Integration screenshot is bounded at 800x600", async ({
+  page,
+  browser,
+}, info) => {
+  await open(page, "integration", "temporary");
+  await chooseSample(page);
+  await open(page, "integration", "healthy");
+  const calls = await page.evaluate(() => window.__KIKI_SETTINGS_HOST__.calls);
+  expect(
+    calls.filter(
+      (c) =>
+        c.command === "settings_action" &&
+        (c.args as { action: { action: string } }).action.action === "acquire",
+    ),
+  ).toHaveLength(0);
+  await page.getByLabel("audio.rio_volume", { exact: true }).focus();
+  await expect(
+    page.getByLabel("audio.rio_volume", { exact: true }),
+  ).toHaveValue("1");
+  await info.attach("render-environment", {
+    body: JSON.stringify({
+      browser: browser.version(),
+      os: `Windows ${release()}`,
+      viewport: page.viewportSize(),
+      font: await page.evaluate(
+        () => getComputedStyle(document.body).fontFamily,
+      ),
+    }),
+    contentType: "application/json",
+  });
+  await page.screenshot({
+    path: info.outputPath("integration-800x600.png"),
+    animations: "disabled",
+  });
+});
+
+test("Windows fixed Frontend inline close/target switch ignores retired replies and explicit reopen binds target", async ({
+  page,
+}) => {
+  await open(page, "windows", "late-read");
+  await page
+    .getByRole("button", { name: "Close Settings", exact: true })
+    .click();
+  await expect(
+    page.getByRole("button", { name: "Save Runtime settings", exact: true }),
+  ).toHaveCount(0);
+  await expect
+    .poll(() =>
+      page.evaluate(() => window.__KIKI_SETTINGS_HOST__.retired.length),
+    )
+    .toBe(1);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Save Runtime settings", exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "Select local Integration", exact: true })
+    .click();
+  await expect(
+    page.getByRole("button", { name: "Settings", exact: true }),
+  ).toBeVisible();
+  await page.evaluate(() => window.__KIKI_SETTINGS_HOST__.releaseReads());
+  await expect(
+    page.getByRole("button", { name: "Save Runtime settings", exact: true }),
+  ).toHaveCount(0);
+  await expect(page.getByText("target-A", { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Save Runtime settings", exact: true }),
+  ).toBeVisible();
+  await page.evaluate(() => window.__KIKI_SETTINGS_HOST__.releaseReads());
+  await expect(
+    page.getByLabel("KIKI_SCENARIO_TARGET", { exact: true }),
+  ).toHaveValue("target-B");
+});
+
+test("admission, operation, revocation and cleanup progress independently including late acquire after cancellation", async ({
+  page,
+}) => {
+  await open(page, "integration", "temporary");
+  await chooseSample(page);
+  const playback = page.getByRole("region", {
+    name: "Sample playback",
+    exact: true,
+  });
+  await expect(playback).toContainText("Starting sample…");
+  await page
+    .getByRole("button", { name: "Cancel sample", exact: true })
+    .click();
+  await expect(playback).toContainText("Stopping sample…");
+  await page.evaluate(() => window.__KIKI_SETTINGS_HOST__.acceptAcquire());
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          window.__KIKI_SETTINGS_HOST__.calls.filter(
+            (c) =>
+              c.command === "settings_action" &&
+              (c.args as { action: { action: string } }).action.action ===
+                "release",
+          ).length,
+      ),
+    )
+    .toBe(1);
+  await page.evaluate(() => window.__KIKI_SETTINGS_HOST__.acknowledgeRelease());
+  await expect(playback).toContainText("Stopping sample…");
+  await expect(playback).not.toContainText("Cleanup confirmed");
+  await page.evaluate(() =>
+    window.__KIKI_SETTINGS_HOST__.setStatus({
+      state: "retiring",
+      cleanup: "pending",
+    }),
+  );
+  await expect(playback).toContainText("Cleanup pending.");
+  await page.evaluate(() =>
+    window.__KIKI_SETTINGS_HOST__.setStatus({
+      state: "retired",
+      outcome: "cancelled",
+      cleanup: "confirmed",
+    }),
+  );
+  await expect(playback).toContainText("Sample cancelled. Cleanup confirmed.");
+});
+
+for (const outcome of ["succeeded", "failed"] as const)
+  for (const cleanup of ["confirmed", "unconfirmed"] as const)
+    test(`operation ${outcome} with ${cleanup} cleanup`, async ({ page }) => {
+      await open(page, "integration", "temporary");
+      await chooseSample(page);
+      await page.evaluate(() => window.__KIKI_SETTINGS_HOST__.acceptAcquire());
+      const playback = page.getByRole("region", {
+        name: "Sample playback",
+        exact: true,
+      });
+      await expect(playback).toContainText("Starting sample…");
+      await page.evaluate(() =>
+        window.__KIKI_SETTINGS_HOST__.setStatus({ state: "running" }),
+      );
+      await expect(playback).toContainText("Playing sample…");
+      await page.evaluate(
+        ({ cleanup, outcome }) =>
+          window.__KIKI_SETTINGS_HOST__.setStatus({
+            state: "retired",
+            outcome,
+            cleanup,
+            result: { sample_id: "sample-1", output_id: "device-1" },
+          }),
+        { cleanup, outcome },
+      );
+      const expected =
+        cleanup === "unconfirmed"
+          ? "Sample cleanup is unconfirmed."
+          : outcome === "succeeded"
+            ? "Sample played. Cleanup confirmed."
+            : "Sample playback failed or the selected output became unavailable. Cleanup confirmed.";
+      await expect(playback).toContainText(expected);
+    });
+
+test("unsupported capability and mixed saved application are visible", async ({
+  page,
+}) => {
+  await open(page, "integration", "unsupported");
+  await expect(
+    page.getByText("Sample playback is unavailable on this Integration."),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Play sample", exact: true }),
+  ).toBeDisabled();
+  await open(page, "integration", "mixed");
+  const runtime = page.getByRole("region", {
+    name: "Runtime settings",
+    exact: true,
+  });
+  await expect(runtime).toContainText("Saved. restart required");
+  await expect(runtime).toContainText("audio.rio_volume: applied");
+  await expect(runtime).toContainText("vr.theme_preset: apply failed");
+});

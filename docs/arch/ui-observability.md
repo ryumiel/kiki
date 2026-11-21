@@ -58,6 +58,20 @@ Production graphs and ordinary URLs exclude the preview and its fake transport.
 See [preview usage and verification](../../desktop/README.md#runtime-settings-presentation-preview)
 for the entry, reset convention, isolation checks and evidence limits.
 
+The separate actual-host entry in that tooling loads the production App and
+ClientView only after installing explicitly scripted native IPC and event
+substitutes. It uses the real Ionic modal and CSS, the Integration Settings tab,
+and the Windows fixed Frontend's inline observation editor. It exercises the
+production session/adapter/controllers, including presentation retirement and
+target changes; it does not relocate conversation ownership. Its independent
+resource and temporary-action fixtures extend the same strict controller fake.
+Admission, operation outcome, revocation acknowledgement and cleanup remain
+distinct observations. Browser evidence qualifies visible composition, focus,
+scrolling and response fencing under those substitutes; it cannot establish
+native window lifecycle, stream/device/PTT execution or native lease cleanup.
+Native/adapter verification retains those responsibilities. The passive graph
+still imports neither native bootstrap nor the actual-host transport.
+
 ### Common Frontend ownership
 
 The approved [application-role decision](../adr/application-roles-and-local-administration.md)
