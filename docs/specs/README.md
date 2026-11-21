@@ -9,6 +9,7 @@ For system architecture, see [../arch/overview.md](../arch/overview.md). For con
 ## Start Here
 
 - [application-roles-and-lifecycle.md](application-roles-and-lifecycle.md) — intended Frontend/Integration/Rio roles, configuration custody, lifecycle and media isolation
+- [desktop-ui-workflows.md](desktop-ui-workflows.md) — shared desktop Audio/PTT settings behavior and recovery
 
 - [interaction-model.md](interaction-model.md) — core product interaction model, context-first behavior, lane selection, and VR-first rules
 - [radio-realism.md](radio-realism.md) — radio realism modes and how they shape accepted phrasing and coaching

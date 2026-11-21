@@ -110,8 +110,6 @@ export function ResourceEditor({
     } catch (e) {
       if (mounted.current && request === generation.current) {
         setError(message(e));
-        setSnapshot(null);
-        setDraft(null);
       }
     } finally {
       if (mounted.current && request === generation.current) setBusy(false);
@@ -119,6 +117,10 @@ export function ResourceEditor({
   }, [adapter, resource]);
   useEffect(() => {
     mounted.current = true;
+    setSnapshot(null);
+    setDraft(null);
+    setResult(null);
+    setReloadRequired(false);
     void load();
     return () => {
       mounted.current = false;

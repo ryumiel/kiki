@@ -131,6 +131,56 @@ it("retires deferred saves on adapter replacement without changing the next owne
   next.assertConsumed();
 });
 
+it("retains the same owner's draft when an explicit reload fails", async () => {
+  const fake = runtimeSettingsFake();
+  fake.read(Promise.resolve(snapshot()));
+  fake.detail("preview-1", Promise.resolve([]));
+  render(
+    <ResourceEditor
+      title="Runtime settings"
+      resource={resource}
+      adapter={fake.adapter}
+    />,
+  );
+  const volume = await screen.findByLabelText("audio.rio_volume");
+  fireEvent.change(volume, { target: { value: "0.4" } });
+  fake.read(Promise.reject(new Error("read unavailable")));
+  fireEvent.click(screen.getByText("Reload Runtime settings"));
+  expect(await screen.findByText("read unavailable")).toBeVisible();
+  expect(screen.getByLabelText("audio.rio_volume")).toHaveValue(0.4);
+  fake.assertConsumed();
+});
+
+it("keeps the stale-save gate after a failed reconciliation read", async () => {
+  const fake = runtimeSettingsFake();
+  fake.read(Promise.resolve(snapshot()));
+  fake.detail("preview-1", Promise.resolve([]));
+  fake.save(
+    Promise.resolve({
+      ...commit(),
+      status: "rejected",
+      error: { code: "stale_revision" },
+    }),
+  );
+  render(
+    <ResourceEditor
+      title="Runtime settings"
+      resource={resource}
+      adapter={fake.adapter}
+    />,
+  );
+  const volume = await screen.findByLabelText("audio.rio_volume");
+  fireEvent.change(volume, { target: { value: "0.4" } });
+  fireEvent.click(screen.getByText("Save Runtime settings"));
+  await screen.findByText("stale_revision");
+  fake.read(Promise.reject(new Error("read unavailable")));
+  fireEvent.click(screen.getByText("Reload Runtime settings"));
+  await screen.findByText("read unavailable");
+  expect(screen.getByLabelText("audio.rio_volume")).toHaveValue(0.4);
+  expect(screen.getByText("Save Runtime settings")).toBeDisabled();
+  fake.assertConsumed();
+});
+
 it("rejects unsupported and unplanned operations in the strict harness", async () => {
   const { adapter } = runtimeSettingsFake();
   await expect(
