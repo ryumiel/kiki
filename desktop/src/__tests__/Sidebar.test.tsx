@@ -1,6 +1,13 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { Sidebar } from "../components/layout/Sidebar";
+import { Sidebar, type ViewTab } from "../components/layout/Sidebar";
 import { useConnectionStore } from "../stores/connectionStore";
 
 beforeEach(() => {
@@ -93,31 +100,58 @@ describe("Sidebar — MONITOR section collapse/expand", () => {
     expect(screen.getByText("Action Feed")).toBeDefined();
   });
 
-  it("auto-collapses monitor section when connection hydrates", async () => {
-    render(<Sidebar activeTab="dashboard" setActiveTab={() => {}} />);
-    // Initially expanded
-    expect(screen.getByText("Action Feed")).toBeDefined();
-    // Simulate health data arriving
-    useConnectionStore.setState({ hydratedOnce: true });
-    // After state update, MONITOR should collapse
-    await new Promise((r) => setTimeout(r, 50));
-    expect(screen.queryByText("Action Feed")).toBeNull();
+  it.each([
+    false,
+    true,
+  ])("preserves manual collapsed=%s through health updates", (collapsed) => {
+    render(<Sidebar activeTab="telemetry" setActiveTab={() => {}} />);
+    const header = screen.getByRole("button", { name: "Monitor & Debug" });
+    if (collapsed) fireEvent.click(header);
+    act(() =>
+      useConnectionStore.setState({ hydratedOnce: true, coreConnected: true }),
+    );
+    act(() => useConnectionStore.setState({ reconnecting: true }));
+    expect(header.getAttribute("aria-expanded")).toBe(String(!collapsed));
+    expect(
+      screen.getAllByRole("button", { name: "Telemetry", current: "page" }),
+    ).toHaveLength(1);
+    expect(screen.queryByText("Action Feed") !== null).toBe(!collapsed);
   });
 
-  it("does NOT auto-collapse again after manual re-expand", async () => {
-    render(<Sidebar activeTab="dashboard" setActiveTab={() => {}} />);
-    // Trigger auto-collapse
-    useConnectionStore.setState({ hydratedOnce: true });
-    await new Promise((r) => setTimeout(r, 50));
-    // Manually expand
-    const header = screen.getByText(/Monitor/);
+  it.each(["Enter", " "])("toggles with %s and retains focus", (key) => {
+    render(<Sidebar activeTab="telemetry" setActiveTab={() => {}} />);
+    const header = screen.getByRole("button", { name: "Monitor & Debug" });
+    header.focus();
+    fireEvent.keyDown(header, { key });
+    expect(header.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(header);
+    expect(screen.getByRole("button", { name: "Telemetry" }).className).toBe(
+      "active",
+    );
+    fireEvent.keyDown(header, { key });
+    expect(header.getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement).toBe(header);
+  });
+
+  it("keeps only the active monitor child visible as shortcuts change destinations", () => {
+    function Navigation() {
+      const [tab, setTab] = useState<ViewTab>("telemetry");
+      return <Sidebar activeTab={tab} setActiveTab={setTab} />;
+    }
+    render(<Navigation />);
+    const header = screen.getByRole("button", { name: "Monitor & Debug" });
     fireEvent.click(header);
-    expect(screen.getByText("Action Feed")).toBeDefined();
-    // Additional coreState updates should NOT collapse it again
-    useConnectionStore.setState({ hydratedOnce: false });
-    useConnectionStore.setState({ hydratedOnce: true });
-    await new Promise((r) => setTimeout(r, 50));
-    expect(screen.getByText("Action Feed")).toBeDefined();
+    fireEvent.keyDown(document, { key: "9", ctrlKey: true });
+    expect(
+      screen.getByRole("button", { name: "Action Feed", current: "page" }),
+    ).toBeDefined();
+    expect(screen.queryByText("Telemetry")).toBeNull();
+    fireEvent.keyDown(document, { key: "h", ctrlKey: true });
+    expect(
+      screen.getByRole("button", { name: "Launch Readiness", current: "page" }),
+    ).toBeDefined();
+    expect(screen.queryByText("Action Feed")).toBeNull();
+    expect(header.getAttribute("aria-expanded")).toBe("false");
   });
 });
 
