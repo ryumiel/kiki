@@ -1,23 +1,10 @@
 import {
-  IonApp,
-  IonBadge,
   IonButton,
-  IonButtons,
-  IonContent,
-  IonFooter,
-  IonHeader,
   IonItem,
   IonList,
-  IonModal,
-  IonPage,
   IonSelect,
   IonSelectOption,
-  IonTitle,
-  IonToolbar,
-  setupIonicReact,
 } from "@ionic/react";
-import "@ionic/react/css/core.css";
-import "./ClientView.css";
 import {
   useCallback,
   useEffect,
@@ -42,11 +29,10 @@ import {
 } from "../core/nativeStateObservation";
 import { useSettingsSession } from "../core/useSettingsSession";
 import { AudioStatusPanel } from "./AudioStatusPanel";
-import { ClientTranscript } from "./ClientTranscript";
+import { ConversationView } from "./ConversationView";
+import { conversationDisplay } from "./conversationDisplay";
 import { DeploymentSettings } from "./DeploymentSettings";
 import { FrontendSettingsHost } from "./settings/SettingsModule";
-
-setupIonicReact();
 
 type VoiceIntent = {
   reservation: Promise<string>;
@@ -359,57 +345,17 @@ export function ClientView({
       void cancelIntent("start");
     }
   }, [client, cancelIntent]);
-  const mode =
-    client?.service_ready &&
-    client.authorized &&
-    (((client.conversation_mode === "general" ||
-      client.conversation_mode === "training") &&
-      client.core_applicable === false) ||
-      (client.conversation_mode === "dcs" && client.core_applicable === true))
-      ? client.conversation_mode
-      : null;
-  const restartRequired =
-    bootstrap.restart_required || client?.restart_required;
-  const canStart =
-    eligible &&
-    !!client &&
-    !!mode &&
-    !connecting &&
-    !restartRequired &&
-    client.service_ready &&
-    client.authorized &&
-    client.input_ready &&
-    client.output_ready;
-  const canTalk =
-    canStart && !!client?.operation_active && client.provider_ready;
-  const transmitting = canTalk && !!client?.ptt_pressed;
-  const requesting = canTalk && pressing && !transmitting;
+  const display = conversationDisplay(
+    client,
+    bootstrap.restart_required,
+    eligible,
+    connecting,
+    pressing,
+  );
+  const { mode, restartRequired, canTalk } = display;
   useEffect(() => {
     if (!canTalk) void cancelIntent("press");
   }, [canTalk, cancelIntent]);
-  const status = restartRequired
-    ? "Restart required"
-    : !client?.service_ready
-      ? "Disconnected"
-      : !client.authorized
-        ? "Authorization unavailable"
-        : !client.input_ready || !client.output_ready
-          ? "Check devices"
-          : transmitting
-            ? "Transmitting"
-            : client.operation_active
-              ? client.provider_ready
-                ? "Session active"
-                : "Provider unavailable"
-              : "Ready to start";
-  const modeLabel =
-    mode === "training"
-      ? "Training"
-      : mode === "general"
-        ? "General"
-        : mode === "dcs"
-          ? "DCS"
-          : "Unknown";
   const recovery = (
     <div className="client-recovery" role="status">
       {unavailable ??
@@ -434,303 +380,165 @@ export function ClientView({
     void run(endClient, { retainAcrossObservationClear: true });
   };
   return (
-    <IonApp className="client-shell">
-      <IonPage>
-        <IonHeader>
-          <IonToolbar>
-            <IonTitle>
-              <h1 className="client-title">Rio client</h1>
-            </IonTitle>
-            <IonButtons slot="end">
-              <IonButton
-                onClick={() => {
-                  void cancelIntent("press");
-                  void openSettings();
-                }}
-              >
-                Settings
-              </IonButton>
-            </IonButtons>
-          </IonToolbar>
-          <div className="client-status">
-            <IonBadge aria-label={`Conversation mode: ${modeLabel}`}>
-              {modeLabel}
-            </IonBadge>
-            <span>{status}</span>
-          </div>
-          <form
-            className="client-connect"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (!eligible || connecting || restartRequired) return;
-              commandId.current++;
-              setError(null);
-              void onConnect(endpoint ?? client?.endpoint ?? "", async () => {
-                await Promise.all([
-                  cancelIntent("press"),
-                  cancelIntent("start"),
-                ]);
-              });
-            }}
-          >
-            <label htmlFor="rio-endpoint">Rio Host</label>
-            <input
-              id="rio-endpoint"
-              type="text"
-              inputMode="url"
-              autoCapitalize="none"
-              autoCorrect="off"
-              spellCheck={false}
-              maxLength={256}
-              placeholder="tcp://192.168.1.20:7202"
-              value={endpoint ?? client?.endpoint ?? ""}
-              onChange={(event) => setEndpoint(event.target.value)}
-            />
-            <IonButton
-              type="submit"
-              disabled={!eligible || connecting || !!restartRequired}
-            >
-              {connecting ? "Connecting…" : "Connect / Recover"}
-            </IonButton>
-          </form>
-          {recovery}
-          {eligible && <AudioStatusPanel />}
-          {(error ?? connection.error) && (
-            <p className="client-error" role="alert">
-              {error ?? connection.error}
+    <ConversationView
+      {...display}
+      operationActive={!!client?.operation_active}
+      transcript={envelope?.snapshot.transcript}
+      transcriptSource={transcriptSource}
+      endpoint={endpoint ?? client?.endpoint ?? ""}
+      eligible={eligible}
+      connecting={connecting}
+      starting={starting}
+      error={error ?? connection.error}
+      recovery={recovery}
+      audioStatus={eligible ? <AudioStatusPanel /> : null}
+      settings={settings}
+      dismissing={dismissing}
+      onEndpointChange={setEndpoint}
+      onConnect={() => {
+        if (!eligible || connecting || restartRequired) return;
+        commandId.current++;
+        setError(null);
+        void onConnect(endpoint ?? client?.endpoint ?? "", async () => {
+          await Promise.all([cancelIntent("press"), cancelIntent("start")]);
+        });
+      }}
+      onStart={() => beginIntent("start")}
+      onEnd={end}
+      onPress={(gesture) => beginIntent("press", gesture)}
+      onRelease={(gesture) => {
+        void cancelIntent("press", gesture);
+      }}
+      onOpenSettings={() => {
+        void cancelIntent("press");
+        openSettings();
+      }}
+      onCloseSettings={() => closeSettings(settings)}
+      onDidDismiss={() => {
+        setSettings((current) => (current === settings ? null : current));
+        setDismissing((current) => (current === settings ? null : current));
+      }}
+      settingsBody={
+        <>
+          <IonList>
+            {(["input", "output"] as const).map((kind) => (
+              <IonItem key={kind}>
+                <IonSelect
+                  label={`${kind === "input" ? "Input" : "Output"} device`}
+                  interface="popover"
+                  disabled={
+                    !client ||
+                    !client[
+                      kind === "input"
+                        ? "available_inputs"
+                        : "available_outputs"
+                    ].length ||
+                    client.operation_active ||
+                    !!restartRequired
+                  }
+                  value={
+                    client?.[
+                      kind === "input" ? "selected_input" : "selected_output"
+                    ] ?? ""
+                  }
+                  onIonChange={(e) =>
+                    void run(() => selectClientDevice(kind, e.detail.value))
+                  }
+                >
+                  <IonSelectOption value="" disabled>
+                    Unavailable
+                  </IonSelectOption>
+                  {client?.[
+                    kind === "input" ? "available_inputs" : "available_outputs"
+                  ].map((name) => (
+                    <IonSelectOption key={name} value={name}>
+                      {client.device_names?.[name] || name}
+                    </IonSelectOption>
+                  ))}
+                </IonSelect>
+              </IonItem>
+            ))}
+          </IonList>
+          {restartRequired ? (
+            <p>Restart Kiki to change audio devices.</p>
+          ) : client?.operation_active ? (
+            <p>
+              End the session on the conversation screen to change audio
+              devices.
             </p>
-          )}
-        </IonHeader>
-        <ClientTranscript
-          key={transcriptSource ?? "unobserved"}
-          entries={envelope?.snapshot.transcript}
-        />
-        <IonFooter>
-          <div className="client-controls">
-            <div className="client-session-controls">
-              <IonButton
-                fill="outline"
-                disabled={!canStart || starting || !!client?.operation_active}
-                onClick={() => beginIntent("start")}
-              >
-                {starting ? "Starting…" : "Start"}
-              </IonButton>
-              <IonButton fill="outline" disabled={connecting} onClick={end}>
-                End
-              </IonButton>
-              <IonButton
-                className={`client-ptt ${transmitting ? "client-transmitting" : ""}`}
-                aria-label="PTT"
-                // Ionic forwards dynamic ARIA attributes from string props.
-                aria-pressed={transmitting ? "true" : "false"}
-                disabled={!canTalk}
-                onPointerDown={(e) => {
-                  if (canTalk) beginIntent("press", `pointer:${e.pointerId}`);
-                }}
-                onPointerUp={(e) =>
-                  void cancelIntent("press", `pointer:${e.pointerId}`)
-                }
-                onPointerCancel={(e) =>
-                  void cancelIntent("press", `pointer:${e.pointerId}`)
-                }
-                onPointerLeave={(e) =>
-                  void cancelIntent("press", `pointer:${e.pointerId}`)
-                }
-                onBlur={() => void cancelIntent("press")}
-                onKeyDown={(e) => {
-                  if (e.key === " " || e.key === "Enter") {
-                    e.preventDefault();
-                    if (canTalk && !e.repeat)
-                      beginIntent("press", `key:${e.key}`);
-                  }
-                }}
-                onKeyUp={(e) => {
-                  if (e.key === " " || e.key === "Enter") {
-                    e.preventDefault();
-                    void cancelIntent("press", `key:${e.key}`);
-                  }
-                }}
-              >
-                {transmitting
-                  ? "Transmitting…"
-                  : requesting
-                    ? "Requesting…"
-                    : "Hold to talk"}
-              </IonButton>
-            </div>
-            <div className="client-control-hint">
-              {transmitting
-                ? "Release to stop transmitting"
-                : canTalk
-                  ? "Hold the button while speaking"
-                  : "Start a session to use push-to-talk"}
-            </div>
-          </div>
-        </IonFooter>
-        <IonModal
-          className="client-shell client-settings"
-          aria-label="Conversation settings"
-          key={settings ?? "settings-closed"}
-          isOpen={settings !== null && dismissing !== settings}
-          onWillDismiss={() => closeSettings(settings)}
-          onDidDismiss={() => {
-            setSettings((current) => (current === settings ? null : current));
-            setDismissing((current) => (current === settings ? null : current));
-          }}
-        >
-          <IonHeader>
-            <IonToolbar>
-              <IonTitle>Conversation settings</IonTitle>
-              <IonButtons slot="end">
-                <IonButton onClick={() => closeSettings(settings)}>
-                  Done
-                </IonButton>
-              </IonButtons>
-            </IonToolbar>
-          </IonHeader>
-          <IonContent>
-            <div className="client-settings-body">
-              <IonList>
-                {(["input", "output"] as const).map((kind) => (
-                  <IonItem key={kind}>
-                    <IonSelect
-                      label={`${kind === "input" ? "Input" : "Output"} device`}
-                      interface="popover"
-                      disabled={
-                        !client ||
-                        !client[
-                          kind === "input"
-                            ? "available_inputs"
-                            : "available_outputs"
-                        ].length ||
-                        client.operation_active ||
-                        !!restartRequired
-                      }
-                      value={
-                        client?.[
-                          kind === "input"
-                            ? "selected_input"
-                            : "selected_output"
-                        ] ?? ""
-                      }
-                      onIonChange={(e) =>
-                        void run(() => selectClientDevice(kind, e.detail.value))
-                      }
-                    >
-                      <IonSelectOption value="" disabled>
-                        Unavailable
-                      </IonSelectOption>
-                      {client?.[
-                        kind === "input"
-                          ? "available_inputs"
-                          : "available_outputs"
-                      ].map((name) => (
-                        <IonSelectOption key={name} value={name}>
-                          {client.device_names?.[name] || name}
-                        </IonSelectOption>
-                      ))}
-                    </IonSelect>
-                  </IonItem>
-                ))}
-              </IonList>
-              {restartRequired ? (
-                <p>Restart Kiki to change audio devices.</p>
-              ) : client?.operation_active ? (
-                <p>
-                  End the session on the conversation screen to change audio
-                  devices.
-                </p>
-              ) : null}
-              <p>Endpoint: {client?.endpoint ?? "Loading…"}</p>
-              <p>
-                Rio service: {client?.service_ready ? "ready" : "unavailable"}
-                {"; "}
-                authorization:{" "}
-                {client?.authorized ? "authorized" : "unavailable"}
-              </p>
-              <p>
-                Provider:{" "}
-                {client?.provider_ready
+          ) : null}
+          <p>Endpoint: {client?.endpoint ?? "Loading…"}</p>
+          <p>
+            Rio service: {client?.service_ready ? "ready" : "unavailable"}
+            {"; "}
+            authorization: {client?.authorized ? "authorized" : "unavailable"}
+          </p>
+          <p>
+            Provider:{" "}
+            {client?.provider_ready
+              ? "ready"
+              : client?.operation_active
+                ? "unavailable"
+                : "not started"}
+          </p>
+          <p>
+            Core actions:{" "}
+            {mode === "general" || mode === "training"
+              ? "not applicable"
+              : mode === "dcs"
+                ? client?.core_ready
                   ? "ready"
-                  : client?.operation_active
-                    ? "unavailable"
-                    : "not started"}
-              </p>
-              <p>
-                Core actions:{" "}
-                {mode === "general" || mode === "training"
-                  ? "not applicable"
-                  : mode === "dcs"
-                    ? client?.core_ready
-                      ? "ready"
-                      : "unavailable"
-                    : "unknown"}
-              </p>
-              {mode === "training" ? (
-                <p>
-                  Fallon departure training. Start, then hold PTT and say “Begin
-                  the drill”. Request help or review at any time; End discards
-                  the drill. No Core or DCS actions.
-                </p>
-              ) : mode === "general" ? (
-                <p>
-                  General conversation has no action tools and does not require
-                  Core or DCS.
-                </p>
-              ) : mode === "dcs" ? (
-                <section>
-                  <h2>Observed actions</h2>
-                  <pre>
-                    {client?.observed_actions.length
-                      ? client.observed_actions.join("\n")
-                      : "No observed actions; Core readiness is independent of voice readiness."}
-                  </pre>
-                </section>
-              ) : null}
-              {desktopFrontend && (
-                <section aria-label="Integration">
-                  <IonButton
-                    disabled={!view?.presentation}
-                    onClick={() =>
-                      void selectLocalIntegration(
-                        settings,
-                        view?.presentation ?? null,
-                      )
-                    }
-                  >
-                    Select local Integration
-                  </IonButton>
-                  {selection && <p role="status">{selection}</p>}
-                  {view?.error && <p role="status">{view.error}</p>}
-                  {view?.adapter && (
-                    <FrontendSettingsHost adapter={view.adapter} />
-                  )}
-                </section>
-              )}
-              {!desktopFrontend &&
-                bootstrap.config_path !== "ios-client-only" && (
-                  <DeploymentSettings
-                    bootstrap={bootstrap}
-                    onChange={onBootstrap}
-                  />
-                )}
-              <p>
-                Core and Rio runtime controls, patching, local capture, VR and
-                intent testing are unavailable in Rio client mode.
-              </p>
-            </div>
-          </IonContent>
-          <IonFooter>
-            {recovery}
-
-            {(error ?? connection.error) && (
-              <p className="client-error" role="alert">
-                {error ?? connection.error}
-              </p>
-            )}
-          </IonFooter>
-        </IonModal>
-      </IonPage>
-    </IonApp>
+                  : "unavailable"
+                : "unknown"}
+          </p>
+          {mode === "training" ? (
+            <p>
+              Fallon departure training. Start, then hold PTT and say “Begin the
+              drill”. Request help or review at any time; End discards the
+              drill. No Core or DCS actions.
+            </p>
+          ) : mode === "general" ? (
+            <p>
+              General conversation has no action tools and does not require Core
+              or DCS.
+            </p>
+          ) : mode === "dcs" ? (
+            <section>
+              <h2>Observed actions</h2>
+              <pre>
+                {client?.observed_actions.length
+                  ? client.observed_actions.join("\n")
+                  : "No observed actions; Core readiness is independent of voice readiness."}
+              </pre>
+            </section>
+          ) : null}
+          {desktopFrontend && (
+            <section aria-label="Integration">
+              <IonButton
+                disabled={!view?.presentation}
+                onClick={() =>
+                  void selectLocalIntegration(
+                    settings,
+                    view?.presentation ?? null,
+                  )
+                }
+              >
+                Select local Integration
+              </IonButton>
+              {selection && <p role="status">{selection}</p>}
+              {view?.error && <p role="status">{view.error}</p>}
+              {view?.adapter && <FrontendSettingsHost adapter={view.adapter} />}
+            </section>
+          )}
+          {!desktopFrontend && bootstrap.config_path !== "ios-client-only" && (
+            <DeploymentSettings bootstrap={bootstrap} onChange={onBootstrap} />
+          )}
+          <p>
+            Core and Rio runtime controls, patching, local capture, VR and
+            intent testing are unavailable in Rio client mode.
+          </p>
+        </>
+      }
+    />
   );
 }
