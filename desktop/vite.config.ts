@@ -19,7 +19,41 @@ const hmrPort = qualificationPort("KIKI_E2E_HMR_PORT");
 
 // https://vite.dev/config/
 export default defineConfig(async () => ({
-  plugins: [react()],
+  plugins: [
+    react(),
+    {
+      name: "exclude-settings-preview",
+      configureServer(server) {
+        server.middlewares.use((req, res, next) => {
+          let path: string;
+          try {
+            path = decodeURIComponent(req.url?.split("?")[0] ?? "").replaceAll(
+              "\\",
+              "/",
+            );
+          } catch {
+            res.statusCode = 400;
+            res.end();
+            return;
+          }
+          if (/(?:^|\/)(?:preview|test-support)(?:\/|$)/i.test(path)) {
+            res.statusCode = 404;
+            res.end(
+              "Development preview is available only through its separate entry.",
+            );
+            return;
+          }
+          next();
+        });
+      },
+      generateBundle() {
+        for (const id of this.getModuleIds()) {
+          if (/(?:^|\/)(?:preview|test-support)\//.test(id.replace(/\\/g, "/")))
+            this.error(`Preview module reached the production graph: ${id}`);
+        }
+      },
+    },
+  ],
 
   test: {
     exclude: ["e2e/specs/**", "node_modules/**"],

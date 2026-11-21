@@ -200,6 +200,44 @@ acoustic timing, or physical cause; missing evidence remains unknown.
 
 ## Shared Integration settings
 
+### Runtime settings presentation preview
+
+Run `npm run dev:settings-preview` from `desktop/`, then open
+`http://127.0.0.1:1435/?scenario=ready&host=integration`. This separate local
+entry imports [RuntimeSettingsView](src/components/settings/RuntimeSettingsView.tsx)
+and production styles directly, without SettingsModule, Tauri initialization,
+device discovery, credentials or temporary native actions. The production
+ResourceEditor supplies the same view with owned drafts and callbacks.
+
+The Scenario selector opens loading, read-failure, defaults, ready, edited,
+pending-save, stale-rejection, unknown-save, restart-required and
+mixed-application states. The `scenario` query parameter opens each directly;
+`host=frontend` uses the Frontend content styling. Both host compositions are
+visual wrappers only: they do not prove authenticated attachment, visibility,
+native initialization or retirement.
+
+Static edits and Save update only the mounted scenario's props. Reload restores
+the selected fixture. Scenario changes, host changes and **Reset scenario**
+remount that scenario, discarding its draft and displayed outcomes; no shared
+store, timer or real transport exists. These are presentation examples, not
+controller save simulations. Add typed states in
+[preview/scenarios.ts](preview/scenarios.ts), keeping the direct passive-view
+import boundary and fresh per-mount data.
+
+Run `npm run test:settings-preview:browser` for direct-entry, field interaction,
+reset, host-style and network-boundary browser checks. `npm test` also runs the
+passive-view checks, actual ResourceEditor preservation tests, and full Vite
+module-graph/output/normal-URL isolation checks. The separate
+[scripted controller fake](test-support/runtimeSettingsFake.ts) implements
+existing SettingsOperations, rejects unsupported/unplanned operations and
+provides controlled deferred replies. It has no native/service/hardware fallback
+and is never imported by the static entry. Normal development URLs refuse
+preview/fake sources; ordinary builds have only the production entry and reject
+preview/fake modules in their graph. Preview builds do not write an application
+distribution.
+
+### Connected hosts and configuration ownership
+
 [SettingsModule](src/components/settings/SettingsModule.tsx) renders in the
 Integration Settings tab and the desktop Frontend Settings modal after the
 host confirms a session. Its injected
