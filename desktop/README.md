@@ -359,6 +359,16 @@ npm exec --prefix desktop -- tauri dev
 
 ## Testing
 
+For a focused conversation accessibility check, run
+`npx --no-install playwright test --config e2e/ptt-accessibility.config.ts`
+from `desktop/`. The [configuration](e2e/ptt-accessibility.config.ts) runs real
+Ionic with the production client view at desktop and compact sizes. Its
+[separate mocked IPC host](e2e/ptt-accessibility-host.tsx) requires a test marker
+and is installed through entry interception, without passive preview or native
+availability discovery. The assertions cover accepted pressed-state feedback,
+focus, gesture identity and effect counts; they do not qualify native audio or
+transmission. The test stays outside native scenario discovery.
+
 Playwright distinguishes presentation qualification from native application
 qualification. The executable [scenario inventory](e2e/scenarios.json) records
 all scenario identities, fixture/platform owners and concrete advisory follow-ups.

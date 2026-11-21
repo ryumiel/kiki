@@ -521,7 +521,8 @@ export function ClientView({
               <IonButton
                 className={`client-ptt ${transmitting ? "client-transmitting" : ""}`}
                 aria-label="PTT"
-                aria-pressed={transmitting}
+                // Ionic forwards dynamic ARIA attributes from string props.
+                aria-pressed={transmitting ? "true" : "false"}
                 disabled={!canTalk}
                 onPointerDown={(e) => {
                   if (canTalk) beginIntent("press", `pointer:${e.pointerId}`);
