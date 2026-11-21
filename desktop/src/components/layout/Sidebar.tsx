@@ -1,6 +1,5 @@
 import type React from "react";
-import { useEffect, useRef, useState } from "react";
-import { useConnectionStore } from "../../stores/connectionStore";
+import { useEffect, useState } from "react";
 
 export type ViewTab =
   | "dashboard"
@@ -74,22 +73,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   setActiveTab,
 }) => {
   const [monitorCollapsed, setMonitorCollapsed] = useState(false);
-  const hasAutoCollapsed = useRef(false);
-  const hydratedOnce = useConnectionStore((s) => s.hydratedOnce);
-
-  // Auto-collapse MONITOR section after first complete health data cycle if all green
-  useEffect(() => {
-    if (hasAutoCollapsed.current) return;
-    if (!hydratedOnce) return;
-
-    // Hydration marks the first complete health data cycle.
-    const allGreen = true;
-    if (allGreen) {
-      setMonitorCollapsed(true);
-      hasAutoCollapsed.current = true;
-    }
-  }, [hydratedOnce]);
-
   // Keyboard shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -131,6 +114,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       type="button"
       key={btn.tab}
       className={activeTab === btn.tab ? "active" : ""}
+      aria-current={activeTab === btn.tab ? "page" : undefined}
       onClick={() => setActiveTab(btn.tab)}
       title={
         btn.shortcutLabel ? `${btn.label} (${btn.shortcutLabel})` : btn.label
@@ -165,7 +149,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           &#9660;
         </span>
       </button>
-      {!monitorCollapsed && MONITOR_DEBUG.map(renderButton)}
+      {MONITOR_DEBUG.filter(
+        (btn) => !monitorCollapsed || btn.tab === activeTab,
+      ).map(renderButton)}
     </nav>
   );
 };
