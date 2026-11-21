@@ -1,0 +1,12 @@
+body {
+  height: auto;
+  overflow: auto;
+}
+.runtime-preview {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 24px;
+}
+.runtime-preview > label {
+  margin-right: 16px;
+}

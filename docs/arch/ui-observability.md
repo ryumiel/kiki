@@ -44,6 +44,25 @@ to describe ordinary flight capture, independently of the private test levels.
 
 ## State Ownership Model
 
+### Runtime settings presentation boundary
+
+The settings feature's passive
+[RuntimeSettingsView](../../desktop/src/components/settings/RuntimeSettingsView.tsx)
+renders the runtime-settings form and configuration outcomes for both production
+hosts and a separate local preview. ResourceEditor in
+[SettingsModule](../../desktop/src/components/settings/SettingsModule.tsx)
+retains reads, drafts, saves, expected revisions, request generations, adapter
+identity and late-reply guards. The controller injects temporary native-action
+content; the passive view imports no transport or native-action modules.
+
+Static scenarios import the view directly. Actual controller behavior is checked
+separately through the existing SettingsOperations boundary with scripted replies.
+Scenario changes reset only scenario-owned state. The preview's host-styled
+wrappers establish shared content rendering, not attachment or lifecycle proof.
+Production graphs and ordinary URLs exclude the preview and its fake transport.
+See [preview usage and verification](../../desktop/README.md#runtime-settings-presentation-preview)
+for the entry, reset convention, isolation checks and evidence limits.
+
 ### Common Frontend ownership
 
 The approved [application-role decision](../adr/application-roles-and-local-administration.md)

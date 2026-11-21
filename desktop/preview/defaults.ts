@@ -1,0 +1,52 @@
+import type { Settings } from "../src/contracts/Settings";
+
+const zone = {
+  enabled: true,
+  anchor: "bottom-center",
+  max_stack: 1,
+  dismiss_ms: 5000,
+  width_m: 1,
+  depth_m: 0.2,
+  slice_count: 8,
+};
+export const defaults: Settings = {
+  version: 3,
+  settings_folder: null,
+  audio: {
+    input_device: null,
+    output_device: null,
+    input_volume: 1,
+    output_volume: 1,
+    rio_volume: 1,
+    sfx_volume: 1,
+    system_volume: 1,
+  },
+  ptt: { enabled: true, bindings: {} },
+  dcs: { install_path: null, saved_games_path: null, auto_detect: true },
+  services: { auto_start: true, start_on_boot: false },
+  xai: { voice: null, model: null, reasoning_effort: "high" },
+  vr: {
+    safe_zone_deg: 5,
+    cylinder_radius_m: 1.5,
+    cylinder_vertical_offset_m: 0,
+    theme_preset: "dark",
+    style_overrides: {
+      subtitle_font_size: null,
+      comms_font_size: null,
+      checklist_font_size: null,
+      padding_px: null,
+      bg_color: null,
+      text_color: null,
+      border_color: null,
+      opacity: null,
+    },
+    subtitle: zone,
+    comms_card: zone,
+    checklist: zone,
+    dnd_phases: ["Approach"],
+    earcons: { enabled: true, volume: 1 },
+    accessibility: { shape_coding: false, font_size_preset: "readable" },
+  },
+  speech_session_timeout_secs: 20,
+  speech_recognition_confidence_threshold: 0.3,
+};

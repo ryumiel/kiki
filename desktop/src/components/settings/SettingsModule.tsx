@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ConfigurationCommit } from "../../contracts/ConfigurationCommit";
 import type { ConfigurationDocument } from "../../contracts/ConfigurationDocument";
 import type { ConfigurationResource } from "../../contracts/ConfigurationResource";
@@ -10,8 +10,10 @@ import type {
   SettingsHostAdapter,
   SettingsOperations,
 } from "../../core/settingsHost";
+import { FieldEditor, type Json } from "./FieldEditor";
 import { GamepadBinding } from "./GamepadBinding";
 import { MicrophoneTest } from "./MicrophoneTest";
+import { RuntimeSettingsView } from "./RuntimeSettingsView";
 import { SamplePlayback } from "./SamplePlayback";
 import { VrDraftPreview } from "./VrDraftPreview";
 
@@ -23,7 +25,6 @@ function hasTemporaryActions(
   return "sessionId" in adapter;
 }
 
-type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 const sections: { title: string; resource: ConfigurationResource }[] = [
   { title: "Runtime settings", resource: { resource: "runtime_settings" } },
   { title: "Environment", resource: { resource: "runtime_environment" } },
@@ -50,179 +51,7 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function FieldEditor({
-  value,
-  path,
-  onChange,
-  disabled,
-}: {
-  value: Json;
-  path: string;
-  onChange: (value: Json) => void;
-  disabled: boolean;
-}) {
-  const id = useId();
-  // A cleared numeric draft is null; its mounted field remains numeric.
-  const numeric = useRef(
-    typeof value === "number" ||
-      (value === null &&
-        path.includes("style_overrides.") &&
-        !path.endsWith("_color")),
-  ).current;
-  // These rendered DTO fields are String, while other text fields are nullable.
-  // Use the owning type's nullability even when an optional value is populated.
-  const nullableText =
-    !/(?:^|\.)bindings\.TX[1-4]\.(?:device_name|display_name)$/.test(path) &&
-    ![
-      "xai.reasoning_effort",
-      "vr.theme_preset",
-      "vr.accessibility.font_size_preset",
-      "vr.subtitle.anchor",
-      "vr.comms_card.anchor",
-      "vr.checklist.anchor",
-    ].includes(path);
-  if (
-    path.endsWith("bindings") &&
-    value !== null &&
-    typeof value === "object" &&
-    !Array.isArray(value)
-  ) {
-    return (
-      <fieldset disabled={disabled}>
-        <legend>{path}</legend>
-        {["TX1", "TX2", "TX3", "TX4"].map((slot) => (
-          <div key={slot}>
-            <label>
-              {slot}
-              <input
-                aria-label={`${path}.${slot}.enabled`}
-                type="checkbox"
-                checked={slot in value}
-                onChange={(e) => {
-                  const next = { ...value };
-                  if (e.target.checked)
-                    next[slot] = {
-                      device_uuid: null,
-                      device_name: "",
-                      button_code: 0,
-                      display_name: "",
-                    };
-                  else delete next[slot];
-                  onChange(next);
-                }}
-              />
-            </label>
-            {value[slot] && (
-              <FieldEditor
-                value={value[slot]}
-                path={`${path}.${slot}`}
-                disabled={disabled}
-                onChange={(next) => onChange({ ...value, [slot]: next })}
-              />
-            )}
-          </div>
-        ))}
-      </fieldset>
-    );
-  }
-  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
-    return (
-      <fieldset disabled={disabled}>
-        <legend>{path || "Values"}</legend>
-        {Object.entries(value)
-          .filter(
-            ([key]) =>
-              !["version", "settings_folder", "_kiki_configuration"].includes(
-                key,
-              ),
-          )
-          .map(([key, child]) => (
-            <FieldEditor
-              key={key}
-              value={child}
-              path={path ? `${path}.${key}` : key}
-              disabled={disabled}
-              onChange={(next) => onChange({ ...value, [key]: next })}
-            />
-          ))}
-      </fieldset>
-    );
-  }
-  // Arrays (DND phases) retain their typed members; no JSON editor or implicit coercion.
-  if (Array.isArray(value))
-    return (
-      <fieldset disabled={disabled}>
-        <legend>{path}</legend>
-        {[
-          "Startup",
-          "Taxi",
-          "Takeoff",
-          "Enroute",
-          "Bfm",
-          "Refuel",
-          "Approach",
-          "Landing",
-          "Shutdown",
-        ].map((phase) => (
-          <label key={phase}>
-            {phase}
-            <input
-              type="checkbox"
-              aria-label={`${path}.${phase}`}
-              checked={value.includes(phase)}
-              onChange={(e) =>
-                onChange(
-                  e.target.checked
-                    ? [...value, phase]
-                    : value.filter((v) => v !== phase),
-                )
-              }
-            />
-          </label>
-        ))}
-      </fieldset>
-    );
-  return (
-    <label
-      htmlFor={id}
-      style={{ display: "flex", gap: "1rem", margin: "0.5rem 0" }}
-    >
-      <span>{path}</span>
-      {typeof value === "boolean" ? (
-        <input
-          id={id}
-          aria-label={path}
-          type="checkbox"
-          checked={value}
-          disabled={disabled}
-          onChange={(e) => onChange(e.target.checked)}
-        />
-      ) : (
-        <input
-          id={id}
-          aria-label={path}
-          type={numeric ? "number" : "text"}
-          step="any"
-          value={value ?? ""}
-          disabled={disabled}
-          onChange={(e) =>
-            onChange(
-              numeric
-                ? e.target.value === ""
-                  ? null
-                  : Number(e.target.value)
-                : e.target.value === "" && nullableText
-                  ? null
-                  : e.target.value,
-            )
-          }
-        />
-      )}
-    </label>
-  );
-}
-
-function ResourceEditor({
+export function ResourceEditor({
   adapter,
   title,
   resource,
@@ -381,17 +210,53 @@ function ResourceEditor({
       if (mounted.current && request === generation.current) setBusy(false);
     }
   };
+  if (resource.resource === "runtime_settings")
+    return (
+      <RuntimeSettingsView
+        title={title}
+        available={snapshot !== null}
+        defaults={snapshot?.defaults ?? null}
+        draft={draft?.kind === "runtime_settings" ? draft.value : null}
+        error={error}
+        applicationUnavailable={applicationUnavailable}
+        result={result}
+        busy={busy}
+        reloadRequired={reloadRequired}
+        onReload={() => void load()}
+        onSave={() => void save()}
+        onChange={(next) => setDraft({ kind: "runtime_settings", value: next })}
+        temporaryActions={
+          hasTemporaryActions(adapter) ? (
+            <>
+              <VrDraftPreview
+                key={adapter.sessionId}
+                adapter={adapter}
+                settings={
+                  draft?.kind === "runtime_settings" ? draft.value.vr : null
+                }
+                disabled={busy || reloadRequired}
+              />
+              <VrDraftPreview
+                key={`${adapter.sessionId}-headset`}
+                kind="vr_headset_demo"
+                adapter={adapter}
+                settings={
+                  draft?.kind === "runtime_settings" ? draft.value.vr : null
+                }
+                disabled={busy || reloadRequired}
+              />
+            </>
+          ) : null
+        }
+      />
+    );
   const value = draft?.value as Json | undefined;
   return (
     <section
       className="panel"
       aria-label={title}
       id={
-        resource.resource === "runtime_settings"
-          ? "settings-audio"
-          : resource.resource === "aircraft_bindings"
-            ? "settings-ptt"
-            : undefined
+        resource.resource === "aircraft_bindings" ? "settings-ptt" : undefined
       }
     >
       <h3>{title}</h3>
@@ -437,28 +302,6 @@ function ResourceEditor({
           }}
         />
       )}
-      {resource.resource === "runtime_settings" &&
-        hasTemporaryActions(adapter) && (
-          <>
-            <VrDraftPreview
-              key={adapter.sessionId}
-              adapter={adapter}
-              settings={
-                draft?.kind === "runtime_settings" ? draft.value.vr : null
-              }
-              disabled={busy || reloadRequired}
-            />
-            <VrDraftPreview
-              key={`${adapter.sessionId}-headset`}
-              kind="vr_headset_demo"
-              adapter={adapter}
-              settings={
-                draft?.kind === "runtime_settings" ? draft.value.vr : null
-              }
-              disabled={busy || reloadRequired}
-            />
-          </>
-        )}
       <button
         type="button"
         disabled={busy || !snapshot || !draft || reloadRequired}
