@@ -217,7 +217,9 @@ The separate actual-host harness runs with
 at `http://127.0.0.1:1439/conversation-host.html`. It imports the production
 ClientView/observation owners against a strict test-only IPC replacement, with
 bounded Start/provider-ready/PTT/End transitions. It cannot fall through to native
-IPC. Keep this harness graph separate from the passive entry.
+IPC. The host entry refuses to import production owners when opened through a
+preview server that lacks the mocked transport aliases. Keep this harness graph
+separate from the passive entry.
 
 Run `node node_modules/@playwright/test/cli.js test --config e2e/conversation-preview.config.ts`
 and the corresponding `e2e/conversation-host.config.ts` command for real Ionic

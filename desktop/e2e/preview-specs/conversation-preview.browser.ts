@@ -1,5 +1,35 @@
 import { expect, test } from "@playwright/test";
 
+test("refuses an actual-host entry before importing owners when IPC aliases are absent", async ({
+  page,
+}) => {
+  const scripts: string[] = [];
+  page.on("request", (request) => {
+    if (request.resourceType() === "script") scripts.push(request.url());
+  });
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", {
+      get() {
+        throw new Error("Native IPC must not be reached");
+      },
+    });
+  });
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto("/conversation-host.html");
+  await expect(
+    page.getByText(
+      "Conversation host harness requires its mocked transport configuration.",
+    ),
+  ).toBeVisible();
+  expect(
+    scripts.filter((url) =>
+      /nativeStateObservation|\/ClientView\.tsx/.test(url),
+    ),
+  ).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
 test("renders typed states without native imports and resets local intents", async ({
   page,
 }) => {
