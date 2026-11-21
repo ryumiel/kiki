@@ -104,12 +104,12 @@ test("Integration actual tab retains independent resources, labels, keyboard and
     page
       .getByLabel("Sample output", { exact: true })
       .locator('option[value="device-2"]'),
-  ).toBeDisabled();
+  ).toHaveJSProperty("disabled", true);
   await expect(
     page
       .getByLabel("Sample output", { exact: true })
       .locator('option[value="device-3"]'),
-  ).toBeDisabled();
+  ).toHaveJSProperty("disabled", true);
   const field = page.getByLabel("audio.rio_volume", { exact: true });
   await field.focus();
   await expect(field).toBeFocused();
