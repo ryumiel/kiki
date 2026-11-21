@@ -77,6 +77,24 @@ native window lifecycle, stream/device/PTT execution or native lease cleanup.
 Native/adapter verification retains those responsibilities. The passive graph
 still imports neither native bootstrap nor the actual-host transport.
 
+### DCS observation presentation boundary
+
+The connected [DcsObservationView](../../desktop/src/components/DcsObservationView.tsx)
+retains observation activation, explicit retry and clipboard effects. Its passive
+[DcsObservationScreen](../../desktop/src/components/DcsObservationScreen.tsx)
+consumes accepted typed projections/history and emits retry and filtered-copy
+intents. Tabs, search and categories stay local. Source, mission, subscription
+fences and document attachment lifetime remain with the existing observation
+owner across navigation and remount.
+
+Status and diagnostics import separate passive radio and callability renderers.
+The legacy flight-store and capability-polling wrappers reuse those renderers,
+so the passive graph cannot initialize their connected paths. Typed DCS preview
+scenarios share the settings preview's separate entry, reset/remount and
+production-exclusion convention. Preview effects remain local. Actual connected
+recovery and clipboard tests supply separate ownership evidence; static host
+styling does not. See [DCS preview usage and verification](../../desktop/README.md#dcs-observation-presentation-preview).
+
 ### Native conversation presentation boundary
 
 [ConversationView](../../desktop/src/components/ConversationView.tsx) renders

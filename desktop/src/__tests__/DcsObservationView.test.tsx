@@ -242,3 +242,53 @@ it("ignores an old read that finishes after observation is replaced", async () =
   expect(screen.queryByText("Taxi")).toBeNull();
   expect(screen.getByText("Parked")).toBeTruthy();
 });
+
+for (const failed of [false, true]) {
+  it(`owns clipboard ${failed ? "failure" : "success"} separately from passive copy intent`, async () => {
+    const writeText = vi.fn();
+    if (failed) writeText.mockRejectedValue(new Error("Clipboard unavailable"));
+    else writeText.mockResolvedValue(undefined);
+    const descriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    try {
+      const [emit] = mount();
+      await act(async () =>
+        emit({
+          ...state("runtime", "Parked"),
+          state: {
+            ...state("runtime", "Parked").state,
+            telemetry: { test: "accepted" },
+          },
+        }),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Diagnostics" }));
+      await act(async () =>
+        fireEvent.click(
+          screen.getByRole("button", { name: "Copy telemetry JSON" }),
+        ),
+      );
+      expect(writeText).toHaveBeenCalledWith(
+        JSON.stringify({ test: "accepted" }, null, 2),
+      );
+      expect(
+        screen.getByText(
+          failed ? "Could not copy telemetry." : "Telemetry copied.",
+        ),
+      ).toBeTruthy();
+      fireEvent.click(
+        screen.getByRole("button", { name: "Conversation and history" }),
+      );
+      expect(
+        screen.queryByText(
+          failed ? "Could not copy telemetry." : "Telemetry copied.",
+        ),
+      ).toBeNull();
+    } finally {
+      if (descriptor) Object.defineProperty(navigator, "clipboard", descriptor);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+}
