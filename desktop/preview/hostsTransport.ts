@@ -84,10 +84,39 @@ export function installSettingsHostScenario() {
           ? [{ ...commit(true), revision }]
           : [],
     }));
-    fake.script("update", async ({ update }) => ({
-      result: "commit",
-      value: { ...commit(scenario === "mixed"), resource: update.resource },
-    }));
+    fake.script("update", async ({ update }) => {
+      if (update.resource.resource === "aircraft_bindings") {
+        if (
+          update.resource.resource_key !== "F-14" ||
+          update.expected_revision !== `${boundTarget}-1` ||
+          update.document.kind !== "aircraft_bindings" ||
+          Object.keys(update.document.value).join() !== "TX1"
+        )
+          throw new Error("Unplanned aircraft update");
+        return {
+          result: "commit",
+          value: {
+            resource: update.resource,
+            status: "committed",
+            revision: "preview-2",
+            // This fixture models no active aircraft context.
+            application: "not_applicable",
+            error: null,
+            fields: [
+              {
+                key: "bindings.TX1",
+                application: "not_applicable",
+                applied_revision: null,
+              },
+            ],
+          },
+        };
+      }
+      return {
+        result: "commit",
+        value: { ...commit(scenario === "mixed"), resource: update.resource },
+      };
+    });
     fake.script("credential_status", async ({ key }) => ({
       result: "credential_status",
       value: {

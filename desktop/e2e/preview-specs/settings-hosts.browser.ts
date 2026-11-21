@@ -92,6 +92,12 @@ test("validates and saves an aircraft binding through the actual host", async ({
   expect(JSON.stringify(update)).toContain('"device_uuid":""');
   expect(JSON.stringify(update)).toContain('"button_code":4294967295');
   expect(JSON.stringify(update)).toContain('"resource_key":"F-14"');
+  await expect(aircraft.getByText("Aircraft TX1 binding")).toBeVisible();
+  await expect(
+    aircraft.getByText("bindings.TX1: not applicable"),
+  ).toBeVisible();
+  await expect(aircraft).not.toContainText("audio.rio_volume");
+  await expect(aircraft).not.toContainText("dcs.auto_detect");
 });
 
 declare global {
