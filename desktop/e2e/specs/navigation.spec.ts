@@ -24,6 +24,31 @@ test.describe("Kiki Launcher - Tab Navigation", () => {
     await expect(launchTab).toHaveClass(/active/);
   });
 
+  test("opens the scoped microphone Settings action without starting capture", async ({
+    tauriPage,
+  }) => {
+    await tauriPage
+      .getByRole("button", { name: "Launch Readiness", exact: true })
+      .click();
+    await tauriPage
+      .getByRole("button", { name: "Open microphone test in Settings" })
+      .click();
+    const target = tauriPage.locator("#settings-microphone-test");
+    await expect(target).toBeInViewport();
+    await expect(
+      target.getByRole("heading", { name: "Temporary settings actions" }),
+    ).toBeVisible();
+    await expect(
+      target.getByRole("button", {
+        name: "Start microphone test",
+        exact: true,
+      }),
+    ).toBeDisabled();
+    await expect(
+      tauriPage.getByText("Recording... (3s)", { exact: true }),
+    ).toHaveCount(0);
+  });
+
   test("should navigate to Dashboard tab (Monitor section)", async ({
     tauriPage,
   }) => {
