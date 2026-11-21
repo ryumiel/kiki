@@ -38,6 +38,56 @@ test("saves a mapped device and a fractional volume in one runtime update", asyn
   expect(JSON.stringify(update)).toContain('"auto_detect":false');
 });
 
+test("validates and saves an aircraft binding through the actual host", async ({
+  page,
+}) => {
+  await open(page, "integration", "healthy");
+  const aircraft = page.getByRole("region", { name: "Aircraft PTT bindings" });
+  await aircraft.getByLabel("bindings.TX1.enabled", { exact: true }).check();
+  const save = aircraft.getByRole("button", {
+    name: "Save Aircraft PTT bindings",
+  });
+  await expect(save).toBeDisabled();
+  await aircraft
+    .getByLabel("bindings.TX1.device_name", { exact: true })
+    .fill("Stick");
+  const button = aircraft.getByLabel("bindings.TX1.button_code", {
+    exact: true,
+  });
+  await button.fill("1e");
+  await expect(button).toHaveAttribute("aria-invalid", "true");
+  await expect(save).toBeDisabled();
+  await button.fill("4294967295");
+  await aircraft
+    .getByLabel("bindings.TX1.device_uuid.present", { exact: true })
+    .check();
+  await save.click();
+  await expect
+    .poll(async () =>
+      page.evaluate(
+        () =>
+          window.__KIKI_SETTINGS_HOST__.calls.filter(
+            (c) =>
+              c.command === "settings_action" &&
+              (c.args as { action: { action: string } }).action.action ===
+                "update",
+          ).length,
+      ),
+    )
+    .toBe(1);
+  const update = await page.evaluate(
+    () =>
+      window.__KIKI_SETTINGS_HOST__.calls.find(
+        (c) =>
+          c.command === "settings_action" &&
+          (c.args as { action: { action: string } }).action.action === "update",
+      )?.args,
+  );
+  expect(JSON.stringify(update)).toContain('"device_uuid":""');
+  expect(JSON.stringify(update)).toContain('"button_code":4294967295');
+  expect(JSON.stringify(update)).toContain('"resource_key":"F-14"');
+});
+
 declare global {
   interface Window {
     __KIKI_SETTINGS_HOST__: SettingsHostFixture;
