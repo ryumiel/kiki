@@ -8,6 +8,7 @@
 *.jsonc text eol=lf
 *.sh text eol=lf
 *.mjs text eol=lf
+*.mts text eol=lf
 *.cjs text eol=lf
 *.cts text eol=lf
 *.js text eol=lf
