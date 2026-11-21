@@ -561,7 +561,7 @@ export function SettingsModule({ adapter }: { adapter: HostOperations }) {
       {adapter.audioChoices && (
         <IntegrationAudioChoices read={adapter.audioChoices} />
       )}
-      <section className="panel">
+      <section className="panel" id="settings-microphone-test">
         <h3>Temporary settings actions</h3>
         <p>Actions become available when Integration supports the resource.</p>
         {hasTemporaryActions(adapter) && (
