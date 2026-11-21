@@ -1,0 +1,36 @@
+.conversation-picker,
+.conversation-tools {
+  position: fixed;
+  left: 0;
+  right: 0;
+  z-index: 100;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 4px 8px;
+  background: #172230;
+  color: #e5edf5;
+  font-size: 11px;
+}
+.conversation-picker {
+  top: 0;
+  height: 32px;
+}
+.conversation-tools {
+  bottom: 0;
+  height: 32px;
+}
+.conversation-tools output {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  white-space: nowrap;
+}
+.conversation-tools button {
+  font-size: 10px;
+}
+#root > ion-app {
+  top: 40px;
+  bottom: 40px;
+  height: auto;
+}

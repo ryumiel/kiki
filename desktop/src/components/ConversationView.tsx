@@ -1,0 +1,226 @@
+import {
+  IonApp,
+  IonBadge,
+  IonButton,
+  IonButtons,
+  IonContent,
+  IonFooter,
+  IonHeader,
+  IonModal,
+  IonPage,
+  IonTitle,
+  IonToolbar,
+  setupIonicReact,
+} from "@ionic/react";
+import "@ionic/react/css/core.css";
+import "./ClientView.css";
+import type { ReactNode } from "react";
+import type { ClientSnapshot } from "../contracts/ClientSnapshot";
+import { ClientTranscript } from "./ClientTranscript";
+import type { ConversationDisplay } from "./conversationDisplay";
+
+setupIonicReact();
+
+export type ConversationViewProps = ConversationDisplay & {
+  operationActive: boolean;
+  transcript: ClientSnapshot["transcript"] | undefined;
+  transcriptSource: string | null;
+  endpoint: string;
+  eligible: boolean;
+  connecting: boolean;
+  starting: boolean;
+  error: string | null;
+  recovery: ReactNode;
+  audioStatus?: ReactNode;
+  settingsBody: ReactNode;
+  settings: number | null;
+  dismissing: number | null;
+  onEndpointChange: (endpoint: string) => void;
+  onConnect: () => void;
+  onStart: () => void;
+  onEnd: () => void;
+  onPress: (gesture: string) => void;
+  onRelease: (gesture?: string) => void;
+  onOpenSettings: () => void;
+  onCloseSettings: () => void;
+  onDidDismiss: () => void;
+};
+
+/** Presentation and DOM intent dispatch only; the host owns admission and lifetime. */
+export function ConversationView({
+  operationActive,
+  transcript,
+  transcriptSource,
+  endpoint,
+  eligible,
+  connecting,
+  starting,
+  error,
+  recovery,
+  audioStatus,
+  settingsBody,
+  settings,
+  dismissing,
+  onEndpointChange,
+  onConnect,
+  onStart,
+  onEnd,
+  onPress,
+  onRelease,
+  onOpenSettings,
+  onCloseSettings,
+  onDidDismiss,
+  canStart,
+  canTalk,
+  transmitting,
+  requesting,
+  status,
+  modeLabel,
+  restartRequired,
+}: ConversationViewProps) {
+  return (
+    <IonApp className="client-shell">
+      <IonPage>
+        <IonHeader>
+          <IonToolbar>
+            <IonTitle>
+              <h1 className="client-title">Rio client</h1>
+            </IonTitle>
+            <IonButtons slot="end">
+              <IonButton onClick={onOpenSettings}>Settings</IonButton>
+            </IonButtons>
+          </IonToolbar>
+          <div className="client-status">
+            <IonBadge aria-label={`Conversation mode: ${modeLabel}`}>
+              {modeLabel}
+            </IonBadge>
+            <span>{status}</span>
+          </div>
+          <form
+            className="client-connect"
+            onSubmit={(event) => {
+              event.preventDefault();
+              onConnect();
+            }}
+          >
+            <label htmlFor="rio-endpoint">Rio Host</label>
+            <input
+              id="rio-endpoint"
+              type="text"
+              inputMode="url"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              maxLength={256}
+              placeholder="tcp://192.168.1.20:7202"
+              value={endpoint}
+              onChange={(event) => onEndpointChange(event.target.value)}
+            />
+            <IonButton
+              type="submit"
+              disabled={!eligible || connecting || !!restartRequired}
+            >
+              {connecting ? "Connecting…" : "Connect / Recover"}
+            </IonButton>
+          </form>
+          {recovery}
+          {audioStatus}
+          {error && (
+            <p className="client-error" role="alert">
+              {error}
+            </p>
+          )}
+        </IonHeader>
+        <ClientTranscript
+          key={transcriptSource ?? "unobserved"}
+          entries={transcript}
+        />
+        <IonFooter>
+          <div className="client-controls">
+            <div className="client-session-controls">
+              <IonButton
+                fill="outline"
+                disabled={!canStart || starting || operationActive}
+                onClick={onStart}
+              >
+                {starting ? "Starting…" : "Start"}
+              </IonButton>
+              <IonButton fill="outline" disabled={connecting} onClick={onEnd}>
+                End
+              </IonButton>
+              <IonButton
+                className={`client-ptt ${transmitting ? "client-transmitting" : ""}`}
+                aria-label="PTT"
+                aria-pressed={transmitting}
+                disabled={!canTalk}
+                onPointerDown={(e) => {
+                  if (canTalk) onPress(`pointer:${e.pointerId}`);
+                }}
+                onPointerUp={(e) => void onRelease(`pointer:${e.pointerId}`)}
+                onPointerCancel={(e) =>
+                  void onRelease(`pointer:${e.pointerId}`)
+                }
+                onPointerLeave={(e) => void onRelease(`pointer:${e.pointerId}`)}
+                onBlur={() => void onRelease()}
+                onKeyDown={(e) => {
+                  if (e.key === " " || e.key === "Enter") {
+                    e.preventDefault();
+                    if (canTalk && !e.repeat) onPress(`key:${e.key}`);
+                  }
+                }}
+                onKeyUp={(e) => {
+                  if (e.key === " " || e.key === "Enter") {
+                    e.preventDefault();
+                    void onRelease(`key:${e.key}`);
+                  }
+                }}
+              >
+                {transmitting
+                  ? "Transmitting…"
+                  : requesting
+                    ? "Requesting…"
+                    : "Hold to talk"}
+              </IonButton>
+            </div>
+            <div className="client-control-hint">
+              {transmitting
+                ? "Release to stop transmitting"
+                : canTalk
+                  ? "Hold the button while speaking"
+                  : "Start a session to use push-to-talk"}
+            </div>
+          </div>
+        </IonFooter>
+        <IonModal
+          className="client-shell client-settings"
+          aria-label="Conversation settings"
+          key={settings ?? "settings-closed"}
+          isOpen={settings !== null && dismissing !== settings}
+          onWillDismiss={onCloseSettings}
+          onDidDismiss={onDidDismiss}
+        >
+          <IonHeader>
+            <IonToolbar>
+              <IonTitle>Conversation settings</IonTitle>
+              <IonButtons slot="end">
+                <IonButton onClick={onCloseSettings}>Done</IonButton>
+              </IonButtons>
+            </IonToolbar>
+          </IonHeader>
+          <IonContent>
+            <div className="client-settings-body">{settingsBody}</div>
+          </IonContent>
+          <IonFooter>
+            {recovery}
+
+            {error && (
+              <p className="client-error" role="alert">
+                {error}
+              </p>
+            )}
+          </IonFooter>
+        </IonModal>
+      </IonPage>
+    </IonApp>
+  );
+}
