@@ -59,7 +59,7 @@ const nativeTest = base.extend<{ tauriPage: Page }>({
         "Native application does not use the owned qualification data directory",
       );
     }
-    // Hydration collapses Monitor once; settle it before shared tests expand it.
+    // Hydration leaves Monitor expanded until the user folds it.
     await expect(
       page.locator(".header-status-pills .status-pill", {
         hasText: "Core: OK",
@@ -67,7 +67,7 @@ const nativeTest = base.extend<{ tauriPage: Page }>({
     ).toBeVisible();
     await expect(page.locator(".sidebar-section-collapsible")).toHaveAttribute(
       "aria-expanded",
-      "false",
+      "true",
     );
     await use(page);
   },

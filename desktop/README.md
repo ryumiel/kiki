@@ -250,7 +250,10 @@ cross-session cache, and retains session/revision fencing.
 
 ## Current UI Model
 
-- Navigation is grouped into **Pre-Flight**, **Settings**, and **Monitor & Debug** surfaces.
+- Integration runtime navigation is grouped into **Pre-Flight**, **In-Flight**, and
+  **Monitor & Debug**. Monitor & Debug starts expanded and folds only on user input;
+  a folded group keeps its active destination visible. Hydration and health updates
+  preserve the manual expansion state and the open view.
 - The pre-flight flow centers on **Launch Readiness** and **System Health**.
 - Settings surfaces cover **Audio & PTT**, **VR Overlay**, and general configuration.
 - Monitor and debugging surfaces include **Voice HUD**, **Radio Panel**, **Action Feedback**,

@@ -1,3 +1,4 @@
+import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { SettingsOutcome } from "../src/contracts/SettingsOutcome";
 
@@ -5,9 +6,76 @@ import type { SettingsOutcome } from "../src/contracts/SettingsOutcome";
 export function installBrowserState() {
   const unexpected: string[] = [];
   Object.assign(window, { __KIKI_E2E_UNEXPECTED_COMMANDS__: unexpected });
+  // Opt-in navigation scenario: every required hydration read is held until
+  // the test has selected Telemetry and chosen the manual expansion state.
+  const sidebarScenario = new URLSearchParams(location.search).has(
+    "sidebar-hydration",
+  );
+  let releaseHydration!: () => void;
+  const hydrationReady = new Promise<void>((resolve) => {
+    releaseHydration = resolve;
+  });
+  const disconnected = { connected: false, stale: false, epoch: 1 };
+  const connectivity = {
+    dcs_bios: disconnected,
+    vaicom_state: disconnected,
+    vaicom_events: disconnected,
+    dcs_lua: disconnected,
+    rio: disconnected,
+  };
+  const hydration = {
+    get_core_state: {
+      version: "1.0",
+      revision: 1,
+      status: connectivity,
+      bios: {},
+      lua: {},
+      snapshot: { phase: "Startup", phase_confidence: 0 },
+      derived: {
+        power_state: "unknown",
+        phase: "Startup",
+        phase_confidence: 0,
+      },
+    },
+    get_connectivity: connectivity,
+    get_process_status: [],
+    get_comms: { mission: {}, player: {}, radios: [], recipients: {} },
+    get_flight_context: {
+      phase: "Startup",
+      phase_confidence: 0,
+      power_state: "unknown",
+      altitude_ft: null,
+      ias_kts: null,
+      aircraft_type: null,
+    },
+    get_ptt_state: {
+      active_channel: null,
+      bindings: {},
+      is_listening: false,
+      listening_channel: null,
+    },
+  };
+  const hydrationReads = new Set<string>();
+  Object.assign(window, {
+    __KIKI_SIDEBAR_SCENARIO__: {
+      hydrationReads,
+      releaseHydration,
+      updateHealth: () =>
+        emit("connectivity-changed", {
+          ...connectivity,
+          rio: { ...disconnected, connected: true },
+        }),
+    },
+  });
   mockWindows("main");
   mockIPC(
     (command, args) => {
+      if (sidebarScenario && Object.hasOwn(hydration, command)) {
+        hydrationReads.add(command);
+        return hydrationReady.then(
+          () => hydration[command as keyof typeof hydration],
+        );
+      }
       switch (command) {
         case "stop_ptt_listening":
           return undefined;
@@ -35,6 +103,28 @@ export function installBrowserState() {
             args as { action?: { action?: string; category?: string } }
           ).action;
           const action = request?.action;
+          if (sidebarScenario && action === "read") {
+            const resource = (
+              args as { action: { resource: { resource: string } } }
+            ).action.resource;
+            if (resource.resource === "runtime_settings") {
+              return {
+                result: "read",
+                value: {
+                  resource,
+                  revision: "sidebar-draft",
+                  defaults: false,
+                  document: {
+                    kind: "runtime_settings",
+                    value: { audio: { input_volume: 1 } },
+                  },
+                },
+              };
+            }
+          }
+          if (sidebarScenario && action === "application_state") {
+            return { result: "application_state", value: [] };
+          }
           if (action === "choices" && request?.category === "capabilities") {
             return {
               result: "choices",

@@ -529,6 +529,50 @@
       "browser_qualification": false,
       "advisory_followup": "split deterministic presentation from native persistence/health; independently qualify preview process",
       "exclusion": null
+    },
+    {
+      "file": "navigation.spec.ts",
+      "title": "keeps the selected view and current item through pointer and keyboard toggles",
+      "classification": "portable-candidate",
+      "execution_owner": "windows-native",
+      "fixture_owner": "desktop/e2e/fixtures.ts and desktop/e2e/browser-state.ts",
+      "fixture": "manual sidebar navigation; controlled browser hydration and draft reads; hydrated native runtime",
+      "browser_qualification": true,
+      "advisory_followup": "demonstrate matched Linux/Windows assertion outcomes before retiring native selection",
+      "exclusion": null
+    },
+    {
+      "file": "navigation.spec.ts",
+      "title": "preserves collapsed=false through successful multi-read hydration and health",
+      "classification": "portable-candidate",
+      "execution_owner": "windows-native",
+      "fixture_owner": "desktop/e2e/fixtures.ts and desktop/e2e/browser-state.ts",
+      "fixture": "manual sidebar navigation; controlled browser hydration and draft reads; hydrated native runtime",
+      "browser_qualification": true,
+      "advisory_followup": "demonstrate matched Linux/Windows assertion outcomes before retiring native selection",
+      "exclusion": null
+    },
+    {
+      "file": "navigation.spec.ts",
+      "title": "preserves collapsed=true through successful multi-read hydration and health",
+      "classification": "portable-candidate",
+      "execution_owner": "windows-native",
+      "fixture_owner": "desktop/e2e/fixtures.ts and desktop/e2e/browser-state.ts",
+      "fixture": "manual sidebar navigation; controlled browser hydration and draft reads; hydrated native runtime",
+      "browser_qualification": true,
+      "advisory_followup": "demonstrate matched Linux/Windows assertion outcomes before retiring native selection",
+      "exclusion": null
+    },
+    {
+      "file": "navigation.spec.ts",
+      "title": "preserves an unsaved Settings draft while folding and reopening",
+      "classification": "portable-candidate",
+      "execution_owner": "windows-native",
+      "fixture_owner": "desktop/e2e/fixtures.ts and desktop/e2e/browser-state.ts",
+      "fixture": "manual sidebar navigation; controlled browser hydration and draft reads; hydrated native runtime",
+      "browser_qualification": true,
+      "advisory_followup": "demonstrate matched Linux/Windows assertion outcomes before retiring native selection",
+      "exclusion": null
     }
   ]
 }
