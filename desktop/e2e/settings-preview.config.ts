@@ -1,8 +1,8 @@
 import { defineConfig } from "@playwright/test";
 
 export default defineConfig({
-  testDir: "./specs",
-  testMatch: "settings-preview.spec.ts",
+  testDir: "./preview-specs",
+  testMatch: "settings-preview.browser.ts",
   forbidOnly: !!process.env.CI,
   retries: 0,
   workers: 1,
