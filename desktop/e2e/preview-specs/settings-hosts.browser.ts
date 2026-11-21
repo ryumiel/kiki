@@ -2,6 +2,104 @@ import { release } from "node:os";
 import { expect, type Page, test } from "@playwright/test";
 import type { SettingsHostFixture } from "../../preview/hostsTransport";
 
+test("saves a mapped device and a fractional volume in one runtime update", async ({
+  page,
+}) => {
+  await open(page, "integration", "healthy");
+  await expect(
+    page.getByRole("checkbox", { name: "PTT enabled" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("checkbox", { name: "Global TX1 assigned" }),
+  ).toBeVisible();
+  await page
+    .getByLabel("Integration input device", { exact: true })
+    .selectOption("choice:device-2");
+  await page.getByLabel("Rio volume", { exact: true }).fill("37.5");
+  await page.getByLabel("dcs.auto_detect", { exact: true }).uncheck();
+  await page.getByRole("button", { name: "Save Runtime settings" }).click();
+  await expect
+    .poll(async () =>
+      page.evaluate(
+        () =>
+          window.__KIKI_SETTINGS_HOST__.calls.filter(
+            (c) =>
+              c.command === "settings_action" &&
+              (c.args as { action: { action: string } }).action.action ===
+                "update",
+          ).length,
+      ),
+    )
+    .toBe(1);
+  const update = await page.evaluate(
+    () =>
+      window.__KIKI_SETTINGS_HOST__.calls.find(
+        (c) =>
+          c.command === "settings_action" &&
+          (c.args as { action: { action: string } }).action.action === "update",
+      )?.args,
+  );
+  expect(JSON.stringify(update)).toContain('"input_device":"Native headset B"');
+  expect(JSON.stringify(update)).toContain('"rio_volume":0.375');
+  expect(JSON.stringify(update)).toContain('"auto_detect":false');
+});
+
+test("validates and saves an aircraft binding through the actual host", async ({
+  page,
+}) => {
+  await open(page, "integration", "healthy");
+  const aircraft = page.getByRole("region", { name: "Aircraft PTT bindings" });
+  await aircraft.getByLabel("Aircraft TX1 assigned", { exact: true }).check();
+  const save = aircraft.getByRole("button", {
+    name: "Save Aircraft PTT bindings",
+  });
+  await expect(save).toBeDisabled();
+  await aircraft
+    .getByLabel("Aircraft TX1 device name", { exact: true })
+    .fill("Stick");
+  const button = aircraft.getByLabel("Aircraft TX1 button code", {
+    exact: true,
+  });
+  await button.fill("1e");
+  await expect(button).toHaveAttribute("aria-invalid", "true");
+  await expect(save).toBeDisabled();
+  await button.fill("4294967295");
+  await aircraft
+    .getByLabel("Aircraft TX1 backend identity present", { exact: true })
+    .check();
+  await save.click();
+  await expect
+    .poll(async () =>
+      page.evaluate(
+        () =>
+          window.__KIKI_SETTINGS_HOST__.calls.filter(
+            (c) =>
+              c.command === "settings_action" &&
+              (c.args as { action: { action: string } }).action.action ===
+                "update",
+          ).length,
+      ),
+    )
+    .toBe(1);
+  const update = await page.evaluate(
+    () =>
+      window.__KIKI_SETTINGS_HOST__.calls.find(
+        (c) =>
+          c.command === "settings_action" &&
+          (c.args as { action: { action: string } }).action.action === "update",
+      )?.args,
+  );
+  expect(JSON.stringify(update)).toContain('"device_uuid":""');
+  expect(JSON.stringify(update)).toContain('"button_code":4294967295');
+  expect(JSON.stringify(update)).toContain('"resource_key":"F-14"');
+  await expect(aircraft.getByText("Aircraft TX1 binding")).toBeVisible();
+  await expect(
+    aircraft.getByText("bindings.TX1: not applicable"),
+  ).toBeVisible();
+  await expect(aircraft).not.toContainText("audio.rio_volume");
+  await expect(aircraft).not.toContainText("dcs.auto_detect");
+});
+
 declare global {
   interface Window {
     __KIKI_SETTINGS_HOST__: SettingsHostFixture;
@@ -110,7 +208,18 @@ test("Integration actual tab retains independent resources, labels, keyboard and
       .getByLabel("Sample output", { exact: true })
       .locator('option[value="device-3"]'),
   ).toHaveJSProperty("disabled", true);
-  const field = page.getByLabel("audio.rio_volume", { exact: true });
+  const field = page.getByLabel("Rio volume", { exact: true });
+  const inputVolume = await page
+    .getByLabel("Input volume", { exact: true })
+    .boundingBox();
+  const outputVolume = await page
+    .getByLabel("Output volume", { exact: true })
+    .boundingBox();
+  expect(
+    inputVolume &&
+      outputVolume &&
+      outputVolume.y >= inputVolume.y + inputVolume.height,
+  ).toBe(true);
   await field.focus();
   await expect(field).toBeFocused();
   await page.keyboard.press("Tab");
@@ -228,10 +337,19 @@ for (const viewport of [
     await expect(
       page.getByRole("dialog", { name: "Conversation settings" }),
     ).toBeVisible();
-    await page.getByLabel("audio.rio_volume", { exact: true }).focus();
-    await expect(
-      page.getByLabel("audio.rio_volume", { exact: true }),
-    ).toBeFocused();
+    const inputVolume = await page
+      .getByLabel("Input volume", { exact: true })
+      .boundingBox();
+    const outputVolume = await page
+      .getByLabel("Output volume", { exact: true })
+      .boundingBox();
+    expect(
+      inputVolume &&
+        outputVolume &&
+        outputVolume.y >= inputVolume.y + inputVolume.height,
+    ).toBe(true);
+    await page.getByLabel("Rio volume", { exact: true }).focus();
+    await expect(page.getByLabel("Rio volume", { exact: true })).toBeFocused();
     const content = modal.locator("ion-content");
     const overflow = await content.evaluate(async (el) => {
       const scroll = await (
@@ -286,10 +404,10 @@ test("scenario switch disposes pending work and actual Integration screenshot is
         (c.args as { action: { action: string } }).action.action === "acquire",
     ),
   ).toHaveLength(0);
-  await page.getByLabel("audio.rio_volume", { exact: true }).focus();
-  await expect(
-    page.getByLabel("audio.rio_volume", { exact: true }),
-  ).toHaveValue("1");
+  await page.getByLabel("Rio volume", { exact: true }).focus();
+  await expect(page.getByLabel("Rio volume", { exact: true })).toHaveValue(
+    "100",
+  );
   await info.attach("render-environment", {
     body: JSON.stringify({
       browser: browser.version(),

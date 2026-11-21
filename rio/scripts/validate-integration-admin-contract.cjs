@@ -83,6 +83,56 @@ function validateIntegrationAdminContract() {
     assert(client({ type, ...base }));
     assert(!client({ type, ...base, path: "arbitrary" }));
   }
+  const choices = {
+    type: "settings_choices_reply",
+    ...base,
+    subscription_id: "subscription-a",
+    category: "audio_input",
+    generation: "generation-a",
+    supported_kinds: [],
+    admission_health: "available",
+    entries: [
+      {
+        id: "input-0",
+        label: "Headset",
+        is_default: false,
+        availability: "available",
+        saved_selection: { status: "name", name: "Native headset" },
+      },
+    ],
+  };
+  assert(server(choices), JSON.stringify(server.errors));
+  const ambiguous = {
+    ...choices.entries[0],
+    saved_selection: { status: "ambiguous" },
+  };
+  assert(server({ ...choices, entries: [ambiguous] }));
+  assert(
+    !server({
+      ...choices,
+      entries: [
+        {
+          ...ambiguous,
+          saved_selection: { status: "ambiguous", name: "extra" },
+        },
+      ],
+    }),
+  );
+  const unmapped = { ...choices.entries[0] };
+  delete unmapped.saved_selection;
+  assert(server({ ...choices, entries: [unmapped] }));
+  assert(!server({ ...choices, category: "gamepad" }));
+  assert(
+    !server({
+      ...choices,
+      entries: [
+        {
+          ...choices.entries[0],
+          saved_selection: { status: "name", name: "x".repeat(257) },
+        },
+      ],
+    }),
+  );
   const lifecycle = {
     type: "lifecycle_status_reply",
     ...base,

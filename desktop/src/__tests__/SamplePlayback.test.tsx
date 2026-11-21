@@ -239,6 +239,11 @@ describe("shared settings sample playback", () => {
       cleanup: "unconfirmed",
     });
     await screen.findByText("Sample cleanup is unconfirmed.");
+    expect(
+      screen.getByText(
+        "Sample playback failed or the selected output became unavailable.",
+      ),
+    ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Play sample" })).toHaveProperty(
       "disabled",
       true,

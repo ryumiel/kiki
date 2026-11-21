@@ -1522,6 +1522,7 @@ it.each([
     screen.getByRole("dialog", { name: "Conversation settings" }),
   ).toBeDefined();
   await screen.findByRole("option", { name: "MacBook Air Microphone" });
+  expect(screen.getByRole("heading", { name: "This client" })).toBeDefined();
   expect(
     screen
       .getByRole("button", { name: "Connect / Recover" })

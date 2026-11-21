@@ -105,3 +105,35 @@ it("retains status revision fencing when the next lazy read is older", async () 
     "retired",
   );
 });
+
+it("forwards scoped audio choice mappings through the typed settings adapter", async () => {
+  const value = {
+    category: "audio_input",
+    generation: "generation",
+    supported_kinds: [],
+    admission_health: "available",
+    entries: [
+      {
+        id: "input-0",
+        label: "Headset",
+        is_default: false,
+        availability: "unavailable",
+        saved_selection: { status: "name", name: "Native headset" },
+      },
+    ],
+  };
+  vi.mocked(invokeCommand).mockResolvedValue({ result: "choices", value });
+  let current = true;
+  const adapter = settingsAdapter("session", () => current);
+  expect(await adapter.settingsChoices("session", "audio_input")).toEqual(
+    value,
+  );
+  expect(invokeCommand).toHaveBeenLastCalledWith("settings_action", {
+    session: "session",
+    action: { action: "choices", category: "audio_input" },
+  });
+  current = false;
+  await expect(
+    adapter.settingsChoices("session", "audio_input"),
+  ).rejects.toThrow("retired");
+});

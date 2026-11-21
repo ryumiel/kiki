@@ -71,7 +71,7 @@ custody, authentication and deadlines with local peers. See
 [Frontend activation](../docs/specs/application-roles-and-lifecycle.md#app-01--explicit-roles-and-activation).
 
 [`integration-admin.schema.json`](integration-admin.schema.json) owns the
-administration v3 wire envelopes for matched Integration and Frontend peers,
+administration v4 wire envelopes for matched Integration and Frontend peers,
   including scoped settings leases, Windows lifecycle commands/status, and the
   authenticated per-instance retirement-event metadata.
 [`integration-admin-profile.json`](integration-admin-profile.json) owns the

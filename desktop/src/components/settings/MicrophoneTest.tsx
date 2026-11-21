@@ -24,12 +24,9 @@ function code(error: unknown): string | undefined {
 }
 
 function describe(attempt: Attempt): string {
-  if (attempt.status?.cleanup === "unconfirmed")
-    return "Microphone cleanup is unconfirmed.";
   if (attempt.status?.outcome === "failed")
     return "Microphone test failed or the selected input became unavailable.";
-  if (attempt.status?.state === "retired")
-    return "Microphone test stopped; cleanup confirmed.";
+  if (attempt.status?.state === "retired") return "Microphone test stopped.";
   if (attempt.message) return attempt.message;
   if (attempt.stopping || attempt.status?.state === "retiring")
     return "Stopping microphone test…";
@@ -331,9 +328,18 @@ export function MicrophoneTest({ adapter }: { adapter: SettingsHostAdapter }) {
       )}
       {notice && <p role="status">{notice}</p>}
       {attempt && (
-        <p role="status">
-          {attempt.label}: {describe(attempt)}
-        </p>
+        <>
+          <p role="status">
+            {attempt.label}: {describe(attempt)}
+          </p>
+          {attempt.status?.cleanup && (
+            <p role="status">
+              {attempt.status.cleanup === "unconfirmed"
+                ? "Microphone cleanup is unconfirmed."
+                : `Microphone cleanup ${attempt.status.cleanup}.`}
+            </p>
+          )}
+        </>
       )}
       {levels && (
         <div>

@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:kiki:integration-admin:v3",
-  "title": "Integration administration v3",
-  "description": "Administration v3 envelopes for matched Integration and Frontend peers. Domain payloads use their owning validators. Framing, admission, and ordering are runtime obligations.",
+  "$id": "urn:kiki:integration-admin:v4",
+  "title": "Integration administration v4",
+  "description": "Administration v4 envelopes for matched Integration and Frontend peers. Domain payloads use their owning validators. Framing, admission, and ordering are runtime obligations.",
   "oneOf": [
     {
       "$ref": "#/$defs/client"
@@ -1520,7 +1520,7 @@
               "const": "integration-admin"
             },
             "version": {
-              "const": 3
+              "const": 4
             },
             "target_id": {
               "$ref": "#/$defs/id"
@@ -1992,6 +1992,29 @@
                       "busy",
                       "cleanup_unconfirmed"
                     ]
+                  },
+                  "saved_selection": {
+                    "oneOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "status": { "const": "name" },
+                          "name": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 256
+                          }
+                        },
+                        "required": ["status", "name"],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": { "status": { "const": "ambiguous" } },
+                        "required": ["status"],
+                        "additionalProperties": false
+                      }
+                    ]
                   }
                 },
                 "required": ["id", "label", "is_default", "availability"],
@@ -2014,6 +2037,29 @@
           ],
           "additionalProperties": false,
           "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "category": {
+                    "enum": ["capabilities", "gamepad", "voice_sample"]
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "entries": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "not": {
+                        "properties": { "saved_selection": {} },
+                        "required": ["saved_selection"]
+                      }
+                    }
+                  }
+                }
+              }
+            },
             {
               "if": {
                 "properties": {

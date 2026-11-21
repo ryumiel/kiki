@@ -71,6 +71,16 @@ unknown. Operation IDs do not become replay keys. A lost admission reply is stil
 unknown and cannot cause automatic retry. After connection replacement, re-read
 current state; no cross-attachment operation recovery guarantee is introduced.
 
+The matched administration protocol is v4; update and restart Integration and
+Frontend together. Audio choices may include `saved_selection`: `name` carries
+the exact native name used by the existing settings resolver, while `ambiguous`
+means multiple endpoints share that name. Absence is not the default-device
+selection. This mapping is based on the complete direction inventory, independent
+of temporary availability, and does not identify a physical device permanently:
+renames and name reuse can change resolution after restart. Choice IDs and labels
+remain scoped presentation values and must not be persisted as device names.
+Non-audio choices omit this metadata.
+
 Hello validates protocol/version, Frontend role, expected target and independent
 authorization before state or mutation. Success binds fresh connection/process
 identities, runtime readiness and supported capabilities. No downgrade decoder.
@@ -331,9 +341,9 @@ cross-restart request ledger or distributed coordination is required.
 
 ## Temporary resources and lifecycle
 
-Administration v3 requires matched Integration and Frontend builds. Update
-and restart both applications together. Older hellos are parsed for rejection with
-`version_mismatch` before admission. A v3 client rejects an older hello reply.
+Administration v4 requires matched Integration and Frontend builds. Older and
+future hellos are rejected with `version_mismatch` before admission. A v4
+client rejects a hello reply from a different version.
 Windows transport and backend consumers must repeat their applicable acceptance
 against the current boundary in [#526](https://github.com/ryumiel/kiki/issues/526)
 and [#589](https://github.com/ryumiel/kiki/issues/589).

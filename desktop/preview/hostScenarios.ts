@@ -55,18 +55,21 @@ export function choices(
               label: "Scenario headset",
               is_default: true,
               availability: "available",
+              saved_selection: { status: "name", name: "Native headset A" },
             },
             {
               id: "device-2",
               label: "Scenario headset",
               is_default: false,
               availability: "busy",
+              saved_selection: { status: "name", name: "Native headset B" },
             },
             {
               id: "device-3",
               label: "Unplugged device",
               is_default: false,
               availability: "unavailable",
+              saved_selection: { status: "ambiguous" },
             },
           ]
         : category === "voice_sample"

@@ -239,6 +239,16 @@ providers, iOS or DCS effects.
 
 ## Shared Integration settings
 
+Audio and global PTT edits share the complete Runtime settings draft and one
+revisioned save with the remaining settings. Device choices save the Integration's
+authoritative name; system default saves null. An unavailable saved name remains
+selected until changed, and busy or unavailable temporary media does not itself
+make a mapped name unsaveable. Volumes use fractional percentages. Invalid input
+blocks saving until corrected, and a stale or unknown save requires an explicit
+reload. Aircraft TX slots have their own resource and capture review; the saved
+PTT enabled value is not a flight kill switch. Saved application outcomes and
+unsaved edits are separate. See the [desktop workflow spec](../docs/specs/desktop-ui-workflows.md).
+
 ### Runtime settings presentation preview
 
 Run `npm run dev:settings-preview` from `desktop/`, then open
@@ -250,7 +260,8 @@ ResourceEditor supplies the same view with owned drafts and callbacks.
 
 The Scenario selector opens loading, read-failure, defaults, ready, edited,
 pending-save, stale-rejection, unknown-save, restart-required and
-mixed-application states. The `scenario` query parameter opens each directly;
+mixed-application and cleanup-unconfirmed states, with a passive aircraft PTT
+form. The `scenario` query parameter opens each directly;
 `host=frontend` uses the Frontend content styling. Both host compositions are
 visual wrappers only: they do not prove authenticated attachment, visibility,
 native initialization or retirement.

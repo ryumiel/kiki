@@ -3089,10 +3089,11 @@ mod tests {
                 model.aircraft_definition =
                     Some(kiki_core::aircraft::AircraftDefinition::load_by_id("F-14").unwrap());
             }
-            let world = RwLock::new(model);
+            let world = Arc::new(RwLock::new(model));
+            let applied_world = world.clone();
             let applied = ptt.clone();
             owner.set_application_handler(Arc::new(move |resource, document, keys| {
-                apply_configuration(&applied, &mixer, &world, resource, document, keys)
+                apply_configuration(&applied, &mixer, &applied_world, resource, document, keys)
             }));
             let resource = if aircraft {
                 R::AircraftBindings {
@@ -3138,7 +3139,13 @@ mod tests {
                 .button_code = 11;
             let failed = save(seed.revision.unwrap(), document.clone());
             assert_eq!(failed.application, A::ApplyFailed);
+            let mut persisted = owner.read(resource.clone()).unwrap().document;
+            assert_eq!(bindings(&mut persisted)[&PttTxSlot::TX1].button_code, 11);
             ptt.simulate_release(PttTxSlot::TX1);
+            assert_eq!(
+                ptt.get_binding(PttTxSlot::TX1).unwrap().button.button_code,
+                1
+            );
             bindings(&mut document)
                 .get_mut(&PttTxSlot::TX2)
                 .unwrap()
@@ -3177,9 +3184,47 @@ mod tests {
                 ptt.get_binding(PttTxSlot::TX1).unwrap().button.button_code,
                 11
             );
+            if aircraft {
+                world
+                    .try_write()
+                    .unwrap()
+                    .aircraft_definition
+                    .as_mut()
+                    .unwrap()
+                    .id = "F-16".into();
+                bindings(&mut document)
+                    .get_mut(&PttTxSlot::TX1)
+                    .unwrap()
+                    .display_name = "Other context".into();
+                let other_save = save(retry.revision.clone().unwrap(), document.clone());
+                assert_eq!(other_save.status, "committed");
+                assert!(other_save
+                    .fields
+                    .iter()
+                    .any(|field| field.key == "bindings.TX1.display_name"
+                        && field.application == A::NotApplicable));
+                assert_eq!(
+                    ptt.get_binding(PttTxSlot::TX1).unwrap().button.button_code,
+                    11
+                );
+                assert_eq!(
+                    ptt.get_binding(PttTxSlot::TX1).unwrap().display_name,
+                    "New label"
+                );
+                world
+                    .try_write()
+                    .unwrap()
+                    .aircraft_definition
+                    .as_mut()
+                    .unwrap()
+                    .id = "F-14".into();
+            }
             bindings(&mut document).remove(&PttTxSlot::TX2);
             bindings(&mut document).insert(PttTxSlot::TX3, binding(3));
-            let slots = save(retry.revision.unwrap(), document.clone());
+            let slots = save(
+                owner.read(resource.clone()).unwrap().revision,
+                document.clone(),
+            );
             assert_eq!(slots.application, A::Applied);
             assert!(ptt.get_binding(PttTxSlot::TX2).is_none());
             assert_eq!(

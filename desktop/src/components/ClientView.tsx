@@ -420,6 +420,7 @@ export function ClientView({
       }}
       settingsBody={
         <>
+          <h2>This client</h2>
           <IonList>
             {(["input", "output"] as const).map((kind) => (
               <IonItem key={kind}>
@@ -514,6 +515,7 @@ export function ClientView({
           ) : null}
           {desktopFrontend && (
             <section aria-label="Integration">
+              <h2>Selected Integration</h2>
               <IonButton
                 disabled={!view?.presentation}
                 onClick={() =>
