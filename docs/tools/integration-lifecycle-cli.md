@@ -4,7 +4,7 @@ Windows `kiki-integration.exe` can control the existing Integration for the loca
 application identity selected by its normal path resolution, including
 `KIKI_DATA_DIR`. Commands never start Integration, initialize/repair identity,
 select another instance, or acquire devices. Use matched Integration/Frontend
-administration v3 builds; update and restart both together.
+administration v4 builds; update and restart both together.
 
 ## Invocation
 

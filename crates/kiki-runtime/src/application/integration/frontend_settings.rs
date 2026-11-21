@@ -465,17 +465,7 @@ async fn request(
                 json!({"category":category,"subscription_id":identity.subscription_id}),
             )
             .await?;
-            if reply["category"] != json!(category) {
-                return Err(unavailable());
-            }
-            let choices = parse(json!({
-                "category":reply["category"],
-                "generation":reply["generation"],
-                "supported_kinds":reply["supported_kinds"],
-                "admission_health":reply["admission_health"],
-                "entries":reply["entries"],
-            }))?;
-            Ok(Outcome::Choices(choices))
+            Ok(Outcome::Choices(read_choices(reply, category)?))
         }
         Action::LeaseRead { lease_id } => {
             if let Some(lease_id) = &lease_id {
@@ -567,6 +557,44 @@ fn credential_commit(key: &str, value: Value) -> Result<ConfigurationCommit, Con
         error: None,
         fields: Vec::new(),
     })
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn read_choices(
+    reply: Value,
+    category: crate::application::settings_session::SettingsChoiceCategory,
+) -> Result<crate::application::settings_session::SettingsChoices, ConfigurationError> {
+    if reply["category"] != json!(category) {
+        return Err(unavailable());
+    }
+    parse(json!({
+        "category":reply["category"],
+        "generation":reply["generation"],
+        "supported_kinds":reply["supported_kinds"],
+        "admission_health":reply["admission_health"],
+        "entries":reply["entries"],
+    }))
+}
+
+#[cfg(all(test, windows))]
+mod choice_tests {
+    use super::*;
+    use crate::application::settings_session::{SavedSelection, SettingsChoiceCategory};
+
+    #[test]
+    fn frontend_preserves_wire_mapping_and_rejects_wrong_category() {
+        let reply = json!({"category":"audio_input", "generation":"g", "supported_kinds":[],
+            "admission_health":"available", "entries":[{"id":"input-0", "label":"Headset", "is_default":false,
+            "availability":"unavailable", "saved_selection":{"status":"name", "name":"Native headset"}}]});
+        let choices = read_choices(reply.clone(), SettingsChoiceCategory::AudioInput).unwrap();
+        assert_eq!(
+            choices.entries[0].saved_selection,
+            Some(SavedSelection::Name {
+                name: "Native headset".into()
+            })
+        );
+        assert!(read_choices(reply, SettingsChoiceCategory::AudioOutput).is_err());
+    }
 }
 
 #[cfg(any(target_os = "macos", windows))]
@@ -693,7 +721,7 @@ mod tests {
                 serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
             let response = json!({
                 "type": "hello_reply", "request_id": hello["request_id"],
-                "protocol": "integration-admin", "version": 3, "target_id": "target",
+                "protocol": "integration-admin", "version": 4, "target_id": "target",
                 "instance_id": "instance", "connection_id": "connection",
                 "retirement_event": null,
                 "runtime_instance_id": null, "runtime_ready": false,

@@ -386,6 +386,15 @@ pub enum SettingsChoiceAvailability {
     CleanupUnconfirmed,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "status", rename_all = "snake_case")]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
+pub enum SavedSelection {
+    Name { name: String },
+    Ambiguous,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 pub struct SettingsChoice {
@@ -393,6 +402,10 @@ pub struct SettingsChoice {
     pub label: String,
     pub is_default: bool,
     pub availability: SettingsChoiceAvailability,
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub saved_selection: Option<SavedSelection>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -425,6 +438,11 @@ pub(crate) fn choice_entry_bytes(entry: &SettingsChoice) -> Result<usize, Settin
     if !valid_settings_id(&entry.id) || entry.label.is_empty() || entry.label.chars().count() > 256
     {
         return Err(SettingsSessionCode::Unavailable);
+    }
+    if let Some(SavedSelection::Name { name }) = &entry.saved_selection {
+        if name.is_empty() || name.chars().count() > 256 {
+            return Err(SettingsSessionCode::Unavailable);
+        }
     }
     serde_json::to_vec(entry)
         .map(|json| json.len() + 1)
@@ -1293,6 +1311,15 @@ impl SettingsSessionOwner {
             let mut remaining = choice_entry_budget(&self.limits);
             let mut exceeded = false;
             response.generation = provider(&mut |entry| {
+                if entry.saved_selection.is_some()
+                    && !matches!(
+                        category,
+                        SettingsChoiceCategory::AudioInput | SettingsChoiceCategory::AudioOutput
+                    )
+                {
+                    exceeded = true;
+                    return Err(SettingsSessionCode::Unavailable);
+                }
                 let next = choice_entry_bytes(&entry)
                     .ok()
                     .and_then(|bytes| remaining.checked_sub(bytes));
@@ -2370,6 +2397,7 @@ mod lease_tests {
                         label: "Same label".into(),
                         is_default: id == "first",
                         availability: SettingsChoiceAvailability::Available,
+                        saved_selection: None,
                     })?;
                 }
                 Ok("generation".into())
@@ -2395,6 +2423,71 @@ mod lease_tests {
             owner
                 .choices(&scope, SettingsChoiceCategory::AudioInput)
                 .unwrap_err(),
+            SettingsSessionCode::Unavailable
+        );
+    }
+
+    #[test]
+    fn choice_mapping_is_audio_only_bounded_and_included_in_budget() {
+        let mut adapters = SettingsAdapters::default();
+        for category in [
+            SettingsChoiceCategory::AudioInput,
+            SettingsChoiceCategory::Gamepad,
+        ] {
+            adapters
+                .register_choices(category, |emit| {
+                    emit(SettingsChoice {
+                        id: "first".into(),
+                        label: "Same label".into(),
+                        is_default: false,
+                        availability: SettingsChoiceAvailability::Unavailable,
+                        saved_selection: Some(SavedSelection::Name {
+                            name: "\"".repeat(200),
+                        }),
+                    })?;
+                    Ok("generation".into())
+                })
+                .unwrap();
+        }
+        let mut owner = SettingsSessionOwner::new(adapters);
+        let scope = SessionScope::Local(owner.open_local(1).unwrap());
+        let choices = owner
+            .choices(&scope, SettingsChoiceCategory::AudioInput)
+            .unwrap();
+        assert!(matches!(
+            choices.entries[0].saved_selection,
+            Some(SavedSelection::Name { .. })
+        ));
+        let wire = serde_json::to_value(&choices).unwrap();
+        assert_eq!(wire["entries"][0]["saved_selection"]["status"], "name");
+        assert_eq!(
+            wire["entries"][0]["saved_selection"]["name"],
+            "\"".repeat(200)
+        );
+        let forwarded: SettingsChoices = serde_json::from_value(wire).unwrap();
+        assert_eq!(
+            forwarded.entries[0].saved_selection,
+            choices.entries[0].saved_selection
+        );
+        assert_eq!(
+            owner
+                .choices(&scope, SettingsChoiceCategory::Gamepad)
+                .unwrap_err(),
+            SettingsSessionCode::Unavailable
+        );
+        owner.limits.max_frame_bytes_including_lf = 8192 + 300;
+        assert_eq!(
+            owner
+                .choices(&scope, SettingsChoiceCategory::AudioInput)
+                .unwrap_err(),
+            SettingsSessionCode::Unavailable
+        );
+        let mut entry = choices.entries[0].clone();
+        entry.saved_selection = Some(SavedSelection::Name {
+            name: "x".repeat(257),
+        });
+        assert_eq!(
+            choice_entry_bytes(&entry).unwrap_err(),
             SettingsSessionCode::Unavailable
         );
     }

@@ -770,7 +770,7 @@ mod process_tests {
             let (read, mut write) = tokio::io::split(stream);
             let mut read = tokio::io::BufReader::new(read);
             let limits = super::super::Limits::default();
-            super::super::wire::write_frame(&mut write, &json!({"type":"hello","request_id":"h","protocol":"integration-admin","version":3,"role":"frontend","target_id":"target","credential":"secret"}), &limits, true).await.unwrap();
+            super::super::wire::write_frame(&mut write, &json!({"type":"hello","request_id":"h","protocol":"integration-admin","version":4,"role":"frontend","target_id":"target","credential":"secret"}), &limits, true).await.unwrap();
             let hello = super::super::wire::read_frame(&mut read, &limits, false).await.unwrap();
             super::super::wire::write_frame(&mut write, &json!({"type":"settings_read","request_id":"r","target_id":"target","instance_id":hello["instance_id"],"connection_id":hello["connection_id"],"resource":"runtime_settings"}), &limits, true).await.unwrap();
             super::super::wire::write_frame(&mut write, &json!({"type":"settings_read","request_id":"r2","target_id":"target","instance_id":hello["instance_id"],"connection_id":hello["connection_id"],"resource":"runtime_settings"}), &limits, true).await.unwrap();
@@ -920,7 +920,7 @@ mod process_tests {
         cleanup.expect("remove timeout fixture root after cleanup");
     }
     #[tokio::test]
-    async fn native_process_matched_v2_and_access_flags() {
+    async fn native_process_matched_v4_and_access_flags() {
         let path = std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap())
             .join(format!(".kiki-pipe-peer-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&path).unwrap();
@@ -967,13 +967,24 @@ mod process_tests {
         assert!(
             matches!(AdminClient::connect(&endpoint, "target", &credential("wrong"), vec![]).await, Err(AdminError::Rejected(code)) if code == "unauthorized")
         );
+        for version in [3, 5] {
+            let stream = endpoint.connect().await.unwrap();
+            let (read, mut write) = tokio::io::split(stream);
+            let mut read = tokio::io::BufReader::new(read);
+            let limits = super::super::Limits::default();
+            super::super::wire::write_frame(&mut write, &json!({"type":"hello","request_id":"version-test","protocol":"integration-admin","version":version,"role":"frontend","target_id":"target","credential":"secret"}), &limits, true).await.unwrap();
+            let reply = super::super::wire::read_frame(&mut read, &limits, false)
+                .await
+                .unwrap();
+            assert_eq!(reply["code"], "version_mismatch");
+        }
         // A valid attachment with a wrong binding receives its terminal reply.
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
             let stream = endpoint.connect().await.unwrap();
             let (read, mut write) = tokio::io::split(stream);
             let mut read = tokio::io::BufReader::new(read);
             let limits = super::super::Limits::default();
-            super::super::wire::write_frame(&mut write, &json!({"type":"hello","request_id":"binding-hello","protocol":"integration-admin","version":3,"role":"frontend","target_id":"target","credential":"secret"}), &limits, true).await.unwrap();
+            super::super::wire::write_frame(&mut write, &json!({"type":"hello","request_id":"binding-hello","protocol":"integration-admin","version":4,"role":"frontend","target_id":"target","credential":"secret"}), &limits, true).await.unwrap();
             let hello = super::super::wire::read_frame(&mut read, &limits, false)
                 .await
                 .unwrap();
@@ -991,7 +1002,7 @@ mod process_tests {
         let (read, mut write) = tokio::io::split(stream);
         let mut read = tokio::io::BufReader::new(read);
         let limits = super::super::Limits::default();
-        super::super::wire::write_frame(&mut write, &json!({"type":"hello","request_id":"oversize","protocol":"integration-admin","version":3,"role":"frontend","target_id":"target","credential":"secret"}), &limits, true).await.unwrap();
+        super::super::wire::write_frame(&mut write, &json!({"type":"hello","request_id":"oversize","protocol":"integration-admin","version":4,"role":"frontend","target_id":"target","credential":"secret"}), &limits, true).await.unwrap();
         super::super::wire::read_frame(&mut read, &limits, false)
             .await
             .unwrap();

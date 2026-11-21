@@ -83,6 +83,7 @@ pub(super) fn register(
             emit(SettingsChoice {
                 id: id.into(),
                 label: id.into(),
+                saved_selection: None,
                 is_default: id == "Sal",
                 availability: if bytes.starts_with(b"OggS") {
                     SettingsChoiceAvailability::Available

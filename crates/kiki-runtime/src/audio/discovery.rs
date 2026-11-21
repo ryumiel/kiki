@@ -17,7 +17,7 @@ use windows::Win32::System::Com::CoTaskMemFree;
 
 use crate::{
     application::settings_session::{
-        choice_entry_budget, choice_entry_bytes, SettingsAdapters, SettingsChoice,
+        choice_entry_budget, choice_entry_bytes, SavedSelection, SettingsAdapters, SettingsChoice,
         SettingsChoiceAvailability, SettingsChoiceCategory, SettingsSelection, SettingsSessionCode,
     },
     AudioError, RuntimeError,
@@ -127,6 +127,7 @@ impl From<SelectionError> for SettingsSessionCode {
 struct Identity {
     endpoint: String,
     label: String,
+    name: String,
     is_default: bool,
     config: Option<(u32, u16)>,
 }
@@ -136,6 +137,39 @@ struct ChoiceDevice {
     availability: SettingsChoiceAvailability,
     device: Device,
     config: Option<SupportedStreamConfig>,
+}
+
+fn saved_selection(
+    name: &str,
+    names: impl Iterator<Item = impl AsRef<str>>,
+) -> Option<SavedSelection> {
+    if names.filter(|candidate| candidate.as_ref() == name).count() > 1 {
+        Some(SavedSelection::Ambiguous)
+    } else if !name.is_empty() && name.chars().count() <= 256 {
+        Some(SavedSelection::Name {
+            name: name.to_owned(),
+        })
+    } else {
+        None
+    }
+}
+
+fn choice_for(
+    direction: AudioDirection,
+    index: usize,
+    row: &ChoiceDevice,
+    devices: &[ChoiceDevice],
+) -> SettingsChoice {
+    SettingsChoice {
+        id: direction.choice_id(index),
+        label: row.identity.label.clone(),
+        is_default: row.identity.is_default,
+        availability: row.availability,
+        saved_selection: saved_selection(
+            &row.identity.name,
+            devices.iter().map(|device| &device.identity.name),
+        ),
+    }
 }
 
 struct Snapshot {
@@ -262,7 +296,7 @@ impl IntegrationAudio {
             .transpose()?;
         let mut devices = Vec::new();
         let mut endpoints = HashSet::new();
-        let mut remaining = choice_entry_budget(&kiki_api::integration_admin::Limits::default());
+        let mut base_budget = choice_entry_budget(&kiki_api::integration_admin::Limits::default());
         for native in direction.devices(&host)? {
             let endpoint = endpoint_id(&native)?;
             if !endpoints.insert(endpoint.clone()) {
@@ -283,6 +317,7 @@ impl IntegrationAudio {
             let identity = Identity {
                 is_default: Some(&endpoint) == default.as_ref(),
                 endpoint,
+                name: description.name().to_owned(),
                 label: description
                     .extended()
                     .first()
@@ -292,15 +327,15 @@ impl IntegrationAudio {
                     .as_ref()
                     .map(|config| (config.sample_rate(), config.channels())),
             };
-            let entry = SettingsChoice {
+            let base = SettingsChoice {
                 id: direction.choice_id(devices.len()),
                 label: identity.label.clone(),
                 is_default: identity.is_default,
                 availability,
+                saved_selection: None,
             };
-            let bytes = choice_entry_bytes(&entry).map_err(|_| SelectionError::Unavailable)?;
-            remaining = remaining
-                .checked_sub(bytes)
+            base_budget = base_budget
+                .checked_sub(choice_entry_bytes(&base).map_err(|_| SelectionError::Unavailable)?)
                 .ok_or(SelectionError::Unavailable)?;
             devices.push(ChoiceDevice {
                 identity,
@@ -310,6 +345,14 @@ impl IntegrationAudio {
             });
         }
         devices.sort_unstable_by(|a, b| a.identity.endpoint.cmp(&b.identity.endpoint));
+        let mut remaining = choice_entry_budget(&kiki_api::integration_admin::Limits::default());
+        for (index, row) in devices.iter().enumerate() {
+            let entry = choice_for(direction, index, row, &devices);
+            let bytes = choice_entry_bytes(&entry).map_err(|_| SelectionError::Unavailable)?;
+            remaining = remaining
+                .checked_sub(bytes)
+                .ok_or(SelectionError::Unavailable)?;
+        }
         Ok(devices)
     }
 
@@ -323,12 +366,8 @@ impl IntegrationAudio {
             .enumerate(direction)
             .inspect_err(|_| *snapshot = Snapshot::default())?;
         for (index, row) in devices.iter().enumerate() {
-            emit(SettingsChoice {
-                id: direction.choice_id(index),
-                label: row.identity.label.clone(),
-                is_default: row.identity.is_default,
-                availability: row.availability,
-            })?;
+            emit(choice_for(direction, index, row, &devices))
+                .inspect_err(|_| *snapshot = Snapshot::default())?;
         }
         snapshot.replace(devices.iter().map(|row| &row.identity));
         Ok(snapshot.generation.to_string())
@@ -507,18 +546,81 @@ mod tests {
         }
     }
     #[test]
+    fn saved_names_use_complete_inventory_and_exact_native_names() {
+        let names = ["Native A", "Native B", "duplicate", "duplicate"];
+        assert_eq!(
+            saved_selection("Native A", names.iter()),
+            Some(SavedSelection::Name {
+                name: "Native A".into()
+            })
+        );
+        assert_eq!(
+            saved_selection("Native B", names.iter()),
+            Some(SavedSelection::Name {
+                name: "Native B".into()
+            })
+        );
+        assert_eq!(
+            saved_selection("duplicate", names.iter()),
+            Some(SavedSelection::Ambiguous)
+        );
+        assert_eq!(saved_selection("", [""].iter()), None);
+        let overlong = "x".repeat(257);
+        assert_eq!(saved_selection(&overlong, [&overlong].iter()), None);
+    }
+
+    #[test]
+    fn unavailable_duplicate_still_makes_name_ambiguous() {
+        let rows = [
+            Identity {
+                endpoint: "one".into(),
+                label: "Same label".into(),
+                name: "shared".into(),
+                is_default: false,
+                config: Some((48_000, 1)),
+            },
+            Identity {
+                endpoint: "two".into(),
+                label: "Other label".into(),
+                name: "shared".into(),
+                is_default: false,
+                config: None,
+            },
+            Identity {
+                endpoint: "three".into(),
+                label: "Same label".into(),
+                name: "distinct".into(),
+                is_default: false,
+                config: Some((48_000, 1)),
+            },
+        ];
+        assert_eq!(
+            saved_selection(&rows[0].name, rows.iter().map(|row| &row.name)),
+            Some(SavedSelection::Ambiguous)
+        );
+        assert_eq!(
+            saved_selection(&rows[2].name, rows.iter().map(|row| &row.name)),
+            Some(SavedSelection::Name {
+                name: "distinct".into()
+            })
+        );
+    }
+
+    #[test]
     fn snapshots_fence_default_and_endpoint_changes_without_matching_by_label() {
         let mut snapshot = Snapshot::default();
         let mut rows = [
             Identity {
                 endpoint: "first".into(),
                 label: "Microphone".into(),
+                name: "Native microphone".into(),
                 is_default: true,
                 config: Some((48_000, 1)),
             },
             Identity {
                 endpoint: "second".into(),
                 label: "Microphone".into(),
+                name: "Native microphone".into(),
                 is_default: false,
                 config: Some((48_000, 2)),
             },
@@ -549,6 +651,10 @@ mod tests {
             snapshot.endpoint(AudioDirection::Input, &selection),
             Err(SelectionError::Stale)
         );
+        let previous = snapshot.generation;
+        rows[0].name = "renamed".into();
+        snapshot.replace(rows.iter());
+        assert_ne!(snapshot.generation, previous);
         let previous = snapshot.generation;
         snapshot.replace(rows[0..1].iter());
         assert_ne!(snapshot.generation, previous);

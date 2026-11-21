@@ -316,6 +316,7 @@ impl InputOwner {
                 SettingsChoice {
                     id: device.choice_id.clone(),
                     label: device.label.clone(),
+                    saved_selection: None,
                     is_default: false,
                     availability: if supported {
                         SettingsChoiceAvailability::Available

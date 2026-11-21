@@ -322,7 +322,7 @@ mod tests {
     use super::*;
     #[tokio::test]
     async fn bounded_framing_preserves_fragmented_messages_and_rejects_wrong_direction() {
-        let value = json!({"type":"hello","request_id":"r","protocol":"integration-admin","version":3,"role":"frontend","target_id":"target","credential":"credential"});
+        let value = json!({"type":"hello","request_id":"r","protocol":"integration-admin","version":4,"role":"frontend","target_id":"target","credential":"credential"});
         assert!(Request::new(value.clone()).is_ok());
         assert!(validate(&value, false).is_err());
         let mut wrong = value.clone();
@@ -363,7 +363,7 @@ mod tests {
             "type": "hello_reply",
             "request_id": "r",
             "protocol": "integration-admin",
-            "version": 3,
+            "version": 4,
             "target_id": "target",
             "instance_id": "instance",
             "connection_id": "connection",
