@@ -3,7 +3,7 @@ use super::*;
 use super::session::PttMutableState;
 use super::test_support::{
     make_dispatcher, make_test_context, make_test_context_with_config, setup_comms_for_jester,
-    IntentReturningBackend, PartialEmittingBackend, TestContextConfig,
+    DeterministicCheckpoint, IntentReturningBackend, PartialEmittingBackend, TestContextConfig,
 };
 
 use kiki_speech::RecognitionOutcome;
@@ -437,24 +437,89 @@ async fn recognition_final_precedes_action_outcome_on_new_channels() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn partials_emit_on_voice_session_channel() {
+    assert_partial_delivery_before_release(false).await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn partials_emit_on_voice_session_channel_after_delayed_recognition() {
+    assert_partial_delivery_before_release(true).await;
+}
+
+async fn assert_partial_delivery_before_release(delay_recognition: bool) {
+    let backend = PartialEmittingBackend::new(vec!["hello".to_string(), "hello world".to_string()]);
+    let (backend, checkpoint) = if delay_recognition {
+        let (checkpoint, entered, release) = DeterministicCheckpoint::new();
+        (
+            backend.with_partial_checkpoint(checkpoint),
+            Some((entered, release)),
+        )
+    } else {
+        (backend, None)
+    };
     let config = TestContextConfig {
-        backend: Box::new(PartialEmittingBackend::new(vec![
-            "hello".to_string(),
-            "hello world".to_string(),
-        ])),
+        backend: Box::new(backend),
         ..Default::default()
     };
-    let (ctx, handles) = make_test_context_with_config(config);
+    let (ctx, mut handles) = make_test_context_with_config(config);
     setup_comms_for_jester(&ctx).await;
     let dispatcher = make_dispatcher(&ctx);
     let mut state = PttMutableState::default();
 
     press::handle_pressed(&ctx, PttTxSlot::TX1, &mut state, None).await;
+    let session_id = state
+        .active_session
+        .as_ref()
+        .expect("PTT session should be active")
+        .session_state
+        .session_id
+        .clone();
     for _ in 0..4 {
-        let _ = handles.audio_chunk_16k_tx.send(vec![2000; 640]).await;
+        handles
+            .audio_chunk_16k_tx
+            .send(vec![2000; 640])
+            .await
+            .expect("speech actor should accept audio");
     }
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    release::handle_released(&ctx, &dispatcher, PttTxSlot::TX1, &mut state).await;
+
+    // This feedback is sent after the same task emits the voice-session payload.
+    // Wait for delivery, not for an assumed amount of scheduler progress.
+    let partial_delivery = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let super::super::feedback_event::PttFeedbackEvent::RecognitionPartial {
+                session_id: observed_session,
+                text,
+            } = handles
+                .feedback_rx
+                .recv()
+                .await
+                .expect("PTT feedback should remain available")
+            {
+                if observed_session == session_id {
+                    break text;
+                }
+            }
+        }
+    });
+    tokio::pin!(partial_delivery);
+
+    if let Some((entered, release)) = checkpoint {
+        tokio::time::timeout(Duration::from_secs(2), entered)
+            .await
+            .expect("recognizer should reach the partial checkpoint")
+            .expect("partial checkpoint should remain connected");
+        assert!(futures_util::poll!(&mut partial_delivery).is_pending());
+        // Elapsed time alone must not satisfy delivery while recognition is held.
+        tokio::time::advance(Duration::from_millis(100)).await;
+        assert!(futures_util::poll!(&mut partial_delivery).is_pending());
+        release
+            .send(())
+            .expect("recognizer should still be waiting");
+    }
+
+    let partial_text = partial_delivery
+        .await
+        .expect("expected partial delivery before PTT release");
+    assert_eq!(partial_text, "hello");
 
     let partial_events: Vec<_> = handles
         .event_sink
@@ -466,7 +531,11 @@ async fn partials_emit_on_voice_session_channel() {
         })
         .collect();
 
-    assert!(!partial_events.is_empty());
+    assert!(partial_events.iter().any(|(_, payload)| {
+        payload["session_id"] == session_id && payload["text"] == partial_text
+    }));
+
+    release::handle_released(&ctx, &dispatcher, PttTxSlot::TX1, &mut state).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
