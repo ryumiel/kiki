@@ -93,8 +93,6 @@ function rejectionText(error: unknown): string | null {
 }
 
 function statusText(status: LeaseStatus) {
-  if (status.cleanup === "unconfirmed")
-    return "Controller listener cleanup is unconfirmed.";
   if (status.state === "retiring") return "Removing controller listener…";
   if (status.state === "starting") return "Starting controller listener…";
   if (status.state === "running") return "Listening for a controller button…";
@@ -129,6 +127,9 @@ export function GamepadBinding({
 }) {
   const [choices, setChoices] = useState<SettingsChoices | null>(null);
   const [cleanupUnconfirmed, setCleanupUnconfirmed] = useState(false);
+  const [attemptCleanup, setAttemptCleanup] = useState<
+    LeaseStatus["cleanup"] | null
+  >(null);
   const [selected, setSelected] = useState("");
   const [slot, setSlot] = useState<PttTxSlot>("TX1");
   const [message, setMessage] = useState("");
@@ -223,6 +224,7 @@ export function GamepadBinding({
     };
     active.current = attempt;
     setCandidate(null);
+    setAttemptCleanup(null);
     setBusy(true);
     setMessage("Requesting controller listener…");
     try {
@@ -295,6 +297,7 @@ export function GamepadBinding({
         if (!matches(attempt)) attempt.cancelled = true;
         if (status) {
           attempt.leaseId = status.lease_id;
+          setAttemptCleanup(status.cleanup);
           setMessage(
             attempt.cancelled &&
               status.outcome === "succeeded" &&
@@ -413,6 +416,13 @@ export function GamepadBinding({
         </button>
       )}
       {message && <p role="status">{message}</p>}
+      {attemptCleanup && (
+        <p role="status">
+          {attemptCleanup === "unconfirmed"
+            ? "Controller listener cleanup is unconfirmed."
+            : `Controller listener cleanup ${attemptCleanup}.`}
+        </p>
+      )}
       {visibleCandidate && (
         <>
           <p>

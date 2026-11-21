@@ -1,6 +1,17 @@
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
+import { AircraftPttView } from "../src/components/settings/AircraftPttView";
+import {
+  parseVolume,
+  volumeDraft,
+} from "../src/components/settings/AudioVolumes";
+import {
+  parseButton,
+  type RawButtons,
+} from "../src/components/settings/PttFields";
 import { RuntimeSettingsView } from "../src/components/settings/RuntimeSettingsView";
+import type { PttBindingConfig } from "../src/contracts/PttBindingConfig";
+import type { PttTxSlot } from "../src/contracts/PttTxSlot";
 import "../src/App.css";
 import "../src/components/ClientView.css";
 import "./preview.css";
@@ -13,13 +24,97 @@ import {
 
 function Scenario({ id }: { id: ScenarioId }) {
   const [state, setState] = useState(() => scenarioState(id));
+  const [rawVolumes, setRawVolumes] = useState(() =>
+    state.draft ? volumeDraft(state.draft.audio) : undefined,
+  );
+  const [aircraft, setAircraft] = useState<
+    Partial<Record<PttTxSlot, PttBindingConfig>>
+  >({});
+  const [buttons, setButtons] = useState<RawButtons>({});
+  const [globalButtons, setGlobalButtons] = useState<RawButtons>({});
   return (
-    <RuntimeSettingsView
-      {...state}
-      onChange={(draft) => setState((current) => ({ ...current, draft }))}
-      onReload={() => setState(scenarioState(id))}
-      onSave={() => setState((current) => ({ ...current, result: commit() }))}
-    />
+    <>
+      <RuntimeSettingsView
+        {...state}
+        rawVolumes={rawVolumes}
+        rawButtons={globalButtons}
+        onButtonChange={(slot, raw) => {
+          setGlobalButtons((current) => ({ ...current, [slot]: raw }));
+          const value = parseButton(raw);
+          if (value !== null)
+            setState((current) => {
+              const binding = current.draft?.ptt.bindings[slot];
+              return current.draft && binding
+                ? {
+                    ...current,
+                    draft: {
+                      ...current.draft,
+                      ptt: {
+                        ...current.draft.ptt,
+                        bindings: {
+                          ...current.draft.ptt.bindings,
+                          [slot]: { ...binding, button_code: value },
+                        },
+                      },
+                    },
+                  }
+                : current;
+            });
+        }}
+        onVolumeChange={(field, raw) => {
+          setRawVolumes((current) => current && { ...current, [field]: raw });
+          const value = parseVolume(raw);
+          if (value !== null)
+            setState((current) =>
+              current.draft
+                ? {
+                    ...current,
+                    draft: {
+                      ...current.draft,
+                      audio: { ...current.draft.audio, [field]: value },
+                    },
+                  }
+                : current,
+            );
+        }}
+        onChange={(draft) => setState((current) => ({ ...current, draft }))}
+        onReload={() => {
+          const next = scenarioState(id);
+          setState(next);
+          setRawVolumes(next.draft ? volumeDraft(next.draft.audio) : undefined);
+          setGlobalButtons({});
+        }}
+        onSave={() => setState((current) => ({ ...current, result: commit() }))}
+        temporaryActions={
+          id === "cleanup-unconfirmed" ? (
+            <p role="status">Temporary cleanup is unconfirmed.</p>
+          ) : undefined
+        }
+      />
+      <section className="panel" aria-label="Aircraft PTT bindings">
+        <h3>Aircraft PTT bindings</h3>
+        <AircraftPttView
+          aircraft="F-14"
+          value={aircraft}
+          disabled={false}
+          rawButtons={buttons}
+          onChange={setAircraft}
+          onButtonChange={(slot, raw) => {
+            setButtons((current) => ({ ...current, [slot]: raw }));
+            const value = parseButton(raw);
+            if (value !== null)
+              setAircraft((current) =>
+                current[slot]
+                  ? {
+                      ...current,
+                      [slot]: { ...current[slot], button_code: value },
+                    }
+                  : current,
+              );
+          }}
+        />
+      </section>
+    </>
   );
 }
 

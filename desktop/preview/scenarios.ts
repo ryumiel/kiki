@@ -13,6 +13,7 @@ export const scenarioIds = [
   "unknown-save",
   "restart-required",
   "mixed-application",
+  "cleanup-unconfirmed",
 ] as const;
 export type ScenarioId = (typeof scenarioIds)[number];
 export type ScenarioState = Omit<

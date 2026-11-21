@@ -2,6 +2,42 @@ import { release } from "node:os";
 import { expect, type Page, test } from "@playwright/test";
 import type { SettingsHostFixture } from "../../preview/hostsTransport";
 
+test("saves a mapped device and a fractional volume in one runtime update", async ({
+  page,
+}) => {
+  await open(page, "integration", "healthy");
+  await page
+    .getByLabel("audio.input_device", { exact: true })
+    .selectOption("choice:device-2");
+  await page.getByLabel("audio.rio_volume", { exact: true }).fill("37.5");
+  await page.getByLabel("dcs.auto_detect", { exact: true }).uncheck();
+  await page.getByRole("button", { name: "Save Runtime settings" }).click();
+  await expect
+    .poll(async () =>
+      page.evaluate(
+        () =>
+          window.__KIKI_SETTINGS_HOST__.calls.filter(
+            (c) =>
+              c.command === "settings_action" &&
+              (c.args as { action: { action: string } }).action.action ===
+                "update",
+          ).length,
+      ),
+    )
+    .toBe(1);
+  const update = await page.evaluate(
+    () =>
+      window.__KIKI_SETTINGS_HOST__.calls.find(
+        (c) =>
+          c.command === "settings_action" &&
+          (c.args as { action: { action: string } }).action.action === "update",
+      )?.args,
+  );
+  expect(JSON.stringify(update)).toContain('"input_device":"Native headset B"');
+  expect(JSON.stringify(update)).toContain('"rio_volume":0.375');
+  expect(JSON.stringify(update)).toContain('"auto_detect":false');
+});
+
 declare global {
   interface Window {
     __KIKI_SETTINGS_HOST__: SettingsHostFixture;
@@ -111,6 +147,17 @@ test("Integration actual tab retains independent resources, labels, keyboard and
       .locator('option[value="device-3"]'),
   ).toHaveJSProperty("disabled", true);
   const field = page.getByLabel("audio.rio_volume", { exact: true });
+  const inputVolume = await page
+    .getByLabel("audio.input_volume", { exact: true })
+    .boundingBox();
+  const outputVolume = await page
+    .getByLabel("audio.output_volume", { exact: true })
+    .boundingBox();
+  expect(
+    inputVolume &&
+      outputVolume &&
+      outputVolume.y >= inputVolume.y + inputVolume.height,
+  ).toBe(true);
   await field.focus();
   await expect(field).toBeFocused();
   await page.keyboard.press("Tab");
@@ -228,6 +275,17 @@ for (const viewport of [
     await expect(
       page.getByRole("dialog", { name: "Conversation settings" }),
     ).toBeVisible();
+    const inputVolume = await page
+      .getByLabel("audio.input_volume", { exact: true })
+      .boundingBox();
+    const outputVolume = await page
+      .getByLabel("audio.output_volume", { exact: true })
+      .boundingBox();
+    expect(
+      inputVolume &&
+        outputVolume &&
+        outputVolume.y >= inputVolume.y + inputVolume.height,
+    ).toBe(true);
     await page.getByLabel("audio.rio_volume", { exact: true }).focus();
     await expect(
       page.getByLabel("audio.rio_volume", { exact: true }),
@@ -289,7 +347,7 @@ test("scenario switch disposes pending work and actual Integration screenshot is
   await page.getByLabel("audio.rio_volume", { exact: true }).focus();
   await expect(
     page.getByLabel("audio.rio_volume", { exact: true }),
-  ).toHaveValue("1");
+  ).toHaveValue("100");
   await info.attach("render-environment", {
     body: JSON.stringify({
       browser: browser.version(),

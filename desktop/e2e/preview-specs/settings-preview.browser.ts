@@ -1,5 +1,19 @@
 import { expect, test } from "@playwright/test";
 
+test("shows aircraft binding edits and cleanup feedback in passive preview", async ({
+  page,
+}) => {
+  await page.goto("/?scenario=cleanup-unconfirmed");
+  await expect(
+    page.getByText("Temporary cleanup is unconfirmed."),
+  ).toBeVisible();
+  await expect(page.getByText("Aircraft: F-14")).toBeVisible();
+  await page.getByLabel("bindings.TX1.enabled", { exact: true }).check();
+  await expect(
+    page.getByLabel("bindings.TX1.device_name", { exact: true }),
+  ).toBeVisible();
+});
+
 test("opens every visual state directly without native or network fallthrough", async ({
   page,
 }) => {
@@ -48,7 +62,7 @@ test("opens every visual state directly without native or network fallthrough", 
     if (scenario === "edited")
       await expect(
         page.getByLabel("audio.rio_volume", { exact: true }),
-      ).toHaveValue("0.4");
+      ).toHaveValue("40");
     if (scenario === "stale-rejection")
       await expect(page.getByRole("alert")).toHaveText("stale_revision");
     if (scenario === "unknown-save")
@@ -79,26 +93,28 @@ test("edits shared fields, resets scenario state and renders both host styles", 
 }) => {
   await page.goto("/?scenario=ready");
   const volume = page.getByLabel("audio.rio_volume", { exact: true });
-  await volume.fill("0.3");
+  await volume.fill("30");
   await page.getByRole("button", { name: "Save Runtime settings" }).click();
   await expect(page.getByRole("status")).toContainText("Saved.");
   await page.getByRole("button", { name: "Reset scenario" }).click();
-  await expect(volume).toHaveValue("1");
+  await expect(volume).toHaveValue("100");
   await expect(page.getByRole("status")).toHaveCount(0);
-  await volume.fill("0.2");
+  await volume.fill("20");
   await page.getByLabel("Scenario", { exact: true }).selectOption("edited");
-  await expect(volume).toHaveValue("0.4");
+  await expect(volume).toHaveValue("40");
   await page.getByLabel("Scenario", { exact: true }).selectOption("ready");
-  await expect(volume).toHaveValue("1");
+  await expect(volume).toHaveValue("100");
   for (const host of ["frontend", "integration"]) {
-    await volume.fill("0.6");
+    await volume.fill("60");
     await page.getByLabel("Host", { exact: true }).selectOption(host);
-    await expect(volume).toHaveValue("1");
+    await expect(volume).toHaveValue("100");
     const wrapper = page.locator(`[data-preview-host="${host}"]`);
     await expect(
       wrapper.getByRole("region", { name: "Runtime settings" }),
     ).toBeVisible();
-    await expect(wrapper.locator(".panel")).toHaveCSS("border-radius", "8px");
+    await expect(
+      wrapper.getByRole("region", { name: "Runtime settings" }),
+    ).toHaveCSS("border-radius", "8px");
     if (host === "frontend")
       await expect(wrapper).toHaveCSS("font-size", "14px");
   }

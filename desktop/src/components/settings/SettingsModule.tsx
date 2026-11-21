@@ -1,8 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import type { ConfigurationCommit } from "../../contracts/ConfigurationCommit";
 import type { ConfigurationDocument } from "../../contracts/ConfigurationDocument";
 import type { ConfigurationResource } from "../../contracts/ConfigurationResource";
 import type { CredentialStatus } from "../../contracts/CredentialStatus";
+import type { PttTxSlot } from "../../contracts/PttTxSlot";
 import type { SettingsChoice } from "../../contracts/SettingsChoice";
 import type { SettingsRead } from "../../contracts/SettingsRead";
 import type {
@@ -10,10 +17,21 @@ import type {
   SettingsHostAdapter,
   SettingsOperations,
 } from "../../core/settingsHost";
+import { AircraftPttView, validBindings } from "./AircraftPttView";
+import { parseVolume, type RawVolumes, volumeDraft } from "./AudioVolumes";
 import { FieldEditor, type Json } from "./FieldEditor";
 import { GamepadBinding } from "./GamepadBinding";
 import { MicrophoneTest } from "./MicrophoneTest";
-import { RuntimeSettingsView } from "./RuntimeSettingsView";
+import {
+  buttonDraft,
+  parseButton,
+  type RawButtons,
+  validButtons,
+} from "./PttFields";
+import {
+  applicationFieldLabel,
+  RuntimeSettingsView,
+} from "./RuntimeSettingsView";
 import { SamplePlayback } from "./SamplePlayback";
 import { VrDraftPreview } from "./VrDraftPreview";
 
@@ -51,6 +69,28 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function sameValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a) || Array.isArray(b))
+    return (
+      Array.isArray(a) &&
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((value, index) => sameValue(value, b[index]))
+    );
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const keys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  return (
+    keys.length === rightKeys.length &&
+    keys.every(
+      (key) => rightKeys.includes(key) && sameValue(left[key], right[key]),
+    )
+  );
+}
+
 export function ResourceEditor({
   adapter,
   title,
@@ -62,6 +102,17 @@ export function ResourceEditor({
 }) {
   const [snapshot, setSnapshot] = useState<SettingsRead | null>(null);
   const [draft, setDraft] = useState<ConfigurationDocument | null>(null);
+  const latestDraft = useRef(draft);
+  latestDraft.current = draft;
+  const [rawVolumes, setRawVolumes] = useState<RawVolumes | undefined>();
+  const [rawButtons, setRawButtons] = useState<RawButtons>({});
+  const [deviceChoices, setDeviceChoices] = useState<{
+    input: SettingsChoice[];
+    output: SettingsChoice[];
+  }>({ input: [], output: [] });
+  const [deviceEpoch, setDeviceEpoch] = useState(0);
+  const deviceEpochRef = useRef(0);
+  const [deviceStatus, setDeviceStatus] = useState<string | undefined>();
   const [error, setError] = useState<string | null>(null);
   const [applicationUnavailable, setApplicationUnavailable] = useState(false);
   const [result, setResult] = useState<ConfigurationCommit | null>(null);
@@ -71,10 +122,41 @@ export function ResourceEditor({
   const mounted = useRef(true);
   const latestAdapter = useRef(adapter);
   latestAdapter.current = adapter;
+  useEffect(() => {
+    let active = true;
+    setDeviceChoices({ input: [], output: [] });
+    setDeviceStatus(undefined);
+    if (resource.resource === "runtime_settings" && adapter.audioChoices) {
+      setDeviceStatus("Reading saved devices…");
+      void Promise.allSettled([
+        adapter.audioChoices("audio_input"),
+        adapter.audioChoices("audio_output"),
+      ]).then(([input, output]) => {
+        if (!active || deviceEpochRef.current !== deviceEpoch) return;
+        const validInput =
+          input.status === "fulfilled" &&
+          input.value.category === "audio_input";
+        const validOutput =
+          output.status === "fulfilled" &&
+          output.value.category === "audio_output";
+        setDeviceChoices({
+          input: validInput ? input.value.entries : [],
+          output: validOutput ? output.value.entries : [],
+        });
+        setDeviceStatus(
+          validInput && validOutput
+            ? undefined
+            : "Device list unavailable. Refresh to try again.",
+        );
+      });
+    }
+    return () => {
+      active = false;
+    };
+  }, [adapter, resource, deviceEpoch]);
   const load = useCallback(async () => {
     const request = ++generation.current;
     setBusy(true);
-    setApplicationUnavailable(false);
     try {
       const next = await adapter.read(resource);
       if (
@@ -86,6 +168,19 @@ export function ResourceEditor({
       if (!mounted.current || request !== generation.current) return;
       setSnapshot(next);
       setDraft(next.document);
+      setApplicationUnavailable(false);
+      setRawButtons(
+        next.document.kind === "runtime_settings"
+          ? buttonDraft(next.document.value.ptt.bindings)
+          : next.document.kind === "aircraft_bindings"
+            ? buttonDraft(next.document.value)
+            : {},
+      );
+      setRawVolumes(
+        next.document.kind === "runtime_settings"
+          ? volumeDraft(next.document.value.audio)
+          : undefined,
+      );
       setError(null);
       setResult(null);
       setReloadRequired(false);
@@ -115,11 +210,15 @@ export function ResourceEditor({
       if (mounted.current && request === generation.current) setBusy(false);
     }
   }, [adapter, resource]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     mounted.current = true;
     setSnapshot(null);
     setDraft(null);
+    setRawVolumes(undefined);
+    setRawButtons({});
     setResult(null);
+    setError(null);
+    setApplicationUnavailable(false);
     setReloadRequired(false);
     void load();
     return () => {
@@ -128,7 +227,23 @@ export function ResourceEditor({
     };
   }, [load]);
   const save = async () => {
-    if (!snapshot || !draft || busy || reloadRequired) return;
+    if (
+      !snapshot ||
+      !draft ||
+      busy ||
+      reloadRequired ||
+      (rawVolumes &&
+        Object.values(rawVolumes).some(
+          (value) => parseVolume(value) === null,
+        )) ||
+      (draft.kind === "aircraft_bindings" &&
+        (!validBindings(draft.value) ||
+          !validButtons(draft.value, rawButtons))) ||
+      (draft.kind === "runtime_settings" &&
+        (!validBindings(draft.value.ptt.bindings) ||
+          !validButtons(draft.value.ptt.bindings, rawButtons)))
+    )
+      return;
     // Retire reads started before this mutation, including application queries.
     const request = ++generation.current;
     setBusy(true);
@@ -164,6 +279,12 @@ export function ResourceEditor({
           document: draft,
           defaults: false,
         });
+        if (draft.kind === "runtime_settings") {
+          setRawVolumes(volumeDraft(draft.value.audio));
+          setRawButtons(buttonDraft(draft.value.ptt.bindings));
+        } else if (draft.kind === "aircraft_bindings") {
+          setRawButtons(buttonDraft(draft.value));
+        }
         if (!next.fields.length) {
           void (
             source.applicationDetail?.(resource, next.revision) ??
@@ -212,6 +333,58 @@ export function ResourceEditor({
       if (mounted.current && request === generation.current) setBusy(false);
     }
   };
+  const savedDocument = snapshot?.document;
+  const savedBindings =
+    savedDocument?.kind === "runtime_settings"
+      ? savedDocument.value.ptt.bindings
+      : savedDocument?.kind === "aircraft_bindings"
+        ? savedDocument.value
+        : null;
+  const dirty =
+    !!draft &&
+    !!savedDocument &&
+    (!sameValue(draft, savedDocument) ||
+      (savedDocument.kind === "runtime_settings" &&
+        !sameValue(rawVolumes, volumeDraft(savedDocument.value.audio))) ||
+      (savedBindings !== null &&
+        Object.entries(savedBindings).some(
+          ([slot, binding]) =>
+            rawButtons[slot as PttTxSlot] !== String(binding.button_code),
+        )));
+  const changeButton = (slot: PttTxSlot, raw: string) => {
+    setRawButtons((current) => ({ ...current, [slot]: raw }));
+    setDraft((current) => {
+      if (
+        !current ||
+        (current.kind !== "runtime_settings" &&
+          current.kind !== "aircraft_bindings")
+      )
+        return current;
+      const bindings =
+        current.kind === "runtime_settings"
+          ? current.value.ptt.bindings
+          : current.value;
+      const binding = bindings[slot];
+      if (!binding) return current;
+      const parsed = parseButton(raw);
+      const next = {
+        ...bindings,
+        [slot]: {
+          ...binding,
+          ...(parsed === null ? {} : { button_code: parsed }),
+        },
+      };
+      return current.kind === "runtime_settings"
+        ? {
+            ...current,
+            value: {
+              ...current.value,
+              ptt: { ...current.value.ptt, bindings: next },
+            },
+          }
+        : { ...current, value: next };
+    });
+  };
   if (resource.resource === "runtime_settings")
     return (
       <RuntimeSettingsView
@@ -224,9 +397,69 @@ export function ResourceEditor({
         result={result}
         busy={busy}
         reloadRequired={reloadRequired}
+        dirty={dirty}
         onReload={() => void load()}
         onSave={() => void save()}
         onChange={(next) => setDraft({ kind: "runtime_settings", value: next })}
+        rawVolumes={rawVolumes}
+        rawButtons={rawButtons}
+        onButtonChange={changeButton}
+        microphoneAction={
+          hasTemporaryActions(adapter) ? (
+            <MicrophoneTest key={adapter.sessionId} adapter={adapter} />
+          ) : (
+            <button type="button" disabled>
+              Capture test
+            </button>
+          )
+        }
+        sampleAction={
+          hasTemporaryActions(adapter) ? (
+            <SamplePlayback
+              key={`sample:${adapter.sessionId}`}
+              adapter={adapter}
+            />
+          ) : (
+            <button type="button" disabled>
+              Play sample
+            </button>
+          )
+        }
+        inputChoices={deviceChoices.input}
+        outputChoices={deviceChoices.output}
+        deviceStatus={deviceStatus}
+        deviceChoicesCurrent={() =>
+          deviceEpochRef.current === deviceEpoch &&
+          latestAdapter.current === adapter
+        }
+        onRefreshDevices={
+          adapter.audioChoices
+            ? () => {
+                deviceEpochRef.current += 1;
+                setDeviceChoices({ input: [], output: [] });
+                setDeviceEpoch(deviceEpochRef.current);
+              }
+            : undefined
+        }
+        onVolumeChange={(field, raw) => {
+          setRawVolumes((current) =>
+            current ? { ...current, [field]: raw } : current,
+          );
+          setDraft((current) => {
+            if (current?.kind !== "runtime_settings") return current;
+            const value = parseVolume(raw);
+            return {
+              ...current,
+              value: {
+                ...current.value,
+                audio: {
+                  ...current.value.audio,
+                  ...(value === null ? {} : { [field]: value }),
+                },
+              },
+            };
+          });
+        }}
         temporaryActions={
           hasTemporaryActions(adapter) ? (
             <>
@@ -277,15 +510,33 @@ export function ResourceEditor({
       <button type="button" disabled={busy} onClick={() => void load()}>
         Reload {title}
       </button>
-      {draft && value !== undefined && (
-        <FieldEditor
-          value={value}
-          path={draft.kind === "aircraft_bindings" ? "bindings" : ""}
-          disabled={busy || reloadRequired}
-          onChange={(next) =>
-            setDraft({ ...draft, value: next } as ConfigurationDocument)
-          }
-        />
+      {draft?.kind === "aircraft_bindings" &&
+      resource.resource === "aircraft_bindings" ? (
+        <>
+          <p>{dirty ? "Unsaved changes." : "No unsaved changes."}</p>
+          <AircraftPttView
+            aircraft={resource.resource_key}
+            value={draft.value}
+            disabled={busy || reloadRequired}
+            rawButtons={rawButtons}
+            onButtonChange={changeButton}
+            onChange={(next) =>
+              setDraft({ kind: "aircraft_bindings", value: next })
+            }
+          />
+        </>
+      ) : (
+        draft &&
+        value !== undefined && (
+          <FieldEditor
+            value={value}
+            path={draft.kind === "aircraft_bindings" ? "bindings" : ""}
+            disabled={busy || reloadRequired}
+            onChange={(next) =>
+              setDraft({ ...draft, value: next } as ConfigurationDocument)
+            }
+          />
+        )
       )}
       {resource.resource === "aircraft_bindings" && "sessionId" in adapter && (
         <GamepadBinding
@@ -296,6 +547,11 @@ export function ResourceEditor({
           revision={snapshot?.revision}
           disabled={busy || reloadRequired}
           accept={({ slot, binding }) => {
+            if (latestDraft.current !== draft) return;
+            setRawButtons((current) => ({
+              ...current,
+              [slot]: String(binding.button_code),
+            }));
             setDraft((current) =>
               current === draft && current?.kind === "aircraft_bindings"
                 ? { ...current, value: { ...current.value, [slot]: binding } }
@@ -306,7 +562,15 @@ export function ResourceEditor({
       )}
       <button
         type="button"
-        disabled={busy || !snapshot || !draft || reloadRequired}
+        disabled={
+          busy ||
+          !snapshot ||
+          !draft ||
+          reloadRequired ||
+          (draft.kind === "aircraft_bindings" &&
+            (!validBindings(draft.value) ||
+              !validButtons(draft.value, rawButtons)))
+        }
         onClick={() => void save()}
       >
         Save {title}
@@ -314,11 +578,44 @@ export function ResourceEditor({
       {result?.status === "committed" && (
         <div role="status">
           <p>Saved. {result.application.replace(/_/g, " ")}</p>
+          <p>Saved revision: {result.revision}</p>
           {result.fields.map((field) => (
             <p key={field.key}>
-              {field.key}: {field.application.replace(/_/g, " ")}
+              {applicationFieldLabel(field.key) && (
+                <>
+                  <span>{applicationFieldLabel(field.key)}</span>
+                  {" — "}
+                </>
+              )}
+              <span>
+                {field.key}: {field.application.replace(/_/g, " ")}
+              </span>
             </p>
           ))}
+          {resource.resource === "aircraft_bindings" &&
+            (result.application === "not_applicable" ||
+              result.fields.some(
+                (field) => field.application === "not_applicable",
+              )) && (
+              <p>
+                Some application outcomes are not applicable to the current
+                aircraft context.
+              </p>
+            )}
+          {resource.resource === "aircraft_bindings" &&
+            !dirty &&
+            (result.application === "apply_failed" ||
+              result.fields.some(
+                (field) => field.application === "apply_failed",
+              )) && (
+              <button
+                type="button"
+                disabled={busy || reloadRequired}
+                onClick={() => void save()}
+              >
+                Retry application
+              </button>
+            )}
         </div>
       )}
       {reloadRequired && (
@@ -563,28 +860,17 @@ export function SettingsModule({ adapter }: { adapter: HostOperations }) {
       {adapter.audioChoices && (
         <IntegrationAudioChoices read={adapter.audioChoices} />
       )}
-      <section className="panel" id="settings-microphone-test">
+      <section className="panel">
         <h3>Temporary settings actions</h3>
         <p>Actions become available when Integration supports the resource.</p>
-        {hasTemporaryActions(adapter) && (
-          <MicrophoneTest key={adapter.sessionId} adapter={adapter} />
-        )}
         {[
-          ...(!hasTemporaryActions(adapter) ? ["Capture test"] : []),
           ...(!hasTemporaryActions(adapter) ? ["Listen for binding"] : []),
-          ...(!hasTemporaryActions(adapter) ? ["Play sample"] : []),
           ...(!hasTemporaryActions(adapter) ? ["VR preview"] : []),
         ].map((label) => (
           <button key={label} type="button" disabled>
             {label}
           </button>
         ))}
-        {hasTemporaryActions(adapter) && (
-          <SamplePlayback
-            key={`sample:${adapter.sessionId}`}
-            adapter={adapter}
-          />
-        )}
       </section>
     </div>
   );

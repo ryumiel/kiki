@@ -25,12 +25,10 @@ function errorCode(error: unknown) {
 
 function describe(attempt: Attempt) {
   const status = attempt.status;
-  if (status?.cleanup === "unconfirmed")
-    return "Sample cleanup is unconfirmed.";
-  if (attempt.mismatch)
-    return "Sample result did not match the selected sample and output.";
   if (status?.outcome === "failed")
     return "Sample playback failed or the selected output became unavailable.";
+  if (attempt.mismatch)
+    return "Sample result did not match the selected sample and output.";
   if (status?.outcome === "succeeded") return "Sample played.";
   if (status?.state === "retired") return "Sample cancelled.";
   if (attempt.message) return attempt.message;
@@ -373,11 +371,16 @@ function PlaybackControls({
       )}
       {notice && <p role="status">{notice}</p>}
       {attempt && (
-        <p role="status">
-          {describe(attempt)}
-          {attempt.status?.cleanup === "confirmed" && " Cleanup confirmed."}
-          {attempt.status?.cleanup === "pending" && " Cleanup pending."}
-        </p>
+        <>
+          <p role="status">
+            {describe(attempt)}
+            {attempt.status?.cleanup === "confirmed" && " Cleanup confirmed."}
+            {attempt.status?.cleanup === "pending" && " Cleanup pending."}
+          </p>
+          {attempt.status?.cleanup === "unconfirmed" && (
+            <p role="status">Sample cleanup is unconfirmed.</p>
+          )}
+        </>
       )}
       <p>
         Audio already sent to the device may remain briefly audible after

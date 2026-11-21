@@ -31,6 +31,7 @@ it("keeps native initialization out of the entire preview build graph", async ()
   expect(modules.some((id) => id.endsWith("RuntimeSettingsView.tsx"))).toBe(
     true,
   );
+  expect(modules.some((id) => id.endsWith("AircraftPttView.tsx"))).toBe(true);
   expect(
     modules.filter((id) =>
       /SettingsModule|settingsHost|\/core\/|@tauri|test-support/.test(

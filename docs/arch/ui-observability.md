@@ -54,6 +54,11 @@ hosts and a separate local preview. ResourceEditor in
 retains reads, drafts, saves, expected revisions, request generations, adapter
 identity and late-reply guards. The controller injects temporary native-action
 content; the passive view imports no transport or native-action modules.
+The shared passive AircraftPttView and Audio/PTT fields accept draft values and
+callbacks only. Discovery supplies authoritative saved names separately from
+temporary opaque selections, while ResourceEditor retains raw invalid input and
+the single complete resource save. Intended interaction and recovery behavior
+is specified in [desktop UI workflows](../specs/desktop-ui-workflows.md).
 
 Static scenarios import the view directly. Actual controller behavior is checked
 separately through the existing SettingsOperations boundary with scripted replies.

@@ -173,6 +173,7 @@ describe("isolated microphone test", () => {
     expect(
       screen.getByText(/Microphone cleanup is unconfirmed/),
     ).toBeInTheDocument();
+    expect(screen.getByText(/Stopping microphone test/)).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Start microphone test" }),
     ).toBeDisabled();
