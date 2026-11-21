@@ -610,10 +610,28 @@ mod process_tests {
     struct Owner(AtomicUsize);
     impl AdminOwner for Owner {
         fn capabilities(&self) -> Vec<String> {
-            vec!["settings_read".into()]
+            vec!["settings_read".into(), "settings_choices".into()]
         }
         fn runtime(&self) -> (Option<String>, bool) {
             (None, false)
+        }
+        fn handle_lease(
+            &self,
+            _: crate::integration_admin::Identity,
+            _: uuid::Uuid,
+            request: Request,
+        ) -> BoxFuture<'_, Result<DomainReply, AdminError>> {
+            assert_eq!(request.operation(), "settings_choices");
+            Box::pin(async {
+                Ok(DomainReply::new("settings_choices_reply", json!({
+                        "category":"audio_input", "generation":"g", "supported_kinds":[], "admission_health":"available",
+                        "entries":[
+                            {"id":"input-0", "label":"Same", "is_default":false, "availability":"available", "saved_selection":{"status":"name", "name":"Native A"}},
+                            {"id":"input-1", "label":"Same", "is_default":false, "availability":"unavailable", "saved_selection":{"status":"ambiguous"}},
+                            {"id":"input-2", "label":"Other", "is_default":true, "availability":"available"}
+                        ]
+                    }).as_object().unwrap().clone()))
+            })
         }
         fn handle(&self, _: Request) -> BoxFuture<'_, Result<DomainReply, AdminError>> {
             self.0.fetch_add(1, SeqCst);
@@ -1036,7 +1054,23 @@ mod process_tests {
         assert!(evidence.attached);
         assert_eq!(evidence.access & (0x4 | 0xf000_0000 | 0x0200_0000), 0);
         assert_eq!(evidence.flags & 0x001f_0000, 0x0011_0000);
-        client.ready_identity().await.unwrap();
+        let identity = client.ready_identity().await.unwrap();
+        let choices = client
+            .request(
+                "settings_choices",
+                json!({"category":"audio_input", "subscription_id":identity.subscription_id}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            choices["entries"][0]["saved_selection"],
+            json!({"status":"name", "name":"Native A"})
+        );
+        assert_eq!(
+            choices["entries"][1]["saved_selection"],
+            json!({"status":"ambiguous"})
+        );
+        assert!(choices["entries"][2].get("saved_selection").is_none());
         let mut observation = client.observation();
         tokio::time::timeout(
             std::time::Duration::from_secs(5),
