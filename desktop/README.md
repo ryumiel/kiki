@@ -203,6 +203,40 @@ media is ready; an unresolved local-media fault stays visible while local
 readiness is revoked. Logs do not establish first cause, complete chronology,
 acoustic timing, or physical cause; missing evidence remains unknown.
 
+### Conversation presentation preview
+
+From `desktop/`, run
+`node node_modules/vite/bin/vite.js --config preview/conversation.vite.config.ts`
+and open `http://127.0.0.1:1438/conversation.html?scenario=active`.
+The passive [ConversationView](src/components/ConversationView.tsx) and
+[ClientTranscript](src/components/ClientTranscript.tsx) use production Ionic
+components and styles. Typed scenarios cover idle, starting, active, requesting,
+transmitting, device/service/provider unavailability, paused observation,
+recovery, cleanup failure and long transcripts. Scenario selection or **Reset
+scenario** remounts only local scenario state; the preview imports no native
+observation, bootstrap, transport or settings controllers. Intent logs describe
+callbacks, never native admission or effects.
+
+The separate actual-host harness runs with
+`node node_modules/vite/bin/vite.js --config preview/conversation-host.vite.config.ts`
+at `http://127.0.0.1:1439/conversation-host.html`. It imports the production
+ClientView/observation owners against a strict test-only IPC replacement, with
+bounded Start/provider-ready/PTT/End transitions. It cannot fall through to native
+IPC. The host entry refuses to import production owners when opened through a
+preview server that lacks the mocked transport aliases. Keep this harness graph
+separate from the passive entry.
+
+Run `node node_modules/@playwright/test/cli.js test --config e2e/conversation-preview.config.ts`
+and the corresponding `e2e/conversation-host.config.ts` command for real Ionic
+checks at 800×600 and 390×700. These cover modal dismissal/reopening, focus,
+PTT intent/release, streaming replacement, long text, reading position and
+retention feedback. Existing composition/observation tests own the broader
+reservation, late-cancellation, source-replacement, cleanup and HMR evidence.
+Production builds and ordinary application URLs exclude both entries and the
+mock transport. Browser results establish rendering and intent dispatch with
+scripted replies; they do not qualify native audio/PTT cleanup, devices, live
+providers, iOS or DCS effects.
+
 ## Shared Integration settings
 
 Audio and global PTT edits share the complete Runtime settings draft and one

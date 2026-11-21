@@ -100,6 +100,26 @@ production-exclusion convention. Preview effects remain local. Actual connected
 recovery and clipboard tests supply separate ownership evidence; static host
 styling does not. See [DCS preview usage and verification](../../desktop/README.md#dcs-observation-presentation-preview).
 
+### Native conversation presentation boundary
+
+[ConversationView](../../desktop/src/components/ConversationView.tsx) renders
+accepted conversation state, the shared transcript and styles, and dispatches
+DOM intents. Its feature-local display projection is pure. The native
+[ClientView host](../../desktop/src/components/ClientView.tsx) retains admission,
+reservation identity, source fencing, cleanup and modal generations, and injects
+effectful audio/settings content. Start can precede provider readiness; PTT
+requires it. The existing document-owned observation survives module replacement;
+Connect retains its existing view-remount lifetime without a new HMR guarantee.
+Behavior remains owned by the [native voice specification](../specs/native-client-voice-session.md)
+and [application roles](../specs/application-roles-and-lifecycle.md).
+
+The [conversation preview and verification](../../desktop/README.md#conversation-presentation-preview)
+keep passive scenarios separate from an actual-host harness with mocked IPC.
+Reset disposes scenario state only. Graph and URL checks exclude preview and
+mock transport from production. Browser proof covers presentation/intent, while
+production composition and observation tests remain lifecycle migration oracles;
+neither fake state nor browser success grants native effect authority.
+
 ### Common Frontend ownership
 
 The approved [application-role decision](../adr/application-roles-and-local-administration.md)
