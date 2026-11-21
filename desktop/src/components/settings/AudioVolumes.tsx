@@ -53,7 +53,7 @@ export function AudioVolumes({
         <label key={field}>
           {labels[field]}
           <input
-            aria-label={`audio.${field}`}
+            aria-label={labels[field]}
             type="text"
             inputMode="decimal"
             value={raw[field]}

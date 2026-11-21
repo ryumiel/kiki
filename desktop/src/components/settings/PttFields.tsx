@@ -46,6 +46,7 @@ export function PttFields({
     <fieldset disabled={disabled}>
       <legend>{path}</legend>
       {slots.map((slot) => {
+        const context = path === "ptt.bindings" ? "Global" : "Aircraft";
         const binding = value[slot];
         const bytes = (text: string) => new TextEncoder().encode(text).length;
         const nameInvalid =
@@ -74,7 +75,7 @@ export function PttFields({
             <label>
               Assigned{" "}
               <input
-                aria-label={`${path}.${slot}.enabled`}
+                aria-label={`${context} ${slot} assigned`}
                 type="checkbox"
                 checked={!!binding}
                 onChange={(event) => {
@@ -97,7 +98,7 @@ export function PttFields({
                 <label>
                   Device name{" "}
                   <input
-                    aria-label={`${path}.${slot}.device_name`}
+                    aria-label={`${context} ${slot} device name`}
                     aria-invalid={nameInvalid}
                     aria-describedby={nameInvalid ? errorId("name") : undefined}
                     value={binding.device_name}
@@ -112,7 +113,7 @@ export function PttFields({
                 <label>
                   Backend identity present{" "}
                   <input
-                    aria-label={`${path}.${slot}.device_uuid.present`}
+                    aria-label={`${context} ${slot} backend identity present`}
                     type="checkbox"
                     checked={binding.device_uuid !== null}
                     onChange={(event) =>
@@ -123,7 +124,7 @@ export function PttFields({
                 <label>
                   Backend identity{" "}
                   <input
-                    aria-label={`${path}.${slot}.device_uuid`}
+                    aria-label={`${context} ${slot} backend identity`}
                     aria-invalid={uuidInvalid}
                     aria-describedby={uuidInvalid ? errorId("uuid") : undefined}
                     value={binding.device_uuid ?? ""}
@@ -141,7 +142,7 @@ export function PttFields({
                 <label>
                   Button code{" "}
                   <input
-                    aria-label={`${path}.${slot}.button_code`}
+                    aria-label={`${context} ${slot} button code`}
                     aria-invalid={buttonInvalid}
                     aria-describedby={
                       buttonInvalid ? errorId("button") : undefined
@@ -165,7 +166,7 @@ export function PttFields({
                 <label>
                   Display name{" "}
                   <input
-                    aria-label={`${path}.${slot}.display_name`}
+                    aria-label={`${context} ${slot} display name`}
                     aria-invalid={displayInvalid}
                     aria-describedby={
                       displayInvalid ? errorId("display") : undefined

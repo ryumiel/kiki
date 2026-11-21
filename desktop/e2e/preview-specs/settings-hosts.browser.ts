@@ -6,10 +6,16 @@ test("saves a mapped device and a fractional volume in one runtime update", asyn
   page,
 }) => {
   await open(page, "integration", "healthy");
+  await expect(
+    page.getByRole("checkbox", { name: "PTT enabled" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("checkbox", { name: "Global TX1 assigned" }),
+  ).toBeVisible();
   await page
-    .getByLabel("audio.input_device", { exact: true })
+    .getByLabel("Integration input device", { exact: true })
     .selectOption("choice:device-2");
-  await page.getByLabel("audio.rio_volume", { exact: true }).fill("37.5");
+  await page.getByLabel("Rio volume", { exact: true }).fill("37.5");
   await page.getByLabel("dcs.auto_detect", { exact: true }).uncheck();
   await page.getByRole("button", { name: "Save Runtime settings" }).click();
   await expect
@@ -43,15 +49,15 @@ test("validates and saves an aircraft binding through the actual host", async ({
 }) => {
   await open(page, "integration", "healthy");
   const aircraft = page.getByRole("region", { name: "Aircraft PTT bindings" });
-  await aircraft.getByLabel("bindings.TX1.enabled", { exact: true }).check();
+  await aircraft.getByLabel("Aircraft TX1 assigned", { exact: true }).check();
   const save = aircraft.getByRole("button", {
     name: "Save Aircraft PTT bindings",
   });
   await expect(save).toBeDisabled();
   await aircraft
-    .getByLabel("bindings.TX1.device_name", { exact: true })
+    .getByLabel("Aircraft TX1 device name", { exact: true })
     .fill("Stick");
-  const button = aircraft.getByLabel("bindings.TX1.button_code", {
+  const button = aircraft.getByLabel("Aircraft TX1 button code", {
     exact: true,
   });
   await button.fill("1e");
@@ -59,7 +65,7 @@ test("validates and saves an aircraft binding through the actual host", async ({
   await expect(save).toBeDisabled();
   await button.fill("4294967295");
   await aircraft
-    .getByLabel("bindings.TX1.device_uuid.present", { exact: true })
+    .getByLabel("Aircraft TX1 backend identity present", { exact: true })
     .check();
   await save.click();
   await expect
@@ -196,12 +202,12 @@ test("Integration actual tab retains independent resources, labels, keyboard and
       .getByLabel("Sample output", { exact: true })
       .locator('option[value="device-3"]'),
   ).toHaveJSProperty("disabled", true);
-  const field = page.getByLabel("audio.rio_volume", { exact: true });
+  const field = page.getByLabel("Rio volume", { exact: true });
   const inputVolume = await page
-    .getByLabel("audio.input_volume", { exact: true })
+    .getByLabel("Input volume", { exact: true })
     .boundingBox();
   const outputVolume = await page
-    .getByLabel("audio.output_volume", { exact: true })
+    .getByLabel("Output volume", { exact: true })
     .boundingBox();
   expect(
     inputVolume &&
@@ -326,20 +332,18 @@ for (const viewport of [
       page.getByRole("dialog", { name: "Conversation settings" }),
     ).toBeVisible();
     const inputVolume = await page
-      .getByLabel("audio.input_volume", { exact: true })
+      .getByLabel("Input volume", { exact: true })
       .boundingBox();
     const outputVolume = await page
-      .getByLabel("audio.output_volume", { exact: true })
+      .getByLabel("Output volume", { exact: true })
       .boundingBox();
     expect(
       inputVolume &&
         outputVolume &&
         outputVolume.y >= inputVolume.y + inputVolume.height,
     ).toBe(true);
-    await page.getByLabel("audio.rio_volume", { exact: true }).focus();
-    await expect(
-      page.getByLabel("audio.rio_volume", { exact: true }),
-    ).toBeFocused();
+    await page.getByLabel("Rio volume", { exact: true }).focus();
+    await expect(page.getByLabel("Rio volume", { exact: true })).toBeFocused();
     const content = modal.locator("ion-content");
     const overflow = await content.evaluate(async (el) => {
       const scroll = await (
@@ -394,10 +398,10 @@ test("scenario switch disposes pending work and actual Integration screenshot is
         (c.args as { action: { action: string } }).action.action === "acquire",
     ),
   ).toHaveLength(0);
-  await page.getByLabel("audio.rio_volume", { exact: true }).focus();
-  await expect(
-    page.getByLabel("audio.rio_volume", { exact: true }),
-  ).toHaveValue("100");
+  await page.getByLabel("Rio volume", { exact: true }).focus();
+  await expect(page.getByLabel("Rio volume", { exact: true })).toHaveValue(
+    "100",
+  );
   await info.attach("render-environment", {
     body: JSON.stringify({
       browser: browser.version(),

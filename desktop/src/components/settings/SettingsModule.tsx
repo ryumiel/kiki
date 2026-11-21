@@ -189,14 +189,15 @@ export function ResourceEditor({
         adapter.applicationState()
       )
         .then((results) => {
-          if (mounted.current && request === generation.current)
-            setResult(
-              results.find(
-                (r) =>
-                  sameResource(r.resource, resource) &&
-                  r.revision === next.revision,
-              ) ?? null,
+          if (mounted.current && request === generation.current) {
+            const matching = results.find(
+              (r) =>
+                sameResource(r.resource, resource) &&
+                r.revision === next.revision,
             );
+            setResult(matching ?? null);
+            if (!matching) setApplicationUnavailable(true);
+          }
         })
         .catch(() => {
           if (mounted.current && request === generation.current)

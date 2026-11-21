@@ -257,7 +257,7 @@ test.describe("Manual Monitor & Debug collapse", () => {
     await tauriPage
       .getByRole("button", { name: "Settings", exact: true })
       .click();
-    const input = tauriPage.getByLabel("audio.input_volume", { exact: true });
+    const input = tauriPage.getByLabel("Input volume", { exact: true });
     await input.fill("0.42");
     const field = await input.elementHandle();
     const toggle = tauriPage.getByRole("button", { name: "Monitor & Debug" });

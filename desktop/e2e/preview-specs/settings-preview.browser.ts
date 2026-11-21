@@ -8,9 +8,9 @@ test("shows aircraft binding edits and cleanup feedback in passive preview", asy
     page.getByText("Temporary cleanup is unconfirmed."),
   ).toBeVisible();
   await expect(page.getByText("Aircraft: F-14")).toBeVisible();
-  await page.getByLabel("bindings.TX1.enabled", { exact: true }).check();
+  await page.getByLabel("Aircraft TX1 assigned", { exact: true }).check();
   await expect(
-    page.getByLabel("bindings.TX1.device_name", { exact: true }),
+    page.getByLabel("Aircraft TX1 device name", { exact: true }),
   ).toBeVisible();
 });
 
@@ -60,9 +60,9 @@ test("opens every visual state directly without native or network fallthrough", 
         page.getByText("Defaults — no saved configuration exists yet."),
       ).toBeVisible();
     if (scenario === "edited")
-      await expect(
-        page.getByLabel("audio.rio_volume", { exact: true }),
-      ).toHaveValue("40");
+      await expect(page.getByLabel("Rio volume", { exact: true })).toHaveValue(
+        "40",
+      );
     if (scenario === "stale-rejection")
       await expect(page.getByRole("alert")).toHaveText("stale_revision");
     if (scenario === "unknown-save")
@@ -92,7 +92,7 @@ test("edits shared fields, resets scenario state and renders both host styles", 
   page,
 }) => {
   await page.goto("/?scenario=ready");
-  const volume = page.getByLabel("audio.rio_volume", { exact: true });
+  const volume = page.getByLabel("Rio volume", { exact: true });
   await volume.fill("30");
   await page.getByRole("button", { name: "Save Runtime settings" }).click();
   await expect(page.getByRole("status")).toContainText("Saved.");

@@ -187,7 +187,6 @@ export function RuntimeSettingsView({
             <label>
               PTT enabled{" "}
               <input
-                aria-label="ptt.enabled"
                 type="checkbox"
                 checked={draft.ptt.enabled}
                 onChange={(event) =>

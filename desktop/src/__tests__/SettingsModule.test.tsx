@@ -175,7 +175,7 @@ it("saves the discovered authoritative name rather than the opaque ID or label",
     ],
   }));
   render(<FrontendSettingsHost adapter={f.adapter} />);
-  const input = await screen.findByLabelText("audio.input_device");
+  const input = await screen.findByLabelText("Integration input device");
   await waitFor(() =>
     expect(
       within(input).getByRole("option", { name: /Headset label/ }),
@@ -215,7 +215,7 @@ it("retains an unavailable saved name and disables ambiguous or unmapped choices
     ],
   }));
   render(<FrontendSettingsHost adapter={f.adapter} />);
-  const input = await screen.findByLabelText("audio.input_device");
+  const input = await screen.findByLabelText("Integration input device");
   expect(input).toHaveValue("retained");
   expect(
     await within(input).findByRole("option", { name: /Duplicate/ }),
@@ -247,13 +247,118 @@ it("distinguishes duplicate labels using their separate mapped names", async () 
     })),
   }));
   render(<FrontendSettingsHost adapter={f.adapter} />);
-  const input = await screen.findByLabelText("audio.input_device");
+  const input = await screen.findByLabelText("Integration input device");
   expect(
     await within(input).findByRole("option", { name: "Same label (1 of 2)" }),
   ).toBeVisible();
   expect(
     within(input).getByRole("option", { name: "Same label (2 of 2)" }),
   ).toBeVisible();
+  fireEvent.change(input, { target: { value: "choice:id-A" } });
+  fireEvent.click(screen.getByText("Save Runtime settings"));
+  await waitFor(() => expect(f.current().audio.input_device).toBe("A"));
+  fireEvent.change(input, { target: { value: "choice:id-B" } });
+  fireEvent.click(screen.getByText("Save Runtime settings"));
+  await waitFor(() => expect(f.current().audio.input_device).toBe("B"));
+  const updates = vi
+    .mocked(f.adapter.update)
+    .mock.calls.map(([update]) => update);
+  expect(updates.map((update) => update.expected_revision)).toEqual(["1", "2"]);
+  expect(
+    updates.map(
+      (update) =>
+        update.document.kind === "runtime_settings" &&
+        update.document.value.audio.input_device,
+    ),
+  ).toEqual(["A", "B"]);
+});
+
+function retainedSelectionCallback(input: HTMLElement) {
+  const property = Object.keys(input).find((key) =>
+    key.startsWith("__reactProps$"),
+  );
+  if (!property) throw new Error("React selection callback unavailable");
+  return (
+    input as unknown as Record<
+      string,
+      { onChange: (event: { target: { value: string } }) => void }
+    >
+  )[property].onChange;
+}
+
+it.each([
+  "refresh",
+  "adapter replacement",
+])("rejects an obsolete option callback after %s", async (transition) => {
+  const first = fixture();
+  const next = fixture();
+  const choices: NonNullable<SettingsOperations["audioChoices"]> = async (
+    category,
+  ) => ({
+    category,
+    generation: "first",
+    supported_kinds: [],
+    admission_health: "available",
+    entries: [
+      {
+        id: "opaque-old",
+        label: "Old label",
+        is_default: false,
+        availability: "available",
+        saved_selection: { status: "name", name: "Old native name" },
+      },
+    ],
+  });
+  first.adapter.audioChoices = vi.fn(choices);
+  next.adapter.audioChoices = vi.fn<
+    NonNullable<SettingsOperations["audioChoices"]>
+  >(async (category) => ({
+    category,
+    generation: "next",
+    supported_kinds: [],
+    admission_health: "available",
+    entries: [],
+  }));
+  const resource = { resource: "runtime_settings" } as const;
+  const view = render(
+    <ResourceEditor
+      adapter={first.adapter}
+      title="Runtime settings"
+      resource={resource}
+    />,
+  );
+  const input = await screen.findByLabelText("Integration input device");
+  await within(input).findByRole("option", { name: "Old label" });
+  const obsolete = retainedSelectionCallback(input);
+  if (transition === "refresh") {
+    first.adapter.audioChoices = vi.fn(next.adapter.audioChoices);
+    fireEvent.click(screen.getByText("Refresh saved devices"));
+    await waitFor(() =>
+      expect(
+        within(input).queryByRole("option", { name: "Old label" }),
+      ).toBeNull(),
+    );
+  } else {
+    view.rerender(
+      <ResourceEditor
+        adapter={next.adapter}
+        title="Runtime settings"
+        resource={resource}
+      />,
+    );
+    await waitFor(() =>
+      expect(screen.getByLabelText("Integration input device")).toHaveValue(
+        "default",
+      ),
+    );
+  }
+  act(() => obsolete({ target: { value: "choice:opaque-old" } }));
+  fireEvent.click(screen.getByText("Save Runtime settings"));
+  const active = transition === "refresh" ? first : next;
+  await waitFor(() => expect(active.adapter.update).toHaveBeenCalledTimes(1));
+  expect(active.current().audio.input_device).toBeNull();
+  if (transition !== "refresh")
+    expect(first.adapter.update).not.toHaveBeenCalled();
 });
 
 it("ignores an older device inventory after refresh without changing the draft", async () => {
@@ -295,7 +400,7 @@ it("ignores an older device inventory after refresh without changing the draft",
       resource={{ resource: "runtime_settings" }}
     />,
   );
-  const input = await screen.findByLabelText("audio.input_device");
+  const input = await screen.findByLabelText("Integration input device");
   fireEvent.click(screen.getByText("Refresh saved devices"));
   await within(input).findByRole("option", { name: "new" });
   await act(async () => resolveOld(choice("audio_input", "old")));
@@ -310,7 +415,9 @@ it("blocks saving a manually assigned incomplete aircraft slot", async () => {
   const aircraft = screen.getByRole("region", {
     name: "Aircraft PTT bindings",
   });
-  const assign = await within(aircraft).findByLabelText("bindings.TX1.enabled");
+  const assign = await within(aircraft).findByLabelText(
+    "Aircraft TX1 assigned",
+  );
   fireEvent.click(assign);
   expect(
     within(aircraft).getByText("Save Aircraft PTT bindings"),
@@ -328,7 +435,7 @@ it("preserves an explicitly empty backend identity", async () => {
   };
   render(<FrontendSettingsHost adapter={f.adapter} />);
   fireEvent.change(
-    await screen.findByLabelText("ptt.bindings.TX1.device_uuid"),
+    await screen.findByLabelText("Global TX1 backend identity"),
     { target: { value: "" } },
   );
   fireEvent.click(screen.getByText("Save Runtime settings"));
@@ -345,7 +452,7 @@ it("retains incomplete button text and blocks the previous typed binding", async
     display_name: "",
   };
   render(<FrontendSettingsHost adapter={f.adapter} />);
-  const button = await screen.findByLabelText("ptt.bindings.TX1.button_code");
+  const button = await screen.findByLabelText("Global TX1 button code");
   fireEvent.change(button, { target: { value: "1e" } });
   expect(button).toHaveValue("1e");
   expect(button).toHaveAttribute("aria-invalid", "true");
@@ -414,7 +521,7 @@ it("retires a captured candidate when the aircraft draft changes", async () => {
   expect(
     await screen.findByRole("button", { name: "Accept binding" }),
   ).toBeEnabled();
-  fireEvent.click(screen.getByLabelText("bindings.TX1.enabled"));
+  fireEvent.click(screen.getByLabelText("Aircraft TX1 assigned"));
   expect(screen.queryByRole("button", { name: "Accept binding" })).toBeNull();
   expect(f.adapter.update).not.toHaveBeenCalled();
 });
@@ -447,7 +554,7 @@ it("retires a captured candidate on invalid raw aircraft input", async () => {
   expect(
     await screen.findByRole("button", { name: "Accept binding" }),
   ).toBeEnabled();
-  fireEvent.change(screen.getByLabelText("bindings.TX1.button_code"), {
+  fireEvent.change(screen.getByLabelText("Aircraft TX1 button code"), {
     target: { value: "1e" },
   });
   expect(screen.queryByRole("button", { name: "Accept binding" })).toBeNull();
@@ -933,16 +1040,14 @@ describe("shared settings hosts", () => {
     );
     render(<Host adapter={f.adapter} />);
     await waitFor(() =>
-      expect(
-        screen.getByLabelText("ptt.bindings.TX1.display_name"),
-      ).toBeTruthy(),
+      expect(screen.getByLabelText("Global TX1 display name")).toBeTruthy(),
     );
-    for (const path of ["ptt.bindings.TX1.display_name"])
+    for (const path of ["Global TX1 display name"])
       fireEvent.change(screen.getByLabelText(path), { target: { value: "" } });
     fireEvent.click(
-      screen.getByLabelText("ptt.bindings.TX1.device_uuid.present"),
+      screen.getByLabelText("Global TX1 backend identity present"),
     );
-    fireEvent.change(screen.getByLabelText("audio.input_device"), {
+    fireEvent.change(screen.getByLabelText("Integration input device"), {
       target: { value: "default" },
     });
     fireEvent.click(screen.getByText("Save Runtime settings"));
@@ -955,9 +1060,11 @@ describe("shared settings hosts", () => {
     await waitFor(() =>
       expect(screen.getByText(/Saved\. restart required/)).toBeTruthy(),
     );
-    for (const path of ["bindings.TX1.display_name"])
+    for (const path of ["Aircraft TX1 display name"])
       fireEvent.change(screen.getByLabelText(path), { target: { value: "" } });
-    fireEvent.click(screen.getByLabelText("bindings.TX1.device_uuid.present"));
+    fireEvent.click(
+      screen.getByLabelText("Aircraft TX1 backend identity present"),
+    );
     fireEvent.click(screen.getByText("Save Aircraft PTT bindings"));
     await waitFor(() => expect(f.adapter.update).toHaveBeenCalledTimes(2));
     const aircraft = vi.mocked(f.adapter.update).mock.calls[1][0].document;
@@ -998,16 +1105,16 @@ describe("shared settings hosts", () => {
     const f = fixture();
     render(<Host adapter={f.adapter} />);
     await waitFor(() =>
-      expect(screen.getByLabelText("audio.rio_volume")).toBeTruthy(),
+      expect(screen.getByLabelText("Rio volume")).toBeTruthy(),
     );
-    fireEvent.click(screen.getByLabelText("ptt.bindings.TX1.enabled"));
-    fireEvent.change(screen.getByLabelText("ptt.bindings.TX1.device_name"), {
+    fireEvent.click(screen.getByLabelText("Global TX1 assigned"));
+    fireEvent.change(screen.getByLabelText("Global TX1 device name"), {
       target: { value: "HOTAS" },
     });
     for (const [path, replacement] of [
-      ["audio.rio_volume", "60"],
+      ["Rio volume", "60"],
       ["vr.style_overrides.opacity", "0.5"],
-      ["ptt.bindings.TX1.button_code", "3"],
+      ["Global TX1 button code", "3"],
     ]) {
       fireEvent.change(screen.getByLabelText(path), { target: { value: "" } });
       expect(screen.getByLabelText(path).getAttribute("type")).toBe(
@@ -1082,7 +1189,7 @@ describe("shared settings hosts", () => {
       expect(await runtime.findByText(detailFailure)).toBeTruthy();
     } else {
       await runtime.findByLabelText("dcs.auto_detect");
-      expect(runtime.queryByText(detailFailure)).toBeNull();
+      expect(await runtime.findByText(detailFailure)).toBeVisible();
     }
 
     fireEvent.click(runtime.getByLabelText("dcs.auto_detect"));
@@ -1186,23 +1293,23 @@ describe("shared settings hosts", () => {
     const f = fixture();
     render(<FrontendSettingsHost adapter={f.adapter} />);
     await waitFor(() =>
-      expect(screen.getByLabelText("audio.rio_volume")).toBeTruthy(),
+      expect(screen.getByLabelText("Rio volume")).toBeTruthy(),
     );
-    fireEvent.change(screen.getByLabelText("audio.rio_volume"), {
+    fireEvent.change(screen.getByLabelText("Rio volume"), {
       target: { value: "200" },
     });
     expect(screen.getByText("Save Runtime settings")).toBeDisabled();
     expect(f.current().audio.rio_volume).toBe(1);
     expect(
-      (screen.getByLabelText("audio.rio_volume") as HTMLInputElement).value,
+      (screen.getByLabelText("Rio volume") as HTMLInputElement).value,
     ).toBe("200");
-    fireEvent.change(screen.getByLabelText("audio.rio_volume"), {
+    fireEvent.change(screen.getByLabelText("Rio volume"), {
       target: { value: "70" },
     });
     fireEvent.click(screen.getByText("Save Runtime settings"));
     expect(await screen.findByText("Saved. restart required")).toBeTruthy();
     f.adapter.update = vi.fn().mockRejectedValue(new Error("disconnected"));
-    fireEvent.change(screen.getByLabelText("audio.rio_volume"), {
+    fireEvent.change(screen.getByLabelText("Rio volume"), {
       target: { value: "80" },
     });
     fireEvent.click(screen.getByText("Save Runtime settings"));
@@ -1211,7 +1318,7 @@ describe("shared settings hosts", () => {
     );
     expect(screen.queryByText("Saved. restart required")).toBeNull();
     expect(
-      (screen.getByLabelText("audio.rio_volume") as HTMLInputElement).value,
+      (screen.getByLabelText("Rio volume") as HTMLInputElement).value,
     ).toBe("80");
     expect(vi.mocked(f.adapter.update)).toHaveBeenCalledTimes(1);
   });

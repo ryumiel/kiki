@@ -15,6 +15,10 @@ export function AudioDeviceSelect({
   onChange: (value: string | null) => void;
   isCurrent?: () => boolean;
 }) {
+  const displayLabel =
+    label === "audio.input_device"
+      ? "Integration input device"
+      : "Integration output device";
   const mapped = entries.filter(
     (entry) =>
       entry.saved_selection?.status === "name" &&
@@ -32,11 +36,9 @@ export function AudioDeviceSelect({
   const seen = new Map<string, number>();
   return (
     <label className="settings-device-field">
-      {label === "audio.input_device"
-        ? "Integration input device"
-        : "Integration output device"}
+      {displayLabel}
       <select
-        aria-label={label}
+        aria-label={displayLabel}
         value={selected}
         disabled={disabled}
         onChange={(event) => {
