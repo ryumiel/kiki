@@ -6,9 +6,10 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LaunchReadinessView } from "../components/views/LaunchReadinessView";
 import type { ConnectivityChangedPayload } from "../contracts/ConnectivityChangedPayload";
+import * as audioApi from "../core/audioApi";
 import type { UnifiedState } from "../core/coreApi";
 import type { PttState } from "../core/pttApi";
 import { useConnectionStore } from "../stores/connectionStore";
@@ -18,6 +19,7 @@ import type { AudioHealthPayload } from "../stores/types";
 import { useUiStore } from "../stores/uiStore";
 
 const openSettings = vi.hoisted(() => vi.fn());
+const settingsAction = vi.hoisted(() => vi.fn());
 
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({
@@ -29,11 +31,12 @@ vi.mock("@tauri-apps/api/window", () => ({
 
 vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tauri-apps/api/core")>()),
-  invoke: async (command: string) => {
+  invoke: async (command: string, args: unknown) => {
     if (command === "get_settings_presentation_visibility")
       return { visible: true, revision: 0 };
     if (command === "open_settings_session") return openSettings();
     if (command === "retire_settings_view") return;
+    if (command === "settings_action") return settingsAction(args);
     throw new Error("Unavailable in the Launch Readiness fixture");
   },
 }));
@@ -207,9 +210,15 @@ function setup(
 beforeEach(() => {
   cleanup();
   vi.clearAllMocks();
+  useUiStore.setState(useUiStore.getInitialState());
   useConnectionStore.getState().reset();
   useConnectivityStore.getState().reset();
   useFlightStore.getState().reset();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
 });
 
 describe("LaunchReadinessView — rendering", () => {
@@ -343,23 +352,44 @@ describe("LaunchReadinessView — click handlers (deep-link)", () => {
 });
 
 describe("LaunchReadinessView — mic test button", () => {
-  it("renders Test Mic button", () => {
-    setup(makeState(), makeAudioHealth());
-    render(<LaunchReadinessView />);
-    expect(screen.getByText("Test Mic")).toBeDefined();
-  });
-
-  it("shows recording indicator when mic test active", async () => {
-    setup(makeState(), makeAudioHealth());
-    render(<LaunchReadinessView />);
-    const btn = screen.getByText("Test Mic");
-    fireEvent.click(btn);
-    expect(screen.getByText(/Recording/)).toBeDefined();
+  it.each([
+    false,
+    true,
+    null,
+  ])("only navigates with capture running=%s, including after unmount and replacement", async (running) => {
+    vi.useFakeTimers();
+    setup(
+      makeState(),
+      running === null ? null : makeAudioHealth({ is_running: running }),
+    );
+    const view = render(<LaunchReadinessView />);
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Open microphone test in Settings",
+      }),
+    );
+    expect(useUiStore.getState().activeTab).toBe("settings");
+    expect(useUiStore.getState().settingsScrollTarget).toBe("microphone-test");
+    expect(screen.getByText(/Select an input and choose Start/)).toBeDefined();
+    view.unmount();
+    useFlightStore.setState({
+      audioHealth: makeAudioHealth({
+        is_running: true,
+        device_name: "Subsequent flight owner",
+      }),
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(4000));
+    expect(audioApi.startAudioCapture).not.toHaveBeenCalled();
+    expect(audioApi.stopAudioCapture).not.toHaveBeenCalled();
+    expect(useFlightStore.getState().audioHealth?.is_running).toBe(true);
   });
 });
 
 describe("SettingsView — scroll-to behavior", () => {
-  it("scrolls to settings section when settingsScrollTarget is set", async () => {
+  it.each([
+    "audio",
+    "microphone-test",
+  ])("waits for the runtime Settings session before scrolling to %s without acquisition", async (target) => {
     let ready!: (session: unknown) => void;
     openSettings.mockImplementation(
       () =>
@@ -374,20 +404,20 @@ describe("SettingsView — scroll-to behavior", () => {
     try {
       const { SettingsView } = await import("../components/views/SettingsView");
       useUiStore.setState({
-        settingsScrollTarget: "audio",
+        settingsScrollTarget: target,
         setSettingsScrollTarget:
           useUiStore.getInitialState().setSettingsScrollTarget,
       });
       render(<SettingsView active onRioRestart={async () => {}} />);
 
       await waitFor(() => expect(openSettings).toHaveBeenCalled());
-      expect(useUiStore.getState().settingsScrollTarget).toBe("audio");
+      expect(useUiStore.getState().settingsScrollTarget).toBe(target);
       expect(mockEl.scrollIntoView).not.toHaveBeenCalled();
 
       await act(async () =>
         ready({ session_id: "direct", temporary: "unsupported" }),
       );
-      expect(getSpy).toHaveBeenCalledWith("settings-audio");
+      expect(getSpy).toHaveBeenCalledWith(`settings-${target}`);
       expect(mockEl.scrollIntoView).toHaveBeenCalledOnce();
       expect(useUiStore.getState().settingsScrollTarget).toBeNull();
     } finally {
@@ -396,5 +426,15 @@ describe("SettingsView — scroll-to behavior", () => {
     expect(document.getElementById("settings-audio")).not.toBeNull();
     expect(document.getElementById("settings-ptt")).not.toBeNull();
     expect(document.getElementById("settings-rio")).not.toBeNull();
+    expect(
+      document.getElementById("settings-microphone-test")?.textContent,
+    ).toContain("Temporary settings actions");
+    expect(
+      settingsAction.mock.calls.some(
+        ([args]) => args.action.action === "acquire",
+      ),
+    ).toBe(false);
+    expect(audioApi.startAudioCapture).not.toHaveBeenCalled();
+    expect(audioApi.stopAudioCapture).not.toHaveBeenCalled();
   });
 });

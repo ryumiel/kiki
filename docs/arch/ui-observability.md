@@ -37,6 +37,11 @@ the scoped settings adapter. Administration carries scalar measurements only;
 the [temporary-resource protocol](../ipc/integration-admin.md#temporary-resources-and-lifecycle)
 owns measurement bounds and retirement.
 
+Launch Readiness's microphone entry only navigates to the scoped Settings action;
+it issues no ordinary capture start/stop commands. Starting the test requires an
+explicit input selection and Start in Settings. Readiness audio health continues
+to describe ordinary flight capture, independently of the private test levels.
+
 ## State Ownership Model
 
 ### Runtime settings presentation boundary
