@@ -203,3 +203,15 @@ describe("CallabilityView", () => {
     expect(screen.getByText(/Connect to DCS/i)).toBeDefined();
   });
 });
+
+it("renders projected entries without starting legacy polling", async () => {
+  cleanup();
+  vi.clearAllMocks();
+  render(
+    <CallabilityView projection={[makeEntry({ id: "PROJECTED.ONLY" })]} />,
+  );
+  expect(screen.getByText("PROJECTED.ONLY")).toBeTruthy();
+  expect(mockListCapabilities).not.toHaveBeenCalled();
+  expect(mockListRecipientClasses).not.toHaveBeenCalled();
+  cleanup();
+});
