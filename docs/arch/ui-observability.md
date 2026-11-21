@@ -58,6 +58,24 @@ Production graphs and ordinary URLs exclude the preview and its fake transport.
 See [preview usage and verification](../../desktop/README.md#runtime-settings-presentation-preview)
 for the entry, reset convention, isolation checks and evidence limits.
 
+### DCS observation presentation boundary
+
+The connected [DcsObservationView](../../desktop/src/components/DcsObservationView.tsx)
+retains observation activation, explicit retry and clipboard effects. Its passive
+[DcsObservationScreen](../../desktop/src/components/DcsObservationScreen.tsx)
+consumes accepted typed projections/history and emits retry and filtered-copy
+intents. Tabs, search and categories stay local. Source, mission, subscription
+fences and document attachment lifetime remain with the existing observation
+owner across navigation and remount.
+
+Status and diagnostics import separate passive radio and callability renderers.
+The legacy flight-store and capability-polling wrappers reuse those renderers,
+so the passive graph cannot initialize their connected paths. Typed DCS preview
+scenarios share the settings preview's separate entry, reset/remount and
+production-exclusion convention. Preview effects remain local. Actual connected
+recovery and clipboard tests supply separate ownership evidence; static host
+styling does not. See [DCS preview usage and verification](../../desktop/README.md#dcs-observation-presentation-preview).
+
 ### Common Frontend ownership
 
 The approved [application-role decision](../adr/application-roles-and-local-administration.md)
