@@ -250,6 +250,22 @@ body {
   padding-bottom: var(--spacing-sm);
 }
 
+/* Shared settings must shrink inside the desktop content column and modal. */
+.settings-module fieldset {
+  min-inline-size: 0;
+}
+
+.settings-module label {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+
+.settings-module input,
+.settings-module select {
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
 .status-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
