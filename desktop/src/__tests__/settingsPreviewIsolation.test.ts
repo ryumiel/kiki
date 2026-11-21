@@ -92,6 +92,9 @@ it("refuses preview/fake source paths on normal development URLs", async () => {
       "preview/index.html",
       "preview/main.tsx",
       "preview/scenarios.ts",
+      "preview/hosts.html",
+      "preview/hosts.tsx",
+      "preview/hostsTransport.ts",
       "test-support/runtimeSettingsFake.ts",
       `@fs/${normalize(desktop)}/preview/main.tsx`,
       "%70review/main.tsx",
@@ -103,3 +106,39 @@ it("refuses preview/fake source paths on normal development URLs", async () => {
     await server.close();
   }
 }, 30000);
+
+it("builds actual hosts in a separate graph with real App, Ionic and explicit scripted native substitutes", async () => {
+  const modules: string[] = [];
+  await build({
+    configFile: fileURLToPath(
+      new URL("../../preview/hosts.vite.config.ts", import.meta.url),
+    ),
+    logLevel: "silent",
+    plugins: [
+      {
+        name: "inspect-actual-host-graph",
+        generateBundle() {
+          modules.push(...this.getModuleIds());
+        },
+      },
+    ],
+  });
+  for (const name of [
+    "/src/App.tsx",
+    "/src/components/ClientView.tsx",
+    "/src/core/useSettingsSession.ts",
+    "/src/core/settingsHost.ts",
+    "/test-support/runtimeSettingsFake.ts",
+  ]) {
+    expect(
+      modules.some((id) => normalize(id).endsWith(name)),
+      name,
+    ).toBe(true);
+  }
+  expect(modules.some((id) => normalize(id).includes("@ionic/react"))).toBe(
+    true,
+  );
+  expect(
+    modules.some((id) => normalize(id).endsWith("/preview/main.tsx")),
+  ).toBe(false);
+}, 60000);
