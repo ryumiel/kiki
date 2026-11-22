@@ -36,14 +36,39 @@ below. The native-media variant is an internal provider test double, not a nativ
 or live OpenAI integration.
 
 `RIO_CLOUD_SOURCE=native_client RIO_PROVIDER=openai` explicitly selects the direct WebSocket adapter. Set an absolute
-`RIO_CODEX_AUTH_PATH` to a private source covered by the recipe below. Selection alone
-does not read credentials; Start reads the source once for a new operation. The current
-reader verifies ownership, modes, ancestors, opened-file identity and ACLs on macOS;
-it fails closed on hosts without those checks. Grok remains the default.
+`RIO_CODEX_AUTH_PATH` to a private source covered by the recipe below. Start
+reads the source once for a new native operation.
 
 Core endpoints default to command WS `7200` and state HTTP/SSE `7201`, configurable with
 `CORE_WS_URL` and `CORE_HTTP_URL`. Legacy service composition exposes PCM input on `8080`;
 the simulation CLI exposes no media endpoint.
+
+### Windows Integration with OpenAI
+
+Use the same Integration microphone, PTT binding, radio context and playback
+device as for Grok. Start Rio under the Windows account that owns the authorized
+Codex credential, using its existing Integration launch configuration. For
+example, set these values in the PowerShell session launching Rio:
+
+```powershell
+$env:RIO_CONVERSATION_MODE = 'dcs'
+$env:RIO_CLOUD_SOURCE = 'legacy'
+$env:RIO_PROVIDER = 'openai'
+$env:RIO_CODEX_AUTH_PATH = 'C:\absolute\private\auth.json'
+npm --prefix rio run dev
+```
+
+Wait for provider readiness before pressing PTT. OpenAI uses the existing
+Integration admission and audio route. For provider changes, restart Rio. To
+return to the default, clear `RIO_PROVIDER` or set it to `grok` and restart.
+During an interruption with unknown playback, Rio discards the interrupted turn
+and starts a fresh OpenAI session. When readiness returns, press PTT again.
+
+For a matched Windows check, record the build, ingress, binding, radio context,
+output device and selected provider for both runs. Confirm capture, release,
+transcript presence and audible reply. Include the OpenAI partial interruption
+and recovery observed on that build. Keep credential contents and captured
+speech out of the record.
 
 ## TCP client transport
 
@@ -576,16 +601,17 @@ installer, automatic supervisor or new port allocation is required.
 ### Personal-route credential recipe
 
 For v1, configure an absolute `RIO_CODEX_AUTH_PATH` to the authorized
-Codex-managed source. Rio reads it only when admitting a new operation; repeated
-Start while active reuses the operation. Do not search other stores or switch
-billing routes. Codex remains the sign-in/refresh owner.
+Codex-managed source. Rio reads it when opening the Integration provider session
+or admitting a native operation. Repeated native Start while active reuses the
+operation. Codex remains the sign-in and refresh owner.
 
 The adapter must reject unsafe credential sources and prevent other local users
 from substituting the file or an ancestor, including through symlinks or ACLs.
 Read only a bounded, private regular file; validation and use must refer to the
-same opened resource. Choose the filesystem operations and test races in the
-adapter implementation. Root and malicious same-user processes are outside this
-boundary. Extract only `tokens.access_token`; never use, log or persist refresh
+same opened resource. On Windows use a private regular file on local NTFS owned
+by the account running Rio. Reparse points, unsafe ancestor or file grants, and
+inaccessible paths fail credential setup. The macOS reader checks mode,
+ownership and ACLs. Extract only `tokens.access_token`; never use, log or persist refresh
 tokens, copy the store or send provider credentials to desktop or Core.
 
 The selected implementation recipe, supported by the pinned

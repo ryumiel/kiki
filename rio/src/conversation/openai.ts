@@ -40,6 +40,7 @@ const MAX_BUFFER = 2 * 1024 * 1024;
 const MAX_SAMPLES = 1_440_000;
 const FRAME_SAMPLES = 480;
 const MAX_TOOL_CALLS = 64;
+const INTEGRATION_TRANSCRIPTION = "gpt-4o-mini-transcribe";
 const failure = () => new Error("OPENAI_SETUP_FAILED");
 const safeId = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0 && value.length <= 128;
@@ -50,7 +51,7 @@ const secret = (value: unknown): value is string =>
   /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(value);
 const record = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value);
-const fixedConfig = (config: ProviderSessionConfig) => ({
+const fixedConfig = (config: ProviderSessionConfig, integration = false) => ({
   type: "realtime",
   model: MODEL,
   instructions: config.instructions,
@@ -62,7 +63,7 @@ const fixedConfig = (config: ProviderSessionConfig) => ({
   audio: {
     input: {
       format: { type: "audio/pcm", rate: 24000 },
-      transcription: null,
+      transcription: integration ? { model: INTEGRATION_TRANSCRIPTION } : null,
       turn_detection: null,
     },
     output: { format: { type: "audio/pcm", rate: 24000 }, voice: "marin" },
@@ -102,6 +103,10 @@ function effectiveMatches(
     outputFormat.type === "audio/pcm" &&
     outputFormat.rate === 24000 &&
     input.turn_detection === null &&
+    (!expected.audio.input.transcription ||
+      (record(input.transcription) &&
+        input.transcription.model ===
+          expected.audio.input.transcription.model)) &&
     output.voice === "marin"
   );
 }
@@ -185,6 +190,8 @@ type Connection = {
   pending: Map<string, Pending>;
   output: Output | null;
   responseId: string | null;
+  responseRequested?: boolean;
+  committedInput?: string;
   transcriptText: string;
   retirement: RetirementState;
   retirementTimer: ReturnType<typeof setTimeout> | null;
@@ -384,6 +391,7 @@ export class OpenAIProvider
   constructor(
     private readonly authPath: string,
     private readonly fixture: OpenAITransportFixture = {},
+    private readonly route: "native" | "integration" = "native",
   ) {}
 
   configure(config: ProviderSessionConfig): void {
@@ -482,7 +490,10 @@ export class OpenAIProvider
             try {
               this.send(conn, {
                 type: "session.update",
-                session: fixedConfig(this.config!),
+                session: fixedConfig(
+                  this.config!,
+                  this.route === "integration",
+                ),
               });
             } catch {
               this.fail(conn);
@@ -505,8 +516,17 @@ export class OpenAIProvider
             reject: () => reject(failure()),
             timer: conn.deadline!,
           });
-        } catch {
-          this.fail(conn);
+        } catch (error) {
+          this.fail(
+            conn,
+            this.route === "integration" &&
+              error instanceof Error &&
+              error.message === "OPENAI_SOURCE_UNSAFE"
+              ? new Error(
+                  "OpenAI credential unavailable. Set RIO_CODEX_AUTH_PATH to the private Codex credential owned by the Rio account and restart Rio.",
+                )
+              : undefined,
+          );
         }
       })();
     });
@@ -654,7 +674,10 @@ export class OpenAIProvider
         }
         if (
           conn.ready ||
-          !effectiveMatches(event.session, fixedConfig(this.config!))
+          !effectiveMatches(
+            event.session,
+            fixedConfig(this.config!, this.route === "integration"),
+          )
         )
           throw failure();
         this.ack(conn, "setup");
@@ -869,6 +892,14 @@ export class OpenAIProvider
       this.ack(conn, "clear");
       return;
     }
+    if (
+      type === "input_audio_buffer.committed" &&
+      this.route === "integration"
+    ) {
+      if (!safeId(event.item_id)) throw failure();
+      conn.committedInput = event.item_id;
+      return;
+    }
     if (type === "response.created") {
       if (retiring(conn.retirement)) throw failure();
       const response = event.response;
@@ -879,6 +910,7 @@ export class OpenAIProvider
       )
         throw failure();
       conn.responseId = response.id;
+      conn.responseRequested = false;
       conn.transcriptText = "";
       this.progress(conn, {
         type: "start",
@@ -1146,7 +1178,12 @@ export class OpenAIProvider
       return;
     }
     if (type === "conversation.item.input_audio_transcription.completed") {
-      if (typeof event.transcript === "string")
+      if (
+        typeof event.transcript === "string" &&
+        (this.route !== "integration" ||
+          (conn.committedInput !== undefined &&
+            event.item_id === conn.committedInput))
+      )
         this.nativeTranscript({
           operationId: conn.bound!,
           responseId: null,
@@ -1338,10 +1375,12 @@ export class OpenAIProvider
       }
       conn.toolOutputs = [];
       conn.toolOutputBytes = 0;
-      if (conn.continuationEarned)
+      if (conn.continuationEarned) {
+        if (this.route === "integration") conn.responseRequested = true;
         this.send(conn, {
           type: "response.create",
         });
+      }
       conn.responseId = null;
     } catch {
       this.fail(conn);
@@ -1385,7 +1424,7 @@ export class OpenAIProvider
       /* Observability never changes transport or cancellation. */
     }
   }
-  private fail(conn: Connection): void {
+  private fail(conn: Connection, setupError = failure()): void {
     if (this.textRequest?.connection === conn) {
       const pending = this.textRequest;
       this.textRequest = null;
@@ -1413,7 +1452,7 @@ export class OpenAIProvider
       type: "close",
       attachment: conn.retirement.attachment,
     });
-    conn.setupReject?.(failure());
+    conn.setupReject?.(setupError);
     conn.setupReject = null;
     if (this.active === conn) {
       this.active = null;
@@ -1431,7 +1470,7 @@ export class OpenAIProvider
     };
   }
   getIsResponding() {
-    return !!this.active?.responseId;
+    return !!(this.active?.responseId || this.active?.responseRequested);
   }
   bindNativeOperation(operationId: string): void {
     const conn = this.active;
@@ -1485,7 +1524,7 @@ export class OpenAIProvider
     }
     const instructions = `${this.config?.instructions ?? ""}\n\n${text}\nEarlier discussion is historical; current facts come only from this baseline.`;
     const session = {
-      ...fixedConfig(this.config!),
+      ...fixedConfig(this.config!, this.route === "integration"),
       instructions,
       ...(context.readOnlyTools
         ? {
@@ -1559,6 +1598,10 @@ export class OpenAIProvider
     if (!conn?.ready || !conn.bound || conn.awaitingClear) throw failure();
     if (!conn.staged) return;
     conn.staged = 0;
+    if (this.route === "integration") {
+      conn.committedInput = undefined;
+      conn.responseRequested = true;
+    }
     this.send(conn, { type: "input_audio_buffer.commit" });
     this.send(conn, {
       type: "response.create",
@@ -1587,7 +1630,13 @@ export class OpenAIProvider
       !conn.ready ||
       !conn.bound ||
       !safeId(responseId) ||
-      conn.responseId !== responseId
+      (conn.responseId !== responseId &&
+        !(
+          this.route === "integration" &&
+          !conn.responseId &&
+          !conn.responseRequested &&
+          conn.retirement.target?.response === responseId
+        ))
     )
       throw failure();
     if (retiring(conn.retirement)) {

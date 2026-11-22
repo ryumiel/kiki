@@ -3,6 +3,7 @@ import { constants, type Stats } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 import { dirname, isAbsolute, parse, resolve } from "node:path";
 import { promisify } from "node:util";
+import { readWindowsAccessToken } from "./openai-credentials-windows";
 
 const run = promisify(execFile);
 const LIMIT = 64 * 1024;
@@ -101,6 +102,11 @@ export async function readAccessToken(
   fixture?: { afterOpen?: () => Promise<void> },
 ): Promise<string> {
   try {
+    if (process.platform === "win32") {
+      const token = await readWindowsAccessToken(path);
+      if (!validToken(token)) throw unsafe();
+      return token;
+    }
     if (!isAbsolute(path) || resolve(path) !== path) throw unsafe();
     let dir = dirname(path);
     const ancestors: string[] = [];
