@@ -160,22 +160,27 @@ jobs:
       - name: Cargo test
         env:
           CARGO_TARGET_DIR: target/shared
-        run: cargo test --locked --workspace --exclude kiki-api --exclude kiki-dcs --exclude kiki-test-util --exclude kiki-core --verbose
+        run: cargo test --locked --no-fail-fast --workspace --exclude kiki-api --exclude kiki-dcs --exclude kiki-test-util --exclude kiki-core --verbose
 
       - name: Cargo test full core
+        if: ${{ !cancelled() && steps.windows-setup.outcome == 'success' }}
         env:
           CARGO_TARGET_DIR: target/shared
         run: cargo test --locked -p kiki-core --verbose
 
       - name: Install root dependencies
+        if: ${{ !cancelled() && steps.windows-setup.outcome == 'success' }}
         run: npm ci
 
       - name: Check ts-rs binding drift
+        id: bindings
+        if: ${{ !cancelled() && steps.windows-setup.outcome == 'success' }}
         env:
           CARGO_TARGET_DIR: target/shared
         run: npm run validate:tsrs
 
       - name: OpenXR shared-memory smoke test
+        if: ${{ !cancelled() && steps.windows-setup.outcome == 'success' }}
         id: openxr-smoke
         continue-on-error: true
         shell: pwsh
@@ -201,6 +206,7 @@ jobs:
         run: exit 1
 
       - name: Build CLI binary
+        if: ${{ !cancelled() && steps.windows-setup.outcome == 'success' }}
         env:
           CARGO_TARGET_DIR: target/shared
         shell: pwsh
@@ -211,14 +217,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "IPC fixture build failed (exit $LASTEXITCODE)" }
 
       - name: Install Rio dependencies
+        if: ${{ !cancelled() && steps.windows-setup.outcome == 'success' }}
         run: npm ci
         working-directory: rio
 
       - name: Build Rio
+        if: ${{ !cancelled() && steps.windows-setup.outcome == 'success' }}
         run: npm run build
         working-directory: rio
 
       - name: Isolated IPC smoke
+        if: ${{ !cancelled() && steps.windows-setup.outcome == 'success' }}
         id: smoke
         shell: pwsh
         run: ./scripts/run-ipc-smoke.ps1 -BinaryPath "target/shared/debug/kiki-headless.exe"
@@ -248,3 +257,20 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+
+      - name: Verify deliberately stale binding is rejected
+        if: ${{ !cancelled() && steps.bindings.outcome == 'success' }}
+        shell: pwsh
+        env:
+          CARGO_TARGET_DIR: target/shared
+        run: |
+          $path = (Resolve-Path desktop/src/contracts/SettingsPresentationVisibility.ts).Path
+          $original = [IO.File]::ReadAllBytes($path)
+          try {
+            [IO.File]::AppendAllText($path, "\n// trial-only stale binding")
+            $result = npm run validate:tsrs 2>&1 | Out-String
+            $code = $LASTEXITCODE
+            if ($code -eq 0 -or $result -notmatch 'changed output: desktop/src/contracts/SettingsPresentationVisibility.ts') { throw "Expected named drift was not observed, exit $code" }
+            Write-Host 'Expected stale SettingsPresentationVisibility.ts rejected'
+          } finally { [IO.File]::WriteAllBytes($path, $original) }
+          git diff --exit-code -- desktop/src/contracts/SettingsPresentationVisibility.ts
