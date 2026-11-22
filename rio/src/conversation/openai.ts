@@ -191,6 +191,8 @@ type Connection = {
   output: Output | null;
   responseId: string | null;
   responseRequested?: boolean;
+  integrationAssistantItem?: string;
+  integrationItemChanged?: boolean;
   committedInput?: string;
   transcriptText: string;
   retirement: RetirementState;
@@ -912,6 +914,8 @@ export class OpenAIProvider
         throw failure();
       conn.responseId = response.id;
       conn.responseRequested = false;
+      conn.integrationAssistantItem = undefined;
+      conn.integrationItemChanged = false;
       conn.transcriptText = "";
       this.progress(conn, {
         type: "start",
@@ -931,6 +935,23 @@ export class OpenAIProvider
     const responseId = record(event.response)
       ? event.response.id
       : event.response_id;
+    if (
+      this.route === "integration" &&
+      (type === "conversation.item.added" ||
+        (type === "response.output_item.added" &&
+          responseId === conn.retirement.target?.response))
+    ) {
+      const item = event.item;
+      if (
+        conn.retirement.target &&
+        record(item) &&
+        item.type === "message" &&
+        item.role === "assistant" &&
+        safeId(item.id)
+      )
+        this.observeIntegrationAssistantItem(conn, item.id);
+      return;
+    }
     if (type === "response.done") {
       if (!safeId(responseId)) return;
       const retirement = retiring(conn.retirement);
@@ -1123,6 +1144,8 @@ export class OpenAIProvider
         throw failure();
       const pcm = Buffer.from(event.delta, "base64");
       if (!pcm.length || pcm.length % 2) throw failure();
+      if (this.route === "integration")
+        this.observeIntegrationAssistantItem(conn, event.item_id);
       let output = conn.output;
       if (!output)
         output = conn.output = {
@@ -1215,6 +1238,22 @@ export class OpenAIProvider
         });
       }
     }
+  }
+  private observeIntegrationAssistantItem(
+    conn: Connection,
+    itemId: string,
+  ): void {
+    const previous = conn.integrationAssistantItem;
+    conn.integrationAssistantItem = itemId;
+    if (previous === undefined || previous === itemId) return;
+    conn.integrationItemChanged = true;
+    if (
+      retiring(conn.retirement) ||
+      (conn.retirement.phase === "settled" &&
+        conn.retirement.known &&
+        !conn.responseRequested)
+    )
+      throw failure();
   }
   private confirmGeneration(conn: Connection): void {
     const output = conn.output;
@@ -1632,6 +1671,7 @@ export class OpenAIProvider
       !conn.ready ||
       !conn.bound ||
       !safeId(responseId) ||
+      (this.route === "integration" && conn.integrationItemChanged) ||
       (conn.responseId !== responseId &&
         !(
           this.route === "integration" &&

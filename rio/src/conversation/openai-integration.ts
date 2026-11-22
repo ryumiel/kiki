@@ -79,12 +79,15 @@ export class OpenAIIntegrationProvider implements ConversationProvider {
     this.client = new OpenAIProvider(authPath, fixture, "integration");
     this.client.onHealth((ready) => {
       if (ready) return;
+      const lifecycle = this.lifecycle;
+      const heldRetirement = this.retiredToken !== null;
       const token = this.output?.token;
       this.operation = null;
       this.output = null;
       this.retiredToken = null;
       if (token) this.generationDone(token, "incomplete");
       this.health(false);
+      if (heldRetirement && lifecycle === this.lifecycle) void this.recover();
     });
     this.client.onNativeResponse((operation, response) => {
       if (operation !== this.operation) return false;

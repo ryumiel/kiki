@@ -401,6 +401,9 @@ it.each([
   "missing",
   "mismatched",
   "stale-item",
+  "replacement-before-ack",
+  "conversation-replacement-after-ack",
+  "response-replacement-after-ack",
 ] as const)("settles OpenAI Integration input with %s playback evidence", async (evidence) => {
   const credential = vi
     .spyOn(credentials, "readAccessToken")
@@ -512,7 +515,9 @@ it.each([
   expect(transcript).toHaveBeenCalledWith("fixture", "pilot", true);
   expect(session.press({ channel: null }, "interruption")).toBe(true);
   session.appendAudio(Buffer.alloc(4800, 2));
-  if (evidence !== "abandoned") expect(session.release()).toBe(false);
+  const replaceAfterAck = evidence.endsWith("replacement-after-ack");
+  if (evidence !== "abandoned" && !replaceAfterAck)
+    expect(session.release()).toBe(false);
   expect(events(0, "input_audio_buffer.commit")).toHaveLength(1);
   await vi.waitFor(() => expect(events(0, "response.cancel")).toHaveLength(1));
   expect(events(0, "conversation.item.truncate")).toHaveLength(0);
@@ -544,7 +549,13 @@ it.each([
     await vi.waitFor(() =>
       expect(events(0, truncate.type)).toEqual([truncate]),
     );
-    if (evidence !== "missing")
+    if (evidence === "replacement-before-ack")
+      f.send({
+        type: "response.output_item.added",
+        response_id: "r1",
+        item: { id: "replacement", type: "message", role: "assistant" },
+      });
+    else if (evidence !== "missing")
       f.send({
         ...truncate,
         type: "conversation.item.truncated",
@@ -557,6 +568,29 @@ it.each([
     );
     session.cancelInput();
     expect(provider.integrationRetirement.isCurrent("1")).toBe(false);
+    expect(session.release()).toBe(false);
+  }
+  if (replaceAfterAck) {
+    await vi.waitFor(() =>
+      expect(provider.integrationRetirement.isCurrent("1")).toBe(true),
+    );
+    const type =
+      evidence === "conversation-replacement-after-ack"
+        ? "conversation.item.added"
+        : "response.output_item.added";
+    f.send({
+      type,
+      response_id: "r1",
+      item: { id: "item", type: "message", role: "assistant" },
+    });
+    f.send({
+      type,
+      response_id: "r1",
+      item: { id: "replacement", type: "message", role: "assistant" },
+    });
+    await vi.waitFor(() =>
+      expect(provider.integrationRetirement.isCurrent("1")).toBe(false),
+    );
     expect(session.release()).toBe(false);
   }
   if (evidence === "matched") {
