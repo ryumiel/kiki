@@ -747,6 +747,19 @@ mod tests {
 
     #[cfg(all(feature = "audio-hardware", windows))]
     #[test]
+    fn successor_route_cannot_rescue_captured_socket() {
+        use crate::audio::{AudioMixer, MixerHandle};
+        let (_old_mixer, writer) = AudioMixer::new_test(24_000);
+        let handle = Arc::new(MixerHandle::new(writer));
+        let registry = Registry::new(Some(handle.clone()));
+        let (_new_mixer, writer) = AudioMixer::new_test(24_000);
+        handle.swap_state(writer);
+        assert!(registry.route_lost());
+        assert!(!registry.route_trusted());
+    }
+
+    #[cfg(all(feature = "audio-hardware", windows))]
+    #[test]
     fn reconnect_on_same_unhealthy_route_does_not_repeat_loss() {
         use crate::audio::{AudioLane, AudioMixer, MixerHandle};
         let (mixer, writer) = AudioMixer::new_test(24_000);
