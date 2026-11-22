@@ -168,6 +168,55 @@ Rio uses `PttChannelContext` to build a system prompt for the AI:
 - **Single Writer**: Only one task sends frames to the WS. No shared mutex on the socket.
 - **Non-blocking Stop**: PTT release handler never blocks on WS operations (uses `try_send` on control channel).
 
+## Windows playback checkpoint qualification
+
+The legacy PCM mixer can estimate a conservative played prefix for a terminal,
+not exact playback completion. The [terminal playback checkpoint contract](core-rio.md#terminal-playback-checkpoint)
+owns its applicability and wire semantics. The mixer tracks real source audio
+through resampling and places sparse owner-tagged markers behind the corresponding
+samples. It excludes padding, underrun and other lanes from source credit. At the
+end of the batch containing a marker, its eligibility deadline is the full batch
+duration plus one additional duration of that same batch. Only a later healthy
+callback can publish it. This fixed margin is not fitted to a profile; callback
+progress alone cannot prove what reached a listener.
+
+Shipped builds currently have no qualified Windows endpoint profiles. A missing
+or unmatched profile therefore yields unknown playback. Observed Rio lane mute,
+stream error, callback stall, or route or configuration change also invalidates
+the estimate. Rio uses fresh-conversation recovery when playback is unknown.
+The macOS device timing path does not enable these markers.
+
+Qualify only the exact candidate and endpoint configuration that will use the
+estimate. Keep the estimate disabled if a probe is unavailable, inconclusive,
+or fails. Repeat qualification after a timing or configuration change; one
+passing setup does not qualify other devices or profiles. Use a diagnostic
+candidate without changing the operator's routing or PTT configuration:
+
+1. Record the candidate identity, Kiki's actual WASAPI render endpoint, the
+   downstream recording point and the complete input/output route. Record sample
+   rate, channel count, callback frame size or observed range, maximum healthy
+   callback gap, and the marking-batch duration and equal additional margin.
+   Capture identifiable speech at the downstream point and verify that the
+   candidate's audio reaches it. Record alignment method and uncertainty, and
+   establish the bound from the tap to audible output before judging lead or lag.
+2. Interrupt identifiable speech during playback and just after mixer drain.
+   Compare each frozen source checkpoint to the recording, accounting for that
+   bound and alignment uncertainty. Record worst observed lead and lag and the
+   repeated fragment. Both windows require zero observed lead and at most one
+   short repeated word; otherwise leave the estimate disabled.
+3. On the same setup, observe a real partial interruption, the exact matching
+   provider truncation acknowledgement and exactly one submission of the
+   interrupting utterance in the same conversation. Force a stall or route loss
+   and verify unknown playback and fresh-session recovery. Keep acceptance open
+   if any observation fails or cannot be made.
+
+A BlackShark preflight observed the Voicemeeter main strip routed to A1 and the
+BlackShark output at 48 kHz; a read-only A1 monitor initialized at 48 kHz stereo.
+Direct shared WASAPI render loopback on that endpoint returned device-in-use.
+The preflight did not observe candidate signal, audible downstream delay, or
+interruption timing and continuation. It is not qualification evidence. A fresh
+matched-route capture and the observations above are still needed.
+
 ## Conversation control boundary
 
 Rio now forwards accepted PCM through the optional media surface of its selected provider

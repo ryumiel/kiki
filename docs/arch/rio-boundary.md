@@ -88,8 +88,10 @@ later checkpoint selection while its terminal remains pending. Unexpected
 aborts recover even while input is held; an interrupted terminal is expected
 only for an intentionally fenced token.
 
-An interrupted output terminal supplies no measured playback checkpoint. Rio
-sends no truncation for unknown playback. Unknown playback, ambiguous
+An interrupted terminal may carry the [playback checkpoint](../ipc/core-rio.md#terminal-playback-checkpoint);
+the [audio guide](../ipc/desktop-rio-audio.md#windows-playback-checkpoint-qualification)
+describes endpoint qualification and its limits. Rio sends no truncation for
+unknown playback. Unknown playback, ambiguous
 retirement, provider errors and missing confirmation cause a fresh conversation
 on the selected provider and a visible loss-of-continuity notice. Rio discards
 the held input and waits for a fresh press and release after readiness. Late
