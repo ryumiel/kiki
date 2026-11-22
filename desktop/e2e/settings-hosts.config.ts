@@ -16,6 +16,7 @@ export default defineConfig({
   },
   webServer: {
     command: "npm run dev:settings-hosts",
+    env: { KIKI_SETTINGS_HOST_TEST: "1" },
     url: "http://127.0.0.1:1436/hosts.html",
     reuseExistingServer: false,
   },

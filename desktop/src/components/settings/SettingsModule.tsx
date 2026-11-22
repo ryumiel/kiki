@@ -33,6 +33,7 @@ import {
   RuntimeSettingsView,
 } from "./RuntimeSettingsView";
 import { SamplePlayback } from "./SamplePlayback";
+import { useSettingsNavigation } from "./SettingsNavigation";
 import { VrDraftPreview } from "./VrDraftPreview";
 
 type HostOperations = SettingsOperations | SettingsHostAdapter;
@@ -91,6 +92,25 @@ function sameValue(a: unknown, b: unknown): boolean {
   );
 }
 
+function changedLabels(before: unknown, after: unknown, path = ""): string[] {
+  if (sameValue(before, after)) return [];
+  if (/^(ptt\.bindings|bindings)\.TX[1-4]$/.test(path))
+    return [applicationFieldLabel(path) ?? path];
+  if (
+    before &&
+    after &&
+    typeof before === "object" &&
+    typeof after === "object"
+  ) {
+    const a = before as Record<string, unknown>;
+    const b = after as Record<string, unknown>;
+    return [...new Set([...Object.keys(a), ...Object.keys(b)])].flatMap((key) =>
+      changedLabels(a[key], b[key], path ? `${path}.${key}` : key),
+    );
+  }
+  return [applicationFieldLabel(path) ?? path];
+}
+
 export function ResourceEditor({
   adapter,
   title,
@@ -100,6 +120,7 @@ export function ResourceEditor({
   title: string;
   resource: ConfigurationResource;
 }) {
+  const section = useSettingsNavigation()?.section;
   const [snapshot, setSnapshot] = useState<SettingsRead | null>(null);
   const [draft, setDraft] = useState<ConfigurationDocument | null>(null);
   const latestDraft = useRef(draft);
@@ -335,6 +356,14 @@ export function ResourceEditor({
     }
   };
   const savedDocument = snapshot?.document;
+  const pendingLabels =
+    section && savedDocument && draft
+      ? changedLabels(
+          savedDocument.value,
+          draft.value,
+          resource.resource === "aircraft_bindings" ? "bindings" : "",
+        )
+      : [];
   const savedBindings =
     savedDocument?.kind === "runtime_settings"
       ? savedDocument.value.ptt.bindings
@@ -399,6 +428,7 @@ export function ResourceEditor({
         busy={busy}
         reloadRequired={reloadRequired}
         dirty={dirty}
+        pendingLabels={pendingLabels}
         onReload={() => void load()}
         onSave={() => void save()}
         onChange={(next) => setDraft({ kind: "runtime_settings", value: next })}
@@ -540,27 +570,36 @@ export function ResourceEditor({
           />
         )
       )}
-      {resource.resource === "aircraft_bindings" && "sessionId" in adapter && (
-        <GamepadBinding
-          key={adapter.sessionId}
-          adapter={adapter}
-          aircraft={resource.resource_key}
-          draft={draft}
-          revision={snapshot?.revision}
-          disabled={busy || reloadRequired}
-          accept={({ slot, binding }) => {
-            if (latestDraft.current !== draft) return;
-            setRawButtons((current) => ({
-              ...current,
-              [slot]: String(binding.button_code),
-            }));
-            setDraft((current) =>
-              current === draft && current?.kind === "aircraft_bindings"
-                ? { ...current, value: { ...current.value, [slot]: binding } }
-                : current,
-            );
-          }}
-        />
+      {(!section || section === "Push-to-talk") &&
+        resource.resource === "aircraft_bindings" &&
+        "sessionId" in adapter && (
+          <GamepadBinding
+            key={adapter.sessionId}
+            adapter={adapter}
+            aircraft={resource.resource_key}
+            draft={draft}
+            revision={snapshot?.revision}
+            disabled={busy || reloadRequired}
+            accept={({ slot, binding }) => {
+              if (latestDraft.current !== draft) return;
+              setRawButtons((current) => ({
+                ...current,
+                [slot]: String(binding.button_code),
+              }));
+              setDraft((current) =>
+                current === draft && current?.kind === "aircraft_bindings"
+                  ? { ...current, value: { ...current.value, [slot]: binding } }
+                  : current,
+              );
+            }}
+          />
+        )}
+      {section && (
+        <p role="status">
+          {pendingLabels.length
+            ? `Save will commit to ${resource.resource === "aircraft_bindings" ? resource.resource_key : title}: ${pendingLabels.join(", ")}.`
+            : `No pending ${title.toLowerCase()} changes.`}
+        </p>
       )}
       <button
         type="button"
@@ -848,6 +887,7 @@ function IntegrationAudioChoices({
 
 /** Both hosts render this implementation. Native effects are adapter capabilities. */
 export function SettingsModule({ adapter }: { adapter: HostOperations }) {
+  const section = useSettingsNavigation()?.section;
   const root = useRef<HTMLDivElement>(null);
   function jump(target: string) {
     const block = root.current?.querySelector<HTMLElement>(
@@ -861,29 +901,53 @@ export function SettingsModule({ adapter }: { adapter: HostOperations }) {
   }
   return (
     <div className="settings-module" ref={root}>
-      <h2>Settings</h2>
-      <nav className="settings-shortcuts" aria-label="Settings shortcuts">
-        {[
-          ["Audio devices", "audio"],
-          ["Microphone test", "microphone-test"],
-          ["Sample playback", "playback"],
-          ["Global PTT", "global-ptt"],
-          ["Aircraft PTT", "ptt"],
-        ].map(([label, target]) => (
-          <button type="button" key={target} onClick={() => jump(target)}>
-            {label}
-          </button>
-        ))}
-      </nav>
+      <h2>{section ?? "Settings"}</h2>
+      {!section && (
+        <nav className="settings-shortcuts" aria-label="Settings shortcuts">
+          {[
+            ["Audio devices", "audio"],
+            ["Microphone test", "microphone-test"],
+            ["Sample playback", "playback"],
+            ["Global PTT", "global-ptt"],
+            ["Aircraft PTT", "ptt"],
+          ].map(([label, target]) => (
+            <button type="button" key={target} onClick={() => jump(target)}>
+              {label}
+            </button>
+          ))}
+        </nav>
+      )}
       <p>
         Saving configuration and applying it to the runtime are separate
         operations.
       </p>
-      {sections.map((section) => (
-        <ResourceEditor key={section.title} adapter={adapter} {...section} />
-      ))}
-      <LegacyCredential adapter={adapter} />
-      {adapter.audioChoices && (
+      {sections.map((item) => {
+        const editor = (
+          <ResourceEditor key={item.title} adapter={adapter} {...item} />
+        );
+        if (!section) return editor;
+        return (
+          <div
+            key={item.title}
+            hidden={
+              (item.resource.resource === "aircraft_bindings" &&
+                section !== "Push-to-talk") ||
+              (item.resource.resource === "runtime_environment" &&
+                section !== "Runtime")
+            }
+          >
+            {editor}
+          </div>
+        );
+      })}
+      {section ? (
+        <div hidden={section !== "Runtime"}>
+          <LegacyCredential adapter={adapter} />
+        </div>
+      ) : (
+        <LegacyCredential adapter={adapter} />
+      )}
+      {(!section || section === "Audio") && adapter.audioChoices && (
         <IntegrationAudioChoices read={adapter.audioChoices} />
       )}
       {!hasTemporaryActions(adapter) && (
@@ -892,11 +956,18 @@ export function SettingsModule({ adapter }: { adapter: HostOperations }) {
           <p>
             Actions become available when Integration supports the resource.
           </p>
-          {["Listen for binding", "VR preview"].map((label) => (
-            <button key={label} type="button" disabled>
-              {label}
-            </button>
-          ))}
+          {["Listen for binding", "VR preview"]
+            .filter(
+              (label) =>
+                !section ||
+                section ===
+                  (label === "VR preview" ? "Runtime" : "Push-to-talk"),
+            )
+            .map((label) => (
+              <button key={label} type="button" disabled>
+                {label}
+              </button>
+            ))}
         </section>
       )}
     </div>

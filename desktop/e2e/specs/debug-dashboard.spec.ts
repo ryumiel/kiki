@@ -30,7 +30,7 @@ test.describe("Debug Overlay Dashboard", () => {
     ).toBeVisible();
 
     // Check they are NOT in Settings tab
-    await tauriPage.getByRole("button", { name: "Settings" }).click();
+    await tauriPage.getByRole("button", { name: "Audio" }).click();
     await expect(
       tauriPage.getByRole("heading", { name: "Dev PTT Controls" }),
     ).not.toBeVisible();

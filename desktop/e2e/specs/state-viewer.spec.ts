@@ -4,7 +4,9 @@ import { expect, test } from "../fixtures";
 async function expandMonitorSection(
   tauriPage: import("@playwright/test").Page,
 ) {
-  const monitorHeader = tauriPage.locator(".sidebar-section-collapsible");
+  const monitorHeader = tauriPage.getByRole("button", {
+    name: "Monitor & Debug",
+  });
   if ((await monitorHeader.count()) > 0) {
     const isExpanded = await monitorHeader.getAttribute("aria-expanded");
     if (isExpanded === "false") {
@@ -42,7 +44,7 @@ test.describe("Debug Overlay Crash Regression", () => {
 
   test("full tab navigation cycle without crash", async ({ tauriPage }) => {
     await expandMonitorSection(tauriPage);
-    const tabs = ["Dashboard", "Settings", "Comms & Transcripts", "Telemetry"];
+    const tabs = ["Dashboard", "Audio", "Comms & Transcripts", "Telemetry"];
     for (const tab of tabs) {
       await expandMonitorSection(tauriPage);
       await tauriPage.getByRole("button", { name: tab }).click();

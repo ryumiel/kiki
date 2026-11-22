@@ -65,10 +65,9 @@ const nativeTest = base.extend<{ tauriPage: Page }>({
         hasText: "Core: OK",
       }),
     ).toBeVisible();
-    await expect(page.locator(".sidebar-section-collapsible")).toHaveAttribute(
-      "aria-expanded",
-      "true",
-    );
+    await expect(
+      page.getByRole("button", { name: "Monitor & Debug" }),
+    ).toHaveAttribute("aria-expanded", "true");
     await use(page);
   },
   tauriPage: async ({ page }, use) => {

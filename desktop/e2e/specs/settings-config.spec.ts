@@ -13,25 +13,30 @@ test.describe("Integration-owned shared settings", () => {
       await invoke("show_window");
     });
     await tauriPage
-      .getByRole("button", { name: "Settings", exact: true })
+      .getByRole("button", { name: "Runtime", exact: true })
       .click();
   });
   test("renders resource sections and separates saved from applied", async ({
     tauriPage,
   }) => {
     await expect(
-      tauriPage.getByRole("heading", { name: "Settings", exact: true }),
+      tauriPage.getByRole("heading", { name: "Runtime", exact: true }),
     ).toBeVisible();
     for (const name of [
       "Runtime settings",
       "Environment",
-      "Aircraft PTT bindings",
       "Legacy runtime credential",
     ]) {
       await expect(
         tauriPage.getByRole("region", { name, exact: true }),
       ).toBeVisible();
     }
+    await tauriPage
+      .getByRole("button", { name: "Push-to-talk", exact: true })
+      .click();
+    await expect(
+      tauriPage.getByRole("region", { name: "Aircraft PTT bindings" }),
+    ).toBeVisible();
     await expect(
       tauriPage.getByText(
         "Saving configuration and applying it to the runtime are separate operations.",
@@ -49,7 +54,7 @@ test.describe("Integration-owned shared settings", () => {
     const original = await input.inputValue();
     await input.fill("grok-3");
     await tauriPage
-      .getByRole("button", { name: "Save Runtime settings", exact: true })
+      .getByRole("button", { name: "Save shared settings", exact: true })
       .click();
     await expect(
       tauriPage.getByText("Saved. restart required", { exact: true }),
@@ -57,7 +62,7 @@ test.describe("Integration-owned shared settings", () => {
     await expect(input).toHaveValue("grok-3");
     await input.fill(original);
     await tauriPage
-      .getByRole("button", { name: "Save Runtime settings", exact: true })
+      .getByRole("button", { name: "Save shared settings", exact: true })
       .click();
     await expect(input).toHaveValue(original);
   });
@@ -76,7 +81,7 @@ test.describe("Integration-owned shared settings", () => {
       .click();
     await expect(input).toHaveValue(original);
   });
-  test("never displays a credential value or acquires temporary flight resources", async ({
+  test("keeps credentials blank and temporary actions idle on section visits", async ({
     tauriPage,
   }) => {
     const credential = tauriPage.getByLabel("New legacy runtime credential", {
@@ -86,16 +91,22 @@ test.describe("Integration-owned shared settings", () => {
     expect(await tauriPage.textContent("body")).not.toMatch(
       /sk-[a-zA-Z0-9]{10,}/,
     );
-    for (const name of [
-      "Start microphone test",
-      "Listen for binding",
-      "Play sample",
-      "VR preview",
-      "Show demo in headset",
+    for (const [section, start, cancel] of [
+      ["Audio", "Start microphone test", "Stop microphone test"],
+      ["Audio", "Play sample", "Cancel sample"],
+      ["Push-to-talk", "Listen for binding", "Cancel binding capture"],
+      ["Runtime", "VR preview", "Cancel preview"],
+      ["Runtime", "Show demo in headset", "Cancel headset demo"],
     ]) {
+      await tauriPage
+        .getByRole("button", { name: section, exact: true })
+        .click();
       await expect(
-        tauriPage.getByRole("button", { name, exact: true }),
-      ).toBeDisabled();
+        tauriPage.getByRole("button", { name: start, exact: true }),
+      ).toBeVisible();
+      await expect(
+        tauriPage.getByRole("button", { name: cancel, exact: true }),
+      ).toHaveCount(0);
     }
   });
 });

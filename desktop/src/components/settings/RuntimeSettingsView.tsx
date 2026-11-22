@@ -14,6 +14,7 @@ import {
 } from "./AudioVolumes";
 import { FieldEditor, type Json } from "./FieldEditor";
 import { PttFields, type RawButtons, validButtons } from "./PttFields";
+import { useSettingsNavigation } from "./SettingsNavigation";
 
 const fieldLabels: Record<string, string> = {
   "audio.input_device": "Input device",
@@ -46,6 +47,7 @@ export function applicationFieldLabel(key: string): string | undefined {
 /** Passive runtime-settings presentation. The connected owner supplies every effect. */
 export interface RuntimeSettingsViewProps {
   title: string;
+  pendingLabels?: string[];
   available: boolean;
   defaults: boolean | null;
   draft: Settings | null;
@@ -98,7 +100,12 @@ export function RuntimeSettingsView({
   rawButtons = {},
   onButtonChange,
   dirty,
+  pendingLabels,
 }: RuntimeSettingsViewProps) {
+  const section = useSettingsNavigation()?.section;
+  const audio = !section || section === "Audio";
+  const ptt = !section || section === "Push-to-talk";
+  const runtime = !section || section === "Runtime";
   const volumes = draft ? (rawVolumes ?? volumeDraft(draft.audio)) : null;
   const invalidVolumes =
     volumes &&
@@ -110,7 +117,13 @@ export function RuntimeSettingsView({
       id="settings-audio"
       tabIndex={-1}
     >
-      <h3>Audio devices and volume</h3>
+      <h3>
+        {audio
+          ? "Audio devices and volume"
+          : ptt
+            ? "Global bindings"
+            : "Runtime preferences"}
+      </h3>
       {defaults === true && (
         <p>Defaults — no saved configuration exists yet.</p>
       )}
@@ -126,122 +139,152 @@ export function RuntimeSettingsView({
       <button type="button" disabled={busy} onClick={onReload}>
         Reload {title}
       </button>
-      {draft && (
-        <AudioDeviceSelect
-          label="audio.input_device"
-          value={draft.audio.input_device}
-          entries={inputChoices}
-          disabled={busy || reloadRequired}
-          isCurrent={deviceChoicesCurrent}
-          onChange={(input_device) =>
-            onChange({ ...draft, audio: { ...draft.audio, input_device } })
-          }
-        />
-      )}
-      <div id="settings-microphone-test" tabIndex={-1}>
-        {microphoneAction}
-      </div>
-      {draft && (
-        <AudioDeviceSelect
-          label="audio.output_device"
-          value={draft.audio.output_device}
-          entries={outputChoices}
-          disabled={busy || reloadRequired}
-          isCurrent={deviceChoicesCurrent}
-          onChange={(output_device) =>
-            onChange({ ...draft, audio: { ...draft.audio, output_device } })
-          }
-        />
-      )}
-      <div id="settings-playback" tabIndex={-1}>
-        {sampleAction}
+      <div hidden={!audio}>
+        {draft && (
+          <AudioDeviceSelect
+            label="audio.input_device"
+            value={draft.audio.input_device}
+            entries={inputChoices}
+            disabled={busy || reloadRequired}
+            isCurrent={deviceChoicesCurrent}
+            onChange={(input_device) =>
+              onChange({ ...draft, audio: { ...draft.audio, input_device } })
+            }
+          />
+        )}
+        <div id="settings-microphone-test" tabIndex={-1}>
+          {microphoneAction}
+        </div>
+        {draft && (
+          <AudioDeviceSelect
+            label="audio.output_device"
+            value={draft.audio.output_device}
+            entries={outputChoices}
+            disabled={busy || reloadRequired}
+            isCurrent={deviceChoicesCurrent}
+            onChange={(output_device) =>
+              onChange({ ...draft, audio: { ...draft.audio, output_device } })
+            }
+          />
+        )}
+        <div id="settings-playback" tabIndex={-1}>
+          {sampleAction}
+        </div>
       </div>
       {draft && volumes && (
         <>
-          {dirty !== undefined && (
-            <p>{dirty ? "Unsaved changes." : "No unsaved changes."}</p>
+          {audio && (
+            <>
+              {dirty !== undefined && (
+                <p>{dirty ? "Unsaved changes." : "No unsaved changes."}</p>
+              )}
+              {deviceStatus && <p role="status">{deviceStatus}</p>}
+              {onRefreshDevices && (
+                <button type="button" onClick={onRefreshDevices}>
+                  Refresh saved devices
+                </button>
+              )}
+              <p>
+                Input and output devices and volumes require restart. Rio,
+                effects and system volumes apply live when available.
+              </p>
+              <AudioVolumes
+                raw={volumes}
+                disabled={busy || reloadRequired}
+                onChange={(field, raw) => {
+                  if (onVolumeChange) return onVolumeChange(field, raw);
+                  const value = parseVolume(raw);
+                  if (value !== null)
+                    onChange({
+                      ...draft,
+                      audio: { ...draft.audio, [field]: value },
+                    });
+                }}
+              />
+            </>
           )}
-          {deviceStatus && <p role="status">{deviceStatus}</p>}
-          {onRefreshDevices && (
-            <button type="button" onClick={onRefreshDevices}>
-              Refresh saved devices
-            </button>
-          )}
-          <p>
-            Input and output devices and volumes require restart. Rio, effects
-            and system volumes apply live when available.
-          </p>
-          <AudioVolumes
-            raw={volumes}
-            disabled={busy || reloadRequired}
-            onChange={(field, raw) => {
-              if (onVolumeChange) return onVolumeChange(field, raw);
-              const value = parseVolume(raw);
-              if (value !== null)
-                onChange({
-                  ...draft,
-                  audio: { ...draft.audio, [field]: value },
-                });
-            }}
-          />
-          <fieldset
-            id="settings-global-ptt"
-            tabIndex={-1}
-            disabled={busy || reloadRequired}
-          >
-            <legend>Global PTT</legend>
-            <p>
-              Global bindings apply without aircraft context. The saved enabled
-              setting is not a flight kill switch.
-            </p>
-            <label>
-              PTT enabled{" "}
-              <input
-                type="checkbox"
-                checked={draft.ptt.enabled}
-                onChange={(event) =>
-                  onChange({
-                    ...draft,
-                    ptt: { ...draft.ptt, enabled: event.target.checked },
-                  })
+          {ptt && (
+            <fieldset
+              id="settings-global-ptt"
+              tabIndex={-1}
+              disabled={busy || reloadRequired}
+            >
+              <legend>Global PTT</legend>
+              <p>
+                Global bindings apply without aircraft context. The saved
+                enabled setting is not a flight kill switch.
+              </p>
+              <label>
+                PTT enabled{" "}
+                <input
+                  type="checkbox"
+                  checked={draft.ptt.enabled}
+                  onChange={(event) =>
+                    onChange({
+                      ...draft,
+                      ptt: { ...draft.ptt, enabled: event.target.checked },
+                    })
+                  }
+                />
+              </label>
+              <PttFields
+                value={draft.ptt.bindings}
+                path="ptt.bindings"
+                disabled={busy || reloadRequired}
+                rawButtons={rawButtons}
+                onButtonChange={onButtonChange}
+                onChange={(bindings) =>
+                  onChange({ ...draft, ptt: { ...draft.ptt, bindings } })
                 }
               />
-            </label>
-            <PttFields
-              value={draft.ptt.bindings}
-              path="ptt.bindings"
-              disabled={busy || reloadRequired}
-              rawButtons={rawButtons}
-              onButtonChange={onButtonChange}
-              onChange={(bindings) =>
-                onChange({ ...draft, ptt: { ...draft.ptt, bindings } })
-              }
-            />
-            {!validBindings(draft.ptt.bindings) && (
-              <p role="alert">Complete each assigned global binding.</p>
-            )}
-          </fieldset>
-          <details className="settings-disclosure">
-            <summary>Other runtime settings</summary>
-            <FieldEditor
-              value={
-                Object.fromEntries(
-                  Object.entries(draft).filter(
-                    ([key]) => key !== "audio" && key !== "ptt",
-                  ),
-                ) as unknown as Json
-              }
-              path=""
-              disabled={busy || reloadRequired}
-              onChange={(next) => {
-                const value = next as unknown as Settings;
-                onChange({ ...value, audio: draft.audio, ptt: draft.ptt });
-              }}
-            />
-          </details>
+              {!validBindings(draft.ptt.bindings) && (
+                <p role="alert">Complete each assigned global binding.</p>
+              )}
+            </fieldset>
+          )}
+          {runtime && (
+            <details className="settings-disclosure">
+              <summary>Other runtime settings</summary>
+              <FieldEditor
+                value={
+                  Object.fromEntries(
+                    Object.entries(draft).filter(
+                      ([key]) => key !== "audio" && key !== "ptt",
+                    ),
+                  ) as unknown as Json
+                }
+                path=""
+                disabled={busy || reloadRequired}
+                onChange={(next) => {
+                  const value = next as unknown as Settings;
+                  onChange({ ...value, audio: draft.audio, ptt: draft.ptt });
+                }}
+              />
+            </details>
+          )}
         </>
       )}
-      {temporaryActions}
+      <div hidden={!runtime}>{temporaryActions}</div>
+      {section && (
+        <div className="settings-save-scope">
+          <p>Shared save includes audio, global PTT and runtime preferences.</p>
+          <p role="status">
+            {pendingLabels?.length
+              ? `Save will commit: ${pendingLabels.join(", ")}.`
+              : "No pending shared settings changes."}
+          </p>
+          {(invalidVolumes ||
+            (draft &&
+              (!validBindings(draft.ptt.bindings) ||
+                !validButtons(draft.ptt.bindings, rawButtons)))) && (
+            <p role="alert">
+              {invalidVolumes
+                ? "Check the volume entries in Audio before saving."
+                : "Complete the global binding in Push-to-talk before saving."}
+            </p>
+          )}
+        </div>
+      )}
       <button
         type="button"
         disabled={
@@ -255,7 +298,7 @@ export function RuntimeSettingsView({
         }
         onClick={onSave}
       >
-        Save {title}
+        {section ? "Save shared settings" : `Save ${title}`}
       </button>
       {result?.status === "committed" && (
         <div role="status">

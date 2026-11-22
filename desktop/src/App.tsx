@@ -17,6 +17,10 @@ import { MainLayout } from "./components/layout/MainLayout";
 import { Sidebar } from "./components/layout/Sidebar";
 import { StateViewerModal } from "./components/StateViewerModal";
 import { FrontendSettingsHost } from "./components/settings/SettingsModule";
+import {
+  SettingsNavigation,
+  type SettingsSection,
+} from "./components/settings/SettingsNavigation";
 import { ToastContainer } from "./components/toast/ToastContainer";
 import { ActionFeedbackView } from "./components/views/ActionFeedbackView";
 import { CallabilityView } from "./components/views/CallabilityView";
@@ -401,7 +405,12 @@ function NativeConversation({
   );
 }
 
-function App() {
+function App({
+  integrationSettingsLayout = "sections",
+}: {
+  integrationSettingsLayout?: "sections" | "shortcuts";
+} = {}) {
+  const [section, select] = useState<SettingsSection>("Audio");
   const [frontendView, setFrontendView] = useState<FrontendView | null>();
   const [bootstrap, setBootstrap] = useState<BootstrapSnapshot | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -509,11 +518,19 @@ function App() {
         clientMode
           ? undefined
           : (visible) => (
-              <RuntimeApp
-                bootstrap={bootstrap}
-                onBootstrap={setBootstrap}
-                surfaceVisible={visible}
-              />
+              <SettingsNavigation.Provider
+                value={
+                  integrationSettingsLayout === "sections"
+                    ? { section, select }
+                    : null
+                }
+              >
+                <RuntimeApp
+                  bootstrap={bootstrap}
+                  onBootstrap={setBootstrap}
+                  surfaceVisible={visible}
+                />
+              </SettingsNavigation.Provider>
             )
       }
     />

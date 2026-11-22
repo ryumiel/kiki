@@ -428,7 +428,7 @@ export function GamepadBinding({
           <p>
             {visibleCandidate.attempt.controllerLabel},{" "}
             {visibleCandidate.value.binding.display_name} for{" "}
-            {visibleCandidate.value.slot}
+            {visibleCandidate.attempt.aircraft} {visibleCandidate.value.slot}
           </p>
           <button
             type="button"
@@ -438,7 +438,7 @@ export function GamepadBinding({
               accept(visibleCandidate.value);
               setCandidate(null);
               setMessage(
-                "Binding added to the draft. Save aircraft bindings to apply it.",
+                `Added ${visibleCandidate.attempt.controllerLabel}, ${visibleCandidate.value.binding.display_name} to the ${visibleCandidate.attempt.aircraft} ${visibleCandidate.value.slot} draft.`,
               );
             }}
           >

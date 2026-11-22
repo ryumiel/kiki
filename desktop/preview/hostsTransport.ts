@@ -1,8 +1,10 @@
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import type { ConfigurationCommit } from "../src/contracts/ConfigurationCommit";
 import type { LeaseStatus } from "../src/contracts/LeaseStatus";
 import type { SettingsAction } from "../src/contracts/SettingsAction";
 import type { SettingsOutcome } from "../src/contracts/SettingsOutcome";
+import type { SettingsRead } from "../src/contracts/SettingsRead";
 import {
   deferred,
   runtimeSettingsFake,
@@ -18,6 +20,12 @@ import { commit } from "./scenarios";
 
 export function installSettingsHostScenario() {
   const params = new URLSearchParams(location.search);
+  const sectioned =
+    (params.get("host") ?? "integration") === "integration" &&
+    params.get("layout") !== "shortcuts";
+  const savedResources = new Map<string, SettingsRead>();
+  const commits = new Map<string, ConfigurationCommit>();
+  let saveRevision = 0;
   const scenario = params.get("scenario") ?? "healthy";
   if (!hostScenarioIds.includes(scenario as HostScenarioId))
     throw new Error("Unknown settings host scenario");
@@ -50,7 +58,7 @@ export function installSettingsHostScenario() {
         lease_id: status.lease_id,
         acquire_request_id: status.acquire_request_id,
         admission: "accepted",
-        kind: "sample_playback",
+        kind: status.kind,
         remaining_ms: 10000,
         maximum_remaining_ms: 10000,
       },
@@ -60,13 +68,16 @@ export function installSettingsHostScenario() {
     const fake = runtimeSettingsFake();
     const boundTarget = target;
     let operation: Operation | null = null;
+    let captured: LeaseStatus | null = null;
     fake.script("read", async ({ resource }) => {
       if (scenario === "partial" && resource.resource === "runtime_environment")
         throw {
           code: "unavailable",
           message: "Scenario environment unavailable",
         };
-      const value = resourceRead(resource, boundTarget);
+      const value =
+        savedResources.get(JSON.stringify([boundTarget, resource])) ??
+        resourceRead(resource, boundTarget);
       if (
         scenario === "late-read" &&
         resource.resource === "runtime_environment"
@@ -80,17 +91,46 @@ export function installSettingsHostScenario() {
     fake.script("application_state", async ({ resource, revision }) => ({
       result: "application_state",
       value:
-        scenario === "mixed" && resource?.resource === "runtime_settings"
-          ? [{ ...commit(true), revision }]
-          : [],
+        sectioned && revision
+          ? Array.from(commits.values()).filter(
+              (entry) => entry.revision === revision,
+            )
+          : scenario === "mixed" && resource?.resource === "runtime_settings"
+            ? [{ ...commit(true), revision }]
+            : [],
     }));
     fake.script("update", async ({ update }) => {
+      if (sectioned) {
+        const key = JSON.stringify([boundTarget, update.resource]);
+        const previous =
+          savedResources.get(key) ?? resourceRead(update.resource, boundTarget);
+        if (previous.revision !== update.expected_revision)
+          throw new Error("Stale prototype revision");
+        const revision = `saved-${++saveRevision}`;
+        savedResources.set(key, {
+          resource: update.resource,
+          document: structuredClone(update.document),
+          revision,
+          defaults: false,
+        });
+        const value: ConfigurationCommit = {
+          resource: update.resource,
+          status: "committed",
+          revision,
+          application: "not_applicable",
+          fields: [],
+          error: null,
+        };
+        commits.set(revision, value);
+        return { result: "commit", value };
+      }
       if (update.resource.resource === "aircraft_bindings") {
         if (
           update.resource.resource_key !== "F-14" ||
           update.expected_revision !== `${boundTarget}-1` ||
           update.document.kind !== "aircraft_bindings" ||
-          Object.keys(update.document.value).join() !== "TX1"
+          (scenario !== "binding-capture" &&
+            Object.keys(update.document.value).join() !== "TX1")
         )
           throw new Error("Unplanned aircraft update");
         return {
@@ -102,13 +142,11 @@ export function installSettingsHostScenario() {
             // This fixture models no active aircraft context.
             application: "not_applicable",
             error: null,
-            fields: [
-              {
-                key: "bindings.TX1",
-                application: "not_applicable",
-                applied_revision: null,
-              },
-            ],
+            fields: Object.keys(update.document.value).map((slot) => ({
+              key: `bindings.${slot}`,
+              application: "not_applicable",
+              applied_revision: null,
+            })),
           },
         };
       }
@@ -128,9 +166,56 @@ export function installSettingsHostScenario() {
     }));
     fake.script("choices", async ({ category }) => ({
       result: "choices",
-      value: choices(category, scenario !== "unsupported"),
+      value:
+        scenario === "binding-capture" && category === "gamepad"
+          ? {
+              ...choices(category, true),
+              supported_kinds: ["binding_listen"],
+              entries: [
+                {
+                  id: "throttle",
+                  label: "Demo throttle",
+                  is_default: false,
+                  availability: "available",
+                },
+              ],
+            }
+          : choices(category, scenario !== "unsupported"),
     }));
     fake.script("acquire", async ({ acquire_request_id, parameters }) => {
+      if (
+        scenario === "binding-capture" &&
+        parameters.kind === "binding_listen"
+      ) {
+        const { draft_id, aircraft_key, slot, expected_revision } =
+          parameters.parameters;
+        captured = {
+          lease_id: `demo-${acquire_request_id}`,
+          acquire_request_id,
+          kind: "binding_listen",
+          state: "retired",
+          outcome: "succeeded",
+          reason: null,
+          cleanup: "confirmed",
+          remaining_ms: 0,
+          maximum_remaining_ms: 0,
+          result: {
+            draft_id,
+            aircraft_key,
+            slot,
+            expected_revision,
+            candidate: {
+              display_name: "Button 18",
+              button: {
+                device_name: "Demo throttle",
+                device_uuid: null,
+                button_code: 18,
+              },
+            },
+          },
+        };
+        return acquired(captured);
+      }
       if (parameters.kind !== "sample_playback")
         throw new Error("Unplanned temporary kind");
       operation = {
@@ -145,7 +230,9 @@ export function installSettingsHostScenario() {
       result: "lease_status",
       value: {
         revision: ++statusRevision,
-        leases: operation ? [structuredClone(operation.status)] : [],
+        leases: [operation?.status, captured]
+          .filter((status): status is LeaseStatus => !!status)
+          .map((status) => structuredClone(status)),
       },
     }));
     fake.script("release", async ({ lease_id }) => {

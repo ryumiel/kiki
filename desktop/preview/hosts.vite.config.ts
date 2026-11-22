@@ -8,6 +8,7 @@ const root = decodeURIComponent(new URL(".", import.meta.url).pathname).replace(
 );
 export default defineConfig({
   root,
+  cacheDir: `${root}../node_modules/.vite-settings-hosts${process.env.KIKI_SETTINGS_HOST_TEST === "1" ? "-test" : ""}`,
   plugins: [react()],
   optimizeDeps: { include: ["@tauri-apps/api/mocks"] },
   server: { host: "127.0.0.1", port: 1436, strictPort: true },
