@@ -315,6 +315,194 @@ describe("Integration playback retirement", () => {
     );
   });
 
+  it.each([
+    "conversation.item.added",
+    "response.output_item.added",
+  ])("invalidates old evidence when %s introduces another assistant item", async (type) => {
+    const { client, emit, wire, token } = integrationReply();
+    emit({
+      type,
+      response_id: "reply",
+      item: { id: "new", type: "message", role: "assistant" },
+    });
+    const retired = client.retireIntegrationResponse(token, checkpoint);
+    emit(terminal);
+    await expect(retired).resolves.toBe(false);
+    expect(wire()).not.toContainEqual(
+      expect.objectContaining({ type: "conversation.item.truncate" }),
+    );
+  });
+
+  it.each([
+    "conversation.item.added",
+    "response.output_item.added",
+  ])("invalidates an outstanding truncate when %s introduces a new assistant item", async (type) => {
+    const { client, emit, wire, token } = integrationReply();
+    const retired = client.retireIntegrationResponse(token, checkpoint);
+    emit(terminal);
+    expect(wire()).toContainEqual({
+      ...ack,
+      type: "conversation.item.truncate",
+    });
+    emit({
+      type,
+      response_id: "reply",
+      item: { id: "new", type: "message", role: "assistant" },
+    });
+    emit(ack);
+    await expect(retired).resolves.toBe(false);
+  });
+
+  it("keeps duplicate assistant items and ignores non-assistant items", async () => {
+    const { client, emit, token } = integrationReply();
+    for (const item of [
+      { id: "item", type: "message", role: "assistant" },
+      { id: "other", type: "message", role: "user" },
+      { id: "tool", type: "function_call", role: "assistant" },
+    ])
+      emit({ type: "conversation.item.added", item });
+    const retired = client.retireIntegrationResponse(token, checkpoint);
+    emit(terminal);
+    emit(ack);
+    await expect(retired).resolves.toBe(true);
+  });
+
+  it.each([
+    ["wrong item", { itemId: "other", contentIndex: 1, playedSamples: 2880 }],
+    ["wrong content", { itemId: "item", contentIndex: 0, playedSamples: 2880 }],
+    [
+      "beyond segment",
+      { itemId: "item", contentIndex: 1, playedSamples: 4801 },
+    ],
+  ])("rejects %s checkpoint", async (_name, value) => {
+    const { client, emit, wire, token } = integrationReply();
+    const retired = client.retireIntegrationResponse(token, value);
+    emit(terminal);
+    await expect(retired).resolves.toBe(false);
+    expect(wire()).not.toContainEqual(
+      expect.objectContaining({ type: "conversation.item.truncate" }),
+    );
+  });
+
+  it("rejects a stale token without mutating provider history", async () => {
+    const { client, wire } = integrationReply();
+    await expect(
+      client.retireIntegrationResponse("stale", checkpoint),
+    ).resolves.toBe(false);
+    expect(wire()).not.toContainEqual(
+      expect.objectContaining({ type: "response.cancel" }),
+    );
+  });
+
+  it.each([
+    ["other", 1],
+    ["item", 2],
+  ])("rejects ambiguous audio item %s content %s", async (item_id, content_index) => {
+    const { client, emit, wire, token } = integrationReply();
+    emit({
+      type: "response.output_audio.delta",
+      response_id: "reply",
+      item_id,
+      content_index,
+      delta: Buffer.alloc(2).toString("base64"),
+    });
+    const retired = client.retireIntegrationResponse(token, checkpoint);
+    emit(terminal);
+    await expect(retired).resolves.toBe(false);
+    expect(wire()).not.toContainEqual(
+      expect.objectContaining({ type: "conversation.item.truncate" }),
+    );
+  });
+
+  it("rejects a segment whose sample counter overflows", async () => {
+    const { client, emit, wire, token } = integrationReply();
+    const response = Reflect.get(client, "integrationResponse") as {
+      segment: { samples: number };
+    };
+    response.segment.samples = Number.MAX_SAFE_INTEGER;
+    emit({
+      type: "response.output_audio.delta",
+      response_id: "reply",
+      item_id: "item",
+      content_index: 1,
+      delta: Buffer.alloc(2).toString("base64"),
+    });
+    const retired = client.retireIntegrationResponse(token, checkpoint);
+    emit(terminal);
+    await expect(retired).resolves.toBe(false);
+    expect(wire()).not.toContainEqual(
+      expect.objectContaining({ type: "conversation.item.truncate" }),
+    );
+  });
+
+  it("ignores a stale response item event", async () => {
+    const { client, emit, token } = integrationReply();
+    emit({
+      type: "response.output_item.added",
+      response_id: "old",
+      item: { id: "other", type: "message", role: "assistant" },
+    });
+    const retired = client.retireIntegrationResponse(token, checkpoint);
+    emit(terminal);
+    emit(ack);
+    await expect(retired).resolves.toBe(true);
+  });
+
+  it("holds evidence arriving before generation completion and accepts exactly one matching ack", async () => {
+    const { client, emit, wire, token } = integrationReply();
+    let resolve!: (samples: number | null) => void;
+    const evidence = new Promise<number | null>((done) => {
+      resolve = done;
+    });
+    const retired = client.retireIntegrationResponse(token, evidence);
+    resolve(2880);
+    await Promise.resolve();
+    expect(wire()).not.toContainEqual(
+      expect.objectContaining({ type: "conversation.item.truncate" }),
+    );
+    emit(terminal);
+    expect(
+      wire().filter((e) => e.type === "conversation.item.truncate"),
+    ).toHaveLength(1);
+    let settled = false;
+    void retired.then(() => {
+      settled = true;
+    });
+    emit({ ...ack, content_index: 0 });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    emit(ack);
+    await expect(retired).resolves.toBe(true);
+    emit(ack);
+    expect(
+      wire().filter((e) => e.type === "conversation.item.truncate"),
+    ).toHaveLength(1);
+  });
+
+  it("does not extend the deadline for late generation or acknowledgements", async () => {
+    vi.useFakeTimers();
+    try {
+      const { client, emit, wire, token } = integrationReply();
+      const retired = client.retireIntegrationResponse(
+        token,
+        Promise.resolve(2880),
+      );
+      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(2999);
+      emit(terminal);
+      emit({ ...ack, content_index: 0 });
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(retired).resolves.toBe(false);
+      emit(terminal);
+      emit(ack);
+      expect(
+        wire().filter((e) => e.type === "conversation.item.truncate"),
+      ).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("requires a matching terminal and exact playback acknowledgement before the deadline", async () => {
     vi.useFakeTimers();
     try {

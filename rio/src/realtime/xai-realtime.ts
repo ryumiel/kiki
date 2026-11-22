@@ -122,6 +122,7 @@ type IntegrationResponse = {
   status: string | null;
   segment: PlaybackSegment | null;
   ambiguousAudio: boolean;
+  currentAssistantItem: string | null;
 };
 
 type IntegrationRetirement = {
@@ -693,6 +694,15 @@ export class XaiRealtimeClient {
         rawResponseId.length <= 256
           ? rawResponseId
           : undefined;
+      if (eventType === "response.output_item.added") {
+        if (
+          this.state === "connected" &&
+          responseId &&
+          responseId === this.integrationResponse?.id
+        )
+          this.observeIntegrationItem(event.item);
+        return;
+      }
       if (eventType === "response.created") {
         if (
           !this.requestToken ||
@@ -868,6 +878,7 @@ export class XaiRealtimeClient {
           break;
 
         case "conversation.item.added":
+          this.observeIntegrationItem(event.item);
           log.debug({ item: event.item }, "Conversation item added");
           break;
 
@@ -1091,6 +1102,37 @@ export class XaiRealtimeClient {
     this.integrationEnabled = true;
   }
 
+  private observeIntegrationItem(value: unknown): void {
+    const response = this.integrationResponse;
+    if (
+      !this.integrationEnabled ||
+      !response ||
+      !value ||
+      typeof value !== "object" ||
+      Array.isArray(value)
+    )
+      return;
+    const item = value as Record<string, unknown>;
+    if (
+      item.type !== "message" ||
+      item.role !== "assistant" ||
+      typeof item.id !== "string" ||
+      !item.id ||
+      item.id.length > 256
+    )
+      return;
+    if (
+      response.currentAssistantItem !== null &&
+      response.currentAssistantItem !== item.id
+    ) {
+      response.ambiguousAudio = true;
+      response.segment = null;
+      if (this.integrationRetirement?.response === response)
+        this.finishIntegrationRetirement(false);
+    }
+    response.currentAssistantItem = item.id;
+  }
+
   private observeIntegrationAudio(
     event: Record<string, unknown>,
     samples: number,
@@ -1106,6 +1148,9 @@ export class XaiRealtimeClient {
       typeof contentIndex !== "number" ||
       !Number.isSafeInteger(contentIndex) ||
       contentIndex < 0 ||
+      (response.currentAssistantItem !== null &&
+        response.currentAssistantItem !== itemId) ||
+      !Number.isSafeInteger((response.segment?.samples ?? 0) + samples) ||
       (response.segment &&
         (response.segment.itemId !== itemId ||
           response.segment.contentIndex !== contentIndex))
@@ -1114,6 +1159,7 @@ export class XaiRealtimeClient {
       response.segment = null;
       return;
     }
+    response.currentAssistantItem = itemId;
     response.segment = {
       itemId,
       contentIndex,
@@ -1265,6 +1311,7 @@ export class XaiRealtimeClient {
         status: null,
         segment: null,
         ambiguousAudio: false,
+        currentAssistantItem: null,
       };
     }
     this.requestSettled = false;
