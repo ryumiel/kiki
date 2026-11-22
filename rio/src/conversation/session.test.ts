@@ -1371,3 +1371,25 @@ it("does not start provider retirement after reentrant route loss during the fen
   session.press({ channel: null });
   expect(retire).not.toHaveBeenCalled();
 });
+
+it("keeps the provider when an empty input has no retirement to abandon", async () => {
+  const provider = Object.assign(new DeterministicProvider(false), {
+    integrationRetirement: {
+      enable: vi.fn(),
+      retire: vi.fn(async () => false),
+      isCurrent: vi.fn(() => false),
+    },
+  });
+  const abort = vi.spyOn(provider, "abortInput");
+  const session = new ConversationSession({ sendToolRequest: vi.fn() });
+  sessions.push(session);
+  session.enableIntegrationRetirement();
+  await session.replace(provider);
+  session.setIntegrationConnection("runtime-1");
+  expect(session.press({ channel: null })).toBe(true);
+  expect(session.release()).toBe(false);
+  expect(session.press({ channel: null })).toBe(true);
+  session.cancelInput();
+  expect(abort).not.toHaveBeenCalled();
+  expect(provider.getStatus().state).toBe("connected");
+});

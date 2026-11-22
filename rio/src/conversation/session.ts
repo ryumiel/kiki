@@ -2067,8 +2067,9 @@ export class ConversationSession {
     if (this.integrationEnabled) {
       if (
         this.integrationInput &&
-        (!this.integrationInput.ready ||
-          (!this.integrationInput.chunks && this.integrationInput.bytes > 0))
+        (this.integrationInput.chunks !== null ||
+          !this.integrationInput.ready ||
+          this.integrationInput.bytes > 0)
       ) {
         this.recoverIntegration();
         return;
@@ -2128,6 +2129,10 @@ export class ConversationSession {
     if (!this.pressed) return false;
     const input = this.integrationInput;
     if (input) {
+      if (input.chunks !== null && input.bytes === 0) {
+        this.recoverIntegration();
+        return false;
+      }
       input.released = true;
       this.resetPress(input.bytes > 0);
       this.pressInterruptionKey = null;

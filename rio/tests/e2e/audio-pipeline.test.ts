@@ -730,3 +730,110 @@ test.each([
       .map((event) => event.audio),
   ).toEqual(["AwQ=", "BQY="]);
 }, 12_000);
+
+test.each([
+  "capture close after ack",
+  "empty release after ack",
+  "empty release before ack",
+] as const)("abandoned retirement recovers fresh after %s", async (abandonment) => {
+  const { url, provider } = await loadActualEntrypoint();
+  provider.open();
+  await vi.waitFor(() =>
+    expect(fixture.transcripts).toContain("Voice connection restored."),
+  );
+  const receive = (event: object) =>
+    provider.emit("message", Buffer.from(JSON.stringify(event)));
+  const first = await openClient(url);
+  await send(first, pttStart(1));
+  await send(first, frame(Buffer.from([1, 2]), true));
+  await vi.waitFor(() =>
+    expect(eventsOf("response.create", provider)).toHaveLength(1),
+  );
+  receive({ type: "response.created", response: { id: "reply-1" } });
+  receive({
+    type: "response.output_audio.delta",
+    response_id: "reply-1",
+    item_id: "audio-1",
+    content_index: 0,
+    delta: Buffer.alloc(28800).toString("base64"),
+  });
+  const connectionId = fixture.runtimeId;
+  const token = fixture.outputToken;
+  if (!connectionId || !token) throw new Error("Missing admitted output");
+  const second = await openClient(url);
+  await send(second, pttStart(2));
+  if (abandonment === "capture close after ack")
+    await send(second, frame(Buffer.from([3, 4]), false));
+  await processingBarrier(second, "retirement press");
+  fixture.ownedEvent({
+    type: "terminal",
+    connectionId,
+    token,
+    outcome: "aborted",
+    reason: "interrupted",
+    playedSamples: 2880,
+  });
+  receive({
+    type: "response.done",
+    response: { id: "reply-1", status: "cancelled" },
+  });
+  const ack = {
+    type: "conversation.item.truncated",
+    item_id: "audio-1",
+    content_index: 0,
+    audio_end_ms: 120,
+  };
+  await vi.waitFor(() =>
+    expect(eventsOf("conversation.item.truncate", provider)).toContainEqual({
+      ...ack,
+      type: "conversation.item.truncate",
+    }),
+  );
+  if (abandonment === "empty release before ack") {
+    await send(second, frame(Buffer.alloc(0), true));
+    await processingBarrier(second, "empty release");
+  }
+  receive(ack);
+  if (abandonment !== "empty release before ack") {
+    await processingBarrier(second, "ack continuation");
+    if (abandonment === "capture close after ack") {
+      const closed = once(second, "close");
+      second.close();
+      await closed;
+    } else {
+      await send(second, frame(Buffer.alloc(0), true));
+      await processingBarrier(second, "empty release");
+    }
+  }
+  receive({
+    type: "conversation.item.added",
+    item: { id: "audio-2", type: "message", role: "assistant" },
+  });
+  await vi.waitFor(() => expect(fixture.providerSocket).not.toBe(provider), {
+    timeout: 6000,
+  });
+  expect(eventsOf("input_audio_buffer.commit", provider)).toHaveLength(1);
+  expect(eventsOf("input_audio_buffer.append", provider)).toHaveLength(1);
+  const replacement = fixture.providerSocket;
+  if (!replacement) throw new Error("Missing recovery socket");
+  replacement.open();
+  await vi.waitFor(() =>
+    expect(
+      fixture.transcripts.filter(
+        (text) => text === "Voice connection restored.",
+      ),
+    ).toHaveLength(2),
+  );
+  const fresh = await openClient(url);
+  await send(fresh, pttStart(3));
+  await send(fresh, frame(Buffer.from([7, 8]), true));
+  await vi.waitFor(() =>
+    expect(eventsOf("input_audio_buffer.commit", replacement)).toHaveLength(1),
+  );
+  expect(
+    eventsOf("input_audio_buffer.append", replacement).map(
+      (event) => event.audio,
+    ),
+  ).toEqual(["Bwg="]);
+  expect(eventsOf("input_audio_buffer.commit", provider)).toHaveLength(1);
+}, 12000);
