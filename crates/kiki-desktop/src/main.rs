@@ -1455,11 +1455,19 @@ fn run_product_with_runtime(
         };
         #[cfg(all(test, windows))]
         tests::record_lifecycle_exit_request(app_handle);
-        if exit_ready.load(Ordering::Acquire) {
-            return;
-        }
         #[cfg(windows)]
         let startup_failed = setup_failure_exit.lock().is_some();
+        if exit_ready.load(Ordering::Acquire) {
+            #[cfg(windows)]
+            if startup_failed {
+                // A failed startup can leave Tao without a visible paint target.
+                // SAFETY: this callback runs on the owning event-loop thread.
+                // Retirement has authorized exit; run_return still unwinds and
+                // the caller reports the saved startup error after releasing custody.
+                unsafe { windows::Win32::UI::WindowsAndMessaging::PostQuitMessage(1) };
+            }
+            return;
+        }
         let Some(state) = app_handle.try_state::<DesktopRuntime>() else {
             #[cfg(windows)]
             if role == ApplicationRole::Frontend {
