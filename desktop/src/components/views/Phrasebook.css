@@ -1,0 +1,79 @@
+.phrasebook {
+  max-width: 54rem;
+  min-width: 0;
+  margin-inline: auto;
+  overflow-wrap: anywhere;
+}
+.phrasebook h2 {
+  margin: 0 0 1rem;
+}
+.phrasebook-available {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.8rem;
+  cursor: pointer;
+}
+.phrasebook button,
+.phrasebook select,
+.phrasebook input {
+  font: inherit;
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+  border: 1px solid #535572;
+  border-radius: 6px;
+  padding: 0.45rem 0.7rem;
+}
+.phrasebook button,
+.phrasebook summary {
+  cursor: pointer;
+}
+.phrasebook-count,
+.phrasebook small,
+.phrasebook code {
+  color: var(--text-secondary);
+}
+.phrasebook-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 0.8rem;
+}
+.phrasebook-filters label {
+  display: grid;
+  gap: 0.35rem;
+  font-size: 0.9rem;
+}
+.phrasebook-filters input,
+.phrasebook-filters select {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.phrasebook-list {
+  padding: 0;
+  list-style: none;
+  margin: 0;
+  border-top: 1px solid #42445b;
+}
+.phrasebook-list > li {
+  border-bottom: 1px solid #42445b;
+}
+.phrasebook summary {
+  padding: 0.8rem 0.35rem;
+}
+.phrasebook summary small {
+  margin-inline-start: 0.75rem;
+}
+.phrasebook-detail {
+  padding: 0 1.3rem 0.9rem;
+}
+.phrasebook-detail p {
+  margin-top: 0;
+}
+.phrasebook-detail ul {
+  margin-bottom: 0.6rem;
+}
+.phrasebook :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
