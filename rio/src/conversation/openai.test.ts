@@ -396,9 +396,11 @@ async function fixture(
 
 it.each([
   "matched",
+  "abandoned",
   "unknown",
   "missing",
   "mismatched",
+  "stale-item",
 ] as const)("settles OpenAI Integration input with %s playback evidence", async (evidence) => {
   const credential = vi
     .spyOn(credentials, "readAccessToken")
@@ -508,31 +510,31 @@ it.each([
     expect(delivered).toHaveBeenCalledWith("1", Buffer.alloc(960, 7)),
   );
   expect(transcript).toHaveBeenCalledWith("fixture", "pilot", true);
-  if (evidence !== "unknown")
-    expect(
-      session.recordIntegrationCheckpoint("runtime-1", "1", {
-        itemId: "item",
-        contentIndex: 0,
-        playedSamples: 240,
-      }),
-    ).toBe(true);
-
   expect(session.press({ channel: null }, "interruption")).toBe(true);
   session.appendAudio(Buffer.alloc(4800, 2));
-  expect(session.release()).toBe(false);
+  if (evidence !== "abandoned") expect(session.release()).toBe(false);
   expect(events(0, "input_audio_buffer.commit")).toHaveLength(1);
-  if (evidence !== "unknown") {
-    await vi.waitFor(() =>
-      expect(events(0, "response.cancel")).toHaveLength(1),
-    );
-    f.send({
-      type: "response.done",
-      response: {
-        id: "r1",
-        status: "cancelled",
-        output: [terminalAudioItem()],
-      },
-    });
+  await vi.waitFor(() => expect(events(0, "response.cancel")).toHaveLength(1));
+  expect(events(0, "conversation.item.truncate")).toHaveLength(0);
+  f.send({
+    type: "response.done",
+    response: {
+      id: "r1",
+      status: "cancelled",
+      output: [
+        terminalAudioItem(evidence === "stale-item" ? "other-item" : "item"),
+      ],
+    },
+  });
+  session.onOwnedAudioEvent({
+    type: "terminal",
+    connectionId: "runtime-1",
+    token: "1",
+    outcome: "aborted",
+    reason: "interrupted",
+    ...(evidence === "unknown" ? {} : { playedSamples: 240 }),
+  });
+  if (evidence !== "unknown" && evidence !== "stale-item") {
     const truncate = {
       type: "conversation.item.truncate",
       item_id: "item",
@@ -546,14 +548,23 @@ it.each([
       f.send({
         ...truncate,
         type: "conversation.item.truncated",
-        audio_end_ms: evidence === "matched" ? 10 : 0,
+        audio_end_ms: evidence === "mismatched" ? 0 : 10,
       });
+  }
+  if (evidence === "abandoned") {
+    await vi.waitFor(() =>
+      expect(provider.integrationRetirement.isCurrent("1")).toBe(true),
+    );
+    session.cancelInput();
+    expect(provider.integrationRetirement.isCurrent("1")).toBe(false);
+    expect(session.release()).toBe(false);
   }
   if (evidence === "matched") {
     await vi.waitFor(() =>
       expect(events(0, "input_audio_buffer.commit")).toHaveLength(2),
     );
     expect(events(0, "response.create")).toHaveLength(2);
+    expect(provider.integrationRetirement.isCurrent("1")).toBe(false);
     expect(f.sockets).toHaveLength(1);
     f.send({
       type: "response.output_audio.delta",
@@ -582,7 +593,7 @@ it.each([
   expect(events(0, "input_audio_buffer.commit")).toHaveLength(1);
   expect(events(1, "input_audio_buffer.append")).toHaveLength(0);
   expect(events(1, "input_audio_buffer.commit")).toHaveLength(0);
-  if (evidence === "unknown")
+  if (evidence === "unknown" || evidence === "stale-item")
     expect(events(0, "conversation.item.truncate")).toHaveLength(0);
   expect(session.press({ channel: null }, "fresh")).toBe(true);
   session.appendAudio(Buffer.alloc(4800, 3));

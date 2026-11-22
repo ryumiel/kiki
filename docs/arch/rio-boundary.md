@@ -65,21 +65,22 @@ the only cockpit authority.
 
 ### Integration reply retirement
 
-On the Grok Integration route, Rio admits PTT input only while the selected
-provider and the runtime audio connection are ready. The press owns its radio
-context and release. Closing a capture socket after its final frame leaves the
+On the Grok and OpenAI Integration routes, Rio admits PTT input only while the
+selected provider and the runtime audio connection are ready. The press owns
+its radio context and release. Closing a capture socket after its final frame leaves the
 released utterance intact. Losing the admitted runtime connection fences it.
 The coordinator reports a matched output terminal or connection loss while it
 still owns the corresponding output records.
 
 An interrupting press fences the old response immediately. Rio holds at most
 one interrupting utterance, bounded by size and retirement time. If generation
-is active, Grok cancels it and Rio waits for the matching terminal. A response
-that has already finished generating needs no cancellation. Rio can reuse the
-conversation when a measured checkpoint identifies the exact audio item and
-segment, and Grok confirms the segment-relative millisecond cutoff. Release and
-retirement confirmation can arrive in either order. Rio submits the held input
-once both have arrived. OpenAI uses the same checkpoint validity decision.
+is active, Rio requests cancellation while it waits for the matching terminal.
+A response that has already finished generating needs no cancellation. Rio can
+reuse the conversation when a measured checkpoint identifies the exact audio
+item and segment, and the provider confirms the segment-relative millisecond
+cutoff. Release and retirement confirmation can arrive in either order. Rio
+submits the held input once both have arrived and the retirement still belongs
+to the current output.
 
 Rio retains each admitted output token until its matched terminal or recovery.
 A press fences all outstanding output; multiple unreconciled outputs make
