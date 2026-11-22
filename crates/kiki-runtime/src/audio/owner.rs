@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub(super) const OWNER_CAPACITY: usize = 1024;
 pub(super) const MAX_EPOCH: u64 = (1 << 32) - 1;
 const EPOCH_SHIFT: u32 = 32;
-const FLAGS_MASK: u64 = 0xff;
+const STATE_REASON_MASK: u64 = 0x7f;
+const CHECKPOINT_DISABLED: u64 = 0x80;
 
 const OPEN: u64 = 1;
 const SEALED: u64 = 2;
@@ -92,7 +93,10 @@ impl OwnerTable {
     #[allow(dead_code)]
     pub fn terminal_checkpoint(&self, owner: Owner) -> Option<u32> {
         let word = self.words[owner.slot].load(Ordering::SeqCst);
-        if word >> EPOCH_SHIFT != owner.epoch || !matches!(word & STATE_MASK, DRAINED | ABORTED) {
+        if word >> EPOCH_SHIFT != owner.epoch
+            || word & CHECKPOINT_DISABLED != 0
+            || !matches!(word & STATE_MASK, DRAINED | ABORTED)
+        {
             return None;
         }
         let ticks = ((word >> 8) & 0xffffff) as u32;
@@ -104,12 +108,32 @@ impl OwnerTable {
     #[allow(dead_code)]
     pub fn publish_checkpoint(&self, owner: Owner, ticks: u32) -> bool {
         const MAX_TICKS: u32 = (1 << 24) - 1;
-        if ticks == 0 || ticks > MAX_TICKS {
+        if ticks == 0 {
             return false;
         }
         let atomic = &self.words[owner.slot];
+        if ticks > MAX_TICKS {
+            let mut word = atomic.load(Ordering::SeqCst);
+            for _ in 0..2 {
+                if word >> EPOCH_SHIFT != owner.epoch || !matches!(word & STATE_MASK, OPEN | SEALED)
+                {
+                    return false;
+                }
+                match atomic.compare_exchange(
+                    word,
+                    word | CHECKPOINT_DISABLED,
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                ) {
+                    Ok(_) => return false,
+                    Err(observed) => word = observed,
+                }
+            }
+            return false;
+        }
         let word = atomic.load(Ordering::SeqCst);
         if word >> EPOCH_SHIFT != owner.epoch
+            || word & CHECKPOINT_DISABLED != 0
             || !matches!(word & STATE_MASK, OPEN | SEALED)
             || ((word >> 8) & u64::from(MAX_TICKS)) >= u64::from(ticks)
         {
@@ -174,7 +198,7 @@ impl OwnerTable {
             if word >> EPOCH_SHIFT != owner.epoch || word & STATE_MASK != from {
                 return false;
             }
-            let next = (word & !FLAGS_MASK) | to;
+            let next = (word & !STATE_REASON_MASK) | to;
             match atomic.compare_exchange(word, next, Ordering::SeqCst, Ordering::SeqCst) {
                 Ok(_) => return true,
                 Err(observed) => {
@@ -192,6 +216,18 @@ impl OwnerTable {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overflow_invalidates_previous_and_future_checkpoints() {
+        let table = OwnerTable::new();
+        let owner = Owner { slot: 0, epoch: 1 };
+        table.assign(owner);
+        assert!(table.publish_checkpoint(owner, 12));
+        assert!(!table.publish_checkpoint(owner, 1 << 24));
+        assert!(!table.publish_checkpoint(owner, 13));
+        assert!(table.abort(owner, AbortReason::Interrupted));
+        assert_eq!(table.terminal_checkpoint(owner), None);
+    }
 
     #[test]
     fn checkpoint_is_exposed_only_after_terminal() {
