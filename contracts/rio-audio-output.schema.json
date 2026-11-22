@@ -1,6 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Rio audio output envelopes",
+  "$defs": {
+    "playbackCheckpointSourceSamples": {
+      "description": "Estimated playback prefix for this output in 24 kHz source samples. Omission means unknown. The receiver must also verify that it does not exceed source_samples.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    }
+  },
   "oneOf": [
     {
       "type": "object",
@@ -99,6 +107,9 @@
           "minimum": 0,
           "maximum": 9007199254740991
         },
+        "playback_checkpoint_source_samples": {
+          "$ref": "#/$defs/playbackCheckpointSourceSamples"
+        },
         "outcome": {
           "const": "drained"
         },
@@ -139,6 +150,9 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
+        },
+        "playback_checkpoint_source_samples": {
+          "$ref": "#/$defs/playbackCheckpointSourceSamples"
         },
         "outcome": {
           "const": "aborted"

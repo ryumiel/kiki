@@ -550,6 +550,59 @@ Only the matching nonce and connection identity satisfy it within five seconds.
 Setup expires after ten seconds. A setup or heartbeat timeout closes the incarnation; unconfirmed deliveries resolve as transport lost.
 The separate control connection cannot renew media liveness.
 
+#### Terminal playback checkpoint
+
+`source_samples` counts the contiguous prefix Core accepted for the output.
+A `drained` terminal means the mixer consumed the end marker. The optional
+`playback_checkpoint_source_samples` estimates the played prefix in 24 kHz source
+samples, measured from the beginning of the matching `connection_id` and
+`output_seq`. The runtime uses that output identity. Rio maps it to the
+originating assistant item and content segment. If that mapping is ambiguous,
+Rio treats the playback position as unknown.
+
+The runtime freezes one immutable snapshot per terminal. On interruption it
+freezes the estimate when the owner retires. On drain it includes only an
+estimate already eligible at drain. It omits the field when no eligible
+marker exists. An explicit zero requires evidence that the played prefix is
+zero. A checkpoint supports partial truncation only. Exact playback
+completion cannot be inferred from a checkpoint or mixer drain.
+
+For a matching output, Rio must validate the checkpoint against
+`source_samples` before using the terminal. The value must be at most the
+accepted count. This check supplements the schema's nonnegative safe-integer
+bound. An out-of-range value makes the terminal invalid. Rio may retain the
+snapshot for the current item after the runtime releases its slot. Item
+replacement or loss of the route invalidates that retained snapshot.
+
+The checkpoint uses the existing version 1 terminal envelope. Roll it out
+with matched Core and Rio builds because older receivers can reject the added
+property.
+
+```json
+{
+  "type": "audio_terminal",
+  "version": 1,
+  "connection_id": "550e8400-e29b-41d4-a716-446655440000",
+  "output_seq": 3,
+  "source_samples": 24000,
+  "playback_checkpoint_source_samples": 12000,
+  "outcome": "aborted",
+  "reason": "interrupted"
+}
+```
+
+With the rest of this terminal unchanged, the following examples apply to
+`playback_checkpoint_source_samples`.
+
+| Value | Result |
+|-------|--------|
+| Omitted | Playback position is unknown. |
+| `0` | Valid when zero is supported by playback evidence. |
+| `12000` | Valid partial estimate. |
+| `24000` | Valid at the accepted bound. Playback completion remains unconfirmed. |
+| `24001` | Schema-valid integer. Rio must reject the terminal because the estimate exceeds the accepted prefix. |
+| `-1`, `0.5`, `9007199254740992`, `null` | Invalid under the schema. |
+
 ## SSE State Streaming
 
 The Core provides a high-efficiency state and telemetry stream using Server-Sent Events (SSE). This is separate from the bidirectional tool IPC.
