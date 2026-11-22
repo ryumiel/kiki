@@ -416,6 +416,7 @@ export class ConversationSession {
     this.context = { channel: null };
     if (this.integrationEnabled) {
       if (
+        missionChanged ||
         this.integrationInput ||
         this.integrationOutput ||
         this.provider?.getIsResponding()
@@ -1661,7 +1662,7 @@ export class ConversationSession {
           if (this.integrationInput || this.integrationOutput)
             this.observer.continuityLost?.();
           this.integrationInput = null;
-          this.integrationOutput = null;
+          this.fenceIntegrationOutput();
           this.readOnlyTurn?.cancel();
           this.readOnlyTurn = null;
           this.resetPress();
@@ -1903,10 +1904,19 @@ export class ConversationSession {
       this.recoverIntegration();
   }
 
+  private fenceIntegrationOutput(): void {
+    if (
+      this.integrationOutput &&
+      this.integrationOutput.connectionId === this.integrationConnection
+    )
+      this.observer.interruption?.(randomUUID());
+    this.integrationOutput = null;
+  }
+
   private recoverIntegration(): void {
     const provider = this.provider;
     this.integrationInput = null;
-    this.integrationOutput = null;
+    this.fenceIntegrationOutput();
     this.resetPress();
     this.pressInterruptionKey = null;
     this.turnInterruption = null;
@@ -2112,7 +2122,7 @@ export class ConversationSession {
   }
   async close(): Promise<void> {
     this.integrationInput = null;
-    this.integrationOutput = null;
+    this.fenceIntegrationOutput();
     this.readOnlyTurn?.cancel();
     this.readOnlyTurn = null;
     if (this.nativeOperation || this.nativeStart) await this.endNative(null);

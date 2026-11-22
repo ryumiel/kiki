@@ -505,6 +505,54 @@ it("mission generation changes replace provider history without replaying a requ
   expect(send).not.toHaveBeenCalled();
 });
 
+it.each([
+  "drained",
+  "playing",
+] as const)("Integration lifecycle changes reset history with %s audio", async (playback) => {
+  const actions: string[] = [];
+  const provider = Object.assign(new DeterministicProvider(false), {
+    integrationRetirement: {
+      enable: vi.fn(),
+      retire: vi.fn(async () => false),
+    },
+  });
+  const abort = vi.spyOn(provider, "abortInput").mockImplementation(() => {
+    actions.push("reset");
+  });
+  const submit = vi.spyOn(provider, "submitTurn");
+  const sendToolRequest = vi.fn();
+  const session = new ConversationSession(
+    { sendToolRequest },
+    {
+      interruption: () => actions.push("fence"),
+    },
+  );
+  sessions.push(session);
+  session.enableIntegrationRetirement();
+  await session.replace(provider);
+  session.updateLifecycle(lifecycle());
+  session.setIntegrationConnection("runtime-1");
+  session.integrationOutputStarted("runtime-1", "1");
+  if (playback === "drained")
+    session.onOwnedAudioEvent({
+      type: "terminal",
+      connectionId: "runtime-1",
+      token: "1",
+      outcome: "drained",
+    });
+
+  session.updateLifecycle(
+    playback === "drained" ? lifecycle(1, 2) : lifecycle(2),
+  );
+
+  expect(actions).toEqual(
+    playback === "drained" ? ["reset"] : ["fence", "reset"],
+  );
+  expect(abort).toHaveBeenCalledOnce();
+  expect(submit).not.toHaveBeenCalled();
+  expect(sendToolRequest).not.toHaveBeenCalled();
+});
+
 it("Core context rejection cancels the turn before Rio receives its lifecycle event", async () => {
   const send = vi.fn(
     async (): Promise<InternalToolResponse> => ({
