@@ -437,18 +437,21 @@ it.each([
   );
 
   const accepts = async (attachment: number) => {
-    await vi.waitFor(() =>
-      expect(f.receivedBySocket[attachment]?.[0]).toMatchObject({
-        type: "session.update",
-        session: {
-          audio: {
-            input: {
-              turn_detection: null,
-              transcription: { model: "gpt-4o-mini-transcribe" },
+    await vi.waitFor(
+      () =>
+        expect(f.receivedBySocket[attachment]?.[0]).toMatchObject({
+          type: "session.update",
+          session: {
+            audio: {
+              input: {
+                turn_detection: null,
+                transcription: { model: "gpt-4o-mini-transcribe" },
+              },
             },
           },
-        },
-      }),
+        }),
+      // Recovery can begin only after the provider's acknowledgement deadline.
+      { timeout: 4000 },
     );
     f.sendOn(attachment, {
       type: "session.updated",
@@ -554,7 +557,18 @@ it.each([
       content_index: 0,
       delta: Buffer.alloc(960, 9).toString("base64"),
     });
-    expect(delivered).toHaveBeenCalledTimes(1);
+    f.send({ type: "response.created", response: { id: "r2" } });
+    f.send({
+      type: "response.output_audio.delta",
+      response_id: "r2",
+      item_id: "next-item",
+      content_index: 0,
+      delta: Buffer.alloc(960, 8).toString("base64"),
+    });
+    await vi.waitFor(() =>
+      expect(delivered).toHaveBeenLastCalledWith("2", Buffer.alloc(960, 8)),
+    );
+    expect(delivered).toHaveBeenCalledTimes(2);
     return;
   }
   await accepts(1);
