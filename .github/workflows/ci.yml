@@ -157,7 +157,16 @@ jobs:
     if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['rust'].selected }}
     name: Windows Checks
     needs: [select, hydrate-lfs]
-    runs-on: windows-2022
+    # The maintainer selects a PR's exact base/head pair before opening or rerunning it.
+    runs-on: >-
+      ${{ fromJSON(
+        github.repository == 'ryumiel/kiki' && github.event.repository.private &&
+        vars.KIKI_WINDOWS_HOSTED_ONLY != 'true' &&
+        ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+         (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          vars.KIKI_WINDOWS_REVIEWED_PAIR == format('{0}:{1}', github.event.pull_request.base.sha, github.event.pull_request.head.sha))) &&
+        '["self-hosted","Windows","X64","kiki-torrentnano"]' || '["windows-2022"]') }}
     timeout-minutes: 50
     env:
       # Use the MSVC-compatible LLVM linker on the hosted image.
@@ -167,6 +176,13 @@ jobs:
       # Apply before sccache starts so large IPC messages fit.
       SCCACHE_MAX_FRAME_LENGTH: '134217728'
     steps:
+      - name: Verify TORRENTNANO service identity
+        if: runner.environment == 'self-hosted'
+        shell: powershell
+        run: |
+          if ($env:RUNNER_NAME -ne 'TORRENTNANO' -or $env:COMPUTERNAME -ne 'TORRENTNANO' -or
+              [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne 'S-1-5-20') { throw 'Expected TORRENTNANO NETWORK SERVICE' }
+          Add-Content -Encoding utf8 $env:GITHUB_PATH 'C:\Program Files\PowerShell\7'
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ needs.select.outputs.checkout_sha || github.sha }}
@@ -181,9 +197,22 @@ jobs:
       - name: Fetch DCS-BIOS submodule
         run: git submodule update --init third_party/dcs-bios
 
+      - name: Prepare clean self-hosted build and LFS hooks
+        id: service-hooks
+        if: runner.environment == 'self-hosted'
+        shell: pwsh
+        run: |
+          if (Test-Path target/shared) { throw 'Expected a clean Cargo target after checkout' }
+          $hooks = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ("kiki-lfs-" + [guid]::NewGuid()))
+          "path=$($hooks.FullName)" >> $env:GITHUB_OUTPUT
+
       - name: Restore LFS cache
         id: lfs
         uses: ./.github/actions/restore-lfs-cache
+        env:
+          GIT_CONFIG_COUNT: ${{ runner.environment == 'self-hosted' && '1' || '0' }}
+          GIT_CONFIG_KEY_0: core.hooksPath
+          GIT_CONFIG_VALUE_0: ${{ steps.service-hooks.outputs.path }}
 
       - name: End authenticated source preparation
         if: ${{ always() }}
@@ -207,7 +236,8 @@ jobs:
         id: windows-setup
         with:
           components: clippy
-          cache-write: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          runner-mode: ordinary
+          cache-write: ${{ runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
       - name: Cargo clippy
         env:

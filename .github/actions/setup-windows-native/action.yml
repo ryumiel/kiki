@@ -1,6 +1,9 @@
-name: Set up hosted Windows native prerequisites
+name: Set up Windows native prerequisites
 description: Install declared Rust/MSVC and pinned GHA sccache; verify native assets and runtime.
 inputs:
+  runner-mode:
+    description: Qualification requires hosted Windows. Ordinary CI also permits TORRENTNANO.
+    default: hosted
   components:
     description: Additional declared Rust toolchain components.
     default: ''
@@ -16,25 +19,42 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Verify hosted runner and cache trust boundary
+    - name: Verify runner and cache trust boundary
       shell: pwsh
       env:
+        KIKI_WINDOWS_RUNNER_MODE: ${{ inputs.runner-mode }}
         KIKI_CACHE_WRITE: ${{ inputs.cache-write }}
         KIKI_CACHE_NAMESPACE: ${{ inputs.cache-namespace }}
       run: node scripts/windows-native-setup.mjs --configure
+    - name: Add service-account Rust tools
+      if: runner.environment == 'self-hosted'
+      shell: pwsh
+      run: |
+        $bin = Join-Path $env:USERPROFILE '.cargo/bin'
+        if (!(Test-Path "$bin/rustup.exe")) { throw 'Provision rustup for the runner service account' }
+        $bin >> $env:GITHUB_PATH
     - uses: ./.github/actions/setup-rust
       with:
         components: ${{ inputs.components }}
     - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
       with:
         arch: x64
+    - name: Add provisioned native tools on TORRENTNANO
+      if: runner.environment == 'self-hosted'
+      shell: pwsh
+      run: |
+        $llvm = Join-Path $env:RUNNER_TOOL_CACHE 'kiki-llvm/23.1.2/x64'
+        if ((Get-FileHash "$llvm/lld-link.exe").Hash -ne 'D29037DC2A9477EF8A28D28E3E087E7E8BC902B1744061B7B9B0915046A96418') { throw 'Unexpected LLVM linker' }
+        $llvm >> $env:GITHUB_PATH
+        "$env:VSINSTALLDIR/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin" >> $env:GITHUB_PATH
     - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       with:
         version: v0.19.0
         # Our observation CLI degrades unavailable stats without failing tests.
         disable_annotations: 'true'
-    - name: Verify hosted native prerequisites
+    - name: Verify native prerequisites
       shell: pwsh
       env:
+        KIKI_WINDOWS_RUNNER_MODE: ${{ inputs.runner-mode }}
         KIKI_REQUIRE_WEBVIEW2: ${{ inputs.require-webview2 }}
       run: node scripts/windows-native-setup.mjs --verify

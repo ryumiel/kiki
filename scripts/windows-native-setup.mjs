@@ -30,6 +30,20 @@ export function assertHostedWindows(env, platform, arch) {
     throw new Error("Native setup requires GitHub-hosted Windows X64");
 }
 
+export function assertWindowsRunner(env, platform, arch) {
+  if (
+    env.KIKI_WINDOWS_RUNNER_MODE === "ordinary" &&
+    env.RUNNER_ENVIRONMENT === "self-hosted" &&
+    env.RUNNER_OS === "Windows" &&
+    env.RUNNER_ARCH === "X64" &&
+    env.RUNNER_NAME === "TORRENTNANO" &&
+    platform === "win32" &&
+    arch === "x64"
+  )
+    return;
+  assertHostedWindows(env, platform, arch);
+}
+
 export function cacheConfiguration(env, head) {
   if (!["true", "false"].includes(env.KIKI_CACHE_WRITE))
     throw new Error("cache-write must be true or false");
@@ -38,7 +52,8 @@ export function cacheConfiguration(env, head) {
   const write = env.KIKI_CACHE_WRITE === "true";
   if (
     write &&
-    (!new Set(["push", "workflow_dispatch"]).has(env.GITHUB_EVENT_NAME) ||
+    (env.RUNNER_ENVIRONMENT === "self-hosted" ||
+      !new Set(["push", "workflow_dispatch"]).has(env.GITHUB_EVENT_NAME) ||
       env.GITHUB_REF !== "refs/heads/main" ||
       !/^[a-f0-9]{40}$/.test(head) ||
       head !== env.GITHUB_SHA)
@@ -101,6 +116,8 @@ function verify() {
     throw new Error("require-webview2 must be true or false");
   const evidence = {
     candidate: command("git", ["rev-parse", "HEAD"]),
+    runnerEnvironment: process.env.RUNNER_ENVIRONMENT,
+    runnerName: process.env.RUNNER_NAME,
     image: process.env.ImageOS,
     imageVersion: process.env.ImageVersion,
     msvc: process.env.VCToolsVersion,
@@ -113,13 +130,14 @@ function verify() {
   mkdirSync(join(root, "logs"), { recursive: true });
   try {
     if (
-      !evidence.image ||
-      !evidence.imageVersion ||
+      (evidence.runnerEnvironment === "github-hosted" &&
+        (!evidence.image || !evidence.imageVersion)) ||
       !evidence.msvc ||
       !evidence.windowsSdk
     )
       throw new Error("Hosted image/MSVC/Windows SDK provenance is missing");
     for (const [file, args] of [
+      ["whoami", []],
       ["node", ["--version"]],
       ["rustc", ["--version", "--verbose"]],
       ["cargo", ["--version"]],
@@ -167,7 +185,7 @@ if (
   process.argv[1] &&
   realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
 ) {
-  assertHostedWindows(process.env, process.platform, process.arch);
+  assertWindowsRunner(process.env, process.platform, process.arch);
   if (process.argv.length !== 3)
     throw new Error("Expected --configure or --verify");
   if (process.argv[2] === "--configure") {

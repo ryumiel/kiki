@@ -1477,12 +1477,14 @@ fn run_product_with_runtime(
         let startup_failed = setup_failure_exit.lock().is_some();
         if exit_ready.load(Ordering::Acquire) {
             #[cfg(windows)]
-            if startup_failed {
-                // A failed startup can leave Tao without a visible paint target.
+            if startup_failed || code == Some(0) {
+                // A service desktop may never paint, even after confirmed retirement.
                 // SAFETY: this callback runs on the owning event-loop thread.
                 // Retirement has authorized exit; run_return still unwinds and
-                // the caller reports the saved startup error after releasing custody.
-                unsafe { windows::Win32::UI::WindowsAndMessaging::PostQuitMessage(1) };
+                // the caller releases custody and reports any saved startup error.
+                unsafe {
+                    windows::Win32::UI::WindowsAndMessaging::PostQuitMessage(code.unwrap_or(1))
+                };
             }
             return;
         }
@@ -2090,8 +2092,28 @@ mod tests {
                                 _ => false,
                             })
                         });
+                // A hidden service desktop masks IsWindowVisible even after a successful Show.
+                // On an interactive desktop keep checking the effective visibility.
+                let shown = {
+                    use windows::Win32::{
+                        Foundation::HWND,
+                        UI::WindowsAndMessaging::{
+                            GetDesktopWindow, GetWindowLongW, IsWindowVisible, GWL_STYLE,
+                            WS_VISIBLE,
+                        },
+                    };
+                    let hwnd = HWND(window.hwnd().unwrap().0);
+                    // SAFETY: these read-only queries use the current desktop and our live window.
+                    unsafe {
+                        if IsWindowVisible(GetDesktopWindow()).as_bool() {
+                            window.is_visible().unwrap()
+                        } else {
+                            GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_VISIBLE.0 != 0
+                        }
+                    }
+                };
                 NativeStatus {
-                    visible: window.is_visible().unwrap(),
+                    visible: shown,
                     title: window.title().unwrap(),
                     fallback_menu,
                     tray: app.tray_by_id("tray").is_some(),

@@ -748,7 +748,18 @@ test("manual platforms cannot be selected or invoked by ordinary CI", () => {
     ci,
     /cargo test --locked --workspace --exclude kiki-api --exclude kiki-dcs --exclude kiki-test-util --exclude kiki-core --verbose/,
   );
-  assert.match(ci, /runs-on: windows-2022/);
+  const route = ci.split("  rust:\n")[1].split("    timeout-minutes:")[0];
+  for (const condition of [
+    "github.event.repository.private",
+    "github.repository == 'ryumiel/kiki'",
+    "vars.KIKI_WINDOWS_HOSTED_ONLY != 'true'",
+    "github.event_name == 'push' && github.ref == 'refs/heads/main'",
+    "github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main'",
+    "github.event.pull_request.head.repo.full_name == github.repository",
+    "vars.KIKI_WINDOWS_REVIEWED_PAIR == format('{0}:{1}', github.event.pull_request.base.sha, github.event.pull_request.head.sha)",
+    '\'["self-hosted","Windows","X64","kiki-torrentnano"]\' || \'["windows-2022"]\'',
+  ])
+    assert.ok(route.includes(condition), condition);
   for (const platform of ["apple", "windows"]) {
     const workflow = readFileSync(
       new URL(
