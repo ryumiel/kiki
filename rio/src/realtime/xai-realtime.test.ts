@@ -116,6 +116,91 @@ function createConnectedClient(): {
   return { client, mockSend, mockWs };
 }
 
+function integrationReply() {
+  const { client, mockSend } = createConnectedClient();
+  const emit = (event: object) =>
+    asInternals(client).handleMessage(JSON.stringify(event));
+  const wire = () => mockSend.mock.calls.map(([json]) => JSON.parse(json));
+  let token = "";
+  client.enableIntegrationRetirement();
+  client.onAudioRequest((id) => {
+    token = id;
+  });
+  client.commitAndRespond();
+  emit({ type: "response.created", response: { id: "reply" } });
+  emit({
+    type: "response.output_audio.delta",
+    response_id: "reply",
+    item_id: "item",
+    content_index: 1,
+    delta: Buffer.alloc(9600).toString("base64"),
+  });
+  return { client, emit, wire, token };
+}
+
+describe("Integration playback retirement", () => {
+  const checkpoint = { itemId: "item", contentIndex: 1, playedSamples: 2880 };
+  const terminal = {
+    type: "response.done",
+    response: { id: "reply", status: "completed" },
+  };
+  const ack = {
+    type: "conversation.item.truncated",
+    item_id: "item",
+    content_index: 1,
+    audio_end_ms: 120,
+  };
+
+  it("skips cancellation when generation is already terminal", async () => {
+    const { client, emit, wire, token } = integrationReply();
+    emit(terminal);
+    const retired = client.retireIntegrationResponse(token, checkpoint);
+    expect(wire()).not.toContainEqual(
+      expect.objectContaining({ type: "response.cancel" }),
+    );
+    expect(wire()).toContainEqual({
+      ...ack,
+      type: "conversation.item.truncate",
+    });
+    emit(ack);
+    await expect(retired).resolves.toBe(true);
+  });
+
+  it("does not truncate unknown playback after active cancellation", async () => {
+    const { client, emit, wire, token } = integrationReply();
+    const retired = client.retireIntegrationResponse(token, null);
+    expect(wire()).toContainEqual({
+      type: "response.cancel",
+      response_id: "reply",
+    });
+    emit(terminal);
+    await expect(retired).resolves.toBe(false);
+    expect(wire()).not.toContainEqual(
+      expect.objectContaining({ type: "conversation.item.truncate" }),
+    );
+  });
+
+  it("requires a matching terminal and exact playback acknowledgement before the deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const { client, emit, wire, token } = integrationReply();
+      const retired = client.retireIntegrationResponse(token, checkpoint);
+      emit({ ...terminal, response: { id: "stale", status: "completed" } });
+      emit(ack);
+      expect(wire()).not.toContainEqual(
+        expect.objectContaining({ type: "conversation.item.truncate" }),
+      );
+      emit(terminal);
+      emit({ ...ack, audio_end_ms: 119 });
+      await vi.advanceTimersByTimeAsync(3_000);
+      await expect(retired).resolves.toBe(false);
+      emit(ack);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("XaiRealtimeClient", () => {
   describe("session config", () => {
     it("sends xAI-native session.update with audio format", () => {

@@ -17,6 +17,8 @@ it("authenticates the real coordinator socket and separates submission, receipt 
   const coordinator = new RioCoordinator("ws://127.0.0.1:7200", {
     audioUrl: `ws://127.0.0.1:${address.port}`,
   });
+  const observed = vi.fn();
+  coordinator.onOwnedAudioEvent(observed);
   const internals = coordinator as unknown as {
     coreSocket: WebSocket;
     connectAudioSocket(): void;
@@ -96,9 +98,21 @@ it("authenticates the real coordinator socket and separates submission, receipt 
         reason: "completed",
       }),
     );
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await vi.waitFor(() =>
+      expect(observed).toHaveBeenCalledWith({
+        type: "terminal",
+        connectionId: id,
+        token: "1",
+        outcome: "drained",
+      }),
+    );
     expect(coordinator.beginAudio("1")).toBe(false);
     expect(coordinator.beginAudio("2")).toBe(true);
+    coordinator.disconnect();
+    expect(observed).toHaveBeenLastCalledWith({
+      type: "lost",
+      connectionId: id,
+    });
   } finally {
     coordinator.disconnect();
     peer.terminate();

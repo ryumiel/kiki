@@ -13,6 +13,7 @@ import {
   type RetirementState,
   retiring,
 } from "./openai-retirement";
+import { pcmSamplesToMs } from "./playback-retirement";
 import type {
   ConversationProvider,
   NativeAudioEvent,
@@ -962,7 +963,7 @@ export class OpenAIProvider
       if (
         effect.audio?.itemId !== event.item_id ||
         effect.audio.contentIndex !== event.content_index ||
-        Math.floor(effect.playedSamples / 24) !== event.audio_end_ms
+        pcmSamplesToMs(effect.playedSamples) !== event.audio_end_ms
       )
         return;
       const key = `truncate:${event.item_id}:${event.content_index}:${event.audio_end_ms}`;
@@ -1666,7 +1667,7 @@ export class OpenAIProvider
     contentIndex: number,
     playedSamples: number,
   ): Promise<void> {
-    const audioEndMs = Math.floor(playedSamples / 24);
+    const audioEndMs = pcmSamplesToMs(playedSamples);
     return this.pendingAck(
       conn,
       `truncate:${itemId}:${contentIndex}:${audioEndMs}`,

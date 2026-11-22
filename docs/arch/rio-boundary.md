@@ -63,6 +63,32 @@ PTT and client transport; the frontend owns controls and presentation. Rio owns
 admission, conversation policy, provider operations and credentials. Core remains
 the only cockpit authority.
 
+### Integration reply retirement
+
+On the Grok Integration route, Rio admits PTT input only while the selected
+provider and the runtime audio connection are ready. The press owns its radio
+context and release. Closing a capture socket after its final frame leaves the
+released utterance intact. Losing the admitted runtime connection fences it.
+The coordinator reports a matched output terminal or connection loss while it
+still owns the corresponding output records.
+
+An interrupting press fences the old response immediately. Rio holds at most
+one interrupting utterance, bounded by size and retirement time. If generation
+is active, Grok cancels it and Rio waits for the matching terminal. A response
+that has already finished generating needs no cancellation. Rio can reuse the
+conversation when a measured checkpoint identifies the exact audio item and
+segment, and Grok confirms the segment-relative millisecond cutoff. Release and
+retirement confirmation can arrive in either order. Rio submits the held input
+once both have arrived. OpenAI uses the same checkpoint validity decision.
+
+An interrupted output terminal supplies no measured playback checkpoint. Rio
+sends no truncation for unknown playback. Unknown playback, ambiguous
+retirement, provider errors and missing confirmation cause a fresh conversation
+on the selected provider and a visible loss-of-continuity notice. Rio discards
+the held input and waits for a fresh press and release after readiness. Late
+provider events cannot attach to that turn. Confirmed Core outcomes keep their
+original identity and are never replayed.
+
 ### Deployment and resource matrix
 
 This matrix describes implemented compositions. The

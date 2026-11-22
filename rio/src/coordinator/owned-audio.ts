@@ -17,6 +17,15 @@ type Record = {
   receipt: boolean;
 };
 
+export type OwnedAudioEvent =
+  | { type: "ready" | "lost"; connectionId: string }
+  | {
+      type: "terminal";
+      connectionId: string;
+      token: string;
+      outcome: "drained" | "aborted";
+    };
+
 /** One captured socket incarnation. All callbacks and timers remain bound to it. */
 export class OwnedAudioConnection {
   private id: string | null = null;
@@ -40,6 +49,7 @@ export class OwnedAudioConnection {
   constructor(
     private readonly socket: WebSocket,
     private readonly onSendError: () => void = () => {},
+    private readonly onEvent: (event: OwnedAudioEvent) => void = () => {},
   ) {
     this.setup = setTimeout(() => this.fail(), 10_000);
     socket.on("message", (data, binary) => {
@@ -57,6 +67,10 @@ export class OwnedAudioConnection {
     socket.on("error", () => this.fail());
   }
 
+  get connectionId(): string | null {
+    return this.closed ? null : this.id;
+  }
+
   private receive(text: string): void {
     if (this.closed) return;
     const message = parseAudioEnvelope(text);
@@ -69,6 +83,7 @@ export class OwnedAudioConnection {
       if (this.setup) clearTimeout(this.setup);
       this.setup = null;
       this.heartbeat = setInterval(() => this.ping(), 2_000);
+      this.onEvent({ type: "ready", connectionId: this.id });
       return;
     }
     if (
@@ -127,6 +142,12 @@ export class OwnedAudioConnection {
         return;
       }
       record.terminal = true;
+      this.onEvent({
+        type: "terminal",
+        connectionId: this.id,
+        token: record.token,
+        outcome: message.outcome,
+      });
       this.bySeq.delete(record.seq);
       this.records.delete(record.token);
       if (this.open === record) this.open = null;
@@ -322,6 +343,7 @@ export class OwnedAudioConnection {
     if (this.heartbeat) clearInterval(this.heartbeat);
     if (this.pongDeadline) clearTimeout(this.pongDeadline);
     if (this.sendDeadline) clearTimeout(this.sendDeadline);
+    if (this.id) this.onEvent({ type: "lost", connectionId: this.id });
     for (const record of this.records.values()) {
       if (!record.terminal)
         log.info(

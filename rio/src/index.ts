@@ -116,6 +116,14 @@ const conversation = new ConversationSession(
     interruption: (key) => {
       coordinator?.retireAudio(key);
     },
+    integrationSubmitted: () => coordinator?.sendRioStatus("processing"),
+    continuityLost: () => {
+      coordinator?.sendTranscript(
+        "Voice conversation reset. Previous conversation context was lost.",
+        "kiki",
+        true,
+      );
+    },
     inputEnded: (submitted) => {
       if (cloudSource === "native_client") return;
       fallback = false;
@@ -161,6 +169,17 @@ const conversation = new ConversationSession(
       }
     : undefined,
 );
+const integrationRetirement = !!(
+  coordinator && provider?.integrationRetirement
+);
+if (integrationRetirement) {
+  conversation.enableIntegrationRetirement();
+  coordinator?.onOwnedAudioEvent((event) => {
+    if (event.type === "ready")
+      conversation.setIntegrationConnection(coordinator.audioConnectionId);
+    else conversation.onOwnedAudioEvent(event);
+  });
+}
 if (nativePaths)
   gateway = new NativeGateway(
     nativePaths.root,
@@ -173,7 +192,14 @@ if (nativePaths)
 
 // PCM is optional media transport; a native endpoint keeps its media locally.
 if (cloudSource === "legacy") {
-  provider?.pcm?.onRequest((token) => pcmOutput?.request(token));
+  provider?.pcm?.onRequest((token) => {
+    const connectionId = integrationRetirement
+      ? coordinator?.audioConnectionId
+      : null;
+    if (connectionId)
+      conversation.integrationOutputStarted(connectionId, token);
+    pcmOutput?.request(token);
+  });
   provider?.pcm?.onAudio((base64, token) => {
     coordinator?.sendRioStatus("responding");
     pcmOutput?.append(token, Buffer.from(base64, "base64"));
@@ -184,6 +210,10 @@ if (cloudSource === "legacy") {
   );
 }
 coordinator?.onConnectionChanged((ready) => {
+  if (integrationRetirement)
+    conversation.setIntegrationConnection(
+      ready ? (coordinator?.audioConnectionId ?? null) : null,
+    );
   // A replacement control connection requires a new authoritative baseline.
   stateClient?.disconnect();
   if (ready) stateClient?.connect();
@@ -231,6 +261,12 @@ function startLocalAudioServer() {
         (!channel?.is_fallback && channel?.recipient_type !== "SystemAgent")
       )
         return false;
+      if (integrationRetirement) {
+        conversation.setIntegrationConnection(
+          coordinator?.audioConnectionId ?? null,
+        );
+        if (!coordinator?.audioConnectionId) return false;
+      }
       if (channel?.is_fallback && conversation.isPressed() && !fallback)
         return false;
       if (

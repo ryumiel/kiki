@@ -12,7 +12,7 @@ import { createLogger } from "../logging";
 import { ReconnectBackoff } from "../transport/reconnect-backoff";
 import { reloadIpcToken } from "../transport/token";
 import { createToolSchemaValidator } from "../validation/tool-schema";
-import { OwnedAudioConnection } from "./owned-audio";
+import { OwnedAudioConnection, type OwnedAudioEvent } from "./owned-audio";
 
 const log = createLogger("rio:coordinator");
 
@@ -72,6 +72,7 @@ export class RioCoordinator {
   private coreSocket: WebSocket | null = null;
   private audioSocket: WebSocket | null = null;
   private ownedAudio: OwnedAudioConnection | null = null;
+  private ownedAudioCallback: (event: OwnedAudioEvent) => void = () => {};
   private lastAudioRequest = 0;
   private audioWsPort: number | null = null;
   private readonly audioDiagnostics = {
@@ -509,10 +510,16 @@ export class RioCoordinator {
     }
 
     const socket = this.audioSocket;
-    const owned = new OwnedAudioConnection(socket, () => {
-      ++this.audioDiagnostics.sendErrors;
-      this.reportAudioDelivery("send_error", true);
-    });
+    const owned = new OwnedAudioConnection(
+      socket,
+      () => {
+        ++this.audioDiagnostics.sendErrors;
+        this.reportAudioDelivery("send_error", true);
+      },
+      (event) => {
+        if (this.ownedAudio === owned) this.ownedAudioCallback(event);
+      },
+    );
     this.ownedAudio = owned;
     socket.on("open", () => {
       if (this.audioSocket !== socket) return;
@@ -943,6 +950,14 @@ export class RioCoordinator {
       this.reportAudioDelivery("socket_unavailable", true);
     }
     return admitted;
+  }
+
+  get audioConnectionId(): string | null {
+    return this.isReady() ? (this.ownedAudio?.connectionId ?? null) : null;
+  }
+
+  onOwnedAudioEvent(callback: (event: OwnedAudioEvent) => void): void {
+    this.ownedAudioCallback = callback;
   }
   appendAudio(token: string, bytes: Buffer): void {
     if (!this.ownedAudio?.data(token, bytes)) return;
