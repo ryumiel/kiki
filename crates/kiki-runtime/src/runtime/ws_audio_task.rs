@@ -14,7 +14,9 @@ use kiki_core::config_registry::NetworkConfig;
 use kiki_core::contracts::CONTRACT_VERSION;
 
 use super::CoreRuntime;
-use super::{AudioAbortReason, AudioPlaybackSink, AudioTerminal};
+use super::{
+    AudioAbortReason, AudioPlaybackSink, AudioRoute, AudioTerminal, AudioTerminalSnapshot,
+};
 use kiki_dcs::transport::binary_audio::{decode_owned, OwnedAudioFrame, MAX_SAFE_INTEGER};
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -191,16 +193,22 @@ struct Registry {
     last: u64,
     retired: u64,
     sink: Option<Arc<dyn AudioPlaybackSink>>,
+    route: Option<AudioRoute>,
     admission: Option<crate::application::HeadlessAdmission>,
 }
 
 impl Registry {
+    fn route_lost(&self) -> bool {
+        route_changed(self.route, self.sink.as_ref().and_then(|sink| sink.route()))
+    }
     fn new(sink: Option<Arc<dyn AudioPlaybackSink>>) -> Self {
+        let route = sink.as_ref().and_then(|sink| sink.route());
         Self {
             records: BTreeMap::new(),
             last: 0,
             retired: 0,
             sink,
+            route,
             admission: None,
         }
     }
@@ -351,6 +359,23 @@ impl Registry {
         }
         self.sink.as_ref()?.terminal(record.owner?)
     }
+    fn terminal_snapshot(&self, record: &Record) -> Option<AudioTerminalSnapshot> {
+        if record.unavailable {
+            return Some(AudioTerminalSnapshot {
+                outcome: AudioTerminal::Aborted(AudioAbortReason::DeviceReset),
+                checkpoint: None,
+            });
+        }
+        self.sink.as_ref()?.terminal_snapshot(record.owner?)
+    }
+    fn route_trusted(&self) -> bool {
+        match (self.route, self.sink.as_ref().and_then(|sink| sink.route())) {
+            (Some(captured), Some(current)) => {
+                captured == current && captured.healthy && captured.trusted
+            }
+            _ => false,
+        }
+    }
     fn release_all(&mut self) {
         if let Some(sink) = &self.sink {
             for record in self.records.values() {
@@ -409,12 +434,23 @@ fn acknowledge_pong(pending: &mut Option<u64>, nonce: u64) {
     }
 }
 
+fn route_changed(captured: Option<AudioRoute>, current: Option<AudioRoute>) -> bool {
+    match (captured, current) {
+        (Some(old), Some(new)) => {
+            old.id != new.id || (old.healthy && !new.healthy) || (old.trusted && !new.trusted)
+        }
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
 async fn run_writer<S>(
     mut write: S,
     mut normal_rx: mpsc::Receiver<Outbound>,
     mut pong_rx: mpsc::Receiver<Outbound>,
     ack_tx: mpsc::Sender<Ack>,
     failed_tx: mpsc::Sender<()>,
+    route_guard: Option<(Arc<dyn AudioPlaybackSink>, AudioRoute)>,
 ) where
     S: futures_util::Sink<Message> + Unpin,
 {
@@ -432,6 +468,13 @@ async fn run_writer<S>(
             }
         };
         let Some(item) = next else { break };
+        if route_guard
+            .as_ref()
+            .is_some_and(|(sink, captured)| route_changed(Some(*captured), sink.route()))
+        {
+            let _ = failed_tx.send(()).await;
+            break;
+        }
         if !matches!(
             tokio::time::timeout(Duration::from_secs(5), write.send(Message::Text(item.text)))
                 .await,
@@ -447,6 +490,11 @@ async fn run_writer<S>(
         }
         last_was_pong = is_pong;
     }
+}
+
+fn checkpoint_wire(samples: u64, checkpoint: Option<u64>, trusted: bool) -> Option<u64> {
+    checkpoint
+        .filter(|value| trusted && *value > 0 && *value <= samples && *value <= MAX_SAFE_INTEGER)
 }
 
 fn terminal_wire(terminal: AudioTerminal) -> (&'static str, &'static str) {
@@ -520,7 +568,15 @@ async fn handle_audio_connection(
     let (pong_tx, pong_rx) = mpsc::channel::<Outbound>(1);
     let (ack_tx, mut ack_rx) = mpsc::channel::<Ack>(16);
     let (failed_tx, mut failed_rx) = mpsc::channel::<()>(1);
-    let writer = tokio::spawn(run_writer(write, normal_rx, pong_rx, ack_tx, failed_tx));
+    let route_guard = registry.sink.clone().zip(registry.route);
+    let writer = tokio::spawn(run_writer(
+        write,
+        normal_rx,
+        pong_rx,
+        ack_tx,
+        failed_tx,
+        route_guard,
+    ));
     let mut tick = tokio::time::interval(Duration::from_millis(25));
     let mut last_ping = Instant::now();
     let mut nonce = 0u64;
@@ -586,15 +642,20 @@ async fn handle_audio_connection(
                     let text = serde_json::json!({"type":"audio_ping","version":1,"connection_id":connection_id,"nonce":nonce}).to_string();
                     if normal_tx.try_send(Outbound { text, ack: None }).is_ok() { outstanding = Some((nonce, now)); last_ping = now; }
                 }
+                if registry.route_lost() { close_reason = AudioAbortReason::DeviceReset; break; }
                 registry.check_timeouts(now, &mut progress, &mut last_progress);
                 let mut messages = Vec::new();
                 for (&seq, record) in &registry.records {
                     if record.final_pending && !record.final_queued {
                         messages.push((seq, true, serde_json::json!({"type":"audio_final_received","version":1,"connection_id":connection_id,"output_seq":seq,"source_samples":record.samples}).to_string()));
                     } else if !record.final_pending && !record.terminal_queued {
-                        if let Some(outcome) = registry.terminal(record) {
-                            let (outcome, reason) = terminal_wire(outcome);
-                            messages.push((seq, false, serde_json::json!({"type":"audio_terminal","version":1,"connection_id":connection_id,"output_seq":seq,"source_samples":record.samples,"outcome":outcome,"reason":reason}).to_string()));
+                        if let Some(snapshot) = registry.terminal_snapshot(record) {
+                            let (outcome, reason) = terminal_wire(snapshot.outcome);
+                            let mut value = serde_json::json!({"type":"audio_terminal","version":1,"connection_id":connection_id,"output_seq":seq,"source_samples":record.samples,"outcome":outcome,"reason":reason});
+                            if let Some(checkpoint) = checkpoint_wire(record.samples, snapshot.checkpoint, registry.route_trusted()) {
+                                value["playback_checkpoint_source_samples"] = checkpoint.into();
+                            }
+                            messages.push((seq, false, value.to_string()));
                         }
                     }
                 }
@@ -661,6 +722,58 @@ mod tests {
     use super::*;
     use kiki_core::contracts::OverlayPayload;
     use tokio::sync::{mpsc, oneshot};
+
+    #[test]
+    fn loss_of_trust_invalidates_captured_route_before_send() {
+        let captured = AudioRoute {
+            id: 1,
+            healthy: true,
+            trusted: true,
+        };
+        let current = AudioRoute {
+            trusted: false,
+            ..captured
+        };
+        assert!(route_changed(Some(captured), Some(current)));
+    }
+
+    #[test]
+    fn terminal_checkpoint_requires_trusted_route_and_accepted_bound() {
+        assert_eq!(checkpoint_wire(24_000, Some(12_000), true), Some(12_000));
+        assert_eq!(checkpoint_wire(24_000, Some(24_001), true), None);
+        assert_eq!(checkpoint_wire(24_000, Some(12_000), false), None);
+        assert_eq!(checkpoint_wire(24_000, None, true), None);
+    }
+
+    #[cfg(all(feature = "audio-hardware", windows))]
+    #[test]
+    fn reconnect_on_same_unhealthy_route_does_not_repeat_loss() {
+        use crate::audio::{AudioLane, AudioMixer, MixerHandle};
+        let (mixer, writer) = AudioMixer::new_test(24_000);
+        mixer.set_volume(AudioLane::Rio, 0.0);
+        let sink: Arc<dyn AudioPlaybackSink> = Arc::new(MixerHandle::new(writer));
+        let registry = Registry::new(Some(sink));
+        assert!(!registry.route_lost());
+        assert!(!registry.route_trusted());
+    }
+
+    #[cfg(all(feature = "audio-hardware", windows))]
+    #[test]
+    fn captured_route_loss_is_observed_after_owner_release() {
+        use crate::audio::{AudioLane, AudioMixer, MixerHandle};
+        let (mixer, writer) = AudioMixer::new_test(24_000);
+        let sink: Arc<dyn AudioPlaybackSink> = Arc::new(MixerHandle::new(writer));
+        let registry = Registry::new(Some(sink.clone()));
+        let owner = sink.begin().unwrap();
+        sink.finish(owner).unwrap();
+        mixer.mix_for_test(1);
+        assert_eq!(sink.terminal(owner), Some(AudioTerminal::Drained));
+        sink.release(owner);
+        assert!(sink.terminal(owner).is_none());
+        assert!(!registry.route_lost());
+        mixer.set_volume(AudioLane::Rio, 0.0);
+        assert!(registry.route_lost());
+    }
 
     #[cfg(feature = "audio-hardware")]
     fn registry_with_mixer() -> (Registry, crate::audio::AudioMixer) {
@@ -812,6 +925,7 @@ mod tests {
             pong_rx,
             ack_tx,
             failed_tx,
+            None,
         ));
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_secs(5)).await;
@@ -858,6 +972,7 @@ mod tests {
             pong_rx,
             ack_tx,
             failed_tx,
+            None,
         ));
         assert!(matches!(ack_rx.recv().await, Some(Ack::Pong(2))));
         assert!(matches!(ack_rx.recv().await, Some(Ack::Final(1))));
@@ -1183,6 +1298,112 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!connected.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn socket_sends_trusted_frozen_checkpoint_and_releases_after_ack() {
+        use kiki_dcs::transport::binary_audio::encode_owned;
+        struct Sink {
+            finished: AtomicBool,
+            released: AtomicBool,
+        }
+        impl AudioPlaybackSink for Sink {
+            fn route(&self) -> Option<AudioRoute> {
+                Some(AudioRoute {
+                    id: 1,
+                    healthy: true,
+                    trusted: true,
+                })
+            }
+            fn begin(&self) -> Result<u64, crate::error::PlaybackError> {
+                Ok(1)
+            }
+            fn write_samples(&self, _: u64, _: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+                Ok(())
+            }
+            fn finish(&self, _: u64) -> Result<(), crate::error::PlaybackError> {
+                self.finished.store(true, Ordering::SeqCst);
+                Ok(())
+            }
+            fn abort(&self, _: u64, _: AudioAbortReason) {}
+            fn terminal(&self, _: u64) -> Option<AudioTerminal> {
+                self.finished
+                    .load(Ordering::SeqCst)
+                    .then_some(AudioTerminal::Drained)
+            }
+            fn terminal_snapshot(&self, _: u64) -> Option<AudioTerminalSnapshot> {
+                self.terminal(1).map(|outcome| AudioTerminalSnapshot {
+                    outcome,
+                    checkpoint: Some(12_000),
+                })
+            }
+            fn release(&self, _: u64) {
+                self.released.store(true, Ordering::SeqCst);
+            }
+            fn progress(&self) -> u64 {
+                0
+            }
+            fn pending(&self) -> u64 {
+                0
+            }
+            fn has_output(&self, _: u64) -> bool {
+                true
+            }
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (command_tx, _) = mpsc::channel(1);
+        let (overlay_tx, _) = broadcast::channel::<OverlayPayload>(1);
+        let mut runtime = CoreRuntime::new(command_tx, false, overlay_tx, None, None, None);
+        let sink = Arc::new(Sink {
+            finished: AtomicBool::new(false),
+            released: AtomicBool::new(false),
+        });
+        runtime.set_audio_playback(Some(sink.clone()));
+        let runtime = Arc::new(RwLock::new(runtime));
+        let connected = Arc::new(AtomicBool::new(true));
+        let (_shutdown, shutdown_rx) = broadcast::channel(1);
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            handle_audio_connection(stream, runtime, connected, None, shutdown_rx).await;
+        });
+        let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
+            .await
+            .unwrap();
+        client.send(Message::Text(format!(r#"{{"type":"handshake","version":"{}","role":"rio_audio","audio_output_version":1}}"#, CONTRACT_VERSION))).await.unwrap();
+        let _ready = client.next().await.unwrap().unwrap();
+        for operation in [
+            frame(1, 1, 0, vec![]),
+            frame(2, 1, 0, vec![0; 48_000]),
+            frame(3, 1, 24_000, vec![]),
+        ] {
+            client
+                .send(Message::Binary(encode_owned(&operation).unwrap()))
+                .await
+                .unwrap();
+        }
+        let Message::Text(receipt) = client.next().await.unwrap().unwrap() else {
+            panic!("expected receipt")
+        };
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&receipt).unwrap()["type"],
+            "audio_final_received"
+        );
+        let Message::Text(terminal) = client.next().await.unwrap().unwrap() else {
+            panic!("expected terminal")
+        };
+        let terminal: serde_json::Value = serde_json::from_str(&terminal).unwrap();
+        assert_eq!(terminal["source_samples"], 24_000);
+        assert_eq!(terminal["playback_checkpoint_source_samples"], 12_000);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !sink.released.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        client.close(None).await.unwrap();
+        server.await.unwrap();
     }
 
     #[tokio::test]

@@ -4,13 +4,15 @@
 //! the audio queues carry only an index and epoch, so an old entry cannot act
 //! on a slot after it has been reassigned.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Instant;
 
 pub(super) const OWNER_CAPACITY: usize = 1024;
 pub(super) const MAX_EPOCH: u64 = (1 << 32) - 1;
 const EPOCH_SHIFT: u32 = 32;
 const STATE_REASON_MASK: u64 = 0x7f;
 const CHECKPOINT_DISABLED: u64 = 0x80;
+static NEXT_ROUTE_ID: AtomicU64 = AtomicU64::new(1);
 
 const OPEN: u64 = 1;
 const SEALED: u64 = 2;
@@ -45,18 +47,74 @@ pub(super) enum OwnerState {
     Aborted(AbortReason),
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(super) struct OwnerTable {
     words: [AtomicU64; OWNER_CAPACITY],
     progress: AtomicU64,
     queued: AtomicU64,
+    route_healthy: AtomicBool,
+    route_id: u64,
+    route_origin: Instant,
+    last_callback_ns: AtomicU64,
+    max_gap_ns: AtomicU64,
+    monitor_callbacks: AtomicBool,
+    route_trusted: AtomicBool,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 impl OwnerTable {
+    fn check_route_at(&self, elapsed_ns: u64) -> bool {
+        if self.monitor_callbacks.load(Ordering::Acquire)
+            && elapsed_ns.saturating_sub(self.last_callback_ns.load(Ordering::Acquire))
+                > self.max_gap_ns.load(Ordering::Acquire)
+        {
+            self.revoke_route();
+        }
+        self.route_healthy.load(Ordering::Acquire)
+    }
+    fn elapsed_ns(&self) -> u64 {
+        u64::try_from(self.route_origin.elapsed().as_nanos()).unwrap_or(u64::MAX)
+    }
+    pub fn callback(&self) {
+        let now = self.elapsed_ns();
+        self.check_route_at(now);
+        self.last_callback_ns.store(now, Ordering::Release);
+    }
+    pub fn monitor_callbacks(&self, max_gap: std::time::Duration, trusted: bool) {
+        let nanos = u64::try_from(max_gap.as_nanos()).unwrap_or(u64::MAX);
+        self.last_callback_ns
+            .store(self.elapsed_ns(), Ordering::Release);
+        self.max_gap_ns.store(nanos, Ordering::Release);
+        self.route_trusted.store(trusted, Ordering::Release);
+        self.monitor_callbacks.store(true, Ordering::Release);
+    }
+    pub fn route_trusted(&self) -> bool {
+        self.route_healthy() && self.route_trusted.load(Ordering::Acquire)
+    }
+    pub fn route_id(&self) -> u64 {
+        self.route_id
+    }
+    pub fn route_healthy(&self) -> bool {
+        self.check_route_at(self.elapsed_ns())
+    }
+    pub fn revoke_route(&self) {
+        self.route_healthy.store(false, Ordering::Release);
+    }
+
     pub fn new() -> Self {
         Self {
             words: std::array::from_fn(|_| AtomicU64::new(0)),
             progress: AtomicU64::new(0),
             queued: AtomicU64::new(0),
+            route_healthy: AtomicBool::new(true),
+            route_origin: Instant::now(),
+            last_callback_ns: AtomicU64::new(0),
+            max_gap_ns: AtomicU64::new(10_000_000_000),
+            monitor_callbacks: AtomicBool::new(false),
+            route_trusted: AtomicBool::new(false),
+            route_id: NEXT_ROUTE_ID
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |id| id.checked_add(1))
+                .expect("audio route identity exhausted"),
         }
     }
 
@@ -101,6 +159,26 @@ impl OwnerTable {
         }
         let ticks = ((word >> 8) & 0xffffff) as u32;
         (ticks != 0).then_some(ticks)
+    }
+
+    /// Writer-side loss invalidates the entire owner's estimate.
+    pub fn invalidate_checkpoint(&self, owner: Owner) {
+        let atomic = &self.words[owner.slot];
+        let mut word = atomic.load(Ordering::SeqCst);
+        loop {
+            if word >> EPOCH_SHIFT != owner.epoch || !matches!(word & STATE_MASK, OPEN | SEALED) {
+                return;
+            }
+            match atomic.compare_exchange(
+                word,
+                word | CHECKPOINT_DISABLED,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return,
+                Err(observed) => word = observed,
+            }
+        }
     }
 
     /// Publish once, without retrying on callback contention. A stale or
@@ -216,6 +294,15 @@ impl OwnerTable {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_route_stall_is_sticky() {
+        let table = OwnerTable::new();
+        table.monitor_callbacks(std::time::Duration::from_secs(10), false);
+        let last = table.last_callback_ns.load(Ordering::Acquire);
+        assert!(!table.check_route_at(last + 10_000_000_001));
+        assert!(!table.route_healthy());
+    }
 
     #[test]
     fn overflow_invalidates_previous_and_future_checkpoints() {

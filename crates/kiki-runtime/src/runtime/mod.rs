@@ -253,7 +253,24 @@ pub enum AudioTerminal {
     Aborted(AudioAbortReason),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AudioTerminalSnapshot {
+    pub outcome: AudioTerminal,
+    pub checkpoint: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AudioRoute {
+    pub id: u64,
+    pub healthy: bool,
+    pub trusted: bool,
+}
+
 pub trait AudioPlaybackSink: Send + Sync {
+    fn route(&self) -> Option<AudioRoute> {
+        None
+    }
+
     fn begin(&self) -> Result<u64, crate::error::PlaybackError>;
     fn write_samples(
         &self,
@@ -263,6 +280,12 @@ pub trait AudioPlaybackSink: Send + Sync {
     fn finish(&self, owner: u64) -> Result<(), crate::error::PlaybackError>;
     fn abort(&self, owner: u64, reason: AudioAbortReason);
     fn terminal(&self, owner: u64) -> Option<AudioTerminal>;
+    fn terminal_snapshot(&self, owner: u64) -> Option<AudioTerminalSnapshot> {
+        self.terminal(owner).map(|outcome| AudioTerminalSnapshot {
+            outcome,
+            checkpoint: None,
+        })
+    }
     fn release(&self, owner: u64);
     fn progress(&self) -> u64;
     fn pending(&self) -> u64;
