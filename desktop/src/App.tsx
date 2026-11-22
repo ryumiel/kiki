@@ -17,11 +17,15 @@ import { MainLayout } from "./components/layout/MainLayout";
 import { Sidebar } from "./components/layout/Sidebar";
 import { StateViewerModal } from "./components/StateViewerModal";
 import { FrontendSettingsHost } from "./components/settings/SettingsModule";
+import {
+  SettingsNavigation,
+  type SettingsSection,
+} from "./components/settings/SettingsNavigation";
 import { ToastContainer } from "./components/toast/ToastContainer";
 import { ActionFeedbackView } from "./components/views/ActionFeedbackView";
-import { CallabilityView } from "./components/views/CallabilityView";
 import { DashboardView } from "./components/views/DashboardView";
 import { LaunchReadinessView } from "./components/views/LaunchReadinessView";
+import { Phrasebook } from "./components/views/Phrasebook";
 import { RadioPanelView } from "./components/views/RadioPanelView";
 import { SessionTimelineView } from "./components/views/SessionTimelineView";
 import { SettingsView } from "./components/views/SettingsView";
@@ -47,6 +51,8 @@ import { nativeStateObservation } from "./core/nativeStateObservation";
 import * as processApi from "./core/processApi";
 import { useSettingsSession } from "./core/useSettingsSession";
 import { useConnectionStore } from "./stores/connectionStore";
+import { useConnectivityStore } from "./stores/connectivityStore";
+import { useFlightStore } from "./stores/flightStore";
 import { useSessionStore } from "./stores/sessionStore";
 import { showToast } from "./stores/toastStore";
 import { useUiStore } from "./stores/uiStore";
@@ -62,7 +68,11 @@ function RuntimeApp({
   surfaceVisible: boolean;
   onBootstrap: (next: BootstrapSnapshot) => void;
 }) {
-  const { initialize: initConnection } = useConnectionStore();
+  const { initialize: initConnection, coreConnected } = useConnectionStore();
+  const rosterSource = useConnectivityStore(
+    (s) => s.connectivity?.vaicom_state,
+  );
+  const comms = useFlightStore((s) => s.comms);
   const { coreState } = useWorldStore();
   const { initialize: initSession } = useSessionStore();
   const {
@@ -210,7 +220,12 @@ function RuntimeApp({
       )}
       {activeTab === "callability" && (
         <ErrorBoundary viewName="Callability">
-          <CallabilityView />
+          <Phrasebook
+            comms={
+              rosterSource?.connected && !rosterSource.stale ? comms : null
+            }
+            connected={surfaceVisible && coreConnected}
+          />
         </ErrorBoundary>
       )}
       {activeTab === "intents" && (
@@ -401,7 +416,12 @@ function NativeConversation({
   );
 }
 
-function App() {
+function App({
+  integrationSettingsLayout = "sections",
+}: {
+  integrationSettingsLayout?: "sections" | "shortcuts";
+} = {}) {
+  const [section, select] = useState<SettingsSection>("Audio");
   const [frontendView, setFrontendView] = useState<FrontendView | null>();
   const [bootstrap, setBootstrap] = useState<BootstrapSnapshot | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -509,11 +529,19 @@ function App() {
         clientMode
           ? undefined
           : (visible) => (
-              <RuntimeApp
-                bootstrap={bootstrap}
-                onBootstrap={setBootstrap}
-                surfaceVisible={visible}
-              />
+              <SettingsNavigation.Provider
+                value={
+                  integrationSettingsLayout === "sections"
+                    ? { section, select }
+                    : null
+                }
+              >
+                <RuntimeApp
+                  bootstrap={bootstrap}
+                  onBootstrap={setBootstrap}
+                  surfaceVisible={visible}
+                />
+              </SettingsNavigation.Provider>
             )
       }
     />

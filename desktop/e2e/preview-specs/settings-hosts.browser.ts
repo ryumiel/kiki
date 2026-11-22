@@ -2,6 +2,74 @@ import { release } from "node:os";
 import { expect, type Page, test } from "@playwright/test";
 import type { SettingsHostFixture } from "../../preview/hostsTransport";
 
+test("section navigation retains drafts and saves only the named resource", async ({
+  page,
+}) => {
+  await page.goto("/hosts.html?host=integration&scenario=binding-capture");
+  const nav = page.locator(".sidebar-nav");
+  await nav.getByRole("button", { name: "Audio", exact: true }).click();
+  await page.getByLabel("Rio volume", { exact: true }).fill("37.5");
+  await nav.getByRole("button", { name: "Push-to-talk", exact: true }).click();
+  await page.getByLabel("PTT enabled", { exact: true }).click();
+  await expect(
+    page.getByText("Save will commit: Rio volume, PTT enabled."),
+  ).toBeVisible();
+  const aircraft = page.getByRole("region", { name: "Aircraft PTT bindings" });
+  await aircraft
+    .getByRole("combobox", { name: "Controller", exact: true })
+    .selectOption("throttle");
+  await aircraft
+    .getByRole("combobox", { name: "PTT slot", exact: true })
+    .selectOption("TX2");
+  await aircraft.getByRole("button", { name: "Listen for binding" }).click();
+  await aircraft.getByRole("button", { name: "Accept binding" }).click();
+  await expect(
+    aircraft.getByText("Save will commit to F-14: Aircraft TX2 binding."),
+  ).toBeVisible();
+  await nav.getByRole("button", { name: "Runtime", exact: true }).click();
+  await page.getByRole("button", { name: "Save shared settings" }).click();
+  await expect(
+    page.getByText("No pending shared settings changes."),
+  ).toBeVisible();
+  await nav.getByRole("button", { name: "Push-to-talk", exact: true }).click();
+  await expect(
+    aircraft.getByText("Save will commit to F-14: Aircraft TX2 binding."),
+  ).toBeVisible();
+  await aircraft
+    .getByRole("button", { name: "Save Aircraft PTT bindings" })
+    .click();
+  await expect(aircraft.getByText("Saved. not applicable")).toBeVisible();
+  await nav.getByRole("button", { name: "Audio", exact: true }).click();
+  await expect(page.getByLabel("Rio volume", { exact: true })).toHaveValue(
+    "37.5",
+  );
+});
+
+test("switching sections cancels a pending sample without losing its lease", async ({
+  page,
+}) => {
+  await page.goto("/hosts.html?host=integration&scenario=temporary");
+  const nav = page.locator(".sidebar-nav");
+  await nav.getByRole("button", { name: "Audio", exact: true }).click();
+  await chooseSample(page);
+  await nav.getByRole("button", { name: "Runtime", exact: true }).click();
+  await page.evaluate(() => window.__KIKI_SETTINGS_HOST__.acceptAcquire());
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          window.__KIKI_SETTINGS_HOST__.calls.filter(
+            (c) =>
+              c.command === "settings_action" &&
+              (c.args as { action: { action: string } }).action.action ===
+                "release",
+          ).length,
+      ),
+    )
+    .toBe(1);
+  await page.evaluate(() => window.__KIKI_SETTINGS_HOST__.acknowledgeRelease());
+});
+
 test("saves a mapped device and a fractional volume in one runtime update", async ({
   page,
 }) => {
@@ -54,6 +122,51 @@ test("saves a mapped device and a fractional volume in one runtime update", asyn
   expect(JSON.stringify(update)).toContain('"rio_volume":0.375');
   expect(JSON.stringify(update)).toContain('"auto_detect":false');
 });
+
+for (const host of ["integration", "windows"]) {
+  test(`reviews and saves a captured TX2 binding in ${host}`, async ({
+    page,
+  }) => {
+    await open(page, host, "binding-capture");
+    const shortcuts = page.getByRole("navigation", {
+      name: "Settings shortcuts",
+    });
+    const jump = shortcuts.getByRole("button", { name: "Aircraft PTT" });
+    await jump.focus();
+    await jump.press("Enter");
+    const aircraft = page.getByRole("region", {
+      name: "Aircraft PTT bindings",
+    });
+    await expect(aircraft).toBeFocused();
+    await aircraft
+      .getByRole("combobox", { name: "Controller", exact: true })
+      .selectOption("throttle");
+    await aircraft
+      .getByRole("combobox", { name: "PTT slot", exact: true })
+      .selectOption("TX2");
+    await aircraft.getByRole("button", { name: "Listen for binding" }).click();
+    await expect(
+      aircraft.getByText("Demo throttle, Button 18 for F-14 TX2"),
+    ).toBeVisible();
+    await aircraft.getByRole("button", { name: "Accept binding" }).click();
+    await expect(
+      aircraft.getByText(
+        "Added Demo throttle, Button 18 to the F-14 TX2 draft.",
+      ),
+    ).toBeVisible();
+    await shortcuts.getByRole("button", { name: "Microphone test" }).click();
+    await jump.click();
+    await expect(aircraft.getByLabel("Aircraft TX2 button code")).toHaveValue(
+      "18",
+    );
+    await aircraft
+      .getByRole("button", { name: "Save Aircraft PTT bindings" })
+      .click();
+    await expect(
+      aircraft.getByText("bindings.TX2: not applicable"),
+    ).toBeVisible();
+  });
+}
 
 test("validates and saves an aircraft binding through the actual host", async ({
   page,
@@ -151,7 +264,9 @@ async function open(page: Page, host = "integration", scenario = "healthy") {
       await page.evaluate(() => window.__KIKI_SETTINGS_HOST__.verify()),
     ).toEqual([]);
   }
-  await page.goto(`/hosts.html?host=${host}&scenario=${scenario}`);
+  await page.goto(
+    `/hosts.html?host=${host}&scenario=${scenario}&layout=shortcuts`,
+  );
   if (host === "integration")
     await page
       .locator(".sidebar-nav")

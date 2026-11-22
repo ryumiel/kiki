@@ -19,6 +19,11 @@ audio metadata; it is not a Rio wire message or media authorization.
 Their generated TypeScript mirrors live in `desktop/src/contracts/`. These are
 Tauri UI DTOs, separate from native-client protocol messages.
 
+The Rust supervisor owns `RioPreferences` and `RioVoiceStatus`. Their generated
+mirrors describe the Windows Integration dashboard's Rio provider preferences
+and launch readiness. The credential file path is a preference, and the
+credential stays with the Rio adapter.
+
 The Rust `NativeOwnedEffectRequest` and `NativeOwnedEffectReservation` types
 own the scoped WebView voice command. The [native client IPC guide](../docs/ipc/native-client.md#webview-voice-effects)
 describes admission and cleanup.

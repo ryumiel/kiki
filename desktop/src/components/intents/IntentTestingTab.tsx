@@ -24,6 +24,7 @@ export function IntentTestingTab() {
   // Panel A state
   const [classes, setClasses] = useState<RecipientClass[]>([]);
   const [classesLoading, setClassesLoading] = useState(true);
+  const [catalogAttempt, setCatalogAttempt] = useState(0);
   const [selectedClass, setSelectedClass] = useState<RecipientClass | null>(
     null,
   );
@@ -52,6 +53,7 @@ export function IntentTestingTab() {
 
   // ── Mount: fetch recipient classes ───────────────────────────────────────
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Retrying the catalog starts a fresh request.
   useEffect(() => {
     let cancelled = false;
     testRecognitionApi
@@ -72,7 +74,7 @@ export function IntentTestingTab() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [catalogAttempt]);
 
   // ── Class selection: fetch intents + WAV fixtures ──────────────────────
 
@@ -245,6 +247,28 @@ export function IntentTestingTab() {
 
   // ── Render ─────────────────────────────────────────────────────────────
 
+  if (!classesLoading && classes.length === 0) {
+    return (
+      <div className="tab-content intent-testing-tab">
+        <div className="panel recipient-class-panel">
+          <h2>Intent Testing</h2>
+          <p role="status">
+            The local command catalog has no recipient classes available for
+            testing.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setClassesLoading(true);
+              setCatalogAttempt((value) => value + 1);
+            }}
+          >
+            Reload catalog
+          </button>
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="tab-content intent-testing-tab">
       {/* Panel A: Recipient Class Selector */}
@@ -268,9 +292,6 @@ export function IntentTestingTab() {
                 )}
               </button>
             ))}
-            {classes.length === 0 && (
-              <span className="class-loading">No classes available.</span>
-            )}
           </div>
         )}
       </div>
@@ -353,6 +374,10 @@ export function IntentTestingTab() {
       {/* Panel C: Recognition Test */}
       <div className="panel recognition-test-panel">
         <h2>Recognition Test</h2>
+        <p>
+          Start Test records a microphone sample to preview the recognized
+          intent. Live DCS commands use push-to-talk.
+        </p>
 
         <div className="test-controls-row">
           {!isListening ? (

@@ -8,6 +8,7 @@ import { useSettingsSession } from "../../core/useSettingsSession";
 import { useUiStore } from "../../stores/uiStore";
 import { DeploymentSettings } from "../DeploymentSettings";
 import { IntegrationSettingsHost } from "../settings/SettingsModule";
+import { useSettingsNavigation } from "../settings/SettingsNavigation";
 
 interface SettingsViewProps {
   active: boolean;
@@ -22,6 +23,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onBootstrap,
 }) => {
   const { view } = useSettingsSession(active);
+  const settings = useSettingsNavigation();
   const settingsScrollTarget = useUiStore((s) => s.settingsScrollTarget);
   const setSettingsScrollTarget = useUiStore((s) => s.setSettingsScrollTarget);
   const [restartResult, setRestartResult] = useState<string | null>(null);
@@ -42,12 +44,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   useEffect(() => {
     if (!settingsScrollTarget || !view?.adapter) return;
+    const section = settingsScrollTarget === "ptt" ? "Push-to-talk" : "Audio";
+    if (settings && settings.section !== section) {
+      settings.select(section);
+      return;
+    }
     const el = document.getElementById(`settings-${settingsScrollTarget}`);
     if (!el) return;
     el.focus({ preventScroll: true });
     el.scrollIntoView({ behavior: "smooth", block: "start" });
     setSettingsScrollTarget(null);
-  }, [settingsScrollTarget, setSettingsScrollTarget, view?.adapter]);
+  }, [settingsScrollTarget, setSettingsScrollTarget, view?.adapter, settings]);
 
   return (
     <div className="tab-content settings-view" ref={containerRef}>
@@ -59,13 +66,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         )}
       {view?.adapter && <IntegrationSettingsHost adapter={view.adapter} />}
       {view?.error && <p role="status">{view.error}</p>}
-      <button
-        type="button"
-        disabled={restarting}
-        onClick={() => void restartRuntime()}
-      >
-        Restart runtime
-      </button>
+      {(!settings || settings.section === "Runtime") && (
+        <button
+          type="button"
+          disabled={restarting}
+          onClick={() => void restartRuntime()}
+        >
+          Restart runtime
+        </button>
+      )}
       {restartResult && <p role="status">{restartResult}</p>}
     </div>
   );

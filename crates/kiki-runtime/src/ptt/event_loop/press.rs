@@ -330,6 +330,97 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
+    #[tokio::test]
+    async fn managed_rio_startup_preconnects_audio_for_first_tx4() {
+        use super::super::release::handle_released;
+        use super::super::test_support::make_dispatcher;
+        use crate::supervisor::{
+            ProcessManager, ProcessState, ProcessStatus, RioPreferences, RioVoiceState,
+            RioVoiceStatus,
+        };
+        use futures_util::StreamExt;
+        use kiki_core::config_registry::NetworkConfig;
+        use tokio::time::timeout;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let (ctx, _handles) = make_test_context();
+        let dispatcher = make_dispatcher(&ctx);
+        let mut state = PttMutableState::default();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        ctx.bridge_client
+            .lock()
+            .await
+            .set_test_connect_url(format!("ws://{}", listener.local_addr().unwrap()));
+        let process = ProcessManager::new(".".into(), NetworkConfig::default()).unwrap();
+        process.attach_managed_capture(&ctx.bridge_client);
+        let status = ProcessStatus {
+            name: "Rio".into(),
+            state: ProcessState::Running,
+            pid: None,
+            uptime_seconds: None,
+            rio_voice: Some(RioVoiceStatus {
+                launch: "fixture-launch".into(),
+                provider: RioPreferences::default().provider,
+                state: RioVoiceState::WaitingForAudio,
+            }),
+        };
+        process.warm_managed_capture(&status).await;
+        assert!(!ctx.audio_capture.is_running());
+        assert!(!ctx
+            .bridge_client
+            .lock()
+            .await
+            .capture_ready_for("fixture-launch"));
+        let (tcp, _) = timeout(Duration::from_secs(3), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut receiver = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        timeout(Duration::from_secs(3), async {
+            while !ctx
+                .bridge_client
+                .lock()
+                .await
+                .capture_ready_for("fixture-launch")
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        handle_pressed(&ctx, PttTxSlot::TX4, &mut state, None).await;
+        handle_released(&ctx, &dispatcher, PttTxSlot::TX4, &mut state).await;
+        timeout(Duration::from_secs(3), async {
+            let Some(Ok(Message::Text(begin))) = receiver.next().await else {
+                panic!("missing Begin")
+            };
+            let begin: serde_json::Value = serde_json::from_str(&begin).unwrap();
+            assert_eq!(begin["type"], "ptt_start");
+            loop {
+                let Some(Ok(Message::Binary(frame))) = receiver.next().await else {
+                    panic!("missing final frame")
+                };
+                if kiki_dcs::transport::binary_audio::decode(&frame)
+                    .unwrap()
+                    .is_final
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        ctx.bridge_client
+            .lock()
+            .await
+            .select_managed_launch(Some("next-launch"));
+        assert!(!ctx
+            .bridge_client
+            .lock()
+            .await
+            .capture_ready_for("next-launch"));
+    }
+
     struct DropSignal {
         dropped: Arc<AtomicBool>,
     }

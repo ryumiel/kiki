@@ -383,6 +383,10 @@ const fixture = vi.hoisted(() => ({
   submit: vi.fn(),
   responding: false,
   complete: () => {},
+  configured: vi.fn(),
+  connectError: null as string | null,
+  audioConnection: null as string | null,
+  connectionChanged: (_ready: boolean) => {},
 }));
 vi.mock("./conversation/config", async () => {
   const { DeterministicProvider } = await import(
@@ -390,7 +394,14 @@ vi.mock("./conversation/config", async () => {
   );
   return {
     configuredProvider: () => {
+      fixture.configured(process.env.RIO_CODEX_AUTH_PATH);
       const provider = new DeterministicProvider();
+      if (fixture.connectError) {
+        const message = fixture.connectError;
+        provider.connect = async () => {
+          throw new Error(message);
+        };
+      }
       provider.capabilities.media = "pcm24";
       provider.submitTurn = fixture.submit;
       provider.getIsResponding = () => fixture.responding;
@@ -414,7 +425,12 @@ vi.mock("./coordinator/coordinator", () => ({
     sendRioStatus = fixture.status;
     sendTranscript = vi.fn();
     retireAudio = vi.fn();
-    onConnectionChanged = vi.fn();
+    get audioConnectionId() {
+      return fixture.audioConnection;
+    }
+    onConnectionChanged = (callback: (ready: boolean) => void) => {
+      fixture.connectionChanged = callback;
+    };
     onFatalLatch = vi.fn();
     getCapabilityHints = () => ({ stale: true, entries: [] });
     connectToCore = vi.fn(async () => {});
@@ -429,6 +445,7 @@ vi.mock("./core/state-client", () => ({
     onFrame = vi.fn();
     getState = () => null;
     isSynchronized = () => false;
+    connect = vi.fn();
     disconnect = vi.fn();
   },
 }));
@@ -437,7 +454,12 @@ vi.mock("./transport/audio-ws", () => ({
   getSessionContext: () => ({ sessionId: null, pttStartMs: null }),
   startAudioServer: (options: NonNullable<typeof fixture.audio>) => {
     fixture.audio = options;
-    return { clients: new Set(), close: vi.fn() };
+    return {
+      clients: new Set(),
+      close: vi.fn(),
+      address: () => ({}),
+      once: vi.fn(),
+    };
   },
 }));
 
@@ -453,8 +475,66 @@ afterEach(() => {
       if (!original.includes(listener))
         process.removeListener(signal, listener);
   fixture.responding = false;
+  fixture.audioConnection = null;
+  fixture.connectError = null;
   vi.resetModules();
   vi.clearAllMocks();
+  vi.unstubAllEnvs();
+});
+
+it.each([
+  "grok",
+  "openai",
+])("reports managed %s ready only while voice and runtime audio are ready", async (provider) => {
+  const launch = "12345678-1234-5678-9abc-123456789abc";
+  vi.stubEnv("RIO_CONVERSATION_MODE", "dcs");
+  vi.stubEnv("RIO_CLOUD_SOURCE", "legacy");
+  vi.stubEnv("RIO_PROVIDER", provider);
+  vi.stubEnv("KIKI_RIO_VOICE_LAUNCH", launch);
+  const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+  const marker = (state: string) =>
+    `KIKI_RIO_VOICE ${launch} ${provider} ${state}\n`;
+  try {
+    await import("./index");
+    await vi.waitFor(() =>
+      expect(output).toHaveBeenCalledWith(marker("waiting_for_audio")),
+    );
+    expect(output).not.toHaveBeenCalledWith(marker("ready"));
+
+    fixture.audioConnection = "fixture-audio";
+    fixture.connectionChanged(true);
+    expect(output).toHaveBeenLastCalledWith(marker("ready"));
+
+    fixture.audioConnection = null;
+    fixture.connectionChanged(false);
+    expect(output).toHaveBeenLastCalledWith(marker("waiting_for_audio"));
+  } finally {
+    output.mockRestore();
+  }
+});
+
+it("uses the configured path for managed OpenAI and reports unusable credentials", async () => {
+  const launch = "12345678-1234-5678-9abc-123456789abc";
+  vi.stubEnv("RIO_CONVERSATION_MODE", "dcs");
+  vi.stubEnv("RIO_CLOUD_SOURCE", "legacy");
+  vi.stubEnv("RIO_PROVIDER", "openai");
+  vi.stubEnv("KIKI_RIO_VOICE_LAUNCH", launch);
+  const path = "C:\\Fixtures\\private auth.json";
+  vi.stubEnv("RIO_CODEX_AUTH_PATH", path);
+  fixture.connectError =
+    "OpenAI credential unavailable. Check the configured path.";
+  const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+  try {
+    await import("./index");
+    expect(fixture.configured).toHaveBeenCalledWith(path);
+    await vi.waitFor(() =>
+      expect(output).toHaveBeenCalledWith(
+        `KIKI_RIO_VOICE ${launch} openai openai_auth_required\n`,
+      ),
+    );
+  } finally {
+    output.mockRestore();
+  }
 });
 
 it("empty final audio remains idle, while a nonempty turn enters processing", async () => {

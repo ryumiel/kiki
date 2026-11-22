@@ -432,7 +432,9 @@ impl ExclusiveConfigurationRoot {
     pub fn read(&self, relative: &Path) -> Result<Option<Vec<u8>>, StorageError> {
         #[cfg(windows)]
         if let Some(root) = &self.identity_root {
-            if migration_recovery_for_authority(relative).is_some() {
+            if migration_recovery_for_authority(relative).is_some()
+                || relative == Path::new("config/rio-provider.json")
+            {
                 return root.0.read_migration_resource(self, relative);
             }
         }
@@ -446,7 +448,9 @@ impl ExclusiveConfigurationRoot {
     pub fn replace(&self, relative: &Path, bytes: &[u8]) -> Result<(), StorageError> {
         #[cfg(windows)]
         if let Some(root) = &self.identity_root {
-            if migration_recovery_for_authority(relative).is_some() {
+            if migration_recovery_for_authority(relative).is_some()
+                || relative == Path::new("config/rio-provider.json")
+            {
                 return root.0.replace_guarded(self, relative, bytes).map(|_| ());
             }
         }

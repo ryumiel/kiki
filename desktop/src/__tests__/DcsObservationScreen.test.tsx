@@ -55,7 +55,9 @@ it("preserves radio formatting and populated command class/text filters", () => 
   mount();
   expect(screen.getAllByText("251.125 MHz")).toHaveLength(2);
   expect(screen.getByText("AN/ARC-159")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Diagnostics" }));
+  fireEvent.click(
+    screen.getByText("Command availability", { selector: "summary" }),
+  );
   expect(screen.getByText("ATC.REQUEST_TAKEOFF")).toBeTruthy();
   fireEvent.change(screen.getByLabelText("Filter by recipient class"), {
     target: { value: "AWACS" },

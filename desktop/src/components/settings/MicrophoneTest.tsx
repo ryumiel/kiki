@@ -4,6 +4,7 @@ import type { LeaseStatus } from "../../contracts/LeaseStatus";
 import type { SettingsChoices } from "../../contracts/SettingsChoices";
 import type { SettingsSelection } from "../../contracts/SettingsSelection";
 import type { SettingsHostAdapter } from "../../core/settingsHost";
+import { useSettingsNavigation } from "./SettingsNavigation";
 
 type Attempt = {
   request: string;
@@ -183,6 +184,21 @@ export function MicrophoneTest({ adapter }: { adapter: SettingsHostAdapter }) {
       window.clearInterval(timer);
     };
   }, [active, adapter, release, session]);
+
+  const section = useSettingsNavigation()?.section;
+  useEffect(() => {
+    const target = current.current;
+    if (
+      target &&
+      target.status?.state !== "retired" &&
+      section &&
+      section !== "Audio"
+    ) {
+      target.stopping = true;
+      void release(target);
+      render();
+    }
+  }, [section, release]);
 
   async function start() {
     const entry = choices?.entries.find(

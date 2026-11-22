@@ -367,7 +367,7 @@
     },
     {
       "file": "settings-config.spec.ts",
-      "title": "never displays a credential value or acquires temporary flight resources",
+      "title": "keeps credentials blank and temporary actions idle on section visits",
       "classification": "mixed",
       "execution_owner": "windows-native",
       "fixture_owner": "desktop/e2e/global-setup.ts",

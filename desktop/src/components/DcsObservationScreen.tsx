@@ -84,6 +84,12 @@ export function DcsObservationScreen({
     "status",
   );
 
+  const commandAvailability = state?.capabilities ? (
+    <CallabilityPanel entries={state.capabilities} />
+  ) : (
+    <p>Command availability could not be observed.</p>
+  );
+
   return (
     <div className="dcs-observation-screen">
       <p role="status">
@@ -154,6 +160,10 @@ export function DcsObservationScreen({
             ))}
           </dl>
           <RadioPanel comms={state.comms ?? null} />
+          <details>
+            <summary>Command availability</summary>
+            {commandAvailability}
+          </details>
         </section>
       )}
       {tab === "history" && (
@@ -319,11 +329,7 @@ export function DcsObservationScreen({
             </dl>
           )}
           <h3>Command availability</h3>
-          {state?.capabilities ? (
-            <CallabilityPanel entries={state.capabilities} />
-          ) : (
-            <p>Command availability could not be observed.</p>
-          )}
+          {commandAvailability}
           {state?.telemetry ? (
             <>
               <button

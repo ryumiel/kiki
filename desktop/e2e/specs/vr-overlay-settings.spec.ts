@@ -18,7 +18,7 @@ test.describe("Kiki Launcher - VR Overlay Settings", () => {
   test.beforeEach(async ({ tauriPage }) => {
     // Navigation: Settings -> VR Overlay
     const settingsButton = tauriPage.getByRole("button", {
-      name: "Settings",
+      name: "Runtime",
       exact: true,
     });
     await settingsButton.click();

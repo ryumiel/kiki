@@ -6,6 +6,7 @@ import { useConnectivityStore } from "../../stores/connectivityStore";
 import { useFlightStore } from "../../stores/flightStore";
 import { useSessionStore } from "../../stores/sessionStore";
 import { useWorldStore } from "../../stores/worldStore";
+import { RioProviderControls } from "./RioProviderControls";
 
 export const DashboardView: React.FC = () => {
   const coreState = useWorldStore((s) => s.coreState);
@@ -190,9 +191,12 @@ export const DashboardView: React.FC = () => {
               <span className="label">Rio</span>
               <div className="status-line">
                 <span className={`value ${rioStatusClass}`}>
-                  {rioStatusLabel}
+                  Core connection · {rioStatusLabel}
                 </span>
               </div>
+              <RioProviderControls
+                status={processStatus.find((p) => p.name === "Rio")}
+              />
             </div>
             <div className="process-controls">
               <button

@@ -11,6 +11,7 @@ export const hostScenarioIds = [
   "unsupported",
   "mixed",
   "temporary",
+  "binding-capture",
   "late-read",
 ] as const;
 export type HostScenarioId = (typeof hostScenarioIds)[number];

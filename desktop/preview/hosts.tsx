@@ -6,4 +6,8 @@ installSettingsHostScenario();
 const { default: App } = await import("../src/App");
 const root = document.getElementById("root");
 if (!root) throw new Error("Missing actual-host root");
-ReactDOM.createRoot(root).render(<App />);
+const comparison =
+  new URLSearchParams(location.search).get("layout") === "shortcuts";
+ReactDOM.createRoot(root).render(
+  comparison ? <App integrationSettingsLayout="shortcuts" /> : <App />,
+);

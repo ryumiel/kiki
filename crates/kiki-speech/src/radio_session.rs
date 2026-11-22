@@ -222,6 +222,21 @@ mod tests {
     }
 
     #[test]
+    fn phrasebook_taxi_example_matches_generated_atc_grammar() {
+        let gm = test_grammar_manager();
+        let config =
+            build_radio_session_start_config(&parked_f14_atc_context(), &gm, &[], &test_resolver())
+                .unwrap();
+        let includes = |text: &str| config.grammar_phrases.iter().any(|phrase| phrase == text);
+        assert!(includes("ground enfield one one taxi for departure"));
+        assert!(!includes("taxi for departure"));
+        assert!(!includes("ground taxi for departure"));
+        assert!(!includes(
+            "ground enfield one one request taxi for departure"
+        ));
+    }
+
+    #[test]
     fn f14_atc_role_address_keeps_live_recipient_and_sender() {
         let gm = test_grammar_manager();
         let resolver = test_resolver();

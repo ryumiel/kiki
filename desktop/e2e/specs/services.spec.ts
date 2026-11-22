@@ -4,7 +4,9 @@ import { expect, test } from "../fixtures";
 async function expandMonitorSection(
   tauriPage: import("@playwright/test").Page,
 ) {
-  const monitorHeader = tauriPage.locator(".sidebar-section-collapsible");
+  const monitorHeader = tauriPage.getByRole("button", {
+    name: "Monitor & Debug",
+  });
   if ((await monitorHeader.count()) > 0) {
     const isExpanded = await monitorHeader.getAttribute("aria-expanded");
     if (isExpanded === "false") {

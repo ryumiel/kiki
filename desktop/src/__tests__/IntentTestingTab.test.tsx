@@ -80,6 +80,22 @@ describe("IntentTestingTab", () => {
     expect(mockedApi.listRecipientClasses).toHaveBeenCalled();
   });
 
+  it("recovers from an empty catalog without starting a recognition test", async () => {
+    mockClasses(["ATC"]);
+    mockedApi.listRecipientClasses.mockResolvedValueOnce([]);
+    render(<IntentTestingTab />);
+    const reload = await screen.findByRole("button", {
+      name: "Reload catalog",
+    });
+    expect(
+      screen.queryByText("Select a recipient class above to browse intents."),
+    ).toBeNull();
+    fireEvent.click(reload);
+    await screen.findByRole("button", { name: "ATC" });
+    expect(screen.getByText(/Live DCS commands use push-to-talk/)).toBeTruthy();
+    expect(mockedApi.startTestRecognition).not.toHaveBeenCalled();
+  });
+
   it("fetches intents and WAV fixtures on class selection", async () => {
     const testIntents = [
       {

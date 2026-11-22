@@ -22,9 +22,15 @@ show the Integration's current devices, default and availability. Use
 [Integration administration](../docs/ipc/integration-admin.md#temporary-resources-and-lifecycle)
 for selection and admission behavior.
 
-Use the Settings shortcuts to jump to audio devices, microphone testing, sample
-playback, global PTT or aircraft PTT bindings. Moving between them preserves
-unsaved edits. Expand **Other runtime settings** for the additional runtime fields.
+In Integration, expand **Settings** in the sidebar and choose **Audio**,
+**Push-to-talk**, or **Runtime**. Audio contains device selection, microphone
+testing and sample playback. Push-to-talk contains global and aircraft bindings.
+Runtime contains advanced preferences, environment, credentials and restart.
+Moving between these sections preserves configuration drafts. **Save shared
+settings** lists changes to audio, global PTT and runtime preferences across all
+three sections. Aircraft bindings and environment have separate Save buttons.
+
+Frontend Settings uses shortcuts to these tasks within its shared Settings view.
 
 Under **Microphone test**, select an available **Test microphone**
 and choose **Start microphone test**. Both settings roles show the selected
