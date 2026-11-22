@@ -178,10 +178,12 @@ and the runtime audio configuration in place.
 
 Provider status comes from a private stdout stream owned by the supervisor. A
 status update must match both the supervised launch identifier and its selected
-provider. A replacement starts with fresh status. Ready requires both the voice
-session and the current runtime audio connection, independently of the Core–Rio
-connection indicator. Integration stores the OpenAI auth file path with the
-provider choice and passes it to the existing adapter when launching OpenAI.
+provider. A replacement starts with fresh status. Ready requires the voice
+session, runtime playback connection, and an installed desktop capture writer
+for that launch. Integration connects the capture bridge before the first PTT
+press. The Core–Rio connection indicator reports separately. Integration stores
+the OpenAI auth file path with the provider choice and passes it to the existing
+adapter when launching OpenAI.
 The Dashboard and supervisor handle only the path. The credential stays under
 the existing Rio adapter's ownership.
 

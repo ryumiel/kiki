@@ -289,6 +289,9 @@ async fn watch_process_status(
     loop {
         tokio::time::sleep(Duration::from_millis(500)).await;
         let status = process_manager.get_status();
+        if let Some(rio) = status.first() {
+            process_manager.warm_managed_capture(rio).await;
+        }
         if status != last_status {
             let _ = tx.send(status.clone());
             last_status = status;
@@ -1105,6 +1108,11 @@ impl RuntimeWiring {
             &speech_pipeline.speech_handle,
             bootstrap.ipc_token.as_deref(),
         );
+        if !resources.headless {
+            services
+                .process_manager
+                .attach_managed_capture(&bridge_client);
+        }
         #[cfg(feature = "audio-hardware")]
         if let Some(audio) = &services.desktop_audio_lifecycle {
             rt.block_on(async {

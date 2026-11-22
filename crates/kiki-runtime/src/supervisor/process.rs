@@ -2,7 +2,7 @@ use std::path::PathBuf;
 #[cfg(unix)]
 use std::process::Child;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Instant;
 
 use kiki_core::config_registry::NetworkConfig;
@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tokio::time::sleep;
 
-use crate::{configuration::ConfigurationOwner, ProcessError, RuntimeError};
+use crate::{
+    bridge::stream::BridgeClient, configuration::ConfigurationOwner, ProcessError, RuntimeError,
+};
 
 #[path = "process/rio_voice.rs"]
 mod rio_voice;
@@ -101,6 +103,7 @@ pub struct ProcessManager {
     after_spawn: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     rio_process: Arc<Mutex<Option<ManagedProcess>>>,
     rio_state: Arc<Mutex<ProcessState>>,
+    managed_capture: OnceLock<Weak<tokio::sync::Mutex<BridgeClient>>>,
     workspace_path: PathBuf,
     network: NetworkConfig,
     #[cfg(windows)]
@@ -193,6 +196,7 @@ impl ProcessManager {
             after_spawn: Mutex::new(None),
             rio_process: Arc::new(Mutex::new(None)),
             rio_state: Arc::new(Mutex::new(ProcessState::Stopped)),
+            managed_capture: OnceLock::new(),
             workspace_path,
             network,
             #[cfg(windows)]
@@ -807,6 +811,39 @@ impl ProcessManager {
         self.start_rio()
     }
 
+    pub(crate) fn attach_managed_capture(&self, bridge: &Arc<tokio::sync::Mutex<BridgeClient>>) {
+        self.managed_capture.get_or_init(|| Arc::downgrade(bridge));
+    }
+
+    pub(crate) async fn warm_managed_capture(&self, status: &ProcessStatus) {
+        let Some(bridge) = self.managed_capture.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        if status.state != ProcessState::Running {
+            bridge.lock().await.select_managed_launch(None);
+            return;
+        }
+        // An unavailable process lock can also produce a snapshot with no voice
+        // detail. Keep the current writer until an actual lifecycle change.
+        let Some(voice) = &status.rio_voice else {
+            return;
+        };
+        if voice.state == RioVoiceState::ProcessExited {
+            bridge.lock().await.select_managed_launch(None);
+            return;
+        }
+        bridge
+            .lock()
+            .await
+            .select_managed_launch(Some(&voice.launch));
+        if matches!(
+            voice.state,
+            RioVoiceState::WaitingForAudio | RioVoiceState::Ready
+        ) {
+            BridgeClient::connect_in_background(&bridge).await;
+        }
+    }
+
     pub fn get_status(&self) -> Vec<ProcessStatus> {
         let rio_state = match self.rio_state.lock() {
             Ok(state) => state.clone(),
@@ -826,6 +863,16 @@ impl ProcessManager {
                 let mut status = process.voice.as_ref()?.status();
                 if child_exited(&mut process.child).unwrap_or(true) {
                     status.state = RioVoiceState::ProcessExited;
+                } else if status.state == RioVoiceState::Ready
+                    && self.managed_capture.get().is_some_and(|bridge| {
+                        !bridge.upgrade().is_some_and(|bridge| {
+                            bridge
+                                .try_lock()
+                                .is_ok_and(|bridge| bridge.capture_ready_for(&status.launch))
+                        })
+                    })
+                {
+                    status.state = RioVoiceState::WaitingForAudio;
                 }
                 Some(status)
             });
@@ -1042,11 +1089,16 @@ mod tests {
         manager.spawn_owned_child(cmd, true, None)
     }
 
-    #[test]
-    fn rio_voice_status_is_replaced_with_the_owned_child() {
+    #[tokio::test]
+    async fn rio_voice_status_is_replaced_with_the_owned_child() {
         use rio_voice::RioProvider;
 
         let manager = ProcessManager::new(PathBuf::from("."), NetworkConfig::default()).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut bridge = BridgeClient::new(Arc::new(crate::audio::AudioCapture::new()), None);
+        bridge.set_test_connect_url(format!("ws://{}", listener.local_addr().unwrap()));
+        let bridge = Arc::new(tokio::sync::Mutex::new(bridge));
+        manager.attach_managed_capture(&bridge);
         let fixture = tempfile::tempdir().unwrap();
         let auth_path = fixture.path().join("fixture auth.json");
         std::fs::write(&auth_path, br#"{"tokens":{"access_token":"fixture-only"}}"#).unwrap();
@@ -1083,16 +1135,36 @@ mod tests {
                     .spawn_owned_child(command, false, Some(voice))
                     .unwrap();
             }
-            let deadline = Instant::now() + STOP_WAIT;
-            loop {
-                let status = manager.get_status().remove(0).rio_voice.unwrap();
-                assert_eq!(status.launch, launch);
-                assert_eq!(status.provider, provider);
-                if status.state == RioVoiceState::Ready {
-                    break;
+            tokio::time::timeout(STOP_WAIT, async {
+                loop {
+                    let status = manager.get_status().remove(0);
+                    let current = status.rio_voice.as_ref().unwrap();
+                    assert_eq!(current.launch, launch);
+                    assert_eq!(current.provider, provider);
+                    assert_ne!(current.state, RioVoiceState::Ready);
+                    manager.warm_managed_capture(&status).await;
+                    if current.state == RioVoiceState::WaitingForAudio {
+                        break;
+                    }
+                    sleep(Duration::from_millis(10)).await;
                 }
-                wait_for_stop(deadline).expect("synthetic Rio readiness marker");
-            }
+            })
+            .await
+            .expect("synthetic Rio readiness marker");
+            let (socket, _) = tokio::time::timeout(STOP_WAIT, listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let _peer = tokio_tungstenite::accept_async(socket).await.unwrap();
+            tokio::time::timeout(STOP_WAIT, async {
+                while manager.get_status()[0].rio_voice.as_ref().unwrap().state
+                    != RioVoiceState::Ready
+                {
+                    sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("capture writer installed for the managed Rio launch");
             manager.stop_rio().unwrap();
             assert_eq!(manager.get_status()[0].rio_voice, None);
             prior_launch = Some(launch);
