@@ -10,6 +10,7 @@ import { RealtimeFlightInstructorAssessment } from "./flight-instructor";
 import { GrokProvider } from "./grok";
 import { OpenAILiveTranscription } from "./live-transcription";
 import { OpenAIProvider } from "./openai";
+import { OpenAIIntegrationProvider } from "./openai-integration";
 import type { ConversationProvider } from "./provider";
 import { MlxRoleVoiceProvider } from "./role-voice";
 import { RadioScenarioDirector } from "./scenario-director";
@@ -20,6 +21,8 @@ export function configuredProvider(
   composition: ServiceComposition = selectServiceComposition(),
 ): ConversationProvider | null {
   const selection = composition.provider;
+  if (selection === "openai" && composition.source === "legacy")
+    return new OpenAIIntegrationProvider(process.env.RIO_CODEX_AUTH_PATH ?? "");
   if (selection === "deterministic" || selection === "openai") {
     if (selection === "deterministic" && composition.mode === "training")
       throw new Error(

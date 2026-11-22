@@ -107,7 +107,7 @@ General and Training require explicit selection and the native source.
 
 | Composition | Selectors | Rio resources | Retained consumers |
 |-------------|-----------|---------------|--------------------|
-| Local runtime / legacy service | `RIO_CLOUD_SOURCE=legacy` (default), `RIO_PROVIDER=grok` (default) or `deterministic` | PCM listener/output and Core control/state/audio | Local-runtime desktop, Grok and Windows local speech |
+| DCS Integration / legacy service | `RIO_CLOUD_SOURCE=legacy` (default), `RIO_PROVIDER=grok` (default), `openai` or `deterministic` | PCM listener/output and Core control/state/audio | Local-runtime desktop and Windows Integration |
 | DCS native client / service | `RIO_CLOUD_SOURCE=native_client`, `RIO_PROVIDER=openai` or `deterministic` | Selected Unix/TCP gateway and Core control/state; no legacy PCM listener/output or Core audio socket | Rust/Tauri client; deterministic native adapter for offline verification |
 | General native client / service | `RIO_CONVERSATION_MODE=general`, `RIO_CLOUD_SOURCE=native_client`, `RIO_PROVIDER=openai` or `deterministic` | Selected Unix/TCP gateway, neutral policy, no tools or Core resources/token access | Same-Mac client and deterministic component fixtures; physical General qualification remains separate |
 | Training native client / service | `RIO_CONVERSATION_MODE=training`, `RIO_CLOUD_SOURCE=native_client`, `RIO_PROVIDER=openai` or test-only `deterministic` | Selected Unix/TCP gateway, Scenario Director context and role dialogue, persistent Realtime Flight Instructor, private advisory grading, and MLX-backed Role Voice Provider; no Core resources/token access | Same-Mac client; actual-peer fixtures and physical qualification have separate evidence |
@@ -117,6 +117,10 @@ Mode, source and provider names and combinations are validated before provider c
 credential access, directory creation or endpoint allocation. Unsupported settings
 fail startup explicitly with supported-route guidance; no fallback selects another
 provider or composition. Missing Grok credentials retain local-only availability.
+With DCS Integration and OpenAI, Rio owns the provider session, credential and
+conversation history. Integration owns microphone capture, PTT and physical
+playback. Core retains simulation authority. The [Windows Integration runbook](../../rio/README.md#windows-integration-with-openai)
+owns startup and on-device comparison.
 Native mode ignores inherited `AUDIO_WS_PORT` and `CORE_AUDIO_WS_URL`, including
 handshake discovery and reconnect. Local-runtime and Windows support are retained
 compositions, not temporary migration paths. All native modes use the accepted v2 contract.
@@ -143,9 +147,8 @@ The delivered first native target uses the Kiki desktop client, Rio and a separa
 launched simulated Core on one Mac. The distributed DCS target leaves Core/DCS on Windows and puts Rio
 and the Kiki desktop client on the Mac, using protected
 existing Core control/state interfaces. Raw DCS relay, moving WorldModel to macOS,
-and a general extension platform are not prerequisites. Existing Windows local/Grok
-operation remains supported independently of the new path; a Mac-only worker would
-not establish Windows OpenAI availability.
+and a general extension platform are unnecessary for this topology. Windows
+Integration uses its own proof of provider and endpoint behavior.
 
 Desktop client mode must attach to Rio without requiring local Core, binding its
 ports, starting DCS services or supervising Rio implicitly. The existing desktop

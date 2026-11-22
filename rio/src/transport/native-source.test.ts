@@ -31,7 +31,6 @@ it("keeps legacy default and accepts only explicit native client selection", () 
 });
 
 it.each([
-  ["legacy", "openai"],
   ["native_client", "grok"],
   ["other", "grok"],
   ["legacy", "other"],
@@ -46,6 +45,29 @@ it.each([
     /RIO_CLOUD_SOURCE.*RIO_PROVIDER.*Supported/,
   );
   expect(existsSync(app)).toBe(false);
+});
+
+it("selects OpenAI through the chosen ingress and retains the DCS Grok default", () => {
+  vi.stubEnv("RIO_CLOUD_SOURCE", undefined);
+  vi.stubEnv("RIO_PROVIDER", undefined);
+  vi.stubEnv("RIO_CONVERSATION_MODE", undefined);
+  expect(selectServiceComposition()).toEqual({
+    mode: "dcs",
+    source: "legacy",
+    provider: "grok",
+  });
+  const integration = configuredProvider(
+    selectServiceComposition("legacy", "openai", "dcs"),
+  );
+  const native = configuredProvider(
+    selectServiceComposition("native_client", "openai", "dcs"),
+  );
+  expect(integration?.id).toBe("openai");
+  expect(integration?.pcm).toBeDefined();
+  expect(integration?.integrationRetirement).toBeDefined();
+  expect(integration?.native).toBeUndefined();
+  expect(native?.native).toBeDefined();
+  expect(native?.pcm).toBeUndefined();
 });
 
 it.each([
@@ -72,7 +94,7 @@ it("omitted selectors retain unavailable Grok without credentials", () => {
 });
 
 it.each([
-  ["legacy", "openai", "dcs"],
+  ["legacy", "openai", "general"],
   ["native_client", "grok", "dcs"],
   ["other", "grok", "dcs"],
   ["legacy", "other", "dcs"],
