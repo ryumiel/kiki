@@ -1,4 +1,9 @@
+import type { RioPreferences } from "../contracts/RioPreferences";
+import type { RioProvider } from "../contracts/RioProvider";
+import type { RioVoiceStatus } from "../contracts/RioVoiceStatus";
 import { invokeCommand as invoke } from "./invoke";
+
+export type { RioPreferences, RioProvider, RioVoiceStatus };
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -8,26 +13,6 @@ export interface ProcessStatus {
   pid: number | null;
   uptime_seconds: number | null;
   rio_voice?: RioVoiceStatus;
-}
-
-export type RioProvider = "grok" | "openai";
-
-export interface RioPreferences {
-  provider: RioProvider;
-  openai_auth_path: string | null;
-}
-
-export interface RioVoiceStatus {
-  launch: string;
-  provider: RioProvider;
-  state:
-    | "starting"
-    | "waiting_for_audio"
-    | "ready"
-    | "openai_auth_required"
-    | "grok_key_required"
-    | "provider_unavailable"
-    | "process_exited";
 }
 
 // ── Commands ───────────────────────────────────────────────────────────────

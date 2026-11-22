@@ -10,6 +10,7 @@ use crate::ProcessError;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 pub enum RioProvider {
     #[default]
     Grok,
@@ -124,6 +125,10 @@ mod tests {
             second.status().launch
         )));
         assert_eq!(second.status().state, RioVoiceState::OpenAiAuthRequired);
+        assert_eq!(
+            serde_json::to_value(second.status()).unwrap()["state"],
+            "openai_auth_required"
+        );
         assert!(third.receive(&format!(
             "KIKI_RIO_VOICE {} grok waiting_for_audio",
             third.status().launch
@@ -142,6 +147,7 @@ impl RioProvider {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 pub struct RioPreferences {
     pub provider: RioProvider,
     #[serde(default)]
@@ -192,10 +198,12 @@ impl RioPreferences {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 pub enum RioVoiceState {
     Starting,
     WaitingForAudio,
     Ready,
+    #[serde(rename = "openai_auth_required")]
     OpenAiAuthRequired,
     GrokKeyRequired,
     ProviderUnavailable,
@@ -203,6 +211,7 @@ pub enum RioVoiceState {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 pub struct RioVoiceStatus {
     pub launch: String,
     pub provider: RioProvider,
