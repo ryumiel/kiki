@@ -1928,7 +1928,7 @@ mod tests {
         let owner = Owner { slot: 0, epoch: 1 };
         writer.begin(owner).unwrap();
         writer.write_samples(&pcm16_bytes(&vec![0; 2_880])).unwrap();
-        mixer.write_f32_samples(AudioLane::Sfx, &vec![0.25; 8_640]);
+        mixer.write_f32_samples(AudioLane::Sfx, &vec![0.25; 9_600]);
         let now = Instant::now();
         for step in 0..9 {
             let mixed = mixer.mix_for_test_at(960, now + Duration::from_millis(step * 25));
@@ -1936,6 +1936,11 @@ mod tests {
         }
         writer.abort_owner(owner, super::super::owner::AbortReason::Interrupted);
         // The sinc startup output and rounded-up delay leave a 2,400-sample prefix.
+        assert_eq!(writer.owners.terminal_checkpoint(owner), Some(10));
+        let after_retirement = mixer.mix_for_test_at(960, now + Duration::from_millis(225));
+        assert!(after_retirement
+            .iter()
+            .all(|sample| (*sample - 0.25).abs() < 0.001));
         assert_eq!(writer.owners.terminal_checkpoint(owner), Some(10));
     }
 

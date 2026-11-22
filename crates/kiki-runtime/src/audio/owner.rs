@@ -267,20 +267,19 @@ impl OwnerTable {
     }
 
     fn transition(&self, owner: Owner, from: u64, to: u64, callback: bool) -> bool {
-        self.transition_injected(owner, from, to, callback, || {})
+        let word = self.words[owner.slot].load(Ordering::SeqCst);
+        self.transition_from(owner, from, to, callback, word)
     }
 
-    fn transition_injected(
+    fn transition_from(
         &self,
         owner: Owner,
         from: u64,
         to: u64,
         callback: bool,
-        inject: impl FnOnce(),
+        mut word: u64,
     ) -> bool {
         let atomic = &self.words[owner.slot];
-        let mut word = atomic.load(Ordering::SeqCst);
-        inject();
         // The callback never spins. Other transitions execute off the audio
         // thread and must not lose an abort to a racing publication.
         let mut attempts = 0;
@@ -312,12 +311,12 @@ mod tests {
         let table = OwnerTable::new();
         let owner = Owner { slot: 0, epoch: 1 };
         table.assign(owner);
-        assert!(table.transition_injected(owner, OPEN, SEALED, false, || {
-            assert!(table.publish_checkpoint(owner, 12));
-        }));
-        assert!(table.transition_injected(owner, SEALED, DRAINED, true, || {
-            assert!(table.publish_checkpoint(owner, 13));
-        }));
+        let open = table.words[owner.slot].load(Ordering::SeqCst);
+        assert!(table.publish_checkpoint(owner, 12));
+        assert!(table.transition_from(owner, OPEN, SEALED, false, open));
+        let sealed = table.words[owner.slot].load(Ordering::SeqCst);
+        assert!(table.publish_checkpoint(owner, 13));
+        assert!(table.transition_from(owner, SEALED, DRAINED, true, sealed));
         assert_eq!(table.terminal_checkpoint(owner), Some(13));
     }
 
