@@ -1059,3 +1059,24 @@ it("uses unknown playback for multiple outstanding outputs", async () => {
   expect(session.press({ channel: null })).toBe(true);
   expect(retire).toHaveBeenCalledWith(null, null);
 });
+
+it("does not fence a replacement runtime on account of old playback owners", async () => {
+  const provider = new DeterministicProvider(false);
+  const fence = vi.fn();
+  const reset = vi.spyOn(provider, "abortInput");
+  const session = new ConversationSession(
+    { sendToolRequest: vi.fn() },
+    { interruption: fence },
+  );
+  sessions.push(session);
+  session.enableIntegrationRetirement();
+  await session.replace(provider);
+  session.setIntegrationConnection("old-runtime");
+  session.integrationOutputStarted("old-runtime", "sealed");
+  session.integrationOutputStarted("old-runtime", "current");
+
+  session.setIntegrationConnection("new-runtime");
+
+  expect(reset).toHaveBeenCalledOnce();
+  expect(fence).not.toHaveBeenCalled();
+});

@@ -1910,7 +1910,11 @@ export class ConversationSession {
   }
 
   private fenceIntegrationOutput(): void {
-    if (this.integrationOutputs.size > 0)
+    if (
+      [...this.integrationOutputs.values()].some(
+        (output) => output.connectionId === this.integrationConnection,
+      )
+    )
       this.observer.interruption?.(randomUUID());
     this.integrationOutputs.clear();
   }
