@@ -15,32 +15,19 @@ export function exportRust(
   staging,
   invocation,
   root,
-  {
-    run = execFileSync,
-    platform = process.platform,
-    windowsWorkspace = false,
-  } = {},
+  run = execFileSync,
+  platform = process.platform,
 ) {
-  if (windowsWorkspace && platform !== "win32")
-    throw new Error("The Windows workspace exporter requires a Windows host");
   const parent = path.join(invocation, "rust");
   fs.mkdirSync(parent);
-  // Match the package selection of the preceding Windows workspace tests so
-  // Cargo can reuse their linked desktop test binary.
-  const packages = windowsWorkspace
-    ? [
-        "--workspace",
-        "--exclude",
-        "kiki-api",
-        "--exclude",
-        "kiki-dcs",
-        "--exclude",
-        "kiki-test-util",
-        "--exclude",
-        "kiki-core",
-      ]
-    : ["-p", "kiki-desktop"];
-  const args = ["test", "--locked", ...packages, "--bin", "kiki-desktop"];
+  const args = [
+    "test",
+    "--locked",
+    "-p",
+    "kiki-desktop",
+    "--bin",
+    "kiki-desktop",
+  ];
   if (platform === "darwin")
     args.push("--no-default-features", "--target", "aarch64-apple-darwin");
   args.push(
@@ -71,7 +58,6 @@ export function exportRust(
 
 export function generateTsrs({
   check = false,
-  windowsWorkspace = false,
   root = sourceRoot,
   ...options
 } = {}) {
@@ -80,8 +66,7 @@ export function generateTsrs({
     pipeline: "tsrs",
     check,
     regenerateCommand: "npm run generate:tsrs",
-    generate: (staging, invocation) =>
-      exportRust(staging, invocation, root, { windowsWorkspace }),
+    generate: (staging, invocation) => exportRust(staging, invocation, root),
     ...options,
   });
 }
@@ -91,22 +76,11 @@ if (
   path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 ) {
   const args = process.argv.slice(2);
-  const [mode] = args;
-  if (
-    args.length > 1 ||
-    (mode !== undefined &&
-      mode !== "--check" &&
-      mode !== "--check-windows-workspace")
-  ) {
-    console.error(
-      "usage: node scripts/codegen/tsrs.js [--check | --check-windows-workspace]",
-    );
+  if (args.length && (args.length !== 1 || args[0] !== "--check")) {
+    console.error("usage: node scripts/codegen/tsrs.js [--check]");
     process.exitCode = 1;
   } else {
-    generateTsrs({
-      check: args.length === 1,
-      windowsWorkspace: mode === "--check-windows-workspace",
-    }).then(
+    generateTsrs({ check: args.includes("--check") }).then(
       () =>
         console.log(
           args.length ? "ts-rs check passed." : "ts-rs generation complete.",

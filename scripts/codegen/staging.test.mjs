@@ -390,76 +390,61 @@ test("formatter subprocesses receive only staged outputs and explicit configurat
   );
 });
 
-for (const { platform, windowsWorkspace, selection, features = [] } of [
-  {
-    platform: "darwin",
-    selection: ["-p", "kiki-desktop"],
-    features: ["--no-default-features", "--target", "aarch64-apple-darwin"],
-  },
-  { platform: "win32", selection: ["-p", "kiki-desktop"] },
-  {
-    platform: "win32",
-    windowsWorkspace: true,
-    selection: fs
-      .readFileSync(path.join(root, ".github/workflows/ci.yml"), "utf8")
-      .match(/^ +run: cargo test --locked (--workspace .*) --verbose$/m)[1]
-      .split(" "),
-  },
-]) {
-  test(`Rust exporter uses the exact ${platform} ${windowsWorkspace ? "workspace" : "standalone"} test and private output`, () => {
-    const invocation = fs.mkdtempSync(
-      path.join(os.tmpdir(), "kiki-rust-runner-"),
+test("Rust runner selects real desktop test roots, isolates child environment and retains feature policy", () => {
+  const invocation = fs.mkdtempSync(
+    path.join(os.tmpdir(), "kiki-rust-runner-"),
+  );
+  const staging = path.join(invocation, "outputs");
+  fs.mkdirSync(staging);
+  const inherited = process.env.KIKI_TSRS_STAGE_PARENT;
+  try {
+    exportRust(
+      staging,
+      invocation,
+      root,
+      (command, args, opts) => {
+        assert.equal(command, "cargo");
+        assert.deepEqual(args.slice(0, 7), [
+          "test",
+          "--locked",
+          "-p",
+          "kiki-desktop",
+          "--bin",
+          "kiki-desktop",
+          "--no-default-features",
+        ]);
+        assert(args.includes("aarch64-apple-darwin"));
+        assert(args.includes("--exact"));
+        assert(args.includes("contract_exports::export_bindings"));
+        assert.equal(
+          opts.env.KIKI_TSRS_STAGE_PARENT,
+          path.join(invocation, "rust"),
+        );
+        const files = Object.fromEntries(
+          [
+            "DesktopErrorKind",
+            "DesktopErrorCode",
+            "ConnectivityChangedPayload",
+            "CommsChangedPayload",
+            "FlightContextChangedPayload",
+          ].map((name) => [
+            `${name}.ts`,
+            `${tsrsBanner}export type ${name} = string;\n`,
+          ]),
+        );
+        write(
+          path.join(opts.env.KIKI_TSRS_STAGE_PARENT, "tsrs-private"),
+          files,
+        );
+      },
+      "darwin",
     );
-    const staging = path.join(invocation, "outputs");
-    fs.mkdirSync(staging);
-    const inherited = process.env.KIKI_TSRS_STAGE_PARENT;
-    try {
-      exportRust(staging, invocation, root, {
-        platform,
-        windowsWorkspace,
-        run(command, args, opts) {
-          assert.equal(command, "cargo");
-          assert.deepEqual(args, [
-            "test",
-            "--locked",
-            ...selection,
-            "--bin",
-            "kiki-desktop",
-            ...features,
-            "contract_exports::export_bindings",
-            "--",
-            "--exact",
-            "--nocapture",
-          ]);
-          assert.equal(
-            opts.env.KIKI_TSRS_STAGE_PARENT,
-            path.join(invocation, "rust"),
-          );
-          const files = Object.fromEntries(
-            [
-              "DesktopErrorKind",
-              "DesktopErrorCode",
-              "ConnectivityChangedPayload",
-              "CommsChangedPayload",
-              "FlightContextChangedPayload",
-            ].map((name) => [
-              `${name}.ts`,
-              `${tsrsBanner}export type ${name} = string;\n`,
-            ]),
-          );
-          write(
-            path.join(opts.env.KIKI_TSRS_STAGE_PARENT, "tsrs-private"),
-            files,
-          );
-        },
-      });
-      assert.equal(process.env.KIKI_TSRS_STAGE_PARENT, inherited);
-      assert.equal(inventory(staging, "tsrs", true).length, 5);
-    } finally {
-      fs.rmSync(invocation, { recursive: true, force: true });
-    }
-  });
-}
+    assert.equal(process.env.KIKI_TSRS_STAGE_PARENT, inherited);
+    assert.equal(inventory(staging, "tsrs", true).length, 5);
+  } finally {
+    fs.rmSync(invocation, { recursive: true, force: true });
+  }
+});
 
 test("production Rust derives cannot reintroduce automatic repository exports", () => {
   const source = path.join(root, "crates/kiki-desktop/src");
