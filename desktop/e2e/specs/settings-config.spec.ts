@@ -57,7 +57,7 @@ test.describe("Integration-owned shared settings", () => {
       .getByRole("button", { name: "Save shared settings", exact: true })
       .click();
     await expect(
-      tauriPage.getByText("Saved. restart required", { exact: true }),
+      tauriPage.getByText("xai.model: restart required", { exact: true }),
     ).toBeVisible();
     await expect(input).toHaveValue("grok-3");
     await input.fill(original);
