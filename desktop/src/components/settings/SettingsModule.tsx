@@ -45,11 +45,11 @@ function hasTemporaryActions(
 
 const sections: { title: string; resource: ConfigurationResource }[] = [
   { title: "Runtime settings", resource: { resource: "runtime_settings" } },
-  { title: "Environment", resource: { resource: "runtime_environment" } },
   {
     title: "Aircraft PTT bindings",
     resource: { resource: "aircraft_bindings", resource_key: "F-14" },
   },
+  { title: "Environment", resource: { resource: "runtime_environment" } },
 ];
 
 function sameResource(
@@ -491,6 +491,7 @@ export function ResourceEditor({
     <section
       className="panel"
       aria-label={title}
+      tabIndex={-1}
       id={
         resource.resource === "aircraft_bindings" ? "settings-ptt" : undefined
       }
@@ -847,9 +848,33 @@ function IntegrationAudioChoices({
 
 /** Both hosts render this implementation. Native effects are adapter capabilities. */
 export function SettingsModule({ adapter }: { adapter: HostOperations }) {
+  const root = useRef<HTMLDivElement>(null);
+  function jump(target: string) {
+    const block = root.current?.querySelector<HTMLElement>(
+      `#settings-${target}`,
+    );
+    // When the runtime draft is unavailable its status explains why global PTT is missing.
+    const destination =
+      block ?? root.current?.querySelector<HTMLElement>("#settings-audio");
+    destination?.focus({ preventScroll: true });
+    destination?.scrollIntoView({ block: "start" });
+  }
   return (
-    <div className="settings-module">
+    <div className="settings-module" ref={root}>
       <h2>Settings</h2>
+      <nav className="settings-shortcuts" aria-label="Settings shortcuts">
+        {[
+          ["Audio devices", "audio"],
+          ["Microphone test", "microphone-test"],
+          ["Sample playback", "playback"],
+          ["Global PTT", "global-ptt"],
+          ["Aircraft PTT", "ptt"],
+        ].map(([label, target]) => (
+          <button type="button" key={target} onClick={() => jump(target)}>
+            {label}
+          </button>
+        ))}
+      </nav>
       <p>
         Saving configuration and applying it to the runtime are separate
         operations.
@@ -861,18 +886,19 @@ export function SettingsModule({ adapter }: { adapter: HostOperations }) {
       {adapter.audioChoices && (
         <IntegrationAudioChoices read={adapter.audioChoices} />
       )}
-      <section className="panel">
-        <h3>Temporary settings actions</h3>
-        <p>Actions become available when Integration supports the resource.</p>
-        {[
-          ...(!hasTemporaryActions(adapter) ? ["Listen for binding"] : []),
-          ...(!hasTemporaryActions(adapter) ? ["VR preview"] : []),
-        ].map((label) => (
-          <button key={label} type="button" disabled>
-            {label}
-          </button>
-        ))}
-      </section>
+      {!hasTemporaryActions(adapter) && (
+        <section className="panel">
+          <h3>Temporary settings actions</h3>
+          <p>
+            Actions become available when Integration supports the resource.
+          </p>
+          {["Listen for binding", "VR preview"].map((label) => (
+            <button key={label} type="button" disabled>
+              {label}
+            </button>
+          ))}
+        </section>
+      )}
     </div>
   );
 }

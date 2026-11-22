@@ -10,10 +10,16 @@ export interface VrDiagnostic {
 
 const FRESHNESS_MS = 5_000;
 
+function formatAge(ms: number): string {
+  if (ms < 1_000) return `${Math.floor(ms)} ms`;
+  if (ms < 60_000) return `${Math.floor(ms / 1_000)} s`;
+  return `${Math.floor(ms / 60_000)} min`;
+}
+
 function ageDetail(prefix: string, ageMs: number | null): string {
   return ageMs === null
     ? `${prefix}: never observed`
-    : `${prefix}: ${ageMs} ms ago (historical)`;
+    : `${prefix}: ${formatAge(ageMs)} ago (historical)`;
 }
 
 /**
@@ -61,10 +67,10 @@ export function vrHealthDiagnostics(
   const workerDetail = !status.producer_available
     ? "Unavailable"
     : workerFresh
-      ? `Recent worker observation: ${snapshotAge} ms ago`
+      ? `Recent worker observation: ${formatAge(snapshotAge)} ago`
       : snapshotAge === null
         ? "Worker observation: never observed"
-        : `Worker observation stale: ${snapshotAge} ms ago`;
+        : `Worker observation stale: ${formatAge(snapshotAge)} ago`;
 
   return [
     {

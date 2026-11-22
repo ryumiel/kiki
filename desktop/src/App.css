@@ -33,7 +33,7 @@ body {
     "sidebar content"
     "footer footer";
   grid-template-columns: 250px 1fr;
-  grid-template-rows: 60px 1fr 40px;
+  grid-template-rows: 60px minmax(0, 1fr) 40px;
   height: 100vh;
   background-color: var(--bg-primary);
   color: var(--text-primary);
@@ -109,10 +109,19 @@ body {
   display: contents;
 }
 
+@media (forced-colors: none) {
+  .sidebar-nav,
+  .app-content {
+    scrollbar-width: thin;
+    scrollbar-color: #677995 transparent;
+  }
+}
+
 .sidebar-nav {
   grid-area: sidebar;
   display: flex;
   flex-direction: column;
+  overflow-y: auto;
   background-color: var(--bg-tertiary);
   border-right: 1px solid var(--bg-secondary);
   padding: var(--spacing-md) 0;
@@ -251,6 +260,58 @@ body {
 }
 
 /* Shared settings must shrink inside the desktop content column and modal. */
+.settings-shortcuts {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-bottom: 0.75rem;
+  padding: 0.45rem;
+  border-radius: var(--border-radius);
+  background: var(--bg-tertiary);
+}
+
+.settings-shortcuts button {
+  padding: 0.45rem 0.7rem;
+  border: 1px solid #647894;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.settings-shortcuts button:hover,
+.settings-shortcuts button:focus-visible {
+  background: var(--bg-secondary);
+  border-color: var(--accent);
+}
+
+.settings-module [id^="settings-"] {
+  scroll-margin-top: 4rem;
+}
+
+.settings-disclosure {
+  margin-block: 1rem;
+}
+
+.settings-disclosure summary {
+  cursor: pointer;
+  padding-block: 0.5rem;
+  font-weight: 600;
+}
+
+@media (max-width: 800px) {
+  .settings-shortcuts {
+    position: static;
+  }
+  .settings-module [id^="settings-"] {
+    scroll-margin-top: 0.5rem;
+  }
+}
+
 .settings-module fieldset {
   min-inline-size: 0;
 }
@@ -809,7 +870,17 @@ body {
 }
 
 .launch-readiness-check-item.clickable {
+  background-color: transparent;
+  border: 1px solid var(--text-secondary);
+  color: inherit;
+  font: inherit;
+  text-align: left;
   cursor: pointer;
+}
+
+.launch-readiness-check-item.clickable:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .launch-readiness-check-item.clickable:hover {
@@ -836,6 +907,47 @@ body {
 .system-health-check-detail.advisory,
 .system-health-badge.advisory {
   color: var(--warning);
+}
+
+.system-health-tab h3 {
+  margin: 0 0 var(--spacing-sm);
+  font-size: 1rem;
+}
+.system-health-list {
+  margin: 0;
+}
+.system-health-check-item {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: var(--spacing-sm);
+  padding: 0.5rem 0;
+  border-bottom: 1px solid rgb(255 255 255 / 10%);
+  overflow-wrap: anywhere;
+}
+.system-health-check-item dt {
+  display: flex;
+  gap: var(--spacing-sm);
+}
+.system-health-check-item dd {
+  margin: 0;
+  color: var(--text-secondary);
+}
+.system-health-indicator.ok {
+  color: var(--success);
+}
+.system-health-indicator.error {
+  color: var(--error);
+}
+.system-health-group {
+  margin-top: var(--spacing-md);
+}
+.system-health-group summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding-block: 0.4rem;
+}
+.system-health-tab .control-btn {
+  margin-top: var(--spacing-sm);
 }
 
 .launch-readiness-label {
