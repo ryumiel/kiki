@@ -46,8 +46,20 @@ const pcmOutput =
   cloudSource === "legacy"
     ? new PcmOutput(
         {
-          begin: (token) => coordinator?.beginAudio(token) ?? false,
-          data: (token, bytes) => coordinator?.appendAudio(token, bytes),
+          begin: (token) => {
+            if (!coordinator?.beginAudio(token)) return false;
+            const connectionId = integrationRetirement
+              ? coordinator.audioConnectionId
+              : null;
+            if (connectionId)
+              conversation.integrationOutputStarted(connectionId, token);
+            return true;
+          },
+          data: (token, bytes) => {
+            coordinator?.appendAudio(token, bytes);
+            if (integrationRetirement)
+              conversation.integrationOutputSubmitted(token, bytes.length / 2);
+          },
           final: (token) => coordinator?.finishAudio(token),
           abort: (token, reason) => coordinator?.abortAudio(token, reason),
         },
@@ -192,14 +204,7 @@ if (nativePaths)
 
 // PCM is optional media transport; a native endpoint keeps its media locally.
 if (cloudSource === "legacy") {
-  provider?.pcm?.onRequest((token) => {
-    const connectionId = integrationRetirement
-      ? coordinator?.audioConnectionId
-      : null;
-    if (connectionId)
-      conversation.integrationOutputStarted(connectionId, token);
-    pcmOutput?.request(token);
-  });
+  provider?.pcm?.onRequest((token) => pcmOutput?.request(token));
   provider?.pcm?.onAudio((base64, token) => {
     coordinator?.sendRioStatus("responding");
     pcmOutput?.append(token, Buffer.from(base64, "base64"));

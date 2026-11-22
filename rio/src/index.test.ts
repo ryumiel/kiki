@@ -649,7 +649,7 @@ it.each([
       response_id: "reply-1",
       item_id: "audio-1",
       content_index: 0,
-      delta: Buffer.alloc(9600).toString("base64"),
+      delta: Buffer.alloc(28_800).toString("base64"),
     });
     const connectionId = fixture.runtimeId;
     if (!output || !connectionId) throw new Error("missing output binding");

@@ -52,6 +52,7 @@ const MAX_INTEGRATION_PCM_BYTES = 20 * 24_000 * 2;
 type IntegrationOutput = {
   connectionId: string;
   token: string;
+  submittedSamples: number;
   checkpoint: PlaybackCheckpoint | null;
 };
 type IntegrationInput = {
@@ -1848,7 +1849,17 @@ export class ConversationSession {
   integrationOutputStarted(connectionId: string, token: string): void {
     if (!this.integrationEnabled || this.integrationConnection !== connectionId)
       return;
-    this.integrationOutput = { connectionId, token, checkpoint: null };
+    this.integrationOutput = {
+      connectionId,
+      token,
+      submittedSamples: 0,
+      checkpoint: null,
+    };
+  }
+
+  integrationOutputSubmitted(token: string, samples: number): void {
+    const output = this.integrationOutput;
+    if (output?.token === token) output.submittedSamples += samples;
   }
 
   /** Internal measured input. The Windows transport currently supplies terminal/loss only. */
@@ -1864,7 +1875,8 @@ export class ConversationSession {
       output.connectionId !== connectionId ||
       output.token !== token ||
       !Number.isSafeInteger(checkpoint.playedSamples) ||
-      checkpoint.playedSamples < (output.checkpoint?.playedSamples ?? 0)
+      checkpoint.playedSamples < (output.checkpoint?.playedSamples ?? 0) ||
+      checkpoint.playedSamples > output.submittedSamples
     )
       return false;
     output.checkpoint = { ...checkpoint };
@@ -1913,10 +1925,11 @@ export class ConversationSession {
     if (
       !provider?.integrationRetirement ||
       !connectionId ||
-      this.integrationInput ||
-      !this.markInterruption(key)
+      this.integrationInput
     )
       return false;
+    const interruptionKey = JSON.stringify([connectionId, key]);
+    if (!this.markInterruption(interruptionKey)) return false;
     const output = this.integrationOutput;
     const requiresRetirement = output !== null || provider.getIsResponding();
     const input: IntegrationInput = {
@@ -1928,7 +1941,7 @@ export class ConversationSession {
       ready: !requiresRetirement,
     };
     this.integrationInput = input;
-    this.pressInterruptionKey = key;
+    this.pressInterruptionKey = interruptionKey;
     this.pressed = true;
     this.context = {
       ...context,
@@ -1937,7 +1950,7 @@ export class ConversationSession {
     this.pressTimer = setTimeout(() => this.cancelInput(), 20_000);
     ++this.interruption;
     for (const cancel of this.pending) cancel();
-    this.observer.interruption?.(key);
+    this.observer.interruption?.(interruptionKey);
     if (requiresRetirement) {
       void provider.integrationRetirement
         .retire(output?.token ?? null, output?.checkpoint ?? null)
