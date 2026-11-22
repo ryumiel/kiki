@@ -196,9 +196,12 @@ candidate without changing the operator's routing or PTT configuration:
    downstream recording point and the complete input/output route. Record sample
    rate, channel count, callback frame size or observed range, maximum healthy
    callback gap, and the marking-batch duration and equal additional margin.
-   Capture identifiable speech at the downstream point and verify that the
-   candidate's audio reaches it. Record alignment method and uncertainty, and
-   establish the bound from the tap to audible output before judging lead or lag.
+   Capture identifiable speech, including a suitable synthetic stimulus, at a
+   matched Windows loopback or equivalent tap representing the qualified output
+   point. Verify that the candidate's audio reaches it. Record alignment method
+   and uncertainty, and bound any downstream gap where the route includes one
+   before judging lead or lag. A particular headset or in-person listener is not
+   required.
 2. Interrupt identifiable speech during playback and just after mixer drain.
    Compare each frozen source checkpoint to the recording, accounting for that
    bound and alignment uncertainty. Record worst observed lead and lag and the
