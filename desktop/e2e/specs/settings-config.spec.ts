@@ -31,6 +31,9 @@ test.describe("Integration-owned shared settings", () => {
   test("saves a restart-required preference and restores its original value", async ({
     tauriPage,
   }) => {
+    await tauriPage
+      .getByText("Other runtime settings", { exact: true })
+      .click();
     const input = tauriPage.getByLabel("xai.model", { exact: true });
     await expect(input).toBeVisible();
     const original = await input.inputValue();
@@ -51,6 +54,9 @@ test.describe("Integration-owned shared settings", () => {
   test("reload discards an unsaved draft without persisting it", async ({
     tauriPage,
   }) => {
+    await tauriPage
+      .getByText("Other runtime settings", { exact: true })
+      .click();
     const input = tauriPage.getByLabel("xai.voice", { exact: true });
     await expect(input).toBeVisible();
     const original = await input.inputValue();

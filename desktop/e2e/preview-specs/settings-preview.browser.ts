@@ -39,7 +39,10 @@ test("opens every visual state directly without native or network fallthrough", 
   for (const scenario of scenarios) {
     await page.goto(`/?scenario=${scenario}`);
     await expect(
-      page.getByRole("heading", { name: "Runtime settings", exact: true }),
+      page.getByRole("heading", {
+        name: "Audio devices and volume",
+        exact: true,
+      }),
     ).toBeVisible();
     const save = page.getByRole("button", { name: "Save Runtime settings" });
     if (
