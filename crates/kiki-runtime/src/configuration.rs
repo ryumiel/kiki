@@ -551,8 +551,17 @@ pub struct ConfigurationOwner {
     _fixture: Option<tempfile::TempDir>,
 }
 static OWNERS: OnceLock<Mutex<HashMap<PathBuf, Weak<ConfigurationOwner>>>> = OnceLock::new();
+const RIO_PREFERENCES_PATH: &str = "config/rio-provider.json";
 
 impl ConfigurationOwner {
+    pub(crate) fn read_rio_preferences(&self) -> Result<Option<Vec<u8>>, StorageError> {
+        self.storage.read(Path::new(RIO_PREFERENCES_PATH))
+    }
+
+    pub(crate) fn replace_rio_preferences(&self, bytes: &[u8]) -> Result<(), StorageError> {
+        self.storage.replace(Path::new(RIO_PREFERENCES_PATH), bytes)
+    }
+
     /// Reuse the one in-process owner. A live runtime retains the Arc; offline
     /// tools cannot obtain another process's OS lock through this registry.
     pub fn shared(root: &Path) -> Result<Arc<Self>, ConfigurationError> {

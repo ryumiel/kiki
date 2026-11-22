@@ -45,6 +45,14 @@ the simulation CLI exposes no media endpoint.
 
 ### Windows Integration with OpenAI
 
+In **Dashboard → Services → Rio**, choose a provider and select **Apply**. If Rio
+is already running, only Rio restarts. If it is stopped, select **Start** after
+applying. Use the voice status beside the Core connection indicator to see when
+Rio is ready for PTT. For OpenAI, the **OpenAI auth file** field defaults to
+`%USERPROFILE%\.codex\auth.json`. Enter an absolute path to use a different
+file. Clear the field and apply to restore the default. If Rio reports that
+the file is unusable, correct the path or its permissions and apply or restart Rio.
+
 Use the same Integration microphone, PTT binding, radio context and playback
 device as for Grok. Start Rio under the Windows account that owns the authorized
 Codex credential, using its existing Integration launch configuration. For

@@ -274,6 +274,8 @@ requires operator coordination.
 - `stop_rio()` — Terminate Rio
 - `restart_rio()` — Restart Rio
 - `get_process_status()` → `Vec<ProcessStatus>`
+- `get_rio_preferences()` reads the Windows Integration profile's Rio provider and OpenAI auth file path.
+- `apply_rio_preferences(preferences)` saves the selection and returns the resulting preferences. A provider change or a path change while OpenAI is active restarts only Rio. The process status includes readiness for the supervised launch.
 - `detect_dcs_paths()` → `DcsPathsResult` (registry scan)
 
 ### VR & Preview (Windows)

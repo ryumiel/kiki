@@ -171,6 +171,20 @@ retains the child in its custody. The headless lifecycle owner includes this sto
 in its shared Quit result and retains the supervisor through process exit if
 termination is unconfirmed.
 
+The Windows Integration dashboard saves the Rio provider choice in the local
+profile. Applying a change while running replaces the supervised Rio process.
+Applying while stopped saves the choice for Start. The switch keeps Core, DCS,
+and the runtime audio configuration in place.
+
+Provider status comes from a private stdout stream owned by the supervisor. A
+status update must match both the supervised launch identifier and its selected
+provider. A replacement starts with fresh status. Ready requires both the voice
+session and the current runtime audio connection, independently of the Core–Rio
+connection indicator. Integration stores the OpenAI auth file path with the
+provider choice and passes it to the existing adapter when launching OpenAI.
+The Dashboard and supervisor handle only the path. The credential stays under
+the existing Rio adapter's ownership.
+
 Client, Rio, provider and Core synchronization health remain separately
 observable. Client access selects one private Unix or TCP listener for the same
 gateway/session. Unix uses filesystem trust; TCP is

@@ -7,6 +7,27 @@ export interface ProcessStatus {
   state: "Stopped" | "Starting" | "Running" | "Stopping" | { Failed: string };
   pid: number | null;
   uptime_seconds: number | null;
+  rio_voice?: RioVoiceStatus;
+}
+
+export type RioProvider = "grok" | "openai";
+
+export interface RioPreferences {
+  provider: RioProvider;
+  openai_auth_path: string | null;
+}
+
+export interface RioVoiceStatus {
+  launch: string;
+  provider: RioProvider;
+  state:
+    | "starting"
+    | "waiting_for_audio"
+    | "ready"
+    | "openai_auth_required"
+    | "grok_key_required"
+    | "provider_unavailable"
+    | "process_exited";
 }
 
 // ── Commands ───────────────────────────────────────────────────────────────
@@ -25,6 +46,16 @@ export async function stopRio(): Promise<void> {
 
 export async function restartRio(): Promise<void> {
   await invoke("restart_rio");
+}
+
+export async function getRioPreferences(): Promise<RioPreferences | null> {
+  return invoke<RioPreferences | null>("get_rio_preferences");
+}
+
+export async function applyRioPreferences(
+  preferences: RioPreferences,
+): Promise<RioPreferences> {
+  return invoke<RioPreferences>("apply_rio_preferences", { preferences });
 }
 
 export async function getAppMode(): Promise<string> {
