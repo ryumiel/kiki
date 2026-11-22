@@ -15,8 +15,7 @@ export default defineConfig({
     viewport: { width: 800, height: 600 },
   },
   webServer: {
-    command: "npm run dev:settings-hosts",
-    env: { KIKI_SETTINGS_HOST_TEST: "1" },
+    command: "npm run dev:settings-hosts -- --mode settings-test",
     url: "http://127.0.0.1:1436/hosts.html",
     reuseExistingServer: false,
   },

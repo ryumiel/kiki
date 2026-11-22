@@ -1692,7 +1692,7 @@ it("accepts a scoped candidate when the OEM label differs from the backend name"
     await screen.findByRole("button", { name: "Accept binding" }),
   ).toBeEnabled();
   expect(
-    screen.getByText(/LEFT VPC Throttle MT-50CM3, Button 7 for TX1/),
+    screen.getByText(/LEFT VPC Throttle MT-50CM3, Button 7 for F-14 TX1/),
   ).toBeVisible();
   expect(f.adapter.update).not.toHaveBeenCalled();
 });
