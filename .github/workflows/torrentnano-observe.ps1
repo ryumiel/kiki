@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$OutDir)
+param([Parameter(Mandatory)][string]$OutDir, [ValidateSet("None","Neutral","Paint")][string]$Pulse="None")
 $ErrorActionPreference='Stop'
 $src='D:/actions-runner/_work/kiki/kiki'
 $exe="$src/target/shared/debug/deps/kiki_desktop-93d03276162beeb6.exe"
@@ -19,6 +19,21 @@ public class OwnedWindowProbe {
   [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h,StringBuilder name,int max);
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] static extern bool IsHungAppWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
+  [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h,uint msg,IntPtr wp,IntPtr lp);
+  public static bool NotifyOwnedTao(uint tid,uint expectedPid,bool paint) {
+    bool sent=false;
+    EnumThreadWindows(tid,delegate(IntPtr h,IntPtr unused) {
+      var c=new StringBuilder(100);GetClassName(h,c,100);
+      uint pid;uint ownerThread=GetWindowThreadProcessId(h,out pid);
+      if(c.ToString()=="Tao Thread Event Target" && ownerThread==tid && pid==expectedPid) {
+        sent=PostMessage(h,paint?0x000Fu:0u,IntPtr.Zero,IntPtr.Zero);
+        return false;
+      }
+      return true;
+    },IntPtr.Zero);
+    return sent;
+  }
   public static string[] Read(uint tid) {
     var rows=new List<string>();
     EnumThreadWindows(tid,delegate(IntPtr h,IntPtr unused) {
@@ -33,6 +48,8 @@ public class OwnedWindowProbe {
 Write-Output "account=$(whoami) session=$((Get-Process -Id $PID).SessionId) interactive=$([Environment]::UserInteractive)"
 foreach ($pair in @(@('setup','tests::actual_setup_failures_exit_and_rebind'),@('lifecycle','tests::lifecycle::actual_lifecycle_faults_retain_custody'))) {
   $tag,$filter=$pair
+  if($Pulse -ne "None" -and $tag -ne "setup"){continue}
+  $notified=@{}
   $proc=Start-Process -FilePath $exe -ArgumentList @('--exact',$filter,'--nocapture') -WorkingDirectory "$src/crates/kiki-desktop" -PassThru -NoNewWindow -RedirectStandardOutput "$OutDir/$tag.out" -RedirectStandardError "$OutDir/$tag.err"
   $seen=@{}; $timer=[Diagnostics.Stopwatch]::StartNew()
   while (!$proc.HasExited -and $timer.Elapsed.TotalSeconds -lt 90) {
@@ -40,6 +57,15 @@ foreach ($pair in @(@('setup','tests::actual_setup_failures_exit_and_rebind'),@(
       $cp=Get-Process -Id $child.ProcessId -EA SilentlyContinue
       if (!$cp) {continue}
       $wins=@(foreach ($th in $cp.Threads) { [OwnedWindowProbe]::Read($th.Id) }) | Sort-Object
+      if($Pulse -ne "None" -and !$notified.ContainsKey($cp.Id) -and ((Get-Date)-$cp.StartTime).TotalSeconds -gt 3) {
+        foreach($th in $cp.Threads) {
+          if([OwnedWindowProbe]::NotifyOwnedTao($th.Id,$cp.Id,$Pulse -eq "Paint")) {
+            $notified[$cp.Id]=$true
+            Write-Output "sent=$Pulse elapsed=$($timer.Elapsed.TotalSeconds) child=$($cp.Id)"
+            break
+          }
+        }
+      }
       $state=$wins -join '; '
       if (!$seen.ContainsKey($cp.Id) -or $seen[$cp.Id] -ne $state) {
         Write-Output "$tag $([math]::Round($timer.Elapsed.TotalSeconds,2))s child=$($cp.Id) $state"
