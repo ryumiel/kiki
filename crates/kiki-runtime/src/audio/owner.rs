@@ -89,6 +89,16 @@ impl OwnerTable {
         }
     }
 
+    #[allow(dead_code)]
+    pub fn terminal_checkpoint(&self, owner: Owner) -> Option<u32> {
+        let word = self.words[owner.slot].load(Ordering::SeqCst);
+        if word >> EPOCH_SHIFT != owner.epoch || !matches!(word & STATE_MASK, DRAINED | ABORTED) {
+            return None;
+        }
+        let ticks = ((word >> 8) & 0xffffff) as u32;
+        (ticks != 0).then_some(ticks)
+    }
+
     /// Publish once, without retrying on callback contention. A stale or
     /// terminal word cannot be updated and progress never moves backwards.
     #[allow(dead_code)]
@@ -182,6 +192,20 @@ impl OwnerTable {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checkpoint_is_exposed_only_after_terminal() {
+        let table = OwnerTable::new();
+        let owner = Owner { slot: 0, epoch: 1 };
+        table.assign(owner);
+        assert!(table.publish_checkpoint(owner, 12));
+        assert_eq!(table.terminal_checkpoint(owner), None);
+        assert!(table.seal(owner));
+        assert!(table.drain(owner));
+        assert_eq!(table.terminal_checkpoint(owner), Some(12));
+        assert!(!table.publish_checkpoint(owner, 13));
+        assert_eq!(table.terminal_checkpoint(owner), Some(12));
+    }
 
     #[test]
     fn checkpoint_freezes_at_terminal_and_old_epoch_cannot_publish() {
