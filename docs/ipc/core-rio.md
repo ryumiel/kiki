@@ -571,8 +571,8 @@ For a matching output, Rio must validate the checkpoint against
 `source_samples` before using the terminal. The value must be at most the
 accepted count. This check supplements the schema's nonnegative safe-integer
 bound. An out-of-range value makes the terminal invalid. Rio may retain the
-snapshot for the current item after the runtime releases its slot. Item
-replacement or loss of the route invalidates that retained snapshot.
+snapshot for the current item after the runtime releases its slot. A replacement
+output, a change of current item, or loss of the route invalidates the snapshot.
 
 The checkpoint uses the existing version 1 terminal envelope. Roll it out
 with matched Core and Rio builds because older receivers can reject the added
