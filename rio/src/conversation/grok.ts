@@ -2,7 +2,7 @@ import {
   XaiRealtimeClient,
   type XaiRealtimeConfig,
 } from "../realtime/xai-realtime";
-import type { PlaybackCheckpoint } from "./playback-retirement";
+import type { PlaybackEvidence } from "./playback-retirement";
 import type {
   ConversationProvider,
   ProviderContext,
@@ -24,7 +24,7 @@ export class GrokProvider implements ConversationProvider {
   readonly pcm;
   readonly integrationRetirement = {
     enable: () => this.client.enableIntegrationRetirement(),
-    retire: (token: string | null, playback: PlaybackCheckpoint | null) =>
+    retire: (token: string | null, playback: PlaybackEvidence) =>
       this.client.retireIntegrationResponse(token, playback),
   };
   private health: (ready: boolean) => void = () => {};

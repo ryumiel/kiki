@@ -1,5 +1,5 @@
 import type { PttChannelContext } from "../transport/audio-ws";
-import type { PlaybackCheckpoint } from "./playback-retirement";
+import type { PlaybackEvidence } from "./playback-retirement";
 
 export type ProviderResponseDirective = { kind: "speech" };
 
@@ -138,10 +138,7 @@ export interface PcmTransport {
 export interface ConversationProvider {
   readonly integrationRetirement?: {
     enable(): void;
-    retire(
-      token: string | null,
-      playback: PlaybackCheckpoint | null,
-    ): Promise<boolean>;
+    retire(token: string | null, playback: PlaybackEvidence): Promise<boolean>;
   };
   readonly native?: NativeConversationProvider;
   readonly id: string;

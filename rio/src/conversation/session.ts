@@ -11,7 +11,6 @@ import { ReadOnlyTurn } from "../core/context-query";
 import { qualifyRadioResult } from "../core/radio-context";
 import { encodeNativeClient } from "../transport/native-client";
 import type { ConversationMode } from "../transport/native-source";
-import type { PlaybackCheckpoint } from "./playback-retirement";
 import {
   CONVERSATION_INSTRUCTIONS,
   GENERAL_CONVERSATION_INSTRUCTIONS,
@@ -53,9 +52,10 @@ type IntegrationOutput = {
   connectionId: string;
   token: string;
   submittedSamples: number;
-  checkpoint: PlaybackCheckpoint | null;
   fenced: boolean;
   reconciled: boolean;
+  terminalSamples?: number | null;
+  resolveEvidence?: (samples: number | null) => void;
 };
 type IntegrationInput = {
   connectionId: string;
@@ -198,6 +198,8 @@ export class ConversationSession {
   private integrationEnabled = false;
   private integrationConnection: string | null = null;
   private integrationOutputs = new Map<string, IntegrationOutput>();
+  private integrationDrained: IntegrationOutput | null = null;
+  private integrationCurrentToken: string | null = null;
   private integrationInput: IntegrationInput | null = null;
   private readOnlyTurn: ReadOnlyTurn | null = null;
   private lifecycleEnabled = false;
@@ -1852,11 +1854,16 @@ export class ConversationSession {
   integrationOutputStarted(connectionId: string, token: string): void {
     if (!this.integrationEnabled || this.integrationConnection !== connectionId)
       return;
+    if (this.integrationInput) {
+      this.recoverIntegration();
+      return;
+    }
+    this.integrationDrained = null;
+    this.integrationCurrentToken = token;
     this.integrationOutputs.set(token, {
       connectionId,
       token,
       submittedSamples: 0,
-      checkpoint: null,
       fenced: false,
       reconciled: false,
     });
@@ -1865,27 +1872,6 @@ export class ConversationSession {
   integrationOutputSubmitted(token: string, samples: number): void {
     const output = this.integrationOutputs.get(token);
     if (output?.token === token) output.submittedSamples += samples;
-  }
-
-  /** Internal measured input. The Windows transport currently supplies terminal/loss only. */
-  recordIntegrationCheckpoint(
-    connectionId: string,
-    token: string,
-    checkpoint: PlaybackCheckpoint,
-  ): boolean {
-    const output = this.integrationOutputs.get(token);
-    if (
-      !output ||
-      this.integrationInput ||
-      output.connectionId !== connectionId ||
-      output.token !== token ||
-      !Number.isSafeInteger(checkpoint.playedSamples) ||
-      checkpoint.playedSamples < (output.checkpoint?.playedSamples ?? 0) ||
-      checkpoint.playedSamples > output.submittedSamples
-    )
-      return false;
-    output.checkpoint = { ...checkpoint };
-    return true;
   }
 
   onOwnedAudioEvent(event: OwnedAudioEvent): void {
@@ -1902,6 +1888,21 @@ export class ConversationSession {
     const output = this.integrationOutputs.get(event.token);
     if (!output) return;
     this.integrationOutputs.delete(event.token);
+    output.terminalSamples =
+      event.playedSamples !== undefined &&
+      Number.isSafeInteger(event.playedSamples) &&
+      event.playedSamples >= 0 &&
+      event.playedSamples <= output.submittedSamples
+        ? event.playedSamples
+        : null;
+    output.resolveEvidence?.(output.terminalSamples);
+    output.resolveEvidence = undefined;
+    if (
+      event.outcome === "drained" &&
+      output.submittedSamples > 0 &&
+      this.integrationCurrentToken === event.token
+    )
+      this.integrationDrained = output;
     if (
       event.outcome === "aborted" &&
       !(output.fenced && event.reason === "interrupted")
@@ -1916,7 +1917,11 @@ export class ConversationSession {
       )
     )
       this.observer.interruption?.(randomUUID());
+    for (const output of this.integrationOutputs.values())
+      output.resolveEvidence?.(null);
     this.integrationOutputs.clear();
+    this.integrationDrained = null;
+    this.integrationCurrentToken = null;
   }
 
   private recoverIntegration(): void {
@@ -1949,9 +1954,25 @@ export class ConversationSession {
     const candidates = [...this.integrationOutputs.values()].filter(
       (output) => !output.reconciled,
     );
-    const output = candidates.length === 1 ? candidates[0] : null;
+    const output =
+      candidates.length === 1
+        ? candidates[0]
+        : candidates.length === 0 && !this.integrationDrained?.reconciled
+          ? this.integrationDrained
+          : null;
     const requiresRetirement =
-      candidates.length > 0 || provider.getIsResponding();
+      candidates.length > 0 || output !== null || provider.getIsResponding();
+    let knownEvidence = output?.terminalSamples != null;
+    const evidence = output
+      ? new Promise<number | null>((resolve) => {
+          if (output.terminalSamples !== undefined)
+            resolve(output.terminalSamples);
+          else output.resolveEvidence = resolve;
+        }).then((samples) => {
+          knownEvidence = samples !== null;
+          return samples;
+        })
+      : null;
     const input: IntegrationInput = {
       connectionId,
       provider,
@@ -1972,26 +1993,32 @@ export class ConversationSession {
     for (const cancel of this.pending) cancel();
     for (const owned of this.integrationOutputs.values()) owned.fenced = true;
     this.observer.interruption?.(interruptionKey);
+    if (this.integrationInput !== input) return false;
     if (requiresRetirement) {
-      void provider.integrationRetirement
-        .retire(output?.token ?? null, output?.checkpoint ?? null)
-        .then(
-          (confirmed) => {
-            if (this.integrationInput !== input) return;
-            if (!confirmed || !output?.checkpoint) {
-              this.recoverIntegration();
-              return;
-            }
-            if (output && this.integrationOutputs.get(output.token) === output)
-              output.reconciled = true;
-            input.ready = true;
-            if (this.submitIntegration(input))
-              this.observer.integrationSubmitted?.();
-          },
-          () => {
-            if (this.integrationInput === input) this.recoverIntegration();
-          },
-        );
+      try {
+        void provider.integrationRetirement
+          .retire(output?.token ?? null, evidence)
+          .then(
+            (confirmed) => {
+              if (this.integrationInput !== input) return;
+              output?.resolveEvidence?.(null);
+              if (output) output.resolveEvidence = undefined;
+              if (!confirmed || !knownEvidence) {
+                this.recoverIntegration();
+                return;
+              }
+              if (output) output.reconciled = true;
+              input.ready = true;
+              if (this.submitIntegration(input))
+                this.observer.integrationSubmitted?.();
+            },
+            () => {
+              if (this.integrationInput === input) this.recoverIntegration();
+            },
+          );
+      } catch {
+        if (this.integrationInput === input) this.recoverIntegration();
+      }
     }
     return true;
   }

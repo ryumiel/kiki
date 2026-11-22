@@ -20,6 +20,11 @@ import type { ToolDispatcher } from "./tools";
 import { CONVERSATION_TOOLS } from "./tools";
 import { LESSON } from "./training-drill";
 
+const { playbackCases } =
+  require("../../tests/fixtures/playback-checkpoints.ts") as {
+    playbackCases: { known: { samples: number; endMs: number }; unknown: null };
+  };
+
 const timingLog = vi.hoisted(() => vi.fn());
 vi.mock("../logging", () => ({
   createLogger: () => ({
@@ -2197,21 +2202,21 @@ onDarwin(
     const truncating = f.provider.native!.reconcileNativeHistory(
       "item",
       0,
-      480,
+      playbackCases.known.samples,
     );
     await vi.waitFor(() =>
       expect(f.received).toContainEqual({
         type: "conversation.item.truncate",
         item_id: "item",
         content_index: 0,
-        audio_end_ms: 20,
+        audio_end_ms: playbackCases.known.endMs,
       }),
     );
     f.send({
       type: "conversation.item.truncated",
       item_id: "item",
       content_index: 0,
-      audio_end_ms: 20,
+      audio_end_ms: playbackCases.known.endMs,
     });
     expect(await truncating).toBe(true);
     f.send({

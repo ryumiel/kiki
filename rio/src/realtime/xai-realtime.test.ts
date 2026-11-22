@@ -3,6 +3,11 @@ import WebSocket from "ws";
 import type { ReconnectBackoff } from "../transport/reconnect-backoff";
 import { XaiRealtimeClient } from "./xai-realtime";
 
+const { playbackCases } =
+  require("../../tests/fixtures/playback-checkpoints.ts") as {
+    playbackCases: { known: { samples: number; endMs: number }; unknown: null };
+  };
+
 vi.mock("ws", () => {
   const MockWebSocket = vi.fn();
   Object.defineProperties(MockWebSocket, {
@@ -226,9 +231,79 @@ describe("Integration playback retirement", () => {
     await expect(retired).resolves.toBe(true);
   });
 
+  it("cancels promptly while waiting for the matching terminal checkpoint", async () => {
+    const { client, emit, wire, token } = integrationReply();
+    let resolve!: (samples: number | null) => void;
+    const evidence = new Promise<number | null>((done) => {
+      resolve = done;
+    });
+    const retired = client.retireIntegrationResponse(token, evidence);
+    expect(wire()).toContainEqual({
+      type: "response.cancel",
+      response_id: "reply",
+    });
+    emit(terminal);
+    expect(wire()).not.toContainEqual(
+      expect.objectContaining({ type: "conversation.item.truncate" }),
+    );
+    resolve(2880);
+    await vi.waitFor(() =>
+      expect(wire()).toContainEqual({
+        ...ack,
+        type: "conversation.item.truncate",
+      }),
+    );
+    emit(ack);
+    await expect(retired).resolves.toBe(true);
+  });
+
+  it("ignores deferred evidence after the retirement deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const { client, emit, wire, token } = integrationReply();
+      let resolve!: (samples: number | null) => void;
+      const evidence = new Promise<number | null>((done) => {
+        resolve = done;
+      });
+      const retired = client.retireIntegrationResponse(token, evidence);
+      emit(terminal);
+      await vi.advanceTimersByTimeAsync(3000);
+      await expect(retired).resolves.toBe(false);
+      resolve(2880);
+      await Promise.resolve();
+      expect(wire()).not.toContainEqual(
+        expect.objectContaining({ type: "conversation.item.truncate" }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("uses the shared known playback count", async () => {
+    const { client, emit, wire, token } = integrationReply();
+    const retired = client.retireIntegrationResponse(
+      token,
+      Promise.resolve(playbackCases.known.samples),
+    );
+    emit(terminal);
+    await vi.waitFor(() =>
+      expect(wire()).toContainEqual({
+        type: "conversation.item.truncate",
+        item_id: "item",
+        content_index: 1,
+        audio_end_ms: playbackCases.known.endMs,
+      }),
+    );
+    emit({ ...ack, audio_end_ms: playbackCases.known.endMs });
+    await expect(retired).resolves.toBe(true);
+  });
+
   it("does not truncate unknown playback after active cancellation", async () => {
     const { client, emit, wire, token } = integrationReply();
-    const retired = client.retireIntegrationResponse(token, null);
+    const retired = client.retireIntegrationResponse(
+      token,
+      playbackCases.unknown,
+    );
     expect(wire()).toContainEqual({
       type: "response.cancel",
       response_id: "reply",

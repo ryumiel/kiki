@@ -127,6 +127,7 @@ type IntegrationResponse = {
 type IntegrationRetirement = {
   response: IntegrationResponse;
   checkpoint: PlaybackCheckpoint | null;
+  evidenceReady: boolean;
   endMs: number | null;
   timer: ReturnType<typeof setTimeout>;
   resolve: (confirmed: boolean) => void;
@@ -1122,7 +1123,7 @@ export class XaiRealtimeClient {
 
   retireIntegrationResponse(
     token: string | null,
-    checkpoint: PlaybackCheckpoint | null,
+    checkpoint: PlaybackCheckpoint | number | null | Promise<number | null>,
   ): Promise<boolean> {
     const response = this.integrationResponse;
     if (
@@ -1132,12 +1133,21 @@ export class XaiRealtimeClient {
       this.integrationRetirement
     )
       return Promise.resolve(false);
+    if (token === null) checkpoint = null;
+    const evidenceAllowed = this.toolsPending === 0;
     this.inputItemId = null;
     this.waitingInputCommit = false;
     return new Promise((resolve) => {
       this.integrationRetirement = {
         response,
-        checkpoint: this.toolsPending === 0 ? checkpoint : null,
+        checkpoint:
+          typeof checkpoint === "object" &&
+          checkpoint !== null &&
+          !(checkpoint instanceof Promise) &&
+          evidenceAllowed
+            ? checkpoint
+            : null,
+        evidenceReady: !(checkpoint instanceof Promise),
         endMs: null,
         timer: setTimeout(
           () => this.finishIntegrationRetirement(false),
@@ -1145,6 +1155,39 @@ export class XaiRealtimeClient {
         ),
         resolve,
       };
+      const retirement = this.integrationRetirement;
+      if (checkpoint instanceof Promise) {
+        void checkpoint.then(
+          (samples) => {
+            if (this.integrationRetirement !== retirement) return;
+            retirement.evidenceReady = true;
+            if (
+              samples !== null &&
+              evidenceAllowed &&
+              response.segment &&
+              this.integrationResponse === response
+            )
+              retirement.checkpoint = {
+                ...response.segment,
+                playedSamples: samples,
+              };
+            if (response.status !== null) this.completeIntegrationGeneration();
+          },
+          () => {
+            if (this.integrationRetirement === retirement)
+              this.finishIntegrationRetirement(false);
+          },
+        );
+      } else if (
+        typeof checkpoint === "number" &&
+        response.segment &&
+        evidenceAllowed
+      ) {
+        retirement.checkpoint = {
+          ...response.segment,
+          playedSamples: checkpoint,
+        };
+      }
       this.interrupt();
       if (this.state !== "connected") {
         this.finishIntegrationRetirement(false);
@@ -1158,10 +1201,13 @@ export class XaiRealtimeClient {
 
   private completeIntegrationGeneration(): void {
     const retirement = this.integrationRetirement;
-    if (!retirement) return;
+    if (!retirement || !retirement.evidenceReady || retirement.endMs !== null)
+      return;
     const { response, checkpoint } = retirement;
     const endMs = playbackEndMs(response.segment, checkpoint);
     if (
+      this.integrationResponse !== response ||
+      response.ambiguousAudio ||
       !checkpoint ||
       endMs === null ||
       (response.status !== "completed" && response.status !== "cancelled")

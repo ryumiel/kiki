@@ -10,6 +10,12 @@ export interface PlaybackCheckpoint {
   playedSamples: number;
 }
 
+export type PlaybackEvidence =
+  | PlaybackCheckpoint
+  | number
+  | null
+  | Promise<number | null>;
+
 export function pcmSamplesToMs(samples: number): number {
   return Math.floor(samples / 24);
 }

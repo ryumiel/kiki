@@ -571,14 +571,6 @@ test.each([
   if (!connectionId || !token) throw new Error("Missing admitted output");
   if (order === "overlapping playback")
     session.integrationOutputStarted(connectionId, "earlier-output");
-  if (order !== "unknown playback")
-    expect(
-      session.recordIntegrationCheckpoint(connectionId, token, {
-        itemId: "audio-1",
-        contentIndex: 0,
-        playedSamples: 2880,
-      }),
-    ).toBe(true);
 
   const second = await openClient(url);
   await send(second, pttStart(2));
@@ -604,6 +596,15 @@ test.each([
     fixture.runtimeId = null;
     fixture.ownedEvent({ type: "lost", connectionId });
   }
+  if (order !== "loss before terminal")
+    fixture.ownedEvent({
+      type: "terminal",
+      connectionId,
+      token,
+      outcome: "aborted",
+      reason: "interrupted",
+      ...(order === "unknown playback" ? {} : { playedSamples: 2880 }),
+    });
   receive({
     type: "response.done",
     response: { id: "reply-1", status: "cancelled" },
@@ -655,9 +656,11 @@ test.each([
     return;
   }
 
-  expect(eventsOf("conversation.item.truncate", provider)).toEqual([
-    { ...ack, type: "conversation.item.truncate" },
-  ]);
+  await vi.waitFor(() =>
+    expect(eventsOf("conversation.item.truncate", provider)).toEqual([
+      { ...ack, type: "conversation.item.truncate" },
+    ]),
+  );
   if (order === "release first") await release();
   receive({ ...ack, item_id: "wrong" });
   await Promise.resolve();
