@@ -643,7 +643,7 @@ execution remain acceptance evidence, separate from local fixture simulations.
 select (Ubuntu, 5 min) → all selected correctness jobs
 hydrate-lfs (Ubuntu, 10 min; needs select) → LFS consumers below
 linux-rust (Ubuntu, 20 min; needs select + hydrate-lfs)
-rust (GitHub-hosted Windows, 50 min; needs select + hydrate-lfs)
+rust (TORRENTNANO or GitHub-hosted Windows, 50 min; needs select + hydrate-lfs)
 desktop-tests (Ubuntu, 10 min; needs select)
 
 unified-state-fixture (Ubuntu, 15 min; needs select + hydrate-lfs)
@@ -865,11 +865,31 @@ target directory and its existing portable test invocation. If an earlier
 required step fails, later build and test steps are skipped; failure-reporting
 steps with `always()` can still run.
 
-### Hosted Windows workspace and diagnostics
+### Windows runner selection and diagnostics
 
-Ordinary `rust` and explicit desktop qualification use `windows-2022`, clean
-checkout and [hosted setup](../../.github/actions/setup-windows-native/action.yml).
-No job depends on persistent machine state or retained target output.
+Ordinary Windows Checks use the same commands and Code Gate result on both runners.
+In the private upstream repository, selected pushes to `main` use TORRENTNANO.
+A same-repository PR targeting `main` uses it when a maintainer sets the Actions
+repository variable `KIKI_WINDOWS_REVIEWED_PAIR` to the full
+`<base SHA>:<head SHA>` from the reviewed pull request event before queuing the
+run. A different pair defaults to `windows-2022`. The variable holds one pair
+at a time. Explicit desktop qualification continues on GitHub-hosted Windows.
+
+For an offline runner, set `KIKI_WINDOWS_HOSTED_ONLY=true`, cancel the queued
+run and queue a fresh run. Remove the override to resume service routing.
+Runner access depends on repository permissions. Keep access restricted to
+trusted writers and fork PR workflows disabled for this private repository.
+The revision selector in a PR-editable workflow is a routing convenience.
+
+TORRENTNANO runs the Actions service as NETWORK SERVICE. Its runner tool cache
+contains the checksum-pinned LLVM linker under `kiki-llvm/23.1.2/x64`. The
+service needs PowerShell 7, rustup, MSVC Build Tools with CMake, the Windows
+SDK and WebView2. Both routes clean the checkout and use the shared
+[native setup action](../../.github/actions/setup-windows-native/action.yml).
+The service starts with a fresh Cargo target and read-only compiler cache.
+Native tests check window show/hide state on the service desktop. Interactive
+presentation remains part of desktop qualification.
+
 [#388](https://github.com/ryumiel/kiki/issues/388) tracks delivered ordinary
 hosted setup and source credential
 termination; [#431](https://github.com/ryumiel/kiki/issues/431) restores central
@@ -1135,7 +1155,7 @@ runner indefinitely:
 | `select` / `code-gate` | Ubuntu | 5 min each |
 | `style` | Ubuntu | 10 min |
 | `linux-rust` | Ubuntu | 20 min |
-| `rust` | GitHub-hosted Windows | 50 min |
+| `rust` | TORRENTNANO or GitHub-hosted Windows | 50 min |
 | `unified-state-fixture` | Ubuntu | 15 min |
 | `typescript-tests` | Ubuntu | 15 min |
 | `desktop-tests` | Ubuntu | 10 min |

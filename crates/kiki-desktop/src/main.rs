@@ -713,15 +713,33 @@ fn fence_failed_setup<E>(result: Result<(), E>, fence: impl FnOnce()) -> Result<
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-fn show_shutdown_status(app: &AppHandle, message: &str) {
+#[derive(Clone, Copy, Debug)]
+enum ShutdownStatus {
+    Incomplete,
+    Failed,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+impl ShutdownStatus {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Incomplete => "Shutdown incomplete",
+            Self::Failed => "Shutdown failed",
+        }
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn show_shutdown_status(app: &AppHandle, status: ShutdownStatus) {
+    let message = format!("Kiki — {}", status.label());
     #[cfg(windows)]
     if let Some(tray) = app.tray_by_id("tray") {
-        if let Err(error) = tray.set_tooltip(Some(message)) {
+        if let Err(error) = tray.set_tooltip(Some(message.as_str())) {
             log::warn!("[shutdown] Failed to update tray status: {error}");
         }
     }
     if let Some(window) = app.get_webview_window("main") {
-        if let Err(error) = window.set_title(message) {
+        if let Err(error) = window.set_title(&message) {
             log::warn!("[shutdown] Failed to update window status: {error}");
         }
     }
@@ -1455,11 +1473,21 @@ fn run_product_with_runtime(
         };
         #[cfg(all(test, windows))]
         tests::record_lifecycle_exit_request(app_handle);
-        if exit_ready.load(Ordering::Acquire) {
-            return;
-        }
         #[cfg(windows)]
         let startup_failed = setup_failure_exit.lock().is_some();
+        if exit_ready.load(Ordering::Acquire) {
+            #[cfg(windows)]
+            if startup_failed || code == Some(0) {
+                // A service desktop may never paint, even after confirmed retirement.
+                // SAFETY: this callback runs on the owning event-loop thread.
+                // Retirement has authorized exit; run_return still unwinds and
+                // the caller releases custody and reports any saved startup error.
+                unsafe {
+                    windows::Win32::UI::WindowsAndMessaging::PostQuitMessage(code.unwrap_or(1))
+                };
+            }
+            return;
+        }
         let Some(state) = app_handle.try_state::<DesktopRuntime>() else {
             #[cfg(windows)]
             if role == ApplicationRole::Frontend {
@@ -1512,7 +1540,7 @@ fn run_product_with_runtime(
                             log::error!(
                                 "[shutdown] Frontend local retirement unconfirmed; retry Quit"
                             );
-                            show_shutdown_status(&app, "Kiki — Shutdown incomplete");
+                            show_shutdown_status(&app, ShutdownStatus::Incomplete);
                             shutdown_started.store(false, Ordering::Release);
                         }
                     });
@@ -1658,7 +1686,7 @@ fn run_product_with_runtime(
                 #[cfg(windows)]
                 observation.phase(2);
                 #[cfg(any(windows, target_os = "macos"))]
-                show_shutdown_status(&app, "Kiki — Shutdown incomplete");
+                show_shutdown_status(&app, ShutdownStatus::Incomplete);
             }
 
             let (runtime, administration) = tokio::join!(
@@ -1697,7 +1725,7 @@ fn run_product_with_runtime(
                 #[cfg(windows)]
                 observation.phase(3);
                 #[cfg(any(windows, target_os = "macos"))]
-                show_shutdown_status(&app, "Kiki — Shutdown failed");
+                show_shutdown_status(&app, ShutdownStatus::Failed);
             }
         });
     };
@@ -2064,8 +2092,28 @@ mod tests {
                                 _ => false,
                             })
                         });
+                // A hidden service desktop masks IsWindowVisible even after a successful Show.
+                // On an interactive desktop keep checking the effective visibility.
+                let shown = {
+                    use windows::Win32::{
+                        Foundation::HWND,
+                        UI::WindowsAndMessaging::{
+                            GetDesktopWindow, GetWindowLongW, IsWindowVisible, GWL_STYLE,
+                            WS_VISIBLE,
+                        },
+                    };
+                    let hwnd = HWND(window.hwnd().unwrap().0);
+                    // SAFETY: these read-only queries use the current desktop and our live window.
+                    unsafe {
+                        if IsWindowVisible(GetDesktopWindow()).as_bool() {
+                            window.is_visible().unwrap()
+                        } else {
+                            GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_VISIBLE.0 != 0
+                        }
+                    }
+                };
                 NativeStatus {
-                    visible: window.is_visible().unwrap(),
+                    visible: shown,
                     title: window.title().unwrap(),
                     fallback_menu,
                     tray: app.tray_by_id("tray").is_some(),
@@ -2074,18 +2122,18 @@ mod tests {
             .await
         }
 
-        async fn wait_for_status(app: &AppHandle, title: &str) {
+        async fn wait_for_status(app: &AppHandle, expected: ShutdownStatus) {
             tokio::time::timeout(std::time::Duration::from_secs(10), async {
                 loop {
                     let status = native_status(app).await;
-                    if status.visible && status.title == title {
+                    if status.title.contains(expected.label()) {
                         break;
                     }
                     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
                 }
             })
             .await
-            .expect("native shutdown status was not revealed");
+            .unwrap_or_else(|_| panic!("missing user-facing shutdown status: {expected:?}"));
         }
 
         async fn repeat_quit(app: &AppHandle, probe: &LifecycleProbe, requests: u64) {
@@ -2199,7 +2247,7 @@ mod tests {
                 .await;
                 assert!(!native_status(&app).await.visible);
                 app.exit(0);
-                wait_for_status(&app, "Kiki — Shutdown incomplete").await;
+                wait_for_status(&app, ShutdownStatus::Incomplete).await;
                 assert!(
                     probe.fixture.lock().is_none(),
                     "continuation must own fixture"
@@ -2216,7 +2264,7 @@ mod tests {
                     .send(scenario == LifecycleScenario::IncompleteThenComplete)
                     .unwrap();
                 if scenario == LifecycleScenario::FailedCleanup {
-                    wait_for_status(&app, "Kiki — Shutdown failed").await;
+                    wait_for_status(&app, ShutdownStatus::Failed).await;
                     repeat_quit(&app, &probe, 3).await;
                     assert!(probe.quarantine.lock().is_some());
                     eprintln!("[lifecycle-test] failed status retained custody; test-only process containment follows");

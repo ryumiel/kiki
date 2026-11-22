@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import {
   assertHostedWindows,
+  assertWindowsRunner,
   cacheConfiguration,
   inspectVosk,
   webviewVersions,
@@ -168,4 +169,31 @@ test("WebView2 requires a nonzero runtime version, not Edge presence", () => {
   );
   assert.deepEqual(webviewVersions(["130.0.1.2"]), ["130.0.1.2"]);
   assert.deepEqual(webviewVersions("130.0.1.2"), ["130.0.1.2"]);
+});
+
+test("only ordinary CI admits the named Windows service runner with read-only cache", () => {
+  const env = {
+    ...trusted,
+    RUNNER_ENVIRONMENT: "self-hosted",
+    RUNNER_OS: "Windows",
+    RUNNER_ARCH: "X64",
+    RUNNER_NAME: "TORRENTNANO",
+    KIKI_WINDOWS_RUNNER_MODE: "ordinary",
+  };
+  assertWindowsRunner(env, "win32", "x64");
+  for (const override of [
+    { KIKI_WINDOWS_RUNNER_MODE: "hosted" },
+    { RUNNER_NAME: "other" },
+    { RUNNER_ARCH: "ARM64" },
+  ]) {
+    assert.throws(() =>
+      assertWindowsRunner({ ...env, ...override }, "win32", "x64"),
+    );
+  }
+  assert.throws(() => cacheConfiguration(env, head), /trusted main/);
+  assert.equal(
+    cacheConfiguration({ ...env, KIKI_CACHE_WRITE: "false" }, head)
+      .SCCACHE_GHA_RW_MODE,
+    "READ_ONLY",
+  );
 });

@@ -257,7 +257,7 @@ test("both Windows jobs prepare before native work and E2E checks again before l
   ]) {
     const section = workflow
       .split(`\n  ${job}:`)[1]
-      .split(/\n  [a-z][a-z-]*:/)[0];
+      .split(/\n {2}[a-z][a-z-]*:/)[0];
     const prepare = section.indexOf(
       "node scripts/ci-native-workspace.mjs --prepare",
     );
@@ -265,7 +265,8 @@ test("both Windows jobs prepare before native work and E2E checks again before l
     const setup = "setup-windows-native";
     assert.ok(prepare < section.indexOf(`uses: ./.github/actions/${setup}`));
     assert.doesNotMatch(section, /git clean/);
-    assert.doesNotMatch(section, /clean: false|self-hosted/);
+    assert.doesNotMatch(section, /clean: false/);
+    if (job === "windows") assert.doesNotMatch(section, /self-hosted/);
   }
   const e2e = windows.split("\n  windows:")[1];
   assert.ok(
@@ -303,7 +304,7 @@ test("E2E workflow exports a fresh absent child and checks the exact selected pa
     "utf8",
   )
     .split("\n  windows:")[1]
-    .split(/\n  [a-z][a-z-]*:/)[0];
+    .split(/\n {2}[a-z][a-z-]*:/)[0];
   const commands = [
     ...section.matchAll(
       /run: node scripts\/ci-native-workspace\.mjs ([^\r\n]+)/g,
