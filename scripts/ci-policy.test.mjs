@@ -748,6 +748,13 @@ test("manual platforms cannot be selected or invoked by ordinary CI", () => {
     ci,
     /cargo test --locked --workspace --exclude kiki-api --exclude kiki-dcs --exclude kiki-test-util --exclude kiki-core --verbose/,
   );
+  const beforeCheckout = ci
+    .split("  rust:\n")[1]
+    .split("uses: actions/checkout@")[0];
+  assert.match(
+    beforeCheckout,
+    /Get-ChildItem -LiteralPath \$env:GITHUB_WORKSPACE -Force -ErrorAction Stop \| Where-Object Name -eq '\.kiki-dev'/,
+  );
   const route = ci.split("  rust:\n")[1].split("    timeout-minutes:")[0];
   for (const condition of [
     "github.event.repository.private",
