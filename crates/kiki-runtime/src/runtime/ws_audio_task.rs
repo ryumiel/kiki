@@ -468,16 +468,45 @@ async fn run_writer<S>(
             }
         };
         let Some(item) = next else { break };
-        if route_guard
-            .as_ref()
-            .is_some_and(|(sink, captured)| route_changed(Some(*captured), sink.route()))
-        {
-            let _ = failed_tx.send(()).await;
-            break;
-        }
+        let mut message = Some(Message::Text(item.text));
+        let send = std::future::poll_fn(|cx| {
+            let route_lost = || {
+                route_guard
+                    .as_ref()
+                    .is_some_and(|(sink, captured)| route_changed(Some(*captured), sink.route()))
+            };
+            if route_lost() {
+                return std::task::Poll::Ready(Err(()));
+            }
+            if message.is_some() {
+                match std::pin::Pin::new(&mut write).poll_ready(cx) {
+                    std::task::Poll::Pending => return std::task::Poll::Pending,
+                    std::task::Poll::Ready(Err(_)) => return std::task::Poll::Ready(Err(())),
+                    std::task::Poll::Ready(Ok(())) => {}
+                }
+                // Readiness may have suspended while the captured route was revoked.
+                if route_lost() {
+                    return std::task::Poll::Ready(Err(()));
+                }
+                if std::pin::Pin::new(&mut write)
+                    .start_send(message.take().expect("message not yet sent"))
+                    .is_err()
+                {
+                    return std::task::Poll::Ready(Err(()));
+                }
+            }
+            if route_lost() {
+                return std::task::Poll::Ready(Err(()));
+            }
+            match std::pin::Pin::new(&mut write).poll_flush(cx) {
+                std::task::Poll::Pending => std::task::Poll::Pending,
+                std::task::Poll::Ready(Err(_)) => std::task::Poll::Ready(Err(())),
+                std::task::Poll::Ready(Ok(())) if route_lost() => std::task::Poll::Ready(Err(())),
+                std::task::Poll::Ready(Ok(())) => std::task::Poll::Ready(Ok(())),
+            }
+        });
         if !matches!(
-            tokio::time::timeout(Duration::from_secs(5), write.send(Message::Text(item.text)))
-                .await,
+            tokio::time::timeout(Duration::from_secs(5), send).await,
             Ok(Ok(()))
         ) {
             let _ = failed_tx.send(()).await;
@@ -901,6 +930,153 @@ mod tests {
             Some(AudioTerminal::Aborted(AudioAbortReason::DeviceReset))
         );
         assert!(!registry.records[&1].final_pending);
+    }
+
+    struct TestRoute(Arc<AtomicBool>);
+    impl AudioPlaybackSink for TestRoute {
+        fn route(&self) -> Option<AudioRoute> {
+            let healthy = self.0.load(Ordering::SeqCst);
+            Some(AudioRoute {
+                id: 1,
+                healthy,
+                trusted: healthy,
+            })
+        }
+        fn begin(&self) -> Result<u64, crate::error::PlaybackError> {
+            Ok(1)
+        }
+        fn write_samples(&self, _: u64, _: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+            Ok(())
+        }
+        fn finish(&self, _: u64) -> Result<(), crate::error::PlaybackError> {
+            Ok(())
+        }
+        fn abort(&self, _: u64, _: AudioAbortReason) {}
+        fn terminal(&self, _: u64) -> Option<AudioTerminal> {
+            None
+        }
+        fn release(&self, _: u64) {}
+        fn progress(&self) -> u64 {
+            0
+        }
+        fn pending(&self) -> u64 {
+            0
+        }
+        fn has_output(&self, _: u64) -> bool {
+            false
+        }
+    }
+
+    struct ControlledWrite {
+        ready: Arc<AtomicBool>,
+        flush: Arc<AtomicBool>,
+        ready_polled: Arc<AtomicBool>,
+        flush_polled: Arc<AtomicBool>,
+        accepted: Arc<std::sync::atomic::AtomicUsize>,
+        waker: Arc<futures_util::task::AtomicWaker>,
+    }
+    impl futures_util::Sink<Message> for ControlledWrite {
+        type Error = ();
+        fn poll_ready(
+            self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), ()>> {
+            self.ready_polled.store(true, Ordering::SeqCst);
+            self.waker.register(cx.waker());
+            if self.ready.load(Ordering::SeqCst) {
+                std::task::Poll::Ready(Ok(()))
+            } else {
+                std::task::Poll::Pending
+            }
+        }
+        fn start_send(self: std::pin::Pin<&mut Self>, _: Message) -> Result<(), ()> {
+            self.accepted.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), ()>> {
+            self.flush_polled.store(true, Ordering::SeqCst);
+            self.waker.register(cx.waker());
+            if self.flush.load(Ordering::SeqCst) {
+                std::task::Poll::Ready(Ok(()))
+            } else {
+                std::task::Poll::Pending
+            }
+        }
+        fn poll_close(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), ()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn writer_rechecks_route_after_readiness_and_while_flushing() {
+        for block_flush in [false, true] {
+            let healthy = Arc::new(AtomicBool::new(true));
+            let route: Arc<dyn AudioPlaybackSink> = Arc::new(TestRoute(healthy.clone()));
+            let captured = route.route().unwrap();
+            let ready = Arc::new(AtomicBool::new(block_flush));
+            let flush = Arc::new(AtomicBool::new(!block_flush));
+            let ready_polled = Arc::new(AtomicBool::new(false));
+            let flush_polled = Arc::new(AtomicBool::new(false));
+            let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let waker = Arc::new(futures_util::task::AtomicWaker::new());
+            let writer_sink = ControlledWrite {
+                ready: ready.clone(),
+                flush: flush.clone(),
+                ready_polled: ready_polled.clone(),
+                flush_polled: flush_polled.clone(),
+                accepted: accepted.clone(),
+                waker: waker.clone(),
+            };
+            let (normal_tx, normal_rx) = mpsc::channel(1);
+            let (_pong_tx, pong_rx) = mpsc::channel(1);
+            let (ack_tx, mut ack_rx) = mpsc::channel(1);
+            let (failed_tx, mut failed_rx) = mpsc::channel(1);
+            normal_tx
+                .send(Outbound {
+                    text: "terminal".into(),
+                    ack: Some(Ack::Terminal(1)),
+                })
+                .await
+                .unwrap();
+            let writer = tokio::spawn(run_writer(
+                writer_sink,
+                normal_rx,
+                pong_rx,
+                ack_tx,
+                failed_tx,
+                Some((route, captured)),
+            ));
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while !if block_flush {
+                    flush_polled.load(Ordering::SeqCst)
+                } else {
+                    ready_polled.load(Ordering::SeqCst)
+                } {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            healthy.store(false, Ordering::SeqCst);
+            ready.store(true, Ordering::SeqCst);
+            flush.store(true, Ordering::SeqCst);
+            waker.wake();
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(2), failed_rx.recv())
+                    .await
+                    .unwrap(),
+                Some(())
+            );
+            writer.await.unwrap();
+            assert_eq!(accepted.load(Ordering::SeqCst), usize::from(block_flush));
+            assert!(ack_rx.try_recv().is_err());
+        }
     }
 
     #[tokio::test(start_paused = true)]
