@@ -25,6 +25,7 @@ export type OwnedAudioEvent =
       token: string;
       outcome: "drained" | "aborted";
       reason: string;
+      playedSamples?: number;
     };
 
 /** One captured socket incarnation. All callbacks and timers remain bound to it. */
@@ -136,6 +137,9 @@ export class OwnedAudioConnection {
       if (!record || record.terminal) return;
       if (
         message.source_samples > record.offset ||
+        (message.playback_checkpoint_source_samples !== undefined &&
+          message.playback_checkpoint_source_samples >
+            message.source_samples) ||
         (message.outcome === "drained" &&
           (!record.sealed || message.source_samples !== record.offset))
       ) {
@@ -149,6 +153,9 @@ export class OwnedAudioConnection {
         token: record.token,
         outcome: message.outcome,
         reason: message.reason,
+        ...(message.playback_checkpoint_source_samples === undefined
+          ? {}
+          : { playedSamples: message.playback_checkpoint_source_samples }),
       });
       this.bySeq.delete(record.seq);
       this.records.delete(record.token);

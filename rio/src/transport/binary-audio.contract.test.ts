@@ -294,6 +294,36 @@ describe("owned audio contract", () => {
         },
         true,
       ],
+      ...[0, 1, 2].map(
+        (checkpoint) =>
+          [
+            {
+              ...ready,
+              type: "audio_terminal",
+              output_seq: 1,
+              source_samples: 2,
+              outcome: "drained",
+              reason: "completed",
+              playback_checkpoint_source_samples: checkpoint,
+            },
+            true,
+          ] as const,
+      ),
+      ...[-1, 0.5, Number.MAX_SAFE_INTEGER + 1, null].map(
+        (checkpoint) =>
+          [
+            {
+              ...ready,
+              type: "audio_terminal",
+              output_seq: 1,
+              source_samples: 2,
+              outcome: "drained",
+              reason: "completed",
+              playback_checkpoint_source_samples: checkpoint,
+            },
+            false,
+          ] as const,
+      ),
       [{ ...ready, extra: 1 }, false],
       [{ ...ready, version: 2 }, false],
       [{ ...ready, connection_id: id.toUpperCase() }, false],
