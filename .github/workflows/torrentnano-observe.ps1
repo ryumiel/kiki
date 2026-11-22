@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$OutDir, [ValidateSet("None","Neutral","Paint")][string]$Pulse="None")
+param([Parameter(Mandatory)][string]$OutDir, [ValidateSet("None","Neutral","Paint")][string]$Pulse="None", [switch]$LifecycleOnly)
 $ErrorActionPreference='Stop'
 $src='D:/actions-runner/_work/kiki/kiki'
 $exe="$src/target/shared/debug/deps/kiki_desktop-93d03276162beeb6.exe"
@@ -34,20 +34,30 @@ public class OwnedWindowProbe {
     },IntPtr.Zero);
     return sent;
   }
+  [DllImport("user32.dll",EntryPoint="GetWindowLongW")] static extern int GetWindowLong(IntPtr h,int idx);
+  [DllImport("user32.dll")] static extern IntPtr GetDesktopWindow();
+  [DllImport("user32.dll")] static extern IntPtr GetProcessWindowStation();
+  [DllImport("user32.dll",EntryPoint="GetUserObjectInformationW")] static extern bool GetInfo(IntPtr obj,int type,[Out] uint[] data,int length,out int needed);
+  public static string Station() {
+    var flags=new uint[3];int needed;bool ok=GetInfo(GetProcessWindowStation(),1,flags,12,out needed);
+    return "stationVisible="+(ok?((flags[2]&1)!=0).ToString():"unknown")+" desktopVisible="+IsWindowVisible(GetDesktopWindow());
+  }
   public static string[] Read(uint tid) {
     var rows=new List<string>();
     EnumThreadWindows(tid,delegate(IntPtr h,IntPtr unused) {
       var c=new StringBuilder(160);var t=new StringBuilder(160);
       GetClassName(h,c,160);GetWindowText(h,t,160);
-      rows.Add(c+"|"+t+"|visible="+IsWindowVisible(h)+"|hung="+IsHungAppWindow(h));return true;
+      rows.Add(c+"|"+t+"|visible="+IsWindowVisible(h)+"|styleVisible="+((GetWindowLong(h,-16)&0x10000000)!=0)+"|hung="+IsHungAppWindow(h));return true;
     },IntPtr.Zero);
     return rows.ToArray();
   }
 }
 "@
 Write-Output "account=$(whoami) session=$((Get-Process -Id $PID).SessionId) interactive=$([Environment]::UserInteractive)"
+Write-Output ([OwnedWindowProbe]::Station())
 foreach ($pair in @(@('setup','tests::actual_setup_failures_exit_and_rebind'),@('lifecycle','tests::lifecycle::actual_lifecycle_faults_retain_custody'))) {
   $tag,$filter=$pair
+  if($LifecycleOnly -and $tag -ne "lifecycle"){continue}
   if($Pulse -ne "None" -and $tag -ne "setup"){continue}
   $notified=@{}
   $proc=Start-Process -FilePath $exe -ArgumentList @('--exact',$filter,'--nocapture') -WorkingDirectory "$src/crates/kiki-desktop" -PassThru -NoNewWindow -RedirectStandardOutput "$OutDir/$tag.out" -RedirectStandardError "$OutDir/$tag.err"

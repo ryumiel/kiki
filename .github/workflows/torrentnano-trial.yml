@@ -18,10 +18,6 @@ jobs:
         with:
           path: native-wake-probe
           persist-credentials: false
-      - name: Compare neutral and paint notifications on owned frontend fixture
+      - name: Compare window style and observed visibility during lifecycle assertion
         shell: pwsh
-        run: |
-          foreach ($pulse in 'Neutral','Paint','Paint') {
-            $out=Join-Path $env:RUNNER_TEMP ("wake-"+[Guid]::NewGuid())
-            ./native-wake-probe/.github/workflows/torrentnano-observe.ps1 -OutDir $out -Pulse $pulse
-          }
+        run: ./native-wake-probe/.github/workflows/torrentnano-observe.ps1 -OutDir "$env:RUNNER_TEMP/style-$env:GITHUB_RUN_ID" -LifecycleOnly
