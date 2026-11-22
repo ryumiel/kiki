@@ -370,6 +370,7 @@ function completeResponse(provider: ControlledProviderSocket): void {
       connectionId: fixture.runtimeId,
       token: fixture.outputToken,
       outcome: "drained",
+      reason: "completed",
     });
 }
 
@@ -539,6 +540,7 @@ test.each([
   "acknowledgement first",
   "loss before terminal",
   "unknown playback",
+  "overlapping playback",
 ] as const)("actual SystemAgent ingress retires a playing Grok reply with %s", async (order) => {
   const { url, provider } = await loadActualEntrypoint();
   provider.open();
@@ -567,6 +569,8 @@ test.each([
   const connectionId = fixture.runtimeId;
   const token = fixture.outputToken;
   if (!connectionId || !token) throw new Error("Missing admitted output");
+  if (order === "overlapping playback")
+    session.integrationOutputStarted(connectionId, "earlier-output");
   if (order !== "unknown playback")
     expect(
       session.recordIntegrationCheckpoint(connectionId, token, {
@@ -605,7 +609,11 @@ test.each([
     response: { id: "reply-1", status: "cancelled" },
   });
 
-  if (order === "loss before terminal" || order === "unknown playback") {
+  if (
+    order === "loss before terminal" ||
+    order === "unknown playback" ||
+    order === "overlapping playback"
+  ) {
     await release();
     expect(eventsOf("conversation.item.truncate", provider)).toHaveLength(0);
     expect(eventsOf("input_audio_buffer.commit", provider)).toHaveLength(1);

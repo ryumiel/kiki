@@ -81,6 +81,13 @@ segment, and Grok confirms the segment-relative millisecond cutoff. Release and
 retirement confirmation can arrive in either order. Rio submits the held input
 once both have arrived. OpenAI uses the same checkpoint validity decision.
 
+Rio retains each admitted output token until its matched terminal or recovery.
+A press fences all outstanding output; multiple unreconciled outputs make
+playback unknown. A confirmed checkpoint retirement excludes that token from
+later checkpoint selection while its terminal remains pending. Unexpected
+aborts recover even while input is held; an interrupted terminal is expected
+only for an intentionally fenced token.
+
 An interrupted output terminal supplies no measured playback checkpoint. Rio
 sends no truncation for unknown playback. Unknown playback, ambiguous
 retirement, provider errors and missing confirmation cause a fresh conversation

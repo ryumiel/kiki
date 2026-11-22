@@ -54,6 +54,8 @@ type IntegrationOutput = {
   token: string;
   submittedSamples: number;
   checkpoint: PlaybackCheckpoint | null;
+  fenced: boolean;
+  reconciled: boolean;
 };
 type IntegrationInput = {
   connectionId: string;
@@ -195,7 +197,7 @@ export interface ConversationObserver {
 export class ConversationSession {
   private integrationEnabled = false;
   private integrationConnection: string | null = null;
-  private integrationOutput: IntegrationOutput | null = null;
+  private integrationOutputs = new Map<string, IntegrationOutput>();
   private integrationInput: IntegrationInput | null = null;
   private readOnlyTurn: ReadOnlyTurn | null = null;
   private lifecycleEnabled = false;
@@ -418,7 +420,7 @@ export class ConversationSession {
       if (
         missionChanged ||
         this.integrationInput ||
-        this.integrationOutput ||
+        this.integrationOutputs.size > 0 ||
         this.provider?.getIsResponding()
       )
         this.recoverIntegration();
@@ -1659,7 +1661,7 @@ export class ConversationSession {
       provider.onHealth((ready) => {
         if (!active()) return;
         if (!ready) {
-          if (this.integrationInput || this.integrationOutput)
+          if (this.integrationInput || this.integrationOutputs.size > 0)
             this.observer.continuityLost?.();
           this.integrationInput = null;
           this.fenceIntegrationOutput();
@@ -1850,16 +1852,18 @@ export class ConversationSession {
   integrationOutputStarted(connectionId: string, token: string): void {
     if (!this.integrationEnabled || this.integrationConnection !== connectionId)
       return;
-    this.integrationOutput = {
+    this.integrationOutputs.set(token, {
       connectionId,
       token,
       submittedSamples: 0,
       checkpoint: null,
-    };
+      fenced: false,
+      reconciled: false,
+    });
   }
 
   integrationOutputSubmitted(token: string, samples: number): void {
-    const output = this.integrationOutput;
+    const output = this.integrationOutputs.get(token);
     if (output?.token === token) output.submittedSamples += samples;
   }
 
@@ -1869,7 +1873,7 @@ export class ConversationSession {
     token: string,
     checkpoint: PlaybackCheckpoint,
   ): boolean {
-    const output = this.integrationOutput;
+    const output = this.integrationOutputs.get(token);
     if (
       !output ||
       this.integrationInput ||
@@ -1894,23 +1898,21 @@ export class ConversationSession {
       this.setIntegrationConnection(null);
       return;
     }
+    if (event.type !== "terminal") return;
+    const output = this.integrationOutputs.get(event.token);
+    if (!output) return;
+    this.integrationOutputs.delete(event.token);
     if (
-      event.type !== "terminal" ||
-      this.integrationOutput?.token !== event.token
+      event.outcome === "aborted" &&
+      !(output.fenced && event.reason === "interrupted")
     )
-      return;
-    this.integrationOutput = null;
-    if (event.outcome !== "drained" && !this.integrationInput)
       this.recoverIntegration();
   }
 
   private fenceIntegrationOutput(): void {
-    if (
-      this.integrationOutput &&
-      this.integrationOutput.connectionId === this.integrationConnection
-    )
+    if (this.integrationOutputs.size > 0)
       this.observer.interruption?.(randomUUID());
-    this.integrationOutput = null;
+    this.integrationOutputs.clear();
   }
 
   private recoverIntegration(): void {
@@ -1940,8 +1942,12 @@ export class ConversationSession {
       return false;
     const interruptionKey = JSON.stringify([connectionId, key]);
     if (!this.markInterruption(interruptionKey)) return false;
-    const output = this.integrationOutput;
-    const requiresRetirement = output !== null || provider.getIsResponding();
+    const candidates = [...this.integrationOutputs.values()].filter(
+      (output) => !output.reconciled,
+    );
+    const output = candidates.length === 1 ? candidates[0] : null;
+    const requiresRetirement =
+      candidates.length > 0 || provider.getIsResponding();
     const input: IntegrationInput = {
       connectionId,
       provider,
@@ -1960,6 +1966,7 @@ export class ConversationSession {
     this.pressTimer = setTimeout(() => this.cancelInput(), 20_000);
     ++this.interruption;
     for (const cancel of this.pending) cancel();
+    for (const owned of this.integrationOutputs.values()) owned.fenced = true;
     this.observer.interruption?.(interruptionKey);
     if (requiresRetirement) {
       void provider.integrationRetirement
@@ -1967,12 +1974,12 @@ export class ConversationSession {
         .then(
           (confirmed) => {
             if (this.integrationInput !== input) return;
-            if (!confirmed) {
+            if (!confirmed || !output?.checkpoint) {
               this.recoverIntegration();
               return;
             }
-            if (this.integrationOutput === output)
-              this.integrationOutput = null;
+            if (output && this.integrationOutputs.get(output.token) === output)
+              output.reconciled = true;
             input.ready = true;
             if (this.submitIntegration(input))
               this.observer.integrationSubmitted?.();

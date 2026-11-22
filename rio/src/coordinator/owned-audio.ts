@@ -24,6 +24,7 @@ export type OwnedAudioEvent =
       connectionId: string;
       token: string;
       outcome: "drained" | "aborted";
+      reason: string;
     };
 
 /** One captured socket incarnation. All callbacks and timers remain bound to it. */
@@ -147,6 +148,7 @@ export class OwnedAudioConnection {
         connectionId: this.id,
         token: record.token,
         outcome: message.outcome,
+        reason: message.reason,
       });
       this.bySeq.delete(record.seq);
       this.records.delete(record.token);
