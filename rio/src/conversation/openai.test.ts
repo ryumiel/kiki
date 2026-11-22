@@ -2147,9 +2147,9 @@ onDarwin.each(["wrong cursor", "missing acknowledgement"] as const)(
   },
 );
 
-onDarwin(
-  "confirms identified cancel and played-sample truncation without replaying stale audio",
-  async () => {
+onDarwin.each(["known", "unknown"] as const)(
+  "handles %s playback after identified cancellation without replaying stale audio",
+  async (evidence) => {
     const f = await fixture();
     const audio = vi.fn(() => true);
     f.provider.native!.onNativeResponse(() => true);
@@ -2202,8 +2202,23 @@ onDarwin(
     const truncating = f.provider.native!.reconcileNativeHistory(
       "item",
       0,
-      playbackCases.known.samples,
+      // The native boundary requires a number; exercise its runtime defense
+      // against an absent checkpoint arriving from an untrusted caller.
+      (evidence === "known"
+        ? playbackCases.known.samples
+        : playbackCases.unknown) as number,
     );
+    if (evidence === "unknown") {
+      expect(await truncating).toBe(false);
+      expect(f.provider.getStatus().state).toBe("idle");
+      expect(
+        f.received.filter(
+          (event) =>
+            (event as { type: string }).type === "conversation.item.truncate",
+        ),
+      ).toHaveLength(0);
+      return;
+    }
     await vi.waitFor(() =>
       expect(f.received).toContainEqual({
         type: "conversation.item.truncate",
