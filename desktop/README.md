@@ -22,7 +22,11 @@ show the Integration's current devices, default and availability. Use
 [Integration administration](../docs/ipc/integration-admin.md#temporary-resources-and-lifecycle)
 for selection and admission behavior.
 
-Under **Temporary settings actions**, select an available **Test microphone**
+Use the Settings shortcuts to jump to audio devices, microphone testing, sample
+playback, global PTT or aircraft PTT bindings. Moving between them preserves
+unsaved edits. Expand **Other runtime settings** for the additional runtime fields.
+
+Under **Microphone test**, select an available **Test microphone**
 and choose **Start microphone test**. Both settings roles show the selected
 Integration input's RMS/peak level and private operation/cleanup status. Use
 **Stop microphone test** to end it; closing or hiding Settings also retires the

@@ -6,6 +6,8 @@ import { useConnectionStore } from "../../stores/connectionStore";
 import { useConnectivityStore } from "../../stores/connectivityStore";
 import { useFlightStore } from "../../stores/flightStore";
 
+import { useUiStore } from "../../stores/uiStore";
+
 interface CheckItem {
   label: string;
   ok: boolean;
@@ -13,10 +15,6 @@ interface CheckItem {
   advisory?: boolean;
 }
 
-/**
- * View D: System Health — pre-flight checklist with red/green indicators.
- * Uses push-event store data instead of polling.
- */
 export const SystemHealthView: React.FC = () => {
   const coreConnected = useConnectionStore((s) => s.coreConnected);
   const hydratedOnce = useConnectionStore((s) => s.hydratedOnce);
@@ -24,6 +22,7 @@ export const SystemHealthView: React.FC = () => {
   const processStatus = useConnectivityStore((s) => s.processStatus);
   const pttState = useFlightStore((s) => s.pttState);
   const audioHealth = useFlightStore((s) => s.audioHealth);
+  const setActiveTab = useUiStore((s) => s.setActiveTab);
   const vrHealth = useVrHealth();
 
   const checks = useMemo<CheckItem[]>(() => {
@@ -55,7 +54,7 @@ export const SystemHealthView: React.FC = () => {
     // Rio
     const rioConnected = connectivity?.rio?.connected ?? false;
     items.push({
-      label: "Rio",
+      label: "Rio connection",
       ok: rioConnected,
       detail: rioConnected ? "Connected" : "Disconnected",
     });
@@ -72,25 +71,34 @@ export const SystemHealthView: React.FC = () => {
 
     // Audio level — ok if RMS > 0 while capture is active
     const captureActive = audioHealth?.capture_active ?? false;
-    const rmsOk = !captureActive || (audioHealth?.rms_level ?? 0) > 0;
+    const rms = audioHealth?.rms_level;
+    const rmsOk = rms != null && rms > 0;
     items.push({
       label: "Audio Level",
-      ok: rmsOk,
+      ok: captureActive && rmsOk,
+      advisory: !captureActive || rms == null,
       detail: captureActive
-        ? rmsOk
-          ? `RMS ${((audioHealth?.rms_level ?? 0) * 100).toFixed(1)}%`
-          : "No signal detected"
-        : "Capture inactive",
+        ? rms == null
+          ? "Waiting for input level"
+          : rmsOk
+            ? `RMS ${((audioHealth?.rms_level ?? 0) * 100).toFixed(1)}%`
+            : "No signal detected"
+        : "Not checked",
     });
 
     // Audio drops — ok if no drain chunks dropped
-    const dropsOk = (audioHealth?.dropped_drain_chunks ?? 0) === 0;
+    const drops = audioHealth?.dropped_drain_chunks;
+    const dropsOk = drops === 0;
     items.push({
       label: "Audio Drops",
       ok: dropsOk,
-      detail: dropsOk
-        ? "No drops"
-        : `${audioHealth?.dropped_drain_chunks} chunk(s) dropped`,
+      advisory: drops == null,
+      detail:
+        drops == null
+          ? "Unavailable"
+          : dropsOk
+            ? "No drops"
+            : `${audioHealth?.dropped_drain_chunks} chunk(s) dropped`,
     });
 
     // PTT bindings
@@ -107,13 +115,11 @@ export const SystemHealthView: React.FC = () => {
 
     // Process health — check each registered process
     for (const proc of processStatus) {
-      const isRunning =
-        proc.state === "Running" ||
-        (proc.name === "Core" && typeof proc.state === "string");
+      const isRunning = proc.state === "Running";
       const hasFailed =
         typeof proc.state === "object" && "Failed" in proc.state;
       items.push({
-        label: `Process: ${proc.name}`,
+        label: `${proc.name} service`,
         ok: isRunning && !hasFailed,
         detail: hasFailed
           ? `Failed: ${(proc.state as { Failed: string }).Failed}`
@@ -147,54 +153,70 @@ export const SystemHealthView: React.FC = () => {
   ]);
 
   const loading = !hydratedOnce && !coreConnected;
-  const requiredChecks = checks.filter((c) => !c.advisory);
-  const allOk = requiredChecks.length > 0 && requiredChecks.every((c) => c.ok);
-  const failCount = requiredChecks.filter((c) => !c.ok).length;
-  const advisoryCount = checks.filter((c) => c.advisory).length;
+  const failures = checks.filter((check) => !check.ok && !check.advisory);
+  const advisories = checks.filter((check) => check.advisory);
+  const passing = checks.filter((check) => check.ok && !check.advisory);
+
+  function rows(items: CheckItem[]) {
+    return (
+      <dl className="system-health-list">
+        {items.map((check) => (
+          <div key={check.label} className="system-health-check-item">
+            <dt>
+              <span
+                aria-hidden="true"
+                className={`system-health-indicator ${check.advisory ? "advisory" : check.ok ? "ok" : "error"}`}
+              >
+                {check.advisory ? "!" : check.ok ? "✔" : "✖"}
+              </span>
+              <span>{check.label}</span>
+            </dt>
+            <dd>{check.detail}</dd>
+          </div>
+        ))}
+      </dl>
+    );
+  }
 
   return (
-    <div className="tab-content system-health-tab">
-      <div className="panel">
-        <h2>Pre-Flight Checklist</h2>
-        <div className="system-health-summary">
-          <span
-            className={`system-health-badge ${allOk && advisoryCount === 0 ? "ok" : allOk ? "advisory" : "error"}`}
-          >
-            {loading
-              ? "Waiting for data..."
-              : allOk
-                ? advisoryCount > 0
-                  ? "Ready with advisories"
-                  : "All Systems Go"
-                : `${failCount} issue${failCount !== 1 ? "s" : ""} detected`}
-          </span>
-        </div>
-      </div>
-
-      <div className="panel">
-        <h2>System Checks</h2>
-        {loading ? (
-          <p className="system-health-loading">Waiting for push data...</p>
-        ) : (
-          <div className="system-health-checklist">
-            {checks.map((check) => (
-              <div key={check.label} className="system-health-check-item">
-                <span
-                  className={`system-health-indicator ${check.advisory ? "advisory" : check.ok ? "ok" : "error"}`}
-                >
-                  {check.advisory ? "!" : check.ok ? "\u2714" : "\u2716"}
-                </span>
-                <span className="system-health-check-label">{check.label}</span>
-                <span
-                  className={`system-health-check-detail ${check.advisory ? "advisory" : check.ok ? "" : "error"}`}
-                >
-                  {check.detail}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-    </div>
+    <section className="tab-content panel system-health-tab">
+      <h2>System Health</h2>
+      {loading ? (
+        <p role="status">Waiting for the first Core health update…</p>
+      ) : (
+        <>
+          <h3>
+            {failures.length
+              ? `Needs attention (${failures.length})`
+              : "No failed checks"}
+          </h3>
+          {failures.length > 0 && rows(failures)}
+          {failures.some(
+            (check) =>
+              check.label === "Rio connection" || check.label === "Rio service",
+          ) && (
+            <button
+              type="button"
+              className="control-btn"
+              onClick={() => setActiveTab("dashboard")}
+            >
+              Open Rio service controls
+            </button>
+          )}
+          {advisories.length > 0 && (
+            <details className="system-health-group">
+              <summary>Advisories ({advisories.length})</summary>
+              {rows(advisories)}
+            </details>
+          )}
+          {passing.length > 0 && (
+            <details className="system-health-group">
+              <summary>Passing checks ({passing.length})</summary>
+              {rows(passing)}
+            </details>
+          )}
+        </>
+      )}
+    </section>
   );
 };

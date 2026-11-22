@@ -16,6 +16,17 @@ test("saves a mapped device and a fractional volume in one runtime update", asyn
     .getByLabel("Integration input device", { exact: true })
     .selectOption("choice:device-2");
   await page.getByLabel("Rio volume", { exact: true }).fill("37.5");
+  const shortcuts = page.getByRole("navigation", {
+    name: "Settings shortcuts",
+  });
+  await shortcuts.getByRole("button", { name: "Aircraft PTT" }).click();
+  await expect(page.locator("#settings-ptt")).toBeFocused();
+  await shortcuts.getByRole("button", { name: "Global PTT" }).click();
+  await expect(page.locator("#settings-global-ptt")).toBeFocused();
+  await expect(page.getByLabel("Rio volume", { exact: true })).toHaveValue(
+    "37.5",
+  );
+  await page.getByText("Other runtime settings", { exact: true }).click();
   await page.getByLabel("dcs.auto_detect", { exact: true }).uncheck();
   await page.getByRole("button", { name: "Save Runtime settings" }).click();
   await expect
