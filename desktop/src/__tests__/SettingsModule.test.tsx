@@ -14,6 +14,10 @@ import {
   IntegrationSettingsHost,
   ResourceEditor,
 } from "../components/settings/SettingsModule";
+import {
+  SettingsNavigation,
+  type SettingsSection,
+} from "../components/settings/SettingsNavigation";
 import type { ConfigurationCommit } from "../contracts/ConfigurationCommit";
 import type { ConfigurationSnapshot } from "../contracts/ConfigurationSnapshot";
 import type { LeaseStatusSnapshot } from "../contracts/LeaseStatusSnapshot";
@@ -1692,7 +1696,77 @@ it("accepts a scoped candidate when the OEM label differs from the backend name"
     await screen.findByRole("button", { name: "Accept binding" }),
   ).toBeEnabled();
   expect(
-    screen.getByText(/LEFT VPC Throttle MT-50CM3, Button 7 for TX1/),
+    screen.getByText(/LEFT VPC Throttle MT-50CM3, Button 7 for F-14 TX1/),
   ).toBeVisible();
   expect(f.adapter.update).not.toHaveBeenCalled();
+});
+
+function settingsSection(
+  section: SettingsSection,
+  adapter: SettingsOperations,
+) {
+  return (
+    <SettingsNavigation.Provider value={{ section, select: vi.fn() }}>
+      <IntegrationSettingsHost adapter={adapter} />
+    </SettingsNavigation.Provider>
+  );
+}
+
+it("saves a cleared numeric draft as a number after a section switch", async () => {
+  const f = fixture();
+  const view = render(settingsSection("Runtime", f.adapter));
+  const field = () => screen.getByLabelText("speech_session_timeout_secs");
+  await screen.findByLabelText("speech_session_timeout_secs");
+  fireEvent.change(field(), { target: { value: "" } });
+  view.rerender(settingsSection("Audio", f.adapter));
+  view.rerender(settingsSection("Runtime", f.adapter));
+  fireEvent.change(field(), { target: { value: "35" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save shared settings" }));
+  await waitFor(() => expect(f.current().speech_session_timeout_secs).toBe(35));
+});
+
+it("releases the matching controller lease after a section switch and lost acquisition reply", async () => {
+  const f = bindingFixture();
+  let loseReply!: (error: Error) => void;
+  f.acquire.mockImplementationOnce(
+    () =>
+      new Promise((_resolve, reject) => {
+        loseReply = reject;
+      }),
+  );
+  f.status.mockImplementation(async () => {
+    const snapshot = f.captured();
+    const lease = snapshot.leases[0];
+    if (!f.release.mock.calls.length) {
+      lease.state = "running";
+      lease.outcome = "pending";
+      lease.result = null;
+    }
+    snapshot.leases.unshift({
+      ...lease,
+      acquire_request_id: "other-request",
+      lease_id: "other-lease",
+    });
+    return snapshot;
+  });
+  const view = render(settingsSection("Push-to-talk", f.adapter));
+  await chooseBinding();
+  expect(f.acquire).toHaveBeenCalledTimes(1);
+  view.rerender(settingsSection("Audio", f.adapter));
+  await act(async () => loseReply(new Error("admission response lost")));
+  await waitFor(() =>
+    expect(f.release).toHaveBeenCalledWith(
+      f.adapter.sessionId,
+      "binding-lease",
+    ),
+  );
+  view.rerender(settingsSection("Push-to-talk", f.adapter));
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "Listen for binding" }),
+    ).toBeEnabled(),
+  );
+  expect(screen.queryByRole("button", { name: "Accept binding" })).toBeNull();
+  expect(f.release).toHaveBeenCalledTimes(1);
+  expect(f.acquire).toHaveBeenCalledTimes(1);
 });

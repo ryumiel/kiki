@@ -1,6 +1,11 @@
 import type React from "react";
 import { useEffect, useState } from "react";
 
+import {
+  settingsSections,
+  useSettingsNavigation,
+} from "../settings/SettingsNavigation";
+
 export type ViewTab =
   | "dashboard"
   | "comms"
@@ -73,6 +78,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   setActiveTab,
 }) => {
   const [monitorCollapsed, setMonitorCollapsed] = useState(false);
+  const settings = useSettingsNavigation();
+  const [settingsExpanded, setSettingsExpanded] = useState(true);
   // Keyboard shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -127,7 +134,48 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
     <nav className="sidebar-nav">
       <div className="sidebar-section-header">Pre-Flight</div>
-      {PRE_FLIGHT.map(renderButton)}
+      {PRE_FLIGHT.filter((btn) => !settings || btn.tab !== "settings").map(
+        renderButton,
+      )}
+      {settings && (
+        <>
+          <button
+            type="button"
+            aria-expanded={settingsExpanded}
+            className={`sidebar-section-header sidebar-section-collapsible${settingsExpanded ? "" : " collapsed"}`}
+            onClick={() => setSettingsExpanded(!settingsExpanded)}
+          >
+            Settings{" "}
+            <span className="sidebar-chevron" aria-hidden="true">
+              &#9660;
+            </span>
+          </button>
+          {settingsSections
+            .filter(
+              (item) =>
+                settingsExpanded ||
+                (activeTab === "settings" && item === settings.section),
+            )
+            .map((item) => {
+              const current =
+                activeTab === "settings" && settings.section === item;
+              return (
+                <button
+                  key={item}
+                  type="button"
+                  className={current ? "active" : ""}
+                  aria-current={current ? "page" : undefined}
+                  onClick={() => {
+                    settings.select(item);
+                    setActiveTab("settings");
+                  }}
+                >
+                  {item}
+                </button>
+              );
+            })}
+        </>
+      )}
 
       <div className="sidebar-section-header">In-Flight</div>
       {IN_FLIGHT.map(renderButton)}

@@ -12,6 +12,13 @@ validation, persistence and application remain authoritative in
 
 ## Requirements
 
+- **Integration navigation:** Settings groups Audio, Push-to-talk and Runtime
+  in the sidebar. Switching sections retains unsaved configuration edits and
+  requests cancellation of temporary operations on the section being left.
+  Launch Readiness selects the section containing its focus target. Shared Save
+  identifies pending changes across sections. Aircraft bindings, environment
+  and the legacy credential retain their independent operations.
+
 - **Draft:** Runtime settings are one complete revisioned draft and save. Audio,
   global PTT and unrelated settings remain accessible and retain untouched
   values. Invalid or incomplete input stays visible and dirty and blocks save;

@@ -4,6 +4,7 @@ import type { LeaseStatus } from "../../contracts/LeaseStatus";
 import type { SettingsChoices } from "../../contracts/SettingsChoices";
 import type { VrSettingsCompat } from "../../contracts/VrSettingsCompat";
 import type { SettingsHostAdapter } from "../../core/settingsHost";
+import { useSettingsNavigation } from "./SettingsNavigation";
 
 const { min_refresh_interval_ms, temporary_lease_ms } = profile.limits;
 
@@ -279,6 +280,21 @@ export function VrDraftPreview({
       if (mounted.current) refresh();
     }
   }
+
+  const section = useSettingsNavigation()?.section;
+  useEffect(() => {
+    const target = current.current;
+    if (
+      target &&
+      target.status?.state !== "retired" &&
+      section &&
+      section !== "Runtime"
+    ) {
+      target.cancelling = true;
+      void release(target);
+      refresh();
+    }
+  }, [section, release]);
 
   function cancel() {
     const target = current.current;

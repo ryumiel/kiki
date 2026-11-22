@@ -1,23 +1,26 @@
-name: TORRENTNANO focused native observations
+name: TORRENTNANO shutdown status validation
 on:
   push:
     branches: [codex/torrentnano-575b7e78-trial]
 permissions:
   contents: read
 jobs:
-  observe:
-    if: github.actor == github.repository_owner
+  lifecycle:
     runs-on: [self-hosted, Windows, X64]
-    timeout-minutes: 6
+    if: github.actor == github.repository_owner
+    timeout-minutes: 16
     steps:
-      - name: Verify runner
+      - name: Verify runner identity
         shell: powershell
         run: |
           if ($env:RUNNER_NAME -ne 'TORRENTNANO' -or [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne 'S-1-5-20') { throw 'Unexpected runner' }
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          path: native-wake-probe
+          path: candidate-status-src
           persist-credentials: false
-      - name: Compare window style and observed visibility during lifecycle assertion
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+        with:
+          arch: x64
+      - name: Build and exercise candidate
         shell: pwsh
-        run: ./native-wake-probe/.github/workflows/torrentnano-observe.ps1 -OutDir "$env:RUNNER_TEMP/style-$env:GITHUB_RUN_ID" -LifecycleOnly
+        run: ./candidate-status-src/.github/workflows/validate-status.ps1

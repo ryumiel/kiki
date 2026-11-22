@@ -13,7 +13,9 @@ import { expect, test } from "../fixtures";
 async function expandMonitorSection(
   tauriPage: import("@playwright/test").Page,
 ) {
-  const monitorHeader = tauriPage.locator(".sidebar-section-collapsible");
+  const monitorHeader = tauriPage.getByRole("button", {
+    name: "Monitor & Debug",
+  });
   if ((await monitorHeader.count()) > 0) {
     const isExpanded = await monitorHeader.getAttribute("aria-expanded");
     if (isExpanded === "false") {
@@ -76,12 +78,12 @@ test.describe("Kiki Launcher - Tab Navigation", () => {
 
   test("should navigate to Settings tab", async ({ tauriPage }) => {
     const settingsButton = tauriPage.getByRole("button", {
-      name: "Settings",
+      name: "Audio",
       exact: true,
     });
     await settingsButton.click();
 
-    const settingsHeader = tauriPage.locator("h2", { hasText: "Settings" });
+    const settingsHeader = tauriPage.locator("h2", { hasText: "Audio" });
     await expect(settingsHeader).toBeVisible();
 
     await expect(settingsButton).toHaveClass(/active/);
@@ -254,9 +256,7 @@ test.describe("Manual Monitor & Debug collapse", () => {
     if (process.env.KIKI_E2E_BROWSER === "1") {
       await tauriPage.goto("/?sidebar-hydration=1");
     }
-    await tauriPage
-      .getByRole("button", { name: "Settings", exact: true })
-      .click();
+    await tauriPage.getByRole("button", { name: "Audio", exact: true }).click();
     const input = tauriPage.getByLabel("Input volume", { exact: true });
     await input.fill("0.42");
     const field = await input.elementHandle();
@@ -269,7 +269,7 @@ test.describe("Manual Monitor & Debug collapse", () => {
     await expect(input).toHaveValue("0.42");
     expect(await field?.evaluate((node) => node.isConnected)).toBe(true);
     await expect(
-      tauriPage.getByRole("button", { name: "Settings", exact: true }),
+      tauriPage.getByRole("button", { name: "Audio", exact: true }),
     ).toHaveAttribute("aria-current", "page");
   });
 });

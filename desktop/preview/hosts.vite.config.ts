@@ -6,10 +6,11 @@ const root = decodeURIComponent(new URL(".", import.meta.url).pathname).replace(
   /^\/([A-Za-z]:)/,
   "$1",
 );
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   root,
+  cacheDir: `${root}../node_modules/.vite-settings-hosts${mode === "settings-test" ? "-test" : ""}`,
   plugins: [react()],
   optimizeDeps: { include: ["@tauri-apps/api/mocks"] },
   server: { host: "127.0.0.1", port: 1436, strictPort: true },
   build: { write: false, rollupOptions: { input: `${root}hosts.html` } },
-});
+}));
