@@ -966,9 +966,15 @@ mod tests {
         }
     }
     #[cfg(windows)]
+    fn private_test_directory() -> tempfile::TempDir {
+        // Windows TEMP can grant other accounts access to newly created directories.
+        tempfile::tempdir_in(std::env::var_os("APPDATA").unwrap()).unwrap()
+    }
+
+    #[cfg(windows)]
     #[test]
     fn unsupported_directory_durability_blocks_recovery() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = private_test_directory();
         let owner = ExclusiveConfigurationRoot::try_acquire(tmp.path()).unwrap();
         let authority = Path::new("config/settings.json");
         owner.replace(authority, b"old").unwrap();
@@ -987,6 +993,9 @@ mod tests {
     }
     #[test]
     fn custody_replacement_and_failure() {
+        #[cfg(windows)]
+        let tmp = private_test_directory();
+        #[cfg(not(windows))]
         let tmp = tempfile::tempdir().unwrap();
         let owner = ExclusiveConfigurationRoot::try_acquire(tmp.path()).unwrap();
         assert!(matches!(
