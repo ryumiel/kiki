@@ -1,3 +1,5 @@
+import { playbackEndMs } from "./playback-retirement";
+
 /** Private metadata-only progression. The adapter owns decoding, clocks and I/O. */
 export type AudioIdentity = Readonly<{ itemId: string; contentIndex: number }>;
 type Target = Readonly<{
@@ -296,10 +298,10 @@ export function progressRetirement(
         state.deadline === null ||
         event.now >= state.deadline ||
         state.terminal?.length !== 1 ||
-        !sameAudio(state.terminal[0], event.audio) ||
-        !Number.isSafeInteger(event.playedSamples) ||
-        event.playedSamples < 0 ||
-        event.playedSamples > state.delivered
+        playbackEndMs(
+          { ...state.terminal[0], samples: state.delivered },
+          { ...event.audio, playedSamples: event.playedSamples },
+        ) === null
       )
         return fail();
       issue(

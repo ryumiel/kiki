@@ -46,8 +46,20 @@ const pcmOutput =
   cloudSource === "legacy"
     ? new PcmOutput(
         {
-          begin: (token) => coordinator?.beginAudio(token) ?? false,
-          data: (token, bytes) => coordinator?.appendAudio(token, bytes),
+          begin: (token) => {
+            if (!coordinator?.beginAudio(token)) return false;
+            const connectionId = integrationRetirement
+              ? coordinator.audioConnectionId
+              : null;
+            if (connectionId)
+              conversation.integrationOutputStarted(connectionId, token);
+            return true;
+          },
+          data: (token, bytes) => {
+            coordinator?.appendAudio(token, bytes);
+            if (integrationRetirement)
+              conversation.integrationOutputSubmitted(token, bytes.length / 2);
+          },
           final: (token) => coordinator?.finishAudio(token),
           abort: (token, reason) => coordinator?.abortAudio(token, reason),
         },
@@ -116,6 +128,14 @@ const conversation = new ConversationSession(
     interruption: (key) => {
       coordinator?.retireAudio(key);
     },
+    integrationSubmitted: () => coordinator?.sendRioStatus("processing"),
+    continuityLost: () => {
+      coordinator?.sendTranscript(
+        "Voice conversation reset. Previous conversation context was lost.",
+        "kiki",
+        true,
+      );
+    },
     inputEnded: (submitted) => {
       if (cloudSource === "native_client") return;
       fallback = false;
@@ -161,6 +181,17 @@ const conversation = new ConversationSession(
       }
     : undefined,
 );
+const integrationRetirement = !!(
+  coordinator && provider?.integrationRetirement
+);
+if (integrationRetirement) {
+  conversation.enableIntegrationRetirement();
+  coordinator?.onOwnedAudioEvent((event) => {
+    if (event.type === "ready")
+      conversation.setIntegrationConnection(coordinator.audioConnectionId);
+    else conversation.onOwnedAudioEvent(event);
+  });
+}
 if (nativePaths)
   gateway = new NativeGateway(
     nativePaths.root,
@@ -184,6 +215,10 @@ if (cloudSource === "legacy") {
   );
 }
 coordinator?.onConnectionChanged((ready) => {
+  if (integrationRetirement)
+    conversation.setIntegrationConnection(
+      ready ? (coordinator?.audioConnectionId ?? null) : null,
+    );
   // A replacement control connection requires a new authoritative baseline.
   stateClient?.disconnect();
   if (ready) stateClient?.connect();
@@ -231,6 +266,12 @@ function startLocalAudioServer() {
         (!channel?.is_fallback && channel?.recipient_type !== "SystemAgent")
       )
         return false;
+      if (integrationRetirement) {
+        conversation.setIntegrationConnection(
+          coordinator?.audioConnectionId ?? null,
+        );
+        if (!coordinator?.audioConnectionId) return false;
+      }
       if (channel?.is_fallback && conversation.isPressed() && !fallback)
         return false;
       if (

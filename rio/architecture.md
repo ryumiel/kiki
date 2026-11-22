@@ -312,20 +312,16 @@ are internal, and neither End nor a missing snapshot implies Core cancellation.
 A replacement session ignores callbacks retained by the previous provider. Adapters must also
 reject events from previous transport generations; Grok checks socket generations and retired
 response IDs. Grok serializes continuation until the proposing response and all outstanding tool results
-finish. PTT interruption waits for response termination before another response-create; a
-missing `response.done` at the 30 s response deadline recycles the provider connection and
-discards the pending utterance. Grok advertises local suppression, sends no `response.cancel`,
-and queues the next turn until `response.done`. Each response.create, including a tool
+finish. The [Integration retirement policy](../docs/arch/rio-boundary.md#integration-reply-retirement)
+governs cancellation, playback evidence and queued input. Each response.create, including a tool
 continuation, receives a request token before submission. Accepted provider response IDs
 bind media and generation callbacks to that token; missing and stale IDs do not mutate
 output. The generation terminal is delivered before starting a queued response, while
 aggregate busy/idle remains provider-processing status. Interruption captures the prior
 output cutoff once per input identity, suppresses old provider events and retires queued
 Core speech through that cutoff. Native playback interruption belongs to the native adapter.
-Abandoning a partial PCM utterance (deadline, capture disconnect or Core disconnect)
-uses the distinct provider input-abort operation. Grok cannot clear its input buffer,
-so it recycles the connection and rejects new input until reconnection; no abandoned
-audio is replayed. A replacement audio start on the owning socket first abandons
+Abandoning PCM already forwarded to Grok uses the provider input-abort operation
+and recycles the connection. A replacement audio start on the owning socket first abandons
 its old input; a rejected replacement cannot retain that ownership. Other sockets
 cannot cancel that input. Replacement during Grok recovery requires a fresh PTT
 after reconnection. Superseding a queued PCM commit uses the same recovery. Empty

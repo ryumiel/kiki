@@ -1,4 +1,5 @@
 import type { PttChannelContext } from "../transport/audio-ws";
+import type { PlaybackCheckpoint } from "./playback-retirement";
 
 export type ProviderResponseDirective = { kind: "speech" };
 
@@ -135,6 +136,13 @@ export interface PcmTransport {
  * The adapter alone owns response creation/cancellation on its provider connection.
  */
 export interface ConversationProvider {
+  readonly integrationRetirement?: {
+    enable(): void;
+    retire(
+      token: string | null,
+      playback: PlaybackCheckpoint | null,
+    ): Promise<boolean>;
+  };
   readonly native?: NativeConversationProvider;
   readonly id: string;
   readonly capabilities: ProviderCapabilities;

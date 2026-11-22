@@ -5,11 +5,13 @@ import type {
   QueryResult,
 } from "../contracts/generated-types";
 import type { InternalToolResponse } from "../coordinator/coordinator";
+import type { OwnedAudioEvent } from "../coordinator/owned-audio";
 import { playerMatches } from "../core/context";
 import { ReadOnlyTurn } from "../core/context-query";
 import { qualifyRadioResult } from "../core/radio-context";
 import { encodeNativeClient } from "../transport/native-client";
 import type { ConversationMode } from "../transport/native-source";
+import type { PlaybackCheckpoint } from "./playback-retirement";
 import {
   CONVERSATION_INSTRUCTIONS,
   GENERAL_CONVERSATION_INSTRUCTIONS,
@@ -46,6 +48,23 @@ const nativeProfile: {
   limits: { outcome_capacity: number; max_utterance_samples: number };
 } = require("../../../contracts/native-client-v2.json");
 const MAX_NATIVE_RESPONSE_IDS = 128;
+const MAX_INTEGRATION_PCM_BYTES = 20 * 24_000 * 2;
+type IntegrationOutput = {
+  connectionId: string;
+  token: string;
+  submittedSamples: number;
+  checkpoint: PlaybackCheckpoint | null;
+  fenced: boolean;
+  reconciled: boolean;
+};
+type IntegrationInput = {
+  connectionId: string;
+  provider: ConversationProvider;
+  chunks: Buffer[] | null;
+  bytes: number;
+  released: boolean;
+  ready: boolean;
+};
 type OutcomeRecord = {
   trace_id: string;
   operation_id: string;
@@ -131,6 +150,8 @@ async function within<T>(
 }
 
 export interface ConversationObserver {
+  integrationSubmitted?(): void;
+  continuityLost?(): void;
   nativeTranscript?: (
     operationId: string,
     speaker: "pilot" | "rio",
@@ -174,6 +195,10 @@ export interface ConversationObserver {
 
 /** One conversation owner. No command replay, even after timeout or reconnection. */
 export class ConversationSession {
+  private integrationEnabled = false;
+  private integrationConnection: string | null = null;
+  private integrationOutputs = new Map<string, IntegrationOutput>();
+  private integrationInput: IntegrationInput | null = null;
   private readOnlyTurn: ReadOnlyTurn | null = null;
   private lifecycleEnabled = false;
   private currentBinding: Binding | null = null;
@@ -350,6 +375,10 @@ export class ConversationSession {
     }
     this.turnBinding = null;
     this.context = { channel: null };
+    if (this.integrationEnabled) {
+      this.recoverIntegration();
+      return;
+    }
     this.resetPress();
     try {
       this.interrupt();
@@ -387,6 +416,16 @@ export class ConversationSession {
         previous.mission_id !== next.mission_id);
     this.turnBinding = null;
     this.context = { channel: null };
+    if (this.integrationEnabled) {
+      if (
+        missionChanged ||
+        this.integrationInput ||
+        this.integrationOutputs.size > 0 ||
+        this.provider?.getIsResponding()
+      )
+        this.recoverIntegration();
+      return;
+    }
     const op = this.nativeOperation;
     this.nativeLifecycleFences++;
     try {
@@ -1600,11 +1639,17 @@ export class ConversationSession {
       await this.close();
       const generation = ++this.generation;
       this.provider = provider;
+      if (this.integrationEnabled) provider.integrationRetirement?.enable();
       this.calls.clear();
       const active = () =>
         this.provider === provider && generation === this.generation;
       provider.onTranscript((text, final) => {
-        if (active()) this.observer.transcript?.(text, "pilot", final);
+        if (
+          active() &&
+          (!this.integrationEnabled ||
+            this.turnInterruption === this.interruption)
+        )
+          this.observer.transcript?.(text, "pilot", final);
       });
       provider.onResponseText((text, final) => {
         if (active() && this.turnOutputCurrent())
@@ -1616,6 +1661,10 @@ export class ConversationSession {
       provider.onHealth((ready) => {
         if (!active()) return;
         if (!ready) {
+          if (this.integrationInput || this.integrationOutputs.size > 0)
+            this.observer.continuityLost?.();
+          this.integrationInput = null;
+          this.fenceIntegrationOutput();
           this.readOnlyTurn?.cancel();
           this.readOnlyTurn = null;
           this.resetPress();
@@ -1626,6 +1675,8 @@ export class ConversationSession {
       provider.onToolProposal(async (proposal) => {
         if (
           !active() ||
+          (this.integrationEnabled &&
+            this.turnInterruption !== this.interruption) ||
           !this.turnCurrent() ||
           provider.getStatus().state !== "connected"
         )
@@ -1786,7 +1837,201 @@ export class ConversationSession {
   isPressed(): boolean {
     return this.pressed;
   }
+
+  enableIntegrationRetirement(): void {
+    this.integrationEnabled = true;
+  }
+
+  setIntegrationConnection(connectionId: string | null): void {
+    const previous = this.integrationConnection;
+    if (previous === connectionId) return;
+    this.integrationConnection = connectionId;
+    if (previous !== null) this.recoverIntegration();
+  }
+
+  integrationOutputStarted(connectionId: string, token: string): void {
+    if (!this.integrationEnabled || this.integrationConnection !== connectionId)
+      return;
+    this.integrationOutputs.set(token, {
+      connectionId,
+      token,
+      submittedSamples: 0,
+      checkpoint: null,
+      fenced: false,
+      reconciled: false,
+    });
+  }
+
+  integrationOutputSubmitted(token: string, samples: number): void {
+    const output = this.integrationOutputs.get(token);
+    if (output?.token === token) output.submittedSamples += samples;
+  }
+
+  /** Internal measured input. The Windows transport currently supplies terminal/loss only. */
+  recordIntegrationCheckpoint(
+    connectionId: string,
+    token: string,
+    checkpoint: PlaybackCheckpoint,
+  ): boolean {
+    const output = this.integrationOutputs.get(token);
+    if (
+      !output ||
+      this.integrationInput ||
+      output.connectionId !== connectionId ||
+      output.token !== token ||
+      !Number.isSafeInteger(checkpoint.playedSamples) ||
+      checkpoint.playedSamples < (output.checkpoint?.playedSamples ?? 0) ||
+      checkpoint.playedSamples > output.submittedSamples
+    )
+      return false;
+    output.checkpoint = { ...checkpoint };
+    return true;
+  }
+
+  onOwnedAudioEvent(event: OwnedAudioEvent): void {
+    if (
+      !this.integrationEnabled ||
+      this.integrationConnection !== event.connectionId
+    )
+      return;
+    if (event.type === "lost") {
+      this.setIntegrationConnection(null);
+      return;
+    }
+    if (event.type !== "terminal") return;
+    const output = this.integrationOutputs.get(event.token);
+    if (!output) return;
+    this.integrationOutputs.delete(event.token);
+    if (
+      event.outcome === "aborted" &&
+      !(output.fenced && event.reason === "interrupted")
+    )
+      this.recoverIntegration();
+  }
+
+  private fenceIntegrationOutput(): void {
+    if (
+      [...this.integrationOutputs.values()].some(
+        (output) => output.connectionId === this.integrationConnection,
+      )
+    )
+      this.observer.interruption?.(randomUUID());
+    this.integrationOutputs.clear();
+  }
+
+  private recoverIntegration(): void {
+    const provider = this.provider;
+    this.integrationInput = null;
+    this.fenceIntegrationOutput();
+    this.resetPress();
+    this.pressInterruptionKey = null;
+    this.turnInterruption = null;
+    this.readOnlyTurn?.cancel();
+    this.readOnlyTurn = null;
+    for (const cancel of this.pending) cancel();
+    if (provider) {
+      this.observer.continuityLost?.();
+      if (provider.getStatus().state === "connected") provider.abortInput();
+    }
+  }
+
+  private pressIntegration(context: ProviderContext, key: string): boolean {
+    const provider = this.provider;
+    const connectionId = this.integrationConnection;
+    if (
+      !provider?.integrationRetirement ||
+      !connectionId ||
+      this.integrationInput
+    )
+      return false;
+    const interruptionKey = JSON.stringify([connectionId, key]);
+    if (!this.markInterruption(interruptionKey)) return false;
+    const candidates = [...this.integrationOutputs.values()].filter(
+      (output) => !output.reconciled,
+    );
+    const output = candidates.length === 1 ? candidates[0] : null;
+    const requiresRetirement =
+      candidates.length > 0 || provider.getIsResponding();
+    const input: IntegrationInput = {
+      connectionId,
+      provider,
+      chunks: requiresRetirement ? [] : null,
+      bytes: 0,
+      released: false,
+      ready: !requiresRetirement,
+    };
+    this.integrationInput = input;
+    this.pressInterruptionKey = interruptionKey;
+    this.pressed = true;
+    this.context = {
+      ...context,
+      channel: context.channel ? { ...context.channel } : null,
+    };
+    this.pressTimer = setTimeout(() => this.cancelInput(), 20_000);
+    ++this.interruption;
+    for (const cancel of this.pending) cancel();
+    for (const owned of this.integrationOutputs.values()) owned.fenced = true;
+    this.observer.interruption?.(interruptionKey);
+    if (requiresRetirement) {
+      void provider.integrationRetirement
+        .retire(output?.token ?? null, output?.checkpoint ?? null)
+        .then(
+          (confirmed) => {
+            if (this.integrationInput !== input) return;
+            if (!confirmed || !output?.checkpoint) {
+              this.recoverIntegration();
+              return;
+            }
+            if (output && this.integrationOutputs.get(output.token) === output)
+              output.reconciled = true;
+            input.ready = true;
+            if (this.submitIntegration(input))
+              this.observer.integrationSubmitted?.();
+          },
+          () => {
+            if (this.integrationInput === input) this.recoverIntegration();
+          },
+        );
+    }
+    return true;
+  }
+
+  private submitIntegration(input: IntegrationInput): boolean {
+    if (!input.ready || !input.released) return false;
+    this.integrationInput = null;
+    if (
+      !input.bytes ||
+      this.integrationConnection !== input.connectionId ||
+      this.provider !== input.provider ||
+      input.provider.getStatus().state !== "connected"
+    )
+      return false;
+    try {
+      input.provider.updateContext(this.captureContext());
+      for (const pcm of input.chunks ?? [])
+        input.provider.pcm?.append(pcm.toString("base64"));
+      input.provider.submitTurn();
+      return true;
+    } catch {
+      this.recoverIntegration();
+      return false;
+    }
+  }
   cancelInput(): void {
+    if (this.integrationEnabled) {
+      if (
+        this.integrationInput &&
+        (!this.integrationInput.ready ||
+          (!this.integrationInput.chunks && this.integrationInput.bytes > 0))
+      ) {
+        this.recoverIntegration();
+        return;
+      }
+      this.integrationInput = null;
+      this.resetPress();
+      this.pressInterruptionKey = null;
+      return;
+    }
     const abandon =
       this.pressed &&
       (this.hasAudio || this.provider?.capabilities.media === "native");
@@ -1801,6 +2046,8 @@ export class ConversationSession {
   ): boolean {
     if (this.pressed || this.provider?.getStatus().state !== "connected")
       return false;
+    if (this.integrationEnabled)
+      return this.pressIntegration(context, interruptionKey);
     if (!this.interrupt(interruptionKey)) return false;
     if (this.provider?.getStatus().state !== "connected") return false;
     this.pressInterruptionKey = interruptionKey;
@@ -1814,11 +2061,32 @@ export class ConversationSession {
   }
   appendAudio(audio: Buffer): void {
     if (!this.pressed || !this.provider?.pcm || audio.length === 0) return;
+    const input = this.integrationInput;
+    if (input) {
+      if (
+        input.chunks &&
+        input.bytes + audio.length > MAX_INTEGRATION_PCM_BYTES
+      ) {
+        this.cancelInput();
+        return;
+      }
+      input.bytes += audio.length;
+      if (input.chunks) input.chunks.push(Buffer.from(audio));
+      else this.provider.pcm.append(audio.toString("base64"));
+      return;
+    }
     this.hasAudio = true;
     this.provider.pcm.append(audio.toString("base64"));
   }
   release(): boolean {
     if (!this.pressed) return false;
+    const input = this.integrationInput;
+    if (input) {
+      input.released = true;
+      this.resetPress(input.bytes > 0);
+      this.pressInterruptionKey = null;
+      return this.submitIntegration(input);
+    }
     const submit =
       this.hasAudio || this.provider?.capabilities.media === "native";
     this.resetPress(submit);
@@ -1829,12 +2097,17 @@ export class ConversationSession {
     }
     return submit;
   }
-  interrupt(key: string = randomUUID()): boolean {
+  private markInterruption(key: string): boolean {
     if (this.interruptionKeys.has(key)) return false;
     this.readOnlyTurn?.cancel();
     this.readOnlyTurn = null;
     this.turnInterruption = null;
     this.interruptionKeys.add(key);
+    return true;
+  }
+
+  interrupt(key: string = randomUUID()): boolean {
+    if (!this.markInterruption(key)) return false;
     this.observer.interruption?.(key);
     if (this.nativeOperation) {
       this.abortNativeInput(this.nativeOperation, "INTERRUPTED");
@@ -1859,6 +2132,8 @@ export class ConversationSession {
     if (wasPressed) this.observer.inputEnded?.(submitted);
   }
   async close(): Promise<void> {
+    this.integrationInput = null;
+    this.fenceIntegrationOutput();
     this.readOnlyTurn?.cancel();
     this.readOnlyTurn = null;
     if (this.nativeOperation || this.nativeStart) await this.endNative(null);

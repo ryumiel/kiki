@@ -505,6 +505,55 @@ it("mission generation changes replace provider history without replaying a requ
   expect(send).not.toHaveBeenCalled();
 });
 
+it.each([
+  "drained",
+  "playing",
+] as const)("Integration lifecycle changes reset history with %s audio", async (playback) => {
+  const actions: string[] = [];
+  const provider = Object.assign(new DeterministicProvider(false), {
+    integrationRetirement: {
+      enable: vi.fn(),
+      retire: vi.fn(async () => false),
+    },
+  });
+  const abort = vi.spyOn(provider, "abortInput").mockImplementation(() => {
+    actions.push("reset");
+  });
+  const submit = vi.spyOn(provider, "submitTurn");
+  const sendToolRequest = vi.fn();
+  const session = new ConversationSession(
+    { sendToolRequest },
+    {
+      interruption: () => actions.push("fence"),
+    },
+  );
+  sessions.push(session);
+  session.enableIntegrationRetirement();
+  await session.replace(provider);
+  session.updateLifecycle(lifecycle());
+  session.setIntegrationConnection("runtime-1");
+  session.integrationOutputStarted("runtime-1", "1");
+  if (playback === "drained")
+    session.onOwnedAudioEvent({
+      type: "terminal",
+      connectionId: "runtime-1",
+      token: "1",
+      outcome: "drained",
+      reason: "completed",
+    });
+
+  session.updateLifecycle(
+    playback === "drained" ? lifecycle(1, 2) : lifecycle(2),
+  );
+
+  expect(actions).toEqual(
+    playback === "drained" ? ["reset"] : ["fence", "reset"],
+  );
+  expect(abort).toHaveBeenCalledOnce();
+  expect(submit).not.toHaveBeenCalled();
+  expect(sendToolRequest).not.toHaveBeenCalled();
+});
+
 it("Core context rejection cancels the turn before Rio receives its lifecycle event", async () => {
   const send = vi.fn(
     async (): Promise<InternalToolResponse> => ({
@@ -943,4 +992,91 @@ it("deduplicates the same input interruption without interrupting a successor", 
   expect(session.press({ channel: null }, "input-a")).toBe(false);
   expect(session.press({ channel: null }, "input-c")).toBe(true);
   expect(interrupt).toHaveBeenCalledTimes(3);
+});
+
+it("recovers an older owned output's unexpected abort after a newer output starts", async () => {
+  const provider = Object.assign(new DeterministicProvider(false), {
+    integrationRetirement: { enable: vi.fn(), retire: vi.fn(async () => true) },
+  });
+  const abort = vi.spyOn(provider, "abortInput");
+  vi.spyOn(provider, "submitTurn");
+  const session = new ConversationSession({ sendToolRequest: vi.fn() });
+  sessions.push(session);
+  session.enableIntegrationRetirement();
+  await session.replace(provider);
+  session.setIntegrationConnection("runtime-1");
+  session.integrationOutputStarted("runtime-1", "older");
+  session.integrationOutputStarted("runtime-1", "newer");
+  expect(session.press({ channel: null })).toBe(true);
+  session.appendAudio(Buffer.from([1, 2]));
+  session.onOwnedAudioEvent({
+    type: "terminal",
+    connectionId: "runtime-1",
+    token: "older",
+    outcome: "aborted",
+    reason: "device_reset",
+  });
+  expect(session.release()).toBe(false);
+  expect(provider.submitTurn).not.toHaveBeenCalled();
+  expect(abort).toHaveBeenCalledOnce();
+  session.onOwnedAudioEvent({
+    type: "terminal",
+    connectionId: "runtime-1",
+    token: "older",
+    outcome: "aborted",
+    reason: "device_reset",
+  });
+  session.onOwnedAudioEvent({
+    type: "terminal",
+    connectionId: "stale",
+    token: "newer",
+    outcome: "aborted",
+    reason: "device_reset",
+  });
+  expect(abort).toHaveBeenCalledOnce();
+});
+
+it("uses unknown playback for multiple outstanding outputs", async () => {
+  const retire = vi.fn(async () => false);
+  const provider = Object.assign(new DeterministicProvider(false), {
+    integrationRetirement: { enable: vi.fn(), retire },
+  });
+  const session = new ConversationSession({ sendToolRequest: vi.fn() });
+  sessions.push(session);
+  session.enableIntegrationRetirement();
+  await session.replace(provider);
+  session.setIntegrationConnection("runtime-1");
+  session.integrationOutputStarted("runtime-1", "older");
+  session.integrationOutputStarted("runtime-1", "newer");
+  session.integrationOutputSubmitted("newer", 100);
+  expect(
+    session.recordIntegrationCheckpoint("runtime-1", "newer", {
+      itemId: "item",
+      contentIndex: 0,
+      playedSamples: 50,
+    }),
+  ).toBe(true);
+  expect(session.press({ channel: null })).toBe(true);
+  expect(retire).toHaveBeenCalledWith(null, null);
+});
+
+it("does not fence a replacement runtime on account of old playback owners", async () => {
+  const provider = new DeterministicProvider(false);
+  const fence = vi.fn();
+  const reset = vi.spyOn(provider, "abortInput");
+  const session = new ConversationSession(
+    { sendToolRequest: vi.fn() },
+    { interruption: fence },
+  );
+  sessions.push(session);
+  session.enableIntegrationRetirement();
+  await session.replace(provider);
+  session.setIntegrationConnection("old-runtime");
+  session.integrationOutputStarted("old-runtime", "sealed");
+  session.integrationOutputStarted("old-runtime", "current");
+
+  session.setIntegrationConnection("new-runtime");
+
+  expect(reset).toHaveBeenCalledOnce();
+  expect(fence).not.toHaveBeenCalled();
 });

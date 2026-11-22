@@ -1,5 +1,10 @@
 import { randomUUID } from "node:crypto";
 import WebSocket from "ws";
+import {
+  type PlaybackCheckpoint,
+  type PlaybackSegment,
+  playbackEndMs,
+} from "../conversation/playback-retirement";
 import type {
   ProviderSessionConfig,
   ProviderToolResult,
@@ -20,6 +25,7 @@ import {
 
 const log = createLogger("rio:xai-realtime");
 let nextRequestToken = 0;
+const INTEGRATION_RETIREMENT_MS = 3_000;
 
 export interface XaiRealtimeConfig {
   apiKey: string;
@@ -110,7 +116,29 @@ For system commands like resetting seat position, use the system function.`,
   },
 };
 
+type IntegrationResponse = {
+  token: string;
+  id: string | null;
+  status: string | null;
+  segment: PlaybackSegment | null;
+  ambiguousAudio: boolean;
+};
+
+type IntegrationRetirement = {
+  response: IntegrationResponse;
+  checkpoint: PlaybackCheckpoint | null;
+  endMs: number | null;
+  timer: ReturnType<typeof setTimeout>;
+  resolve: (confirmed: boolean) => void;
+};
+
 export class XaiRealtimeClient {
+  private integrationEnabled = false;
+  private integrationResponse: IntegrationResponse | null = null;
+  private integrationRetirement: IntegrationRetirement | null = null;
+  private inputItemId: string | null = null;
+  private waitingInputCommit = false;
+  private readonly inputItemIds = new Set<string>();
   private ws: WebSocket | null = null;
   private sessionConfig: ProviderSessionConfig | null = null;
   configure(config: ProviderSessionConfig): void {
@@ -207,6 +235,8 @@ export class XaiRealtimeClient {
   async connect(): Promise<void> {
     this.cancelConnect?.(new Error("Connection attempt replaced"));
     const generation = ++this.generation;
+    this.clearIntegrationResponse();
+    this.inputItemIds.clear();
     this.calls.clear();
     this.queryItems.clear();
     this.retiredResponses.clear();
@@ -467,6 +497,7 @@ export class XaiRealtimeClient {
         // the fatal state="error" or re-fire callbacks. First fatal wins.
         if (this.lastErrorFatal) return;
 
+        this.clearIntegrationResponse();
         this.state = "idle";
         this.isResponding = false;
         this.pendingCommit = false;
@@ -529,6 +560,7 @@ export class XaiRealtimeClient {
     // the error log, or re-mutate state. The first fatal wins.
     if (this.lastErrorFatal) return;
 
+    this.clearIntegrationResponse();
     this.settleRequest("incomplete");
     this.requestToken = null;
     this.backoff.stop();
@@ -550,6 +582,7 @@ export class XaiRealtimeClient {
   async disconnect(): Promise<void> {
     this.cancelConnect?.(new Error("Provider connection cancelled"));
     ++this.generation;
+    this.clearIntegrationResponse();
     this.calls.clear();
     this.queryItems.clear();
     this.pendingContinuation = false;
@@ -666,10 +699,19 @@ export class XaiRealtimeClient {
           this.retiredResponses.has(responseId)
         )
           return;
-        if (this.responseWatchdog.bind(responseId))
+        if (this.responseWatchdog.bind(responseId)) {
           this.activeResponseId = responseId ?? null;
+          if (this.integrationResponse)
+            this.integrationResponse.id = responseId;
+        }
         return;
       }
+      if (
+        this.integrationEnabled &&
+        eventType.startsWith("response.") &&
+        !responseId
+      )
+        return;
       if (
         eventType.startsWith("response.") &&
         ((this.cancelling && eventType !== "response.done") ||
@@ -713,13 +755,40 @@ export class XaiRealtimeClient {
           log.debug("Session configured");
           break;
 
+        case "input_audio_buffer.committed":
+          if (
+            this.integrationEnabled &&
+            this.waitingInputCommit &&
+            !this.cancelling &&
+            !this.integrationRetirement &&
+            typeof event.item_id === "string" &&
+            event.item_id.length > 0 &&
+            event.item_id.length <= 256 &&
+            !this.inputItemIds.has(event.item_id)
+          ) {
+            this.waitingInputCommit = false;
+            this.inputItemId = event.item_id;
+            this.inputItemIds.add(event.item_id);
+          }
+          break;
+
         case "conversation.item.input_audio_transcription.completed":
+          if (
+            this.integrationEnabled &&
+            (!this.inputItemId || event.item_id !== this.inputItemId)
+          )
+            break;
           if (this.transcriptCallback) {
             this.transcriptCallback((event.transcript as string) ?? "", true);
           }
           break;
 
         case "conversation.item.input_audio_transcription.delta":
+          if (
+            this.integrationEnabled &&
+            (!this.inputItemId || event.item_id !== this.inputItemId)
+          )
+            break;
           if (this.transcriptCallback) {
             this.transcriptCallback(event.delta as string, false);
           }
@@ -746,6 +815,7 @@ export class XaiRealtimeClient {
           this.handleFunctionCall(event);
           break;
 
+        case "response.audio.delta":
         case "response.output_audio.delta": {
           const audio = event.delta;
           if (
@@ -755,8 +825,10 @@ export class XaiRealtimeClient {
             /^[A-Za-z0-9+/]*={0,2}$/.test(audio)
           ) {
             const bytes = Buffer.from(audio, "base64").length;
-            if (bytes > 0 && bytes % 2 === 0)
+            if (bytes > 0 && bytes % 2 === 0) {
               this.responseWatchdog.progress(responseId, bytes);
+              this.observeIntegrationAudio(event, bytes / 2);
+            }
           }
           if (this.audioCallback) {
             if (
@@ -772,6 +844,7 @@ export class XaiRealtimeClient {
           break;
         }
 
+        case "response.audio.done":
         case "response.output_audio.done":
           log.info("Audio response complete");
           if (this.audioDoneCallback) {
@@ -802,6 +875,9 @@ export class XaiRealtimeClient {
           const wasCancelling = this.cancelling;
           this.cancelling = false;
           const responseDone = event as ResponseDoneEvent;
+          if (this.integrationResponse)
+            this.integrationResponse.status =
+              responseDone.response?.status ?? "unknown";
           log.info(
             { status: responseDone.response?.status ?? "unknown" },
             "response.done",
@@ -822,6 +898,10 @@ export class XaiRealtimeClient {
             return;
           }
           this.isResponding = false;
+          if (this.integrationRetirement) {
+            this.completeIntegrationGeneration();
+            break;
+          }
           if (this.pendingText !== null) {
             const text = this.pendingText;
             this.pendingText = null;
@@ -835,6 +915,19 @@ export class XaiRealtimeClient {
           // Publish completion after the next queued response has acquired state,
           // so consumers can distinguish continued processing from terminal idle.
           this.responseDoneCallback?.();
+          break;
+        }
+
+        case "conversation.item.truncated": {
+          const retirement = this.integrationRetirement;
+          if (
+            retirement?.checkpoint &&
+            retirement.endMs !== null &&
+            event.item_id === retirement.checkpoint.itemId &&
+            event.content_index === retirement.checkpoint.contentIndex &&
+            event.audio_end_ms === retirement.endMs
+          )
+            this.finishIntegrationRetirement(true);
           break;
         }
 
@@ -922,6 +1015,7 @@ export class XaiRealtimeClient {
 
       if (
         generation !== this.generation ||
+        (this.integrationEnabled && interruption !== this.interruption) ||
         result === null ||
         this.state !== "connected"
       )
@@ -992,6 +1086,113 @@ export class XaiRealtimeClient {
     }
   }
 
+  enableIntegrationRetirement(): void {
+    this.integrationEnabled = true;
+  }
+
+  private observeIntegrationAudio(
+    event: Record<string, unknown>,
+    samples: number,
+  ): void {
+    const response = this.integrationResponse;
+    if (!response || response.ambiguousAudio) return;
+    const itemId = event.item_id;
+    const contentIndex = event.content_index;
+    if (
+      typeof itemId !== "string" ||
+      !itemId ||
+      itemId.length > 256 ||
+      typeof contentIndex !== "number" ||
+      !Number.isSafeInteger(contentIndex) ||
+      contentIndex < 0 ||
+      (response.segment &&
+        (response.segment.itemId !== itemId ||
+          response.segment.contentIndex !== contentIndex))
+    ) {
+      response.ambiguousAudio = true;
+      response.segment = null;
+      return;
+    }
+    response.segment = {
+      itemId,
+      contentIndex,
+      samples: (response.segment?.samples ?? 0) + samples,
+    };
+  }
+
+  retireIntegrationResponse(
+    token: string | null,
+    checkpoint: PlaybackCheckpoint | null,
+  ): Promise<boolean> {
+    const response = this.integrationResponse;
+    if (
+      !response ||
+      !response.id ||
+      (token !== null && token !== response.token) ||
+      this.integrationRetirement
+    )
+      return Promise.resolve(false);
+    this.inputItemId = null;
+    this.waitingInputCommit = false;
+    return new Promise((resolve) => {
+      this.integrationRetirement = {
+        response,
+        checkpoint: this.toolsPending === 0 ? checkpoint : null,
+        endMs: null,
+        timer: setTimeout(
+          () => this.finishIntegrationRetirement(false),
+          INTEGRATION_RETIREMENT_MS,
+        ),
+        resolve,
+      };
+      this.interrupt();
+      if (this.state !== "connected") {
+        this.finishIntegrationRetirement(false);
+      } else if (response.status !== null) {
+        this.completeIntegrationGeneration();
+      } else {
+        this.send({ type: "response.cancel", response_id: response.id });
+      }
+    });
+  }
+
+  private completeIntegrationGeneration(): void {
+    const retirement = this.integrationRetirement;
+    if (!retirement) return;
+    const { response, checkpoint } = retirement;
+    const endMs = playbackEndMs(response.segment, checkpoint);
+    if (
+      !checkpoint ||
+      endMs === null ||
+      (response.status !== "completed" && response.status !== "cancelled")
+    ) {
+      this.finishIntegrationRetirement(false);
+      return;
+    }
+    retirement.endMs = endMs;
+    this.send({
+      type: "conversation.item.truncate",
+      item_id: checkpoint.itemId,
+      content_index: checkpoint.contentIndex,
+      audio_end_ms: endMs,
+    });
+  }
+
+  private finishIntegrationRetirement(confirmed: boolean): void {
+    const retirement = this.integrationRetirement;
+    if (!retirement) return;
+    this.integrationRetirement = null;
+    clearTimeout(retirement.timer);
+    retirement.resolve(confirmed);
+  }
+
+  private clearIntegrationResponse(): void {
+    this.finishIntegrationRetirement(false);
+    this.integrationResponse = null;
+    this.inputItemId = null;
+    this.waitingInputCommit = false;
+  }
+
   sendAudio(audioBase64: string): void {
     if (this.state !== "connected") return;
     this.send({
@@ -1011,6 +1212,15 @@ export class XaiRealtimeClient {
       throw new Error("Audio request token exhausted");
     }
     this.requestToken = String(++nextRequestToken);
+    if (this.integrationEnabled) {
+      this.integrationResponse = {
+        token: this.requestToken,
+        id: null,
+        status: null,
+        segment: null,
+        ambiguousAudio: false,
+      };
+    }
     this.requestSettled = false;
     this.requestCallback?.(this.requestToken);
     this.responseWatchdog.start(this.generation);
@@ -1049,6 +1259,7 @@ export class XaiRealtimeClient {
   }
 
   private forceResetResponseState(): void {
+    this.clearIntegrationResponse();
     this.settleRequest("incomplete");
     this.requestToken = null;
     this.activeResponseId = null;
@@ -1080,6 +1291,8 @@ export class XaiRealtimeClient {
     }
 
     this.installInstructions(instructions);
+    this.inputItemId = null;
+    this.waitingInputCommit = this.integrationEnabled;
     this.send({ type: "input_audio_buffer.commit" });
     this.isResponding = true;
     this.startResponseTimer();
@@ -1138,6 +1351,8 @@ export class XaiRealtimeClient {
       return;
     }
     this.installInstructions(instructions);
+    this.inputItemId = null;
+    this.waitingInputCommit = false;
     this.send({
       type: "conversation.item.create",
       item: {
