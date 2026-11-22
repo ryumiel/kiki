@@ -53,7 +53,7 @@ const nativeTest = base.extend<{ tauriPage: Page }>({
     if (
       !process.env.KIKI_E2E_DATA_DIR ||
       resolve(configPath) !==
-        resolve(process.env.KIKI_E2E_DATA_DIR, "config/desktop-client.json")
+        resolve(process.env.KIKI_E2E_DATA_DIR, "config/settings.json")
     ) {
       throw new Error(
         "Native application does not use the owned qualification data directory",
