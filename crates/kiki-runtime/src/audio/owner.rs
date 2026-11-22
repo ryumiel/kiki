@@ -7,7 +7,9 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(super) const OWNER_CAPACITY: usize = 1024;
-pub(super) const MAX_EPOCH: u64 = (1 << 56) - 1;
+pub(super) const MAX_EPOCH: u64 = (1 << 32) - 1;
+const EPOCH_SHIFT: u32 = 32;
+const FLAGS_MASK: u64 = 0xff;
 
 const OPEN: u64 = 1;
 const SEALED: u64 = 2;
@@ -60,12 +62,12 @@ impl OwnerTable {
     /// Only the serialized registry may assign a released slot and fresh epoch.
     pub fn assign(&self, owner: Owner) {
         assert!(owner.slot < OWNER_CAPACITY && (1..=MAX_EPOCH).contains(&owner.epoch));
-        self.words[owner.slot].store((owner.epoch << 8) | OPEN, Ordering::SeqCst);
+        self.words[owner.slot].store((owner.epoch << EPOCH_SHIFT) | OPEN, Ordering::SeqCst);
     }
 
     pub fn state(&self, owner: Owner) -> Option<OwnerState> {
         let word = self.words[owner.slot].load(Ordering::SeqCst);
-        if word >> 8 != owner.epoch {
+        if word >> EPOCH_SHIFT != owner.epoch {
             return None;
         }
         match word & STATE_MASK {
@@ -87,6 +89,28 @@ impl OwnerTable {
         }
     }
 
+    /// Publish once, without retrying on callback contention. A stale or
+    /// terminal word cannot be updated and progress never moves backwards.
+    #[allow(dead_code)]
+    pub fn publish_checkpoint(&self, owner: Owner, ticks: u32) -> bool {
+        const MAX_TICKS: u32 = (1 << 24) - 1;
+        if ticks == 0 || ticks > MAX_TICKS {
+            return false;
+        }
+        let atomic = &self.words[owner.slot];
+        let word = atomic.load(Ordering::SeqCst);
+        if word >> EPOCH_SHIFT != owner.epoch
+            || !matches!(word & STATE_MASK, OPEN | SEALED)
+            || ((word >> 8) & u64::from(MAX_TICKS)) >= u64::from(ticks)
+        {
+            return false;
+        }
+        let next = (word & !(u64::from(MAX_TICKS) << 8)) | (u64::from(ticks) << 8);
+        atomic
+            .compare_exchange(word, next, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    }
+
     /// This final load is the sample-selection linearization point.
     pub fn selects_sample(&self, owner: Owner) -> bool {
         matches!(
@@ -96,12 +120,12 @@ impl OwnerTable {
     }
 
     pub fn seal(&self, owner: Owner) -> bool {
-        self.transition(owner, OPEN, SEALED)
+        self.transition(owner, OPEN, SEALED, false)
     }
 
     /// Callback End and non-real-time Abort compete on the same word.
     pub fn drain(&self, owner: Owner) -> bool {
-        self.transition(owner, SEALED, DRAINED)
+        self.transition(owner, SEALED, DRAINED, true)
     }
 
     pub fn consumed(&self) {
@@ -127,24 +151,67 @@ impl OwnerTable {
 
     pub fn abort(&self, owner: Owner, reason: AbortReason) -> bool {
         let target = ABORTED | ((reason as u64) << 3);
-        self.transition(owner, OPEN, target) || self.transition(owner, SEALED, target)
+        self.transition(owner, OPEN, target, false) || self.transition(owner, SEALED, target, false)
     }
 
-    fn transition(&self, owner: Owner, from: u64, to: u64) -> bool {
-        self.words[owner.slot]
-            .compare_exchange(
-                (owner.epoch << 8) | from,
-                (owner.epoch << 8) | to,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            )
-            .is_ok()
+    fn transition(&self, owner: Owner, from: u64, to: u64, callback: bool) -> bool {
+        let atomic = &self.words[owner.slot];
+        let mut word = atomic.load(Ordering::SeqCst);
+        // The callback never spins. Other transitions execute off the audio
+        // thread and must not lose an abort to a racing publication.
+        let mut attempts = 0;
+        loop {
+            if word >> EPOCH_SHIFT != owner.epoch || word & STATE_MASK != from {
+                return false;
+            }
+            let next = (word & !FLAGS_MASK) | to;
+            match atomic.compare_exchange(word, next, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return true,
+                Err(observed) => {
+                    word = observed;
+                    attempts += 1;
+                    if callback && attempts == 2 {
+                        return false;
+                    }
+                }
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checkpoint_freezes_at_terminal_and_old_epoch_cannot_publish() {
+        let table = OwnerTable::new();
+        let old = Owner { slot: 0, epoch: 1 };
+        let next = Owner { slot: 0, epoch: 2 };
+        table.assign(old);
+        assert!(table.publish_checkpoint(old, 12));
+        assert!(table.abort(old, AbortReason::Interrupted));
+        assert!(!table.publish_checkpoint(old, 13));
+        assert_eq!((table.words[0].load(Ordering::SeqCst) >> 8) & 0xffffff, 12);
+        table.assign(next);
+        assert!(!table.publish_checkpoint(old, 14));
+        assert_eq!((table.words[0].load(Ordering::SeqCst) >> 8) & 0xffffff, 0);
+    }
+
+    #[test]
+    fn seal_and_drain_preserve_published_ticks() {
+        let table = OwnerTable::new();
+        let owner = Owner { slot: 0, epoch: 1 };
+        table.assign(owner);
+        // Simulate callback publication in the reserved checkpoint field.
+        table.words[owner.slot].fetch_or(12 << 8, Ordering::SeqCst);
+        assert!(table.seal(owner));
+        assert!(table.drain(owner));
+        assert_eq!(
+            (table.words[owner.slot].load(Ordering::SeqCst) >> 8) & 0xffffff,
+            12
+        );
+    }
 
     #[test]
     fn terminal_winner_is_immutable_in_both_orders() {
