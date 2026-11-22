@@ -1,5 +1,7 @@
 use crate::error::PlaybackError;
-use crate::runtime::{AudioAbortReason, AudioPlaybackSink, AudioTerminal};
+use crate::runtime::{
+    AudioAbortReason, AudioPlaybackSink, AudioRoute, AudioTerminal, AudioTerminalSnapshot,
+};
 use parking_lot::Mutex;
 use std::{
     collections::HashMap,
@@ -65,6 +67,8 @@ impl MixerHandle {
             return false;
         };
         let old_table = old_writer.owner_table();
+        #[cfg(windows)]
+        old_table.revoke_route();
         for record in state.records.values() {
             if Arc::ptr_eq(&record.table, &old_table) {
                 old_writer.abort_owner(record.owner, AbortReason::DeviceReset);
@@ -100,6 +104,21 @@ fn terminal_reason(reason: AbortReason) -> AudioAbortReason {
 }
 
 impl AudioPlaybackSink for MixerHandle {
+    fn route(&self) -> Option<AudioRoute> {
+        #[cfg(not(windows))]
+        {
+            None
+        }
+        #[cfg(windows)]
+        {
+            let table = self.state.lock().writer.owner_table();
+            Some(AudioRoute {
+                id: table.route_id(),
+                healthy: table.route_healthy(),
+                trusted: table.route_trusted(),
+            })
+        }
+    }
     fn begin(&self) -> Result<u64, PlaybackError> {
         let mut state = self.state.lock();
         let table = state.writer.owner_table();
@@ -185,6 +204,23 @@ impl AudioPlaybackSink for MixerHandle {
             OwnerState::Aborted(why) => Some(AudioTerminal::Aborted(terminal_reason(why))),
             _ => None,
         }
+    }
+    fn terminal_snapshot(&self, id: u64) -> Option<AudioTerminalSnapshot> {
+        let state = self.state.lock();
+        let record = state.records.get(&id)?;
+        let outcome = match record.table.state(record.owner)? {
+            OwnerState::Drained => AudioTerminal::Drained,
+            OwnerState::Aborted(why) => AudioTerminal::Aborted(terminal_reason(why)),
+            _ => return None,
+        };
+        let checkpoint = record
+            .table
+            .terminal_checkpoint(record.owner)
+            .map(|ticks| u64::from(ticks) * 240);
+        Some(AudioTerminalSnapshot {
+            outcome,
+            checkpoint,
+        })
     }
     fn release(&self, id: u64) {
         let mut state = self.state.lock();

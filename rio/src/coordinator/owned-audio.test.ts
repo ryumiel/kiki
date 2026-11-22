@@ -183,3 +183,64 @@ it("ignores foreign replies and keeps old socket teardown away from a replacemen
   expect(frames(replacement).map((f) => f.operation)).toEqual([1, 2]);
   b.close();
 });
+
+it("delivers a validated terminal checkpoint including explicit zero", () => {
+  const socket = new FakeSocket();
+  const events = vi.fn();
+  const media = new OwnedAudioConnection(
+    socket as unknown as WebSocket,
+    () => {},
+    events,
+  );
+  ready(socket);
+  media.begin("A");
+  media.data("A", Buffer.alloc(4));
+  media.final("A");
+  socket.message({
+    type: "audio_terminal",
+    version: 1,
+    connection_id: id,
+    output_seq: 1,
+    source_samples: 2,
+    outcome: "drained",
+    reason: "completed",
+    playback_checkpoint_source_samples: 0,
+  });
+  expect(events).toHaveBeenCalledWith({
+    type: "terminal",
+    connectionId: id,
+    token: "A",
+    outcome: "drained",
+    reason: "completed",
+    playedSamples: 0,
+  });
+  media.close();
+});
+
+it("fails the media connection when a terminal checkpoint exceeds accepted samples", () => {
+  const socket = new FakeSocket();
+  const events = vi.fn();
+  const media = new OwnedAudioConnection(
+    socket as unknown as WebSocket,
+    () => {},
+    events,
+  );
+  ready(socket);
+  media.begin("A");
+  media.data("A", Buffer.alloc(4));
+  socket.message({
+    type: "audio_terminal",
+    version: 1,
+    connection_id: id,
+    output_seq: 1,
+    source_samples: 1,
+    outcome: "aborted",
+    reason: "interrupted",
+    playback_checkpoint_source_samples: 2,
+  });
+  expect(socket.terminated).toBe(true);
+  expect(events.mock.calls.some(([event]) => event.type === "terminal")).toBe(
+    false,
+  );
+  media.close();
+});

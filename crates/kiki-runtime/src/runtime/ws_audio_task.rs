@@ -14,7 +14,9 @@ use kiki_core::config_registry::NetworkConfig;
 use kiki_core::contracts::CONTRACT_VERSION;
 
 use super::CoreRuntime;
-use super::{AudioAbortReason, AudioPlaybackSink, AudioTerminal};
+use super::{
+    AudioAbortReason, AudioPlaybackSink, AudioRoute, AudioTerminal, AudioTerminalSnapshot,
+};
 use kiki_dcs::transport::binary_audio::{decode_owned, OwnedAudioFrame, MAX_SAFE_INTEGER};
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -191,16 +193,22 @@ struct Registry {
     last: u64,
     retired: u64,
     sink: Option<Arc<dyn AudioPlaybackSink>>,
+    route: Option<AudioRoute>,
     admission: Option<crate::application::HeadlessAdmission>,
 }
 
 impl Registry {
+    fn route_lost(&self) -> bool {
+        route_changed(self.route, self.sink.as_ref().and_then(|sink| sink.route()))
+    }
     fn new(sink: Option<Arc<dyn AudioPlaybackSink>>) -> Self {
+        let route = sink.as_ref().and_then(|sink| sink.route());
         Self {
             records: BTreeMap::new(),
             last: 0,
             retired: 0,
             sink,
+            route,
             admission: None,
         }
     }
@@ -351,6 +359,23 @@ impl Registry {
         }
         self.sink.as_ref()?.terminal(record.owner?)
     }
+    fn terminal_snapshot(&self, record: &Record) -> Option<AudioTerminalSnapshot> {
+        if record.unavailable {
+            return Some(AudioTerminalSnapshot {
+                outcome: AudioTerminal::Aborted(AudioAbortReason::DeviceReset),
+                checkpoint: None,
+            });
+        }
+        self.sink.as_ref()?.terminal_snapshot(record.owner?)
+    }
+    fn route_trusted(&self) -> bool {
+        match (self.route, self.sink.as_ref().and_then(|sink| sink.route())) {
+            (Some(captured), Some(current)) => {
+                captured == current && captured.healthy && captured.trusted
+            }
+            _ => false,
+        }
+    }
     fn release_all(&mut self) {
         if let Some(sink) = &self.sink {
             for record in self.records.values() {
@@ -409,12 +434,23 @@ fn acknowledge_pong(pending: &mut Option<u64>, nonce: u64) {
     }
 }
 
+fn route_changed(captured: Option<AudioRoute>, current: Option<AudioRoute>) -> bool {
+    match (captured, current) {
+        (Some(old), Some(new)) => {
+            old.id != new.id || (old.healthy && !new.healthy) || (old.trusted && !new.trusted)
+        }
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
 async fn run_writer<S>(
     mut write: S,
     mut normal_rx: mpsc::Receiver<Outbound>,
     mut pong_rx: mpsc::Receiver<Outbound>,
     ack_tx: mpsc::Sender<Ack>,
     failed_tx: mpsc::Sender<()>,
+    route_guard: Option<(Arc<dyn AudioPlaybackSink>, AudioRoute)>,
 ) where
     S: futures_util::Sink<Message> + Unpin,
 {
@@ -432,9 +468,45 @@ async fn run_writer<S>(
             }
         };
         let Some(item) = next else { break };
+        let mut message = Some(Message::Text(item.text));
+        let send = std::future::poll_fn(|cx| {
+            let route_lost = || {
+                route_guard
+                    .as_ref()
+                    .is_some_and(|(sink, captured)| route_changed(Some(*captured), sink.route()))
+            };
+            if route_lost() {
+                return std::task::Poll::Ready(Err(()));
+            }
+            if message.is_some() {
+                match std::pin::Pin::new(&mut write).poll_ready(cx) {
+                    std::task::Poll::Pending => return std::task::Poll::Pending,
+                    std::task::Poll::Ready(Err(_)) => return std::task::Poll::Ready(Err(())),
+                    std::task::Poll::Ready(Ok(())) => {}
+                }
+                // Readiness may have suspended while the captured route was revoked.
+                if route_lost() {
+                    return std::task::Poll::Ready(Err(()));
+                }
+                if std::pin::Pin::new(&mut write)
+                    .start_send(message.take().expect("message not yet sent"))
+                    .is_err()
+                {
+                    return std::task::Poll::Ready(Err(()));
+                }
+            }
+            if route_lost() {
+                return std::task::Poll::Ready(Err(()));
+            }
+            match std::pin::Pin::new(&mut write).poll_flush(cx) {
+                std::task::Poll::Pending => std::task::Poll::Pending,
+                std::task::Poll::Ready(Err(_)) => std::task::Poll::Ready(Err(())),
+                std::task::Poll::Ready(Ok(())) if route_lost() => std::task::Poll::Ready(Err(())),
+                std::task::Poll::Ready(Ok(())) => std::task::Poll::Ready(Ok(())),
+            }
+        });
         if !matches!(
-            tokio::time::timeout(Duration::from_secs(5), write.send(Message::Text(item.text)))
-                .await,
+            tokio::time::timeout(Duration::from_secs(5), send).await,
             Ok(Ok(()))
         ) {
             let _ = failed_tx.send(()).await;
@@ -447,6 +519,11 @@ async fn run_writer<S>(
         }
         last_was_pong = is_pong;
     }
+}
+
+fn checkpoint_wire(samples: u64, checkpoint: Option<u64>, trusted: bool) -> Option<u64> {
+    checkpoint
+        .filter(|value| trusted && *value > 0 && *value <= samples && *value <= MAX_SAFE_INTEGER)
 }
 
 fn terminal_wire(terminal: AudioTerminal) -> (&'static str, &'static str) {
@@ -520,7 +597,15 @@ async fn handle_audio_connection(
     let (pong_tx, pong_rx) = mpsc::channel::<Outbound>(1);
     let (ack_tx, mut ack_rx) = mpsc::channel::<Ack>(16);
     let (failed_tx, mut failed_rx) = mpsc::channel::<()>(1);
-    let writer = tokio::spawn(run_writer(write, normal_rx, pong_rx, ack_tx, failed_tx));
+    let route_guard = registry.sink.clone().zip(registry.route);
+    let writer = tokio::spawn(run_writer(
+        write,
+        normal_rx,
+        pong_rx,
+        ack_tx,
+        failed_tx,
+        route_guard,
+    ));
     let mut tick = tokio::time::interval(Duration::from_millis(25));
     let mut last_ping = Instant::now();
     let mut nonce = 0u64;
@@ -586,15 +671,20 @@ async fn handle_audio_connection(
                     let text = serde_json::json!({"type":"audio_ping","version":1,"connection_id":connection_id,"nonce":nonce}).to_string();
                     if normal_tx.try_send(Outbound { text, ack: None }).is_ok() { outstanding = Some((nonce, now)); last_ping = now; }
                 }
+                if registry.route_lost() { close_reason = AudioAbortReason::DeviceReset; break; }
                 registry.check_timeouts(now, &mut progress, &mut last_progress);
                 let mut messages = Vec::new();
                 for (&seq, record) in &registry.records {
                     if record.final_pending && !record.final_queued {
                         messages.push((seq, true, serde_json::json!({"type":"audio_final_received","version":1,"connection_id":connection_id,"output_seq":seq,"source_samples":record.samples}).to_string()));
                     } else if !record.final_pending && !record.terminal_queued {
-                        if let Some(outcome) = registry.terminal(record) {
-                            let (outcome, reason) = terminal_wire(outcome);
-                            messages.push((seq, false, serde_json::json!({"type":"audio_terminal","version":1,"connection_id":connection_id,"output_seq":seq,"source_samples":record.samples,"outcome":outcome,"reason":reason}).to_string()));
+                        if let Some(snapshot) = registry.terminal_snapshot(record) {
+                            let (outcome, reason) = terminal_wire(snapshot.outcome);
+                            let mut value = serde_json::json!({"type":"audio_terminal","version":1,"connection_id":connection_id,"output_seq":seq,"source_samples":record.samples,"outcome":outcome,"reason":reason});
+                            if let Some(checkpoint) = checkpoint_wire(record.samples, snapshot.checkpoint, registry.route_trusted()) {
+                                value["playback_checkpoint_source_samples"] = checkpoint.into();
+                            }
+                            messages.push((seq, false, value.to_string()));
                         }
                     }
                 }
@@ -661,6 +751,71 @@ mod tests {
     use super::*;
     use kiki_core::contracts::OverlayPayload;
     use tokio::sync::{mpsc, oneshot};
+
+    #[test]
+    fn loss_of_trust_invalidates_captured_route_before_send() {
+        let captured = AudioRoute {
+            id: 1,
+            healthy: true,
+            trusted: true,
+        };
+        let current = AudioRoute {
+            trusted: false,
+            ..captured
+        };
+        assert!(route_changed(Some(captured), Some(current)));
+    }
+
+    #[test]
+    fn terminal_checkpoint_requires_trusted_route_and_accepted_bound() {
+        assert_eq!(checkpoint_wire(24_000, Some(12_000), true), Some(12_000));
+        assert_eq!(checkpoint_wire(24_000, Some(24_001), true), None);
+        assert_eq!(checkpoint_wire(24_000, Some(12_000), false), None);
+        assert_eq!(checkpoint_wire(24_000, None, true), None);
+    }
+
+    #[cfg(all(feature = "audio-hardware", windows))]
+    #[test]
+    fn successor_route_cannot_rescue_captured_socket() {
+        use crate::audio::{AudioMixer, MixerHandle};
+        let (_old_mixer, writer) = AudioMixer::new_test(24_000);
+        let handle = Arc::new(MixerHandle::new(writer));
+        let registry = Registry::new(Some(handle.clone()));
+        let (_new_mixer, writer) = AudioMixer::new_test(24_000);
+        handle.swap_state(writer);
+        assert!(registry.route_lost());
+        assert!(!registry.route_trusted());
+    }
+
+    #[cfg(all(feature = "audio-hardware", windows))]
+    #[test]
+    fn reconnect_on_same_unhealthy_route_does_not_repeat_loss() {
+        use crate::audio::{AudioLane, AudioMixer, MixerHandle};
+        let (mixer, writer) = AudioMixer::new_test(24_000);
+        mixer.set_volume(AudioLane::Rio, 0.0);
+        let sink: Arc<dyn AudioPlaybackSink> = Arc::new(MixerHandle::new(writer));
+        let registry = Registry::new(Some(sink));
+        assert!(!registry.route_lost());
+        assert!(!registry.route_trusted());
+    }
+
+    #[cfg(all(feature = "audio-hardware", windows))]
+    #[test]
+    fn captured_route_loss_is_observed_after_owner_release() {
+        use crate::audio::{AudioLane, AudioMixer, MixerHandle};
+        let (mixer, writer) = AudioMixer::new_test(24_000);
+        let sink: Arc<dyn AudioPlaybackSink> = Arc::new(MixerHandle::new(writer));
+        let registry = Registry::new(Some(sink.clone()));
+        let owner = sink.begin().unwrap();
+        sink.finish(owner).unwrap();
+        mixer.mix_for_test(1);
+        assert_eq!(sink.terminal(owner), Some(AudioTerminal::Drained));
+        sink.release(owner);
+        assert!(sink.terminal(owner).is_none());
+        assert!(!registry.route_lost());
+        mixer.set_volume(AudioLane::Rio, 0.0);
+        assert!(registry.route_lost());
+    }
 
     #[cfg(feature = "audio-hardware")]
     fn registry_with_mixer() -> (Registry, crate::audio::AudioMixer) {
@@ -777,6 +932,153 @@ mod tests {
         assert!(!registry.records[&1].final_pending);
     }
 
+    struct TestRoute(Arc<AtomicBool>);
+    impl AudioPlaybackSink for TestRoute {
+        fn route(&self) -> Option<AudioRoute> {
+            let healthy = self.0.load(Ordering::SeqCst);
+            Some(AudioRoute {
+                id: 1,
+                healthy,
+                trusted: healthy,
+            })
+        }
+        fn begin(&self) -> Result<u64, crate::error::PlaybackError> {
+            Ok(1)
+        }
+        fn write_samples(&self, _: u64, _: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+            Ok(())
+        }
+        fn finish(&self, _: u64) -> Result<(), crate::error::PlaybackError> {
+            Ok(())
+        }
+        fn abort(&self, _: u64, _: AudioAbortReason) {}
+        fn terminal(&self, _: u64) -> Option<AudioTerminal> {
+            None
+        }
+        fn release(&self, _: u64) {}
+        fn progress(&self) -> u64 {
+            0
+        }
+        fn pending(&self) -> u64 {
+            0
+        }
+        fn has_output(&self, _: u64) -> bool {
+            false
+        }
+    }
+
+    struct ControlledWrite {
+        ready: Arc<AtomicBool>,
+        flush: Arc<AtomicBool>,
+        ready_polled: Arc<AtomicBool>,
+        flush_polled: Arc<AtomicBool>,
+        accepted: Arc<std::sync::atomic::AtomicUsize>,
+        waker: Arc<futures_util::task::AtomicWaker>,
+    }
+    impl futures_util::Sink<Message> for ControlledWrite {
+        type Error = ();
+        fn poll_ready(
+            self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), ()>> {
+            self.ready_polled.store(true, Ordering::SeqCst);
+            self.waker.register(cx.waker());
+            if self.ready.load(Ordering::SeqCst) {
+                std::task::Poll::Ready(Ok(()))
+            } else {
+                std::task::Poll::Pending
+            }
+        }
+        fn start_send(self: std::pin::Pin<&mut Self>, _: Message) -> Result<(), ()> {
+            self.accepted.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), ()>> {
+            self.flush_polled.store(true, Ordering::SeqCst);
+            self.waker.register(cx.waker());
+            if self.flush.load(Ordering::SeqCst) {
+                std::task::Poll::Ready(Ok(()))
+            } else {
+                std::task::Poll::Pending
+            }
+        }
+        fn poll_close(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), ()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn writer_rechecks_route_after_readiness_and_while_flushing() {
+        for block_flush in [false, true] {
+            let healthy = Arc::new(AtomicBool::new(true));
+            let route: Arc<dyn AudioPlaybackSink> = Arc::new(TestRoute(healthy.clone()));
+            let captured = route.route().unwrap();
+            let ready = Arc::new(AtomicBool::new(block_flush));
+            let flush = Arc::new(AtomicBool::new(!block_flush));
+            let ready_polled = Arc::new(AtomicBool::new(false));
+            let flush_polled = Arc::new(AtomicBool::new(false));
+            let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let waker = Arc::new(futures_util::task::AtomicWaker::new());
+            let writer_sink = ControlledWrite {
+                ready: ready.clone(),
+                flush: flush.clone(),
+                ready_polled: ready_polled.clone(),
+                flush_polled: flush_polled.clone(),
+                accepted: accepted.clone(),
+                waker: waker.clone(),
+            };
+            let (normal_tx, normal_rx) = mpsc::channel(1);
+            let (_pong_tx, pong_rx) = mpsc::channel(1);
+            let (ack_tx, mut ack_rx) = mpsc::channel(1);
+            let (failed_tx, mut failed_rx) = mpsc::channel(1);
+            normal_tx
+                .send(Outbound {
+                    text: "terminal".into(),
+                    ack: Some(Ack::Terminal(1)),
+                })
+                .await
+                .unwrap();
+            let writer = tokio::spawn(run_writer(
+                writer_sink,
+                normal_rx,
+                pong_rx,
+                ack_tx,
+                failed_tx,
+                Some((route, captured)),
+            ));
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while !if block_flush {
+                    flush_polled.load(Ordering::SeqCst)
+                } else {
+                    ready_polled.load(Ordering::SeqCst)
+                } {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            healthy.store(false, Ordering::SeqCst);
+            ready.store(true, Ordering::SeqCst);
+            flush.store(true, Ordering::SeqCst);
+            waker.wake();
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(2), failed_rx.recv())
+                    .await
+                    .unwrap(),
+                Some(())
+            );
+            writer.await.unwrap();
+            assert_eq!(accepted.load(Ordering::SeqCst), usize::from(block_flush));
+            assert!(ack_rx.try_recv().is_err());
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn full_outbound_queue_is_bounded_and_blocked_send_times_out() {
         let (normal_tx, normal_rx) = mpsc::channel(8);
@@ -812,6 +1114,7 @@ mod tests {
             pong_rx,
             ack_tx,
             failed_tx,
+            None,
         ));
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_secs(5)).await;
@@ -858,6 +1161,7 @@ mod tests {
             pong_rx,
             ack_tx,
             failed_tx,
+            None,
         ));
         assert!(matches!(ack_rx.recv().await, Some(Ack::Pong(2))));
         assert!(matches!(ack_rx.recv().await, Some(Ack::Final(1))));
@@ -1183,6 +1487,121 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!connected.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn socket_sends_trusted_frozen_checkpoint_and_releases_after_ack() {
+        use kiki_dcs::transport::binary_audio::encode_owned;
+        struct Sink {
+            finished: AtomicBool,
+            released: AtomicBool,
+            healthy: AtomicBool,
+        }
+        impl AudioPlaybackSink for Sink {
+            fn route(&self) -> Option<AudioRoute> {
+                Some(AudioRoute {
+                    id: 1,
+                    healthy: self.healthy.load(Ordering::SeqCst),
+                    trusted: self.healthy.load(Ordering::SeqCst),
+                })
+            }
+            fn begin(&self) -> Result<u64, crate::error::PlaybackError> {
+                Ok(1)
+            }
+            fn write_samples(&self, _: u64, _: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+                Ok(())
+            }
+            fn finish(&self, _: u64) -> Result<(), crate::error::PlaybackError> {
+                self.finished.store(true, Ordering::SeqCst);
+                Ok(())
+            }
+            fn abort(&self, _: u64, _: AudioAbortReason) {}
+            fn terminal(&self, _: u64) -> Option<AudioTerminal> {
+                self.finished
+                    .load(Ordering::SeqCst)
+                    .then_some(AudioTerminal::Drained)
+            }
+            fn terminal_snapshot(&self, _: u64) -> Option<AudioTerminalSnapshot> {
+                self.terminal(1).map(|outcome| AudioTerminalSnapshot {
+                    outcome,
+                    checkpoint: Some(12_000),
+                })
+            }
+            fn release(&self, _: u64) {
+                self.released.store(true, Ordering::SeqCst);
+            }
+            fn progress(&self) -> u64 {
+                0
+            }
+            fn pending(&self) -> u64 {
+                0
+            }
+            fn has_output(&self, _: u64) -> bool {
+                true
+            }
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (command_tx, _) = mpsc::channel(1);
+        let (overlay_tx, _) = broadcast::channel::<OverlayPayload>(1);
+        let mut runtime = CoreRuntime::new(command_tx, false, overlay_tx, None, None, None);
+        let sink = Arc::new(Sink {
+            finished: AtomicBool::new(false),
+            released: AtomicBool::new(false),
+            healthy: AtomicBool::new(true),
+        });
+        runtime.set_audio_playback(Some(sink.clone()));
+        let runtime = Arc::new(RwLock::new(runtime));
+        let connected = Arc::new(AtomicBool::new(true));
+        let (_shutdown, shutdown_rx) = broadcast::channel(1);
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            handle_audio_connection(stream, runtime, connected, None, shutdown_rx).await;
+        });
+        let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
+            .await
+            .unwrap();
+        client.send(Message::Text(format!(r#"{{"type":"handshake","version":"{}","role":"rio_audio","audio_output_version":1}}"#, CONTRACT_VERSION))).await.unwrap();
+        let _ready = client.next().await.unwrap().unwrap();
+        for operation in [
+            frame(1, 1, 0, vec![]),
+            frame(2, 1, 0, vec![0; 48_000]),
+            frame(3, 1, 24_000, vec![]),
+        ] {
+            client
+                .send(Message::Binary(encode_owned(&operation).unwrap()))
+                .await
+                .unwrap();
+        }
+        let Message::Text(receipt) = client.next().await.unwrap().unwrap() else {
+            panic!("expected receipt")
+        };
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&receipt).unwrap()["type"],
+            "audio_final_received"
+        );
+        let Message::Text(terminal) = client.next().await.unwrap().unwrap() else {
+            panic!("expected terminal")
+        };
+        let terminal: serde_json::Value = serde_json::from_str(&terminal).unwrap();
+        assert_eq!(terminal["source_samples"], 24_000);
+        assert_eq!(terminal["playback_checkpoint_source_samples"], 12_000);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !sink.released.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        sink.healthy.store(false, Ordering::SeqCst);
+        let closed = tokio::time::timeout(Duration::from_secs(2), client.next())
+            .await
+            .unwrap();
+        assert!(matches!(
+            closed,
+            None | Some(Err(_)) | Some(Ok(Message::Close(_)))
+        ));
+        server.await.unwrap();
     }
 
     #[tokio::test]

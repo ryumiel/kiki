@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { OpenAIProvider, type OpenAITransportFixture } from "./openai";
-import { type PlaybackCheckpoint, playbackEndMs } from "./playback-retirement";
+import { type PlaybackEvidence, playbackEndMs } from "./playback-retirement";
 import { INITIAL_AIRBRIDGE_PROFILE } from "./policy";
 import type {
   ConversationProvider,
@@ -32,6 +32,7 @@ export class OpenAIIntegrationProvider implements ConversationProvider {
   private readonly client: OpenAIProvider;
   private operation: string | null = null;
   private output: Output | null = null;
+  private retiredToken: string | null = null;
   private lifecycle = 0;
   private requestSequence = 0;
   private recovering = false;
@@ -68,22 +69,29 @@ export class OpenAIIntegrationProvider implements ConversationProvider {
 
   readonly integrationRetirement = {
     enable: () => {},
-    retire: (token: string | null, checkpoint: PlaybackCheckpoint | null) =>
-      this.retire(token, checkpoint),
+    retire: (token: string | null, playback: PlaybackEvidence) =>
+      this.retire(token, playback),
+    isCurrent: (token: string) =>
+      this.operation !== null && this.retiredToken === token,
   };
 
   constructor(authPath: string, fixture?: OpenAITransportFixture) {
     this.client = new OpenAIProvider(authPath, fixture, "integration");
     this.client.onHealth((ready) => {
       if (ready) return;
+      const lifecycle = this.lifecycle;
+      const heldRetirement = this.retiredToken !== null;
       const token = this.output?.token;
       this.operation = null;
       this.output = null;
+      this.retiredToken = null;
       if (token) this.generationDone(token, "incomplete");
       this.health(false);
+      if (heldRetirement && lifecycle === this.lifecycle) void this.recover();
     });
     this.client.onNativeResponse((operation, response) => {
       if (operation !== this.operation) return false;
+      this.retiredToken = null;
       this.output = {
         response,
         token: null,
@@ -181,6 +189,7 @@ export class OpenAIIntegrationProvider implements ConversationProvider {
 
   async disconnect(): Promise<void> {
     ++this.lifecycle;
+    this.retiredToken = null;
     await this.client.disconnect();
   }
 
@@ -208,6 +217,7 @@ export class OpenAIIntegrationProvider implements ConversationProvider {
   }
 
   submitTurn(): void {
+    this.retiredToken = null;
     this.client.commitNativeInput();
   }
 
@@ -227,31 +237,50 @@ export class OpenAIIntegrationProvider implements ConversationProvider {
 
   private async retire(
     token: string | null,
-    checkpoint: PlaybackCheckpoint | null,
+    playback: PlaybackEvidence,
   ): Promise<boolean> {
     const lifecycle = this.lifecycle;
     const operation = this.operation;
     const output = this.output;
+    this.retiredToken = null;
     if (output?.token) this.generationDone(output.token, "interrupted");
     if (
       operation &&
       output?.token &&
       output.token === token &&
-      checkpoint &&
-      playbackEndMs(output, checkpoint) !== null
+      playback !== null
     ) {
+      const isCurrent = () =>
+        this.lifecycle === lifecycle &&
+        this.operation === operation &&
+        this.output === output;
       try {
-        await this.client.cancelNativeResponse(output.response);
+        if (!isCurrent()) return false;
+        const [evidence] = await Promise.all([
+          playback,
+          this.client.cancelNativeResponse(output.response),
+        ]);
+        const checkpoint =
+          typeof evidence === "number"
+            ? {
+                itemId: output.itemId,
+                contentIndex: output.contentIndex,
+                playedSamples: evidence,
+              }
+            : evidence;
         if (
-          this.operation === operation &&
+          isCurrent() &&
+          checkpoint &&
+          playbackEndMs(output, checkpoint) !== null &&
           (await this.client.reconcileNativeHistory(
             checkpoint.itemId,
             checkpoint.contentIndex,
             checkpoint.playedSamples,
           )) &&
-          this.operation === operation
+          isCurrent()
         ) {
           this.output = null;
+          this.retiredToken = output.token;
           return true;
         }
       } catch {
@@ -266,6 +295,7 @@ export class OpenAIIntegrationProvider implements ConversationProvider {
   private async recover(): Promise<void> {
     if (this.recovering) return;
     this.recovering = true;
+    this.retiredToken = null;
     const lifecycle = ++this.lifecycle;
     try {
       await this.client.disconnect();

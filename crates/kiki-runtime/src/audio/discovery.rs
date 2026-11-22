@@ -103,6 +103,11 @@ fn endpoint_id(device: &WasapiDevice) -> Result<String, SelectionError> {
     }
 }
 
+pub(super) fn output_endpoint_id(device: &Device) -> Option<String> {
+    let DeviceInner::Wasapi(native) = device.as_inner();
+    endpoint_id(native).ok()
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SelectionError {
     Unavailable,

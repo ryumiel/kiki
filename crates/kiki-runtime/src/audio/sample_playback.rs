@@ -587,7 +587,8 @@ mod tests {
                 if let std::task::Poll::Ready(result) = futures_util::poll!(&mut completion) {
                     break result;
                 }
-                mixer.mix_for_test(4096);
+                // Drain one second per callback so scheduling does not dominate this test.
+                mixer.mix_for_test(48_000);
                 tokio::time::sleep(POLL).await;
             }
         })

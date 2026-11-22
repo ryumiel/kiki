@@ -513,6 +513,7 @@ it.each([
   const provider = Object.assign(new DeterministicProvider(false), {
     integrationRetirement: {
       enable: vi.fn(),
+      isCurrent: vi.fn(() => true),
       retire: vi.fn(async () => false),
     },
   });
@@ -996,7 +997,11 @@ it("deduplicates the same input interruption without interrupting a successor", 
 
 it("recovers an older owned output's unexpected abort after a newer output starts", async () => {
   const provider = Object.assign(new DeterministicProvider(false), {
-    integrationRetirement: { enable: vi.fn(), retire: vi.fn(async () => true) },
+    integrationRetirement: {
+      enable: vi.fn(),
+      retire: vi.fn(async () => true),
+      isCurrent: vi.fn(() => true),
+    },
   });
   const abort = vi.spyOn(provider, "abortInput");
   vi.spyOn(provider, "submitTurn");
@@ -1039,7 +1044,11 @@ it("recovers an older owned output's unexpected abort after a newer output start
 it("uses unknown playback for multiple outstanding outputs", async () => {
   const retire = vi.fn(async () => false);
   const provider = Object.assign(new DeterministicProvider(false), {
-    integrationRetirement: { enable: vi.fn(), retire },
+    integrationRetirement: {
+      enable: vi.fn(),
+      retire,
+      isCurrent: vi.fn(() => true),
+    },
   });
   const session = new ConversationSession({ sendToolRequest: vi.fn() });
   sessions.push(session);
@@ -1049,13 +1058,6 @@ it("uses unknown playback for multiple outstanding outputs", async () => {
   session.integrationOutputStarted("runtime-1", "older");
   session.integrationOutputStarted("runtime-1", "newer");
   session.integrationOutputSubmitted("newer", 100);
-  expect(
-    session.recordIntegrationCheckpoint("runtime-1", "newer", {
-      itemId: "item",
-      contentIndex: 0,
-      playedSamples: 50,
-    }),
-  ).toBe(true);
   expect(session.press({ channel: null })).toBe(true);
   expect(retire).toHaveBeenCalledWith(null, null);
 });
@@ -1079,4 +1081,315 @@ it("does not fence a replacement runtime on account of old playback owners", asy
 
   expect(reset).toHaveBeenCalledOnce();
   expect(fence).not.toHaveBeenCalled();
+});
+
+it("retains a reentrant terminal checkpoint until retirement consumes it", async () => {
+  const retire = vi.fn(
+    async (_token: string | null, evidence: unknown) =>
+      (await evidence) === 2880,
+  );
+  const provider = Object.assign(new DeterministicProvider(false), {
+    integrationRetirement: {
+      enable: vi.fn(),
+      retire,
+      isCurrent: vi.fn(() => true),
+    },
+    pcm: {
+      append: vi.fn(),
+      onRequest: vi.fn(),
+      onAudio: vi.fn(),
+      onAudioDone: vi.fn(),
+      onGenerationDone: vi.fn(),
+    },
+  });
+  const submit = vi.spyOn(provider, "submitTurn");
+  let session: ConversationSession;
+  session = new ConversationSession(
+    { sendToolRequest: vi.fn() },
+    {
+      interruption: () =>
+        session.onOwnedAudioEvent({
+          type: "terminal",
+          connectionId: "runtime-1",
+          token: "current",
+          outcome: "aborted",
+          reason: "interrupted",
+          playedSamples: 2880,
+        }),
+    },
+  );
+  sessions.push(session);
+  session.enableIntegrationRetirement();
+  await session.replace(provider);
+  session.setIntegrationConnection("runtime-1");
+  session.integrationOutputStarted("runtime-1", "current");
+  session.integrationOutputSubmitted("current", 2880);
+  expect(session.press({ channel: null })).toBe(true);
+  session.appendAudio(Buffer.from([1, 2]));
+  session.release();
+  await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+  expect(retire).toHaveBeenCalledOnce();
+});
+
+it("discards buffered input when the output is replaced during retirement", async () => {
+  let finish!: (confirmed: boolean) => void;
+  const retire = vi.fn(
+    () =>
+      new Promise<boolean>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const provider = Object.assign(new DeterministicProvider(false), {
+    integrationRetirement: {
+      enable: vi.fn(),
+      retire,
+      isCurrent: vi.fn(() => true),
+    },
+    pcm: {
+      append: vi.fn(),
+      onRequest: vi.fn(),
+      onAudio: vi.fn(),
+      onAudioDone: vi.fn(),
+      onGenerationDone: vi.fn(),
+    },
+  });
+  const submit = vi.spyOn(provider, "submitTurn");
+  const abort = vi.spyOn(provider, "abortInput");
+  const session = new ConversationSession({ sendToolRequest: vi.fn() });
+  sessions.push(session);
+  session.enableIntegrationRetirement();
+  await session.replace(provider);
+  session.setIntegrationConnection("runtime-1");
+  session.integrationOutputStarted("runtime-1", "old");
+  session.integrationOutputSubmitted("old", 2880);
+  session.onOwnedAudioEvent({
+    type: "terminal",
+    connectionId: "runtime-1",
+    token: "old",
+    outcome: "drained",
+    reason: "completed",
+    playedSamples: 2880,
+  });
+  expect(session.press({ channel: null })).toBe(true);
+  session.appendAudio(Buffer.from([1, 2]));
+  session.release();
+  session.integrationOutputStarted("runtime-1", "new");
+  finish(true);
+  await Promise.resolve();
+  expect(submit).not.toHaveBeenCalled();
+  expect(abort).toHaveBeenCalledOnce();
+});
+
+it("uses the current drained checkpoint on a later press", async () => {
+  const retire = vi.fn(
+    async (_token: string | null, evidence: unknown) =>
+      (await evidence) === 2880,
+  );
+  const provider = Object.assign(new DeterministicProvider(false), {
+    integrationRetirement: {
+      enable: vi.fn(),
+      retire,
+      isCurrent: vi.fn(() => true),
+    },
+    pcm: {
+      append: vi.fn(),
+      onRequest: vi.fn(),
+      onAudio: vi.fn(),
+      onAudioDone: vi.fn(),
+      onGenerationDone: vi.fn(),
+    },
+  });
+  const submit = vi.spyOn(provider, "submitTurn");
+  const session = new ConversationSession({ sendToolRequest: vi.fn() });
+  sessions.push(session);
+  session.enableIntegrationRetirement();
+  await session.replace(provider);
+  session.setIntegrationConnection("runtime-1");
+  session.integrationOutputStarted("runtime-1", "current");
+  session.integrationOutputSubmitted("current", 2880);
+  session.onOwnedAudioEvent({
+    type: "terminal",
+    connectionId: "runtime-1",
+    token: "current",
+    outcome: "drained",
+    reason: "completed",
+    playedSamples: 2880,
+  });
+  expect(session.press({ channel: null })).toBe(true);
+  session.appendAudio(Buffer.from([1, 2]));
+  session.release();
+  await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+  expect(retire.mock.calls[0][0]).toBe("current");
+});
+
+it.each([
+  "release-first",
+  "ack-first",
+])("submits once when %s", async (order) => {
+  let finish!: (confirmed: boolean) => void;
+  const retire = vi.fn(
+    () =>
+      new Promise<boolean>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const provider = Object.assign(new DeterministicProvider(false), {
+    integrationRetirement: {
+      enable: vi.fn(),
+      retire,
+      isCurrent: vi.fn(() => true),
+    },
+    pcm: {
+      append: vi.fn(),
+      onRequest: vi.fn(),
+      onAudio: vi.fn(),
+      onAudioDone: vi.fn(),
+      onGenerationDone: vi.fn(),
+    },
+  });
+  const submit = vi.spyOn(provider, "submitTurn");
+  const session = new ConversationSession({ sendToolRequest: vi.fn() });
+  sessions.push(session);
+  session.enableIntegrationRetirement();
+  await session.replace(provider);
+  session.setIntegrationConnection("runtime-1");
+  session.integrationOutputStarted("runtime-1", "current");
+  session.integrationOutputSubmitted("current", 2880);
+  session.onOwnedAudioEvent({
+    type: "terminal",
+    connectionId: "runtime-1",
+    token: "current",
+    outcome: "drained",
+    reason: "completed",
+    playedSamples: 2880,
+  });
+  expect(session.press({ channel: null })).toBe(true);
+  session.appendAudio(Buffer.from([1, 2]));
+  if (order === "release-first") session.release();
+  finish(true);
+  await Promise.resolve();
+  await Promise.resolve();
+  if (order === "ack-first") session.release();
+  await vi.waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+  session.release();
+  expect(submit).toHaveBeenCalledTimes(1);
+});
+
+it("route loss defeats a late retirement acknowledgement before release", async () => {
+  let finish!: (confirmed: boolean) => void;
+  const retire = vi.fn(
+    () =>
+      new Promise<boolean>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const provider = Object.assign(new DeterministicProvider(false), {
+    integrationRetirement: {
+      enable: vi.fn(),
+      retire,
+      isCurrent: vi.fn(() => true),
+    },
+    pcm: {
+      append: vi.fn(),
+      onRequest: vi.fn(),
+      onAudio: vi.fn(),
+      onAudioDone: vi.fn(),
+      onGenerationDone: vi.fn(),
+    },
+  });
+  const submit = vi.spyOn(provider, "submitTurn");
+  const abort = vi.spyOn(provider, "abortInput");
+  const session = new ConversationSession({ sendToolRequest: vi.fn() });
+  sessions.push(session);
+  session.enableIntegrationRetirement();
+  await session.replace(provider);
+  session.setIntegrationConnection("runtime-1");
+  session.integrationOutputStarted("runtime-1", "current");
+  session.integrationOutputSubmitted("current", 2880);
+  session.onOwnedAudioEvent({
+    type: "terminal",
+    connectionId: "runtime-1",
+    token: "current",
+    outcome: "drained",
+    reason: "completed",
+    playedSamples: 2880,
+  });
+  expect(session.press({ channel: null })).toBe(true);
+  session.appendAudio(Buffer.from([1, 2]));
+  session.onOwnedAudioEvent({ type: "lost", connectionId: "runtime-1" });
+  finish(true);
+  await Promise.resolve();
+  expect(session.release()).toBe(false);
+  expect(submit).not.toHaveBeenCalled();
+  expect(abort).toHaveBeenCalledOnce();
+});
+
+it("recovers when provider retirement throws synchronously", async () => {
+  const provider = Object.assign(new DeterministicProvider(false), {
+    integrationRetirement: {
+      enable: vi.fn(),
+      isCurrent: vi.fn(() => true),
+      retire: vi.fn(() => {
+        throw new Error("failure");
+      }),
+    },
+  });
+  const abort = vi.spyOn(provider, "abortInput");
+  const session = new ConversationSession({ sendToolRequest: vi.fn() });
+  sessions.push(session);
+  session.enableIntegrationRetirement();
+  await session.replace(provider);
+  session.setIntegrationConnection("runtime-1");
+  session.integrationOutputStarted("runtime-1", "current");
+  expect(() => session.press({ channel: null })).not.toThrow();
+  expect(abort).toHaveBeenCalledOnce();
+  expect(session.release()).toBe(false);
+});
+
+it("does not start provider retirement after reentrant route loss during the fence", async () => {
+  const retire = vi.fn(async () => false);
+  const provider = Object.assign(new DeterministicProvider(false), {
+    integrationRetirement: {
+      enable: vi.fn(),
+      retire,
+      isCurrent: vi.fn(() => true),
+    },
+  });
+  let session: ConversationSession;
+  session = new ConversationSession(
+    { sendToolRequest: vi.fn() },
+    {
+      interruption: () =>
+        session.onOwnedAudioEvent({ type: "lost", connectionId: "runtime-1" }),
+    },
+  );
+  sessions.push(session);
+  session.enableIntegrationRetirement();
+  await session.replace(provider);
+  session.setIntegrationConnection("runtime-1");
+  session.integrationOutputStarted("runtime-1", "current");
+  session.press({ channel: null });
+  expect(retire).not.toHaveBeenCalled();
+});
+
+it("keeps the provider when an empty input has no retirement to abandon", async () => {
+  const provider = Object.assign(new DeterministicProvider(false), {
+    integrationRetirement: {
+      enable: vi.fn(),
+      retire: vi.fn(async () => false),
+      isCurrent: vi.fn(() => false),
+    },
+  });
+  const abort = vi.spyOn(provider, "abortInput");
+  const session = new ConversationSession({ sendToolRequest: vi.fn() });
+  sessions.push(session);
+  session.enableIntegrationRetirement();
+  await session.replace(provider);
+  session.setIntegrationConnection("runtime-1");
+  expect(session.press({ channel: null })).toBe(true);
+  expect(session.release()).toBe(false);
+  expect(session.press({ channel: null })).toBe(true);
+  session.cancelInput();
+  expect(abort).not.toHaveBeenCalled();
+  expect(provider.getStatus().state).toBe("connected");
 });

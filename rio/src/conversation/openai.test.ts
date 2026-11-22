@@ -22,6 +22,11 @@ import type { ToolDispatcher } from "./tools";
 import { CONVERSATION_TOOLS } from "./tools";
 import { LESSON } from "./training-drill";
 
+const { playbackCases } =
+  require("../../tests/fixtures/playback-checkpoints.ts") as {
+    playbackCases: { known: { samples: number; endMs: number }; unknown: null };
+  };
+
 const timingLog = vi.hoisted(() => vi.fn());
 vi.mock("../logging", () => ({
   createLogger: () => ({
@@ -391,9 +396,14 @@ async function fixture(
 
 it.each([
   "matched",
+  "abandoned",
   "unknown",
   "missing",
   "mismatched",
+  "stale-item",
+  "replacement-before-ack",
+  "conversation-replacement-after-ack",
+  "response-replacement-after-ack",
 ] as const)("settles OpenAI Integration input with %s playback evidence", async (evidence) => {
   const credential = vi
     .spyOn(credentials, "readAccessToken")
@@ -503,31 +513,33 @@ it.each([
     expect(delivered).toHaveBeenCalledWith("1", Buffer.alloc(960, 7)),
   );
   expect(transcript).toHaveBeenCalledWith("fixture", "pilot", true);
-  if (evidence !== "unknown")
-    expect(
-      session.recordIntegrationCheckpoint("runtime-1", "1", {
-        itemId: "item",
-        contentIndex: 0,
-        playedSamples: 240,
-      }),
-    ).toBe(true);
-
   expect(session.press({ channel: null }, "interruption")).toBe(true);
   session.appendAudio(Buffer.alloc(4800, 2));
-  expect(session.release()).toBe(false);
+  const replaceAfterAck = evidence.endsWith("replacement-after-ack");
+  if (evidence !== "abandoned" && !replaceAfterAck)
+    expect(session.release()).toBe(false);
   expect(events(0, "input_audio_buffer.commit")).toHaveLength(1);
-  if (evidence !== "unknown") {
-    await vi.waitFor(() =>
-      expect(events(0, "response.cancel")).toHaveLength(1),
-    );
-    f.send({
-      type: "response.done",
-      response: {
-        id: "r1",
-        status: "cancelled",
-        output: [terminalAudioItem()],
-      },
-    });
+  await vi.waitFor(() => expect(events(0, "response.cancel")).toHaveLength(1));
+  expect(events(0, "conversation.item.truncate")).toHaveLength(0);
+  f.send({
+    type: "response.done",
+    response: {
+      id: "r1",
+      status: "cancelled",
+      output: [
+        terminalAudioItem(evidence === "stale-item" ? "other-item" : "item"),
+      ],
+    },
+  });
+  session.onOwnedAudioEvent({
+    type: "terminal",
+    connectionId: "runtime-1",
+    token: "1",
+    outcome: "aborted",
+    reason: "interrupted",
+    ...(evidence === "unknown" ? {} : { playedSamples: 240 }),
+  });
+  if (evidence !== "unknown" && evidence !== "stale-item") {
     const truncate = {
       type: "conversation.item.truncate",
       item_id: "item",
@@ -537,18 +549,56 @@ it.each([
     await vi.waitFor(() =>
       expect(events(0, truncate.type)).toEqual([truncate]),
     );
-    if (evidence !== "missing")
+    if (evidence === "replacement-before-ack")
+      f.send({
+        type: "response.output_item.added",
+        response_id: "r1",
+        item: { id: "replacement", type: "message", role: "assistant" },
+      });
+    else if (evidence !== "missing")
       f.send({
         ...truncate,
         type: "conversation.item.truncated",
-        audio_end_ms: evidence === "matched" ? 10 : 0,
+        audio_end_ms: evidence === "mismatched" ? 0 : 10,
       });
+  }
+  if (evidence === "abandoned") {
+    await vi.waitFor(() =>
+      expect(provider.integrationRetirement.isCurrent("1")).toBe(true),
+    );
+    session.cancelInput();
+    expect(provider.integrationRetirement.isCurrent("1")).toBe(false);
+    expect(session.release()).toBe(false);
+  }
+  if (replaceAfterAck) {
+    await vi.waitFor(() =>
+      expect(provider.integrationRetirement.isCurrent("1")).toBe(true),
+    );
+    const type =
+      evidence === "conversation-replacement-after-ack"
+        ? "conversation.item.added"
+        : "response.output_item.added";
+    f.send({
+      type,
+      response_id: "r1",
+      item: { id: "item", type: "message", role: "assistant" },
+    });
+    f.send({
+      type,
+      response_id: "r1",
+      item: { id: "replacement", type: "message", role: "assistant" },
+    });
+    await vi.waitFor(() =>
+      expect(provider.integrationRetirement.isCurrent("1")).toBe(false),
+    );
+    expect(session.release()).toBe(false);
   }
   if (evidence === "matched") {
     await vi.waitFor(() =>
       expect(events(0, "input_audio_buffer.commit")).toHaveLength(2),
     );
     expect(events(0, "response.create")).toHaveLength(2);
+    expect(provider.integrationRetirement.isCurrent("1")).toBe(false);
     expect(f.sockets).toHaveLength(1);
     f.send({
       type: "response.output_audio.delta",
@@ -577,7 +627,7 @@ it.each([
   expect(events(0, "input_audio_buffer.commit")).toHaveLength(1);
   expect(events(1, "input_audio_buffer.append")).toHaveLength(0);
   expect(events(1, "input_audio_buffer.commit")).toHaveLength(0);
-  if (evidence === "unknown")
+  if (evidence === "unknown" || evidence === "stale-item")
     expect(events(0, "conversation.item.truncate")).toHaveLength(0);
   expect(session.press({ channel: null }, "fresh")).toBe(true);
   session.appendAudio(Buffer.alloc(4800, 3));
@@ -2430,9 +2480,9 @@ onDarwin.each(["wrong cursor", "missing acknowledgement"] as const)(
   },
 );
 
-onDarwin(
-  "confirms identified cancel and played-sample truncation without replaying stale audio",
-  async () => {
+onDarwin.each(["known", "unknown"] as const)(
+  "handles %s playback after identified cancellation without replaying stale audio",
+  async (evidence) => {
     const f = await fixture();
     const audio = vi.fn(() => true);
     f.provider.native!.onNativeResponse(() => true);
@@ -2485,21 +2535,36 @@ onDarwin(
     const truncating = f.provider.native!.reconcileNativeHistory(
       "item",
       0,
-      480,
+      // The native boundary requires a number; exercise its runtime defense
+      // against an absent checkpoint arriving from an untrusted caller.
+      (evidence === "known"
+        ? playbackCases.known.samples
+        : playbackCases.unknown) as number,
     );
+    if (evidence === "unknown") {
+      expect(await truncating).toBe(false);
+      expect(f.provider.getStatus().state).toBe("idle");
+      expect(
+        f.received.filter(
+          (event) =>
+            (event as { type: string }).type === "conversation.item.truncate",
+        ),
+      ).toHaveLength(0);
+      return;
+    }
     await vi.waitFor(() =>
       expect(f.received).toContainEqual({
         type: "conversation.item.truncate",
         item_id: "item",
         content_index: 0,
-        audio_end_ms: 20,
+        audio_end_ms: playbackCases.known.endMs,
       }),
     );
     f.send({
       type: "conversation.item.truncated",
       item_id: "item",
       content_index: 0,
-      audio_end_ms: 20,
+      audio_end_ms: playbackCases.known.endMs,
     });
     expect(await truncating).toBe(true);
     f.send({

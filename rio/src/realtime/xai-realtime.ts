@@ -122,11 +122,13 @@ type IntegrationResponse = {
   status: string | null;
   segment: PlaybackSegment | null;
   ambiguousAudio: boolean;
+  currentAssistantItem: string | null;
 };
 
 type IntegrationRetirement = {
   response: IntegrationResponse;
   checkpoint: PlaybackCheckpoint | null;
+  evidenceReady: boolean;
   endMs: number | null;
   timer: ReturnType<typeof setTimeout>;
   resolve: (confirmed: boolean) => void;
@@ -136,6 +138,10 @@ export class XaiRealtimeClient {
   private integrationEnabled = false;
   private integrationResponse: IntegrationResponse | null = null;
   private integrationRetirement: IntegrationRetirement | null = null;
+  private confirmedIntegrationRetirement: {
+    response: IntegrationResponse;
+    checkpoint: PlaybackCheckpoint;
+  } | null = null;
   private inputItemId: string | null = null;
   private waitingInputCommit = false;
   private readonly inputItemIds = new Set<string>();
@@ -692,6 +698,15 @@ export class XaiRealtimeClient {
         rawResponseId.length <= 256
           ? rawResponseId
           : undefined;
+      if (eventType === "response.output_item.added") {
+        if (
+          this.state === "connected" &&
+          responseId &&
+          responseId === this.integrationResponse?.id
+        )
+          this.observeIntegrationItem(event.item);
+        return;
+      }
       if (eventType === "response.created") {
         if (
           !this.requestToken ||
@@ -867,6 +882,7 @@ export class XaiRealtimeClient {
           break;
 
         case "conversation.item.added":
+          this.observeIntegrationItem(event.item);
           log.debug({ item: event.item }, "Conversation item added");
           break;
 
@@ -1090,6 +1106,37 @@ export class XaiRealtimeClient {
     this.integrationEnabled = true;
   }
 
+  private observeIntegrationItem(value: unknown): void {
+    const response = this.integrationResponse;
+    if (
+      !this.integrationEnabled ||
+      !response ||
+      !value ||
+      typeof value !== "object" ||
+      Array.isArray(value)
+    )
+      return;
+    const item = value as Record<string, unknown>;
+    if (
+      item.type !== "message" ||
+      item.role !== "assistant" ||
+      typeof item.id !== "string" ||
+      !item.id ||
+      item.id.length > 256
+    )
+      return;
+    if (
+      response.currentAssistantItem !== null &&
+      response.currentAssistantItem !== item.id
+    ) {
+      response.ambiguousAudio = true;
+      response.segment = null;
+      if (this.integrationRetirement?.response === response)
+        this.finishIntegrationRetirement(false);
+    }
+    response.currentAssistantItem = item.id;
+  }
+
   private observeIntegrationAudio(
     event: Record<string, unknown>,
     samples: number,
@@ -1105,6 +1152,9 @@ export class XaiRealtimeClient {
       typeof contentIndex !== "number" ||
       !Number.isSafeInteger(contentIndex) ||
       contentIndex < 0 ||
+      (response.currentAssistantItem !== null &&
+        response.currentAssistantItem !== itemId) ||
+      !Number.isSafeInteger((response.segment?.samples ?? 0) + samples) ||
       (response.segment &&
         (response.segment.itemId !== itemId ||
           response.segment.contentIndex !== contentIndex))
@@ -1113,6 +1163,7 @@ export class XaiRealtimeClient {
       response.segment = null;
       return;
     }
+    response.currentAssistantItem = itemId;
     response.segment = {
       itemId,
       contentIndex,
@@ -1122,7 +1173,7 @@ export class XaiRealtimeClient {
 
   retireIntegrationResponse(
     token: string | null,
-    checkpoint: PlaybackCheckpoint | null,
+    checkpoint: PlaybackCheckpoint | number | null | Promise<number | null>,
   ): Promise<boolean> {
     const response = this.integrationResponse;
     if (
@@ -1132,12 +1183,22 @@ export class XaiRealtimeClient {
       this.integrationRetirement
     )
       return Promise.resolve(false);
+    this.confirmedIntegrationRetirement = null;
+    if (token === null) checkpoint = null;
+    const evidenceAllowed = this.toolsPending === 0;
     this.inputItemId = null;
     this.waitingInputCommit = false;
     return new Promise((resolve) => {
       this.integrationRetirement = {
         response,
-        checkpoint: this.toolsPending === 0 ? checkpoint : null,
+        checkpoint:
+          typeof checkpoint === "object" &&
+          checkpoint !== null &&
+          !(checkpoint instanceof Promise) &&
+          evidenceAllowed
+            ? checkpoint
+            : null,
+        evidenceReady: !(checkpoint instanceof Promise),
         endMs: null,
         timer: setTimeout(
           () => this.finishIntegrationRetirement(false),
@@ -1145,6 +1206,39 @@ export class XaiRealtimeClient {
         ),
         resolve,
       };
+      const retirement = this.integrationRetirement;
+      if (checkpoint instanceof Promise) {
+        void checkpoint.then(
+          (samples) => {
+            if (this.integrationRetirement !== retirement) return;
+            retirement.evidenceReady = true;
+            if (
+              samples !== null &&
+              evidenceAllowed &&
+              response.segment &&
+              this.integrationResponse === response
+            )
+              retirement.checkpoint = {
+                ...response.segment,
+                playedSamples: samples,
+              };
+            if (response.status !== null) this.completeIntegrationGeneration();
+          },
+          () => {
+            if (this.integrationRetirement === retirement)
+              this.finishIntegrationRetirement(false);
+          },
+        );
+      } else if (
+        typeof checkpoint === "number" &&
+        response.segment &&
+        evidenceAllowed
+      ) {
+        retirement.checkpoint = {
+          ...response.segment,
+          playedSamples: checkpoint,
+        };
+      }
       this.interrupt();
       if (this.state !== "connected") {
         this.finishIntegrationRetirement(false);
@@ -1158,10 +1252,13 @@ export class XaiRealtimeClient {
 
   private completeIntegrationGeneration(): void {
     const retirement = this.integrationRetirement;
-    if (!retirement) return;
+    if (!retirement || !retirement.evidenceReady || retirement.endMs !== null)
+      return;
     const { response, checkpoint } = retirement;
     const endMs = playbackEndMs(response.segment, checkpoint);
     if (
+      this.integrationResponse !== response ||
+      response.ambiguousAudio ||
       !checkpoint ||
       endMs === null ||
       (response.status !== "completed" && response.status !== "cancelled")
@@ -1182,12 +1279,33 @@ export class XaiRealtimeClient {
     const retirement = this.integrationRetirement;
     if (!retirement) return;
     this.integrationRetirement = null;
+    this.confirmedIntegrationRetirement =
+      confirmed && retirement.checkpoint
+        ? {
+            response: retirement.response,
+            checkpoint: { ...retirement.checkpoint },
+          }
+        : null;
     clearTimeout(retirement.timer);
     retirement.resolve(confirmed);
   }
 
+  isIntegrationRetirementCurrent(token: string): boolean {
+    const proof = this.confirmedIntegrationRetirement;
+    return (
+      !!proof &&
+      this.state === "connected" &&
+      this.integrationResponse === proof.response &&
+      proof.response.token === token &&
+      !proof.response.ambiguousAudio &&
+      proof.response.currentAssistantItem === proof.checkpoint.itemId &&
+      playbackEndMs(proof.response.segment, proof.checkpoint) !== null
+    );
+  }
+
   private clearIntegrationResponse(): void {
     this.finishIntegrationRetirement(false);
+    this.confirmedIntegrationRetirement = null;
     this.integrationResponse = null;
     this.inputItemId = null;
     this.waitingInputCommit = false;
@@ -1213,12 +1331,14 @@ export class XaiRealtimeClient {
     }
     this.requestToken = String(++nextRequestToken);
     if (this.integrationEnabled) {
+      this.confirmedIntegrationRetirement = null;
       this.integrationResponse = {
         token: this.requestToken,
         id: null,
         status: null,
         segment: null,
         ambiguousAudio: false,
+        currentAssistantItem: null,
       };
     }
     this.requestSettled = false;

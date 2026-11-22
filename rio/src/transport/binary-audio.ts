@@ -144,6 +144,7 @@ export type AudioEnvelope =
       source_samples: number;
       outcome: "drained" | "aborted";
       reason: string;
+      playback_checkpoint_source_samples?: number;
     }
   | {
       type: "audio_ping" | "audio_pong";
@@ -226,13 +227,22 @@ export function parseAudioEnvelope(text: string): AudioEnvelope {
       break;
     case "audio_terminal":
       valid =
-        keys([
+        (keys([
           ...common,
           "output_seq",
           "source_samples",
           "outcome",
           "reason",
-        ]) &&
+        ]) ||
+          (keys([
+            ...common,
+            "output_seq",
+            "source_samples",
+            "outcome",
+            "reason",
+            "playback_checkpoint_source_samples",
+          ]) &&
+            count(o.playback_checkpoint_source_samples))) &&
         positive(o.output_seq) &&
         count(o.source_samples) &&
         ((o.outcome === "drained" && o.reason === "completed") ||
