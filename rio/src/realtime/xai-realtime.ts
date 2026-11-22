@@ -1133,6 +1133,7 @@ export class XaiRealtimeClient {
     )
       return Promise.resolve(false);
     this.inputItemId = null;
+    this.waitingInputCommit = false;
     return new Promise((resolve) => {
       this.integrationRetirement = {
         response,
@@ -1211,7 +1212,6 @@ export class XaiRealtimeClient {
       throw new Error("Audio request token exhausted");
     }
     this.requestToken = String(++nextRequestToken);
-    this.inputItemId = null;
     if (this.integrationEnabled) {
       this.integrationResponse = {
         token: this.requestToken,
@@ -1291,6 +1291,7 @@ export class XaiRealtimeClient {
     }
 
     this.installInstructions(instructions);
+    this.inputItemId = null;
     this.waitingInputCommit = this.integrationEnabled;
     this.send({ type: "input_audio_buffer.commit" });
     this.isResponding = true;
@@ -1350,6 +1351,8 @@ export class XaiRealtimeClient {
       return;
     }
     this.installInstructions(instructions);
+    this.inputItemId = null;
+    this.waitingInputCommit = false;
     this.send({
       type: "conversation.item.create",
       item: {

@@ -151,6 +151,66 @@ describe("Integration playback retirement", () => {
     audio_end_ms: 120,
   };
 
+  it("keeps the current input transcript through tool continuation", async () => {
+    const { client, mockSend } = createConnectedClient();
+    const transcript = vi.fn();
+    const emit = (event: object) =>
+      asInternals(client).handleMessage(JSON.stringify(event));
+    client.enableIntegrationRetirement();
+    client.onTranscript(transcript);
+    client.onFunctionCall(async () => ({
+      output: "ok",
+      continueResponse: true,
+    }));
+    try {
+      client.commitAndRespond();
+      emit({ type: "input_audio_buffer.committed", item_id: "user-1" });
+      emit({ type: "response.created", response: { id: "reply-1" } });
+      emit({
+        type: "response.function_call_arguments.done",
+        response_id: "reply-1",
+        name: "execute_comm",
+        call_id: "call-1",
+        arguments: "{}",
+      });
+      emit({
+        type: "response.done",
+        response: { id: "reply-1", status: "completed" },
+      });
+      await vi.waitFor(() =>
+        expect(
+          mockSend.mock.calls.filter(
+            ([data]) => JSON.parse(data).type === "response.create",
+          ),
+        ).toHaveLength(2),
+      );
+      emit({
+        type: "conversation.item.input_audio_transcription.completed",
+        item_id: "user-1",
+        transcript: "Continued user turn",
+      });
+      expect(transcript).toHaveBeenCalledExactlyOnceWith(
+        "Continued user turn",
+        true,
+      );
+
+      emit({ type: "response.created", response: { id: "continued-reply" } });
+      emit({
+        type: "response.done",
+        response: { id: "continued-reply", status: "completed" },
+      });
+      client.commitAndRespond();
+      emit({
+        type: "conversation.item.input_audio_transcription.completed",
+        item_id: "user-1",
+        transcript: "Obsolete transcription",
+      });
+      expect(transcript).toHaveBeenCalledTimes(1);
+    } finally {
+      await client.disconnect();
+    }
+  });
+
   it("skips cancellation when generation is already terminal", async () => {
     const { client, emit, wire, token } = integrationReply();
     emit(terminal);
