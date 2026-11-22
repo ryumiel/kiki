@@ -1,7 +1,7 @@
 import { realpathSync } from "node:fs";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest } from "node:http";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
@@ -284,7 +284,8 @@ async function fixture(
   mintDelayMs = 0,
   mintPadding = 0,
 ) {
-  const dir = await mkdtemp(join(realpathSync(tmpdir()), "kiki-openai-"));
+  const privateRoot = process.platform === "win32" ? homedir() : tmpdir();
+  const dir = await mkdtemp(join(realpathSync(privateRoot), "kiki-openai-"));
   await chmod(dir, 0o700);
   const path = join(dir, "auth.json");
   await writeFile(
@@ -4435,7 +4436,7 @@ describe("OpenAI transport with fixture credentials", () => {
 it("keeps the real credential reader outside the transport fixture suite", async () => {
   expect(vi.isMockFunction(credentials.readAccessToken)).toBe(false);
   const f = await fixture();
-  if (process.platform === "darwin") {
+  if (process.platform === "darwin" || process.platform === "win32") {
     await expect(credentials.readAccessToken(f.path)).resolves.toBe(
       "fake-access",
     );
