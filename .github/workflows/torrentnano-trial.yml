@@ -132,7 +132,10 @@ jobs:
       - name: Locate service-accessible build tools
         shell: pwsh
         run: |
-          if (!(Get-Command lld-link -EA SilentlyContinue)) { "$(rustc --print sysroot)/lib/rustlib/x86_64-pc-windows-msvc/bin/gcc-ld" >> $env:GITHUB_PATH }
+          $llvm = 'D:/actions-runner/_work/_tool/kiki-trial-llvm-23.1.2'
+          if ((Get-FileHash "$llvm/lld-link.exe").Hash -ne 'D29037DC2A9477EF8A28D28E3E087E7E8BC902B1744061B7B9B0915046A96418') { throw 'Unexpected LLVM trial binary' }
+          & "$llvm/lld-link.exe" --version
+          $llvm >> $env:GITHUB_PATH
           if (!(Get-Command cmake -EA SilentlyContinue)) { "$env:VSINSTALLDIR/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin" >> $env:GITHUB_PATH }
       - name: Verify native dependencies and record actual service toolchain
         id: windows-setup
