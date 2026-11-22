@@ -2005,6 +2005,32 @@ mod tests {
     }
 
     #[test]
+    fn candidate_is_unknown_in_same_callback_and_before_deadline() {
+        use super::*;
+        for later_callback in [false, true] {
+            let owners = OwnerTable::new();
+            let owner = Owner { slot: 0, epoch: 1 };
+            owners.assign(owner);
+            let mut queue = CheckpointMaturity::candidate(CheckpointProfile {
+                rate: 24_000,
+                channels: 1,
+                min_frames: 480,
+                max_frames: 480,
+                max_gap: Duration::from_millis(100),
+            });
+            let now = Instant::now();
+            queue.start(now, 480, 24_000, 1, &owners);
+            queue.marker(owner, 12);
+            queue.finish(now, 480, 24_000, &owners);
+            if later_callback {
+                queue.start(now + Duration::from_millis(39), 480, 24_000, 1, &owners);
+            }
+            assert!(owners.abort(owner, super::super::owner::AbortReason::Interrupted));
+            assert_eq!(owners.terminal_checkpoint(owner), None);
+        }
+    }
+
+    #[test]
     fn callback_configuration_mismatch_revokes_route_and_candidate() {
         use super::*;
         let owners = OwnerTable::new();
