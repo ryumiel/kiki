@@ -373,6 +373,13 @@ state clears current runtime fields and offers Retry. Navigation keeps one
 observation attachment for the Frontend document. Replacing the selected target
 retires the previous attachment before a new projection is shown.
 
+Status and Diagnostics expose projected command availability, including recipient
+filters and blocked reasons. Frontend reads these fields from the current observation.
+Integration owns the spoken phrase catalog. Its phrasebook supports offline search,
+complete spoken examples, alternate wording and separate follow-up words. Its tuned
+radio filter uses current radio and recipient data. Browsing does not start recognition
+or dispatch a command.
+
 Captured radio entries use the current Core's retained IDs. The UI identifies
 unavailable, unknown or truncated history coverage. Live transcript and action entries remain bounded to the runtime
 instance. Action recovery covers retained traced entries in the current
