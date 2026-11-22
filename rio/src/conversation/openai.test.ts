@@ -454,6 +454,18 @@ it.each([
       session: (f.receivedBySocket[attachment][0] as { session: object })
         .session,
     });
+    const configured = f.receivedBySocket[attachment][0] as {
+      session: { tools: typeof CONVERSATION_TOOLS };
+    };
+    const jester = configured.session.tools.find(
+      (tool) => tool.name === "execute_jester",
+    );
+    expect(jester?.parameters).toMatchObject({
+      type: "object",
+      required: ["intent"],
+      additionalProperties: false,
+    });
+    expect(jester?.parameters).not.toHaveProperty("anyOf");
     await vi.waitFor(() =>
       expect(provider.getStatus().state).toBe("connected"),
     );

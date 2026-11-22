@@ -135,7 +135,21 @@ export class OpenAIIntegrationProvider implements ConversationProvider {
   }
 
   configure(config: ProviderSessionConfig): void {
-    this.client.configure({ ...config, profile: INITIAL_AIRBRIDGE_PROFILE });
+    // Realtime requires a single root object schema. ConversationSession still
+    // validates every proposal against the full conditional Jester schema.
+    const tools = config.tools.map((tool) => {
+      if (tool.name !== "execute_jester") return tool;
+      const { type, properties, required } = tool.parameters;
+      return {
+        ...tool,
+        parameters: { type, properties, required, additionalProperties: false },
+      };
+    });
+    this.client.configure({
+      ...config,
+      tools,
+      profile: INITIAL_AIRBRIDGE_PROFILE,
+    });
   }
 
   connect(): Promise<void> {
