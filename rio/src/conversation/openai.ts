@@ -370,6 +370,7 @@ export class OpenAIProvider
   private connecting: Promise<void> | null = null;
   private state = "idle";
   private health: (connected: boolean) => void = () => {};
+  private responseDone: () => void = () => {};
   private nativeTool: (
     proposal: NativeToolProposal,
   ) => Promise<ProviderToolResult | null> = async () => null;
@@ -1382,6 +1383,7 @@ export class OpenAIProvider
         });
       }
       conn.responseId = null;
+      if (this.route === "integration") this.responseDone();
     } catch {
       this.fail(conn);
     }
@@ -1744,7 +1746,9 @@ export class OpenAIProvider
   }
   onTranscript(_callback: (text: string, final: boolean) => void): void {}
   onResponseText(_callback: (text: string, final: boolean) => void): void {}
-  onResponseDone(_callback: () => void): void {}
+  onResponseDone(callback: () => void): void {
+    this.responseDone = callback;
+  }
   onToolProposal(
     _callback: (
       proposal: ProviderToolProposal,

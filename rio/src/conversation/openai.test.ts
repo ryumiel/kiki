@@ -592,6 +592,76 @@ it.each([
   ]);
 });
 
+it.each([
+  "audio first",
+  "terminal first",
+])("reports idle only after Integration output and generation settle (%s)", async (order) => {
+  const credential = vi
+    .spyOn(credentials, "readAccessToken")
+    .mockResolvedValue("fake-access");
+  cleanup.push(async () => {
+    credential.mockRestore();
+  });
+  const f = await fixture();
+  const provider = new OpenAIIntegrationProvider(f.path, f.transport);
+  const done = vi.fn(() => provider.getIsResponding());
+  const audioDone = vi.fn();
+  const generationDone = vi.fn();
+  provider.pcm.onAudioDone(audioDone);
+  provider.pcm.onGenerationDone(generationDone);
+  const session = new ConversationSession(
+    { sendToolRequest: vi.fn() },
+    { done },
+  );
+  cleanup.push(() => session.close());
+  session.enableIntegrationRetirement();
+  session.setIntegrationConnection("runtime-1");
+  const opening = session.replace(provider);
+  await vi.waitFor(() =>
+    expect(f.received[0]).toMatchObject({ type: "session.update" }),
+  );
+  f.send({
+    type: "session.updated",
+    session: (f.received[0] as { session: object }).session,
+  });
+  await opening;
+  expect(session.press({ channel: null }, "input")).toBe(true);
+  session.appendAudio(Buffer.alloc(4800, 1));
+  expect(session.release()).toBe(true);
+  f.send({ type: "response.created", response: { id: "r1" } });
+  f.send({
+    type: "response.output_audio.delta",
+    response_id: "r1",
+    item_id: "item",
+    content_index: 0,
+    delta: Buffer.alloc(960, 7).toString("base64"),
+  });
+  const audio = {
+    type: "response.output_audio.done",
+    response_id: "r1",
+    item_id: "item",
+    content_index: 0,
+  };
+  const terminal = {
+    type: "response.done",
+    response: { id: "r1", status: "completed", output: [terminalAudioItem()] },
+  };
+  if (order === "audio first") {
+    f.send(audio);
+    await vi.waitFor(() => expect(audioDone).toHaveBeenCalledWith("1"));
+    expect(done).not.toHaveBeenCalled();
+    expect(generationDone).not.toHaveBeenCalled();
+    f.send(terminal);
+  } else {
+    f.send(terminal);
+    f.send(audio);
+  }
+  await vi.waitFor(() => expect(done).toHaveBeenCalledOnce());
+  expect(done).toHaveReturnedWith(false);
+  expect(audioDone).toHaveBeenCalledOnce();
+  expect(generationDone).toHaveBeenCalledExactlyOnceWith("1", "completed");
+});
+
 async function startedToolTurn(
   f: Awaited<ReturnType<typeof fixture>>,
   sendToolRequest: ToolDispatcher["sendToolRequest"],

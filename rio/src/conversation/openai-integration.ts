@@ -108,16 +108,20 @@ export class OpenAIIntegrationProvider implements ConversationProvider {
     });
     this.client.onNativeGenerationDone((operation, response, audio) => {
       if (!this.current(operation, response)) return false;
-      if (!audio) this.complete(operation, response);
+      if (!audio) this.client.notifyNativeResponseRetired(operation, response);
       return true;
     });
     this.client.onNativeOutputDone((operation, response) => {
       const output = this.current(operation, response);
       if (!output?.token) return false;
       this.audioDone(output.token);
-      this.generationDone(output.token, "completed");
-      this.complete(operation, response);
+      this.client.notifyNativeResponseRetired(operation, response);
       return true;
+    });
+    this.client.onResponseDone(() => {
+      const token = this.output?.token;
+      if (token) this.generationDone(token, "completed");
+      this.done();
     });
     this.client.onNativeTranscript((event) => {
       if (event.operationId !== this.operation) return false;
@@ -219,13 +223,6 @@ export class OpenAIIntegrationProvider implements ConversationProvider {
     return operation === this.operation && this.output?.response === response
       ? this.output
       : null;
-  }
-
-  private complete(operation: string, response: string): void {
-    this.client.notifyNativeResponseRetired(operation, response);
-    queueMicrotask(() => {
-      if (this.current(operation, response)) this.done();
-    });
   }
 
   private async retire(
