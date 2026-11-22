@@ -3303,50 +3303,72 @@ mod tests {
         );
     }
 
+    fn cadence_arrivals(phase: usize, lateness: usize) -> [usize; 110] {
+        std::array::from_fn(|tick| ((phase + tick * 512).saturating_sub(lateness) / 960).min(50))
+    }
+
+    fn assert_cadence_continuity(phase: usize, lateness: usize) {
+        let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+        let callback = session.callback_for_test();
+        let mut packets = 0;
+        let mut played = Vec::new();
+        for (tick, &arrived) in cadence_arrivals(phase, lateness).iter().enumerate() {
+            let time = phase + tick * 512;
+            while packets < arrived {
+                session
+                    .queue(OP, "1", (packets * FRAME) as u64, &[1; FRAME])
+                    .unwrap();
+                packets += 1;
+                if packets == 50 {
+                    session.done(OP, "1", (50 * FRAME) as u64).unwrap();
+                }
+            }
+            let mut buffer = [0.0; 512];
+            callback.render(
+                &mut buffer,
+                1,
+                1_000_000_000 + time as u64 * 1_000_000_000 / 48_000,
+            );
+            played.extend(buffer);
+        }
+        let first = played.iter().position(|&sample| sample != 0.0).unwrap();
+        let last = played.iter().rposition(|&sample| sample != 0.0).unwrap();
+        assert_eq!(
+            played[first..=last]
+                .iter()
+                .filter(|&&sample| sample == 0.0)
+                .count(),
+            0,
+            "phase={phase}, lateness={lateness}"
+        );
+        assert_eq!(
+            played.iter().filter(|&&sample| sample != 0.0).count(),
+            FRAME * 50 * 2
+        );
+    }
+
     #[test]
     fn synthetic_corrected_cadence_reserve() {
         let _media_guard = TEST_MEDIA_LOCK.lock();
-        // A fixed +2ms offset models the corrected producer (no rate drift).
-        for (phase, lateness) in
-            (0..512).flat_map(|phase| [0, 96].map(|lateness| (phase, lateness)))
-        {
-            let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
-            let callback = session.callback_for_test();
-            let mut packets = 0;
-            let mut played = Vec::new();
-            for tick in 0..110 {
-                let time = phase + tick * 512;
-                while packets < 50 && (packets + 1) * 960 + lateness <= time {
-                    session
-                        .queue(OP, "1", (packets * FRAME) as u64, &[1; FRAME])
-                        .unwrap();
-                    packets += 1;
-                    if packets == 50 {
-                        session.done(OP, "1", (50 * FRAME) as u64).unwrap();
+        let exhaustive = std::env::var_os("KIKI_TEST_EXHAUSTIVE_CADENCE").is_some();
+        // At 48 kHz, a fixed 96-sample offset models 2 ms of lateness without drift.
+        for lateness in [0, 96] {
+            let mut first = 0;
+            while first < 512 {
+                let arrivals = cadence_arrivals(first, lateness);
+                let mut last = first;
+                while last + 1 < 512 && cadence_arrivals(last + 1, lateness) == arrivals {
+                    last += 1;
+                }
+                // The callback sees the same queued samples throughout this range.
+                // Keep both boundary timestamps; the full sweep also exercises the interior.
+                for phase in first..=last {
+                    if exhaustive || phase == first || phase == last {
+                        assert_cadence_continuity(phase, lateness);
                     }
                 }
-                let mut buffer = [0.0; 512];
-                callback.render(
-                    &mut buffer,
-                    1,
-                    1_000_000_000 + time as u64 * 1_000_000_000 / 48_000,
-                );
-                played.extend(buffer);
+                first = last + 1;
             }
-            let first = played.iter().position(|&sample| sample != 0.0).unwrap();
-            let last = played.iter().rposition(|&sample| sample != 0.0).unwrap();
-            assert_eq!(
-                played[first..=last]
-                    .iter()
-                    .filter(|&&sample| sample == 0.0)
-                    .count(),
-                0,
-                "phase={phase}, lateness={lateness}"
-            );
-            assert_eq!(
-                played.iter().filter(|&&sample| sample != 0.0).count(),
-                FRAME * 50 * 2
-            );
         }
     }
 
