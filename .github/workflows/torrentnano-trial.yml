@@ -69,7 +69,15 @@ jobs:
       - name: Fetch DCS-BIOS submodule
         run: git submodule update --init third_party/dcs-bios
 
+      - name: Allocate a private LFS hook installation
+        shell: pwsh
+        run: New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/lfs-hooks-$env:GITHUB_RUN_ID" -ErrorAction Stop | Out-Null
+
       - name: Restore LFS cache
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.hooksPath
+          GIT_CONFIG_VALUE_0: ${{ runner.temp }}/lfs-hooks-${{ github.run_id }}
         id: lfs
         uses: ./.github/actions/restore-lfs-cache
 
