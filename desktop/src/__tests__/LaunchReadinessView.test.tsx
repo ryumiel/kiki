@@ -428,7 +428,7 @@ describe("SettingsView — scroll-to behavior", () => {
     expect(document.getElementById("settings-rio")).not.toBeNull();
     expect(
       document.getElementById("settings-microphone-test")?.textContent,
-    ).toContain("Temporary settings actions");
+    ).toContain("Microphone test");
     expect(
       settingsAction.mock.calls.some(
         ([args]) => args.action.action === "acquire",

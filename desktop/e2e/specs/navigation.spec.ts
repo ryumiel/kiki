@@ -44,7 +44,7 @@ test.describe("Kiki Launcher - Tab Navigation", () => {
     const target = tauriPage.locator("#settings-microphone-test");
     await expect(target).toBeInViewport();
     await expect(
-      target.getByRole("heading", { name: "Temporary settings actions" }),
+      target.getByRole("heading", { name: "Microphone test" }),
     ).toBeVisible();
     await expect(
       target.getByRole("button", {

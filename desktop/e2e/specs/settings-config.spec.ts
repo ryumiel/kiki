@@ -2,6 +2,16 @@ import { expect, test } from "../fixtures";
 
 test.describe("Integration-owned shared settings", () => {
   test.beforeEach(async ({ tauriPage }) => {
+    // Integration starts in the tray. Opening its window establishes a visible
+    // presentation before Settings can acquire a session.
+    await tauriPage.evaluate(async () => {
+      const { invoke } = (
+        window as unknown as {
+          __TAURI_INTERNALS__: { invoke: (command: string) => Promise<void> };
+        }
+      ).__TAURI_INTERNALS__;
+      await invoke("show_window");
+    });
     await tauriPage
       .getByRole("button", { name: "Settings", exact: true })
       .click();
@@ -31,6 +41,9 @@ test.describe("Integration-owned shared settings", () => {
   test("saves a restart-required preference and restores its original value", async ({
     tauriPage,
   }) => {
+    await tauriPage
+      .getByText("Other runtime settings", { exact: true })
+      .click();
     const input = tauriPage.getByLabel("xai.model", { exact: true });
     await expect(input).toBeVisible();
     const original = await input.inputValue();
@@ -51,6 +64,9 @@ test.describe("Integration-owned shared settings", () => {
   test("reload discards an unsaved draft without persisting it", async ({
     tauriPage,
   }) => {
+    await tauriPage
+      .getByText("Other runtime settings", { exact: true })
+      .click();
     const input = tauriPage.getByLabel("xai.voice", { exact: true });
     await expect(input).toBeVisible();
     const original = await input.inputValue();

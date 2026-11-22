@@ -104,8 +104,13 @@ export function RuntimeSettingsView({
     volumes &&
     Object.values(volumes).some((value) => parseVolume(value) === null);
   return (
-    <section className="panel" aria-label={title} id="settings-audio">
-      <h3>{title}</h3>
+    <section
+      className="panel"
+      aria-label={title}
+      id="settings-audio"
+      tabIndex={-1}
+    >
+      <h3>Audio devices and volume</h3>
       {defaults === true && (
         <p>Defaults — no saved configuration exists yet.</p>
       )}
@@ -133,8 +138,7 @@ export function RuntimeSettingsView({
           }
         />
       )}
-      <div id="settings-microphone-test">
-        <h4>Temporary settings actions</h4>
+      <div id="settings-microphone-test" tabIndex={-1}>
         {microphoneAction}
       </div>
       {draft && (
@@ -149,7 +153,9 @@ export function RuntimeSettingsView({
           }
         />
       )}
-      {sampleAction}
+      <div id="settings-playback" tabIndex={-1}>
+        {sampleAction}
+      </div>
       {draft && volumes && (
         <>
           {dirty !== undefined && (
@@ -178,7 +184,11 @@ export function RuntimeSettingsView({
                 });
             }}
           />
-          <fieldset disabled={busy || reloadRequired}>
+          <fieldset
+            id="settings-global-ptt"
+            tabIndex={-1}
+            disabled={busy || reloadRequired}
+          >
             <legend>Global PTT</legend>
             <p>
               Global bindings apply without aircraft context. The saved enabled
@@ -211,22 +221,24 @@ export function RuntimeSettingsView({
               <p role="alert">Complete each assigned global binding.</p>
             )}
           </fieldset>
-          <h4>Other runtime settings</h4>
-          <FieldEditor
-            value={
-              Object.fromEntries(
-                Object.entries(draft).filter(
-                  ([key]) => key !== "audio" && key !== "ptt",
-                ),
-              ) as unknown as Json
-            }
-            path=""
-            disabled={busy || reloadRequired}
-            onChange={(next) => {
-              const value = next as unknown as Settings;
-              onChange({ ...value, audio: draft.audio, ptt: draft.ptt });
-            }}
-          />
+          <details className="settings-disclosure">
+            <summary>Other runtime settings</summary>
+            <FieldEditor
+              value={
+                Object.fromEntries(
+                  Object.entries(draft).filter(
+                    ([key]) => key !== "audio" && key !== "ptt",
+                  ),
+                ) as unknown as Json
+              }
+              path=""
+              disabled={busy || reloadRequired}
+              onChange={(next) => {
+                const value = next as unknown as Settings;
+                onChange({ ...value, audio: draft.audio, ptt: draft.ptt });
+              }}
+            />
+          </details>
         </>
       )}
       {temporaryActions}

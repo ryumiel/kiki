@@ -44,6 +44,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     if (!settingsScrollTarget || !view?.adapter) return;
     const el = document.getElementById(`settings-${settingsScrollTarget}`);
     if (!el) return;
+    el.focus({ preventScroll: true });
     el.scrollIntoView({ behavior: "smooth", block: "start" });
     setSettingsScrollTarget(null);
   }, [settingsScrollTarget, setSettingsScrollTarget, view?.adapter]);
@@ -56,6 +57,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         !bootstrap.config_path.endsWith("\\settings.json") && (
           <DeploymentSettings bootstrap={bootstrap} onChange={onBootstrap} />
         )}
+      {view?.adapter && <IntegrationSettingsHost adapter={view.adapter} />}
+      {view?.error && <p role="status">{view.error}</p>}
       <button
         type="button"
         disabled={restarting}
@@ -64,8 +67,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         Restart runtime
       </button>
       {restartResult && <p role="status">{restartResult}</p>}
-      {view?.adapter && <IntegrationSettingsHost adapter={view.adapter} />}
-      {view?.error && <p role="status">{view.error}</p>}
     </div>
   );
 };
