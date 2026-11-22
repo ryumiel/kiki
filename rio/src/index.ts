@@ -106,14 +106,14 @@ const conversation = new ConversationSession(
       } else if (!ready) {
         fallback = false;
         coordinator?.sendRioStatus("idle");
-        coordinator?.sendTranscript(
-          terminalReason ??
-            (provider?.getStatus().fatal
-              ? "Voice AI connection failed. Check provider settings and restart Rio."
-              : "Voice connection lost, reconnecting."),
-          "kiki",
-          true,
-        );
+        const status = provider?.getStatus();
+        let message = "Voice connection lost, reconnecting.";
+        if (status?.fatal) {
+          message =
+            "Voice AI connection failed. Check provider settings and restart Rio.";
+          if (provider?.id === "openai" && status.error) message = status.error;
+        }
+        coordinator?.sendTranscript(terminalReason ?? message, "kiki", true);
       } else
         coordinator?.sendTranscript("Voice connection restored.", "kiki", true);
     },

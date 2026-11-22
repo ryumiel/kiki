@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { chmod, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
@@ -50,7 +50,8 @@ afterEach(async () => {
   }
 });
 async function source() {
-  const dir = await mkdtemp(join(realpathSync(tmpdir()), "kiki-auth-"));
+  const root = process.platform === "win32" ? homedir() : tmpdir();
+  const dir = await mkdtemp(join(realpathSync(root), "kiki-auth-"));
   dirs.push(dir);
   await chmod(dir, 0o700);
   const path = join(dir, "auth.json");
@@ -151,10 +152,75 @@ onDarwin(
     await expect(readAccessToken(path)).rejects.toThrow("OPENAI_SOURCE_UNSAFE");
   },
 );
-it.skipIf(process.platform === "darwin")(
+it.skipIf(process.platform === "darwin" || process.platform === "win32")(
   "fails closed where native ACL checks are unavailable",
   async () => {
     const { path } = await source();
     await expect(readAccessToken(path)).rejects.toThrow("OPENAI_SOURCE_UNSAFE");
+  },
+);
+
+const onWindows = it.skipIf(process.platform !== "win32");
+
+onWindows(
+  "reads only the access token from the Rio account's private NTFS source",
+  async () => {
+    const { path } = await source();
+    await expect(readAccessToken(path)).resolves.toBe("fake-access");
+  },
+);
+
+onWindows.each(["leaf read", "ancestor delete"] as const)(
+  "rejects Windows %s access granted to another principal",
+  async (grant) => {
+    const { dir, path } = await source();
+    const target = grant === "leaf read" ? path : dir;
+    const permission =
+      grant === "leaf read" ? "ReadData" : "DeleteSubdirectoriesAndFiles";
+    const script = `
+      $ErrorActionPreference = 'Stop'
+      $item = if ([IO.Directory]::Exists($env:KIKI_TEST_ACL_PATH)) {
+        [IO.DirectoryInfo]::new($env:KIKI_TEST_ACL_PATH)
+      } else { [IO.FileInfo]::new($env:KIKI_TEST_ACL_PATH) }
+      $acl = $item.GetAccessControl()
+      $sid = [Security.Principal.SecurityIdentifier]::new('S-1-1-0')
+      $rule = [Security.AccessControl.FileSystemAccessRule]::new($sid, '${permission}', 'Allow')
+      $acl.AddAccessRule($rule)
+      $item.SetAccessControl($acl)
+    `;
+    await run(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-EncodedCommand",
+        Buffer.from(script, "utf16le").toString("base64"),
+      ],
+      {
+        env: { ...process.env, KIKI_TEST_ACL_PATH: target },
+        windowsHide: true,
+      },
+    );
+    await expect(readAccessToken(path)).rejects.toThrow("OPENAI_SOURCE_UNSAFE");
+  },
+);
+
+onWindows(
+  "rejects invalid, oversized and inaccessible Windows sources",
+  async () => {
+    const { dir, path } = await source();
+    for (const invalid of [
+      "not JSON",
+      '{"tokens":{"access_token":"bad:token"}}',
+      " ".repeat(65_537),
+    ]) {
+      await writeFile(path, invalid);
+      await expect(readAccessToken(path)).rejects.toThrow(
+        "OPENAI_SOURCE_UNSAFE",
+      );
+    }
+    await expect(readAccessToken(join(dir, "missing.json"))).rejects.toThrow(
+      "OPENAI_SOURCE_UNSAFE",
+    );
   },
 );

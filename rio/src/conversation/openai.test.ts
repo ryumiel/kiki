@@ -1,16 +1,18 @@
 import { realpathSync } from "node:fs";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest } from "node:http";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
 import { CONTRACT_VERSION } from "../contracts/index";
 import { RioCoordinator } from "../coordinator/coordinator";
 import { configuredProvider } from "./config";
-import { OpenAIProvider } from "./openai";
+import { OpenAIProvider, type OpenAITransportFixture } from "./openai";
 import * as credentials from "./openai-credentials";
+import { OpenAIIntegrationProvider } from "./openai-integration";
 import { createRetirement } from "./openai-retirement";
+import { PcmOutput } from "./pcm-output";
 import {
   GENERAL_CONVERSATION_INSTRUCTIONS,
   INITIAL_AIRBRIDGE_PROFILE,
@@ -282,7 +284,8 @@ async function fixture(
   mintDelayMs = 0,
   mintPadding = 0,
 ) {
-  const dir = await mkdtemp(join(realpathSync(tmpdir()), "kiki-openai-"));
+  const privateRoot = process.platform === "win32" ? homedir() : tmpdir();
+  const dir = await mkdtemp(join(realpathSync(privateRoot), "kiki-openai-"));
   await chmod(dir, 0o700);
   const path = join(dir, "auth.json");
   await writeFile(
@@ -333,7 +336,7 @@ async function fixture(
     await new Promise<void>((resolve) => wss.close(() => resolve()));
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
-  const provider = new OpenAIProvider(path, {
+  const transport: OpenAITransportFixture = {
     request: (url, options, callback) => {
       expect(url).toBe("https://api.openai.com/v1/realtime/client_secrets");
       return httpRequest(`http://127.0.0.1:${port}/mint`, options, callback);
@@ -353,26 +356,311 @@ async function fixture(
         options,
       );
     },
-  });
+  };
+  const provider = new OpenAIProvider(path, transport);
   provider.configure({
     instructions: "test instructions",
     tools: CONVERSATION_TOOLS,
     profile: INITIAL_AIRBRIDGE_PROFILE,
   });
   const received: object[] = [];
-  wss.on("connection", (socket) =>
-    socket.on("message", (raw) => received.push(JSON.parse(raw.toString()))),
-  );
+  const receivedBySocket: object[][] = [];
+  wss.on("connection", (socket) => {
+    const messages: object[] = [];
+    receivedBySocket.push(messages);
+    socket.on("message", (raw) => {
+      const event = JSON.parse(raw.toString());
+      received.push(event);
+      messages.push(event);
+    });
+  });
   return {
     path,
+    transport,
     provider,
     requests,
     upgrades,
     sockets,
     received,
+    receivedBySocket,
     send: (event: object) => sockets[0]!.send(JSON.stringify(event)),
+    sendOn: (index: number, event: object) =>
+      sockets[index]!.send(JSON.stringify(event)),
   };
 }
+
+it.each([
+  "matched",
+  "unknown",
+  "missing",
+  "mismatched",
+] as const)("settles OpenAI Integration input with %s playback evidence", async (evidence) => {
+  const credential = vi
+    .spyOn(credentials, "readAccessToken")
+    .mockResolvedValue("fake-access");
+  cleanup.push(async () => {
+    credential.mockRestore();
+  });
+  const f = await fixture();
+  const provider = new OpenAIIntegrationProvider(f.path, f.transport);
+  const transcript = vi.fn();
+  const session = new ConversationSession(
+    { sendToolRequest: vi.fn() },
+    { transcript },
+  );
+  cleanup.push(() => session.close());
+  session.enableIntegrationRetirement();
+  session.setIntegrationConnection("runtime-1");
+  const delivered = vi.fn();
+  const output = new PcmOutput(
+    {
+      begin: (token) => {
+        session.integrationOutputStarted("runtime-1", token);
+        return true;
+      },
+      data: (token, bytes) => {
+        session.integrationOutputSubmitted(token, bytes.length / 2);
+        delivered(token, bytes);
+      },
+      final: () => {},
+      abort: () => {},
+    },
+    0,
+  );
+  provider.pcm.onRequest((token) => output.request(token));
+  provider.pcm.onAudio((base64, token) =>
+    output.append(token, Buffer.from(base64, "base64")),
+  );
+  provider.pcm.onAudioDone((token) => output.finish(token));
+  provider.pcm.onGenerationDone((token, result) =>
+    output.generationDone(token, result),
+  );
+
+  const accepts = async (attachment: number) => {
+    await vi.waitFor(
+      () =>
+        expect(f.receivedBySocket[attachment]?.[0]).toMatchObject({
+          type: "session.update",
+          session: {
+            audio: {
+              input: {
+                turn_detection: null,
+                transcription: { model: "gpt-4o-mini-transcribe" },
+              },
+            },
+          },
+        }),
+      // Recovery can begin only after the provider's acknowledgement deadline.
+      { timeout: 4000 },
+    );
+    f.sendOn(attachment, {
+      type: "session.updated",
+      session: (f.receivedBySocket[attachment][0] as { session: object })
+        .session,
+    });
+    const configured = f.receivedBySocket[attachment][0] as {
+      session: { tools: typeof CONVERSATION_TOOLS };
+    };
+    const jester = configured.session.tools.find(
+      (tool) => tool.name === "execute_jester",
+    );
+    expect(jester?.parameters).toMatchObject({
+      type: "object",
+      required: ["intent"],
+      additionalProperties: false,
+    });
+    expect(jester?.parameters).not.toHaveProperty("anyOf");
+    await vi.waitFor(() =>
+      expect(provider.getStatus().state).toBe("connected"),
+    );
+  };
+  const events = (attachment: number, type: string) =>
+    f.receivedBySocket[attachment]?.filter(
+      (event) => (event as { type: string }).type === type,
+    ) ?? [];
+  const opening = session.replace(provider);
+  await accepts(0);
+  await opening;
+  expect(session.press({ channel: null }, "initial")).toBe(true);
+  session.appendAudio(Buffer.alloc(4800, 1));
+  expect(session.release()).toBe(true);
+  await vi.waitFor(() => expect(events(0, "response.create")).toHaveLength(1));
+  f.send({ type: "input_audio_buffer.committed", item_id: "pilot-item" });
+  f.send({
+    type: "conversation.item.input_audio_transcription.completed",
+    item_id: "pilot-item",
+    transcript: "fixture",
+  });
+  f.send({ type: "response.created", response: { id: "r1" } });
+  f.send({
+    type: "response.output_audio.delta",
+    response_id: "r1",
+    item_id: "item",
+    content_index: 0,
+    delta: Buffer.alloc(960, 7).toString("base64"),
+  });
+  await vi.waitFor(() =>
+    expect(delivered).toHaveBeenCalledWith("1", Buffer.alloc(960, 7)),
+  );
+  expect(transcript).toHaveBeenCalledWith("fixture", "pilot", true);
+  if (evidence !== "unknown")
+    expect(
+      session.recordIntegrationCheckpoint("runtime-1", "1", {
+        itemId: "item",
+        contentIndex: 0,
+        playedSamples: 240,
+      }),
+    ).toBe(true);
+
+  expect(session.press({ channel: null }, "interruption")).toBe(true);
+  session.appendAudio(Buffer.alloc(4800, 2));
+  expect(session.release()).toBe(false);
+  expect(events(0, "input_audio_buffer.commit")).toHaveLength(1);
+  if (evidence !== "unknown") {
+    await vi.waitFor(() =>
+      expect(events(0, "response.cancel")).toHaveLength(1),
+    );
+    f.send({
+      type: "response.done",
+      response: {
+        id: "r1",
+        status: "cancelled",
+        output: [terminalAudioItem()],
+      },
+    });
+    const truncate = {
+      type: "conversation.item.truncate",
+      item_id: "item",
+      content_index: 0,
+      audio_end_ms: 10,
+    };
+    await vi.waitFor(() =>
+      expect(events(0, truncate.type)).toEqual([truncate]),
+    );
+    if (evidence !== "missing")
+      f.send({
+        ...truncate,
+        type: "conversation.item.truncated",
+        audio_end_ms: evidence === "matched" ? 10 : 0,
+      });
+  }
+  if (evidence === "matched") {
+    await vi.waitFor(() =>
+      expect(events(0, "input_audio_buffer.commit")).toHaveLength(2),
+    );
+    expect(events(0, "response.create")).toHaveLength(2);
+    expect(f.sockets).toHaveLength(1);
+    f.send({
+      type: "response.output_audio.delta",
+      response_id: "r1",
+      item_id: "item",
+      content_index: 0,
+      delta: Buffer.alloc(960, 9).toString("base64"),
+    });
+    f.send({ type: "response.created", response: { id: "r2" } });
+    f.send({
+      type: "response.output_audio.delta",
+      response_id: "r2",
+      item_id: "next-item",
+      content_index: 0,
+      delta: Buffer.alloc(960, 8).toString("base64"),
+    });
+    await vi.waitFor(() =>
+      expect(delivered).toHaveBeenLastCalledWith("2", Buffer.alloc(960, 8)),
+    );
+    expect(delivered).toHaveBeenCalledTimes(2);
+    return;
+  }
+  await accepts(1);
+  expect(f.sockets[0].readyState).toBe(WebSocket.CLOSED);
+  expect(events(0, "input_audio_buffer.append")).toHaveLength(1);
+  expect(events(0, "input_audio_buffer.commit")).toHaveLength(1);
+  expect(events(1, "input_audio_buffer.append")).toHaveLength(0);
+  expect(events(1, "input_audio_buffer.commit")).toHaveLength(0);
+  if (evidence === "unknown")
+    expect(events(0, "conversation.item.truncate")).toHaveLength(0);
+  expect(session.press({ channel: null }, "fresh")).toBe(true);
+  session.appendAudio(Buffer.alloc(4800, 3));
+  expect(session.release()).toBe(true);
+  await vi.waitFor(() => expect(events(1, "response.create")).toHaveLength(1));
+  expect(events(1, "input_audio_buffer.commit")).toHaveLength(1);
+  expect(events(1, "input_audio_buffer.append")).toEqual([
+    {
+      type: "input_audio_buffer.append",
+      audio: Buffer.alloc(4800, 3).toString("base64"),
+    },
+  ]);
+});
+
+it.each([
+  "audio first",
+  "terminal first",
+])("reports idle only after Integration output and generation settle (%s)", async (order) => {
+  const credential = vi
+    .spyOn(credentials, "readAccessToken")
+    .mockResolvedValue("fake-access");
+  cleanup.push(async () => {
+    credential.mockRestore();
+  });
+  const f = await fixture();
+  const provider = new OpenAIIntegrationProvider(f.path, f.transport);
+  const done = vi.fn(() => provider.getIsResponding());
+  const audioDone = vi.fn();
+  const generationDone = vi.fn();
+  provider.pcm.onAudioDone(audioDone);
+  provider.pcm.onGenerationDone(generationDone);
+  const session = new ConversationSession(
+    { sendToolRequest: vi.fn() },
+    { done },
+  );
+  cleanup.push(() => session.close());
+  session.enableIntegrationRetirement();
+  session.setIntegrationConnection("runtime-1");
+  const opening = session.replace(provider);
+  await vi.waitFor(() =>
+    expect(f.received[0]).toMatchObject({ type: "session.update" }),
+  );
+  f.send({
+    type: "session.updated",
+    session: (f.received[0] as { session: object }).session,
+  });
+  await opening;
+  expect(session.press({ channel: null }, "input")).toBe(true);
+  session.appendAudio(Buffer.alloc(4800, 1));
+  expect(session.release()).toBe(true);
+  f.send({ type: "response.created", response: { id: "r1" } });
+  f.send({
+    type: "response.output_audio.delta",
+    response_id: "r1",
+    item_id: "item",
+    content_index: 0,
+    delta: Buffer.alloc(960, 7).toString("base64"),
+  });
+  const audio = {
+    type: "response.output_audio.done",
+    response_id: "r1",
+    item_id: "item",
+    content_index: 0,
+  };
+  const terminal = {
+    type: "response.done",
+    response: { id: "r1", status: "completed", output: [terminalAudioItem()] },
+  };
+  if (order === "audio first") {
+    f.send(audio);
+    await vi.waitFor(() => expect(audioDone).toHaveBeenCalledWith("1"));
+    expect(done).not.toHaveBeenCalled();
+    expect(generationDone).not.toHaveBeenCalled();
+    f.send(terminal);
+  } else {
+    f.send(terminal);
+    f.send(audio);
+  }
+  await vi.waitFor(() => expect(done).toHaveBeenCalledOnce());
+  expect(done).toHaveReturnedWith(false);
+  expect(audioDone).toHaveBeenCalledOnce();
+  expect(generationDone).toHaveBeenCalledExactlyOnceWith("1", "completed");
+});
 
 async function startedToolTurn(
   f: Awaited<ReturnType<typeof fixture>>,
@@ -4232,7 +4520,7 @@ describe("OpenAI transport with fixture credentials", () => {
 it("keeps the real credential reader outside the transport fixture suite", async () => {
   expect(vi.isMockFunction(credentials.readAccessToken)).toBe(false);
   const f = await fixture();
-  if (process.platform === "darwin") {
+  if (process.platform === "darwin" || process.platform === "win32") {
     await expect(credentials.readAccessToken(f.path)).resolves.toBe(
       "fake-access",
     );
