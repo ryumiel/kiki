@@ -242,26 +242,24 @@ export function RuntimeSettingsView({
               )}
             </fieldset>
           )}
-          {runtime && (
-            <details className="settings-disclosure">
-              <summary>Other runtime settings</summary>
-              <FieldEditor
-                value={
-                  Object.fromEntries(
-                    Object.entries(draft).filter(
-                      ([key]) => key !== "audio" && key !== "ptt",
-                    ),
-                  ) as unknown as Json
-                }
-                path=""
-                disabled={busy || reloadRequired}
-                onChange={(next) => {
-                  const value = next as unknown as Settings;
-                  onChange({ ...value, audio: draft.audio, ptt: draft.ptt });
-                }}
-              />
-            </details>
-          )}
+          <details hidden={!runtime} className="settings-disclosure">
+            <summary>Other runtime settings</summary>
+            <FieldEditor
+              value={
+                Object.fromEntries(
+                  Object.entries(draft).filter(
+                    ([key]) => key !== "audio" && key !== "ptt",
+                  ),
+                ) as unknown as Json
+              }
+              path=""
+              disabled={busy || reloadRequired}
+              onChange={(next) => {
+                const value = next as unknown as Settings;
+                onChange({ ...value, audio: draft.audio, ptt: draft.ptt });
+              }}
+            />
+          </details>
         </>
       )}
       <div hidden={!runtime}>{temporaryActions}</div>

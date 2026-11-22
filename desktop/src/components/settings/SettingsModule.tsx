@@ -570,30 +570,28 @@ export function ResourceEditor({
           />
         )
       )}
-      {(!section || section === "Push-to-talk") &&
-        resource.resource === "aircraft_bindings" &&
-        "sessionId" in adapter && (
-          <GamepadBinding
-            key={adapter.sessionId}
-            adapter={adapter}
-            aircraft={resource.resource_key}
-            draft={draft}
-            revision={snapshot?.revision}
-            disabled={busy || reloadRequired}
-            accept={({ slot, binding }) => {
-              if (latestDraft.current !== draft) return;
-              setRawButtons((current) => ({
-                ...current,
-                [slot]: String(binding.button_code),
-              }));
-              setDraft((current) =>
-                current === draft && current?.kind === "aircraft_bindings"
-                  ? { ...current, value: { ...current.value, [slot]: binding } }
-                  : current,
-              );
-            }}
-          />
-        )}
+      {resource.resource === "aircraft_bindings" && "sessionId" in adapter && (
+        <GamepadBinding
+          key={adapter.sessionId}
+          adapter={adapter}
+          aircraft={resource.resource_key}
+          draft={draft}
+          revision={snapshot?.revision}
+          disabled={busy || reloadRequired}
+          accept={({ slot, binding }) => {
+            if (latestDraft.current !== draft) return;
+            setRawButtons((current) => ({
+              ...current,
+              [slot]: String(binding.button_code),
+            }));
+            setDraft((current) =>
+              current === draft && current?.kind === "aircraft_bindings"
+                ? { ...current, value: { ...current.value, [slot]: binding } }
+                : current,
+            );
+          }}
+        />
+      )}
       {section && (
         <p role="status">
           {pendingLabels.length
