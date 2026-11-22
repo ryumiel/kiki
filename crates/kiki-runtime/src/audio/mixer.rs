@@ -1839,6 +1839,34 @@ mod tests {
         assert_eq!(drops[2], (2, thread::current().id()));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn native_stream_error_revokes_idle_route() {
+        use std::sync::Mutex;
+        type ErrorCallback = Box<dyn FnMut(cpal::StreamError) + Send>;
+        let callback: Arc<Mutex<Option<ErrorCallback>>> = Arc::new(Mutex::new(None));
+        let captured = callback.clone();
+        let released = Arc::new(AtomicBool::new(false));
+        let mut cleanup_failed = false;
+        let (mut mixer, writer) = AudioMixer::acquire_mixer(
+            24_000,
+            1,
+            None,
+            &mut cleanup_failed,
+            |_, error| {
+                *captured.lock().unwrap() = Some(error);
+                Ok(TestStream(released.clone()))
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        let route = writer.owner_table();
+        assert!(route.route_healthy());
+        callback.lock().unwrap().as_mut().unwrap()(cpal::StreamError::DeviceNotAvailable);
+        assert!(!route.route_healthy());
+        assert!(mixer.stop_confirmed());
+    }
+
     #[test]
     fn mixer_health_getter_drains_native_faults() {
         let (mut mixer, _writer) = AudioMixer::new_test(24_000);

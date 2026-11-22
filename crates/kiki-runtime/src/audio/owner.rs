@@ -267,8 +267,20 @@ impl OwnerTable {
     }
 
     fn transition(&self, owner: Owner, from: u64, to: u64, callback: bool) -> bool {
+        self.transition_injected(owner, from, to, callback, || {})
+    }
+
+    fn transition_injected(
+        &self,
+        owner: Owner,
+        from: u64,
+        to: u64,
+        callback: bool,
+        inject: impl FnOnce(),
+    ) -> bool {
         let atomic = &self.words[owner.slot];
         let mut word = atomic.load(Ordering::SeqCst);
+        inject();
         // The callback never spins. Other transitions execute off the audio
         // thread and must not lose an abort to a racing publication.
         let mut attempts = 0;
@@ -294,6 +306,20 @@ impl OwnerTable {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seal_and_drain_retry_after_racing_publication() {
+        let table = OwnerTable::new();
+        let owner = Owner { slot: 0, epoch: 1 };
+        table.assign(owner);
+        assert!(table.transition_injected(owner, OPEN, SEALED, false, || {
+            assert!(table.publish_checkpoint(owner, 12));
+        }));
+        assert!(table.transition_injected(owner, SEALED, DRAINED, true, || {
+            assert!(table.publish_checkpoint(owner, 13));
+        }));
+        assert_eq!(table.terminal_checkpoint(owner), Some(13));
+    }
 
     #[test]
     fn idle_route_stall_is_sticky() {

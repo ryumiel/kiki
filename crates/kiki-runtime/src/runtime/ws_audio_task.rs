@@ -1306,13 +1306,14 @@ mod tests {
         struct Sink {
             finished: AtomicBool,
             released: AtomicBool,
+            healthy: AtomicBool,
         }
         impl AudioPlaybackSink for Sink {
             fn route(&self) -> Option<AudioRoute> {
                 Some(AudioRoute {
                     id: 1,
-                    healthy: true,
-                    trusted: true,
+                    healthy: self.healthy.load(Ordering::SeqCst),
+                    trusted: self.healthy.load(Ordering::SeqCst),
                 })
             }
             fn begin(&self) -> Result<u64, crate::error::PlaybackError> {
@@ -1358,6 +1359,7 @@ mod tests {
         let sink = Arc::new(Sink {
             finished: AtomicBool::new(false),
             released: AtomicBool::new(false),
+            healthy: AtomicBool::new(true),
         });
         runtime.set_audio_playback(Some(sink.clone()));
         let runtime = Arc::new(RwLock::new(runtime));
@@ -1402,7 +1404,14 @@ mod tests {
         })
         .await
         .unwrap();
-        client.close(None).await.unwrap();
+        sink.healthy.store(false, Ordering::SeqCst);
+        let closed = tokio::time::timeout(Duration::from_secs(2), client.next())
+            .await
+            .unwrap();
+        assert!(matches!(
+            closed,
+            None | Some(Err(_)) | Some(Ok(Message::Close(_)))
+        ));
         server.await.unwrap();
     }
 
