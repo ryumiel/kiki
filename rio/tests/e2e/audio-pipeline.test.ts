@@ -1,10 +1,11 @@
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { WebSocketServer } from "ws";
 import type { ConversationSession } from "../../src/conversation/session";
+import type { OwnedAudioEvent } from "../../src/coordinator/owned-audio";
 import {
   encodeBinaryAudioFrame,
   MSG_TYPE_AUDIO_CAPTURE,
@@ -61,6 +62,10 @@ const fixture = vi.hoisted(() => ({
   statuses: [] as string[],
   outputFrames: [] as Buffer[],
   outputFinals: 0,
+  runtimeId: "runtime-1" as string | null,
+  outputToken: null as string | null,
+  ownedEvent: (_event: OwnedAudioEvent) => {},
+  transcripts: [] as string[],
 }));
 
 vi.mock("ws", async (importOriginal) => {
@@ -122,13 +127,24 @@ vi.mock("../../src/coordinator/coordinator", () => ({
     sendRioStatus(status: string) {
       fixture.statuses.push(status);
     }
-    sendTranscript = vi.fn();
+    sendTranscript(text: string) {
+      fixture.transcripts.push(text);
+    }
+    get audioConnectionId() {
+      return fixture.runtimeId;
+    }
+    onOwnedAudioEvent(callback: (event: OwnedAudioEvent) => void) {
+      fixture.ownedEvent = callback;
+    }
     onConnectionChanged = vi.fn();
     onFatalLatch = vi.fn();
     getCapabilityHints = () => ({ stale: true, entries: [] });
     connectToCore = vi.fn(async () => {});
     disconnect = vi.fn();
-    beginAudio = vi.fn(() => true);
+    beginAudio = vi.fn((token: string) => {
+      fixture.outputToken = token;
+      return true;
+    });
     appendAudio = vi.fn((_token: string, bytes: Buffer) =>
       fixture.outputFrames.push(Buffer.from(bytes)),
     );
@@ -178,6 +194,9 @@ beforeEach(async () => {
   fixture.statuses.length = 0;
   fixture.outputFrames.length = 0;
   fixture.outputFinals = 0;
+  fixture.runtimeId = "runtime-1";
+  fixture.outputToken = null;
+  fixture.transcripts.length = 0;
 });
 
 afterEach(async () => {
@@ -291,10 +310,10 @@ function processingBarrier(
   });
 }
 
-function pttStart(): string {
+function pttStart(sessionId = 42): string {
   return JSON.stringify({
     type: "ptt_start",
-    session_id: 42,
+    session_id: sessionId,
     ptt_start_ms: Date.now(),
     ptt_channel: {
       channel: "TX4",
@@ -345,6 +364,13 @@ function completeResponse(provider: ControlledProviderSocket): void {
       }),
     ),
   );
+  if (fixture.runtimeId && fixture.outputToken)
+    fixture.ownedEvent({
+      type: "terminal",
+      connectionId: fixture.runtimeId,
+      token: fixture.outputToken,
+      outcome: "drained",
+    });
 }
 
 test("actual authenticated audio ingress composes session and provider wire events", async () => {
@@ -507,3 +533,140 @@ test.each([
   expect(Buffer.concat(fixture.outputFrames)).toEqual(pcm);
   expect(fixture.outputFinals).toBe(1);
 });
+
+test.each([
+  "release first",
+  "acknowledgement first",
+  "loss before terminal",
+  "unknown playback",
+] as const)("actual SystemAgent ingress retires a playing Grok reply with %s", async (order) => {
+  const { url, provider } = await loadActualEntrypoint();
+  provider.open();
+  await vi.waitFor(() =>
+    expect(fixture.transcripts).toContain("Voice connection restored."),
+  );
+  const session = fixture.conversation;
+  if (!session) throw new Error("Missing conversation fixture");
+  const receive = (event: object) =>
+    provider.emit("message", Buffer.from(JSON.stringify(event)));
+  const first = await openClient(url);
+  await send(first, pttStart(1));
+  await send(first, frame(Buffer.from([1, 2]), true));
+  await vi.waitFor(() =>
+    expect(eventsOf("response.create", provider)).toHaveLength(1),
+  );
+  receive({ type: "response.created", response: { id: "reply-1" } });
+  receive({
+    type: "response.output_audio.delta",
+    response_id: "reply-1",
+    item_id: "audio-1",
+    content_index: 0,
+    delta: Buffer.alloc(28_800).toString("base64"),
+  });
+  expect(fixture.outputFrames.length).toBeGreaterThan(0);
+  const connectionId = fixture.runtimeId;
+  const token = fixture.outputToken;
+  if (!connectionId || !token) throw new Error("Missing admitted output");
+  if (order !== "unknown playback")
+    expect(
+      session.recordIntegrationCheckpoint(connectionId, token, {
+        itemId: "audio-1",
+        contentIndex: 0,
+        playedSamples: 2880,
+      }),
+    ).toBe(true);
+
+  const second = await openClient(url);
+  await send(second, pttStart(2));
+  await send(second, frame(Buffer.from([3, 4]), false));
+  await processingBarrier(second, "interrupting press");
+  expect(eventsOf("response.cancel", provider)).toEqual([
+    { type: "response.cancel", response_id: "reply-1" },
+  ]);
+  expect(eventsOf("input_audio_buffer.append", provider)).toHaveLength(1);
+  const release = async () => {
+    await send(second, frame(Buffer.from([5, 6]), true));
+    const closed = once(second, "close");
+    second.close();
+    await closed;
+  };
+  const ack = {
+    type: "conversation.item.truncated",
+    item_id: "audio-1",
+    content_index: 0,
+    audio_end_ms: 120,
+  };
+  if (order === "loss before terminal") {
+    fixture.runtimeId = null;
+    fixture.ownedEvent({ type: "lost", connectionId });
+  }
+  receive({
+    type: "response.done",
+    response: { id: "reply-1", status: "cancelled" },
+  });
+
+  if (order === "loss before terminal" || order === "unknown playback") {
+    await release();
+    expect(eventsOf("conversation.item.truncate", provider)).toHaveLength(0);
+    expect(eventsOf("input_audio_buffer.commit", provider)).toHaveLength(1);
+    await vi.waitFor(() => expect(fixture.providerSocket).not.toBe(provider), {
+      timeout: 6_000,
+    });
+    const replacement = fixture.providerSocket;
+    if (!replacement) throw new Error("Missing recovery socket");
+    replacement.open();
+    await vi.waitFor(() =>
+      expect(
+        fixture.transcripts.filter(
+          (text) => text === "Voice connection restored.",
+        ),
+      ).toHaveLength(2),
+    );
+    expect(fixture.transcripts).toContain(
+      "Voice conversation reset. Previous conversation context was lost.",
+    );
+    if (order === "loss before terminal") {
+      fixture.runtimeId = "runtime-2";
+      fixture.ownedEvent({ type: "ready", connectionId: fixture.runtimeId });
+    }
+    receive(ack);
+    expect(eventsOf("input_audio_buffer.commit", replacement)).toHaveLength(0);
+    const fresh = await openClient(url);
+    await send(fresh, pttStart(3));
+    await send(fresh, frame(Buffer.from([7, 8]), true));
+    await vi.waitFor(() =>
+      expect(eventsOf("input_audio_buffer.commit", replacement)).toHaveLength(
+        1,
+      ),
+    );
+    expect(
+      eventsOf("input_audio_buffer.append", replacement).map(
+        (event) => event.audio,
+      ),
+    ).toEqual(["Bwg="]);
+    return;
+  }
+
+  expect(eventsOf("conversation.item.truncate", provider)).toEqual([
+    { ...ack, type: "conversation.item.truncate" },
+  ]);
+  if (order === "release first") await release();
+  receive({ ...ack, item_id: "wrong" });
+  await Promise.resolve();
+  expect(eventsOf("input_audio_buffer.commit", provider)).toHaveLength(1);
+  receive(ack);
+  if (order === "acknowledgement first") {
+    await Promise.resolve();
+    expect(eventsOf("input_audio_buffer.commit", provider)).toHaveLength(1);
+    await release();
+  }
+  await vi.waitFor(() =>
+    expect(eventsOf("input_audio_buffer.commit", provider)).toHaveLength(2),
+  );
+  expect(fixture.providerSocket).toBe(provider);
+  expect(
+    eventsOf("input_audio_buffer.append", provider)
+      .slice(1)
+      .map((event) => event.audio),
+  ).toEqual(["AwQ=", "BQY="]);
+}, 12_000);
