@@ -181,6 +181,51 @@ const run = () => {
   if (!audioSchema(ready) || audioSchema({ ...ready, extra: true })) {
     throw new Error("Audio output schema examples failed");
   }
+  const terminal = {
+    ...ready,
+    type: "audio_terminal",
+    output_seq: 3,
+    source_samples: 24000,
+  };
+  for (const result of [
+    { outcome: "aborted", reason: "interrupted" },
+    { outcome: "drained", reason: "completed" },
+  ]) {
+    const envelope = { ...terminal, ...result };
+    if (!audioSchema(envelope)) {
+      throw new Error(`Invalid ${result.outcome} terminal without checkpoint`);
+    }
+    for (const [checkpoint, expectedValid] of [
+      [0, true],
+      [12000, true],
+      [24000, true],
+      [-1, false],
+      [0.5, false],
+      [Number.MAX_SAFE_INTEGER + 1, false],
+      [null, false],
+      ["12000", false],
+    ]) {
+      const valid = audioSchema({
+        ...envelope,
+        playback_checkpoint_source_samples: checkpoint,
+      });
+      if (valid !== expectedValid) {
+        throw new Error(
+          `Unexpected schema validity for ${result.outcome} checkpoint ${JSON.stringify(checkpoint)} (expected ${expectedValid})`,
+        );
+      }
+    }
+  }
+  const receipt = {
+    ...terminal,
+    type: "audio_final_received",
+  };
+  if (
+    !audioSchema(receipt) ||
+    audioSchema({ ...receipt, playback_checkpoint_source_samples: 0 })
+  ) {
+    throw new Error("Playback checkpoint must be terminal-only");
+  }
   validateNativeClientContract();
   validateIntegrationAdminContract();
   validateFrontendActivationContract();
