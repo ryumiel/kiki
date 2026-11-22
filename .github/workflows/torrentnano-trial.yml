@@ -16,11 +16,11 @@ jobs:
           if ($env:RUNNER_NAME -ne 'TORRENTNANO' -or [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne 'S-1-5-20') { throw 'Unexpected runner' }
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          path: candidate-status-src
+          path: focused-status-driver
           persist-credentials: false
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
         with:
           arch: x64
-      - name: Build and exercise candidate
+      - name: Exercise failed cleanup scenario in isolation
         shell: pwsh
-        run: ./candidate-status-src/.github/workflows/validate-status.ps1
+        run: ./focused-status-driver/.github/workflows/validate-status.ps1
