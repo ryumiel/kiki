@@ -513,6 +513,7 @@ it.each([
   const provider = Object.assign(new DeterministicProvider(false), {
     integrationRetirement: {
       enable: vi.fn(),
+      isCurrent: vi.fn(() => true),
       retire: vi.fn(async () => false),
     },
   });
@@ -996,7 +997,11 @@ it("deduplicates the same input interruption without interrupting a successor", 
 
 it("recovers an older owned output's unexpected abort after a newer output starts", async () => {
   const provider = Object.assign(new DeterministicProvider(false), {
-    integrationRetirement: { enable: vi.fn(), retire: vi.fn(async () => true) },
+    integrationRetirement: {
+      enable: vi.fn(),
+      retire: vi.fn(async () => true),
+      isCurrent: vi.fn(() => true),
+    },
   });
   const abort = vi.spyOn(provider, "abortInput");
   vi.spyOn(provider, "submitTurn");
@@ -1039,7 +1044,11 @@ it("recovers an older owned output's unexpected abort after a newer output start
 it("uses unknown playback for multiple outstanding outputs", async () => {
   const retire = vi.fn(async () => false);
   const provider = Object.assign(new DeterministicProvider(false), {
-    integrationRetirement: { enable: vi.fn(), retire },
+    integrationRetirement: {
+      enable: vi.fn(),
+      retire,
+      isCurrent: vi.fn(() => true),
+    },
   });
   const session = new ConversationSession({ sendToolRequest: vi.fn() });
   sessions.push(session);
@@ -1080,7 +1089,11 @@ it("retains a reentrant terminal checkpoint until retirement consumes it", async
       (await evidence) === 2880,
   );
   const provider = Object.assign(new DeterministicProvider(false), {
-    integrationRetirement: { enable: vi.fn(), retire },
+    integrationRetirement: {
+      enable: vi.fn(),
+      retire,
+      isCurrent: vi.fn(() => true),
+    },
     pcm: {
       append: vi.fn(),
       onRequest: vi.fn(),
@@ -1127,7 +1140,11 @@ it("discards buffered input when the output is replaced during retirement", asyn
       }),
   );
   const provider = Object.assign(new DeterministicProvider(false), {
-    integrationRetirement: { enable: vi.fn(), retire },
+    integrationRetirement: {
+      enable: vi.fn(),
+      retire,
+      isCurrent: vi.fn(() => true),
+    },
     pcm: {
       append: vi.fn(),
       onRequest: vi.fn(),
@@ -1169,7 +1186,11 @@ it("uses the current drained checkpoint on a later press", async () => {
       (await evidence) === 2880,
   );
   const provider = Object.assign(new DeterministicProvider(false), {
-    integrationRetirement: { enable: vi.fn(), retire },
+    integrationRetirement: {
+      enable: vi.fn(),
+      retire,
+      isCurrent: vi.fn(() => true),
+    },
     pcm: {
       append: vi.fn(),
       onRequest: vi.fn(),
@@ -1213,7 +1234,11 @@ it.each([
       }),
   );
   const provider = Object.assign(new DeterministicProvider(false), {
-    integrationRetirement: { enable: vi.fn(), retire },
+    integrationRetirement: {
+      enable: vi.fn(),
+      retire,
+      isCurrent: vi.fn(() => true),
+    },
     pcm: {
       append: vi.fn(),
       onRequest: vi.fn(),
@@ -1259,7 +1284,11 @@ it("route loss defeats a late retirement acknowledgement before release", async 
       }),
   );
   const provider = Object.assign(new DeterministicProvider(false), {
-    integrationRetirement: { enable: vi.fn(), retire },
+    integrationRetirement: {
+      enable: vi.fn(),
+      retire,
+      isCurrent: vi.fn(() => true),
+    },
     pcm: {
       append: vi.fn(),
       onRequest: vi.fn(),
@@ -1299,6 +1328,7 @@ it("recovers when provider retirement throws synchronously", async () => {
   const provider = Object.assign(new DeterministicProvider(false), {
     integrationRetirement: {
       enable: vi.fn(),
+      isCurrent: vi.fn(() => true),
       retire: vi.fn(() => {
         throw new Error("failure");
       }),
@@ -1319,7 +1349,11 @@ it("recovers when provider retirement throws synchronously", async () => {
 it("does not start provider retirement after reentrant route loss during the fence", async () => {
   const retire = vi.fn(async () => false);
   const provider = Object.assign(new DeterministicProvider(false), {
-    integrationRetirement: { enable: vi.fn(), retire },
+    integrationRetirement: {
+      enable: vi.fn(),
+      retire,
+      isCurrent: vi.fn(() => true),
+    },
   });
   let session: ConversationSession;
   session = new ConversationSession(

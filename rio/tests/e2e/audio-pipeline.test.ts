@@ -541,6 +541,10 @@ test.each([
   "loss before terminal",
   "unknown playback",
   "overlapping playback",
+  "conversation replacement immediately after ack",
+  "conversation replacement after continuation",
+  "response replacement immediately after ack",
+  "response replacement after continuation",
 ] as const)("actual SystemAgent ingress retires a playing Grok reply with %s", async (order) => {
   const { url, provider } = await loadActualEntrypoint();
   provider.open();
@@ -666,6 +670,51 @@ test.each([
   await Promise.resolve();
   expect(eventsOf("input_audio_buffer.commit", provider)).toHaveLength(1);
   receive(ack);
+  if (order.includes("replacement")) {
+    if (order.endsWith("after continuation"))
+      await processingBarrier(second, "retirement continuation");
+    receive({
+      type: order.startsWith("conversation")
+        ? "conversation.item.added"
+        : "response.output_item.added",
+      response_id: "reply-1",
+      item: { id: "audio-2", type: "message", role: "assistant" },
+    });
+    await release();
+    expect(eventsOf("input_audio_buffer.append", provider)).toHaveLength(1);
+    expect(eventsOf("input_audio_buffer.commit", provider)).toHaveLength(1);
+    await vi.waitFor(() => expect(fixture.providerSocket).not.toBe(provider), {
+      timeout: 6000,
+    });
+    const replacement = fixture.providerSocket;
+    if (!replacement) throw new Error("Missing recovery socket");
+    replacement.open();
+    await vi.waitFor(() =>
+      expect(
+        fixture.transcripts.filter(
+          (text) => text === "Voice connection restored.",
+        ),
+      ).toHaveLength(2),
+    );
+    expect(fixture.transcripts).toContain(
+      "Voice conversation reset. Previous conversation context was lost.",
+    );
+    expect(eventsOf("input_audio_buffer.commit", replacement)).toHaveLength(0);
+    const fresh = await openClient(url);
+    await send(fresh, pttStart(3));
+    await send(fresh, frame(Buffer.from([7, 8]), true));
+    await vi.waitFor(() =>
+      expect(eventsOf("input_audio_buffer.commit", replacement)).toHaveLength(
+        1,
+      ),
+    );
+    expect(
+      eventsOf("input_audio_buffer.append", replacement).map(
+        (event) => event.audio,
+      ),
+    ).toEqual(["Bwg="]);
+    return;
+  }
   if (order === "acknowledgement first") {
     await Promise.resolve();
     expect(eventsOf("input_audio_buffer.commit", provider)).toHaveLength(1);

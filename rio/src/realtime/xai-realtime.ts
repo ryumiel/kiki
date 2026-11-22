@@ -138,6 +138,10 @@ export class XaiRealtimeClient {
   private integrationEnabled = false;
   private integrationResponse: IntegrationResponse | null = null;
   private integrationRetirement: IntegrationRetirement | null = null;
+  private confirmedIntegrationRetirement: {
+    response: IntegrationResponse;
+    checkpoint: PlaybackCheckpoint;
+  } | null = null;
   private inputItemId: string | null = null;
   private waitingInputCommit = false;
   private readonly inputItemIds = new Set<string>();
@@ -1179,6 +1183,7 @@ export class XaiRealtimeClient {
       this.integrationRetirement
     )
       return Promise.resolve(false);
+    this.confirmedIntegrationRetirement = null;
     if (token === null) checkpoint = null;
     const evidenceAllowed = this.toolsPending === 0;
     this.inputItemId = null;
@@ -1274,12 +1279,33 @@ export class XaiRealtimeClient {
     const retirement = this.integrationRetirement;
     if (!retirement) return;
     this.integrationRetirement = null;
+    this.confirmedIntegrationRetirement =
+      confirmed && retirement.checkpoint
+        ? {
+            response: retirement.response,
+            checkpoint: { ...retirement.checkpoint },
+          }
+        : null;
     clearTimeout(retirement.timer);
     retirement.resolve(confirmed);
   }
 
+  isIntegrationRetirementCurrent(token: string): boolean {
+    const proof = this.confirmedIntegrationRetirement;
+    return (
+      !!proof &&
+      this.state === "connected" &&
+      this.integrationResponse === proof.response &&
+      proof.response.token === token &&
+      !proof.response.ambiguousAudio &&
+      proof.response.currentAssistantItem === proof.checkpoint.itemId &&
+      playbackEndMs(proof.response.segment, proof.checkpoint) !== null
+    );
+  }
+
   private clearIntegrationResponse(): void {
     this.finishIntegrationRetirement(false);
+    this.confirmedIntegrationRetirement = null;
     this.integrationResponse = null;
     this.inputItemId = null;
     this.waitingInputCommit = false;
@@ -1305,6 +1331,7 @@ export class XaiRealtimeClient {
     }
     this.requestToken = String(++nextRequestToken);
     if (this.integrationEnabled) {
+      this.confirmedIntegrationRetirement = null;
       this.integrationResponse = {
         token: this.requestToken,
         id: null,

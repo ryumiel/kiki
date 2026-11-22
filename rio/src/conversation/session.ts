@@ -64,6 +64,7 @@ type IntegrationInput = {
   bytes: number;
   released: boolean;
   ready: boolean;
+  retirementToken: string | null;
 };
 type OutcomeRecord = {
   trace_id: string;
@@ -1980,6 +1981,7 @@ export class ConversationSession {
       bytes: 0,
       released: false,
       ready: !requiresRetirement,
+      retirementToken: requiresRetirement ? (output?.token ?? null) : null,
     };
     this.integrationInput = input;
     this.pressInterruptionKey = interruptionKey;
@@ -2034,9 +2036,26 @@ export class ConversationSession {
     )
       return false;
     try {
+      const verifyRetirement = () => {
+        if (
+          this.integrationConnection !== input.connectionId ||
+          this.provider !== input.provider ||
+          input.provider.getStatus().state !== "connected" ||
+          (input.chunks &&
+            (!input.retirementToken ||
+              !input.provider.integrationRetirement?.isCurrent(
+                input.retirementToken,
+              )))
+        )
+          throw new Error("Retirement evidence is no longer current");
+      };
+      verifyRetirement();
       input.provider.updateContext(this.captureContext());
-      for (const pcm of input.chunks ?? [])
+      for (const pcm of input.chunks ?? []) {
+        verifyRetirement();
         input.provider.pcm?.append(pcm.toString("base64"));
+      }
+      verifyRetirement();
       input.provider.submitTurn();
       return true;
     } catch {

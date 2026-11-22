@@ -139,6 +139,7 @@ export interface ConversationProvider {
   readonly integrationRetirement?: {
     enable(): void;
     retire(token: string | null, playback: PlaybackEvidence): Promise<boolean>;
+    isCurrent(token: string): boolean;
   };
   readonly native?: NativeConversationProvider;
   readonly id: string;

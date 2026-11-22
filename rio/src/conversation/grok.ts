@@ -26,6 +26,8 @@ export class GrokProvider implements ConversationProvider {
     enable: () => this.client.enableIntegrationRetirement(),
     retire: (token: string | null, playback: PlaybackEvidence) =>
       this.client.retireIntegrationResponse(token, playback),
+    isCurrent: (token: string) =>
+      this.client.isIntegrationRetirementCurrent(token),
   };
   private health: (ready: boolean) => void = () => {};
   constructor(private readonly client: XaiRealtimeClient) {
