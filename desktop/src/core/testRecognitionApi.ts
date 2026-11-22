@@ -12,6 +12,7 @@ export type RecipientClass =
   | "Tanker";
 
 export interface IntentEntry {
+  routing_category?: string | null;
   id: string;
   description: string;
   phrases: string[];
