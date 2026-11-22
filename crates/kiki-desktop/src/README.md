@@ -22,6 +22,11 @@ binary harness; the iOS library-test target supplies separate unsigned compile/l
 evidence. Existing offline peer journeys do not substitute for packaged app
 startup/cleanup proof, and neither route establishes physical audio behavior.
 
+Ordinary Cargo tests run the shared desktop assertions in the `kiki-desktop`
+binary harness. On Windows, the `binary_roles` integration test launches all
+three production executables and checks how each role rejects conflicting
+command-line actions.
+
 ## Embedded frontend assets
 
 `build.rs` generates the Tauri context once per package build; desktop role
