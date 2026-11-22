@@ -7,6 +7,8 @@ import type { SettingsChoices } from "../../contracts/SettingsChoices";
 import { CommandError } from "../../core/invoke";
 import type { SettingsHostAdapter } from "../../core/settingsHost";
 
+import { useSettingsNavigation } from "./SettingsNavigation";
+
 const slots: PttTxSlot[] = ["TX1", "TX2", "TX3", "TX4"];
 const limits = profile.limits;
 
@@ -182,6 +184,15 @@ export function GamepadBinding({
       if (active.current) active.current.cancelled = true;
     };
   }, [refresh]);
+
+  const section = useSettingsNavigation()?.section;
+  useEffect(() => {
+    if (section && section !== "Push-to-talk") {
+      // Keep polling by acquisition ID until a lost admission can be released.
+      if (active.current) active.current.cancelled = true;
+      setCandidate(null);
+    }
+  }, [section]);
 
   function matches(attempt: Attempt) {
     const latest = current.current;
@@ -428,7 +439,7 @@ export function GamepadBinding({
           <p>
             {visibleCandidate.attempt.controllerLabel},{" "}
             {visibleCandidate.value.binding.display_name} for{" "}
-            {visibleCandidate.value.slot}
+            {visibleCandidate.attempt.aircraft} {visibleCandidate.value.slot}
           </p>
           <button
             type="button"
@@ -438,7 +449,7 @@ export function GamepadBinding({
               accept(visibleCandidate.value);
               setCandidate(null);
               setMessage(
-                "Binding added to the draft. Save aircraft bindings to apply it.",
+                `Added ${visibleCandidate.attempt.controllerLabel}, ${visibleCandidate.value.binding.display_name} to the ${visibleCandidate.attempt.aircraft} ${visibleCandidate.value.slot} draft.`,
               );
             }}
           >
