@@ -714,13 +714,12 @@ Show, Hide or explicit Quit.
 
 ### Windows shutdown incomplete or failed
 
-Integration reveals its window with **Shutdown incomplete** when the bounded
-cleanup observation expires. Cleanup still owns its resources and continues in
-the background. Wait for confirmed retirement; repeated Quit does not start
-another cleanup worker. A closed settings view or silent audio is not a cleanup
-receipt.
+If Integration is still running after Quit, check its shutdown status.
+While cleanup is in progress, the same worker keeps its resources and continues
+in the background. Wait for confirmed retirement. Choosing Quit again leaves
+that worker in charge. A closed settings view or silent audio is not a cleanup receipt.
 
-If the title changes to **Shutdown failed**, retain the running instance and
+If Integration reports a shutdown failure, retain the running instance and
 collect its logs before recovery. Restore unavailable hardware or services and
 inspect the reported failure; another Quit does not reset failed Integration
 cleanup or release its ownership. Do not launch a competing runtime or remove

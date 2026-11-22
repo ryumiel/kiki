@@ -248,13 +248,13 @@ runtime and retires the resources already acquired. The configuration owner
 remains available for repair after supported endpoint admission. **Restart
 runtime** in Integration Settings requests a fresh runtime after confirmed
 flight retirement. Application Quit permanently closes restart admission. Unsafe storage or endpoint ownership aborts before
-dependent startup. Shutdown failure remains visible.
+dependent startup. Shutdown failures remain available to the user.
 
-Incomplete Windows shutdown reveals the existing window and keeps cleanup
-ownership. A bounded observation timeout does not imply release: pending cleanup
-continues and exits only after confirmation. Repeated Quit does not create
-another Integration cleanup worker. Terminal cleanup failure remains visible
-and retains ownership rather than reporting successful exit.
+If Windows Integration cleanup outlasts the Quit timeout, its status remains
+available to the user while the existing worker continues cleanup. Integration
+retains its resources until retirement is confirmed. Repeated Quit requests
+leave that worker in charge. If cleanup fails, Integration reports the failure
+and retains ownership.
 
 ### APP-05 — Temporary settings actions
 
