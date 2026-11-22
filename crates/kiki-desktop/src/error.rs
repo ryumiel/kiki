@@ -210,6 +210,8 @@ fn process_error_code(error: &kiki_runtime::ProcessError) -> DesktopErrorCode {
         ProcessError::ProcessJobObject(_) => DesktopErrorCode::ProcessJobObject,
         ProcessError::ProcessLockPoisoned(_) => DesktopErrorCode::ProcessLockPoisoned,
         ProcessError::RioAlreadyRunning => DesktopErrorCode::RioAlreadyRunning,
+        ProcessError::RioPreferencesUnavailable => DesktopErrorCode::SettingsIo,
+        ProcessError::RioOpenAiAuthPathNotAbsolute => DesktopErrorCode::SettingsValueParse,
         ProcessError::ProcessSpawn { .. } => DesktopErrorCode::ProcessSpawn,
         ProcessError::ProcessKill { .. } => DesktopErrorCode::ProcessKill,
         ProcessError::ProcessWait { .. } => DesktopErrorCode::ProcessWait,

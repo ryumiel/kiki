@@ -1,5 +1,5 @@
 use crate::error::{DesktopCommandError, DesktopErrorCode};
-use crate::supervisor::ProcessStatus;
+use crate::supervisor::{ProcessStatus, RioPreferences};
 use crate::RuntimeState;
 use parking_lot::Mutex;
 #[cfg(target_os = "macos")]
@@ -148,7 +148,13 @@ pub fn stop_core(app: AppHandle) -> Result<(), DesktopCommandError> {
 
 #[tauri::command]
 pub fn start_rio(state: RuntimeState) -> Result<(), DesktopCommandError> {
-    Ok(state.process_manager.start_rio()?)
+    if cfg!(windows) {
+        Ok(state
+            .process_manager
+            .start_integration_rio(&state.configuration_owner)?)
+    } else {
+        Ok(state.process_manager.start_rio()?)
+    }
 }
 
 #[tauri::command]
@@ -158,7 +164,61 @@ pub fn stop_rio(state: RuntimeState) -> Result<(), DesktopCommandError> {
 
 #[tauri::command]
 pub async fn restart_rio(state: RuntimeState) -> Result<(), DesktopCommandError> {
-    Ok(state.process_manager.restart_rio().await?)
+    if cfg!(windows) {
+        run_rio_operation(move || {
+            state
+                .process_manager
+                .restart_integration_rio(&state.configuration_owner)
+        })
+        .await
+    } else {
+        Ok(state.process_manager.restart_rio().await?)
+    }
+}
+
+#[tauri::command]
+pub fn get_rio_preferences(
+    state: RuntimeState,
+) -> Result<Option<RioPreferences>, DesktopCommandError> {
+    if cfg!(windows) {
+        Ok(Some(
+            state
+                .process_manager
+                .rio_preferences(&state.configuration_owner)?,
+        ))
+    } else {
+        Ok(None)
+    }
+}
+
+#[tauri::command]
+pub async fn apply_rio_preferences(
+    state: RuntimeState,
+    preferences: RioPreferences,
+) -> Result<RioPreferences, DesktopCommandError> {
+    if !cfg!(windows) {
+        return Err(DesktopCommandError::state(
+            DesktopErrorCode::CommandUnavailable,
+            "Rio provider selection is available in Windows Integration",
+        ));
+    }
+    run_rio_operation(move || {
+        state
+            .process_manager
+            .apply_rio_preferences(&state.configuration_owner, preferences)
+    })
+    .await
+}
+
+async fn run_rio_operation<T: Send + 'static>(
+    operation: impl FnOnce() -> Result<T, kiki_runtime::RuntimeError> + Send + 'static,
+) -> Result<T, DesktopCommandError> {
+    Ok(tokio::task::spawn_blocking(operation).await.map_err(|_| {
+        DesktopCommandError::state(
+            DesktopErrorCode::ProcessWait,
+            "Rio process operation did not complete",
+        )
+    })??)
 }
 
 #[tauri::command]

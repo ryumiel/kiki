@@ -24,6 +24,8 @@ macro_rules! roots {
             $action!(kiki_runtime::configuration::ConfigurationCommit);
             $action!(kiki_runtime::configuration::ConfigurationProjection);
             $action!(kiki_runtime::configuration::CredentialStatus);
+            $action!(kiki_runtime::supervisor::RioPreferences);
+            $action!(kiki_runtime::supervisor::RioVoiceStatus);
             $action!(kiki_runtime::application::settings_session::SettingsSession);
             $action!(kiki_runtime::application::settings_session::SettingsAction);
             $action!(kiki_runtime::application::settings_session::SettingsOutcome);

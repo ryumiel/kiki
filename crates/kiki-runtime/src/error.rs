@@ -22,6 +22,12 @@ pub enum ProcessError {
     #[error("rio already running")]
     RioAlreadyRunning,
 
+    #[error("Rio provider preferences are unavailable")]
+    RioPreferencesUnavailable,
+
+    #[error("Enter an absolute path to the OpenAI auth file")]
+    RioOpenAiAuthPathNotAbsolute,
+
     #[error("failed to spawn rio process")]
     ProcessSpawn {
         #[source]

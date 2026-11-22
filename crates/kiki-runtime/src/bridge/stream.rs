@@ -74,6 +74,7 @@ pub struct BridgeClient {
     ws_audio_tx: Arc<StdMutex<Option<mpsc::Sender<AudioChunk>>>>,
     writer_handle: Option<JoinHandle<()>>,
     connect_task: Option<JoinHandle<()>>,
+    managed_launch: Option<String>,
     retiring_writers: Vec<JoinHandle<()>>,
     headless_admission: Option<HeadlessAdmission>,
     #[cfg(feature = "audio-hardware")]
@@ -358,6 +359,11 @@ async fn writer_loop<S>(
 pub(crate) const RIO_AUDIO_WS_URL: &str = "ws://localhost:8080/audio";
 
 impl BridgeClient {
+    #[cfg(test)]
+    pub(crate) fn set_test_connect_url(&mut self, url: String) {
+        self.connect_url = url;
+    }
+
     pub fn new(audio_capture: Arc<dyn AudioSource>, ipc_token: Option<&str>) -> Self {
         Self {
             connect_url: kiki_core::ipc_token::append_token_query(RIO_AUDIO_WS_URL, ipc_token),
@@ -365,6 +371,7 @@ impl BridgeClient {
             ws_audio_tx: Arc::new(StdMutex::new(None)),
             writer_handle: None,
             connect_task: None,
+            managed_launch: None,
             retiring_writers: Vec::new(),
             headless_admission: None,
             #[cfg(feature = "audio-hardware")]
@@ -539,6 +546,21 @@ impl BridgeClient {
                 .writer_handle
                 .as_ref()
                 .is_some_and(|writer_handle| !writer_handle.is_finished())
+    }
+
+    pub(crate) fn capture_ready_for(&self, launch: &str) -> bool {
+        self.managed_launch.as_deref() == Some(launch) && self.is_connected_and_alive()
+    }
+
+    pub(crate) fn select_managed_launch(&mut self, launch: Option<&str>) {
+        if self.managed_launch.as_deref() == launch {
+            return;
+        }
+        if let Some(task) = self.connect_task.take() {
+            self.retire_writer(task);
+        }
+        self.mark_disconnected();
+        self.managed_launch = launch.map(str::to_owned);
     }
 
     pub(crate) fn mark_disconnected(&mut self) {

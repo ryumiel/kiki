@@ -10,6 +10,10 @@ import { buildStateContextPrompt, CoreStateClient } from "./core/state-client";
 import { createLogger } from "./logging";
 import { resolveAppPaths } from "./paths";
 import { startAudioServer } from "./transport/audio-ws";
+import {
+  type ManagedVoiceState,
+  managedVoiceStatus,
+} from "./transport/managed-voice-status";
 import { nativeEndpointPath } from "./transport/native-endpoint";
 import { NativeGateway } from "./transport/native-gateway";
 import { selectServiceComposition } from "./transport/native-source";
@@ -19,6 +23,14 @@ import { loadIpcToken } from "./transport/token";
 const log = createLogger("rio:index");
 const composition = selectServiceComposition();
 const cloudSource = composition.source;
+const reportVoiceStatus =
+  composition.mode === "dcs" && cloudSource === "legacy"
+    ? managedVoiceStatus(
+        process.env.KIKI_RIO_VOICE_LAUNCH,
+        composition.provider,
+      )
+    : null;
+reportVoiceStatus?.("starting");
 const clientEndpoint = selectClientEndpoint(cloudSource);
 const nativePaths = cloudSource === "native_client" ? resolveAppPaths() : null;
 if (nativePaths && clientEndpoint.transport === "unix")
@@ -42,6 +54,25 @@ const radioContext = contextClient ? new RadioContext(contextClient) : null;
 let provider =
   cloudSource === "legacy" ? configuredProvider(composition) : null;
 let gateway: NativeGateway | null = null;
+let audioServer: ReturnType<typeof startAudioServer> | null = null;
+let voiceReady = false;
+let voiceFailure: ManagedVoiceState | null = null;
+
+function providerFailure(message?: string | null): ManagedVoiceState {
+  return composition.provider === "openai" &&
+    message?.startsWith("OpenAI credential unavailable")
+    ? "openai_auth_required"
+    : "provider_unavailable";
+}
+
+function refreshVoiceStatus() {
+  if (!reportVoiceStatus) return;
+  if (voiceFailure) reportVoiceStatus(voiceFailure);
+  else if (!voiceReady) reportVoiceStatus("starting");
+  else if (audioServer?.address() && coordinator?.audioConnectionId)
+    reportVoiceStatus("ready");
+  else reportVoiceStatus("waiting_for_audio");
+}
 const pcmOutput =
   cloudSource === "legacy"
     ? new PcmOutput(
@@ -98,6 +129,12 @@ const conversation = new ConversationSession(
         coordinator?.sendTranscript(text, speaker, final);
     },
     health: (ready, terminalReason) => {
+      const status = provider?.getStatus();
+      voiceReady = ready;
+      if (ready) voiceFailure = null;
+      else if (terminalReason || status?.fatal)
+        voiceFailure = providerFailure(status?.error);
+      refreshVoiceStatus();
       log.info({ provider: provider?.id, ready }, "Provider health");
       if (cloudSource === "native_client") {
         gateway?.refreshStatus(
@@ -106,7 +143,6 @@ const conversation = new ConversationSession(
       } else if (!ready) {
         fallback = false;
         coordinator?.sendRioStatus("idle");
-        const status = provider?.getStatus();
         let message = "Voice connection lost, reconnecting.";
         if (status?.fatal) {
           message =
@@ -190,6 +226,7 @@ if (integrationRetirement) {
     if (event.type === "ready")
       conversation.setIntegrationConnection(coordinator.audioConnectionId);
     else conversation.onOwnedAudioEvent(event);
+    refreshVoiceStatus();
   });
 }
 if (nativePaths)
@@ -219,6 +256,7 @@ coordinator?.onConnectionChanged((ready) => {
     conversation.setIntegrationConnection(
       ready ? (coordinator?.audioConnectionId ?? null) : null,
     );
+  refreshVoiceStatus();
   // A replacement control connection requires a new authoritative baseline.
   stateClient?.disconnect();
   if (ready) stateClient?.connect();
@@ -231,6 +269,9 @@ coordinator?.onConnectionChanged((ready) => {
   gateway?.refreshStatus("core_changed");
 });
 coordinator?.onFatalLatch((reason) => {
+  voiceReady = false;
+  voiceFailure = "provider_unavailable";
+  refreshVoiceStatus();
   log.error({ reason }, "Core requires operator recovery");
   void conversation.close();
 });
@@ -255,7 +296,6 @@ stateClient?.onFrame((frame) => {
   }
 });
 
-let audioServer: ReturnType<typeof startAudioServer> | null = null;
 function startLocalAudioServer() {
   return startAudioServer({
     port: Number(process.env.AUDIO_WS_PORT ?? "8080"),
@@ -342,7 +382,10 @@ void (async () => {
       "Native client listener ready",
     );
   }
-  if (cloudSource === "legacy") audioServer = startLocalAudioServer();
+  if (cloudSource === "legacy") {
+    audioServer = startLocalAudioServer();
+    if (reportVoiceStatus) audioServer.once("listening", refreshVoiceStatus);
+  }
   void coordinator
     ?.connectToCore()
     .catch((error) =>
@@ -352,16 +395,26 @@ void (async () => {
       ),
     );
   if (cloudSource === "legacy" && provider)
-    void conversation
-      .replace(provider)
-      .catch((error) =>
-        log.error(
-          { err: error },
-          "Provider connection failed; no provider fallback",
-        ),
+    void conversation.replace(provider).catch((error) => {
+      voiceReady = false;
+      voiceFailure = providerFailure(
+        error instanceof Error ? error.message : undefined,
       );
-  else if (!provider) log.info("No configured conversation provider");
+      refreshVoiceStatus();
+      log.error(
+        { err: error },
+        "Provider connection failed; no provider fallback",
+      );
+    });
+  else if (!provider) {
+    voiceFailure = "grok_key_required";
+    refreshVoiceStatus();
+    log.info("No configured conversation provider");
+  }
 })().catch((error) => {
+  voiceReady = false;
+  voiceFailure = "provider_unavailable";
+  refreshVoiceStatus();
   log.error({ err: error }, "Rio startup failed");
   void shutdown().finally(() => {
     process.exitCode = 1;

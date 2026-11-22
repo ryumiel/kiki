@@ -1312,6 +1312,8 @@ fn run_product_with_runtime(
                 commands::process::stop_rio,
                 commands::process::restart_rio,
                 commands::process::get_process_status,
+                commands::process::get_rio_preferences,
+                commands::process::apply_rio_preferences,
                 commands::status::detect_dcs_paths,
                 commands::audio::start_audio_capture,
                 commands::audio::stop_audio_capture,

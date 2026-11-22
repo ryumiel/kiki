@@ -91,6 +91,7 @@ export function installBrowserState() {
     },
     get_connectivity: connectivity,
     get_process_status: [],
+    get_rio_preferences: null,
     get_comms: { mission: {}, player: {}, radios: [], recipients: {} },
     get_flight_context: {
       phase: "Startup",
@@ -209,6 +210,8 @@ export function installBrowserState() {
           return "0.1.0";
         case "get_app_mode":
           return "dev";
+        case "get_rio_preferences":
+          return null;
         case "get_input_devices":
         case "get_output_devices":
         case "get_process_status":
