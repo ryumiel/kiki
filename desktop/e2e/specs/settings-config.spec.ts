@@ -22,11 +22,7 @@ test.describe("Integration-owned shared settings", () => {
     await expect(
       tauriPage.getByRole("heading", { name: "Runtime", exact: true }),
     ).toBeVisible();
-    for (const name of [
-      "Runtime settings",
-      "Environment",
-      "Legacy runtime credential",
-    ]) {
+    for (const name of ["Runtime settings", "Environment"]) {
       await expect(
         tauriPage.getByRole("region", { name, exact: true }),
       ).toBeVisible();
@@ -49,17 +45,22 @@ test.describe("Integration-owned shared settings", () => {
     await tauriPage
       .getByText("Other runtime settings", { exact: true })
       .click();
-    const input = tauriPage.getByLabel("xai.model", { exact: true });
+    const input = tauriPage.getByLabel("speech_session_timeout_secs", {
+      exact: true,
+    });
     await expect(input).toBeVisible();
     const original = await input.inputValue();
-    await input.fill("grok-3");
+    const changed = original === "35" ? "36" : "35";
+    await input.fill(changed);
     await tauriPage
       .getByRole("button", { name: "Save shared settings", exact: true })
       .click();
     await expect(
-      tauriPage.getByText("xai.model: restart required", { exact: true }),
+      tauriPage.getByText("speech_session_timeout_secs: restart required", {
+        exact: true,
+      }),
     ).toBeVisible();
-    await expect(input).toHaveValue("grok-3");
+    await expect(input).toHaveValue(changed);
     await input.fill(original);
     await tauriPage
       .getByRole("button", { name: "Save shared settings", exact: true })
@@ -72,10 +73,12 @@ test.describe("Integration-owned shared settings", () => {
     await tauriPage
       .getByText("Other runtime settings", { exact: true })
       .click();
-    const input = tauriPage.getByLabel("xai.voice", { exact: true });
+    const input = tauriPage.getByLabel("speech_session_timeout_secs", {
+      exact: true,
+    });
     await expect(input).toBeVisible();
     const original = await input.inputValue();
-    await input.fill("Eve");
+    await input.fill(original === "36" ? "35" : "36");
     await tauriPage
       .getByRole("button", { name: "Reload Runtime settings", exact: true })
       .click();
@@ -84,7 +87,16 @@ test.describe("Integration-owned shared settings", () => {
   test("keeps credentials blank and temporary actions idle on section visits", async ({
     tauriPage,
   }) => {
-    const credential = tauriPage.getByLabel("New legacy runtime credential", {
+    await tauriPage
+      .getByRole("button", { name: "Dashboard", exact: true })
+      .click();
+    await tauriPage
+      .getByRole("button", { name: "Configure AI provider" })
+      .click();
+    const selector = tauriPage.getByLabel("AI provider", { exact: true });
+    await expect(selector).toBeFocused();
+    await selector.selectOption("grok");
+    const credential = tauriPage.getByLabel("New Grok API key", {
       exact: true,
     });
     await expect(credential).toHaveValue("");

@@ -7,6 +7,7 @@ import {
   screen,
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { SettingsNavigation } from "../components/settings/SettingsNavigation";
 import { DashboardView } from "../components/views/DashboardView";
 import type { ConnectivityChangedPayload } from "../contracts/ConnectivityChangedPayload";
 import type { FlightContextChangedPayload } from "../contracts/FlightContextChangedPayload";
@@ -17,6 +18,7 @@ import { useConnectionStore } from "../stores/connectionStore";
 import { useConnectivityStore } from "../stores/connectivityStore";
 import { useFlightStore } from "../stores/flightStore";
 import { useSessionStore } from "../stores/sessionStore";
+import { useUiStore } from "../stores/uiStore";
 import { useWorldStore } from "../stores/worldStore";
 
 // ── Mocks ─────────────────────────────────────────────────────────────────
@@ -120,148 +122,42 @@ describe("DashboardView Rio provider control", () => {
     vi.clearAllMocks();
   });
 
-  it("applies both provider changes and only shows readiness for the selected provider and launch", async () => {
-    const defaultPath = "C:\\Users\\Pilot\\.codex\\auth.json";
-    const customPath = "C:\\Fixtures\\private auth.json";
-    vi.mocked(processApi.getRioPreferences).mockResolvedValueOnce({
-      provider: "grok",
-      openai_auth_path: defaultPath,
-    });
-    vi.mocked(processApi.applyRioPreferences).mockImplementation(
-      async (preferences) => preferences,
+  it("opens the provider destination from the Windows Integration Dashboard", () => {
+    const select = vi.fn();
+    render(
+      <SettingsNavigation.Provider
+        value={{ section: "Runtime", select, providerSetup: true }}
+      >
+        <DashboardView />
+      </SettingsNavigation.Provider>,
     );
-    const grok: ProcessStatus = {
-      name: "Rio",
-      state: "Running",
-      pid: 1,
-      uptime_seconds: 1,
-      rio_voice: { provider: "grok", launch: "old-grok", state: "ready" },
-    };
-    renderDashboard({ processStatus: [grok] });
-    expect(await screen.findByText("Grok · Ready for PTT")).toBeDefined();
-
-    const selector = screen.getByLabelText("Voice provider");
-    fireEvent.change(selector, { target: { value: "openai" } });
-    const authFile = screen.getByLabelText("OpenAI auth file");
-    expect((authFile as HTMLInputElement).value).toBe(defaultPath);
-    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
-    expect(await screen.findByText("OpenAI · Starting…")).toBeDefined();
-    expect(screen.queryByText("Grok · Ready for PTT")).toBeNull();
-    expect(processApi.applyRioPreferences).toHaveBeenLastCalledWith({
-      provider: "openai",
-      openai_auth_path: defaultPath,
-    });
-
-    const openAi: ProcessStatus = {
-      ...grok,
-      pid: 2,
-      rio_voice: {
-        provider: "openai",
-        launch: "new-openai",
-        state: "openai_auth_required",
-      },
-    };
-    act(() => useConnectivityStore.setState({ processStatus: [openAi] }));
-    expect(
-      screen.getByText(/Check the OpenAI auth file path and permissions/),
-    ).toBeDefined();
-    fireEvent.change(authFile, { target: { value: customPath } });
-    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
-    expect(await screen.findByText("OpenAI · Starting…")).toBeDefined();
-    expect(processApi.applyRioPreferences).toHaveBeenLastCalledWith({
-      provider: "openai",
-      openai_auth_path: customPath,
-    });
-
-    fireEvent.change(selector, { target: { value: "grok" } });
-    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
-    expect(await screen.findByText("Grok · Starting…")).toBeDefined();
-    act(() => useConnectivityStore.setState({ processStatus: [grok] }));
-    expect(screen.queryByText("Grok · Ready for PTT")).toBeNull();
-    act(() =>
-      useConnectivityStore.setState({
-        processStatus: [
-          {
-            ...grok,
-            pid: 3,
-            rio_voice: { provider: "grok", launch: "new-grok", state: "ready" },
-          },
-        ],
-      }),
-    );
-    expect(screen.getByText("Grok · Ready for PTT")).toBeDefined();
-    expect(processApi.applyRioPreferences).toHaveBeenLastCalledWith({
-      provider: "grok",
-      openai_auth_path: customPath,
-    });
+    fireEvent.click(screen.getByText("Configure AI provider"));
+    expect(select).toHaveBeenCalledWith("AI provider");
+    expect(useUiStore.getState().activeTab).toBe("settings");
+    expect(processApi.applyRioPreferences).not.toHaveBeenCalled();
   });
 
-  it("keeps provider readiness separate from connectivity after restarting Rio", async () => {
-    const restart = deferredRequest();
-    vi.mocked(processApi.getRioPreferences).mockResolvedValueOnce({
-      provider: "grok",
-      openai_auth_path: null,
-    });
-    vi.mocked(processApi.applyRioPreferences).mockImplementationOnce(
-      async (preferences) => preferences,
-    );
-    vi.mocked(processApi.restartRio).mockReturnValueOnce(restart.promise);
-    const running: ProcessStatus = {
-      name: "Rio",
-      state: "Running",
-      pid: 1,
-      uptime_seconds: null,
-      rio_voice: { provider: "grok", launch: "grok", state: "ready" },
-    };
-    renderDashboard({ coreConnected: true, processStatus: [running] });
-    expect(await screen.findByText("Grok · Ready for PTT")).toBeVisible();
-
-    fireEvent.change(screen.getByLabelText("Voice provider"), {
-      target: { value: "openai" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
-    expect(await screen.findByText("OpenAI · Starting…")).toBeVisible();
-
-    const beforeRestart: ProcessStatus = {
-      ...running,
-      rio_voice: { provider: "openai", launch: "old-openai", state: "ready" },
-    };
-    act(() =>
-      useConnectivityStore.setState({ processStatus: [beforeRestart] }),
-    );
-    expect(screen.getByText("OpenAI · Ready for PTT")).toBeVisible();
-
-    fireEvent.click(screen.getByRole("button", { name: "Restart Rio" }));
-    expect(processApi.restartRio).toHaveBeenCalledTimes(1);
-    await act(async () => restart.resolve());
-    act(() =>
-      useConnectivityStore.setState({
-        connectivity: makeConnectivity({
-          rio: { connected: true, stale: false, epoch: 1 },
-        }),
-      }),
-    );
-    expect(screen.getByText("Service · Running")).toBeVisible();
-    expect(screen.getByText("Core connection · Connected")).toBeVisible();
-    expect(screen.getByText("OpenAI · Starting…")).toBeVisible();
-    expect(screen.queryByText(/Ready for PTT/)).toBeNull();
-
-    act(() =>
-      useConnectivityStore.setState({
-        processStatus: [
-          {
-            ...beforeRestart,
-            rio_voice: {
-              provider: "openai",
-              launch: "new-openai",
-              state: "ready",
-            },
+  it("shows the observed provider and keeps credential setup out of Dashboard", () => {
+    renderDashboard({
+      processStatus: [
+        {
+          name: "Rio",
+          state: "Running",
+          pid: 1,
+          uptime_seconds: 0,
+          rio_voice: {
+            provider: "openai",
+            launch: "fixture",
+            state: "openai_auth_required",
           },
-        ],
-      }),
-    );
-    expect(screen.getByText("OpenAI · Ready for PTT")).toBeVisible();
-    expect(useSessionStore.getState().messages).toHaveLength(0);
+        },
+      ],
+    });
+    expect(
+      screen.getByText(/OpenAI · Check the OpenAI auth file path/),
+    ).toBeVisible();
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(processApi.getRioPreferences).not.toHaveBeenCalled();
   });
 });
 

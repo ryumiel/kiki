@@ -12,12 +12,19 @@ validation, persistence and application remain authoritative in
 
 ## Requirements
 
-- **Integration navigation:** Settings groups Audio, Push-to-talk and Runtime
+- **Integration navigation:** Windows Integration Settings groups Audio, Push-to-talk, Runtime and AI provider
   in the sidebar. Switching sections retains unsaved configuration edits and
   requests cancellation of temporary operations on the section being left.
   Launch Readiness selects the section containing its focus target. Shared Save
   identifies pending changes across sections. Aircraft bindings, environment
-  and the legacy credential retain their independent operations.
+  and Grok credentials retain their independent operations.
+- **AI provider:** Dashboard reports the observed provider and launch readiness.
+  Configure AI provider focuses the selector in Settings. Switching providers
+  previews their saved or pending preferences. Apply commits the selected
+  provider’s changes while preserving other drafts. A restart-relevant change
+  replaces a running Rio once. A stopped Rio stays stopped. After partial failure
+  the page reloads saved preferences and offers service recovery. Key presence
+  comes from the owning Integration credential store independently of readiness.
 
 - **Draft:** Runtime settings are one complete revisioned draft and save. Audio,
   global PTT and unrelated settings remain accessible and retain untouched

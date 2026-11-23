@@ -102,7 +102,8 @@ export function RuntimeSettingsView({
   dirty,
   pendingLabels,
 }: RuntimeSettingsViewProps) {
-  const section = useSettingsNavigation()?.section;
+  const navigation = useSettingsNavigation();
+  const section = navigation?.section;
   const audio = !section || section === "Audio";
   const ptt = !section || section === "Push-to-talk";
   const runtime = !section || section === "Runtime";
@@ -248,7 +249,10 @@ export function RuntimeSettingsView({
               value={
                 Object.fromEntries(
                   Object.entries(draft).filter(
-                    ([key]) => key !== "audio" && key !== "ptt",
+                    ([key]) =>
+                      key !== "audio" &&
+                      key !== "ptt" &&
+                      !(navigation?.providerSetup && key === "xai"),
                   ),
                 ) as unknown as Json
               }
@@ -256,7 +260,12 @@ export function RuntimeSettingsView({
               disabled={busy || reloadRequired}
               onChange={(next) => {
                 const value = next as unknown as Settings;
-                onChange({ ...value, audio: draft.audio, ptt: draft.ptt });
+                onChange({
+                  ...draft,
+                  ...value,
+                  audio: draft.audio,
+                  ptt: draft.ptt,
+                });
               }}
             />
           </details>

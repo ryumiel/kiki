@@ -1,162 +1,301 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { create } from "zustand";
+import type { XaiSettings } from "../../contracts/XaiSettings";
+import type { RioPreferences } from "../../core/processApi";
 import * as processApi from "../../core/processApi";
+import { useConnectivityStore } from "../../stores/connectivityStore";
+import { useUiStore } from "../../stores/uiStore";
+import { useSettingsNavigation } from "../settings/SettingsNavigation";
 
-const voiceLabels: Record<processApi.RioVoiceStatus["state"], string> = {
+const labels = { grok: "Grok (xAI)", openai: "OpenAI" };
+const readiness = {
   starting: "Starting…",
-  waiting_for_audio: "Waiting for the runtime audio connection…",
+  waiting_for_audio: "Waiting for runtime audio",
   ready: "Ready for PTT",
-  openai_auth_required:
-    "Check the OpenAI auth file path and permissions, then apply the corrected path or restart Rio.",
-  grok_key_required: "Set the xAI API key in Settings, then restart Rio.",
-  provider_unavailable:
-    "Voice connection failed. Check provider access and restart Rio.",
-  process_exited: "Rio stopped reporting readiness. Restart Rio to try again.",
+  openai_auth_required: "Check the OpenAI auth file path and permissions.",
+  grok_key_required: "Grok API key required.",
+  provider_unavailable: "Provider unavailable.",
+  process_exited: "Rio exited.",
 };
+const useRetiredLaunch = create<{ launches: ReadonlySet<string> }>(() => ({
+  launches: new Set(),
+}));
 
-interface Props {
-  status?: processApi.ProcessStatus;
+export function RioProviderStatus({
+  configure = false,
+}: {
+  configure?: boolean;
+}) {
+  const status = useConnectivityStore((s) =>
+    s.processStatus.find((p) => p.name === "Rio"),
+  );
+  const retired = useRetiredLaunch((s) => s.launches);
+  const navigation = useSettingsNavigation();
+  const voice = status?.rio_voice;
+  const active =
+    status?.state === "Running" && voice && voice.state !== "process_exited";
+  return (
+    <>
+      <p role="status">
+        {active
+          ? labels[voice.provider] +
+            " · " +
+            (retired.has(voice.launch)
+              ? "Waiting for a new launch"
+              : readiness[voice.state])
+          : voice?.state === "process_exited"
+            ? readiness.process_exited
+            : status?.state === "Stopped"
+              ? "Rio stopped"
+              : "Running provider unknown"}
+      </p>
+      {configure && navigation?.providerSetup && (
+        <button
+          type="button"
+          onClick={() => {
+            useUiStore.getState().setSettingsScrollTarget(null);
+            navigation.select("AI provider");
+            useUiStore.getState().setActiveTab("settings");
+          }}
+        >
+          Configure AI provider
+        </button>
+      )}
+    </>
+  );
 }
 
-export function RioProviderControls({ status }: Props) {
-  const [saved, setSaved] = useState<processApi.RioPreferences | null>(null);
-  const [draft, setDraft] = useState<processApi.RioProvider>("grok");
-  const [authPath, setAuthPath] = useState("");
+export function RioProviderControls({
+  xai,
+  saveXai,
+  credential,
+}: {
+  xai: XaiSettings;
+  saveXai: (next: XaiSettings) => Promise<boolean>;
+  credential: React.ReactNode;
+}) {
+  const [saved, setSaved] = useState<RioPreferences | null>(null);
+  const [provider, setProvider] = useState<RioPreferences["provider"]>("grok");
+  const [auth, setAuth] = useState("");
+  const [grok, setGrok] = useState(xai);
   const [busy, setBusy] = useState(false);
-  const [retiredLaunches, setRetiredLaunches] = useState<ReadonlySet<string>>(
-    new Set(),
-  );
-  const [error, setError] = useState<string>();
-
+  const [error, setError] = useState("");
+  const mounted = useRef(false);
   useEffect(() => {
-    let cancelled = false;
-    processApi.getRioPreferences().then(
-      (preferences) => {
-        if (cancelled || !preferences) return;
-        setSaved(preferences);
-        setDraft(preferences.provider);
-        setAuthPath(preferences.openai_auth_path ?? "");
-      },
-      () => {
-        if (!cancelled) setError("Rio preferences could not be loaded.");
-      },
-    );
+    mounted.current = true;
     return () => {
-      cancelled = true;
+      mounted.current = false;
     };
   }, []);
-
-  async function changeProvider(restart: boolean) {
-    if (!saved) return;
-    const previousPreferences = saved;
+  const selector = useRef<HTMLSelectElement>(null);
+  const available = saved !== null;
+  useEffect(() => {
+    if (available) selector.current?.focus();
+  }, [available]);
+  const status = useConnectivityStore((s) =>
+    s.processStatus.find((p) => p.name === "Rio"),
+  );
+  const running =
+    status?.state === "Running" && status.rio_voice?.state !== "process_exited";
+  const adopt = useCallback((prefs: RioPreferences) => {
+    setSaved(prefs);
+    setProvider(prefs.provider);
+    setAuth(prefs.openai_auth_path ?? "");
+  }, []);
+  const readSaved = useCallback(async () => {
+    const prefs = await processApi.getRioPreferences().catch(() => null);
+    if (!mounted.current) return;
+    if (prefs) adopt(prefs);
+    else setError("Provider preferences unavailable.");
+  }, [adopt]);
+  useEffect(() => {
+    void readSaved();
+  }, [readSaved]);
+  const pending: string[] = [];
+  if (saved && saved.provider !== provider)
+    pending.push("Provider: " + labels[provider]);
+  const path =
+    provider === "openai"
+      ? auth.trim() || null
+      : (saved?.openai_auth_path ?? null);
+  if (provider === "openai" && saved && path !== saved.openai_auth_path)
+    pending.push("OpenAI auth path: " + (path ?? "Windows default"));
+  const grokChanged =
+    provider === "grok" &&
+    (["model", "voice", "reasoning_effort"] as const).some(
+      (k) => xai[k] !== grok[k],
+    );
+  if (grokChanged) {
+    if (grok.model !== xai.model)
+      pending.push("Grok model: " + (grok.model ?? "grok-voice-3.0"));
+    if (grok.voice !== xai.voice)
+      pending.push("Grok voice: " + (grok.voice ?? "Sal"));
+    if (grok.reasoning_effort !== xai.reasoning_effort)
+      pending.push("Grok reasoning effort: " + grok.reasoning_effort);
+  }
+  async function apply() {
+    if (!saved || busy || !pending.length) return;
     setBusy(true);
-    setError(undefined);
-    const willRestart =
-      restart || draft !== saved.provider || draft === "openai";
-    const retiringLaunch = willRestart ? status?.rio_voice?.launch : undefined;
-    if (retiringLaunch)
-      setRetiredLaunches((previous) => new Set(previous).add(retiringLaunch));
-    function restoreLaunchIfUnchanged(current: processApi.RioPreferences) {
-      if (
-        restart ||
-        !retiringLaunch ||
-        current.provider !== previousPreferences.provider ||
-        current.openai_auth_path !== previousPreferences.openai_auth_path
-      )
-        return;
-      setRetiredLaunches((previous) => {
-        const next = new Set(previous);
-        next.delete(retiringLaunch);
-        return next;
-      });
-    }
+    setError("");
+    const retiring = running ? status?.rio_voice?.launch : undefined;
     try {
-      if (restart) await processApi.restartRio();
-      else {
-        const next = {
-          provider: draft,
-          openai_auth_path: authPath.trim() || null,
-        };
-        const applied = await processApi.applyRioPreferences(next);
-        setSaved(applied);
-        setAuthPath(applied.openai_auth_path ?? "");
-        restoreLaunchIfUnchanged(applied);
-      }
-    } catch (failure) {
-      setError(
-        failure instanceof Error ? failure.message : "Rio operation failed.",
+      const hint = grokChanged && (await saveXai(grok));
+      if (!mounted.current) return;
+      if (retiring)
+        useRetiredLaunch.setState((s) => ({
+          launches: new Set(s.launches).add(retiring),
+        }));
+      const current = await processApi.applyRioPreferences(
+        { provider, openai_auth_path: path },
+        hint,
       );
-      // Saving the selection and launching Rio have separate failure points.
+      setSaved(current);
+      if (provider === "openai") setAuth(current.openai_auth_path ?? "");
+    } catch {
+      setSaved(null);
+      setError(
+        "Apply did not complete. Check the saved settings and observed Rio status before retrying.",
+      );
       const current = await processApi.getRioPreferences().catch(() => null);
-      if (current) {
-        setSaved(current);
-        restoreLaunchIfUnchanged(current);
+      if (current && mounted.current) {
+        adopt(current);
+        if (
+          !grokChanged &&
+          retiring &&
+          current.provider === saved.provider &&
+          current.openai_auth_path === saved.openai_auth_path
+        ) {
+          useRetiredLaunch.setState((s) => {
+            const launches = new Set(s.launches);
+            launches.delete(retiring);
+            return { launches };
+          });
+        }
       }
     } finally {
+      const observed = await processApi.getProcessStatus().catch(() => null);
+      if (
+        observed &&
+        useConnectivityStore
+          .getState()
+          .processStatus.find((p) => p.name === "Rio") === status
+      )
+        useConnectivityStore.getState().commitHydratedProcessStatus(observed);
       setBusy(false);
     }
   }
-
-  if (!saved) return error ? <p role="alert">{error}</p> : null;
-  const selected = saved.provider;
-  const dirty =
-    draft !== selected || (authPath.trim() || null) !== saved.openai_auth_path;
-  const voice = status?.rio_voice;
-  const state =
-    voice?.provider === selected && !retiredLaunches.has(voice.launch)
-      ? voice.state
-      : undefined;
-  const active = status?.state === "Running" || status?.state === "Starting";
-  const label = selected === "grok" ? "Grok" : "OpenAI";
-  let statusLabel = active ? voiceLabels.starting : "Stopped";
-  if (state) statusLabel = voiceLabels[state];
-  if (busy) statusLabel = "Applying…";
   return (
-    <div className="rio-provider-controls">
-      <label>
-        Voice provider{" "}
-        <select
-          value={draft}
-          disabled={busy}
-          onChange={(event) =>
-            setDraft(event.target.value === "openai" ? "openai" : "grok")
-          }
-        >
-          <option value="grok">Grok</option>
-          <option value="openai">OpenAI</option>
-        </select>
-      </label>{" "}
-      {draft === "openai" && (
-        <label>
-          OpenAI auth file{" "}
-          <input
-            type="text"
-            value={authPath}
-            placeholder="Default Codex auth file"
+    <section className="panel">
+      <RioProviderStatus />
+      {error && (
+        <div role="alert">
+          {error}{" "}
+          <button
+            type="button"
             disabled={busy}
-            onChange={(event) => setAuthPath(event.target.value)}
-          />
-        </label>
-      )}{" "}
-      <button
-        type="button"
-        className="control-btn"
-        disabled={busy || !dirty}
-        onClick={() => void changeProvider(false)}
-      >
-        Apply
-      </button>{" "}
-      <button
-        type="button"
-        className="control-btn"
-        disabled={busy || !active}
-        onClick={() => void changeProvider(true)}
-      >
-        Restart Rio
-      </button>
-      <div role="status">
-        {label} · {statusLabel}
-      </div>
-      {error && <p role="alert">{error}</p>}
-    </div>
+            onClick={() => {
+              setError("");
+              void readSaved();
+            }}
+          >
+            Reload provider preferences
+          </button>{" "}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => useUiStore.getState().setActiveTab("dashboard")}
+          >
+            Open Rio service controls
+          </button>
+        </div>
+      )}
+      {saved && (
+        <>
+          <p>Saved provider · {labels[saved.provider]}</p>
+          <label>
+            AI provider{" "}
+            <select
+              ref={selector}
+              value={provider}
+              disabled={busy}
+              onChange={(e) =>
+                setProvider(e.target.value === "openai" ? "openai" : "grok")
+              }
+            >
+              <option value="grok">Grok (xAI)</option>
+              <option value="openai">OpenAI</option>
+            </select>
+          </label>
+          {provider === "grok" ? (
+            <>
+              <fieldset disabled={busy}>
+                <label>
+                  Grok model{" "}
+                  <input
+                    value={grok.model ?? ""}
+                    placeholder="grok-voice-3.0"
+                    onChange={(e) =>
+                      setGrok({ ...grok, model: e.target.value || null })
+                    }
+                  />
+                </label>
+                <label>
+                  Grok voice{" "}
+                  <input
+                    value={grok.voice ?? ""}
+                    placeholder="Sal"
+                    onChange={(e) =>
+                      setGrok({ ...grok, voice: e.target.value || null })
+                    }
+                  />
+                </label>
+                <label>
+                  Grok reasoning effort{" "}
+                  <select
+                    value={grok.reasoning_effort}
+                    onChange={(e) =>
+                      setGrok({ ...grok, reasoning_effort: e.target.value })
+                    }
+                  >
+                    <option value="high">High</option>
+                    <option value="none">None</option>
+                  </select>
+                </label>
+              </fieldset>
+              {credential}
+            </>
+          ) : (
+            <>
+              <p>
+                Fixed Integration profile · gpt-realtime-2.1 · marin ·
+                provider-default reasoning
+              </p>
+              <label>
+                OpenAI auth file path{" "}
+                <input
+                  value={auth}
+                  disabled={busy}
+                  onChange={(e) => setAuth(e.target.value)}
+                />
+              </label>
+              <p>
+                Rio reads this file under the account running Rio. Clear the
+                path to use %USERPROFILE%\.codex\auth.json.
+              </p>
+            </>
+          )}
+          {pending.length > 0 && (
+            <p>Apply will commit: {pending.join(", ")}.</p>
+          )}
+          <button
+            type="button"
+            disabled={busy || !pending.length}
+            onClick={() => void apply()}
+          >
+            {running ? "Apply and restart Rio" : "Apply provider settings"}
+          </button>
+        </>
+      )}
+    </section>
   );
 }

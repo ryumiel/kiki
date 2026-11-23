@@ -557,7 +557,7 @@ function App({
               <SettingsNavigation.Provider
                 value={
                   integrationSettingsLayout === "sections"
-                    ? { section, select }
+                    ? { section, select, providerSetup: windowsClient }
                     : null
                 }
               >

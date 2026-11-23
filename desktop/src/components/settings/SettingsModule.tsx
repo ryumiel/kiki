@@ -12,11 +12,13 @@ import type { CredentialStatus } from "../../contracts/CredentialStatus";
 import type { PttTxSlot } from "../../contracts/PttTxSlot";
 import type { SettingsChoice } from "../../contracts/SettingsChoice";
 import type { SettingsRead } from "../../contracts/SettingsRead";
+import type { XaiSettings } from "../../contracts/XaiSettings";
 import type {
   AudioChoiceCategory,
   SettingsHostAdapter,
   SettingsOperations,
 } from "../../core/settingsHost";
+import { RioProviderControls } from "../views/RioProviderControls";
 import { AircraftPttView, validBindings } from "./AircraftPttView";
 import { parseVolume, type RawVolumes, volumeDraft } from "./AudioVolumes";
 import { FieldEditor, type Json } from "./FieldEditor";
@@ -415,6 +417,91 @@ export function ResourceEditor({
         : { ...current, value: next };
     });
   };
+  async function saveProviderFields(xai: XaiSettings) {
+    if (
+      !snapshot ||
+      snapshot.document.kind !== "runtime_settings" ||
+      busy ||
+      reloadRequired
+    )
+      throw new Error("Runtime settings unavailable");
+    const document = {
+      kind: "runtime_settings" as const,
+      value: { ...snapshot.document.value, xai },
+    };
+    const request = ++generation.current;
+    setBusy(true);
+    try {
+      const commit = await adapter.update({
+        resource,
+        expected_revision: snapshot.revision,
+        document,
+      });
+      if (
+        request !== generation.current ||
+        !mounted.current ||
+        latestAdapter.current !== adapter
+      )
+        throw new Error("Settings session retired");
+      if (
+        commit.status !== "committed" ||
+        !commit.revision ||
+        !sameResource(commit.resource, resource)
+      )
+        throw new Error("Provider settings save unconfirmed");
+      setSnapshot({
+        ...snapshot,
+        revision: commit.revision,
+        document,
+        defaults: false,
+      });
+      setDraft((current) =>
+        current?.kind === "runtime_settings"
+          ? { ...current, value: { ...current.value, xai } }
+          : current,
+      );
+      setResult(commit);
+      return commit.fields.some((field) => field.key.startsWith("xai."));
+    } catch (error) {
+      const current = await adapter.read(resource).catch(() => null);
+      if (request === generation.current && mounted.current) {
+        if (
+          current?.document.kind === "runtime_settings" &&
+          sameValue(
+            { ...snapshot.document.value, xai: current.document.value.xai },
+            current.document.value,
+          )
+        ) {
+          const confirmed = current.document.value.xai;
+          setSnapshot(current);
+          setDraft((d) =>
+            d?.kind === "runtime_settings"
+              ? { ...d, value: { ...d.value, xai: confirmed } }
+              : d,
+          );
+        } else setReloadRequired(true);
+      }
+      throw error;
+    } finally {
+      if (request === generation.current && mounted.current) setBusy(false);
+    }
+  }
+  if (resource.resource === "runtime_settings" && section === "AI provider") {
+    return snapshot?.document.kind === "runtime_settings" && !reloadRequired ? (
+      <RioProviderControls
+        xai={snapshot.document.value.xai}
+        saveXai={saveProviderFields}
+        credential={<LegacyCredential adapter={adapter} provider />}
+      />
+    ) : (
+      <div role="status">
+        Runtime preferences unavailable. Reloading replaces the shared draft.
+        <button type="button" disabled={busy} onClick={() => void load()}>
+          Reload runtime settings
+        </button>
+      </div>
+    );
+  }
   if (resource.resource === "runtime_settings")
     return (
       <RuntimeSettingsView
@@ -667,7 +754,13 @@ export function ResourceEditor({
   );
 }
 
-function LegacyCredential({ adapter }: { adapter: SettingsOperations }) {
+function LegacyCredential({
+  adapter,
+  provider = false,
+}: {
+  adapter: SettingsOperations;
+  provider?: boolean;
+}) {
   const [status, setStatus] = useState<CredentialStatus | null>(null);
   const [value, setValue] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -678,15 +771,17 @@ function LegacyCredential({ adapter }: { adapter: SettingsOperations }) {
     const current = ++generation.current;
     try {
       const next = await adapter.credentialStatus("xai.api-key");
+      if (!next.available || next.key !== "xai.api-key" || !next.revision)
+        throw new Error("Credential status unavailable");
       if (current === generation.current) {
         setStatus(next);
         setError(null);
         setValue("");
       }
-    } catch (e) {
+    } catch {
       if (current === generation.current) {
         setStatus(null);
-        setError(message(e));
+        setError("Credential status could not be read.");
       }
     }
   }, [adapter]);
@@ -731,17 +826,33 @@ function LegacyCredential({ adapter }: { adapter: SettingsOperations }) {
   return (
     <section
       className="panel"
-      aria-label="Legacy runtime credential"
+      aria-label={provider ? "Grok credentials" : "Legacy runtime credential"}
       id="settings-rio"
     >
-      <h3>Legacy runtime credential</h3>
-      <p>Rio native provider credentials remain managed by Rio.</p>
+      <h3>{provider ? "Grok API key" : "Legacy runtime credential"}</h3>
       <p>
-        {status?.configured ? "Configured" : "Not configured or unavailable"}
+        {provider
+          ? "Stored by this Integration."
+          : "Rio native provider credentials remain managed by Rio."}
+      </p>
+      <p>
+        {provider
+          ? status?.available
+            ? status.configured
+              ? "Stored"
+              : "Absent"
+            : error
+              ? "Read failed"
+              : "Loading…"
+          : status?.configured
+            ? "Configured"
+            : "Not configured or unavailable"}
       </p>
       {error && <p role="alert">{error}</p>}
       <input
-        aria-label="New legacy runtime credential"
+        aria-label={
+          provider ? "New Grok API key" : "New legacy runtime credential"
+        }
         autoComplete="off"
         type="password"
         disabled={!status || busy}
@@ -753,17 +864,17 @@ function LegacyCredential({ adapter }: { adapter: SettingsOperations }) {
         disabled={!status || !value || busy}
         onClick={() => void change(false)}
       >
-        Replace credential
+        {provider ? "Save Grok API key" : "Replace credential"}
       </button>
       <button
         type="button"
-        disabled={!status || busy}
+        disabled={!status || busy || (provider && !status.configured)}
         onClick={() => void change(true)}
       >
-        Remove credential
+        {provider ? "Remove Grok API key" : "Remove credential"}
       </button>
       <button type="button" disabled={busy} onClick={() => void load()}>
-        Reload credential status
+        {provider ? "Retry credential status" : "Reload credential status"}
       </button>
       {result?.status === "committed" && (
         <p role="status">Credential saved; restart required.</p>
@@ -885,7 +996,8 @@ function IntegrationAudioChoices({
 
 /** Both hosts render this implementation. Native effects are adapter capabilities. */
 export function SettingsModule({ adapter }: { adapter: HostOperations }) {
-  const section = useSettingsNavigation()?.section;
+  const navigation = useSettingsNavigation();
+  const section = navigation?.section;
   const root = useRef<HTMLDivElement>(null);
   function jump(target: string) {
     const block = root.current?.querySelector<HTMLElement>(
@@ -940,7 +1052,7 @@ export function SettingsModule({ adapter }: { adapter: HostOperations }) {
       })}
       {section ? (
         <div hidden={section !== "Runtime"}>
-          <LegacyCredential adapter={adapter} />
+          {!navigation?.providerSetup && <LegacyCredential adapter={adapter} />}
         </div>
       ) : (
         <LegacyCredential adapter={adapter} />

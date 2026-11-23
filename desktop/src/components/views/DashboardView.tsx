@@ -8,7 +8,7 @@ import { useConnectivityStore } from "../../stores/connectivityStore";
 import { useFlightStore } from "../../stores/flightStore";
 import { useSessionStore } from "../../stores/sessionStore";
 import { useWorldStore } from "../../stores/worldStore";
-import { RioProviderControls } from "./RioProviderControls";
+import { RioProviderStatus } from "./RioProviderControls";
 
 type RioOperation = "start" | "stop";
 type RioRequest = { operation: RioOperation } & (
@@ -245,7 +245,7 @@ export const DashboardView: React.FC = () => {
                   Core connection · {rioStatusLabel}
                 </span>
               </div>
-              <RioProviderControls status={rioProcess} />
+              <RioProviderStatus configure />
             </div>
             <div className="process-details">
               <div className="process-controls">

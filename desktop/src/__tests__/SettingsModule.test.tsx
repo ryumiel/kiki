@@ -25,10 +25,12 @@ import type { Settings } from "../contracts/Settings";
 import type { SettingsChoices } from "../contracts/SettingsChoices";
 import type { SettingsLease } from "../contracts/SettingsLease";
 import { normalizeCommandError } from "../core/invoke";
+import * as processApi from "../core/processApi";
 import type {
   SettingsHostAdapter,
   SettingsOperations,
 } from "../core/settingsHost";
+import { useConnectivityStore } from "../stores/connectivityStore";
 
 const zone = {
   enabled: true,
@@ -125,6 +127,9 @@ function fixture() {
           error: { code: "invalid_request" },
           fields: [],
         } satisfies ConfigurationCommit;
+      const changedXai =
+        JSON.stringify(settings.xai) !==
+        JSON.stringify(update.document.value.xai);
       settings = structuredClone(update.document.value);
       ++revision;
       return {
@@ -136,7 +141,7 @@ function fixture() {
         fields: [
           {
             applied_revision: null,
-            key: "dcs.auto_detect",
+            key: changedXai ? "xai.voice" : "dcs.auto_detect",
             application: "restart_required",
           },
         ],
@@ -1769,4 +1774,183 @@ it("releases the matching controller lease after a section switch and lost acqui
   expect(screen.queryByRole("button", { name: "Accept binding" })).toBeNull();
   expect(f.release).toHaveBeenCalledTimes(1);
   expect(f.acquire).toHaveBeenCalledTimes(1);
+});
+
+describe("Integration AI provider settings", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    useConnectivityStore.getState().reset();
+  });
+  function host() {
+    const f = fixture();
+    const defaultPath = "C:\\Users\\Fixture\\.codex\\auth.json";
+    let prefs: processApi.RioPreferences = {
+      provider: "grok",
+      openai_auth_path: defaultPath,
+    };
+    vi.spyOn(processApi, "getRioPreferences").mockImplementation(async () => ({
+      ...prefs,
+    }));
+    const apply = vi
+      .spyOn(processApi, "applyRioPreferences")
+      .mockImplementation(async (next) => {
+        prefs = {
+          ...next,
+          openai_auth_path: next.openai_auth_path ?? defaultPath,
+        };
+        return prefs;
+      });
+    vi.spyOn(processApi, "getProcessStatus").mockImplementation(
+      async () => useConnectivityStore.getState().processStatus,
+    );
+    function section(value: SettingsSection) {
+      return (
+        <SettingsNavigation.Provider
+          value={{ section: value, select: vi.fn(), providerSetup: true }}
+        >
+          <IntegrationSettingsHost adapter={f.adapter} />
+        </SettingsNavigation.Provider>
+      );
+    }
+    return { ...f, apply, section, defaultPath };
+  }
+
+  it("previews both drafts, saves selected fields independently and reopens saved settings", async () => {
+    const f = host();
+    const view = render(f.section("Runtime"));
+    const shared = await screen.findByLabelText("speech_session_timeout_secs");
+    fireEvent.change(shared, { target: { value: "35" } });
+    view.rerender(f.section("AI provider"));
+    const selector = await screen.findByLabelText("AI provider");
+    expect(selector).toHaveFocus();
+    fireEvent.change(screen.getByLabelText("Grok voice"), {
+      target: { value: "Ara" },
+    });
+    fireEvent.change(selector, { target: { value: "openai" } });
+    expect(
+      screen.getByText(/gpt-realtime-2.1.*marin.*provider-default/),
+    ).toBeVisible();
+    fireEvent.change(screen.getByLabelText("OpenAI auth file path"), {
+      target: { value: "C:\\Fixtures\\auth.json" },
+    });
+    fireEvent.change(selector, { target: { value: "grok" } });
+    expect(screen.getByLabelText("Grok voice")).toHaveValue("Ara");
+    expect(f.apply).not.toHaveBeenCalled();
+    expect(f.adapter.update).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("Apply provider settings"));
+    await waitFor(() =>
+      expect(f.apply).toHaveBeenCalledWith(
+        { provider: "grok", openai_auth_path: f.defaultPath },
+        true,
+      ),
+    );
+    expect(f.current().speech_session_timeout_secs).toBe(20);
+    expect(f.current().xai.voice).toBe("Ara");
+    fireEvent.change(selector, { target: { value: "openai" } });
+    expect(screen.getByLabelText("OpenAI auth file path")).toHaveValue(
+      "C:\\Fixtures\\auth.json",
+    );
+    fireEvent.click(screen.getByText("Apply provider settings"));
+    await waitFor(() =>
+      expect(screen.getByText("Saved provider · OpenAI")).toBeVisible(),
+    );
+    view.rerender(f.section("Runtime"));
+    expect(screen.getByLabelText("speech_session_timeout_secs")).toHaveValue(
+      35,
+    );
+    fireEvent.click(screen.getByText("Save shared settings"));
+    await waitFor(() =>
+      expect(f.current().speech_session_timeout_secs).toBe(35),
+    );
+    expect(f.current().xai.voice).toBe("Ara");
+    view.unmount();
+    render(f.section("AI provider"));
+    expect(await screen.findByLabelText("AI provider")).toHaveValue("openai");
+    fireEvent.change(screen.getByLabelText("OpenAI auth file path"), {
+      target: { value: "" },
+    });
+    fireEvent.click(screen.getByText("Apply provider settings"));
+    await waitFor(() =>
+      expect(screen.getByLabelText("OpenAI auth file path")).toHaveValue(
+        f.defaultPath,
+      ),
+    );
+  });
+
+  it("keeps credential read failure, retry, save and removal independent of provider Apply", async () => {
+    const f = host();
+    let configured = false;
+    const credential = {
+      key: "xai.api-key",
+      revision: "fixture",
+      available: true,
+    };
+    vi.mocked(f.adapter.credentialStatus)
+      .mockImplementation(async () => ({ ...credential, configured }))
+      .mockRejectedValueOnce(new Error("fixture read failure"));
+    const result = {
+      resource: { resource: "runtime_environment" },
+      status: "committed",
+      application: "restart_required",
+      revision: "fixture",
+      fields: [],
+      error: null,
+    } as const;
+    vi.mocked(f.adapter.replaceCredential).mockImplementation(async () => {
+      configured = true;
+      return { ...result, fields: [] };
+    });
+    vi.mocked(f.adapter.removeCredential).mockImplementation(async () => {
+      configured = false;
+      return { ...result, fields: [] };
+    });
+    render(f.section("AI provider"));
+    expect(await screen.findByText("Read failed")).toBeVisible();
+    expect(screen.getByLabelText("New Grok API key")).toBeDisabled();
+    fireEvent.click(screen.getByText("Retry credential status"));
+    expect(await screen.findByText("Absent")).toBeVisible();
+    fireEvent.change(screen.getByLabelText("New Grok API key"), {
+      target: { value: "dummy-only" },
+    });
+    fireEvent.click(screen.getByText("Save Grok API key"));
+    expect(await screen.findByText("Stored")).toBeVisible();
+    expect(screen.getByLabelText("New Grok API key")).toHaveValue("");
+    fireEvent.click(screen.getByText("Remove Grok API key"));
+    expect(await screen.findByText("Absent")).toBeVisible();
+    expect(f.apply).not.toHaveBeenCalled();
+    expect(f.adapter.update).not.toHaveBeenCalled();
+  });
+
+  it("reobserves saved selection and prevents stale readiness after an ambiguous restart", async () => {
+    const f = host();
+    useConnectivityStore.setState({
+      processStatus: [
+        {
+          name: "Rio",
+          state: "Running",
+          pid: 1,
+          uptime_seconds: 1,
+          rio_voice: { launch: "old", provider: "grok", state: "ready" },
+        },
+      ],
+    });
+    const persist = f.apply.getMockImplementation()!;
+    f.apply.mockImplementationOnce(async (prefs) => {
+      await persist(prefs);
+      throw new Error("fixture launch failed");
+    });
+    render(f.section("AI provider"));
+    fireEvent.change(await screen.findByLabelText("AI provider"), {
+      target: { value: "openai" },
+    });
+    fireEvent.click(screen.getByText("Apply and restart Rio"));
+    expect(await screen.findByText("Saved provider · OpenAI")).toBeVisible();
+    expect(screen.queryByText(/Ready for PTT/)).toBeNull();
+    expect(screen.getByText("Open Rio service controls")).toBeVisible();
+    fireEvent.click(screen.getByText("Reload provider preferences"));
+    await waitFor(() =>
+      expect(screen.queryByText(/Apply did not complete/)).toBeNull(),
+    );
+    expect(f.apply).toHaveBeenCalledTimes(1);
+  });
 });

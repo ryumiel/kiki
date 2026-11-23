@@ -39,8 +39,12 @@ export async function getRioPreferences(): Promise<RioPreferences | null> {
 
 export async function applyRioPreferences(
   preferences: RioPreferences,
+  restartIfRunning = false,
 ): Promise<RioPreferences> {
-  return invoke<RioPreferences>("apply_rio_preferences", { preferences });
+  return invoke<RioPreferences>("apply_rio_preferences", {
+    preferences,
+    restartIfRunning,
+  });
 }
 
 export async function getAppMode(): Promise<string> {

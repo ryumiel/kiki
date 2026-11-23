@@ -45,10 +45,14 @@ the simulation CLI exposes no media endpoint.
 
 ### Windows Integration with OpenAI
 
-In **Dashboard → Services → Rio**, choose a provider and select **Apply**. If Rio
+In Windows Integration, **Dashboard → Configure AI provider** opens **Settings → AI provider**.
+Grok supports model, voice (default `Sal`) and high or none reasoning. Save or
+remove the Grok API key separately in its owning Integration. The OpenAI profile
+uses `gpt-realtime-2.1`, `marin` and provider-default reasoning.
+Select a provider, review the pending changes and apply. If Rio
 is already running, only Rio restarts. If it is stopped, select **Start** after
 applying. Use the voice status beside the Core connection indicator to see when
-Rio is ready for PTT. For OpenAI, the **OpenAI auth file** field defaults to
+Rio is ready for PTT. For OpenAI, the **OpenAI auth file path** field defaults to
 `%USERPROFILE%\.codex\auth.json`. Enter an absolute path to use a different
 file. Clear the field and apply to restore the default. If Rio reports that
 the file is unusable, correct the path or its permissions and apply or restart Rio.
