@@ -86,6 +86,14 @@ export const SystemHealthView: React.FC = () => {
     });
 
     // Process health — check each registered process
+    if (!processStatus.some((proc) => proc.name === "Core")) {
+      items.push({
+        label: "Core service",
+        ok: false,
+        advisory: true,
+        detail: "Embedded (no process state reported)",
+      });
+    }
     for (const proc of processStatus) {
       const isRunning = proc.state === "Running";
       const hasFailed =
