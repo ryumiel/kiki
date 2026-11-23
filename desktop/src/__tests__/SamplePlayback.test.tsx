@@ -171,6 +171,71 @@ describe("shared settings sample playback", () => {
     expect(f.adapter.acquireTemporary).toHaveBeenCalledTimes(1);
   });
 
+  it("invalidates a disconnected output until replacement choices are refreshed", async () => {
+    const f = fixture();
+    const original = vi
+      .mocked(f.adapter.settingsChoices)
+      .getMockImplementation();
+    if (!original) throw new Error("Missing fixture implementation");
+    let replaced = false;
+    vi.mocked(f.adapter.settingsChoices).mockImplementation(async (...args) => {
+      const choices = await original(...args);
+      return replaced && args[1] === "audio_output"
+        ? {
+            ...choices,
+            generation: "replacement-generation",
+            entries: [
+              {
+                id: "replacement",
+                label: "New speakers",
+                is_default: false,
+                availability: "available",
+              },
+            ],
+          }
+        : choices;
+    });
+    vi.mocked(f.adapter.acquireTemporary).mockRejectedValueOnce({
+      code: "unavailable",
+    });
+    render(<SamplePlayback adapter={f.adapter} />);
+    await select();
+    fireEvent.click(screen.getByRole("button", { name: "Play sample" }));
+    await screen.findByText(/rejected \(unavailable\)/);
+    expect(screen.getByLabelText("Sample output")).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(screen.getByRole("button", { name: "Play sample" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    replaced = true;
+    fireEvent.click(
+      screen.getByRole("button", { name: "Refresh sample choices" }),
+    );
+    await screen.findByRole("option", { name: "New speakers" });
+    expect(screen.queryByRole("option", { name: "Speakers (2)" })).toBeNull();
+    expect(f.adapter.acquireTemporary).toHaveBeenCalledTimes(1);
+    fireEvent.change(screen.getByLabelText("Sample output"), {
+      target: { value: "replacement" },
+    });
+    fireEvent.change(screen.getByLabelText("Voice sample"), {
+      target: { value: "Sal" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Play sample" }));
+    await waitFor(() =>
+      expect(f.adapter.acquireTemporary).toHaveBeenCalledTimes(2),
+    );
+    expect(
+      vi.mocked(f.adapter.acquireTemporary).mock.calls[1][1],
+    ).toMatchObject({
+      parameters: {
+        output: { id: "replacement", generation: "replacement-generation" },
+      },
+    });
+  });
+
   it("explains unsupported playback before disabled controls", async () => {
     const f = fixture();
     const original = vi

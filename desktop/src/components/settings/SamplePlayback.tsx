@@ -288,7 +288,8 @@ function PlaybackControls({
         setActive(false);
         setOutput("");
         setSample("");
-        if (code === "stale_revision") setCatalog(null);
+        if (code === "stale_revision" || code === "unavailable")
+          setCatalog(null);
         setNotice(
           `Sample request rejected (${code}). Refresh choices before retrying.`,
         );
