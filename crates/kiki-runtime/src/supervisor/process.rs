@@ -1103,7 +1103,10 @@ mod tests {
         let auth_path = fixture.path().join("fixture auth.json");
         std::fs::write(&auth_path, br#"{"tokens":{"access_token":"fixture-only"}}"#).unwrap();
         let mut prior_launch = None;
-        for provider in [RioProvider::Grok, RioProvider::OpenAi, RioProvider::Grok] {
+        for (index, provider) in [RioProvider::Grok, RioProvider::OpenAi, RioProvider::Grok]
+            .into_iter()
+            .enumerate()
+        {
             #[cfg(windows)]
             let mut command = rio_command(
                 "powershell",
@@ -1133,7 +1136,13 @@ mod tests {
                 manager.set_cleanup_state(ProcessState::Starting);
                 manager
                     .spawn_owned_child(command, false, Some(voice))
-                    .unwrap();
+                    .unwrap_or_else(|error| {
+                        let report = anyhow::Error::new(error);
+                        panic!(
+                            "Rio fixture launch {} ({provider:?}) failed: {report:#}",
+                            index + 1
+                        );
+                    });
             }
             tokio::time::timeout(STOP_WAIT, async {
                 loop {
