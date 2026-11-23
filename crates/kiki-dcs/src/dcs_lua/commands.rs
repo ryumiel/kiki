@@ -1,6 +1,8 @@
 use uuid::Uuid;
 
-use super::protocol::{CommSendPayload, DcsCommand, DeviceActionPayload, QueryStatePayload};
+use super::protocol::{
+    CommAudience, CommSendPayload, DcsCommand, DeviceActionPayload, QueryStatePayload,
+};
 
 pub struct DcsCommandBuilder;
 
@@ -44,9 +46,18 @@ impl DcsCommandBuilder {
     }
 
     pub fn comm_send_intent(intent_id: &str, recipient: Option<&str>) -> DcsCommand {
+        Self::comm_send_addressed(intent_id, recipient, None)
+    }
+
+    pub fn comm_send_addressed(
+        intent_id: &str,
+        recipient: Option<&str>,
+        audience: Option<CommAudience>,
+    ) -> DcsCommand {
         DcsCommand::CommSend {
             id: Uuid::new_v4().to_string(),
             payload: CommSendPayload {
+                audience,
                 intent_id: Some(intent_id.to_string()),
                 key_sequence: None,
                 recipient: recipient.map(|s| s.to_string()),
@@ -58,6 +69,7 @@ impl DcsCommandBuilder {
         DcsCommand::CommSend {
             id: Uuid::new_v4().to_string(),
             payload: CommSendPayload {
+                audience: None,
                 intent_id: None,
                 key_sequence: Some(sequence),
                 recipient: None,

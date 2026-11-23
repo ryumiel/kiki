@@ -57,6 +57,9 @@ pub(super) fn resolve_prefix_class(
     prefix_class_map: &HashMap<String, RecipientClass>,
     resolver: &RecipientResolver,
 ) -> Option<RecipientClass> {
+    if let Some(class) = prefix_class_map.get(token) {
+        return Some(*class);
+    }
     let base = token.split_whitespace().next().unwrap_or(token);
     if let Some(&cls) = prefix_class_map.get(base) {
         return Some(cls);

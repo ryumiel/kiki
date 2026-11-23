@@ -76,6 +76,7 @@ impl UniversalResolver {
     ) -> UniversalResolveResult {
         let cfg = parser_config.unwrap_or_else(|| CommandParserConfig {
             known_recipients: self.recipient_resolver.all_tokens(),
+            player_callsign: None,
             known_senders: Vec::new(),
             callsign_number_words: grammar_manager.tokens().number_words.clone(),
             vspx_mode: true,
@@ -83,18 +84,40 @@ impl UniversalResolver {
             slot_introducers: grammar_manager.tokens().slot_introducers.clone(),
         });
 
-        let cmd = parse_command(raw_text, &cfg);
+        let mut cmd = parse_command(raw_text, &cfg);
 
         if require_explicit_recipient && cmd.recipient_token.is_none() {
             return UniversalResolveResult::NoExplicitRecipient;
         }
 
         // Determine recipient class: try parsed token, fall back to session class.
+        let player = cfg
+            .player_callsign
+            .as_deref()
+            .map(crate::callsign::normalize_callsign);
+        // Canonicalize the session's group alias before catalog lookup. Retain
+        // the transcript so release can check the address against the new roster.
+        if cmd.recipient_suffix.is_none()
+            && player
+                .as_ref()
+                .is_some_and(|p| cmd.recipient_token.as_deref() == Some(&p.base_token))
+            && cfg.known_recipients.iter().any(|token| token == "flight")
+        {
+            cmd.recipient_token = Some("flight".into());
+        }
         let resolved_class = cmd
             .recipient_token
             .as_deref()
             .and_then(|tok| self.recipient_resolver.resolve(tok))
             .unwrap_or(fallback_class);
+
+        if resolved_class == RecipientClass::ATC
+            && player.is_some_and(|p| {
+                cmd.sender_token.as_deref() != Some(&p.base_token) || cmd.sender_suffix != p.suffix
+            })
+        {
+            return UniversalResolveResult::NoMatch;
+        }
 
         // Greedy-stem matching on the command_phrase.
         if let Some(intent_id) = self.greedy_stem_match(resolved_class, &cmd.command_phrase) {
@@ -421,6 +444,7 @@ mod tests {
         // Provide an explicit parser config that knows about "tower" as a recipient.
         let custom_config = CommandParserConfig {
             known_recipients: vec!["tower".to_string()],
+            player_callsign: None,
             known_senders: vec![],
             callsign_number_words: vec!["one".to_string(), "two".to_string()],
             vspx_mode: true,

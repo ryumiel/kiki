@@ -1222,6 +1222,7 @@ mod tests {
             .send_command(DcsCommand::CommSend {
                 id: "test_comm".to_string(),
                 payload: CommSendPayload {
+                    audience: None,
                     intent_id: Some("TEST_INTENT".to_string()),
                     key_sequence: None,
                     recipient: None,

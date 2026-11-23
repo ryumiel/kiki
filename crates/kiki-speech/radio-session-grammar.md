@@ -28,7 +28,11 @@ Message phrases come from the active recipient class grammar. Recipient and
 sender prefixes are derived from live radio context rather than a static global
 vocabulary.
 
-ATC uses `<recipient> <sender> <message>`, including sender suffix variants.
+ATC uses `<recipient> <sender> <message>`. A session with a known player
+callsign requires that entire callsign during recognition and resolution.
+For Enfield 11, say “Ground, Enfield One One, taxi for departure.” A player
+whose callsign is simply Enfield can use “Ground, Enfield, taxi for departure.”
+
 For a single ATC recipient such as Khanskaya, the grammar also accepts existing
 ATC role tokens: "Tower, Enfield one one, request takeoff" addresses Khanskaya.
 This supports airfield names missing from Vosk's vocabulary while retaining the
@@ -59,6 +63,18 @@ prefix filtering without requiring every live recipient to be predeclared in
 When the frequency has exactly one recipient and it is ATC, resolver ATC tokens
 are added to both grammar prefixes and parser-known recipients even when a live
 callsign prefix survives. Multiple recipients keep callsign-specific addressing.
+
+## Own-flight addressing
+
+A player flying Enfield 11 can say “Flight, radio check” or “Enfield, radio
+check” to address the whole flight. Both forms use the same catalog phrase and
+arguments. At PTT release the transmitting radio must reach a member of the
+simulator's Flight roster other than the player, on a primary or alternate
+frequency. “Enfield One Two, radio check” requires that particular member.
+
+The Core queue records an explicit group address as `OwnFlight`. VAICOM uses
+the existing Flight-menu packet fields to select a communicator. A bare radio
+check retains the session's usual implicit recipient handling.
 
 ## Numbered Callsign Normalization
 

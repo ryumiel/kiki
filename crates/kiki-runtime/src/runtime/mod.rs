@@ -683,7 +683,12 @@ impl CoreRuntime {
                     .and_then(|payload| payload.get("recipient"))
                     .and_then(|value| value.as_str())
                     .filter(|value| !value.is_empty());
-                let cmd = DcsCommandBuilder::comm_send_intent(&intent, recipient);
+                let audience = payload
+                    .as_ref()
+                    .and_then(|p| p.get("audience"))
+                    .filter(|value| *value == "own_flight" && recipient.is_none())
+                    .map(|_| kiki_dcs::dcs_lua::protocol::CommAudience::OwnFlight);
+                let cmd = DcsCommandBuilder::comm_send_addressed(&intent, recipient, audience);
                 self.admit_command(cmd, &mut response, expected_context.as_ref());
             } else if intent.starts_with("JESTER.") {
                 let mapping = kiki_core::aircraft::AircraftCommands::load_f14()

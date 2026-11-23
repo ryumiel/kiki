@@ -50,14 +50,33 @@ pub struct JesterCommandPayload {
     pub intent_id: Option<String>,
 }
 
+/// Explicit audience of a simulator communication request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommAudience {
+    OwnFlight,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct CommSendPayload {
+    /// Internal queue metadata. VAICOM selects its communicator separately.
+    #[serde(skip)]
+    pub audience: Option<CommAudience>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub intent_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key_sequence: Option<Vec<u8>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recipient: Option<String>,
+}
+
+impl CommSendPayload {
+    /// The native Flight menu supplies its own communicator for a group call.
+    pub fn transport_recipient(&self) -> Option<&str> {
+        match self.audience {
+            Some(CommAudience::OwnFlight) => None,
+            None => self.recipient.as_deref(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -301,6 +320,7 @@ mod tests {
         let cmd = DcsCommand::CommSend {
             id: "comm_001".to_string(),
             payload: CommSendPayload {
+                audience: None,
                 intent_id: Some("COMMS.TANKER_REQUEST_REFUEL".to_string()),
                 key_sequence: None,
                 recipient: Some("Texaco".to_string()),
@@ -318,6 +338,7 @@ mod tests {
         let cmd = DcsCommand::CommSend {
             id: "comm_002".to_string(),
             payload: CommSendPayload {
+                audience: None,
                 intent_id: None,
                 key_sequence: Some(vec![8, 1, 1]),
                 recipient: None,

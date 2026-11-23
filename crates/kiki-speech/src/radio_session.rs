@@ -39,12 +39,22 @@ pub fn build_radio_session_start_config(
         candidate_classes
     };
 
-    let prefix_class_map = build_prefix_class_map(&context.recipients_on_frequency);
+    let mut prefix_class_map = build_prefix_class_map(&context.recipients_on_frequency);
 
-    let (parser_recipient_tokens, grammar_recipient_prefixes) =
+    let (mut parser_recipient_tokens, mut grammar_recipient_prefixes) =
         build_recipient_prefixes(context, &classes_to_resolve, &prefix_class_map, resolver);
 
     let (parser_sender_tokens, grammar_sender_prefixes) = build_sender_prefixes(context);
+
+    if classes_to_resolve.contains(&RecipientClass::Flight) {
+        for address in
+            std::iter::once("flight").chain(parser_sender_tokens.iter().map(String::as_str))
+        {
+            prefix_class_map.insert(address.to_owned(), RecipientClass::Flight);
+            parser_recipient_tokens.push(address.to_owned());
+            grammar_recipient_prefixes.push(address.to_owned());
+        }
+    }
 
     let mut known_recipients = parser_recipient_tokens;
     known_recipients.extend(known_recipient_tokens.iter().cloned());
@@ -52,6 +62,7 @@ pub fn build_radio_session_start_config(
 
     let parser_config = CommandParserConfig {
         known_recipients,
+        player_callsign: context.player_callsign.clone(),
         known_senders: parser_sender_tokens,
         callsign_number_words: grammar_manager.tokens().number_words.clone(),
         vspx_mode: false,
@@ -136,7 +147,15 @@ fn build_class_grammar_phrases(
 
         let policy = AddressingPolicy::default_for(*class);
         let templates = policy.resolve_templates(recipient_count);
-        let effective_sender = policy.effective_sender_tokens(grammar_sender_prefixes);
+        // One player's prefix list ends with the full spoken callsign.
+        let sender_prefixes = if *class == RecipientClass::ATC {
+            grammar_sender_prefixes
+                .last()
+                .map_or(&[][..], std::slice::from_ref)
+        } else {
+            grammar_sender_prefixes
+        };
+        let effective_sender = policy.effective_sender_tokens(sender_prefixes);
 
         all_phrases.extend(build_radio_session_grammar_phrases(
             &class_phrases,
@@ -234,6 +253,154 @@ mod tests {
         assert!(!includes(
             "ground enfield one one request taxi for departure"
         ));
+    }
+
+    #[test]
+    fn atc_transcripts_require_the_current_players_complete_identity() {
+        use crate::universal_resolver::{UniversalResolveResult, UniversalResolver};
+        let catalog = Arc::new(IntentCatalog::load_default().unwrap());
+        let gm = GrammarManager::new(catalog.clone());
+        let resolver = UniversalResolver::new(test_resolver(), catalog);
+        for (player, sender, valid) in [
+            ("Enfield11", "enfield one one", true),
+            ("Enfield11", "enfield", false),
+            ("Enfield11", "enfield one two", false),
+            ("Enfield11", "springfield one one", false),
+            ("Enfield11", "", false),
+            ("Enfield", "enfield", true),
+            ("Enfield12", "enfield one one", false),
+            ("Enfield12", "enfield one two", true),
+        ] {
+            let mut ctx = parked_f14_atc_context();
+            ctx.player_callsign = Some(player.into());
+            let config =
+                build_radio_session_start_config(&ctx, &gm, &[], resolver.recipient_resolver())
+                    .unwrap();
+            let transcript = format!("ground {sender} taxi for departure").replace("  ", " ");
+            assert_eq!(
+                config.grammar_phrases.contains(&transcript),
+                valid,
+                "{player}: {transcript}"
+            );
+            let result = resolver.resolve(
+                &transcript,
+                config.fallback_class,
+                Some(config.parser_config),
+                &gm,
+                config.require_explicit_recipient,
+            );
+            assert_eq!(
+                matches!(result, UniversalResolveResult::Resolved { .. }),
+                valid,
+                "{player}: {transcript}"
+            );
+        }
+    }
+
+    #[test]
+    fn radio_check_group_uses_the_release_player_and_roster() {
+        use crate::universal_resolver::{UniversalResolveResult, UniversalResolver};
+        let catalog = Arc::new(IntentCatalog::load_default().unwrap());
+        let gm = GrammarManager::new(catalog.clone());
+        let resolver = UniversalResolver::new(test_resolver(), catalog);
+        let mut ctx = parked_f14_atc_context();
+        ctx.player_callsign = Some("Blue-Fox11".into());
+        ctx.recipient = Some("Enfield22".into());
+        ctx.recipient_category = Some("Flight".into());
+        ctx.recipients_on_frequency = vec![("Enfield22".into(), "Flight".into())];
+        let config =
+            build_radio_session_start_config(&ctx, &gm, &[], resolver.recipient_resolver())
+                .unwrap();
+        let words = "blue fox radio check";
+        assert!(config.grammar_phrases.contains(&words.to_owned()));
+        let UniversalResolveResult::Resolved {
+            intent_id,
+            resolved_class,
+            command,
+        } = resolver.resolve(
+            words,
+            config.fallback_class,
+            Some(config.parser_config),
+            &gm,
+            true,
+        )
+        else {
+            panic!("current group alias should resolve")
+        };
+        let recognition = crate::RecognitionResult::DispatchedStructured {
+            intent_id,
+            resolved_class,
+            command: *command,
+            session_id: None,
+        };
+        let dispatch = |ctx: &RadioContext| {
+            crate::structured_payload::build_dispatch_payload(&recognition, ctx).unwrap()
+        };
+        let group = dispatch(&ctx);
+        assert!(!group.skip_dispatch);
+        let payload = group.payload.unwrap();
+        assert_eq!(payload["audience"], "own_flight");
+        assert!(payload.get("recipient").is_none());
+        ctx.recipients_on_frequency[0].1 = "Allies".into();
+        assert!(dispatch(&ctx).skip_dispatch);
+        ctx.recipients_on_frequency[0].1 = "Flight".into();
+        ctx.player_callsign = Some("Springfield11".into());
+        assert!(dispatch(&ctx).skip_dispatch);
+    }
+
+    #[test]
+    fn flight_alias_matches_the_catalog_with_the_same_arguments() {
+        use crate::universal_resolver::{UniversalResolveResult, UniversalResolver};
+        let catalog = Arc::new(IntentCatalog::load_default().unwrap());
+        let gm = GrammarManager::new(catalog.clone());
+        let resolver = UniversalResolver::new(test_resolver(), catalog.clone());
+        let mut context = parked_f14_atc_context();
+        context.recipient = None;
+        context.recipient_category = None;
+        context.recipients_on_frequency = vec![
+            ("Enfield12".into(), "Flight".into()),
+            ("Enfield13".into(), "Flight".into()),
+        ];
+        let config =
+            build_radio_session_start_config(&context, &gm, &[], resolver.recipient_resolver())
+                .unwrap();
+        let phrases: HashSet<_> = config.grammar_phrases.iter().collect();
+        for entry in catalog.intents_for_class(RecipientClass::Flight) {
+            let mut resolved_entry = false;
+            for phrase in &entry.phrases {
+                let resolve = |prefix| {
+                    let text = format!("{prefix} {phrase}");
+                    assert!(phrases.contains(&text), "missing {text}");
+                    match resolver.resolve(
+                        &text,
+                        config.fallback_class,
+                        Some(config.parser_config.clone()),
+                        &gm,
+                        config.require_explicit_recipient,
+                    ) {
+                        UniversalResolveResult::Resolved {
+                            intent_id,
+                            resolved_class,
+                            command,
+                        } => {
+                            assert_eq!(command.recipient_token.as_deref(), Some("flight"));
+                            Some((
+                                intent_id,
+                                resolved_class,
+                                command.command_phrase,
+                                command.cue,
+                                command.appendices,
+                            ))
+                        }
+                        _ => None,
+                    }
+                };
+                let literal = resolve("flight");
+                assert_eq!(literal, resolve("enfield"), "{}", entry.id);
+                resolved_entry |= literal.is_some_and(|(id, ..)| id == entry.id);
+            }
+            assert!(resolved_entry, "literal Flight cannot resolve {}", entry.id);
+        }
     }
 
     #[test]

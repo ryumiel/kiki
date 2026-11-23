@@ -434,6 +434,13 @@ export function Phrasebook({
                       {optionalRecipient}, {phrase}
                     </p>
                   )}
+                  {intent.id === "COMMS.FLIGHT_RADIO_CHECK" && (
+                    <p>
+                      For Enfield One One, “Flight, radio check” and “Enfield,
+                      radio check” address the whole flight. “Enfield One Two,
+                      radio check” addresses one aircraft.
+                    </p>
+                  )}
                   {exampleSender && (
                     <p>Enfield One One is an example. Use your own callsign.</p>
                   )}

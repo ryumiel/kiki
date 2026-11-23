@@ -1,6 +1,6 @@
 use serde_json::{json, Map, Value};
 
-use crate::callsign::resolve_exact_recipient_callsign;
+use crate::callsign::{callsigns_equivalent, normalize_callsign, resolve_exact_recipient_callsign};
 use crate::command_parser::StructuredCommand;
 use crate::RecipientClass;
 use crate::RecognitionResult;
@@ -9,6 +9,7 @@ use kiki_core::world_model_types::RadioContext;
 pub struct StructuredPayloadBuildResult {
     pub payload: Map<String, Value>,
     pub recipient_ambiguous: bool,
+    recipient_unavailable: bool,
 }
 
 pub fn build_structured_payload(
@@ -50,6 +51,49 @@ pub fn build_structured_payload(
     }
     payload.insert("raw_text".to_string(), json!(command.raw_text));
 
+    if resolved_class == RecipientClass::Flight {
+        if let Some(token) = command.recipient_token.as_deref() {
+            let mut members = context
+                .recipients_on_frequency
+                .iter()
+                .filter(|(_, category)| category.eq_ignore_ascii_case("Flight"));
+            let player = context.player_callsign.as_deref().map(normalize_callsign);
+            let group = command.recipient_suffix.is_none()
+                && (token == "flight" || player.as_ref().is_some_and(|p| p.base_token == token));
+
+            if group {
+                payload.insert("audience".into(), json!("own_flight"));
+                let current_address = std::iter::once("flight")
+                    .chain(player.as_ref().map(|p| p.base_token.as_str()))
+                    .any(|base| {
+                        command
+                            .raw_text
+                            .strip_prefix(base)
+                            .is_some_and(|rest| rest.starts_with(' '))
+                    });
+                return StructuredPayloadBuildResult {
+                    payload,
+                    recipient_ambiguous: false,
+                    recipient_unavailable: !current_address || members.next().is_none(),
+                };
+            }
+            if let Some(number) = command.recipient_suffix.as_ref() {
+                let address = format!("{token} {number}");
+                let mut matches = members.filter(|(name, _)| callsigns_equivalent(name, &address));
+                let name = matches.next();
+                let ambiguous = matches.next().is_some();
+                if let Some((name, _)) = name {
+                    payload.insert("recipient".into(), json!(name));
+                }
+                return StructuredPayloadBuildResult {
+                    payload,
+                    recipient_ambiguous: ambiguous,
+                    recipient_unavailable: name.is_none(),
+                };
+            }
+        }
+    }
+
     let recipient_resolution = resolve_exact_recipient_callsign(
         context,
         command.recipient_token.as_deref(),
@@ -79,6 +123,7 @@ pub fn build_structured_payload(
     StructuredPayloadBuildResult {
         payload,
         recipient_ambiguous,
+        recipient_unavailable: false,
     }
 }
 
@@ -127,6 +172,7 @@ pub fn build_dispatch_payload(
             ..
         } => {
             let structured = build_structured_payload(radio_context, *resolved_class, command);
+            skip_dispatch = structured.recipient_unavailable;
             if structured.recipient_ambiguous {
                 skip_dispatch = true;
                 ambiguous_candidates = Some(
@@ -136,6 +182,9 @@ pub fn build_dispatch_payload(
                         .map(|(name, _)| name.clone())
                         .collect(),
                 );
+            }
+            if structured.payload.contains_key("audience") {
+                payload.remove("recipient");
             }
             payload.extend(structured.payload);
         }

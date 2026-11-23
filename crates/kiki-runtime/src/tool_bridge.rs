@@ -171,6 +171,28 @@ impl ToolBridge {
             return Some("NOT_IMPLEMENTED".to_string());
         }
 
+        if request
+            .payload
+            .as_ref()
+            .and_then(|p| p.get("audience"))
+            .and_then(|v| v.as_str())
+            == Some("own_flight")
+        {
+            if intent.routing_category
+                != Some(kiki_core::intents::catalog::RoutingCategory::Wingman)
+                || recipient_from_payload(request).is_some()
+            {
+                return Some("RECIPIENT_MISMATCH".into());
+            }
+            if !ctx
+                .recipients_on_active_freq
+                .iter()
+                .any(|(_, category)| category.eq_ignore_ascii_case("Flight"))
+            {
+                return Some("FREQ_NO_RECIPIENT".into());
+            }
+        }
+
         if request.context_id == "cli" {
             return None;
         }

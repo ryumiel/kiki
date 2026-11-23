@@ -34,6 +34,8 @@ pub struct CommandParserConfig {
     /// All known sender tokens in **lowercase** (e.g. `"springfield"`).
     /// Only used when `vspx_mode` is `false`.
     pub known_senders: Vec<String>,
+    /// Full current player identity for session-specific address checks.
+    pub player_callsign: Option<String>,
     /// Number-word vocabulary used for callsign suffix parsing.
     pub callsign_number_words: Vec<String>,
     /// When `true`, sender parsing is skipped (VSPX mode — the sender is
@@ -53,6 +55,7 @@ impl Default for CommandParserConfig {
     fn default() -> Self {
         Self {
             known_recipients: Vec::new(),
+            player_callsign: None,
             known_senders: Vec::new(),
             callsign_number_words: Vec::new(),
             vspx_mode: true,
@@ -324,6 +327,7 @@ mod tests {
     fn config_with_recipients(recipients: &[&str]) -> CommandParserConfig {
         CommandParserConfig {
             known_recipients: recipients.iter().map(|s| s.to_string()).collect(),
+            player_callsign: None,
             known_senders: Vec::new(),
             callsign_number_words: vec![
                 "zero", "one", "two", "tree", "fore", "fife", "six", "seven", "eight", "niner",
@@ -339,6 +343,7 @@ mod tests {
     fn config_with_senders(recipients: &[&str], senders: &[&str]) -> CommandParserConfig {
         CommandParserConfig {
             known_recipients: recipients.iter().map(|s| s.to_string()).collect(),
+            player_callsign: None,
             known_senders: senders.iter().map(|s| s.to_string()).collect(),
             callsign_number_words: vec![
                 "zero", "one", "two", "tree", "fore", "fife", "six", "seven", "eight", "niner",
@@ -564,6 +569,7 @@ mod tests {
     fn vspx_mode_skips_sender_parsing() {
         let cfg = CommandParserConfig {
             known_recipients: vec!["tower".to_string()],
+            player_callsign: None,
             known_senders: vec!["springfield".to_string()],
             callsign_number_words: vec![
                 "zero", "one", "two", "tree", "fore", "fife", "six", "seven", "eight", "niner",
@@ -750,6 +756,7 @@ mod proptests {
         (known_words, cue_words, slot_introducers, any::<bool>()).prop_map(
             |(known, cues, slots, vspx)| CommandParserConfig {
                 known_recipients: known.clone(),
+                player_callsign: None,
                 known_senders: known,
                 callsign_number_words: vec![
                     "zero".to_string(),
@@ -797,6 +804,7 @@ mod proptests {
         fn no_known_recipients_means_no_recipient_token(text in "[a-z ]{0,40}") {
             let config = CommandParserConfig {
                 known_recipients: vec![],
+                player_callsign: None,
                 known_senders: vec![],
                 callsign_number_words: vec![],
                 vspx_mode: true,

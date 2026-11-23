@@ -83,11 +83,12 @@ impl PttDispatcher {
                     .expect("dispatch variant must produce a payload result");
 
                 if dispatch_payload_result.skip_dispatch {
-                    log::info!("PttDispatcher: dispatch skipped due to ambiguous recipient");
-                    return DispatchOutcome::AmbiguousRecipient {
-                        candidates: dispatch_payload_result
-                            .ambiguous_candidates
-                            .unwrap_or_default(),
+                    return match dispatch_payload_result.ambiguous_candidates {
+                        Some(candidates) => DispatchOutcome::AmbiguousRecipient { candidates },
+                        None => DispatchOutcome::Blocked {
+                            intent_id: intent_id.clone(),
+                            blocked_reason: "FREQ_NO_RECIPIENT".into(),
+                        },
                     };
                 }
 
