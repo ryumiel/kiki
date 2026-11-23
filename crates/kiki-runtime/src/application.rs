@@ -981,6 +981,7 @@ mod tests {
         rt.block_on(async {
             let (finish_acquisition, acquired) = oneshot::channel();
             let (exiting, native_exit_held) = oneshot::channel();
+            let (allow_acquisition_return, acquisition_return_allowed) = oneshot::channel();
             let (release, join_held) = std::sync::mpsc::channel();
             let core = tokio::spawn(std::future::pending::<()>());
             let critical = core.abort_handle();
@@ -993,6 +994,7 @@ mod tests {
                     })
                     .await
                     .unwrap();
+                    acquisition_return_allowed.await.unwrap();
                     Acquired {
                         wiring: None,
                         resources,
@@ -1010,16 +1012,27 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
-            assert!(matches!(
-                owner.state.borrow().startup,
-                Some(HeadlessStartup::Retiring)
-            ));
+            let mut completion = owner.state.subscribe();
+            {
+                // The worker reached its exit barrier before acquisition returned.
+                let state = completion.borrow();
+                assert!(state.startup.is_none());
+                assert!(state.retirement.is_none());
+            }
+            allow_acquisition_return.send(()).unwrap();
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                completion
+                    .wait_for(|state| matches!(state.startup, Some(HeadlessStartup::Retiring))),
+            )
+            .await
+            .expect("supervisor did not publish Retiring after acquisition returned")
+            .unwrap();
             assert_eq!(
                 request_quit(&owner, QUIT_WAIT).wait().await,
                 HeadlessRetirement::Incomplete
             );
 
-            let mut completion = owner.state.subscribe();
             assert!(
                 tokio::time::timeout(
                     Duration::from_millis(100),
