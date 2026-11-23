@@ -93,6 +93,10 @@ pub struct ProcessManager {
     application: Option<crate::application::HeadlessAdmission>,
     #[cfg(test)]
     before_spawn: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    #[cfg(test)]
+    on_stop_contention: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    #[cfg(test)]
+    after_stop_admission: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     #[cfg(all(unix, test))]
     before_exec: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     #[cfg(all(unix, test))]
@@ -186,6 +190,10 @@ impl ProcessManager {
             application: None,
             #[cfg(test)]
             before_spawn: Mutex::new(None),
+            #[cfg(test)]
+            on_stop_contention: Mutex::new(None),
+            #[cfg(test)]
+            after_stop_admission: Mutex::new(None),
             #[cfg(all(unix, test))]
             before_exec: Mutex::new(None),
             #[cfg(all(unix, test))]
@@ -649,9 +657,19 @@ impl ProcessManager {
             match self.operation.try_lock() {
                 Ok(guard) => break guard,
                 Err(std::sync::TryLockError::Poisoned(error)) => break error.into_inner(),
-                Err(std::sync::TryLockError::WouldBlock) => wait_for_stop(deadline)?,
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    #[cfg(test)]
+                    if let Some(hook) = self.on_stop_contention.lock().unwrap().take() {
+                        hook();
+                    }
+                    wait_for_stop(deadline)?;
+                }
             }
         };
+        #[cfg(test)]
+        if let Some(hook) = self.after_stop_admission.lock().unwrap().take() {
+            hook();
+        }
         self.stop_owned_child(deadline)
     }
 
@@ -1155,6 +1173,25 @@ mod tests {
     }
 
     #[test]
+    fn apply_replaces_live_child_for_grok_only_change() {
+        let manager = ProcessManager::new(PathBuf::from("."), NetworkConfig::default()).unwrap();
+        let owner = ConfigurationOwner::fixture();
+        let grok = RioPreferences::read(&owner).unwrap();
+        start_test_child(&manager).unwrap();
+        let old_pid = manager.get_status()[0].pid.unwrap();
+        manager
+            .apply_preferences_with(&owner, grok, true, |_| {
+                manager.stop_owned_child(Instant::now() + STOP_WAIT)?;
+                manager.set_cleanup_state(ProcessState::Starting);
+                manager.spawn_owned_child(test_child_command(), true, None)
+            })
+            .unwrap();
+        assert_ne!(manager.get_status()[0].pid.unwrap(), old_pid);
+        assert!(owner.read_rio_preferences().unwrap().is_none());
+        manager.stop_rio().unwrap();
+    }
+
+    #[test]
     fn apply_and_stop_serialize_the_restart_decision() {
         use std::sync::mpsc::channel;
         let manager = ProcessManager::new(PathBuf::from("."), NetworkConfig::default()).unwrap();
@@ -1176,7 +1213,8 @@ mod tests {
             let held = &manager;
             scope.spawn(move || {
                 ready.recv_timeout(STOP_WAIT).unwrap();
-                stopping.send(()).unwrap();
+                *held.on_stop_contention.lock().unwrap() =
+                    Some(Box::new(move || stopping.send(()).unwrap()));
                 held.stop_rio().unwrap();
             });
             manager
@@ -1196,20 +1234,23 @@ mod tests {
         // policy. An explicit retry after Stop observes the absent child.
         start_test_child(&manager).unwrap();
         std::thread::scope(|scope| {
-            let operation = manager.lock_rio_operation().unwrap();
-            let request = scope.spawn(|| {
-                manager.apply_preferences_with(&owner, grok.clone(), true, |_| {
-                    panic!("restarted during stop")
-                })
+            let (entered, admitted) = channel();
+            let (release, resume) = channel();
+            *manager.after_stop_admission.lock().unwrap() = Some(Box::new(move || {
+                entered.send(()).unwrap();
+                resume.recv_timeout(STOP_WAIT).unwrap();
+            }));
+            let stop = scope.spawn(|| manager.stop_rio());
+            admitted.recv_timeout(STOP_WAIT).unwrap();
+            let result = manager.apply_preferences_with(&owner, grok.clone(), true, |_| {
+                panic!("restarted during stop")
             });
+            release.send(()).unwrap();
+            stop.join().unwrap().unwrap();
             assert!(matches!(
-                request.join().unwrap(),
+                result,
                 Err(RuntimeError::Process(ProcessError::RioAlreadyRunning))
             ));
-            manager
-                .stop_owned_child(Instant::now() + STOP_WAIT)
-                .unwrap();
-            drop(operation);
         });
         manager
             .apply_preferences_with(&owner, grok, true, |_| panic!("restarted after stop"))

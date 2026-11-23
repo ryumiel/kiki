@@ -139,10 +139,27 @@ export function RioProviderControls({
     setBusy(true);
     setError("");
     const retiring = running ? status?.rio_voice?.launch : undefined;
+    const newlyRetired =
+      retiring && !useRetiredLaunch.getState().launches.has(retiring)
+        ? retiring
+        : undefined;
+    const restoreUnchangedLaunch = (current: RioPreferences) => {
+      if (
+        !newlyRetired ||
+        current.provider !== saved.provider ||
+        current.openai_auth_path !== saved.openai_auth_path
+      )
+        return;
+      useRetiredLaunch.setState((s) => {
+        const launches = new Set(s.launches);
+        launches.delete(newlyRetired);
+        return { launches };
+      });
+    };
     try {
-      if (retiring)
+      if (newlyRetired)
         useRetiredLaunch.setState((s) => ({
-          launches: new Set(s.launches).add(retiring),
+          launches: new Set(s.launches).add(newlyRetired),
         }));
       const hint = grokChanged && (await saveXai(grok));
       if (!mounted.current) return;
@@ -150,6 +167,7 @@ export function RioProviderControls({
         { provider, openai_auth_path: path },
         hint,
       );
+      if (!hint) restoreUnchangedLaunch(current);
       setSaved(current);
       if (provider === "openai") setAuth(current.openai_auth_path ?? "");
     } catch {
@@ -160,18 +178,7 @@ export function RioProviderControls({
       const current = await processApi.getRioPreferences().catch(() => null);
       if (current && mounted.current) {
         adopt(current);
-        if (
-          !grokChanged &&
-          retiring &&
-          current.provider === saved.provider &&
-          current.openai_auth_path === saved.openai_auth_path
-        ) {
-          useRetiredLaunch.setState((s) => {
-            const launches = new Set(s.launches);
-            launches.delete(retiring);
-            return { launches };
-          });
-        }
+        if (!grokChanged) restoreUnchangedLaunch(current);
       }
     } finally {
       const observed = await processApi.getProcessStatus().catch(() => null);

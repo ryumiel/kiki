@@ -1782,11 +1782,11 @@ describe("Integration AI provider settings", () => {
     vi.restoreAllMocks();
     useConnectivityStore.getState().reset();
   });
-  function host() {
+  function host(provider: processApi.RioPreferences["provider"] = "grok") {
     const f = fixture();
     const defaultPath = "C:\\Users\\Fixture\\.codex\\auth.json";
     let prefs: processApi.RioPreferences = {
-      provider: "grok",
+      provider,
       openai_auth_path: defaultPath,
     };
     vi.spyOn(processApi, "getRioPreferences").mockImplementation(async () => ({
@@ -1819,6 +1819,37 @@ describe("Integration AI provider settings", () => {
     }
     return { ...f, apply, section, defaultPath };
   }
+
+  it("keeps live OpenAI readiness when clearing an already-default auth path", async () => {
+    const f = host("openai");
+    useConnectivityStore.setState({
+      processStatus: [
+        {
+          name: "Rio",
+          state: "Running",
+          pid: 1,
+          uptime_seconds: 1,
+          rio_voice: {
+            launch: "default-path-noop",
+            provider: "openai",
+            state: "ready",
+          },
+        },
+      ],
+    });
+    render(f.section("AI provider"));
+    const input = await screen.findByLabelText("OpenAI auth file path");
+    expect(input).toHaveValue(f.defaultPath);
+    fireEvent.change(input, { target: { value: "" } });
+    fireEvent.click(screen.getByText("Apply and restart Rio"));
+    await waitFor(() => expect(input).toHaveValue(f.defaultPath));
+    expect(screen.getByText("OpenAI · Ready for PTT")).toBeVisible();
+    expect(f.apply).toHaveBeenCalledExactlyOnceWith(
+      { provider: "openai", openai_auth_path: null },
+      false,
+    );
+    expect(f.adapter.update).not.toHaveBeenCalled();
+  });
 
   it("previews both drafts, saves selected fields independently and reopens saved settings", async () => {
     const f = host();
@@ -2047,5 +2078,13 @@ describe("Integration AI provider settings", () => {
       expect(screen.queryByText(/Apply did not complete/)).toBeNull(),
     );
     expect(f.apply).toHaveBeenCalledTimes(1);
+    const path = screen.getByLabelText("OpenAI auth file path");
+    fireEvent.change(path, { target: { value: "" } });
+    fireEvent.click(screen.getByText("Apply and restart Rio"));
+    await waitFor(() => expect(path).toHaveValue(f.defaultPath));
+    expect(
+      screen.getByText(/Readiness for the saved settings is unconfirmed/),
+    ).toBeVisible();
+    expect(f.apply).toHaveBeenCalledTimes(2);
   });
 });
