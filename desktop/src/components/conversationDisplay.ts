@@ -78,7 +78,7 @@ export function conversationDisplay(
   } else if (observation === "unavailable") {
     controlHint = canRetryObservation
       ? "Client state unavailable. Select Retry."
-      : "Client state unavailable. Wait for observation to resume.";
+      : "Client state unavailable. Check the recovery message above.";
   } else if (!client) {
     controlHint = "Wait for client state.";
   } else if (!client.service_ready) {

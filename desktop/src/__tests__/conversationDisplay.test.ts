@@ -133,7 +133,7 @@ describe("production conversation admission projection", () => {
       false,
       true,
       { observation: "unavailable" },
-      "Client state unavailable. Wait for observation to resume.",
+      "Client state unavailable. Check the recovery message above.",
     ],
     [
       null,
