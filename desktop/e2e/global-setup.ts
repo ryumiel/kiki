@@ -10,7 +10,8 @@ import {
 } from "node:fs/promises";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
-import { basename, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 function cdpUrl(): string {
   const url = process.env.CDP_ENDPOINT_URL;
@@ -26,6 +27,10 @@ const LOG_TAIL_BYTES = 8 * 1024;
 const PROCESS_QUERY_TIMEOUT_MS = 5_000;
 const STARTUP_READINESS_QUERY_TIMEOUT_MS = 10_000;
 const TASKKILL_TIMEOUT_MS = 10_000;
+const windowsTcpListenersPath = join(
+  dirname(fileURLToPath(import.meta.url)),
+  "WindowsTcpListeners.cs",
+);
 
 type ListenerRole = "frontend" | "cdp" | "hmr";
 type ListenerObservation = {
@@ -1804,7 +1809,13 @@ export async function nativeListenersReady(
     `$expectedCreation = '${root.creationDate.replaceAll("'", "''")}'`,
     "$listenerQueryErrors = @()",
     queryStage("listeners", "begin"),
-    "$listeners = @(Get-NetTCPConnection -LocalPort $ports -State Listen -ErrorAction SilentlyContinue -ErrorVariable listenerQueryErrors)",
+    "try {",
+    `  Add-Type -LiteralPath '${windowsTcpListenersPath.replaceAll("'", "''")}' -ErrorAction Stop`,
+    "  $listeners = @([WindowsTcpListeners]::Read($ports))",
+    "} catch {",
+    // Hosts that restrict Add-Type can still obtain an authoritative snapshot through NetTCPIP.
+    "  $listeners = @(Get-NetTCPConnection -LocalPort $ports -State Listen -ErrorAction SilentlyContinue -ErrorVariable listenerQueryErrors)",
+    "}",
     queryStage("listeners", "end"),
     `$expectedProfile = '${launch.profileDir.replaceAll("'", "''")}'`,
     "$listenerObservation = [DateTime]::UtcNow",
