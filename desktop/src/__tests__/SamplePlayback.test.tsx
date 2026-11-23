@@ -148,10 +148,27 @@ describe("shared settings sample playback", () => {
     await screen.findByText(/rejected \(stale_revision\)/);
     expect(screen.getByLabelText("Sample output")).toHaveProperty("value", "");
     expect(screen.getByLabelText("Voice sample")).toHaveProperty("value", "");
+    expect(screen.getByLabelText("Sample output")).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(screen.getByLabelText("Voice sample")).toHaveProperty(
+      "disabled",
+      true,
+    );
     expect(screen.getByRole("button", { name: "Play sample" })).toHaveProperty(
       "disabled",
       true,
     );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Refresh sample choices" }),
+    );
+    await select();
+    expect(screen.getByRole("button", { name: "Play sample" })).toHaveProperty(
+      "disabled",
+      false,
+    );
+    expect(f.adapter.acquireTemporary).toHaveBeenCalledTimes(1);
   });
 
   it("explains unsupported playback before disabled controls", async () => {
