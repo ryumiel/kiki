@@ -339,3 +339,22 @@ test.describe("Manual Monitor & Debug collapse", () => {
     ).toHaveAttribute("aria-current", "page");
   });
 });
+
+test("Session Timeline category toggles work with the keyboard", async ({
+  tauriPage,
+}) => {
+  await expandMonitorSection(tauriPage);
+  await tauriPage
+    .getByRole("button", { name: "Session Timeline", exact: true })
+    .click();
+  const voice = tauriPage.getByRole("button", { name: "voice", exact: true });
+  await voice.focus();
+  await expect(voice).toHaveAttribute("aria-pressed", "true");
+  await tauriPage.keyboard.press("Space");
+  await expect(voice).toHaveAttribute("aria-pressed", "false");
+  await tauriPage.keyboard.press("Enter");
+  await expect(voice).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    tauriPage.getByRole("button", { name: "Export 0 visible events as JSON" }),
+  ).toBeVisible();
+});

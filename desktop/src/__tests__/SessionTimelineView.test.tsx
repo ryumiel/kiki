@@ -4,9 +4,11 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SessionTimelineView } from "../components/views/SessionTimelineView";
+import { getSessionEvents } from "../core/coreApi";
 import type { LogMessage } from "../lib/transcript-dedup";
 import { useSessionStore } from "../stores/sessionStore";
 import { useUiStore } from "../stores/uiStore";
@@ -132,7 +134,9 @@ describe("SessionTimelineView — rendering", () => {
 
   it("shows Export JSON button", () => {
     render(<SessionTimelineView />);
-    expect(screen.getByText("Export JSON")).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "Export 0 visible events as JSON" }),
+    ).toBeDefined();
   });
 
   it("shows Dev PTT toggle button", () => {
@@ -672,5 +676,140 @@ describe("SessionTimelineView — dev PTT controls", () => {
     expect(screen.getByText("Hide Dev PTT")).toBeDefined();
     // Dev PTT label section header appears
     expect(screen.getByText("Dev PTT", { selector: "div" })).toBeDefined();
+  });
+});
+
+describe("SessionTimelineView — visible export", () => {
+  it("exports the displayed selection in order, resets filters, and exports an empty array", async () => {
+    const voice = makeVoiceEvent("recognition_final", {
+      raw_transcript: "shared voice",
+      intent_id: "VOICE.SHARED",
+    });
+    const action = makeActionEvent("tool_dispatched", {
+      observed_at: new Date(2000).toISOString(),
+      trace_id: "t",
+      intent_id: "SHARED.ACTION",
+    });
+    useSessionStore.setState({
+      voiceSessionEvents: [voice],
+      actionOutcomeEvents: [action],
+    });
+    const blobs: Blob[] = [];
+    const create = vi.fn((blob: Blob) => {
+      blobs.push(blob);
+      return "blob:test";
+    });
+    vi.stubGlobal(
+      "URL",
+      class extends URL {
+        static createObjectURL = create;
+        static revokeObjectURL = vi.fn();
+      },
+    );
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+    render(<SessionTimelineView />);
+    await act(async () => {});
+    const voiceButton = screen.getByRole("button", { name: "voice" });
+    expect(voiceButton.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(voiceButton);
+    expect(voiceButton.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.change(screen.getByPlaceholderText("Search timeline..."), {
+      target: { value: "shared" },
+    });
+    await waitFor(() =>
+      expect(vi.mocked(getSessionEvents)).toHaveBeenCalledWith(
+        undefined,
+        "shared",
+        0,
+        50,
+      ),
+    );
+    expect(
+      screen.getByRole("button", { name: "Export 1 visible event as JSON" }),
+    ).toBeDefined();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Export 1 visible event as JSON" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "actions" }));
+    expect(
+      screen.getByText(/Events are hidden by category filters/),
+    ).toBeDefined();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Export 0 visible events as JSON" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Reset filters" }));
+    expect(
+      (screen.getByPlaceholderText("Search timeline...") as HTMLInputElement)
+        .value,
+    ).toBe("shared");
+    expect(
+      screen.getByRole("button", { name: "Export 2 visible events as JSON" }),
+    ).toBeDefined();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Export 2 visible events as JSON" }),
+    );
+    fireEvent.change(screen.getByPlaceholderText("Search timeline..."), {
+      target: { value: "unmatched" },
+    });
+    await waitFor(() =>
+      expect(screen.getByText("No events match your search.")).toBeDefined(),
+    );
+    const read = (blob: Blob) =>
+      new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result as string);
+        reader.onerror = reject;
+        reader.readAsText(blob);
+      });
+    expect(
+      JSON.parse(await read(blobs[0])).map(
+        (e: { category: string }) => e.category,
+      ),
+    ).toEqual(["actions"]);
+    expect(JSON.parse(await read(blobs[1]))).toEqual([]);
+    expect(
+      JSON.parse(await read(blobs[2])).map(
+        (e: { category: string }) => e.category,
+      ),
+    ).toEqual(["voice", "actions"]);
+    click.mockRestore();
+    vi.unstubAllGlobals();
+  });
+
+  it("shows preparation failure and allows retry", async () => {
+    const create = vi
+      .fn()
+      .mockImplementationOnce(() => {
+        throw new Error("failed");
+      })
+      .mockReturnValue("blob:test");
+    vi.stubGlobal(
+      "URL",
+      class extends URL {
+        static createObjectURL = create;
+        static revokeObjectURL = vi.fn();
+      },
+    );
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    render(<SessionTimelineView />);
+    await act(async () => {});
+    const button = screen.getByRole("button", {
+      name: "Export 0 visible events as JSON",
+    });
+    fireEvent.click(button);
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Try exporting again",
+    );
+    fireEvent.click(button);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(click).toHaveBeenCalledOnce();
+    click.mockRestore();
+    error.mockRestore();
+    vi.unstubAllGlobals();
   });
 });
