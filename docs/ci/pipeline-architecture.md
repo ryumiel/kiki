@@ -156,36 +156,22 @@ checks; these entrypoints provide no native execution or runner
 retirement approval.
 
 Before independent dispatch, bind `APPLE_QUALIFICATION_HEAD` or
-`WINDOWS_QUALIFICATION_HEAD` to the exact source SHA and the corresponding
+`WINDOWS_QUALIFICATION_HEAD` to the resolved commit SHA and the corresponding
 `*_QUALIFICATION_RESOURCE_EVIDENCE` variable to the dated reviewed snapshot.
 RC uses `QUALIFICATION_HEAD` and `QUALIFICATION_RESOURCE_EVIDENCE` for both
-platforms. Evidence must name exact base/source/tested checkout. These are
-execution controls, not billing enforcement or merge approval.
+platforms. Include the full SHA in the dated evidence and pass the identical
+snapshot as `resource_evidence` with `cost_reviewed` enabled.
 
-Dispatch inputs are `base_sha`, `source_head`, `checkout_sha`, `pull_request`,
-`cost_reviewed` and `resource_evidence`. The source must match the dispatch ref
-head. Empty PR is allowed only on the actual default branch with an ancestral
-base; otherwise read-only current PR metadata and exact test-merge parents must
-match the declared source/base/checkout. Qualification workflow definitions must
-agree between source and tested merge. Reusable calls preserve the caller's
-dispatch identity, and only the explicit platform/RC callers are allowed.
+Dispatch the workflow from `main`. Set `target` to a full commit SHA or a Git tag
+that points to a commit in the dispatch revision's history. The Linux
+authorizer checks the event, owner, ref and first attempt before checkout. It
+loads the controller from the dispatch revision, resolves the target once,
+checks its ancestry and reads toolchain pins from the qualified commit.
+The RC coordinator sends the resolved `qualified_commit_sha` to its reusable
+workers. Each worker checks out that SHA even if the tag subsequently moves.
+Version 2 requests and receipts identify the qualified commit. Historical
+version 1 reports retain their original base, source and checkout identities.
 
-Manual dispatch requires the workflow on the default branch; `--ref` selects
-the implementation version. Verify registry availability, exact revision
-bindings and execution release before dispatch. Registration alone does not
-collect tests or establish native success. Missing work remains unavailable; no
-fallback trigger or `pull_request_target` execution is authorized.
-
-[`platform-qualification.mjs`](../../scripts/platform-qualification.mjs) owns
-request, receipt and aggregate validation. Before candidate code runs, each
-qualification authorizer checks the manual event, owner and first attempt,
-then reads its scripts and complete authorization dependency/toolchain inputs
-from the dispatch commit into an isolated sibling directory. Pinned official
-Node setup reads that trusted manifest without candidate project configuration.
-The trusted authorizer checks source and release binding against the candidate;
-PR test merges must preserve those scripts and toolchain inputs. Candidate local
-setup actions and authorizers cannot supply authorization outputs. Portable
-regressions execute these workflow adapters with hostile candidate replacements.
 RC consumes only same-run/attempt
 proof with candidate, workload, target/toolchain and profile bindings, validates
 required diagnostic digests, and directly requires both platform results.

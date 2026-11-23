@@ -148,7 +148,7 @@ Record whether enforcement was server-side or explicitly verified manually.
 
 Use the independent Apple or Windows workflow for a specifically requested
 platform qualification, or the manual RC coordinator for Apple/Windows and Linux portable
-clean release-profile proof. Follow the
+clean release-profile proof. Dispatch from `main` and set `target` to the approved commit SHA or tag from its history. Follow the
 [activation and evidence procedure](docs/ci/pipeline-architecture.md#apple-qualification-workload).
 Do not dispatch heavy work merely to repeat ordinary PR CI. A new attempt needs
 an explicit execution release; an earlier green run cannot qualify changed
