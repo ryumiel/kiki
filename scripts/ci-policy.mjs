@@ -337,6 +337,20 @@ function existingCssInputs(paths, base, head, run) {
   });
 }
 
+const compilerCacheInputs = new Set([
+  ".github/actions/setup-rust-cache/action.yml",
+  ".github/workflows/ci.yml",
+  ".github/workflows/audits.yml",
+  "package.json",
+  "scripts/compiler-cache.test.mjs",
+  "scripts/ci-policy.mjs",
+  "scripts/ci-policy.test.mjs",
+]);
+
+export function selectsCompilerCache(paths) {
+  return paths.some((path) => compilerCacheInputs.has(path));
+}
+
 export function select(paths, base, head, run = spawnSync) {
   check(sha(base) && sha(head), "Invalid selection revisions");
   check(
@@ -487,16 +501,13 @@ async function main() {
   const command = process.argv[2];
   if (command === "select") {
     const context = await currentContext();
+    const paths = changedPaths(context.base, context.head);
     const selection = validateSelection(
-      select(
-        changedPaths(context.base, context.head),
-        context.base,
-        context.head,
-      ),
+      select(paths, context.base, context.head),
     );
     appendFileSync(
       process.env.GITHUB_OUTPUT,
-      `selection=${JSON.stringify(selection)}\ncontext=${JSON.stringify(context)}\ncheckout_sha=${context.head}\n`,
+      `selection=${JSON.stringify(selection)}\ncontext=${JSON.stringify(context)}\ncheckout_sha=${context.head}\ncompiler_cache=${selectsCompilerCache(paths)}\n`,
     );
     console.log(JSON.stringify(selection, null, 2));
   } else if (command === "audit-selection") {
