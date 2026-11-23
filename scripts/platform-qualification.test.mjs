@@ -708,6 +708,11 @@ test("trusted authorization pins a main ancestor for standalone and coordinated 
   const git = (...args) =>
     execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
   git("init", "-q", "-b", "main");
+  const hooks = join(root, ".git", "empty-hooks");
+  mkdirSync(hooks);
+  git("config", "core.hooksPath", hooks);
+  git("config", "commit.gpgSign", "false");
+  git("config", "tag.gpgSign", "false");
   git("config", "user.email", "test@example.invalid");
   git("config", "user.name", "Test");
   for (const file of ["package.json", "rust-toolchain.toml"]) {
