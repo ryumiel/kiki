@@ -7,9 +7,12 @@ export const dcsScenarioIds = [
   "current",
   "stale",
   "disconnected",
+  "failed",
   "runtime-unavailable",
   "state-unavailable",
   "partial-sources",
+  "empty-sources",
+  "rio-only",
   "empty-history",
   "truncated-history",
   "unknown-history",
@@ -49,7 +52,7 @@ export function dcsScenario(id: DcsScenarioId): DcsScenario {
   };
   const scenario: DcsScenario = {
     status: "current",
-    error: null,
+    recovery: null,
     history: "complete_for_request",
     radio: [
       {
@@ -156,7 +159,9 @@ export function dcsScenario(id: DcsScenarioId): DcsScenario {
       },
     },
   };
-  if (["no-target", "hydrating", "stale", "disconnected"].includes(id)) {
+  if (
+    ["no-target", "hydrating", "stale", "disconnected", "failed"].includes(id)
+  ) {
     scenario.status =
       id === "hydrating"
         ? "hydrating"
@@ -167,9 +172,7 @@ export function dcsScenario(id: DcsScenarioId): DcsScenario {
     scenario.radio = [];
     scenario.history = "unavailable";
     scenario.actionHistory = null;
-    if (id === "no-target") scenario.error = "No Integration target selected.";
-    if (id === "disconnected")
-      scenario.error = "Local Integration disconnected or unavailable.";
+    if (id === "no-target") scenario.recovery = "select-local-integration";
   }
   if (id === "runtime-unavailable") scenario.state = { runtime_ready: false };
   if (id === "state-unavailable")
@@ -184,7 +187,11 @@ export function dcsScenario(id: DcsScenarioId): DcsScenario {
       dcs_bios: { connected: true, stale: true },
       vaicom_state: { connected: false, stale: false },
       dcs_lua: { connected: true, stale: false },
+      rio: { connected: true, stale: false },
     };
+  if (id === "empty-sources" && scenario.state) scenario.state.status = {};
+  if (id === "rio-only" && scenario.state)
+    scenario.state.status = { rio: { connected: true, stale: false } };
   if (id === "empty-history" && scenario.state) {
     scenario.radio = [];
     scenario.state.transcript = [];

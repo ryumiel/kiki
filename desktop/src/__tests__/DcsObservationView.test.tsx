@@ -24,7 +24,7 @@ afterEach(() => {
   invoke.mockReset();
 });
 
-function mount() {
+function mount(configureCalls?: () => void) {
   const channels: ((message: unknown) => void)[] = [];
   const pending = new Map<string, unknown>();
   invoke.mockImplementation(async (operation, args) => {
@@ -41,11 +41,12 @@ function mount() {
       return message ? [message] : [];
     }
   });
+  configureCalls?.();
   render(
     <FrontendShell
       native={{ kind: "unavailable", reason: "Native voice unavailable." }}
       conversation={() => null}
-      observation={<DcsObservationView />}
+      observation={<DcsObservationView onOpenSettings={vi.fn()} />}
     />,
   );
   return channels;
@@ -160,6 +161,23 @@ it("clears disconnected data and disregards retired callbacks and history", asyn
     "stop_frontend_dcs",
     "observe_frontend_dcs",
   ]);
+});
+
+it("ignores an exact no-selection rejection from a retired document", async () => {
+  let reject = (_reason: string) => {};
+  mount(() =>
+    invoke.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, fail) => {
+          reject = fail;
+        }),
+    ),
+  );
+  act(retireDcsDocument);
+  act(startDcsObservation);
+  await act(async () => reject("Select local Integration in Settings."));
+  expect(screen.getByText("Loading DCS observation…")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Open Settings" })).toBeNull();
 });
 
 it("displays assembled transcript text and distinguishes correlated action outcomes", async () => {

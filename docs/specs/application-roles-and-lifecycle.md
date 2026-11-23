@@ -366,12 +366,19 @@ expiry without a press, cancellation, device failure and unconfirmed cleanup.
 
 #### Frontend DCS observation
 
-With a selected local Integration on a supported host, the DCS observation
-surface shows connection progress, current status and diagnostics. Integration
-can be connected while the runtime is unavailable. Disconnection or stale
-state clears current runtime fields and offers Retry. Navigation keeps one
-observation attachment for the Frontend document. Replacing the selected target
-retires the previous attachment before a new projection is shown.
+Windows Frontend shows observation progress, status and diagnostics for the
+selected local Integration. Status evaluates attachment freshness, runtime
+readiness, state availability and then individual DCS source health. It names
+each reported DCS source and its state. A stale or disconnected source makes
+the data degraded even when the attachment is current. With no DCS sources
+reported, source health is unknown. Rio service readiness is shown separately.
+
+A stale or disconnected observation clears current runtime fields and offers
+Retry. When Windows reports that no Integration is selected, Open Settings
+opens the existing Settings surface. Select local Integration remains an
+explicit choice. A changed selection refreshes the observation once and
+retires the previous attachment before displaying a new projection. Navigation
+keeps one observation attachment per Frontend document.
 
 Status and Diagnostics expose projected command availability, including recipient
 filters and blocked reasons. Frontend reads these fields from the current observation.
@@ -391,9 +398,10 @@ Observation and history refresh never start flight, native media, PTT or Rio.
 
 | Combination | Required ownership / limit |
 |---|---|
-| Passive observation | State/history only; no native media or device preparation |
+| Windows Frontend DCS observation | Passive status, diagnostics and history; no media, service startup or additional attachment through Status navigation |
+| Windows Integration | Manages the DCS runtime and DCS push-to-talk with either provider |
 | Native DCS with OpenAI or deterministic provider | Explicit client session; client media, Rio provider and Core cockpit authority remain separate |
-| Native General/Training | Integration/Core absent is not a fault; connectivity grants no DCS authority |
+| Native General/Training | Use Frontend on supported macOS and iOS hosts; Integration/Core absence is expected |
 | Existing Windows local speech/legacy provider | Integration retains runtime-owned DCS PC media/PTT path |
 | DCS actuation, HOTAS and VR | Windows capability and separate native qualification; unsupported hosts cannot simulate success |
 
@@ -413,7 +421,7 @@ Windows independent native audio support is implied.
 | APP-03 | Supported migration and corrupt/newer input recovery preserve authoritative data and credential custody |
 | APP-04 | Hide/Show, Frontend exit, explicit Quit, partial startup and shutdown failure preserve ownership |
 | APP-05 | Lease expiry/disconnect/hide and cleanup failure remain bounded; conflicting tests cannot affect flight or applied VR |
-| APP-06 | Existing native combinations remain admitted; observation/reconnect opens no media; platform evidence is separate |
+| APP-06 | Verify shell ownership, observation and source health, and both Windows recovery actions. Status navigation stays passive. Existing native combinations and platform evidence requirements apply. |
 
 The [IPC guide](../ipc/integration-admin.md#state-handoff-and-recovery) owns
 snapshot/event/command-return races, bounded hydration and history recovery proof.

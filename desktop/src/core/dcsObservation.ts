@@ -94,7 +94,7 @@ type Message =
 
 interface Observation {
   status: Status;
-  error: string | null;
+  recovery: "select-local-integration" | null;
   runtime: string | null;
   state: DcsProjection | null;
   radio: HistoryEntry<RadioRecord>[];
@@ -104,7 +104,7 @@ interface Observation {
 
 const initial: Observation = {
   status: "unavailable",
-  error: null,
+  recovery: null,
   runtime: null,
   state: null,
   radio: [],
@@ -224,10 +224,10 @@ export function startDcsObservation() {
   const documentId = currentNativeDocumentId();
   active = { token, attempt, documentId };
   useDcsObservation.setState({ ...initial, status: "hydrating" });
-  const finish = (error: string | null) => {
+  const finish = (recovery: Observation["recovery"]) => {
     if (active?.token !== token) return;
     active = null;
-    useDcsObservation.setState({ ...initial, error });
+    useDcsObservation.setState({ ...initial, recovery });
   };
   let reading = false;
   let dirty = false;
@@ -259,11 +259,8 @@ export function startDcsObservation() {
           pendingRead = null;
         }
       }
-    } catch (error) {
-      if (active?.token === token) {
-        stopDcsObservation();
-        useDcsObservation.setState({ ...initial, error: String(error) });
-      }
+    } catch {
+      if (active?.token === token) stopDcsObservation();
     } finally {
       reading = false;
     }
@@ -275,6 +272,11 @@ export function startDcsObservation() {
     channel,
   }).then(
     () => finish(null),
-    (error) => finish(String(error)),
+    (error) =>
+      finish(
+        String(error) === "Select local Integration in Settings."
+          ? "select-local-integration"
+          : null,
+      ),
   );
 }
