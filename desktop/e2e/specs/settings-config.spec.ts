@@ -107,7 +107,7 @@ test.describe("Integration-owned shared settings", () => {
       ["Audio", "Start microphone test", "Stop microphone test"],
       ["Audio", "Play sample", "Cancel sample"],
       ["Push-to-talk", "Listen for binding", "Cancel binding capture"],
-      ["Runtime", "VR preview", "Cancel preview"],
+      ["Runtime", "Open desktop preview", "Cancel preview"],
       ["Runtime", "Show demo in headset", "Cancel headset demo"],
     ]) {
       await tauriPage

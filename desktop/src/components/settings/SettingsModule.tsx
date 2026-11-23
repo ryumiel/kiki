@@ -1137,12 +1137,14 @@ export function SettingsModule({ adapter }: { adapter: HostOperations }) {
           <p>
             Actions become available when Integration supports the resource.
           </p>
-          {["Listen for binding", "VR preview"]
+          {["Listen for binding", "Open desktop preview"]
             .filter(
               (label) =>
                 !section ||
                 section ===
-                  (label === "VR preview" ? "Runtime" : "Push-to-talk"),
+                  (label === "Open desktop preview"
+                    ? "Runtime"
+                    : "Push-to-talk"),
             )
             .map((label) => (
               <button key={label} type="button" disabled>

@@ -447,9 +447,11 @@ cross-session cache, and retains session/revision fencing.
 - Cross-module signal ownership and event correlation live in
   [docs/arch/ui-observability.md](../docs/arch/ui-observability.md).
 - In Windows Integration or Frontend Settings, edit the VR fields in Runtime settings
-  and select **VR preview** to show the unsaved draft in a standalone window on
+  and select **Open desktop preview** to show the unsaved draft in a standalone window on
   Integration. Select **Cancel preview** or close that window to retire it.
-  **Save Runtime settings** uses the normal configuration owner.
+  **Show demo in headset** displays sample widgets on the current headset overlay.
+  Select **Cancel headset demo** to remove them. Both previews use the draft
+  without saving it. **Save Runtime settings** uses the normal configuration owner.
   [VR preview architecture](../docs/arch/vr-system.md#9-vr-preview-and-config).
 
 Training displays its own mode and a brief Start/PTT guide. It uses the same
