@@ -358,3 +358,65 @@ test("Session Timeline category toggles work with the keyboard", async ({
     tauriPage.getByRole("button", { name: "Export 0 visible events as JSON" }),
   ).toBeVisible();
 });
+
+test("runtime shortcuts follow the visible surface", async ({ tauriPage }) => {
+  const dashboard = tauriPage.getByRole("button", {
+    name: "Dashboard",
+    exact: true,
+  });
+  await dashboard.click();
+  await tauriPage
+    .getByRole("button", { name: "DCS observation", exact: true })
+    .click();
+  await tauriPage.keyboard.press("Control+t");
+  await tauriPage
+    .getByRole("button", { name: "Runtime tools", exact: true })
+    .click();
+  await expect(dashboard).toHaveAttribute("aria-current", "page");
+  await tauriPage.keyboard.press("Control+t");
+  await expect(
+    tauriPage.getByRole("button", { name: "Session Timeline", exact: true }),
+  ).toHaveAttribute("aria-current", "page");
+});
+
+test("disconnected Comms exposes recovery before the log and keyboard disclosure after it", async ({
+  tauriPage,
+}) => {
+  await tauriPage.getByRole("button", { name: "Comms & Transcripts" }).click();
+  const status = tauriPage.getByText("Rio Disconnected", { exact: true });
+  const recovery = tauriPage.getByRole("button", {
+    name: "Dashboard Services",
+  });
+  const log = tauriPage.getByRole("heading", { name: "Kiki Message Log" });
+  const disclosure = tauriPage.getByRole("button", {
+    name: /(?:Show|Hide) Dev PTT Controls/,
+  });
+  await expect(status).toBeVisible();
+  expect(
+    await status.evaluate(
+      (el, nodes) =>
+        Boolean(
+          el.compareDocumentPosition(nodes) & Node.DOCUMENT_POSITION_FOLLOWING,
+        ),
+      await recovery.elementHandle(),
+    ),
+  ).toBe(true);
+  expect(
+    await log.evaluate(
+      (el, nodes) =>
+        Boolean(
+          el.compareDocumentPosition(nodes) & Node.DOCUMENT_POSITION_FOLLOWING,
+        ),
+      await disclosure.elementHandle(),
+    ),
+  ).toBe(true);
+  await disclosure.focus();
+  await disclosure.press("Enter");
+  await expect(disclosure).toHaveAttribute("aria-expanded", "true");
+  await disclosure.press("Space");
+  await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+  await recovery.click();
+  await expect(
+    tauriPage.getByRole("heading", { name: "Services" }),
+  ).toBeVisible();
+});

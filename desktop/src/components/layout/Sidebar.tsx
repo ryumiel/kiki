@@ -23,6 +23,7 @@ export type ViewTab =
 interface SidebarProps {
   activeTab: ViewTab;
   setActiveTab: (tab: ViewTab) => void;
+  surfaceVisible?: boolean;
 }
 
 interface SidebarButton {
@@ -76,12 +77,14 @@ const ALL_TABS_ORDERED: ViewTab[] = [
 export const Sidebar: React.FC<SidebarProps> = ({
   activeTab,
   setActiveTab,
+  surfaceVisible = true,
 }) => {
   const [monitorCollapsed, setMonitorCollapsed] = useState(false);
   const settings = useSettingsNavigation();
   const [settingsExpanded, setSettingsExpanded] = useState(true);
   // Keyboard shortcuts
   useEffect(() => {
+    if (!surfaceVisible) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!e.ctrlKey) return;
 
@@ -114,7 +117,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     };
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [setActiveTab]);
+  }, [setActiveTab, surfaceVisible]);
 
   const renderButton = (btn: SidebarButton) => (
     <button

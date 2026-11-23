@@ -402,6 +402,9 @@ cross-session cache, and retains session/revision fencing.
   **Monitor & Debug**. Monitor & Debug starts expanded and folds only on user input;
   a folded group keeps its active destination visible. Hydration and health updates
   preserve the manual expansion state and the open view.
+- Runtime navigation shortcuts apply only while Runtime tools are visible. Comms
+  shows disconnected Rio status and a Dashboard Services recovery action before
+  the message log; developer PTT controls follow it in a disclosure.
 - **Launch Readiness** and **System Health** identify initial Core hydration.
   When no Core process is reported, they describe Core as embedded without
   asserting a process state; the Dashboard shows the same distinction. An

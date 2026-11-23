@@ -13,6 +13,7 @@ export const TranscriptView: React.FC = () => {
     useConnectivityStore((s) => s.connectivity?.rio.connected) ?? false;
   const devPttOverrides = useUiStore((s) => s.devPttOverrides);
   const toggleDevPtt = useUiStore((s) => s.toggleDevPtt);
+  const setActiveTab = useUiStore((s) => s.setActiveTab);
   const [showDevControls, setShowDevControls] = useState(false);
   const [slotInfos, setSlotInfos] = useState<PttSlotInfo[]>([]);
   const pttChannels: PttTxSlot[] = ["TX1", "TX2", "TX3", "TX4"];
@@ -38,6 +39,69 @@ export const TranscriptView: React.FC = () => {
       style={{ display: "flex", flexDirection: "column", height: "100%" }}
     >
       <div
+        className="panel log-panel"
+        style={{
+          flex: 1,
+          display: "flex",
+          flexDirection: "column",
+          minHeight: 0,
+        }}
+      >
+        <div
+          className={`status-bar ${rioConnected ? rioStatus : "disconnected"}`}
+          style={{ flexShrink: 0 }}
+        >
+          <div className="status-indicator"></div>
+          <div className="status-text">
+            {!rioConnected && "Rio Disconnected"}
+            {rioConnected && rioStatus === "idle" && "Ready"}
+            {rioConnected && rioStatus === "listening" && "Listening..."}
+            {rioConnected && rioStatus === "processing" && "Thinking..."}
+            {rioConnected && rioStatus === "responding" && "Speaking..."}
+          </div>
+        </div>
+        {!rioConnected && (
+          <p>
+            Open{" "}
+            <button type="button" onClick={() => setActiveTab("dashboard")}>
+              Dashboard Services
+            </button>{" "}
+            to check or start Rio.
+          </p>
+        )}
+        <h2 style={{ flexShrink: 0 }}>Kiki Message Log</h2>
+        <div
+          className="message-log"
+          style={{ flex: 1, overflowY: "auto", minHeight: 0 }}
+        >
+          {messages.length === 0 ? (
+            <div className="empty-log">No messages yet...</div>
+          ) : (
+            messages.map((msg) => (
+              <div
+                key={`${msg.id}-${msg.timestamp}`}
+                className={`log-entry ${msg.speaker.toLowerCase()} ${msg.isStatus ? "status-entry" : ""}`}
+              >
+                <span className="timestamp">
+                  [
+                  {new Date(msg.timestamp).toLocaleTimeString([], {
+                    hour12: false,
+                    hour: "2-digit",
+                    minute: "2-digit",
+                    second: "2-digit",
+                  })}
+                  ]
+                </span>
+                <span className={`speaker-badge ${msg.speaker.toLowerCase()}`}>
+                  {msg.speaker}
+                </span>
+                <span className="message-text">{msg.text}</span>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+      <div
         style={{
           display: "flex",
           justifyContent: "flex-end",
@@ -46,6 +110,8 @@ export const TranscriptView: React.FC = () => {
       >
         <button
           type="button"
+          aria-expanded={showDevControls}
+          aria-controls={showDevControls ? "dev-ptt-controls" : undefined}
           onClick={() => setShowDevControls(!showDevControls)}
           style={{
             background: "transparent",
@@ -63,6 +129,7 @@ export const TranscriptView: React.FC = () => {
 
       {showDevControls && (
         <div
+          id="dev-ptt-controls"
           className="panel controls-panel"
           style={{ marginBottom: "15px", flexShrink: 0 }}
         >
@@ -129,61 +196,6 @@ export const TranscriptView: React.FC = () => {
           </div>
         </div>
       )}
-
-      <div
-        className="panel log-panel"
-        style={{
-          flex: 1,
-          display: "flex",
-          flexDirection: "column",
-          minHeight: 0,
-        }}
-      >
-        <div
-          className={`status-bar ${rioConnected ? rioStatus : "disconnected"}`}
-          style={{ flexShrink: 0 }}
-        >
-          <div className="status-indicator"></div>
-          <div className="status-text">
-            {!rioConnected && "Rio Disconnected"}
-            {rioConnected && rioStatus === "idle" && "Ready"}
-            {rioConnected && rioStatus === "listening" && "Listening..."}
-            {rioConnected && rioStatus === "processing" && "Thinking..."}
-            {rioConnected && rioStatus === "responding" && "Speaking..."}
-          </div>
-        </div>
-        <h2 style={{ flexShrink: 0 }}>Kiki Message Log</h2>
-        <div
-          className="message-log"
-          style={{ flex: 1, overflowY: "auto", minHeight: 0 }}
-        >
-          {messages.length === 0 ? (
-            <div className="empty-log">No messages yet...</div>
-          ) : (
-            messages.map((msg) => (
-              <div
-                key={`${msg.id}-${msg.timestamp}`}
-                className={`log-entry ${msg.speaker.toLowerCase()} ${msg.isStatus ? "status-entry" : ""}`}
-              >
-                <span className="timestamp">
-                  [
-                  {new Date(msg.timestamp).toLocaleTimeString([], {
-                    hour12: false,
-                    hour: "2-digit",
-                    minute: "2-digit",
-                    second: "2-digit",
-                  })}
-                  ]
-                </span>
-                <span className={`speaker-badge ${msg.speaker.toLowerCase()}`}>
-                  {msg.speaker}
-                </span>
-                <span className="message-text">{msg.text}</span>
-              </div>
-            ))
-          )}
-        </div>
-      </div>
     </div>
   );
 };
