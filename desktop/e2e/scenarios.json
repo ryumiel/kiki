@@ -257,6 +257,17 @@
     },
     {
       "file": "navigation.spec.ts",
+      "title": "state inspector confines keyboard focus and reopens with the latest observation",
+      "classification": "portable-candidate",
+      "execution_owner": "windows-native",
+      "fixture_owner": "desktop/e2e/browser-state.ts",
+      "fixture": "controlled telemetry observations in the browser fixture",
+      "browser_qualification": true,
+      "advisory_followup": "provide equivalent native observation control before claiming native coverage",
+      "exclusion": null
+    },
+    {
+      "file": "navigation.spec.ts",
       "title": "should display version tag",
       "classification": "portable-candidate",
       "execution_owner": "windows-native",
