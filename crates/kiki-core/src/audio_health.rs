@@ -16,8 +16,9 @@ pub struct AudioHealthSnapshot {
     pub capture_active: bool,
     /// Name of the currently selected input device, if any.
     pub device_name: Option<String>,
-    /// Current RMS audio level (0.0-1.0 float stored as bit-cast u32).
-    pub rms_level: f32,
+    /// Latest measured RMS (0.0–1.0) for the current capture stream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rms_level: Option<f32>,
     /// Whether PTT is pressed.
     pub ptt_active: bool,
     /// Per-sample overflow at the CPAL -> SPSC ring boundary (diagnostic only).

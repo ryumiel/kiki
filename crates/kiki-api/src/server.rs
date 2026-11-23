@@ -1106,7 +1106,7 @@ mod tests {
         let (world_model, _tx) = WorldModel::new_with_active_tx_sender();
         let snapshot = AudioHealthSnapshot {
             capture_active: true,
-            rms_level: 0.5,
+            rms_level: Some(0.5),
             ..Default::default()
         };
         let value = build_unified_state(&world_model, false, Some(snapshot));
@@ -1284,26 +1284,31 @@ mod tests {
             .compile(&load_contract_schema("unified-state.schema.json"))
             .expect("contract schema should compile");
         let world_model = representative_world_model();
-        let audio = AudioHealthSnapshot {
-            capture_active: true,
-            rms_level: 0.42,
-            ptt_active: false,
-            ..Default::default()
-        };
-        let value =
-            serde_json::to_value(build_unified_state_typed(&world_model, true, Some(audio)))
-                .expect("unified state should serialize");
+        for rms_level in [None, Some(0.0), Some(0.5)] {
+            let audio = AudioHealthSnapshot {
+                capture_active: true,
+                rms_level,
+                ..Default::default()
+            };
+            let value =
+                serde_json::to_value(build_unified_state_typed(&world_model, true, Some(audio)))
+                    .expect("unified state should serialize");
 
-        if let Err(errors) = schema.validate(&value) {
-            let messages = errors.map(|error| error.to_string()).collect::<Vec<_>>();
-            panic!(
-                "unified state with audio contract drift: {}",
-                messages.join(" | ")
+            if let Err(errors) = schema.validate(&value) {
+                let messages = errors.map(|error| error.to_string()).collect::<Vec<_>>();
+                panic!(
+                    "unified state with audio contract drift: {}",
+                    messages.join(" | ")
+                );
+            }
+
+            assert_eq!(value["audio"]["capture_active"], true);
+            let serialized_rms = value["audio"].get("rms_level");
+            assert_eq!(
+                serialized_rms.cloned(),
+                rms_level.map(|rms| serde_json::json!(rms))
             );
         }
-
-        assert!(value["audio"].is_object());
-        assert_eq!(value["audio"]["capture_active"], true);
     }
 
     // ── auth_middleware tests ────────────────────────────────────────────────

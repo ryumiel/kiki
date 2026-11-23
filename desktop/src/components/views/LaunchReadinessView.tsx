@@ -1,5 +1,6 @@
 import type React from "react";
 import { useCallback, useMemo } from "react";
+import { readinessAudioChecks } from "../../core/readinessAudioChecks";
 import { vrHealthDiagnostics } from "../../core/vrHealthDiagnostics";
 import { useVrHealth } from "../../hooks/useVrHealth";
 import { useConnectionStore } from "../../stores/connectionStore";
@@ -12,7 +13,7 @@ interface CheckItem {
   ok: boolean;
   detail: string;
   advisory?: boolean;
-  onClick?: () => void;
+  action?: { label: string; onClick: () => void };
   /** Rendered after the detail text (e.g. audio level bar) */
   extra?: React.ReactNode;
 }
@@ -76,7 +77,10 @@ export const LaunchReadinessView: React.FC = () => {
       label: "DCS-BIOS",
       ok: dcsConnected,
       detail: dcsConnected ? "Connected" : "Disconnected",
-      onClick: () => setActiveTab("telemetry"),
+      action: {
+        label: "Open Telemetry",
+        onClick: () => setActiveTab("telemetry"),
+      },
     });
 
     // VAICOM
@@ -85,7 +89,10 @@ export const LaunchReadinessView: React.FC = () => {
       label: "VAICOM",
       ok: vaicomConnected,
       detail: vaicomConnected ? "Connected" : "Disconnected",
-      onClick: () => setActiveTab("telemetry"),
+      action: {
+        label: "Open Telemetry",
+        onClick: () => setActiveTab("telemetry"),
+      },
     });
 
     // Rio
@@ -98,29 +105,21 @@ export const LaunchReadinessView: React.FC = () => {
 
     // Audio Capture
     const audioRunning = audioHealth?.is_running ?? false;
-    const captureActive = audioHealth?.capture_active ?? false;
-    const rms = audioHealth?.rms_level ?? 0;
+    const { level, levelCheck, dropCheck } = readinessAudioChecks(audioHealth);
     items.push({
       label: "Audio Capture",
       ok: audioRunning,
       detail: audioRunning
         ? `Running — ${audioHealth?.device_name ?? "unknown device"}`
         : "Not running",
-      onClick: () => navigateToSettings("audio"),
-      extra: captureActive ? <AudioLevelBar rms={rms} /> : undefined,
+      action: {
+        label: "Open Audio settings",
+        onClick: () => navigateToSettings("audio"),
+      },
     });
-
-    // Audio Level
-    const rmsOk = !captureActive || rms > 0;
     items.push({
-      label: "Audio Level",
-      ok: rmsOk,
-      detail: captureActive
-        ? rmsOk
-          ? `RMS ${(rms * 100).toFixed(1)}%`
-          : "No signal detected"
-        : "Capture inactive",
-      extra: captureActive ? <AudioLevelBar rms={rms} /> : undefined,
+      ...levelCheck,
+      extra: level != null ? <AudioLevelBar rms={level} /> : undefined,
     });
 
     // PTT Bindings
@@ -133,18 +132,12 @@ export const LaunchReadinessView: React.FC = () => {
       detail: hasAnyBinding
         ? "At least one slot bound"
         : "No PTT bindings configured",
-      onClick: () => navigateToSettings("ptt"),
+      action: {
+        label: "Open Push-to-talk settings",
+        onClick: () => navigateToSettings("ptt"),
+      },
     });
-
-    // Audio Drops
-    const dropsOk = (audioHealth?.dropped_drain_chunks ?? 0) === 0;
-    items.push({
-      label: "Audio Drops",
-      ok: dropsOk,
-      detail: dropsOk
-        ? "No drops"
-        : `${audioHealth?.dropped_drain_chunks} chunk(s) dropped`,
-    });
+    items.push(dropCheck);
 
     // Process health
     for (const proc of processStatus) {
@@ -200,10 +193,11 @@ export const LaunchReadinessView: React.FC = () => {
       {/* Summary banner */}
       <div className="launch-readiness-banner">
         <div
+          role="status"
           className={`launch-readiness-status ${allOk ? "ok" : loading ? "loading" : "error"}`}
         >
           {loading
-            ? "Waiting for data..."
+            ? "Waiting for the first Core health update…"
             : allOk
               ? advisoryCount > 0
                 ? "Ready with advisories"
@@ -239,24 +233,22 @@ export const LaunchReadinessView: React.FC = () => {
         )}
       </div>
 
-      {/* Mic test */}
-      <div className="launch-readiness-mic-test">
-        <button
-          type="button"
-          className="control-btn"
-          onClick={() => navigateToSettings("microphone-test")}
-        >
-          Open microphone test in Settings
-        </button>
-        <span>Select an input and choose Start microphone test there.</span>
-      </div>
+      {coreConnected && !audioHealth?.capture_active && (
+        <div className="launch-readiness-mic-test">
+          <button
+            type="button"
+            className="control-btn"
+            onClick={() => navigateToSettings("microphone-test")}
+          >
+            Open microphone test in Settings
+          </button>
+          <span>Select an input and choose Start microphone test there.</span>
+        </div>
+      )}
 
-      {/* Checklist */}
-      <div className="launch-readiness-checklist">
-        {loading ? (
-          <p className="system-health-loading">Waiting for push data...</p>
-        ) : (
-          checks.map((check) => {
+      {!loading && (
+        <div className="launch-readiness-checklist">
+          {checks.map((check) => {
             const content = (
               <>
                 <span
@@ -274,24 +266,24 @@ export const LaunchReadinessView: React.FC = () => {
               </>
             );
 
-            return check.onClick ? (
+            return check.action ? (
               <button
                 type="button"
                 key={check.label}
                 className="launch-readiness-check-item clickable"
-                onClick={check.onClick}
-                title="Click to navigate to settings"
+                onClick={check.action.onClick}
               >
                 {content}
+                <span>{check.action.label}</span>
               </button>
             ) : (
               <div key={check.label} className="launch-readiness-check-item">
                 {content}
               </div>
             );
-          })
-        )}
-      </div>
+          })}
+        </div>
+      )}
     </div>
   );
 };

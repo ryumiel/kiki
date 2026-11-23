@@ -170,7 +170,8 @@ pub struct AudioHealthPayload {
     pub is_running: bool,
     pub is_ptt_active: bool,
     pub device_name: Option<String>,
-    pub rms_level: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rms_level: Option<f32>,
     pub capture_active: bool,
     pub dropped_drain_chunks: u64,
     pub dropped_drain_chunks_16k: u64,

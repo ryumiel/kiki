@@ -445,15 +445,29 @@ pub struct AudioCaptureStatus {
     pub device_name: Option<String>,
 }
 
+// A measured RMS is finite, so these bits cannot represent a reading.
+const UNMEASURED_RMS: u32 = u32::MAX;
+
+struct ActiveCaptureStream {
+    stream: Box<dyn NativeStream>,
+    rms_level: Arc<AtomicU32>,
+}
+
+impl ActiveCaptureStream {
+    fn measured_rms(&self) -> Option<f32> {
+        let bits = self.rms_level.load(Ordering::Relaxed);
+        (bits != UNMEASURED_RMS).then(|| f32::from_bits(bits))
+    }
+}
+
 pub struct AudioCapture {
     operation: Mutex<()>,
     admission: Option<AudioAdmission>,
     #[cfg(windows)]
     claim: Mutex<Option<super::AudioClaim>>,
-    stream: Mutex<Option<Box<dyn NativeStream>>>,
+    stream: Mutex<Option<ActiveCaptureStream>>,
     ring_buffer: Arc<Mutex<HeapRb<i16>>>,
     ptt_active: Arc<AtomicBool>,
-    rms_level: Arc<AtomicU32>,
     chunk_tx: mpsc::Sender<Vec<i16>>,
     chunk_rx: Mutex<Option<mpsc::Receiver<Vec<i16>>>>,
     chunk_accumulator: Arc<Mutex<Vec<i16>>>,
@@ -500,7 +514,6 @@ impl AudioCapture {
             stream: Mutex::new(None),
             ring_buffer: Arc::new(Mutex::new(HeapRb::new(PREROLL_SAMPLES))),
             ptt_active: Arc::new(AtomicBool::new(false)),
-            rms_level: Arc::new(AtomicU32::new(0.0f32.to_bits())),
             chunk_tx,
             chunk_rx: Mutex::new(Some(chunk_rx)),
             chunk_accumulator: Arc::new(Mutex::new(Vec::with_capacity(CHUNK_SAMPLES))),
@@ -666,7 +679,8 @@ impl AudioCapture {
         let ptt_active = self.ptt_active.clone();
         let chunk_tx = self.chunk_tx.clone();
         let chunk_accumulator = self.chunk_accumulator.clone();
-        let rms_level = self.rms_level.clone();
+        let rms_level = Arc::new(AtomicU32::new(UNMEASURED_RMS));
+        let callback_rms = rms_level.clone();
         let error_flag = self.error_flag.clone();
         let last_error = self.last_error.clone();
         let cb_error_flag = self.error_flag.clone();
@@ -844,8 +858,12 @@ impl AudioCapture {
                 // in an inconsistent state after partial unwind.
                 let result = catch_unwind(AssertUnwindSafe(|| {
                     // Zero mutex acquisitions on the hot audio thread.
-                    let rms = compute_rms(data);
-                    rms_level.store(rms.to_bits(), Ordering::Relaxed);
+                    if !data.is_empty() {
+                        let rms = compute_rms(data);
+                        if rms.is_finite() {
+                            callback_rms.store(rms.to_bits(), Ordering::Relaxed);
+                        }
+                    }
 
                     for &sample in data {
                         if raw_producer.try_push(sample).is_err() {
@@ -885,7 +903,10 @@ impl AudioCapture {
         )
         .inspect_err(|_| self.stop_drain())?;
         let stream = self.finish_acquisition(stream, &active, play)?;
-        *self.stream.lock() = Some(Box::new(stream));
+        *self.stream.lock() = Some(ActiveCaptureStream {
+            stream: Box::new(stream),
+            rms_level,
+        });
         Ok(())
     }
 
@@ -949,7 +970,7 @@ impl AudioCapture {
 
     fn stop_locked(&self) -> bool {
         let stream = self.stream.lock().take();
-        self.release_stream_and_drain(stream);
+        self.release_stream_and_drain(stream.map(|capture| capture.stream));
         *self.current_device.lock() = None;
         self.ptt_active.store(false, Ordering::Release);
         self.flush_accumulators.store(false, Ordering::Release);
@@ -961,7 +982,6 @@ impl AudioCapture {
         }
         self.error_flag.store(false, Ordering::Release);
         *self.last_error.lock() = None;
-        self.rms_level.store(0.0f32.to_bits(), Ordering::Relaxed);
         let confirmed = self.cleanup_confirmed();
         #[cfg(windows)]
         if let Some(claim) = self.claim.lock().take() {
@@ -1050,7 +1070,11 @@ impl AudioCapture {
     }
 
     pub fn get_rms_level(&self) -> f32 {
-        f32::from_bits(self.rms_level.load(Ordering::Relaxed))
+        self.stream
+            .lock()
+            .as_ref()
+            .and_then(ActiveCaptureStream::measured_rms)
+            .unwrap_or_default()
     }
 
     /// Returns the number of raw f32 samples dropped at the CPAL callback → SPSC
@@ -1099,11 +1123,17 @@ impl AudioCapture {
     /// display; acquiring full sequential consistency would add cost with no
     /// observable benefit.
     pub fn health_snapshot(&self) -> kiki_speech::AudioHealthSnapshot {
+        let (capture_active, rms_level) = {
+            let stream = self.stream.lock();
+            (
+                stream.is_some(),
+                stream.as_ref().and_then(ActiveCaptureStream::measured_rms),
+            )
+        };
         kiki_speech::AudioHealthSnapshot {
-            capture_active: self.stream.lock().is_some(),
+            capture_active,
             device_name: self.current_device.lock().clone(),
-            // Relaxed ordering: point-in-time diagnostic snapshot, no ordering dependency
-            rms_level: f32::from_bits(self.rms_level.load(Ordering::Relaxed)),
+            rms_level,
             // Relaxed ordering: point-in-time diagnostic snapshot, no ordering dependency
             ptt_active: self.ptt_active.load(Ordering::Relaxed),
             // Relaxed ordering: point-in-time diagnostic snapshot, no ordering dependency
@@ -1273,6 +1303,55 @@ mod tests {
         assert!(capture.stop_confirmed());
         assert!(released.load(Ordering::Acquire));
         assert!(capture.drain_thread.lock().is_none());
+    }
+
+    #[test]
+    fn health_rms_is_measured_by_the_current_capture_stream() {
+        let capture = AudioCapture::new();
+        let start = || {
+            let mut callback = None;
+            capture
+                .acquire_stream(
+                    24_000,
+                    1,
+                    |samples, _| {
+                        callback = Some(samples);
+                        Ok(TestStream(Arc::new(AtomicBool::new(false))))
+                    },
+                    |_| Ok(()),
+                )
+                .unwrap();
+            callback.unwrap()
+        };
+        let health = || serde_json::to_value(capture.health_snapshot()).unwrap();
+
+        let mut first_samples = start();
+        assert_eq!(health()["capture_active"], true);
+        assert!(health().get("rms_level").is_none());
+        assert_eq!(capture.get_rms_level(), 0.0);
+
+        first_samples(&[]);
+        assert!(health().get("rms_level").is_none());
+
+        first_samples(&[0.0; CHUNK_SAMPLES]);
+        assert_eq!(health()["rms_level"], 0.0);
+        assert_eq!(capture.get_rms_level(), 0.0);
+
+        first_samples(&[0.5; CHUNK_SAMPLES]);
+        assert_eq!(health()["rms_level"], 0.5);
+        assert_eq!(capture.get_rms_level(), 0.5);
+
+        assert!(capture.stop_confirmed());
+        assert_eq!(health()["capture_active"], false);
+        assert!(health().get("rms_level").is_none());
+
+        let mut restarted_samples = start();
+        assert_eq!(health()["capture_active"], true);
+        assert!(health().get("rms_level").is_none());
+        assert_eq!(capture.get_rms_level(), 0.0);
+
+        restarted_samples(&[0.0; CHUNK_SAMPLES]);
+        assert_eq!(health()["rms_level"], 0.0);
     }
 
     #[tokio::test]

@@ -198,7 +198,7 @@ impl AudioSource for MockAudioSource {
         kiki_speech::AudioHealthSnapshot {
             capture_active: self.active.load(Ordering::SeqCst),
             device_name: Some("MockDevice".to_string()),
-            rms_level: 0.0,
+            rms_level: None,
             ptt_active: false,
             dropped_spsc_samples: 0,
             dropped_drain_chunks: 0,

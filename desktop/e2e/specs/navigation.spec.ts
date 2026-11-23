@@ -37,6 +37,17 @@ test.describe("Kiki Launcher - Tab Navigation", () => {
   test("opens the scoped microphone Settings action without starting capture", async ({
     tauriPage,
   }) => {
+    if (process.env.KIKI_E2E_BROWSER === "1") {
+      await tauriPage.goto("/?sidebar-hydration=1");
+      await tauriPage.evaluate(() =>
+        (
+          window as unknown as SidebarScenarioWindow
+        ).__KIKI_SIDEBAR_SCENARIO__.releaseHydration(),
+      );
+    }
+    await expect(tauriPage.locator(".header-status-pills")).toContainText(
+      "Core: OK",
+    );
     await tauriPage
       .getByRole("button", { name: "Launch Readiness", exact: true })
       .click();

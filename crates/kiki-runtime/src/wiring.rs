@@ -348,14 +348,14 @@ async fn watch_audio_health(
 ) {
     let mut last_payload: Option<crate::audio::AudioHealthPayload> = None;
     loop {
-        let is_running = audio_capture.is_running();
+        let health = audio_capture.health_snapshot();
+        let is_running = health.capture_active;
         let sleep_duration = if is_running {
             Duration::from_millis(100) // 10Hz when active
         } else {
             Duration::from_secs(1) // 1Hz when idle
         };
 
-        let health = audio_capture.health_snapshot();
         let ptt_state = ptt_handler.get_state();
         let (mixer_err, mixer_err_msg) = {
             let mixer = audio_mixer.lock();
@@ -4436,6 +4436,8 @@ mod tests {
             "AudioCapture should not be running in test"
         );
         assert!(!payload.is_ptt_active, "PTT should not be active in test");
+        let value = serde_json::to_value(&payload).unwrap();
+        assert!(value.get("rms_level").is_none());
 
         handle.abort();
     }

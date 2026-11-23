@@ -912,7 +912,10 @@ export interface RecipientInfo {
 export interface AudioHealthSnapshot {
   capture_active: boolean;
   device_name?: string | null;
-  rms_level: number;
+  /**
+   * Latest measured RMS for the current capture stream. Omitted before the first measurement.
+   */
+  rms_level?: number;
   ptt_active: boolean;
   dropped_spsc_samples: number;
   dropped_drain_chunks: number;

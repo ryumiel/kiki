@@ -40,10 +40,11 @@ session. Refresh the microphone inputs after hotplug or a stale selection, then
 select explicitly again. A flight-owned input reports in use and is not stopped
 by the test. The test measures levels without recording or speech recognition.
 
-In Runtime tools → Launch Readiness, **Open microphone test in Settings** opens
-these temporary actions in the runtime's Settings session. Navigation acquires
-no microphone; select an available input and explicitly choose **Start microphone
-test** there. Ordinary flight capture continues independently.
+When Core is connected and flight capture is inactive, **Open microphone test
+in Settings** in Launch Readiness opens the Audio section of the runtime's
+Settings session. Select an available input and explicitly choose **Start
+microphone test** there. Navigation leaves the microphone and ordinary flight
+capture alone.
 
 The ignored native test
 `audio::discovery::tests::windows_native_retained_selections_reject_hotplug_without_retargeting`
@@ -401,7 +402,12 @@ cross-session cache, and retains session/revision fencing.
   **Monitor & Debug**. Monitor & Debug starts expanded and folds only on user input;
   a folded group keeps its active destination visible. Hydration and health updates
   preserve the manual expansion state and the open view.
-- The pre-flight flow centers on **Launch Readiness** and **System Health**.
+- **Launch Readiness** and **System Health** identify initial Core hydration.
+  Inactive or pending input-level checks and unavailable drop counters are
+  advisories. Launch Readiness keeps **Go Fly** available when required checks
+  pass. Measured silence during active capture and measured drops block Go Fly.
+  Launch Readiness opens **Telemetry** for DCS-BIOS and VAICOM, and opens the
+  **Audio** or **Push-to-talk** section in Settings for those checks.
 - In Dashboard **Services**, the Rio **Start** and **Stop** controls show the
   pending request and disable both buttons until it settles. A failed request
   shows its reason near the controls and adds one System message to Comms.
