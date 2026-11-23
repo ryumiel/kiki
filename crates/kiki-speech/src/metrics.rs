@@ -35,7 +35,7 @@ mod tests {
         let s = AudioHealthSnapshot::default();
         assert!(!s.capture_active);
         assert!(s.device_name.is_none());
-        assert_eq!(s.rms_level, 0.0);
+        assert_eq!(s.rms_level, None);
         assert!(!s.ptt_active);
         assert_eq!(s.dropped_spsc_samples, 0);
         assert_eq!(s.dropped_drain_chunks, 0);

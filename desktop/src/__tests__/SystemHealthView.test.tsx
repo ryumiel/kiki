@@ -1,4 +1,11 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import "@testing-library/jest-dom/vitest";
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SystemHealthView } from "../components/views/SystemHealthView";
 import type { ConnectivityChangedPayload } from "../contracts/ConnectivityChangedPayload";
@@ -7,6 +14,11 @@ import { useConnectionStore } from "../stores/connectionStore";
 import { useConnectivityStore } from "../stores/connectivityStore";
 import { useFlightStore } from "../stores/flightStore";
 import type { AudioHealthPayload } from "../stores/types";
+import {
+  audioCases,
+  connectionCases,
+  setReadyChecks,
+} from "./readinessFixtures";
 
 const { getVrHealth } = vi.hoisted(() => ({ getVrHealth: vi.fn() }));
 
@@ -112,18 +124,22 @@ describe("SystemHealthView — Audio Level check", () => {
     getVrHealth.mockRejectedValue(new Error("VR unavailable"));
   });
 
-  it("shows Audio Level advisory when capture inactive", () => {
-    setupDefaults(
-      makeUnifiedState(defaultAudio({ capture_active: false, rms_level: 0 })),
-    );
+  it.each(connectionCases)("shows $name distinctly", ({
+    coreConnected,
+    hydratedOnce,
+  }) => {
+    setupDefaults();
+    useConnectionStore.setState({ coreConnected, hydratedOnce });
     render(<SystemHealthView />);
-    expect(screen.getByText("Audio Level")).toBeDefined();
-    const row = screen
-      .getByText("Audio Level")
-      .closest(".system-health-check-item");
-    expect(
-      row?.querySelector(".system-health-indicator")?.textContent,
-    ).toContain("!");
+
+    if (hydratedOnce) {
+      expect(screen.getByText("Unreachable")).toBeInTheDocument();
+    } else {
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Waiting for the first Core health update",
+      );
+      expect(screen.queryByText("Core API")).not.toBeInTheDocument();
+    }
   });
 
   it("keeps failures visible and groups other checks in closed disclosures", () => {
@@ -135,48 +151,6 @@ describe("SystemHealthView — Audio Level check", () => {
       expect(group).toBeInstanceOf(HTMLDetailsElement);
       expect(group?.open).toBe(false);
     }
-  });
-
-  it("shows Audio Level ok when capture active and rms > 0", () => {
-    setupDefaults(
-      makeUnifiedState(defaultAudio({ capture_active: true, rms_level: 0.42 })),
-    );
-    render(<SystemHealthView />);
-    expect(screen.getByText("Audio Level")).toBeDefined();
-    const row = screen
-      .getByText("Audio Level")
-      .closest(".system-health-check-item");
-    expect(
-      row?.querySelector(".system-health-indicator")?.textContent,
-    ).toContain("✔");
-    expect(row?.textContent).toContain("42.0%");
-  });
-
-  it("shows Audio Level error when capture active but rms is 0", () => {
-    setupDefaults(
-      makeUnifiedState(defaultAudio({ capture_active: true, rms_level: 0 })),
-    );
-    render(<SystemHealthView />);
-    expect(screen.getByText("Audio Level")).toBeDefined();
-    const row = screen
-      .getByText("Audio Level")
-      .closest(".system-health-check-item");
-    expect(
-      row?.querySelector(".system-health-indicator")?.textContent,
-    ).toContain("✖");
-    expect(row?.textContent).toContain("No signal detected");
-  });
-
-  it("shows Audio Level advisory when audio field absent from coreState", () => {
-    setupDefaults(makeUnifiedState(undefined));
-    render(<SystemHealthView />);
-    expect(screen.getByText("Audio Level")).toBeDefined();
-    const row = screen
-      .getByText("Audio Level")
-      .closest(".system-health-check-item");
-    expect(
-      row?.querySelector(".system-health-indicator")?.textContent,
-    ).toContain("!");
   });
 });
 
@@ -216,49 +190,48 @@ describe("SystemHealthView — VR diagnostics", () => {
   });
 });
 
-describe("SystemHealthView — Audio Drops check", () => {
+describe.each([
+  false,
+  true,
+])("System Health audio checks with Rio blocked=%s", (rioBlocked) => {
   beforeEach(() => {
     cleanup();
     useConnectionStore.getState().reset();
     useConnectivityStore.getState().reset();
     useFlightStore.getState().reset();
+    getVrHealth.mockRejectedValue(new Error("VR unavailable"));
   });
 
-  it("shows Audio Drops ok when dropped_drain_chunks is 0", () => {
-    setupDefaults(makeUnifiedState(defaultAudio({ dropped_drain_chunks: 0 })));
+  it.each(audioCases)("classifies $name consistently", (fixture) => {
+    setReadyChecks(fixture.measurements, rioBlocked);
     render(<SystemHealthView />);
-    expect(screen.getByText("Audio Drops")).toBeDefined();
-    const row = screen
-      .getByText("Audio Drops")
-      .closest(".system-health-check-item");
-    expect(
-      row?.querySelector(".system-health-indicator")?.textContent,
-    ).toContain("✔");
-    expect(row?.textContent).toContain("No drops");
-  });
 
-  it("shows Audio Drops error when dropped_drain_chunks > 0", () => {
-    setupDefaults(makeUnifiedState(defaultAudio({ dropped_drain_chunks: 7 })));
-    render(<SystemHealthView />);
-    expect(screen.getByText("Audio Drops")).toBeDefined();
-    const row = screen
-      .getByText("Audio Drops")
-      .closest(".system-health-check-item");
-    expect(
-      row?.querySelector(".system-health-indicator")?.textContent,
-    ).toContain("✖");
-    expect(row?.textContent).toContain("7 chunk(s) dropped");
-  });
+    for (const [label, detail, indicator] of [
+      ["Audio Level", fixture.level, fixture.levelIndicator],
+      ["Audio Drops", fixture.drops, fixture.dropsIndicator],
+    ]) {
+      const row = screen
+        .getByText(label)
+        .closest(".system-health-check-item") as HTMLElement;
+      expect(within(row).getByText(detail)).toBeInTheDocument();
+      expect(row.querySelector(".system-health-indicator")).toHaveClass(
+        indicator,
+      );
+      const disclosure = row.closest("details");
+      if (indicator === "error") {
+        expect(disclosure).toBeNull();
+      } else {
+        expect(disclosure?.querySelector("summary")).toHaveTextContent(
+          indicator === "advisory" ? "Advisories" : "Passing checks",
+        );
+      }
+    }
 
-  it("shows Audio Drops advisory when audio field absent", () => {
-    setupDefaults(makeUnifiedState(undefined));
-    render(<SystemHealthView />);
-    expect(screen.getByText("Audio Drops")).toBeDefined();
-    const row = screen
-      .getByText("Audio Drops")
-      .closest(".system-health-check-item");
-    expect(
-      row?.querySelector(".system-health-indicator")?.textContent,
-    ).toContain("!");
+    if (rioBlocked) {
+      expect(screen.getByText("Rio connection").closest("details")).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "Open Rio service controls" }),
+      ).toBeVisible();
+    }
   });
 });

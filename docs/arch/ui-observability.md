@@ -196,7 +196,8 @@ Tauri IPC is the primary production surface for the desktop launcher.
 - Nullable audio health in `useFlightStore` can seed or update from accepted raw
   `UnifiedState.audio` snapshots, then stay current through live `audio-health` events. It does not
   gate Core connection readiness or hydration and there is no separate audio-health snapshot command
-  in this model.
+  in this model. Both UnifiedState and live events omit `rms_level` until the current capture
+  stream has measured input. A reading of zero represents measured silence.
 - `world-model-changed` continues to replace the raw `UnifiedState` in `useWorldStore`; raw world
   state is not rebuilt from `useConnectivityStore` or `useFlightStore`.
 

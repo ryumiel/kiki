@@ -1,3 +1,4 @@
+import "@testing-library/jest-dom/vitest";
 import {
   act,
   cleanup,
@@ -5,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LaunchReadinessView } from "../components/views/LaunchReadinessView";
@@ -17,6 +19,11 @@ import { useConnectivityStore } from "../stores/connectivityStore";
 import { useFlightStore } from "../stores/flightStore";
 import type { AudioHealthPayload } from "../stores/types";
 import { useUiStore } from "../stores/uiStore";
+import {
+  audioCases,
+  connectionCases,
+  setReadyChecks,
+} from "./readinessFixtures";
 
 const openSettings = vi.hoisted(() => vi.fn());
 const settingsAction = vi.hoisted(() => vi.fn());
@@ -222,10 +229,25 @@ afterEach(() => {
 });
 
 describe("LaunchReadinessView — rendering", () => {
-  it("renders loading state when no data", () => {
-    setup(null, null);
+  it.each(connectionCases)("shows $name distinctly", ({
+    coreConnected,
+    hydratedOnce,
+  }) => {
+    setup();
+    useConnectionStore.setState({ coreConnected, hydratedOnce });
     render(<LaunchReadinessView />);
-    expect(screen.getByText("Waiting for data...")).toBeDefined();
+
+    if (hydratedOnce) {
+      expect(screen.getByText("Unreachable")).toBeInTheDocument();
+    } else {
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Waiting for the first Core health update",
+      );
+      expect(screen.queryByText("Core API")).not.toBeInTheDocument();
+    }
+    expect(
+      screen.queryByRole("button", { name: /Go Fly|microphone test/i }),
+    ).not.toBeInTheDocument();
   });
 
   it("renders all checks when coreState present", () => {
@@ -267,91 +289,87 @@ describe("LaunchReadinessView — rendering", () => {
   });
 });
 
-describe("LaunchReadinessView — Go Fly button", () => {
-  it("Go Fly button is hidden when not allOk", () => {
-    setup(makeState(), makeAudioHealth());
+describe.each([
+  false,
+  true,
+])("Launch Readiness audio checks with Rio blocked=%s", (rioBlocked) => {
+  it.each(
+    audioCases,
+  )("shows $name and gates Go Fly on confirmed failures", (fixture) => {
+    setReadyChecks(fixture.measurements, rioBlocked);
     render(<LaunchReadinessView />);
-    expect(screen.queryByText(/Go Fly/)).toBeNull();
-  });
 
-  it("Go Fly button appears when allOk", () => {
-    setup(
-      makeState({
-        status: {
-          dcs_bios: { connected: true, stale: false, epoch: 0 },
-          vaicom_state: { connected: true, stale: false, epoch: 0 },
-          vaicom_events: { connected: true, stale: false, epoch: 0 },
-          dcs_lua: { connected: true, stale: false, epoch: 0 },
-          rio: { connected: true, stale: false, epoch: 0 },
-        },
-      }),
-      makeAudioHealth({
-        is_running: true,
-        capture_active: true,
-        rms_level: 0.5,
-      }),
-    );
-    useFlightStore.setState({ pttState: makePttState() });
-    render(<LaunchReadinessView />);
-    expect(screen.getByText(/Go Fly/)).toBeDefined();
+    for (const [label, detail, indicator] of [
+      ["Audio Level", fixture.level, fixture.levelIndicator],
+      ["Audio Drops", fixture.drops, fixture.dropsIndicator],
+    ]) {
+      const row = screen
+        .getByText(label)
+        .closest(".launch-readiness-check-item") as HTMLElement;
+      expect(within(row).getByText(detail)).toBeVisible();
+      expect(row.querySelector(".launch-readiness-indicator")).toHaveClass(
+        indicator,
+      );
+    }
+
+    const goFly = screen.queryByRole("button", { name: /Go Fly/ });
+    if (
+      rioBlocked ||
+      fixture.levelIndicator === "error" ||
+      fixture.dropsIndicator === "error"
+    ) {
+      expect(goFly).not.toBeInTheDocument();
+    } else {
+      expect(goFly).toBeEnabled();
+    }
+
+    const meter = screen.queryByRole("img", { name: /Audio level/ });
+    if (
+      fixture.measurements.capture_active &&
+      "rms_level" in fixture.measurements
+    ) {
+      expect(meter).toBeVisible();
+    } else {
+      expect(meter).not.toBeInTheDocument();
+    }
   });
 });
 
 describe("LaunchReadinessView — click handlers (deep-link)", () => {
-  it("clicking Audio Capture navigates to settings with audio scroll target", () => {
-    const setActiveTab = vi.fn();
-    const setSettingsScrollTarget = vi.fn();
-    useUiStore.setState({ setActiveTab, setSettingsScrollTarget });
+  it.each([
+    { name: /DCS-BIOS.*Open Telemetry/, tab: "telemetry", target: null },
+    { name: /VAICOM.*Open Telemetry/, tab: "telemetry", target: null },
+    {
+      name: /Audio Capture.*Open Audio settings/,
+      tab: "settings",
+      target: "audio",
+    },
+    {
+      name: /PTT Bindings.*Open Push-to-talk settings/,
+      tab: "settings",
+      target: "ptt",
+    },
+  ])("opens the destination named in $name", ({ name, tab, target }) => {
     setup(makeState(), makeAudioHealth());
     render(<LaunchReadinessView />);
-    const audioCapture = screen
-      .getByText("Audio Capture")
-      .closest(".launch-readiness-check-item");
-    expect(audioCapture).not.toBeNull();
-    if (!audioCapture) {
-      throw new Error("Missing Audio Capture row");
-    }
-    fireEvent.click(audioCapture);
-    expect(setSettingsScrollTarget).toHaveBeenCalledWith("audio");
-    expect(setActiveTab).toHaveBeenCalledWith("settings");
-  });
-
-  it("clicking PTT Bindings navigates to settings with ptt scroll target", () => {
-    const setActiveTab = vi.fn();
-    const setSettingsScrollTarget = vi.fn();
-    useUiStore.setState({ setActiveTab, setSettingsScrollTarget });
-    setup(makeState(), makeAudioHealth());
-    render(<LaunchReadinessView />);
-    const pttItem = screen
-      .getByText("PTT Bindings")
-      .closest(".launch-readiness-check-item");
-    expect(pttItem).not.toBeNull();
-    if (!pttItem) {
-      throw new Error("Missing PTT Bindings row");
-    }
-    fireEvent.click(pttItem);
-    expect(setSettingsScrollTarget).toHaveBeenCalledWith("ptt");
-    expect(setActiveTab).toHaveBeenCalledWith("settings");
-  });
-
-  it("clicking DCS-BIOS navigates to telemetry tab", () => {
-    const setActiveTab = vi.fn();
-    useUiStore.setState({ setActiveTab });
-    setup(makeState(), makeAudioHealth());
-    render(<LaunchReadinessView />);
-    const dcsItem = screen
-      .getByText("DCS-BIOS")
-      .closest(".launch-readiness-check-item");
-    expect(dcsItem).not.toBeNull();
-    if (!dcsItem) {
-      throw new Error("Missing DCS-BIOS row");
-    }
-    fireEvent.click(dcsItem);
-    expect(setActiveTab).toHaveBeenCalledWith("telemetry");
+    fireEvent.click(screen.getByRole("button", { name }));
+    expect(useUiStore.getState().activeTab).toBe(tab);
+    expect(useUiStore.getState().settingsScrollTarget).toBe(target);
   });
 });
 
 describe("LaunchReadinessView — mic test button", () => {
+  it("hides the microphone test link during active capture", () => {
+    setup(
+      makeState(),
+      makeAudioHealth({ is_running: true, capture_active: true }),
+    );
+    render(<LaunchReadinessView />);
+    expect(
+      screen.queryByRole("button", { name: /microphone test/i }),
+    ).not.toBeInTheDocument();
+  });
+
   it.each([
     false,
     true,

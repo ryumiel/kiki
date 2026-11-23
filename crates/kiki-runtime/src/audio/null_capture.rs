@@ -71,7 +71,7 @@ impl AudioSource for NullAudioCapture {
         AudioHealthSnapshot {
             capture_active: false,
             device_name: None,
-            rms_level: 0.0,
+            rms_level: None,
             ptt_active: false,
             dropped_spsc_samples: 0,
             dropped_drain_chunks: 0,
@@ -149,7 +149,7 @@ mod tests {
         assert!(snap.last_error.is_none());
         assert!(!snap.mixer_error_flag);
         assert!(snap.mixer_last_error.is_none());
-        assert_eq!(snap.rms_level, 0.0);
+        assert_eq!(snap.rms_level, None);
     }
 
     #[test]

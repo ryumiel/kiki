@@ -37,7 +37,7 @@ export interface DcsProjection {
   audio?: {
     capture_active: boolean;
     device_name: string | null;
-    rms_level: number;
+    rms_level?: number;
     dropped_drain_chunks: number;
     dropped_drain_chunks_16k: number;
     error_flag: boolean;

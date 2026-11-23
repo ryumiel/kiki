@@ -143,7 +143,10 @@
       "properties": {
         "capture_active": { "type": "boolean" },
         "device_name": { "type": ["string", "null"] },
-        "rms_level": { "type": "number" },
+        "rms_level": {
+          "type": "number",
+          "description": "Latest measured RMS for the current capture stream. Omitted before the first measurement."
+        },
         "ptt_active": { "type": "boolean" },
         "dropped_spsc_samples": { "type": "integer", "minimum": 0 },
         "dropped_drain_chunks": { "type": "integer", "minimum": 0 },
@@ -155,7 +158,6 @@
       },
       "required": [
         "capture_active",
-        "rms_level",
         "ptt_active",
         "dropped_spsc_samples",
         "dropped_drain_chunks",

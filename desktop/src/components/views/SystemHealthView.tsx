@@ -1,5 +1,6 @@
 import type React from "react";
 import { useMemo } from "react";
+import { readinessAudioChecks } from "../../core/readinessAudioChecks";
 import { vrHealthDiagnostics } from "../../core/vrHealthDiagnostics";
 import { useVrHealth } from "../../hooks/useVrHealth";
 import { useConnectionStore } from "../../stores/connectionStore";
@@ -69,37 +70,8 @@ export const SystemHealthView: React.FC = () => {
         : "Not running",
     });
 
-    // Audio level — ok if RMS > 0 while capture is active
-    const captureActive = audioHealth?.capture_active ?? false;
-    const rms = audioHealth?.rms_level;
-    const rmsOk = rms != null && rms > 0;
-    items.push({
-      label: "Audio Level",
-      ok: captureActive && rmsOk,
-      advisory: !captureActive || rms == null,
-      detail: captureActive
-        ? rms == null
-          ? "Waiting for input level"
-          : rmsOk
-            ? `RMS ${((audioHealth?.rms_level ?? 0) * 100).toFixed(1)}%`
-            : "No signal detected"
-        : "Not checked",
-    });
-
-    // Audio drops — ok if no drain chunks dropped
-    const drops = audioHealth?.dropped_drain_chunks;
-    const dropsOk = drops === 0;
-    items.push({
-      label: "Audio Drops",
-      ok: dropsOk,
-      advisory: drops == null,
-      detail:
-        drops == null
-          ? "Unavailable"
-          : dropsOk
-            ? "No drops"
-            : `${audioHealth?.dropped_drain_chunks} chunk(s) dropped`,
-    });
+    const { levelCheck, dropCheck } = readinessAudioChecks(audioHealth);
+    items.push(levelCheck, dropCheck);
 
     // PTT bindings
     const hasAnyBinding = pttState
