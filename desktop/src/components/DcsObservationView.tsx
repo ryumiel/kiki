@@ -7,7 +7,11 @@ import {
 import { DcsObservationScreen } from "./DcsObservationScreen";
 
 /** Connected owner: document attachment and external effects stay here. */
-export function DcsObservationView() {
+export function DcsObservationView({
+  onOpenSettings,
+}: {
+  onOpenSettings?: () => void;
+}) {
   const observation = useDcsObservation();
   const [copy, setCopy] = useState<string | null>(null);
   useEffect(ensureDcsObservation, []);
@@ -24,6 +28,7 @@ export function DcsObservationView() {
       observation={observation}
       copyFeedback={copy}
       onRetry={startDcsObservation}
+      onOpenSettings={onOpenSettings}
       onCopy={copyJson}
       onClearCopy={() => setCopy(null)}
     />

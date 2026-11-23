@@ -43,7 +43,13 @@ function invalidate() {
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
   getCurrentWebviewWindow: () => ({ label: "main" }),
 }));
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({ listen: async () => () => {} }),
+}));
 vi.mock("@tauri-apps/api/core", () => ({
+  Channel: class {
+    constructor(readonly onmessage: (message: null) => void) {}
+  },
   invoke: async (command: string, args?: Record<string, unknown>) => {
     if (
       [
@@ -471,6 +477,100 @@ describe("deployment composition", () => {
     fireEvent.click(screen.getByRole("button", { name: "DCS observation" }));
     expect(observationCalls).toHaveLength(0);
     expect(invoke.mock.calls).toEqual([["get_bootstrap", undefined]]);
+  });
+
+  it("routes Windows no-selection to Settings and a selected disconnect to Retry", async () => {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+    let emit = () => {};
+    let selected = false;
+    let disconnected = false;
+    const projection = {
+      kind: "state",
+      status: "current",
+      runtime: "integration-runtime",
+      state: {
+        runtime_ready: true,
+        flight: { phase: "Taxi", phase_confidence: 1 },
+        status: { dcs_bios: { connected: true, stale: false } },
+      },
+    };
+    invoke.mockImplementation(async (command, args) => {
+      switch (command) {
+        case "get_bootstrap":
+          return { ...bootstrap, config_path: "C:/test/config/frontend.json" };
+        case "get_frontend_selection":
+          return { last_view: "observation" };
+        case "get_settings_presentation_visibility":
+          return { visible: true, revision: 0 };
+        case "observe_frontend_dcs":
+          if (!selected) throw "Select local Integration in Settings.";
+          emit = () => args.channel.onmessage(null);
+          emit();
+          return new Promise(() => {});
+        case "read_frontend_dcs":
+          return [
+            disconnected
+              ? {
+                  kind: "state",
+                  status: "unavailable",
+                  runtime: null,
+                  state: null,
+                }
+              : projection,
+          ];
+        case "open_frontend_settings":
+          return "selection-grant";
+        case "open_settings_session":
+          throw new Error("Select a target before editing its settings");
+        case "select_local_integration_target":
+          selected = true;
+          return { selected: true, changed: true };
+        case "stop_frontend_dcs":
+        case "save_frontend_view":
+        case "retire_settings_view":
+          return undefined;
+        default:
+          throw new Error(`unexpected command: ${command}`);
+      }
+    });
+    render(<App />);
+    const open = await screen.findByRole("button", { name: "Open Settings" });
+    expect(
+      screen.getByText("Kiki Frontend", { selector: "strong" }),
+    ).toBeVisible();
+    expect(screen.getByText(/Open Kiki Integration/)).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Retry observation" }),
+    ).toBeNull();
+    fireEvent.click(open);
+    const select = await screen.findByRole("button", {
+      name: "Select local Integration",
+    });
+    await waitFor(() => expect(select).toBeEnabled());
+    const calls = (command: string) =>
+      invoke.mock.calls.filter(([name]) => name === command);
+    expect(calls("observe_frontend_dcs")).toHaveLength(1);
+    expect(calls("select_local_integration_target")).toHaveLength(0);
+    fireEvent.click(select);
+    expect(await screen.findByText("Taxi")).toBeVisible();
+    expect(calls("observe_frontend_dcs")).toHaveLength(2);
+    expect(calls("select_local_integration_target")).toEqual([
+      ["select_local_integration_target", { session: "selection-grant" }],
+    ]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Diagnostics" }));
+    fireEvent.click(screen.getByRole("button", { name: "Status" }));
+    expect(calls("observe_frontend_dcs")).toHaveLength(2);
+    expect(observationCalls).toHaveLength(0);
+    expect(calls("client_owned_effect")).toHaveLength(0);
+
+    disconnected = true;
+    await act(async () => emit());
+    expect(screen.queryByText("Taxi")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Retry observation" }),
+    ).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Open Settings" })).toBeNull();
   });
 
   it("presents endpoint admission/storage errors and leaves Start unavailable", async () => {
