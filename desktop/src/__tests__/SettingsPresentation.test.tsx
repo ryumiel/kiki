@@ -649,7 +649,7 @@ it("Windows suspends reopening while selection is pending across hide and show",
   );
 });
 
-it("Linux keeps deployment settings without the Windows Integration picker", async () => {
+it("Linux shows its fixed deployment without a mode switch or Windows Integration picker", async () => {
   vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
   replies(async (generation) => ({
     session_id: `session-${generation}`,
@@ -664,6 +664,8 @@ it("Linux keeps deployment settings without the Windows Integration picker", asy
   expect(
     screen.getByRole("heading", { name: "Deployment mode" }),
   ).toBeVisible();
+  expect(screen.getByText("Running: Rio client")).toBeVisible();
+  expect(screen.queryByLabelText("Mode after restart")).toBeNull();
   expect(
     screen.queryByRole("button", { name: "Select local Integration" }),
   ).toBeNull();
