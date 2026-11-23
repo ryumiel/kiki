@@ -47,6 +47,14 @@ when Rio is unavailable. Operator-launched Rio is sufficient for the first journ
 automatic service installation/start is not required. Repeated Start while an operation
 is active must not create a competing provider session.
 
+The conversation footer gives the next action supported by the visible controls
+and current observation. It offers Start when idle and ready, explains service,
+authorization, device, observation and restart blockers, and gives hold and
+release guidance during PTT. When an active operation lacks only provider
+readiness, the footer shows “Session active. Voice provider unavailable.” End
+remains available whenever eligible. The guidance stays visible through Start,
+press, transmission, release and End at a 390 × 844 viewport.
+
 Attachment and readiness alone never activate capture. Start explicitly opens a voice
 operation; PTT admission governs input. Capture requires OS permission and explicit
 voice/PTT activation. A new permission prompt on every press is unnecessary. Bounded
@@ -176,6 +184,11 @@ after End works without process surgery and creates a new generation. It restore
 old audio, tool authority or uncertain action. Core reconnect/resync must establish the
 authoritative state baseline before admitting tools.
 
+When provider readiness returns during the same active operation, the client
+enables PTT as soon as the current observation permits it. The pilot starts the
+operation once and initiates each press explicitly. Provider readiness recovery
+does not reconnect Rio, submit another Start, or initiate a press.
+
 Every media queue and pending control path has finite capacity/deadlines. Control has
 reserved capacity independent of media; a slow consumer cannot block closure. Overflow
 aborts the affected turn with a visible reason rather than growing latency indefinitely
@@ -248,6 +261,7 @@ fault injection first; real devices/provider qualification is a separate authori
 | Launch, connect, Ready, Start, End, fresh Start | Useful unavailable-service recovery; Ready captures nothing; no duplicate session; fresh generation without process surgery | NC-01, NC-05, NC-07 |
 | Second client, stale attachment, wrong socket permissions/owner, incompatible version | Explicit rejection; no unauthorized input, output ownership or tool dispatch | NC-02 |
 | Duplicate release, noncontiguous media, missing final frame, empty input, held PTT | At most one complete commit; bounded abort/idle; no partial or replayed turn | NC-03 |
+| Provider unavailable after Start, then ready within the same operation | At phone width, provider guidance and End remain available while PTT is disabled. PTT becomes available after recovery with one Start and an explicit press. Verify with the [conversation host browser fixture](../../desktop/e2e/preview-specs/conversation-host.browser.ts). | NC-01, NC-07 |
 | Interrupt during audio, queued proposal and provider completion | Last audible output stops; old events cannot resume it or admit a tool; new lease remains intact | NC-04, NC-05 |
 | End/lease expiry immediately before dispatch | Zero dispatches from closed operation, even for already queued proposals | NC-05 |
 | End/interrupt immediately after dispatch | Observed result retained truthfully, no undo and no resumed speech | NC-06 |
