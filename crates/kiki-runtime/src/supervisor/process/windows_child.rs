@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::ffi::OsStr;
 use std::io::{self, PipeReader, PipeWriter};
@@ -163,6 +164,24 @@ impl Drop for Attributes<'_> {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{operation}")]
+struct SpawnOperation {
+    operation: Cow<'static, str>,
+    #[source]
+    source: io::Error,
+}
+
+fn spawn_error(operation: impl Into<Cow<'static, str>>, source: io::Error) -> io::Error {
+    io::Error::new(
+        source.kind(),
+        SpawnOperation {
+            operation: operation.into(),
+            source,
+        },
+    )
+}
+
 pub(super) fn spawn(command: &Command, job: HANDLE, inherit_output: bool) -> io::Result<Child> {
     spawn_with_donor(command, job, inherit_output, || {})
 }
@@ -202,14 +221,23 @@ fn spawn_with_donor(
     inherit_output: bool,
     prepared: impl FnOnce(),
 ) -> io::Result<Child> {
-    let program = system_executable(command.get_program())?;
-    let application = wide_nul(program.as_os_str())?;
-    let mut line = command_line(program.as_os_str(), command)?;
+    let program = system_executable(command.get_program())
+        .map_err(|e| spawn_error("resolve Rio executable", e))?;
+    let application =
+        wide_nul(program.as_os_str()).map_err(|e| spawn_error("encode executable path", e))?;
+    let mut line = command_line(program.as_os_str(), command)
+        .map_err(|e| spawn_error("encode command line", e))?;
     let directory = command
         .get_current_dir()
         .map(|dir| wide_nul(dir.as_os_str()))
-        .transpose()?;
-    let environment = environment_block(command)?;
+        .transpose()
+        .map_err(|e| spawn_error("encode working directory", e))?;
+    let environment =
+        environment_block(command).map_err(|e| spawn_error("encode environment block", e))?;
+    let child_creation_error = |e| {
+        let name = program.file_name().unwrap_or_default().to_string_lossy();
+        spawn_error(format!("create suspended child {name}"), e)
+    };
     let stdin = std::io::stdin().as_raw_handle();
     let stdout = std::io::stdout().as_raw_handle();
     let stderr = std::io::stderr().as_raw_handle();
@@ -223,8 +251,11 @@ fn spawn_with_donor(
             .all(|raw| HANDLE(raw).is_invalid() || is_console(raw))
     {
         let jobs = [job];
-        let attributes = Attributes::new(1)?;
-        attributes.set_handles(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
+        let attributes = Attributes::new(1)
+            .map_err(|e| spawn_error("initialize child startup attributes", e))?;
+        attributes
+            .set_handles(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)
+            .map_err(|e| spawn_error("set child job attribute", e))?;
         prepared();
         let info = create_suspended_process(
             &application,
@@ -234,12 +265,15 @@ fn spawn_with_donor(
             &startup_info(&attributes),
             false,
             false,
-        )?;
+        )
+        .map_err(child_creation_error)?;
         return Ok(owned_child(info, None, None, None));
     }
 
-    let (stdout_reader, stdout_writer) = output(inherit_output && !console_out)?;
-    let (stderr_reader, stderr_writer) = output(inherit_output && !console_err)?;
+    let (stdout_reader, stdout_writer) =
+        output(inherit_output && !console_out).map_err(|e| spawn_error("open stdout pipe", e))?;
+    let (stderr_reader, stderr_writer) =
+        output(inherit_output && !console_err).map_err(|e| spawn_error("open stderr pipe", e))?;
     // The donor's handle table is isolated from unrelated spawns in this
     // process. Rio inherits the donor's job and its dedicated standard handles.
     let donor = Donor::new(job)?;
@@ -255,14 +289,23 @@ fn spawn_with_donor(
         .as_ref()
         .map_or(stderr, AsRawHandle::as_raw_handle);
     let standard = [
-        donor.duplicate(stdin)?,
-        donor.duplicate(stdout_handle)?,
-        donor.duplicate(stderr_handle)?,
+        donor
+            .duplicate(stdin)
+            .map_err(|e| spawn_error("duplicate stdin into donor", e))?,
+        donor
+            .duplicate(stdout_handle)
+            .map_err(|e| spawn_error("duplicate stdout into donor", e))?,
+        donor
+            .duplicate(stderr_handle)
+            .map_err(|e| spawn_error("duplicate stderr into donor", e))?,
     ];
     let inherit = standard.iter().any(|handle| !handle.is_invalid());
     let parents = [handle(&donor.0)];
-    let attributes = Attributes::new(1)?;
-    attributes.set_handles(PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, &parents)?;
+    let attributes =
+        Attributes::new(1).map_err(|e| spawn_error("initialize child startup attributes", e))?;
+    attributes
+        .set_handles(PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, &parents)
+        .map_err(|e| spawn_error("set child parent attribute", e))?;
     let mut startup = startup_info(&attributes);
     startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     [
@@ -279,7 +322,8 @@ fn spawn_with_donor(
         &startup,
         inherit,
         true,
-    )?;
+    )
+    .map_err(child_creation_error)?;
     #[allow(unused_mut)] // Test-only diagnostics terminate the child on failure.
     let mut child = owned_child(info, Some(donor), stdout_reader, stderr_reader);
     #[cfg(test)]
@@ -292,7 +336,10 @@ fn spawn_with_donor(
                 verify_inherited_writer(handle(&child.process), standard[index + 1], source)
             {
                 let _ = child.kill();
-                return Err(error);
+                return Err(spawn_error(
+                    ["verify inherited stdout", "verify inherited stderr"][index],
+                    error,
+                ));
             }
         }
     }
@@ -422,11 +469,16 @@ struct Donor(OwnedHandle);
 impl Donor {
     fn new(job: HANDLE) -> io::Result<Self> {
         let jobs = [job];
-        let attributes = Attributes::new(1)?;
-        attributes.set_handles(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
+        let attributes = Attributes::new(1)
+            .map_err(|e| spawn_error("initialize donor startup attributes", e))?;
+        attributes
+            .set_handles(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)
+            .map_err(|e| spawn_error("set donor job attribute", e))?;
         let startup = startup_info(&attributes);
-        let system_cmd = system_executable(OsStr::new("cmd"))?;
-        let application = wide_nul(system_cmd.as_os_str())?;
+        let system_cmd = system_executable(OsStr::new("cmd"))
+            .map_err(|e| spawn_error("resolve donor executable", e))?;
+        let application = wide_nul(system_cmd.as_os_str())
+            .map_err(|e| spawn_error("encode donor executable path", e))?;
         let mut info = PROCESS_INFORMATION::default();
         // SAFETY: the donor starts suspended inside the job with no inherited
         // handles. The API takes pointers to live inputs and writes info.
@@ -444,7 +496,7 @@ impl Donor {
                 &mut info,
             )
         }
-        .map_err(io::Error::other)?;
+        .map_err(|e| spawn_error("create suspended cmd.exe donor", io::Error::other(e)))?;
         // SAFETY: CreateProcessW succeeded and owns both returned handles.
         let (process, _thread) = unsafe { take_process_handles(info) };
         Ok(Self(process))
@@ -642,6 +694,27 @@ mod tests {
     use super::*;
     use kiki_core::config_registry::NetworkConfig;
     use std::io::Read;
+
+    #[test]
+    fn spawn_diagnostic_retains_operation_and_hresult() {
+        let denied = windows::core::Error::from_hresult(windows::Win32::Foundation::E_ACCESSDENIED);
+        let error = spawn_error("duplicate stdout into donor", io::Error::other(denied));
+        let error = crate::RuntimeError::from(crate::ProcessError::ProcessSpawn { source: error });
+        let report = anyhow::Error::new(error);
+        let native = report
+            .chain()
+            .find_map(|cause| {
+                cause
+                    .downcast_ref::<io::Error>()?
+                    .get_ref()?
+                    .downcast_ref::<windows::core::Error>()
+            })
+            .expect("original Windows error");
+        assert_eq!(native.code(), windows::Win32::Foundation::E_ACCESSDENIED);
+        let message = format!("{report:#}");
+        assert!(message.contains("duplicate stdout into donor"), "{message}");
+        assert!(message.contains("0x80070005"), "{message}");
+    }
 
     #[test]
     fn concurrent_spawn_cannot_keep_rio_pipe_open() {
