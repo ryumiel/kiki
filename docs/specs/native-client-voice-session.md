@@ -163,6 +163,9 @@ result remains truthful even when speech was interrupted; it cannot restart old 
 A sent request, spoken acknowledgement or provider completion is never proof of execution.
 Timeout, lost connection or lost correlation remains unknown. Simulation execution means
 recorded simulated execution, not a DCS effect.
+The desktop presents a Core result alongside recognition only when session, trace and intent
+identity agree. An interrupted or replaced session cannot transfer its result to a later
+utterance; retained uncorrelated Core evidence remains independently visible.
 
 Rio must retain a bounded in-memory outcome ledger separate from provider-delivery promises,
 correlated by Core trace and originating operation. It retains only results actually
