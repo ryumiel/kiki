@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { create, useStore } from "zustand";
+import { useStore } from "zustand";
 import type { XaiSettings } from "../../contracts/XaiSettings";
 import type { RioPreferences } from "../../core/processApi";
 import * as processApi from "../../core/processApi";
@@ -23,42 +23,7 @@ const readiness = {
   provider_unavailable: "Provider unavailable.",
   process_exited: "Rio exited.",
 };
-const useRetiredLaunch = create<{ launches: ReadonlySet<string> }>(() => ({
-  launches: new Set(),
-}));
-
 const defaultProviderApply = createProviderApplyStore();
-
-function restoreLaunch(launch: string) {
-  useRetiredLaunch.setState((state) => {
-    const launches = new Set(state.launches);
-    launches.delete(launch);
-    return { launches };
-  });
-}
-
-function confirmUnchangedRejection(
-  record: ProviderApplyRecord,
-  prefs: RioPreferences,
-  runtime: { revision: string; xai: XaiSettings },
-  rio: processApi.ProcessStatus | undefined,
-) {
-  if (
-    !record.rejectedUnchanged ||
-    !record.retiredForApply ||
-    !record.launch ||
-    record.expectedRevision !== runtime.revision ||
-    prefs.provider !== record.previousPreferences.provider ||
-    prefs.openai_auth_path !== record.previousPreferences.openai_auth_path ||
-    !grokFields.every((k) => record.previousGrok[k] === runtime.xai[k])
-  )
-    return;
-  if (!rio || (rio.state === "Running" && !rio.rio_voice)) return "wait";
-  if (rio.state !== "Running" || rio.rio_voice?.launch !== record.launch)
-    return;
-  if (rio.rio_voice.state !== "ready") return "wait";
-  restoreLaunch(record.launch);
-}
 
 export function RioProviderStatus({
   configure = false,
@@ -68,44 +33,36 @@ export function RioProviderStatus({
   const status = useConnectivityStore((s) =>
     s.processStatus.find((p) => p.name === "Rio"),
   );
-  const retired = useRetiredLaunch((s) => s.launches);
   const navigation = useSettingsNavigation();
   const controller = navigation?.providerApply ?? defaultProviderApply;
-  const { unknownActivation, operation } = useStore(controller);
+  const { unknownActivation, operation, retired } = useStore(controller);
   const voice = status?.rio_voice;
   useEffect(() => {
-    if (!unknownActivation || (operation && !operation.needsAttention)) return;
-    if (status?.state === "Stopped") {
-      const previous = unknownActivation.firstLaunch;
-      if (previous)
-        useRetiredLaunch.setState((s) => ({
-          launches: new Set(s.launches).add(previous),
-        }));
-      controller.setState({ unknownActivation: null });
-    } else if (
-      status?.state === "Running" &&
-      voice?.launch &&
-      voice.state !== "process_exited"
-    ) {
-      const ack = unknownActivation.acknowledged;
-      if (ack) {
-        if (status !== ack.priorObservation && voice.provider === ack.provider)
-          controller.setState({ unknownActivation: null });
-        return;
-      }
-      if (!unknownActivation.firstLaunch)
-        controller.setState({
-          unknownActivation: { firstLaunch: voice.launch },
-        });
-      else if (unknownActivation.firstLaunch !== voice.launch) {
-        const oldLaunch = unknownActivation.firstLaunch;
-        useRetiredLaunch.setState((s) => ({
-          launches: new Set(s.launches).add(oldLaunch),
-        }));
-        controller.setState({ unknownActivation: null });
-      }
-    }
-  }, [controller, operation, status, unknownActivation, voice]);
+    controller.getState().observe(status);
+    if (
+      !unknownActivation?.acknowledgedProvider ||
+      operation ||
+      !status ||
+      (voice?.launch && voice.launch === unknownActivation.confirmedLaunch) ||
+      (voice?.launch && retired.has(voice.launch))
+    )
+      return;
+    // A later launch or Stop must also be corroborated before releasing the fence.
+    let current = true;
+    void processApi
+      .getProcessStatus()
+      .then((rows) => {
+        if (current)
+          controller.getState().observe(
+            rows.find((p) => p.name === "Rio"),
+            unknownActivation,
+          );
+      })
+      .catch(() => {});
+    return () => {
+      current = false;
+    };
+  }, [controller, operation, status, unknownActivation, voice, retired]);
   const active =
     status?.state === "Running" && voice && voice.state !== "process_exited";
   return (
@@ -114,7 +71,9 @@ export function RioProviderStatus({
         {active
           ? labels[voice.provider] +
             " · " +
-            (unknownActivation || retired.has(voice.launch)
+            ((unknownActivation &&
+              unknownActivation.confirmedLaunch !== voice.launch) ||
+            retired.has(voice.launch)
               ? "Readiness for the saved settings is unconfirmed"
               : readiness[voice.state])
           : voice?.state === "process_exited"
@@ -280,8 +239,14 @@ export function RioProviderControls({
       pending.push("Grok reasoning effort: " + grok.reasoning_effort);
   }
   async function observeProcess() {
+    const evidence = controller.getState().unknownActivation;
     const prior = useConnectivityStore.getState().processStatus;
     const observed = await processApi.getProcessStatus().catch(() => null);
+    if (observed)
+      controller.getState().observe(
+        observed.find((p) => p.name === "Rio"),
+        evidence,
+      );
     const latest = useConnectivityStore.getState().processStatus;
     if (latest !== prior) return latest;
     if (observed)
@@ -292,12 +257,8 @@ export function RioProviderControls({
   async function observeConfirmedReplacement(
     provider: RioPreferences["provider"],
   ) {
-    if (!controller.getState().unknownActivation) return;
-    const priorObservation = useConnectivityStore
-      .getState()
-      .processStatus.find((p) => p.name === "Rio");
     controller.setState({
-      unknownActivation: { acknowledged: { provider, priorObservation } },
+      unknownActivation: { acknowledgedProvider: provider },
     });
     await observeProcess();
   }
@@ -324,7 +285,9 @@ export function RioProviderControls({
       if (interrupted) {
         const rio = processes.find((p) => p.name === "Rio");
         if (
-          confirmUnchangedRejection(interrupted, prefs, runtime, rio) === "wait"
+          controller
+            .getState()
+            .confirmRejection(interrupted, prefs, runtime, rio) === "wait"
         ) {
           setRecoveryNote(
             "Saved settings are unchanged. Reload when Rio reports readiness for its original launch.",
@@ -430,12 +393,13 @@ export function RioProviderControls({
     )
       return;
     if (controller.getState().operation) return;
-    const couldHaveLoadedSettings = running || status?.state === "Starting";
+    const couldHaveLoadedSettings =
+      !status || running || status.state === "Starting";
     const retiring = couldHaveLoadedSettings
       ? status?.rio_voice?.launch
       : undefined;
     const newlyRetired =
-      retiring && !useRetiredLaunch.getState().launches.has(retiring)
+      retiring && !controller.getState().retired.has(retiring)
         ? retiring
         : undefined;
     const missingLaunch = couldHaveLoadedSettings && !retiring;
@@ -461,10 +425,7 @@ export function RioProviderControls({
     setError("");
     setRecoveryNote("");
     try {
-      if (newlyRetired)
-        useRetiredLaunch.setState((s) => ({
-          launches: new Set(s.launches).add(newlyRetired),
-        }));
+      if (newlyRetired) controller.getState().retire(newlyRetired);
       const savedRevision = grokChanged ? await saveXai(grok) : null;
       admitted = { ...admitted, savedRevision };
       const hint = admitted.savedRevision !== null;
@@ -488,7 +449,7 @@ export function RioProviderControls({
         current.provider === saved.provider &&
         current.openai_auth_path === saved.openai_auth_path
       ) {
-        if (newlyRetired) restoreLaunch(newlyRetired);
+        if (newlyRetired) controller.getState().restore(newlyRetired);
         if (missingLaunch)
           controller.setState({ unknownActivation: previousUnknownActivation });
       }
@@ -527,7 +488,7 @@ export function RioProviderControls({
             observeProcess(),
           ]);
           if (runtime && processes)
-            confirmUnchangedRejection(
+            controller.getState().confirmRejection(
               admitted,
               current,
               runtime,
@@ -539,7 +500,7 @@ export function RioProviderControls({
           current.provider === saved.provider &&
           current.openai_auth_path === saved.openai_auth_path
         )
-          restoreLaunch(newlyRetired);
+          controller.getState().restore(newlyRetired);
       }
     } finally {
       await observeProcess();

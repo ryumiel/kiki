@@ -2198,14 +2198,23 @@ describe("Integration AI provider settings", () => {
   });
 
   it.each([
+    "unobserved",
     "Starting",
     "Running",
   ] as const)("keeps activation unconfirmed after a lost Grok save from %s", async (initialState) => {
     const f = host();
     useConnectivityStore.setState({
-      processStatus: [
-        { name: "Rio", state: initialState, pid: null, uptime_seconds: null },
-      ],
+      processStatus:
+        initialState === "unobserved"
+          ? []
+          : [
+              {
+                name: "Rio",
+                state: initialState,
+                pid: null,
+                uptime_seconds: null,
+              },
+            ],
     });
     render(f.section("AI provider"));
     fireEvent.change(await screen.findByLabelText("Grok voice"), {
@@ -2332,6 +2341,119 @@ describe("Integration AI provider settings", () => {
       provider === "grok",
     );
     expect(f.adapter.update).toHaveBeenCalledTimes(provider === "grok" ? 1 : 0);
+  });
+
+  it.each([
+    "grok_key_required",
+    "provider_unavailable",
+  ] as const)("restores editing and actual %s status after a definitive rejection", async (state) => {
+    const f = host();
+    useConnectivityStore.setState({
+      processStatus: [
+        {
+          name: "Rio",
+          state: "Running",
+          pid: 81,
+          uptime_seconds: 3,
+          rio_voice: { launch: "original-" + state, provider: "grok", state },
+        },
+      ],
+    });
+    render(f.section("AI provider"));
+    fireEvent.change(await screen.findByLabelText("Grok voice"), {
+      target: { value: "fixture voice" },
+    });
+    vi.mocked(f.adapter.update).mockResolvedValueOnce({
+      resource: { resource: "runtime_settings" },
+      status: "rejected",
+      revision: "1",
+      application: "not_applicable",
+      error: { code: "invalid_request" },
+      fields: [],
+    });
+    fireEvent.click(screen.getByText("Apply and restart Rio"));
+    await screen.findByText(/Apply did not complete/);
+    await waitFor(() =>
+      expect(f.providerApply.getState().operation).toBeNull(),
+    );
+    expect(
+      screen.getByText(
+        state === "grok_key_required"
+          ? "Grok (xAI) · Grok API key required."
+          : "Grok (xAI) · Provider unavailable.",
+      ),
+    ).toBeVisible();
+    fireEvent.change(screen.getByLabelText("AI provider"), {
+      target: { value: "openai" },
+    });
+    expect(screen.getByText("Apply and restart Rio")).toBeEnabled();
+    expect(f.adapter.update).toHaveBeenCalledTimes(1);
+    expect(f.apply).not.toHaveBeenCalled();
+  });
+
+  it("fences a queued old Ready across the acknowledged replacement read", async () => {
+    const f = host("openai");
+    const unknown: processApi.ProcessStatus = {
+      name: "Rio",
+      state: "Running",
+      pid: null,
+      uptime_seconds: null,
+    };
+    const child = (
+      launch: string,
+      state: "starting" | "ready",
+    ): processApi.ProcessStatus => ({
+      ...unknown,
+      rio_voice: { launch, provider: "openai", state },
+    });
+    useConnectivityStore.setState({ processStatus: [unknown] });
+    let resolveRead!: (rows: processApi.ProcessStatus[]) => void;
+    let resolveFinal!: (rows: processApi.ProcessStatus[]) => void;
+    const read = vi.mocked(processApi.getProcessStatus);
+    read
+      .mockResolvedValue([child("direct-after-restart", "starting")])
+      .mockImplementationOnce(
+        () =>
+          new Promise((r) => {
+            resolveRead = r;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((r) => {
+            resolveFinal = r;
+          }),
+      );
+    render(f.section("AI provider"));
+    fireEvent.change(await screen.findByLabelText("OpenAI auth file path"), {
+      target: { value: "C:/fixture/changed.json" },
+    });
+    fireEvent.click(screen.getByText("Apply and restart Rio"));
+    await waitFor(() => expect(resolveRead).toBeTypeOf("function"));
+    const old = child("queued-before-restart", "ready");
+    const replacement = child("direct-after-restart", "starting");
+    act(() =>
+      useConnectivityStore.getState().applyProcessStatusEvent([old], true),
+    );
+    await act(async () => resolveRead([replacement]));
+    expect(screen.queryByText("OpenAI · Ready for PTT")).toBeNull();
+    await waitFor(() => expect(resolveFinal).toBeTypeOf("function"));
+    await act(async () => resolveFinal([replacement]));
+    expect(screen.getByText("OpenAI · Starting…")).toBeVisible();
+    act(() =>
+      useConnectivityStore.getState().applyProcessStatusEvent([old], true),
+    );
+    expect(screen.queryByText("OpenAI · Ready for PTT")).toBeNull();
+    act(() =>
+      useConnectivityStore
+        .getState()
+        .applyProcessStatusEvent(
+          [child("direct-after-restart", "ready")],
+          true,
+        ),
+    );
+    expect(screen.getByText("OpenAI · Ready for PTT")).toBeVisible();
+    expect(f.apply).toHaveBeenCalledTimes(1);
   });
 
   it("avoids promising a restart for an effective-default reset", async () => {

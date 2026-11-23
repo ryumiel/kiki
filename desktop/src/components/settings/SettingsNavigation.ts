@@ -21,20 +21,114 @@ export interface ProviderApplyRecord {
   rejectedUnchanged: boolean;
 }
 
-// The Integration shell retains only admitted work across Settings presentations.
+type ActivationEvidence = {
+  firstLaunch?: string;
+  acknowledgedProvider?: RioPreferences["provider"];
+  confirmedLaunch?: string;
+};
+
+function retiredAfter(retired: ReadonlySet<string>, launch?: string) {
+  return launch ? new Set(retired).add(launch) : retired;
+}
+
+// The Integration shell retains admitted work and its launch evidence across presentations.
 export const createProviderApplyStore = () =>
   createStore<{
     operation: ProviderApplyRecord | null;
-    unknownActivation: {
-      firstLaunch?: string;
-      acknowledged?: {
-        provider: RioPreferences["provider"];
-        priorObservation?: ProcessStatus;
-      };
-    } | null;
-  }>(() => ({
+    unknownActivation: ActivationEvidence | null;
+    retired: ReadonlySet<string>;
+    retire: (launch: string) => void;
+    restore: (launch: string) => void;
+    observe: (rio?: ProcessStatus, direct?: ActivationEvidence | null) => void;
+    confirmRejection: (
+      record: ProviderApplyRecord,
+      prefs: RioPreferences,
+      runtime: { revision: string; xai: XaiSettings },
+      rio?: ProcessStatus,
+    ) => "wait" | undefined;
+  }>((set, get) => ({
     operation: null,
     unknownActivation: null,
+    retired: new Set(),
+    retire: (launch) =>
+      set((s) => ({ retired: retiredAfter(s.retired, launch) })),
+    restore: (launch) =>
+      set((s) => {
+        const retired = new Set(s.retired);
+        retired.delete(launch);
+        return { retired };
+      }),
+    confirmRejection: (record, prefs, runtime, rio) => {
+      if (
+        !record.rejectedUnchanged ||
+        !record.retiredForApply ||
+        !record.launch ||
+        record.expectedRevision !== runtime.revision ||
+        prefs.provider !== record.previousPreferences.provider ||
+        prefs.openai_auth_path !==
+          record.previousPreferences.openai_auth_path ||
+        (["model", "voice", "reasoning_effort"] as const).some(
+          (k) => record.previousGrok[k] !== runtime.xai[k],
+        )
+      )
+        return;
+      if (!rio || (rio.state === "Running" && !rio.rio_voice)) return "wait";
+      if (
+        rio.state === "Running" &&
+        rio.rio_voice?.launch === record.launch &&
+        get().operation === record
+      ) {
+        get().restore(record.launch);
+        set({ operation: null });
+      }
+    },
+    observe: (rio, direct) => {
+      const { unknownActivation: evidence, operation, retired } = get();
+      if (!evidence || !rio) return;
+      const voice = rio.rio_voice;
+      if (evidence.acknowledgedProvider) {
+        // Only a read started under this acknowledgment can establish a launch.
+        if (direct !== evidence) return;
+        if (rio.state === "Stopped") {
+          set({
+            unknownActivation: null,
+            retired: retiredAfter(retired, evidence.confirmedLaunch),
+          });
+        } else if (
+          rio.state === "Running" &&
+          voice?.launch &&
+          voice.state !== "process_exited" &&
+          voice.provider === evidence.acknowledgedProvider &&
+          !retired.has(voice.launch) &&
+          voice.launch !== evidence.confirmedLaunch
+        ) {
+          set({
+            unknownActivation: { ...evidence, confirmedLaunch: voice.launch },
+            retired: retiredAfter(retired, evidence.confirmedLaunch),
+          });
+        }
+        return;
+      }
+      if (operation && !operation.needsAttention) return;
+      if (rio.state === "Stopped") {
+        set({
+          unknownActivation: null,
+          retired: retiredAfter(retired, evidence.firstLaunch),
+        });
+      } else if (
+        rio.state === "Running" &&
+        voice?.launch &&
+        voice.state !== "process_exited"
+      ) {
+        if (!evidence.firstLaunch)
+          set({ unknownActivation: { firstLaunch: voice.launch } });
+        else if (evidence.firstLaunch !== voice.launch)
+          set({
+            unknownActivation: null,
+            retired: retiredAfter(retired, evidence.firstLaunch),
+          });
+      }
+    },
   }));
 
 export const settingsSections = [
