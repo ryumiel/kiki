@@ -3,6 +3,7 @@ interface SidebarScenarioWindow extends Window {
     hydrationReads: Set<string>;
     releaseHydration: () => void;
     updateHealth: () => Promise<void>;
+    updateWorld: () => Promise<void>;
   };
 }
 
@@ -153,6 +154,60 @@ test.describe("Kiki Launcher - Tab Navigation", () => {
 });
 
 test.describe("Manual Monitor & Debug collapse", () => {
+  test("state inspector confines keyboard focus and reopens with the latest observation", async ({
+    tauriPage,
+  }) => {
+    test.skip(
+      process.env.KIKI_E2E_BROWSER !== "1",
+      "Browser fixture controls observations",
+    );
+    await tauriPage.goto("/?sidebar-hydration=1");
+    await tauriPage.evaluate(() =>
+      (
+        window as unknown as SidebarScenarioWindow
+      ).__KIKI_SIDEBAR_SCENARIO__.releaseHydration(),
+    );
+    await tauriPage
+      .getByRole("button", { name: "Telemetry", exact: true })
+      .click();
+    const opener = tauriPage.getByRole("button", { name: "View State" });
+    await opener.click();
+    const dialog = tauriPage.getByRole("dialog", {
+      name: "Core State Inspector",
+    });
+    await expect(dialog).toBeFocused();
+    const close = dialog.getByRole("button", { name: "Close state viewer" });
+    await expect(
+      dialog.getByRole("button", { name: "Snapshot" }),
+    ).toBeVisible();
+    const buttons = dialog.getByRole("button");
+    const last = buttons.last();
+    await tauriPage.keyboard.press("Shift+Tab");
+    await expect(last).toBeFocused();
+    await tauriPage.keyboard.press("Tab");
+    await expect(close).toBeFocused();
+    await tauriPage.keyboard.press("Shift+Tab");
+    await expect(last).toBeFocused();
+    const snapshot = dialog.getByRole("button", { name: "Snapshot" });
+    await expect(snapshot).toHaveAttribute("aria-expanded", "true");
+    await expect(dialog).toContainText("Startup");
+    await snapshot.click();
+    await expect(snapshot).toHaveAttribute("aria-expanded", "false");
+    await snapshot.click();
+    await expect(snapshot).toHaveAttribute("aria-expanded", "true");
+    await close.click();
+    await expect(opener).toBeFocused();
+    await tauriPage.evaluate(() =>
+      (
+        window as unknown as SidebarScenarioWindow
+      ).__KIKI_SIDEBAR_SCENARIO__.updateWorld(),
+    );
+    await opener.click();
+    await expect(dialog).toContainText("Flight");
+    await tauriPage.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(opener).toBeFocused();
+  });
   test("keeps the selected view and current item through pointer and keyboard toggles", async ({
     tauriPage,
   }) => {
@@ -286,4 +341,23 @@ test.describe("Manual Monitor & Debug collapse", () => {
       tauriPage.getByRole("button", { name: "Audio", exact: true }),
     ).toHaveAttribute("aria-current", "page");
   });
+});
+
+test("Session Timeline category toggles work with the keyboard", async ({
+  tauriPage,
+}) => {
+  await expandMonitorSection(tauriPage);
+  await tauriPage
+    .getByRole("button", { name: "Session Timeline", exact: true })
+    .click();
+  const voice = tauriPage.getByRole("button", { name: "voice", exact: true });
+  await voice.focus();
+  await expect(voice).toHaveAttribute("aria-pressed", "true");
+  await tauriPage.keyboard.press("Space");
+  await expect(voice).toHaveAttribute("aria-pressed", "false");
+  await tauriPage.keyboard.press("Enter");
+  await expect(voice).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    tauriPage.getByRole("button", { name: "Export 0 visible events as JSON" }),
+  ).toBeVisible();
 });

@@ -3,21 +3,9 @@ name: Windows Desktop Qualification
 on:
   workflow_dispatch:
     inputs:
-      base_sha:
-        description: Exact changed-path base SHA
+      target:
+        description: Full commit SHA or tag in main history
         required: true
-        type: string
-      source_head:
-        description: Exact source branch SHA matching dispatch ref
-        required: true
-        type: string
-      checkout_sha:
-        description: Exact PR test-merge SHA or default-branch candidate SHA
-        required: true
-        type: string
-      pull_request:
-        description: PR number; empty only for default branch
-        default: ''
         type: string
       cost_reviewed:
         description: Owner reviewed fresh usage and bounded cost/overage
@@ -25,7 +13,7 @@ on:
         default: false
         type: boolean
       resource_evidence:
-        description: Released dated resource snapshot binding base/source/checkout
+        description: Released dated resource snapshot binding the resolved commit
         required: true
         type: string
   workflow_call:
@@ -55,13 +43,12 @@ jobs:
     name: Verify explicit qualification request
     permissions:
       contents: read
-      pull-requests: read
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       context: ${{ steps.authorize.outputs.context }}
       request: ${{ steps.authorize.outputs.request }}
-      checkout_sha: ${{ steps.authorize.outputs.checkout_sha }}
+      qualified_commit_sha: ${{ steps.authorize.outputs.qualified_commit_sha }}
     steps:
       - name: Require the owner and first manual attempt before checkout
         shell: bash
@@ -70,38 +57,27 @@ jobs:
           test "$GITHUB_EVENT_NAME" = workflow_dispatch
           test "$GITHUB_ACTOR" = "$GITHUB_REPOSITORY_OWNER"
           test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$GITHUB_REF" = refs/heads/main
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ inputs.context && fromJSON(inputs.context).head || inputs.checkout_sha }}
-          path: candidate
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Read dispatch-owned authorization and toolchain inputs
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
-          mkdir .qualification-source
-          mkdir .qualification-source/scripts
-          for file in package.json rust-toolchain.toml scripts/platform-qualification.mjs scripts/ci-policy.mjs scripts/apple-build-evidence.cjs; do
-            git -C candidate show "$GITHUB_SHA:$file" > ".qualification-source/$file"
-          done
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version-file: .qualification-source/package.json
+          node-version-file: package.json
           package-manager-cache: false
       - name: Validate candidate and release before native runner allocation
         id: authorize
-        working-directory: candidate
         env:
-          CI_GITHUB_TOKEN: ${{ github.token }}
+          QUALIFICATION_TARGET: ${{ inputs.target }}
           QUALIFICATION_CONTEXT: ${{ inputs.context || '' }}
           QUALIFICATION_MODE: ${{ inputs.mode || 'manual' }}
           QUALIFICATION_COST_REVIEWED: ${{ inputs.cost_reviewed }}
           QUALIFICATION_EVIDENCE: ${{ inputs.resource_evidence }}
           QUALIFICATION_APPROVED_HEAD: ${{ inputs.mode == 'release-candidate' && vars.QUALIFICATION_HEAD || vars.WINDOWS_QUALIFICATION_HEAD }}
           QUALIFICATION_APPROVED_EVIDENCE: ${{ inputs.mode == 'release-candidate' && vars.QUALIFICATION_RESOURCE_EVIDENCE || vars.WINDOWS_QUALIFICATION_RESOURCE_EVIDENCE }}
-        run: node ../.qualification-source/scripts/platform-qualification.mjs authorize windows
+        run: node scripts/platform-qualification.mjs authorize windows
 
   windows:
     name: Desktop E2E (Playwright)
@@ -118,11 +94,26 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ needs.authorize.outputs.checkout_sha }}
+          ref: ${{ needs.authorize.outputs.qualified_commit_sha }}
           fetch-depth: 0
           lfs: true
           submodules: recursive
           persist-credentials: false
+      - name: Check out dispatch-owned evidence controller
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: .qualification-controller
+          sparse-checkout: scripts
+          persist-credentials: false
+      - name: Preserve the controller outside the candidate workspace
+        shell: bash
+        run: mv .qualification-controller "$RUNNER_TEMP/qualification-controller"
+      - name: Verify the worker checkout before running the workload
+        shell: bash
+        env:
+          QUALIFIED_COMMIT_SHA: ${{ needs.authorize.outputs.qualified_commit_sha }}
+        run: test "$(git rev-parse HEAD)" = "$QUALIFIED_COMMIT_SHA"
 
       - name: Add Git bash to PATH
         shell: pwsh
@@ -167,7 +158,7 @@ jobs:
         run: node scripts/release-qualification.mjs windows "$env:RUNNER_TEMP/windows-qualification/release"
       - name: Validate and bind platform proof
         shell: pwsh
-        run: node scripts/platform-qualification.mjs receipt windows "$env:RUNNER_TEMP/windows-qualification"
+        run: node "$env:RUNNER_TEMP/qualification-controller/scripts/platform-qualification.mjs" receipt windows "$env:RUNNER_TEMP/windows-qualification"
       - name: Publish candidate proof
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

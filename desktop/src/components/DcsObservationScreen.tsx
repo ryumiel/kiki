@@ -28,6 +28,49 @@ function actionId(entry: Activity) {
   return JSON.stringify([entry.trace_id, entry.intent_id, entry.kind]);
 }
 
+function localTime(value: unknown) {
+  if (typeof value !== "number" || !Number.isFinite(value))
+    return "time unavailable";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? "time unavailable"
+    : date.toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      });
+}
+
+function activityTime(entry: Activity, recovered: boolean) {
+  if (recovered) return `Local log time: ${localTime(entry.timestamp_ms)}`;
+  const value = entry.observed_at;
+  const parts =
+    typeof value === "string" &&
+    value.match(
+      /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})$/,
+    );
+  if (!parts) return "Observed: time unavailable";
+  const [, year, month, day, hour, minute, second, zone] = parts;
+  const monthNumber = Number(month);
+  const days = new Date(Date.UTC(Number(year), monthNumber, 0)).getUTCDate();
+  const offset = zone === "Z" ? [0, 0] : zone.slice(1).split(":").map(Number);
+  if (
+    monthNumber < 1 ||
+    monthNumber > 12 ||
+    Number(day) < 1 ||
+    Number(day) > days ||
+    Number(hour) > 23 ||
+    Number(minute) > 59 ||
+    Number(second) > 59 ||
+    offset[0] > 23 ||
+    offset[1] > 59
+  )
+    return "Observed: time unavailable";
+  const timestamp = Date.parse(value as string);
+  if (!Number.isFinite(timestamp)) return "Observed: time unavailable";
+  return `Observed: ${new Date(timestamp).toISOString().replace(/\.\d{3}Z$/, "Z")}`;
+}
+
 function activityText(entry: Activity) {
   return [
     activityLabels[entry.kind] ?? entry.kind,
@@ -36,10 +79,6 @@ function activityText(entry: Activity) {
     entry.recipient_class,
     entry.blocked_reason,
     entry.trace_id,
-    entry.observed_at ??
-      (entry.timestamp_ms
-        ? new Date(entry.timestamp_ms).toLocaleTimeString()
-        : null),
   ]
     .filter(Boolean)
     .join(" · ");
@@ -106,11 +145,11 @@ export function DcsObservationScreen({
   const [search, setSearch] = useState("");
   const actionIds = new Set((state?.actions ?? []).map(actionId));
   const activities = [
-    ...(state?.voice ?? []),
-    ...(state?.actions ?? []),
+    ...(state?.voice ?? []).map((data) => ({ data, recovered: false })),
+    ...(state?.actions ?? []).map((data) => ({ data, recovered: false })),
     ...(actionHistory?.entries
       .filter((entry) => !actionIds.has(actionId(entry.data)))
-      .map((entry) => entry.data) ?? []),
+      .map((entry) => ({ data: entry.data, recovered: true })) ?? []),
   ];
   const match = (value: string) =>
     value.toLocaleLowerCase().includes(search.toLocaleLowerCase());
@@ -119,8 +158,19 @@ export function DcsObservationScreen({
     match(entry.text),
   );
   const shownActivities = activities.filter((entry) =>
-    match(activityText(entry)),
+    match(activityText(entry.data)),
   );
+  const selectedRadio = filter === "all" || filter === "radio";
+  const selectedConversation = filter === "all" || filter === "conversation";
+  const selectedActivity = filter === "all" || filter === "activity";
+  const retainedCount =
+    (selectedRadio ? radio.length : 0) +
+    (selectedConversation ? (state?.transcript?.length ?? 0) : 0) +
+    (selectedActivity ? activities.length : 0);
+  const shownCount =
+    (selectedRadio ? shownRadio.length : 0) +
+    (selectedConversation ? shownTranscript.length : 0) +
+    (selectedActivity ? shownActivities.length : 0);
   const [tab, setTab] = useState<"status" | "history" | "diagnostics">(
     "status",
   );
@@ -232,19 +282,21 @@ export function DcsObservationScreen({
             onClick={() =>
               onCopy(
                 {
-                  radio:
-                    filter === "all" || filter === "radio" ? shownRadio : [],
-                  conversation:
-                    filter === "all" || filter === "conversation"
-                      ? shownTranscript
-                      : [],
-                  activity:
-                    filter === "all" || filter === "activity"
-                      ? shownActivities
-                      : [],
+                  radio: selectedRadio ? shownRadio : [],
+                  conversation: selectedConversation ? shownTranscript : [],
+                  activity: selectedActivity
+                    ? shownActivities.map((entry) => entry.data)
+                    : [],
                   coverage: {
-                    radio: history,
-                    actions: actionHistory?.availability ?? "unavailable",
+                    ...(selectedRadio ? { radio: history } : {}),
+                    ...(selectedConversation
+                      ? { conversation: "unavailable" }
+                      : {}),
+                    ...(selectedActivity
+                      ? {
+                          actions: actionHistory?.availability ?? "unavailable",
+                        }
+                      : {}),
                   },
                 },
                 "History",
@@ -254,6 +306,12 @@ export function DcsObservationScreen({
             Copy visible history
           </button>
           {copy && <p role="status">{copy}</p>}
+          <p>
+            {shownCount} visible {shownCount === 1 ? "entry" : "entries"}
+          </p>
+          {search.length > 0 && retainedCount > 0 && shownCount === 0 && (
+            <p>No matches in visible history</p>
+          )}
           {(filter === "all" || filter === "radio") && (
             <>
               <h2>Captured radio</h2>
@@ -270,6 +328,16 @@ export function DcsObservationScreen({
                 {shownRadio.map((entry) => (
                   <li key={JSON.stringify([entry.source, entry.id])}>
                     {entry.data.text ?? "Captured radio text unavailable."}
+                    {" · "}Core {entry.source} · Elapsed since ledger started:{" "}
+                    {Number.isSafeInteger(entry.data.captured_mono_ms) &&
+                    entry.data.captured_mono_ms >= 0
+                      ? `${entry.data.captured_mono_ms} ms`
+                      : "time unavailable"}{" "}
+                    · Capture sequence:{" "}
+                    {Number.isSafeInteger(entry.data.capture_sequence) &&
+                    entry.data.capture_sequence >= 0
+                      ? entry.data.capture_sequence
+                      : "unavailable"}
                   </li>
                 ))}
               </ul>
@@ -289,7 +357,8 @@ export function DcsObservationScreen({
                     position,
                   ])}
                 >
-                  {entry.speaker ?? "Unknown"} · {entry.text}
+                  {entry.speaker ?? "Unknown"} · {entry.text} · Last received
+                  update: {localTime(entry.timestamp)}
                 </p>
               ))}
             </>
@@ -302,17 +371,20 @@ export function DcsObservationScreen({
                   ? "Only correlated actions retained in the current session are shown."
                   : actionHistory?.availability === "unknown"
                     ? "Retained action coverage is unknown."
-                    : "Action history unavailable."}
+                    : actionHistory?.availability === "complete_for_request"
+                      ? "Action history loaded."
+                      : "Action history unavailable."}
               </p>
               {shownActivities.map((entry, position) => (
                 <p
                   key={JSON.stringify([
-                    entry.session_id,
-                    actionId(entry),
+                    entry.data.session_id,
+                    actionId(entry.data),
                     position,
                   ])}
                 >
-                  {activityText(entry)}
+                  {activityText(entry.data)} ·{" "}
+                  {activityTime(entry.data, entry.recovered)}
                 </p>
               ))}
             </>

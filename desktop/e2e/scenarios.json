@@ -257,6 +257,17 @@
     },
     {
       "file": "navigation.spec.ts",
+      "title": "state inspector confines keyboard focus and reopens with the latest observation",
+      "classification": "portable-candidate",
+      "execution_owner": "windows-native",
+      "fixture_owner": "desktop/e2e/browser-state.ts",
+      "fixture": "controlled telemetry observations in the browser fixture",
+      "browser_qualification": true,
+      "advisory_followup": "provide equivalent native observation control before claiming native coverage",
+      "exclusion": null
+    },
+    {
+      "file": "navigation.spec.ts",
       "title": "should display version tag",
       "classification": "portable-candidate",
       "execution_owner": "windows-native",
@@ -539,6 +550,17 @@
       "fixture": "settings persistence and native VR health",
       "browser_qualification": false,
       "advisory_followup": "split deterministic presentation from native persistence/health; independently qualify preview process",
+      "exclusion": null
+    },
+    {
+      "file": "navigation.spec.ts",
+      "title": "Session Timeline category toggles work with the keyboard",
+      "classification": "portable-candidate",
+      "execution_owner": "windows-native",
+      "fixture_owner": "desktop/e2e/fixtures.ts and desktop/e2e/browser-state.ts",
+      "fixture": "Session Timeline category controls and empty export presentation",
+      "browser_qualification": true,
+      "advisory_followup": "demonstrate matched Linux/Windows assertion outcomes before retiring native selection",
       "exclusion": null
     },
     {

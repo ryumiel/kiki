@@ -49,6 +49,7 @@ export function dcsScenario(id: DcsScenarioId): DcsScenario {
     intent_id: "ATC.REQUEST_TAKEOFF",
     trace_id: "trace-1",
     blocked_reason: "Radio source unavailable",
+    observed_at: "2026-01-01T00:00:00Z",
   };
   const scenario: DcsScenario = {
     status: "current",
@@ -119,13 +120,13 @@ export function dcsScenario(id: DcsScenarioId): DcsScenario {
         {
           speaker: "Pilot",
           text: "Request departure",
-          timestamp: 1,
+          timestamp: 1767225600000,
           is_final: true,
         },
         {
           speaker: "Kiki",
           text: "Departure request received",
-          timestamp: 2,
+          timestamp: 1767225601000,
           is_final: true,
         },
       ],
@@ -134,6 +135,7 @@ export function dcsScenario(id: DcsScenarioId): DcsScenario {
           kind: "recognition_final",
           raw_transcript: "Request departure",
           recipient_class: "ATC",
+          observed_at: "2026-01-01T00:00:00Z",
         },
       ],
       actions: [

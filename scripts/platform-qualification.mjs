@@ -12,11 +12,7 @@ import {
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import buildEvidence from "./apple-build-evidence.cjs";
-import {
-  compareContexts,
-  currentContext,
-  validateContext,
-} from "./ci-policy.mjs";
+import { validateContext as validateHistoricalContext } from "./ci-policy.mjs";
 
 export const PLATFORMS = ["apple", "windows", "linux"];
 const digest = (text) => createHash("sha256").update(text).digest("hex");
@@ -32,6 +28,50 @@ function exact(value, keys) {
   );
 }
 
+function validateQualificationContext(context) {
+  exact(context, ["event", "repository", "ref", "qualified_commit_sha"]);
+  assert.equal(context.event, "workflow_dispatch");
+  assert.equal(context.ref, "refs/heads/main");
+  assert(/^[\w.-]+\/[\w.-]+$/.test(context.repository));
+  assert(
+    sha(context.qualified_commit_sha),
+    "Expected full qualified commit SHA",
+  );
+}
+
+function git(...args) {
+  return execFileSync("git", args, { encoding: "utf8" }).trimEnd();
+}
+
+function resolveQualificationTarget(target, dispatchSha) {
+  assert(sha(dispatchSha));
+  assert.equal(
+    git("rev-parse", "HEAD"),
+    dispatchSha,
+    "Dispatch checkout differs",
+  );
+  assert(
+    target && target.trim() === target,
+    "Missing or malformed qualification target",
+  );
+  const isObjectId = /^[0-9a-f]{40}$/i.test(target);
+  let revision = target.toLowerCase();
+  if (!isObjectId) {
+    revision = target.startsWith("refs/tags/") ? target : `refs/tags/${target}`;
+    git("check-ref-format", revision);
+    revision = git("show-ref", "--verify", "--hash", revision);
+  }
+  const commit = git(
+    "rev-parse",
+    "--verify",
+    "--end-of-options",
+    `${revision}^{commit}`,
+  );
+  if (isObjectId) assert.equal(commit, revision, "Expected a commit object");
+  git("merge-base", "--is-ancestor", commit, dispatchSha);
+  return commit;
+}
+
 export function validateRequest(request) {
   exact(request, [
     "version",
@@ -44,8 +84,11 @@ export function validateRequest(request) {
     "toolchain",
     "expectedTools",
   ]);
-  assert.equal(request.version, 1);
-  validateContext(request.context);
+  if (request.version === 1) validateHistoricalContext(request.context);
+  else {
+    assert.equal(request.version, 2);
+    validateQualificationContext(request.context);
+  }
   assert.equal(request.context.event, "workflow_dispatch");
   assert(["manual", "release-candidate"].includes(request.mode));
   assert.deepEqual(
@@ -101,8 +144,8 @@ export function authorizeRequest(value) {
   assert.equal(costReviewed, "true", "Explicit bounded cost review required");
   assert.equal(
     approvedHead,
-    context.sourceHead,
-    "Released source head differs",
+    context.qualified_commit_sha,
+    "Released commit differs",
   );
   assert.equal(
     evidence,
@@ -114,13 +157,12 @@ export function authorizeRequest(value) {
       /^\d{4}-\d{2}-\d{2}T/.test(evidence) &&
       evidence.length <= 8192,
   );
-  for (const field of ["sourceHead", "base", "head"])
-    assert(
-      evidence.includes(context[field]),
-      `Resource evidence must bind ${field}`,
-    );
+  assert(
+    evidence.split(/[^a-fA-F0-9]+/).includes(context.qualified_commit_sha),
+    "Resource evidence must bind qualified commit",
+  );
   return validateRequest({
-    version: 1,
+    version: 2,
     context,
     mode,
     platforms: mode === "release-candidate" ? PLATFORMS : [platform],
@@ -135,28 +177,30 @@ export function authorizeRequest(value) {
 export function validateReceipt(request, platform, receipt) {
   validateRequest(request);
   assert(request.platforms.includes(platform));
+  const historical = request.version === 1;
+  const commitField = historical ? "checkout" : "qualified_commit_sha";
   exact(receipt, [
     "version",
     "request",
     "platform",
-    "checkout",
+    commitField,
     "completed",
     "profile",
     "tools",
     "workloads",
     "files",
   ]);
-  assert.equal(receipt.version, 1);
+  assert.equal(receipt.version, request.version);
   assert.deepEqual(
     receipt.request,
     request,
     "Stale/mismatched qualification request",
   );
   assert.equal(receipt.platform, platform);
-  assert(
-    sha(receipt.checkout) && receipt.checkout === request.context.head,
-    "Candidate checkout differs",
-  );
+  const expected = historical
+    ? request.context.head
+    : request.context.qualified_commit_sha;
+  assert.equal(receipt[commitField], expected, "Candidate checkout differs");
   assert.equal(receipt.completed, true, "Incomplete qualification");
   assert.equal(
     receipt.profile,
@@ -214,6 +258,11 @@ export function validateReceipt(request, platform, receipt) {
 
 export function qualificationGate(request, needs, receipts) {
   validateRequest(request);
+  assert.equal(
+    request.version,
+    2,
+    "Current qualification requires a single commit",
+  );
   for (const platform of request.platforms) {
     assert.equal(
       needs[platform]?.result,
@@ -476,9 +525,25 @@ function windowsControlFiles(directory, checkout) {
 async function main() {
   const [command, platform, directory] = process.argv.slice(2);
   if (command === "authorize") {
-    const context = await currentContext();
-    if (process.env.QUALIFICATION_CONTEXT)
-      compareContexts(JSON.parse(process.env.QUALIFICATION_CONTEXT), context);
+    const shared = process.env.QUALIFICATION_CONTEXT
+      ? JSON.parse(process.env.QUALIFICATION_CONTEXT)
+      : undefined;
+    if (shared) validateQualificationContext(shared);
+    const context = {
+      event: process.env.GITHUB_EVENT_NAME,
+      repository: process.env.GITHUB_REPOSITORY,
+      ref: process.env.GITHUB_REF,
+      qualified_commit_sha: resolveQualificationTarget(
+        shared?.qualified_commit_sha ?? process.env.QUALIFICATION_TARGET,
+        process.env.GITHUB_SHA,
+      ),
+    };
+    validateQualificationContext(context);
+    if (shared) assert.deepEqual(shared, context);
+    const readCandidate = (file) =>
+      execFileSync("git", ["show", `${context.qualified_commit_sha}:${file}`]);
+    const rustToolchain = readCandidate("rust-toolchain.toml");
+    const manifest = readCandidate("package.json");
     const request = authorizeRequest({
       context,
       platform,
@@ -493,26 +558,20 @@ async function main() {
       approvedEvidence: process.env.QUALIFICATION_APPROVED_EVIDENCE,
       costReviewed: process.env.QUALIFICATION_COST_REVIEWED,
       expectedTools: {
-        rust: /^channel = "([^"]+)"/m.exec(
-          readFileSync("rust-toolchain.toml", "utf8"),
-        )?.[1],
-        node: `v${JSON.parse(readFileSync("package.json", "utf8")).volta.node}`,
+        rust: /^channel = "([^"]+)"/m.exec(rustToolchain.toString())?.[1],
+        node: `v${JSON.parse(manifest).volta.node}`,
       },
-      toolchain: digest(
-        Buffer.concat([
-          readFileSync("rust-toolchain.toml"),
-          readFileSync("package.json"),
-        ]),
-      ),
+      toolchain: digest(Buffer.concat([rustToolchain, manifest])),
     });
     appendFileSync(
       process.env.GITHUB_OUTPUT,
-      `request=${JSON.stringify(request)}\ncontext=${JSON.stringify(context)}\ncheckout_sha=${context.head}\n`,
+      `request=${JSON.stringify(request)}\ncontext=${JSON.stringify(context)}\nqualified_commit_sha=${context.qualified_commit_sha}\n`,
     );
   } else if (command === "receipt") {
     const request = validateRequest(
       JSON.parse(process.env.QUALIFICATION_REQUEST),
     );
+    assert.equal(request.version, 2);
     assert(request.platforms.includes(platform));
     const checkout = execFileSync("git", ["rev-parse", "HEAD"], {
       encoding: "utf8",
@@ -538,10 +597,7 @@ async function main() {
     if (platform !== "windows") assert.equal(report.checkout, checkout);
     else {
       const inventory = JSON.parse(
-        readFileSync(
-          new URL("../desktop/e2e/scenarios.json", import.meta.url),
-          "utf8",
-        ),
+        readFileSync(resolve("desktop/e2e/scenarios.json"), "utf8"),
       );
       assert(inventory.version === 1 && inventory.scenarios.length > 0);
       assert.equal(
@@ -602,10 +658,10 @@ async function main() {
     }
     const rust = execFileSync("rustc", ["-vV"], { encoding: "utf8" });
     const receipt = {
-      version: 1,
+      version: 2,
       request,
       platform,
-      checkout,
+      qualified_commit_sha: checkout,
       completed: true,
       profile: request.mode === "release-candidate" ? "release" : "dev/debug",
       tools: {
@@ -641,7 +697,7 @@ async function main() {
       receipts,
     );
     console.log(
-      `Qualified ${request.mode} candidate ${request.context.head}: ${request.platforms.join(", ")}`,
+      `Qualified ${request.mode} candidate ${request.context.qualified_commit_sha}: ${request.platforms.join(", ")}`,
     );
   } else
     throw new Error("Expected authorize <platform> or gate <download-root>");

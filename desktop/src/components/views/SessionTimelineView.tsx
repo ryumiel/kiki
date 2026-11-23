@@ -366,6 +366,7 @@ export const SessionTimelineView: React.FC = () => {
 
   // Export
   const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState(false);
 
   // Scroll-to-bottom
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -480,6 +481,12 @@ export const SessionTimelineView: React.FC = () => {
     });
   }, [allEntries, filters, debouncedSearch]);
 
+  const hiddenByCategory = allEntries.some(
+    (entry) =>
+      !filters[entry.category] &&
+      entry.summary.toLowerCase().includes(debouncedSearch.toLowerCase()),
+  );
+
   // Group entries by traceId for visual linking
   const traceGroups = useMemo<Map<string, string[]>>(() => {
     const map = new Map<string, string[]>();
@@ -504,20 +511,24 @@ export const SessionTimelineView: React.FC = () => {
   const handleExport = () => {
     if (exporting) return;
     setExporting(true);
+    setExportError(false);
+    let url: string | undefined;
+    let anchor: HTMLAnchorElement | undefined;
     try {
       const json = JSON.stringify(filteredEntries, null, 2);
       const blob = new Blob([json], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `session-timeline-${Date.now()}.json`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      url = URL.createObjectURL(blob);
+      anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `session-timeline-${Date.now()}.json`;
+      document.body.appendChild(anchor);
+      anchor.click();
     } catch (e) {
       console.error("Export failed:", e);
+      setExportError(true);
     } finally {
+      anchor?.remove();
+      if (url) URL.revokeObjectURL(url);
       setExporting(false);
     }
   };
@@ -555,7 +566,9 @@ export const SessionTimelineView: React.FC = () => {
             disabled={exporting}
             className="timeline-toolbar-btn"
           >
-            {exporting ? "Exporting..." : "Export JSON"}
+            {exporting
+              ? "Preparing export..."
+              : `Export ${filteredEntries.length} visible event${filteredEntries.length === 1 ? "" : "s"} as JSON`}
           </button>
           <button
             type="button"
@@ -566,6 +579,12 @@ export const SessionTimelineView: React.FC = () => {
           </button>
         </div>
 
+        {exportError && (
+          <div className="timeline-error" role="alert">
+            Could not prepare the download. Try exporting again.
+          </div>
+        )}
+
         {/* Filter chips */}
         <div className="timeline-filter-row">
           {(["voice", "comms", "actions", "system"] as EventCategory[]).map(
@@ -574,6 +593,7 @@ export const SessionTimelineView: React.FC = () => {
                 type="button"
                 key={cat}
                 onClick={() => toggleFilter(cat)}
+                aria-pressed={filters[cat]}
                 className={`timeline-filter-chip${filters[cat] ? " active" : ""}`}
               >
                 {cat}
@@ -622,9 +642,28 @@ export const SessionTimelineView: React.FC = () => {
 
         {filteredEntries.length === 0 && !loadingHistorical && (
           <div className="timeline-empty">
-            {debouncedSearch
-              ? "No events match your search."
-              : "No session events yet."}
+            {hiddenByCategory ? (
+              <>
+                Events are hidden by category filters.
+                <button
+                  type="button"
+                  onClick={() =>
+                    setFilters({
+                      voice: true,
+                      comms: true,
+                      actions: true,
+                      system: true,
+                    })
+                  }
+                >
+                  Reset filters
+                </button>
+              </>
+            ) : debouncedSearch ? (
+              "No events match your search."
+            ) : (
+              "No session events yet."
+            )}
           </div>
         )}
 

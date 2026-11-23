@@ -15,6 +15,9 @@ export const TelemetryView: React.FC<TelemetryViewProps> = ({
 }) => {
   const coreState = useWorldStore((s) => s.coreState);
   const coreConnected = useConnectionStore((s) => s.coreConnected);
+  const unavailableMessage = coreConnected
+    ? "Waiting for the first Core state."
+    : "Core API disconnected.";
   return (
     <div className="tab-content status-tab">
       <div className="panel state-panel">
@@ -53,7 +56,7 @@ export const TelemetryView: React.FC<TelemetryViewProps> = ({
             </div>
           </div>
         ) : (
-          <p className="placeholder">Core API disconnected.</p>
+          <p className="placeholder">{unavailableMessage}</p>
         )}
       </div>
 
@@ -77,7 +80,7 @@ export const TelemetryView: React.FC<TelemetryViewProps> = ({
             </button>
           </div>
         ) : (
-          <p className="placeholder">Core API disconnected.</p>
+          <p className="placeholder">{unavailableMessage}</p>
         )}
       </div>
     </div>

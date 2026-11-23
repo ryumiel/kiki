@@ -118,6 +118,12 @@ export function installBrowserState() {
           ...connectivity,
           rio: { ...disconnected, connected: true },
         }),
+      updateWorld: () =>
+        emit("world-model-changed", {
+          ...hydration.get_core_state,
+          revision: 2,
+          snapshot: { phase: "Flight", phase_confidence: 1 },
+        }),
     },
   });
   mockWindows("main");
