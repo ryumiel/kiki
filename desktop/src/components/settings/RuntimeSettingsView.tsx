@@ -252,7 +252,7 @@ export function RuntimeSettingsView({
                     ([key]) =>
                       key !== "audio" &&
                       key !== "ptt" &&
-                      !(navigation?.providerSetup && key === "xai"),
+                      !(navigation?.ProviderControls && key === "xai"),
                   ),
                 ) as unknown as Json
               }

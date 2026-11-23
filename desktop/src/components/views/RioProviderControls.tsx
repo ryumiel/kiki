@@ -49,7 +49,7 @@ export function RioProviderStatus({
               ? "Rio stopped"
               : "Running provider unknown"}
       </p>
-      {configure && navigation?.providerSetup && (
+      {configure && navigation?.ProviderControls && (
         <button
           type="button"
           onClick={() => {

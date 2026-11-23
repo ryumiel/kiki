@@ -28,6 +28,7 @@ import { DashboardView } from "./components/views/DashboardView";
 import { LaunchReadinessView } from "./components/views/LaunchReadinessView";
 import { Phrasebook } from "./components/views/Phrasebook";
 import { RadioPanelView } from "./components/views/RadioPanelView";
+import { RioProviderControls } from "./components/views/RioProviderControls";
 import { SessionTimelineView } from "./components/views/SessionTimelineView";
 import { SettingsView } from "./components/views/SettingsView";
 import { SystemHealthView } from "./components/views/SystemHealthView";
@@ -557,7 +558,13 @@ function App({
               <SettingsNavigation.Provider
                 value={
                   integrationSettingsLayout === "sections"
-                    ? { section, select, providerSetup: windowsClient }
+                    ? {
+                        section,
+                        select,
+                        ProviderControls: windowsClient
+                          ? RioProviderControls
+                          : undefined,
+                      }
                     : null
                 }
               >

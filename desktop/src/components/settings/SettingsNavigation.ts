@@ -1,4 +1,5 @@
 import { createContext, useContext } from "react";
+import type { RioProviderControls } from "../views/RioProviderControls";
 
 export const settingsSections = [
   "Audio",
@@ -9,7 +10,7 @@ export const settingsSections = [
 export type SettingsSection = (typeof settingsSections)[number];
 export const SettingsNavigation = createContext<{
   section: SettingsSection;
-  providerSetup?: boolean;
+  ProviderControls?: typeof RioProviderControls;
   select: (section: SettingsSection) => void;
 } | null>(null);
 export const useSettingsNavigation = () => useContext(SettingsNavigation);

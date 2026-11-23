@@ -1,3 +1,4 @@
+import { RioProviderControls } from "../components/views/RioProviderControls";
 import "@testing-library/jest-dom/vitest";
 import {
   act,
@@ -126,7 +127,11 @@ describe("DashboardView Rio provider control", () => {
     const select = vi.fn();
     render(
       <SettingsNavigation.Provider
-        value={{ section: "Runtime", select, providerSetup: true }}
+        value={{
+          section: "Runtime",
+          select,
+          ProviderControls: RioProviderControls,
+        }}
       >
         <DashboardView />
       </SettingsNavigation.Provider>,

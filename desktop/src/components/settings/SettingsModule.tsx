@@ -18,7 +18,6 @@ import type {
   SettingsHostAdapter,
   SettingsOperations,
 } from "../../core/settingsHost";
-import { RioProviderControls } from "../views/RioProviderControls";
 import { AircraftPttView, validBindings } from "./AircraftPttView";
 import { parseVolume, type RawVolumes, volumeDraft } from "./AudioVolumes";
 import { FieldEditor, type Json } from "./FieldEditor";
@@ -122,7 +121,9 @@ export function ResourceEditor({
   title: string;
   resource: ConfigurationResource;
 }) {
-  const section = useSettingsNavigation()?.section;
+  const navigation = useSettingsNavigation();
+  const section = navigation?.section;
+  const ProviderControls = navigation?.ProviderControls;
   const [snapshot, setSnapshot] = useState<SettingsRead | null>(null);
   const [draft, setDraft] = useState<ConfigurationDocument | null>(null);
   const latestDraft = useRef(draft);
@@ -486,9 +487,13 @@ export function ResourceEditor({
       if (request === generation.current && mounted.current) setBusy(false);
     }
   }
-  if (resource.resource === "runtime_settings" && section === "AI provider") {
+  if (
+    resource.resource === "runtime_settings" &&
+    section === "AI provider" &&
+    ProviderControls
+  ) {
     return snapshot?.document.kind === "runtime_settings" && !reloadRequired ? (
-      <RioProviderControls
+      <ProviderControls
         xai={snapshot.document.value.xai}
         saveXai={saveProviderFields}
         credential={<LegacyCredential adapter={adapter} provider />}
@@ -1052,7 +1057,9 @@ export function SettingsModule({ adapter }: { adapter: HostOperations }) {
       })}
       {section ? (
         <div hidden={section !== "Runtime"}>
-          {!navigation?.providerSetup && <LegacyCredential adapter={adapter} />}
+          {!navigation?.ProviderControls && (
+            <LegacyCredential adapter={adapter} />
+          )}
         </div>
       ) : (
         <LegacyCredential adapter={adapter} />

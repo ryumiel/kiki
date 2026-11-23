@@ -1,3 +1,4 @@
+import { RioProviderControls } from "../components/views/RioProviderControls";
 import "@testing-library/jest-dom/vitest";
 import {
   act,
@@ -1806,7 +1807,11 @@ describe("Integration AI provider settings", () => {
     function section(value: SettingsSection) {
       return (
         <SettingsNavigation.Provider
-          value={{ section: value, select: vi.fn(), providerSetup: true }}
+          value={{
+            section: value,
+            select: vi.fn(),
+            ProviderControls: RioProviderControls,
+          }}
         >
           <IntegrationSettingsHost adapter={f.adapter} />
         </SettingsNavigation.Provider>
