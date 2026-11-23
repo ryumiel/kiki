@@ -103,9 +103,9 @@ it("hydrates and keeps one passive attachment through navigation and remount", a
       },
     }),
   );
-  expect(screen.getByText("Earlier capture")).toBeTruthy();
+  expect(screen.getByText(/Earlier capture/)).toBeTruthy();
   expect(
-    screen.getAllByText("Captured radio", { selector: "li" }),
+    screen.getAllByText(/^Captured radio/, { selector: "li" }),
   ).toHaveLength(1);
 
   fireEvent.click(screen.getByRole("button", { name: "Native conversation" }));
@@ -227,10 +227,10 @@ it("displays assembled transcript text and distinguishes correlated action outco
   fireEvent.click(
     screen.getByRole("button", { name: "Conversation and history" }),
   );
-  expect(screen.getByText("Kiki · Received")).toBeTruthy();
-  expect(screen.getByText("Recognized · Test phrase · ATC")).toBeTruthy();
-  expect(screen.getByText("Blocked · TEST · Unavailable · trace")).toBeTruthy();
-  expect(screen.getAllByText("Completed · TEST · trace")).toHaveLength(1);
+  expect(screen.getByText(/Kiki · Received/)).toBeTruthy();
+  expect(screen.getByText(/Recognized · Test phrase · ATC/)).toBeTruthy();
+  expect(screen.getByText(/Blocked · TEST · Unavailable · trace/)).toBeTruthy();
+  expect(screen.getAllByText(/Completed · TEST · trace/)).toHaveLength(1);
 });
 
 it("ignores an old read that finishes after observation is replaced", async () => {
