@@ -96,6 +96,41 @@ function sameValue(a: unknown, b: unknown): boolean {
   );
 }
 
+// Settings documents contain plain records, scalar fields and atomic arrays.
+function rebaseSetting<T>(
+  base: T,
+  draft: T,
+  saved: T,
+  conflict: () => void,
+): T {
+  if (sameValue(base, draft)) return saved;
+  if (sameValue(base, saved) || sameValue(draft, saved)) return draft;
+  if (
+    base &&
+    draft &&
+    saved &&
+    typeof base === "object" &&
+    typeof draft === "object" &&
+    typeof saved === "object" &&
+    !Array.isArray(base) &&
+    !Array.isArray(draft) &&
+    !Array.isArray(saved)
+  ) {
+    const merged = { ...saved };
+    for (const key of new Set([
+      ...Object.keys(draft),
+      ...Object.keys(saved),
+    ]) as Set<keyof T>) {
+      const value = rebaseSetting(base[key], draft[key], saved[key], conflict);
+      if (value === undefined) delete merged[key];
+      else merged[key] = value;
+    }
+    return merged;
+  }
+  conflict();
+  return draft;
+}
+
 function changedLabels(before: unknown, after: unknown, path = ""): string[] {
   if (sameValue(before, after)) return [];
   if (/^(ptt\.bindings|bindings)\.TX[1-4]$/.test(path))
@@ -140,6 +175,8 @@ export function ResourceEditor({
   latestDraft.current = draft;
   const [rawVolumes, setRawVolumes] = useState<RawVolumes | undefined>();
   const [rawButtons, setRawButtons] = useState<RawButtons>({});
+  const rawDraft = useRef({ rawVolumes, rawButtons });
+  rawDraft.current = { rawVolumes, rawButtons };
   const [deviceChoices, setDeviceChoices] = useState<{
     input: SettingsChoice[];
     output: SettingsChoice[];
@@ -152,6 +189,8 @@ export function ResourceEditor({
   const [result, setResult] = useState<ConfigurationCommit | null>(null);
   const [busy, setBusy] = useState(false);
   const [reloadRequired, setReloadRequired] = useState(false);
+  const latestRuntime = useRef({ snapshot, busy });
+  latestRuntime.current = { snapshot, busy };
   const generation = useRef(0);
   const mounted = useRef(true);
   const latestAdapter = useRef(adapter);
@@ -519,6 +558,59 @@ export function ResourceEditor({
       if (request === generation.current && mounted.current) setBusy(false);
     }
   }
+  async function readProviderRuntime() {
+    const before = latestRuntime.current;
+    if (before.busy || before.snapshot?.document.kind !== "runtime_settings")
+      throw new Error("Runtime settings unavailable");
+    const request = generation.current;
+    const observed = await adapter.read(resource);
+    if (
+      !mounted.current ||
+      latestAdapter.current !== adapter ||
+      request !== generation.current ||
+      latestRuntime.current.snapshot?.revision !== before.snapshot.revision ||
+      !sameResource(observed.resource, resource) ||
+      observed.document.kind !== "runtime_settings"
+    )
+      throw new Error("Runtime settings unavailable");
+    const local = latestDraft.current;
+    if (local?.kind !== "runtime_settings")
+      throw new Error("Runtime draft unavailable");
+    const base = before.snapshot.document.value;
+    const saved = observed.document.value;
+    let conflict = false;
+    const onConflict = () => {
+      conflict = true;
+    };
+    const merged = rebaseSetting(base, local.value, saved, onConflict);
+    const volumes = rebaseSetting(
+      volumeDraft(base.audio),
+      rawDraft.current.rawVolumes ?? volumeDraft(base.audio),
+      volumeDraft(saved.audio),
+      onConflict,
+    );
+    const buttons = rebaseSetting(
+      buttonDraft(base.ptt.bindings),
+      rawDraft.current.rawButtons,
+      buttonDraft(saved.ptt.bindings),
+      onConflict,
+    );
+    setSnapshot(observed);
+    setDraft({ kind: "runtime_settings", value: merged });
+    setRawVolumes(volumes);
+    setRawButtons(buttons);
+    if (conflict) {
+      setReloadRequired(true);
+      setError(
+        "Saved Runtime settings overlap your draft. Review and reload before saving.",
+      );
+      throw new Error("Runtime settings conflict");
+    }
+    return {
+      revision: observed.revision,
+      xai: observed.document.value.xai,
+    };
+  }
   const providerPanel = ProviderControls &&
     (providerVisible || providerVisited) && (
       <div hidden={!providerVisible}>
@@ -526,20 +618,7 @@ export function ResourceEditor({
           <ProviderControls
             reloadRequired={reloadRequired}
             revision={snapshot.revision}
-            readRuntime={async () => {
-              const observed = await adapter.read(resource);
-              if (
-                !mounted.current ||
-                latestAdapter.current !== adapter ||
-                !sameResource(observed.resource, resource) ||
-                observed.document.kind !== "runtime_settings"
-              )
-                throw new Error("Runtime settings unavailable");
-              return {
-                revision: observed.revision,
-                xai: observed.document.value.xai,
-              };
-            }}
+            readRuntime={readProviderRuntime}
             xai={snapshot.document.value.xai}
             saveXai={saveProviderFields}
             credential={<LegacyCredential adapter={adapter} provider />}

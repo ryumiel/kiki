@@ -16,12 +16,18 @@ export interface ProviderApplyRecord {
   previousPreferences: RioPreferences;
   rioStep: "pending" | "submitted" | "confirmed";
   needsAttention: boolean;
+  retiredForApply: boolean;
+  rejectedUnchanged: boolean;
 }
 
 // The Integration shell retains only admitted work across Settings presentations.
 export const createProviderApplyStore = () =>
-  createStore<{ operation: ProviderApplyRecord | null }>(() => ({
+  createStore<{
+    operation: ProviderApplyRecord | null;
+    unknownActivation: { firstLaunch?: string } | null;
+  }>(() => ({
     operation: null,
+    unknownActivation: null,
   }));
 
 export const settingsSections = [
