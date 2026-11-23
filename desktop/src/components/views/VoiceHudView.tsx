@@ -7,6 +7,24 @@ import type {
   RecognitionFinalEvent,
 } from "../../types/ux-events";
 
+const eventKeys = new WeakMap<object, number>();
+let nextEventKey = 0;
+function eventKey(event: object): number {
+  let key = eventKeys.get(event);
+  if (key === undefined) {
+    key = nextEventKey++;
+    eventKeys.set(event, key);
+  }
+  return key;
+}
+
+function observationTime(value: string): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? value || "Unknown"
+    : date.toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
 /**
  * View A: Voice HUD — real-time PTT feedback, live partial transcripts,
  * recognition results, and fallback indicators.
@@ -69,11 +87,34 @@ export const VoiceHudView: React.FC = () => {
       ),
     [voiceSessionEvents],
   );
+  const latestSession =
+    [...voiceSessionEvents]
+      .reverse()
+      .find((event) => event.kind === "ptt_session_begin")?.session_id ??
+    [...voiceSessionEvents].reverse().find((event) => event.session_id)
+      ?.session_id;
+  const latestGuidanceEvent = [...voiceSessionEvents]
+    .reverse()
+    .find(
+      (event) =>
+        event.session_id === latestSession &&
+        (event.kind === "ambiguous_recipient" ||
+          event.kind === "recognition_final"),
+    );
   const lastAmbiguous =
-    ambiguousRecipients[ambiguousRecipients.length - 1] ?? null;
+    latestGuidanceEvent?.kind === "ambiguous_recipient"
+      ? latestGuidanceEvent
+      : null;
+  const guidanceHistory = ambiguousRecipients.filter(
+    (event) => event !== lastAmbiguous,
+  );
 
   const lastFinal = recognitionFinals[recognitionFinals.length - 1] ?? null;
-  const lastFallback = fallbacks[fallbacks.length - 1] ?? null;
+  const lastFallback =
+    [...fallbacks]
+      .reverse()
+      .find((event) => event.session_id === latestSession) ?? null;
+  const fallbackHistory = fallbacks.filter((event) => event !== lastFallback);
 
   const formatMs = (ms: number) => {
     const secs = Math.floor(ms / 1000);
@@ -185,6 +226,37 @@ export const VoiceHudView: React.FC = () => {
               <span className="value">Say full callsign to disambiguate</span>
             </div>
           </div>
+        </div>
+      )}
+
+      {!lastAmbiguous && (
+        <p className="voice-hud-empty">No active recipient guidance</p>
+      )}
+      {(guidanceHistory.length > 0 || fallbackHistory.length > 0) && (
+        <div className="panel">
+          <h2>Recipient Guidance History</h2>
+          {[...fallbackHistory].reverse().map((event) => (
+            <div key={eventKey(event)} className="voice-hud-history-item">
+              <span>
+                {event.recipient_class}: {event.reason}
+              </span>
+              <span>
+                Session: {event.session_id || "Unknown"} · Observed:{" "}
+                {observationTime(event.observed_at)}
+              </span>
+            </div>
+          ))}
+          {[...guidanceHistory].reverse().map((event) => (
+            <div key={eventKey(event)} className="voice-hud-history-item">
+              <span>
+                {event.recipient_class}: {event.candidates.join(", ")}
+              </span>
+              <span>
+                Session: {event.session_id || "Unknown"} · Observed:{" "}
+                {observationTime(event.observed_at)}
+              </span>
+            </div>
+          ))}
         </div>
       )}
 
