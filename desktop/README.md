@@ -421,6 +421,10 @@ cross-session cache, and retains session/revision fencing.
 - Settings surfaces cover **Audio & PTT**, **VR Overlay**, and general configuration.
 - Monitor and debugging surfaces include **Voice HUD**, **Radio Panel**, **Action Feedback**,
   **Session Timeline**, **Callability**, and **Intent Testing**.
+- **Session Timeline** category toggles expose their selection and can be reset when
+  they hide events. Search remains applied on reset. JSON export requests a download
+  of the displayed entries in order, including an empty array for zero entries;
+  preparation failures are shown locally and can be retried.
 - Frontend state is partitioned by ownership under `desktop/src/stores/`:
   - `useConnectionStore` owns Core lifecycle, heartbeat/reconnect handling, staged hydration, and retry state.
   - `useConnectivityStore` owns source connectivity and process status.
