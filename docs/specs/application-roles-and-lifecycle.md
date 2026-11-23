@@ -387,11 +387,19 @@ complete spoken examples, alternate wording and separate follow-up words. Its tu
 radio filter uses current radio and recipient data. Browsing does not start recognition
 or dispatch a command.
 
-Captured radio entries use the current Core's retained IDs. The UI identifies
-unavailable, unknown or truncated history coverage. Live transcript and action entries remain bounded to the runtime
-instance. Action recovery covers retained traced entries in the current
-session. Legacy entries without a matching source identity have unavailable
-recovery.
+Captured radio entries use the current Core's retained IDs. History shows the
+selected categories' coverage and filtered count, distinguishing no search
+matches from no retained entries. Copy includes only matching selected entries
+and their coverage. Recovered Rio and recognition transcripts are unavailable.
+Radio capture time is elapsed since that Core's ledger started, with a capture
+sequence to distinguish same-tick records; it is neither civil time nor
+comparable across Core instances. Live Rio transcript time is the local time
+of its last received update. Live voice and action observations show their
+observation time to the second; recovered actions show local log time. Invalid
+or missing times are unavailable, and retained order is preserved on ties.
+Live transcript and action entries remain bounded to the runtime instance.
+Action recovery covers retained traced entries in the current session. Legacy
+entries without a matching source identity have unavailable recovery.
 Observation and history refresh never start flight, native media, PTT or Rio.
 
 ### APP-06 — Capabilities and support

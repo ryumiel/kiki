@@ -120,13 +120,13 @@ it("exports only visible filtered history and deduplicates correlated outcomes",
   expect(onClearCopy).toHaveBeenCalledOnce();
   expect(
     screen.getAllByText(
-      "Blocked · ATC.REQUEST_TAKEOFF · Radio source unavailable · trace-1",
+      /Blocked · ATC.REQUEST_TAKEOFF · Radio source unavailable · trace-1/,
     ),
   ).toHaveLength(1);
   expect(
-    screen.getByText("Completed · ATC.REQUEST_TAKEOFF · trace-1"),
+    screen.getByText(/Completed · ATC.REQUEST_TAKEOFF · trace-1/),
   ).toBeTruthy();
-  expect(screen.getByText("Kiki · Departure request received")).toBeTruthy();
+  expect(screen.getByText(/Kiki · Departure request received/)).toBeTruthy();
   fireEvent.change(screen.getByLabelText("History category"), {
     target: { value: "conversation" },
   });
@@ -140,7 +140,7 @@ it("exports only visible filtered history and deduplicates correlated outcomes",
       radio: [],
       conversation: [],
       activity: [],
-      coverage: { radio: "complete_for_request", actions: "unknown" },
+      coverage: { conversation: "unavailable" },
     },
     "History",
   );
@@ -151,6 +151,163 @@ it("exports only visible filtered history and deduplicates correlated outcomes",
   expect(onCopy.mock.lastCall?.[0].conversation).toEqual([
     expect.objectContaining({ text: "Departure request received" }),
   ]);
+});
+it("distinguishes unmatched searches, clears them and preserves selected coverage", () => {
+  const { onCopy } = mount("empty-history");
+  fireEvent.click(
+    screen.getByRole("button", { name: "Conversation and history" }),
+  );
+  fireEvent.change(screen.getByLabelText("History category"), {
+    target: { value: "radio" },
+  });
+  fireEvent.change(screen.getByLabelText("Search history"), {
+    target: { value: "missing" },
+  });
+  expect(screen.queryByText("No matches in visible history")).toBeNull();
+  expect(screen.getByText("Radio history loaded.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Copy visible history" }));
+  expect(onCopy.mock.lastCall?.[0].coverage).toEqual({
+    radio: "complete_for_request",
+  });
+});
+it.each([
+  ["truncated", "Only recent retained radio entries are shown."],
+  ["unknown", "Retained radio entries shown. History coverage is unknown."],
+  ["unavailable", "Radio history unavailable."],
+] as const)("preserves %s coverage for empty search results", (coverage, notice) => {
+  const observation = dcsScenario("empty-history");
+  observation.history = coverage;
+  render(
+    <DcsObservationScreen
+      observation={observation}
+      copyFeedback={null}
+      onRetry={() => {}}
+      onCopy={() => {}}
+      onClearCopy={() => {}}
+    />,
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "Conversation and history" }),
+  );
+  fireEvent.change(screen.getByLabelText("History category"), {
+    target: { value: "radio" },
+  });
+  fireEvent.change(screen.getByLabelText("Search history"), {
+    target: { value: "missing" },
+  });
+  expect(screen.getByText(notice)).toBeTruthy();
+  expect(screen.queryByText("No matches in visible history")).toBeNull();
+});
+
+it("shows a filtered count and restores the selected category when search clears", () => {
+  mount();
+  fireEvent.click(
+    screen.getByRole("button", { name: "Conversation and history" }),
+  );
+  fireEvent.change(screen.getByLabelText("History category"), {
+    target: { value: "radio" },
+  });
+  const search = screen.getByLabelText("Search history");
+  fireEvent.change(search, { target: { value: "missing" } });
+  expect(screen.getByText("0 visible entries")).toBeTruthy();
+  expect(screen.getByText("No matches in visible history")).toBeTruthy();
+  fireEvent.change(search, { target: { value: "" } });
+  expect(screen.getByText("1 visible entry")).toBeTruthy();
+  expect(
+    (screen.getByLabelText("History category") as HTMLSelectElement).value,
+  ).toBe("radio");
+});
+it("labels repeated records with their own clocks and retains event order", () => {
+  const observation = dcsScenario("current");
+  const first = observation.radio[0];
+  observation.radio = [
+    first,
+    { ...first, id: "second", data: { ...first.data, capture_sequence: 2 } },
+    {
+      ...first,
+      id: "other",
+      source: "other-core",
+      data: { ...first.data, captured_mono_ms: NaN },
+    },
+  ];
+  observation.state!.transcript = [
+    { speaker: "Rio", text: "Repeated", timestamp: 1000, is_final: true },
+    { speaker: "Rio", text: "Repeated", timestamp: NaN, is_final: true },
+  ];
+  observation.state!.voice = [
+    {
+      kind: "recognition_final",
+      text: "first tie",
+      observed_at: "2026-01-01T00:00:00.100Z",
+    },
+    {
+      kind: "recognition_final",
+      text: "second tie",
+      observed_at: "2026-01-01T00:00:00.900Z",
+    },
+    { kind: "recognition_final", text: "invalid", observed_at: "bad" },
+    {
+      kind: "recognition_final",
+      text: "invalid date",
+      observed_at: "2026-02-30T00:00:00Z",
+    },
+  ];
+  observation.state!.actions = [];
+  observation.actionHistory = {
+    availability: "complete_for_request",
+    entries: [
+      {
+        id: "log",
+        source: "core",
+        data: { kind: "tool_completed", timestamp_ms: 1000 },
+      },
+    ],
+  };
+  render(
+    <DcsObservationScreen
+      observation={observation}
+      copyFeedback={null}
+      onRetry={() => {}}
+      onCopy={() => {}}
+      onClearCopy={() => {}}
+    />,
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "Conversation and history" }),
+  );
+  const radio = screen.getAllByRole("listitem");
+  expect(radio[0].textContent).toContain(
+    "Core core · Elapsed since ledger started: 100 ms · Capture sequence: 1",
+  );
+  expect(radio[1].textContent).toContain("Capture sequence: 2");
+  expect(radio[2].textContent).toContain(
+    "Core other-core · Elapsed since ledger started: time unavailable",
+  );
+  const expected = new Date(1000).toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+  expect(screen.getAllByText(/Rio · Repeated/)[0].textContent).toContain(
+    `Last received update: ${expected}`,
+  );
+  expect(screen.getAllByText(/Rio · Repeated/)[1].textContent).toContain(
+    "time unavailable",
+  );
+  expect(screen.getByText(/Local log time:/).textContent).toContain(expected);
+  expect(screen.getByText(/first tie/).textContent).toContain(
+    "Observed: 2026-01-01T00:00:00Z",
+  );
+  expect(screen.getByText(/invalid · Observed: time unavailable/)).toBeTruthy();
+  expect(
+    screen.getByText(/invalid date · Observed: time unavailable/),
+  ).toBeTruthy();
+  expect(
+    screen
+      .getByText(/first tie/)
+      .compareDocumentPosition(screen.getByText(/second tie/)) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
 });
 it.each([
   ["truncated-history", "Only recent retained radio entries are shown."],
