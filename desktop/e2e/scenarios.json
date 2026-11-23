@@ -554,6 +554,28 @@
     },
     {
       "file": "navigation.spec.ts",
+      "title": "runtime shortcuts follow the visible surface",
+      "classification": "portable-candidate",
+      "execution_owner": "windows-native",
+      "fixture_owner": "desktop/e2e/fixtures.ts and desktop/e2e/browser-state.ts",
+      "fixture": "Runtime surface switch and sidebar keyboard shortcuts",
+      "browser_qualification": true,
+      "advisory_followup": "demonstrate matched Linux/Windows assertion outcomes before retiring native selection",
+      "exclusion": null
+    },
+    {
+      "file": "navigation.spec.ts",
+      "title": "disconnected Comms exposes recovery before the log and keyboard disclosure after it",
+      "classification": "portable-candidate",
+      "execution_owner": "windows-native",
+      "fixture_owner": "desktop/e2e/fixtures.ts and desktop/e2e/browser-state.ts",
+      "fixture": "Disconnected Comms recovery and keyboard disclosure",
+      "browser_qualification": true,
+      "advisory_followup": "demonstrate matched Linux/Windows assertion outcomes before retiring native selection",
+      "exclusion": null
+    },
+    {
+      "file": "navigation.spec.ts",
       "title": "Session Timeline category toggles work with the keyboard",
       "classification": "portable-candidate",
       "execution_owner": "windows-native",
