@@ -112,7 +112,7 @@ checks together, alongside current portable and focused native behavior checks. 
 native-success evidence. Manual entrypoint availability alone does not establish
 current-source native execution or RC clean Release qualification.
 
-RC qualification names the actual candidate source/base/checkout and requires
+Manual qualification resolves a SHA or tag to one commit in the trusted main dispatch revision’s history. Each worker and current receipt binds that `qualified_commit_sha`. Historical reports retain their original identities. RC qualification requires
 both heavy platform workloads plus Linux portable Release and clean release-profile builds and offline artifact
 startup/cleanup where executable. The evaluator requires completed successful
 results and candidate/run/attempt/workload/profile/toolchain-bound evidence.
