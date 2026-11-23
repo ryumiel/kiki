@@ -75,6 +75,7 @@ export function ConversationView({
   controlHint,
   status,
   modeLabel,
+  sessionGuidance,
   restartRequired,
 }: ConversationViewProps) {
   return (
@@ -105,6 +106,7 @@ export function ConversationView({
             <label htmlFor="rio-endpoint">Rio Host</label>
             <input
               id="rio-endpoint"
+              aria-describedby="rio-endpoint-help"
               type="text"
               inputMode="url"
               autoCapitalize="none"
@@ -121,6 +123,9 @@ export function ConversationView({
             >
               {connecting ? "Connecting…" : "Connect / Recover"}
             </IonButton>
+            <small id="rio-endpoint-help">
+              Enter the address of the host running Rio.
+            </small>
           </form>
           {recovery}
           {audioStatus}
@@ -178,7 +183,10 @@ export function ConversationView({
                     : "Hold to talk"}
               </IonButton>
             </div>
-            <div className="client-control-hint">{controlHint}</div>
+            <div className="client-control-hint">
+              {sessionGuidance && <div>{sessionGuidance}</div>}
+              {controlHint}
+            </div>
           </div>
         </IonFooter>
         <IonModal

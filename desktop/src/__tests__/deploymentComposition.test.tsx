@@ -474,6 +474,11 @@ describe("deployment composition", () => {
         name: "Native conversation unavailable",
       }),
     ).toBeDefined();
+    expect(
+      screen.getByText(
+        /Integration handles capture, push-to-talk and playback/,
+      ),
+    ).toHaveTextContent("Dashboard → Rio → Voice provider");
     fireEvent.click(screen.getByRole("button", { name: "DCS observation" }));
     expect(observationCalls).toHaveLength(0);
     expect(invoke.mock.calls).toEqual([["get_bootstrap", undefined]]);
@@ -674,6 +679,24 @@ describe("deployment composition", () => {
     ).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     expect(screen.getByText(`Core actions: ${label}`)).toBeDefined();
+    expect(screen.getByLabelText("Rio Host")).toHaveAccessibleDescription(
+      "Enter the address of the host running Rio.",
+    );
+    expect(
+      screen.getByText(/Connect or enable a microphone on this client/),
+    ).toBeVisible();
+    expect(
+      screen.getByText(/Connect or enable a playback device on this client/),
+    ).toBeVisible();
+    expect(
+      screen.getByText(
+        mode === "training"
+          ? "After Start, hold PTT and say “Begin the drill”."
+          : mode === "general"
+            ? "General conversation works without DCS or Core."
+            : `Core actions are ${label}.`,
+      ),
+    ).toBeVisible();
     expect(
       screen.getByRole("button", { name: "Start" }).hasAttribute("disabled"),
     ).toBe(false);
@@ -892,6 +915,47 @@ describe("deployment composition", () => {
     ]);
   });
 
+  it("keeps DCS voice available with Core offline on the native Mac client", async () => {
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "get_bootstrap") return bootstrap;
+      if (command === "read_native_state")
+        return {
+          ...client,
+          service_ready: true,
+          authorized: true,
+          provider_ready: true,
+          input_ready: true,
+          output_ready: true,
+          core_ready: false,
+          conversation_mode: "dcs",
+          core_applicable: true,
+          operation_active: true,
+        };
+      throw new Error(`unexpected command: ${command}`);
+    });
+    render(<App />);
+    expect(
+      await screen.findByText("Core actions are unavailable."),
+    ).toBeVisible();
+    expect(screen.getByText("Session active")).toBeVisible();
+    expect(screen.getByRole("button", { name: "PTT" })).toBeEnabled();
+  });
+
+  it("shows system-owned audio routes on the fixed-role iOS client", async () => {
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "get_bootstrap")
+        return { ...bootstrap, config_path: "ios-client-only" };
+      if (command === "read_native_state") return client;
+      throw new Error(`unexpected command: ${command}`);
+    });
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+    expect(
+      screen.getByText(/iOS manages the microphone and playback route/),
+    ).toBeVisible();
+    expect(screen.queryByLabelText("Mode after restart")).toBeNull();
+  });
+
   it("shows invalid bootstrap without Core hydration", async () => {
     invoke.mockResolvedValueOnce({
       ...bootstrap,
@@ -900,6 +964,13 @@ describe("deployment composition", () => {
     });
     render(<App />);
     expect(await screen.findByText(/Invalid deployment_mode/)).toBeDefined();
+    expect(
+      screen.getByText(`Configuration: ${bootstrap.config_path}`),
+    ).toBeVisible();
+    expect(
+      screen.getByText(/Correct the configuration file.*restart Kiki/),
+    ).toBeVisible();
+    expect(screen.queryByLabelText("Mode after restart")).toBeNull();
     expect(invoke.mock.calls.map(([name]) => name)).toEqual(["get_bootstrap"]);
   });
 
@@ -925,7 +996,10 @@ describe("deployment composition", () => {
         screen.getAllByText(/Restart Kiki to apply/).length,
       ).toBeGreaterThan(0),
     );
-    expect(screen.getByRole("heading", { name: "Rio client" })).toBeDefined();
+    expect(screen.getByText("Running: Rio client")).toBeVisible();
+    expect(
+      screen.getByText("Restart Kiki to apply the saved mode, Local runtime."),
+    ).toBeVisible();
     expect(invoke.mock.calls.map(([name]) => name)).toEqual([
       "get_bootstrap",
       "read_native_state",
@@ -1539,6 +1613,7 @@ describe("deployment composition", () => {
     render(<App />);
     const ptt = await screen.findByRole("button", { name: "PTT" });
     await waitFor(() => expect(ptt.hasAttribute("disabled")).toBe(false));
+    expect(screen.getByText("End discards this training drill.")).toBeVisible();
     fireEvent.pointerDown(ptt);
     expect(screen.getByText("Requesting…")).toBeDefined();
     expect(ptt.getAttribute("aria-pressed")).toBe("false");
