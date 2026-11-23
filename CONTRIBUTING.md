@@ -97,10 +97,20 @@ Every PR should answer:
 
 ## Merge Verification
 
-Require independent review and successful applicable correctness checks for the
-current published PR head and tested base before merging. Resolve or explicitly
-disposition discussions; refresh evidence after either revision changes. Audit
-findings remain independently actionable under the
+Require independent review, successful applicable correctness checks, and
+disposition of review discussions for the current published PR head. Refresh
+head-bound evidence whenever that head changes.
+
+Use checks run against the current base by default. When only the base
+advances, an authorized merger may reuse passing checks for the unchanged
+published head if the tested base is an ancestor of the current base, the PR
+merges cleanly into the current base, and the complete intervening diff is
+demonstrably unrelated to the PR. Compare the affected behavior, architecture,
+and build and verification inputs as well as changed paths. If any interaction
+is suspected or the evidence is incomplete, refresh checks against the current
+base. Apply all existing review, protection, and applicable check requirements.
+
+Audit findings remain independently actionable under the
 [dependency audit guideline](docs/guidelines/dependency-audit-guideline.md#8-independent-audit-reporting).
 Documentation conformance and coverage advisories retain their existing status.
 Full Apple and Windows desktop E2E qualification use the explicit manual/RC
