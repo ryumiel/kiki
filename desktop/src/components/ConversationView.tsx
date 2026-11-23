@@ -22,7 +22,6 @@ import type { ConversationDisplay } from "./conversationDisplay";
 setupIonicReact();
 
 export type ConversationViewProps = ConversationDisplay & {
-  operationActive: boolean;
   transcript: ClientSnapshot["transcript"] | undefined;
   transcriptSource: string | null;
   endpoint: string;
@@ -48,7 +47,6 @@ export type ConversationViewProps = ConversationDisplay & {
 
 /** Presentation and DOM intent dispatch only; the host owns admission and lifetime. */
 export function ConversationView({
-  operationActive,
   transcript,
   transcriptSource,
   endpoint,
@@ -74,6 +72,7 @@ export function ConversationView({
   canTalk,
   transmitting,
   requesting,
+  controlHint,
   status,
   modeLabel,
   restartRequired,
@@ -138,11 +137,7 @@ export function ConversationView({
         <IonFooter>
           <div className="client-controls">
             <div className="client-session-controls">
-              <IonButton
-                fill="outline"
-                disabled={!canStart || starting || operationActive}
-                onClick={onStart}
-              >
+              <IonButton fill="outline" disabled={!canStart} onClick={onStart}>
                 {starting ? "Starting…" : "Start"}
               </IonButton>
               <IonButton fill="outline" disabled={connecting} onClick={onEnd}>
@@ -183,13 +178,7 @@ export function ConversationView({
                     : "Hold to talk"}
               </IonButton>
             </div>
-            <div className="client-control-hint">
-              {transmitting
-                ? "Release to stop transmitting"
-                : canTalk
-                  ? "Hold the button while speaking"
-                  : "Start a session to use push-to-talk"}
-            </div>
+            <div className="client-control-hint">{controlHint}</div>
           </div>
         </IonFooter>
         <IonModal

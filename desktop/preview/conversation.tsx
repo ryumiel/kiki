@@ -21,8 +21,12 @@ function Scenario({ id }: { id: ConversationScenarioId }) {
   return (
     <>
       <ConversationView
-        {...conversationDisplay(client, false, true, false, state.pressing)}
-        operationActive={!!client?.operation_active}
+        {...conversationDisplay(client, false, true, {
+          connecting: false,
+          pressing: state.pressing,
+          starting: state.starting,
+          observation: state.paused ? "paused" : undefined,
+        })}
         transcript={state.client.transcript}
         transcriptSource="scenario"
         endpoint={endpoint}

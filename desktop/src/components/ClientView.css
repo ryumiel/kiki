@@ -174,9 +174,9 @@
 .client-control-hint {
   text-align: center;
   color: #91a5b9;
-  font-size: 11px;
+  font-size: 13px;
+  line-height: 1.4;
   padding-top: 9px;
-  min-height: 14px;
 }
 .client-latest {
   display: flex;
