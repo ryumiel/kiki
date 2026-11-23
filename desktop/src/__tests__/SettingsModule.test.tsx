@@ -1921,6 +1921,43 @@ describe("Integration AI provider settings", () => {
     expect(f.adapter.update).not.toHaveBeenCalled();
   });
 
+  it("reconciles a lost Grok save reply without replaying Apply or showing the previous launch as ready", async () => {
+    const f = host();
+    useConnectivityStore.setState({
+      processStatus: [
+        {
+          name: "Rio",
+          state: "Running",
+          pid: 1,
+          uptime_seconds: 1,
+          rio_voice: {
+            launch: "ambiguous-grok",
+            provider: "grok",
+            state: "ready",
+          },
+        },
+      ],
+    });
+    const update = vi.mocked(f.adapter.update);
+    const persist = update.getMockImplementation()!;
+    update.mockImplementationOnce(async (request) => {
+      await persist(request);
+      throw new Error("fixture lost reply");
+    });
+    render(f.section("AI provider"));
+    fireEvent.change(await screen.findByLabelText("Grok voice"), {
+      target: { value: "Ara" },
+    });
+    fireEvent.click(screen.getByText("Apply and restart Rio"));
+    expect(await screen.findByText(/Apply did not complete/)).toBeVisible();
+    expect(f.current().xai.voice).toBe("Ara");
+    expect(
+      screen.getByText(/Readiness for the saved settings is unconfirmed/),
+    ).toBeVisible();
+    expect(f.apply).not.toHaveBeenCalled();
+    expect(update).toHaveBeenCalledTimes(1);
+  });
+
   it("reobserves saved selection and prevents stale readiness after an ambiguous restart", async () => {
     const f = host();
     useConnectivityStore.setState({

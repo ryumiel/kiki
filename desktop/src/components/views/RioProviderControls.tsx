@@ -41,7 +41,7 @@ export function RioProviderStatus({
           ? labels[voice.provider] +
             " · " +
             (retired.has(voice.launch)
-              ? "Waiting for a new launch"
+              ? "Readiness for the saved settings is unconfirmed"
               : readiness[voice.state])
           : voice?.state === "process_exited"
             ? readiness.process_exited
@@ -139,12 +139,12 @@ export function RioProviderControls({
     setError("");
     const retiring = running ? status?.rio_voice?.launch : undefined;
     try {
-      const hint = grokChanged && (await saveXai(grok));
-      if (!mounted.current) return;
       if (retiring)
         useRetiredLaunch.setState((s) => ({
           launches: new Set(s.launches).add(retiring),
         }));
+      const hint = grokChanged && (await saveXai(grok));
+      if (!mounted.current) return;
       const current = await processApi.applyRioPreferences(
         { provider, openai_auth_path: path },
         hint,
