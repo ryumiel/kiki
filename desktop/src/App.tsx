@@ -19,6 +19,7 @@ import { Sidebar } from "./components/layout/Sidebar";
 import { StateViewerModal } from "./components/StateViewerModal";
 import { FrontendSettingsHost } from "./components/settings/SettingsModule";
 import {
+  createProviderApplyStore,
   SettingsNavigation,
   type SettingsSection,
 } from "./components/settings/SettingsNavigation";
@@ -442,6 +443,7 @@ function App({
 }: {
   integrationSettingsLayout?: "sections" | "shortcuts";
 } = {}) {
+  const [providerApply] = useState(createProviderApplyStore);
   const [section, select] = useState<SettingsSection>("Audio");
   const [frontendView, setFrontendView] = useState<FrontendView | null>();
   const [bootstrap, setBootstrap] = useState<BootstrapSnapshot | null>(null);
@@ -559,6 +561,7 @@ function App({
                 value={
                   integrationSettingsLayout === "sections"
                     ? {
+                        providerApply,
                         section,
                         select,
                         ProviderControls: windowsClient

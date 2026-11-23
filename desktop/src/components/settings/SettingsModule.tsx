@@ -34,7 +34,10 @@ import {
   RuntimeSettingsView,
 } from "./RuntimeSettingsView";
 import { SamplePlayback } from "./SamplePlayback";
-import { useSettingsNavigation } from "./SettingsNavigation";
+import {
+  ProviderSaveUnchanged,
+  useSettingsNavigation,
+} from "./SettingsNavigation";
 import { VrDraftPreview } from "./VrDraftPreview";
 
 type HostOperations = SettingsOperations | SettingsHostAdapter;
@@ -432,12 +435,13 @@ export function ResourceEditor({
       busy ||
       reloadRequired
     )
-      throw new Error("Runtime settings unavailable");
+      throw new ProviderSaveUnchanged("Runtime settings unavailable");
     const document = {
       kind: "runtime_settings" as const,
       value: { ...snapshot.document.value, xai },
     };
     const request = ++generation.current;
+    let rejected = false;
     setBusy(true);
     try {
       const commit = await adapter.update({
@@ -445,18 +449,25 @@ export function ResourceEditor({
         expected_revision: snapshot.revision,
         document,
       });
-      if (
-        request !== generation.current ||
-        !mounted.current ||
-        latestAdapter.current !== adapter
-      )
-        throw new Error("Settings session retired");
+      rejected =
+        commit.status === "rejected" && sameResource(commit.resource, resource);
       if (
         commit.status !== "committed" ||
         !commit.revision ||
         !sameResource(commit.resource, resource)
       )
         throw new Error("Provider settings save unconfirmed");
+      const savedRevision = commit.fields.some((field) =>
+        field.key.startsWith("xai."),
+      )
+        ? commit.revision
+        : null;
+      if (
+        !mounted.current ||
+        latestAdapter.current !== adapter ||
+        request !== generation.current
+      )
+        return savedRevision;
       setSnapshot({
         ...snapshot,
         revision: commit.revision,
@@ -469,8 +480,14 @@ export function ResourceEditor({
           : current,
       );
       setResult(commit);
-      return commit.fields.some((field) => field.key.startsWith("xai."));
+      return savedRevision;
     } catch (error) {
+      if (
+        !mounted.current ||
+        latestAdapter.current !== adapter ||
+        request !== generation.current
+      )
+        throw error;
       const current = await adapter.read(resource).catch(() => null);
       if (request === generation.current && mounted.current) {
         if (
@@ -487,6 +504,14 @@ export function ResourceEditor({
               ? { ...d, value: { ...d.value, xai: confirmed } }
               : d,
           );
+          if (
+            rejected &&
+            current.revision === snapshot.revision &&
+            sameValue(confirmed, snapshot.document.value.xai)
+          )
+            throw new ProviderSaveUnchanged(
+              "Provider settings were not changed",
+            );
         } else setReloadRequired(true);
       }
       throw error;
@@ -497,13 +522,30 @@ export function ResourceEditor({
   const providerPanel = ProviderControls &&
     (providerVisible || providerVisited) && (
       <div hidden={!providerVisible}>
-        {snapshot?.document.kind === "runtime_settings" && !reloadRequired ? (
+        {snapshot?.document.kind === "runtime_settings" && (
           <ProviderControls
+            reloadRequired={reloadRequired}
+            revision={snapshot.revision}
+            readRuntime={async () => {
+              const observed = await adapter.read(resource);
+              if (
+                !mounted.current ||
+                latestAdapter.current !== adapter ||
+                !sameResource(observed.resource, resource) ||
+                observed.document.kind !== "runtime_settings"
+              )
+                throw new Error("Runtime settings unavailable");
+              return {
+                revision: observed.revision,
+                xai: observed.document.value.xai,
+              };
+            }}
             xai={snapshot.document.value.xai}
             saveXai={saveProviderFields}
             credential={<LegacyCredential adapter={adapter} provider />}
           />
-        ) : (
+        )}
+        {(!snapshot || reloadRequired) && (
           <div role="status">
             Runtime preferences unavailable. Reloading replaces the shared
             draft.
