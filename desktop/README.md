@@ -403,6 +403,10 @@ cross-session cache, and retains session/revision fencing.
   a folded group keeps its active destination visible. Hydration and health updates
   preserve the manual expansion state and the open view.
 - **Launch Readiness** and **System Health** identify initial Core hydration.
+  When no Core process is reported, they describe Core as embedded without
+  asserting a process state; the Dashboard shows the same distinction. An
+  explicit Core process is checked for Running independently of Core API
+  connectivity.
   Inactive or pending input-level checks and unavailable drop counters are
   advisories. Launch Readiness keeps **Go Fly** available when required checks
   pass. Measured silence during active capture and measured drops block Go Fly.
@@ -417,6 +421,10 @@ cross-session cache, and retains session/revision fencing.
 - Settings surfaces cover **Audio & PTT**, **VR Overlay**, and general configuration.
 - Monitor and debugging surfaces include **Voice HUD**, **Radio Panel**, **Action Feedback**,
   **Session Timeline**, **Callability**, and **Intent Testing**.
+- **Session Timeline** category toggles expose their selection and can be reset when
+  they hide events. Search remains applied on reset. JSON export requests a download
+  of the displayed entries in order, including an empty array for zero entries;
+  preparation failures are shown locally and can be retried.
 - Frontend state is partitioned by ownership under `desktop/src/stores/`:
   - `useConnectionStore` owns Core lifecycle, heartbeat/reconnect handling, staged hydration, and retry state.
   - `useConnectivityStore` owns source connectivity and process status.

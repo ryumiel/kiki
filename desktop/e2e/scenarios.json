@@ -543,6 +543,17 @@
     },
     {
       "file": "navigation.spec.ts",
+      "title": "Session Timeline category toggles work with the keyboard",
+      "classification": "portable-candidate",
+      "execution_owner": "windows-native",
+      "fixture_owner": "desktop/e2e/fixtures.ts and desktop/e2e/browser-state.ts",
+      "fixture": "Session Timeline category controls and empty export presentation",
+      "browser_qualification": true,
+      "advisory_followup": "demonstrate matched Linux/Windows assertion outcomes before retiring native selection",
+      "exclusion": null
+    },
+    {
+      "file": "navigation.spec.ts",
       "title": "keeps the selected view and current item through pointer and keyboard toggles",
       "classification": "portable-candidate",
       "execution_owner": "windows-native",

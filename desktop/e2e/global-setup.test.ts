@@ -77,6 +77,7 @@ function syntheticListenerQuery(
   if (!root) throw new Error("fixture root unavailable");
   const fixture = `
 $fixtureRoot = [pscustomobject]@{ProcessId=${root.pid};ParentProcessId=1;CreationDate=[DateTime]::Parse('${root.creationDate}');Name='node.exe'}
+function Add-Type { throw 'Exercise the NetTCPIP fallback' }
 function Get-CimInstance { param($ClassName,$Filter,$ErrorAction) $fixtureRoot }
 function Get-NetTCPConnection {
  param($LocalPort,$State,$ErrorAction,$ErrorVariable)
@@ -1258,15 +1259,69 @@ async function startOwnedListenerFixture() {
 }
 
 it.runIf(process.platform === "win32")(
-  "verifies a real owned listener child created after root capture",
+  "reads selected IPv4 and IPv6 listener ports and their owner from Windows",
   async () => {
-    const creationDate = getCreationDate(process.pid);
+    const servers = [createServer(), createServer()];
+    try {
+      const ports: number[] = [];
+      for (const [index, host] of ["127.0.0.1", "::1"].entries()) {
+        const server = servers[index];
+        await new Promise<void>((resolve, reject) => {
+          server.once("error", reject);
+          server.listen(0, host, resolve);
+        });
+        const address = server.address();
+        if (!address || typeof address === "string")
+          throw new Error("Missing listener port");
+        ports.push(address.port);
+      }
+      const source = join(
+        dirname(fileURLToPath(import.meta.url)),
+        "WindowsTcpListeners.cs",
+      );
+      const output = await runPowerShell(
+        `Add-Type -LiteralPath '${source.replaceAll("'", "''")}' -ErrorAction Stop; ` +
+          `[WindowsTcpListeners]::Read(@(0,${ports.join(",")})) | ForEach-Object { "$($_.LocalPort)|$($_.OwningProcess)" }`,
+      );
+      expect(output.trim().split(/\r?\n/).sort()).toEqual(
+        ports.map((port) => `${port}|${process.pid}`).sort(),
+      );
+    } finally {
+      await Promise.all(
+        servers
+          .filter((server) => server.listening)
+          .map(
+            (server) =>
+              new Promise<void>((resolve) => server.close(() => resolve())),
+          ),
+      );
+    }
+  },
+);
+
+it.runIf(process.platform === "win32")(
+  "verifies a real owned listener child created after root capture",
+  async ({ onTestFailed }) => {
     const launch = fakeLaunch({ pid: process.pid });
+    const started = performance.now();
+    const phases: Record<string, number> = { rootCapture: 0 };
+    onTestFailed(() => {
+      console.error(
+        "Windows listener ownership timing (ms)",
+        JSON.stringify({
+          phases,
+          elapsed: Math.round(performance.now() - started),
+          readiness: launch.measurement?.queries.readiness?.last,
+        }),
+      );
+    });
+    const creationDate = getCreationDate(process.pid);
     launch.rootProcessIdentity = { pid: process.pid, creationDate };
     launch.ownedProcesses.set(
       `${process.pid}|${creationDate}`,
       launch.rootProcessIdentity,
     );
+    phases.fixtureStart = Math.round(performance.now() - started);
     const fixture = await startOwnedListenerFixture();
     try {
       launch.endpoints = fixture.endpoints;
@@ -1275,6 +1330,7 @@ it.runIf(process.platform === "win32")(
           (row) => row.pid === fixture.child.pid,
         ),
       ).toBe(false);
+      phases.readiness = Math.round(performance.now() - started);
       await expect(nativeListenersReady(launch)).resolves.toBe(true);
       expect(
         [...launch.ownedProcesses.values()].some(
@@ -1282,6 +1338,7 @@ it.runIf(process.platform === "win32")(
         ),
       ).toBe(true);
     } finally {
+      phases.cleanup = Math.round(performance.now() - started);
       if (fixture.child.exitCode === null) {
         fixture.child.kill();
         await waitForExit(fixture.child);
@@ -1590,6 +1647,7 @@ $fixtureProcesses = @(
  [pscustomobject]@{ProcessId=4343;ParentProcessId=4242;CreationDate=[DateTime]::Parse('2026-10-29T17:01:48.0000000Z');Name='msedgewebview2.exe';CommandLine='browser --remote-debugging-port=9222 --remote-debugging-port=31001 --type=renderer --user-data-dir="C:\temp\owned-e2e-profile" --token=SECRET'}
 )
 function Get-CimInstance { param($ClassName,$Filter,$ErrorAction) if($Filter){$fixtureProcesses[0]}else{$fixtureProcesses} }
+function Add-Type { throw 'Exercise the NetTCPIP fallback' }
 function Get-NetTCPConnection { param($LocalPort,$State,$ErrorAction,$ErrorVariable) foreach($p in $LocalPort){[pscustomobject]@{LocalPort=$p;OwningProcess=4343}} }
 `;
       const query = async (script: string) =>
@@ -2047,7 +2105,7 @@ describe("bounded native query measurement", () => {
   });
 });
 
-it("records the unchanged query workload and role with fixed stage markers", async () => {
+it("records listener lookup and process identity checks with fixed stage markers", async () => {
   const launch = fakeLaunch();
   const root = { pid: 4242, creationDate: "2026-10-29T18:12:46.3273530Z" };
   launch.rootProcessIdentity = root;
@@ -2063,6 +2121,7 @@ it("records the unchanged query workload and role with fixed stage markers", asy
     }),
   ).resolves.toBe(false);
   expect(observedRole).toBe("readiness");
+  expect(captured.match(/\[WindowsTcpListeners\]::Read/g)).toHaveLength(1);
   expect(captured.match(/Get-NetTCPConnection/g)).toHaveLength(1);
   expect(captured.match(/Get-CimInstance/g)).toHaveLength(2);
   for (const stage of ["listeners", "processes", "tree", "recheck", "format"])

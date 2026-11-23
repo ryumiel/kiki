@@ -140,10 +140,16 @@ export const LaunchReadinessView: React.FC = () => {
     items.push(dropCheck);
 
     // Process health
+    if (!processStatus.some((proc) => proc.name === "Core")) {
+      items.push({
+        label: "Core service",
+        ok: false,
+        advisory: true,
+        detail: "Embedded (no process state reported)",
+      });
+    }
     for (const proc of processStatus) {
-      const isRunning =
-        proc.state === "Running" ||
-        (proc.name === "Core" && typeof proc.state === "string");
+      const isRunning = proc.state === "Running";
       const hasFailed =
         typeof proc.state === "object" && "Failed" in proc.state;
       items.push({

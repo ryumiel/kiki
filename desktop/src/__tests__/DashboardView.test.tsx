@@ -445,13 +445,13 @@ describe("DashboardView — renderCoreServiceRow", () => {
     expect(screen.queryByText("Running (in-process)")).toBeNull();
   });
 
-  it("shows Running (in-process) with ok class when state is Running", () => {
+  it("shows Running with ok class when state is Running", () => {
     renderDashboard({
       processStatus: [
         { name: "Core", state: "Running", pid: null, uptime_seconds: null },
       ],
     });
-    const runningText = screen.getByText("Running (in-process)");
+    const runningText = screen.getByText("Running");
     expect(runningText).toBeDefined();
     expect(runningText.className).toContain("ok");
   });
@@ -478,11 +478,12 @@ describe("DashboardView — renderCoreServiceRow", () => {
     expect(stoppingText.className).toContain("warning");
   });
 
-  it("shows Running (in-process) with ok class when no Core proc found", () => {
+  it("shows embedded Core without claiming a process state when no Core proc found", () => {
     renderDashboard();
-    const runningText = screen.getByText("Running (in-process)");
-    expect(runningText).toBeDefined();
-    expect(runningText.className).toContain("ok");
+    expect(
+      screen.getByText("Embedded (no process state reported)"),
+    ).toBeDefined();
+    expect(screen.queryByText("Running (in-process)")).toBeNull();
   });
 
   it("renders flight context from flight store and WOW from raw state", () => {
