@@ -105,13 +105,13 @@ export const DashboardView: React.FC = () => {
 
   const renderCoreServiceRow = () => {
     const proc = processStatus.find((p) => p.name === "Core");
-    let statusText = "Running (in-process)";
-    let statusClass = "ok";
+    let statusText = "Embedded (no process state reported)";
+    let statusClass = "warning";
 
     if (proc) {
       if (typeof proc.state === "string") {
         if (proc.state === "Running") {
-          statusText = "Running (in-process)";
+          statusText = "Running";
           statusClass = "ok";
         } else if (proc.state === "Stopped") {
           statusText = "Stopped";
@@ -144,7 +144,7 @@ export const DashboardView: React.FC = () => {
           </div>
         </div>
         <div className="process-controls">
-          <span className="info-text">No controls (in-process)</span>
+          <span className="info-text">No controls</span>
         </div>
       </div>
     );

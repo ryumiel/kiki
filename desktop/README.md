@@ -403,6 +403,10 @@ cross-session cache, and retains session/revision fencing.
   a folded group keeps its active destination visible. Hydration and health updates
   preserve the manual expansion state and the open view.
 - **Launch Readiness** and **System Health** identify initial Core hydration.
+  When no Core process is reported, they describe Core as embedded without
+  asserting a process state; the Dashboard shows the same distinction. An
+  explicit Core process is checked for Running independently of Core API
+  connectivity.
   Inactive or pending input-level checks and unavailable drop counters are
   advisories. Launch Readiness keeps **Go Fly** available when required checks
   pass. Measured silence during active capture and measured drops block Go Fly.
