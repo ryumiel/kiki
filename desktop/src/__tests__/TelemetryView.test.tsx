@@ -66,4 +66,15 @@ describe("TelemetryView", () => {
     expect(screen.getByText("View State")).toBeDefined();
     expect(screen.getByText("Copy JSON")).toBeDefined();
   });
+
+  it("distinguishes a connected Core awaiting its first state", () => {
+    useConnectionStore.setState({ coreConnected: true });
+    renderTelemetry();
+    expect(
+      screen.getAllByText("Waiting for the first Core state."),
+    ).toHaveLength(2);
+    expect(screen.queryByText("Core API disconnected.")).toBeNull();
+    expect(screen.queryByText("View State")).toBeNull();
+    expect(screen.queryByText("Copy JSON")).toBeNull();
+  });
 });
