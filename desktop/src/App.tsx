@@ -150,7 +150,13 @@ function RuntimeApp({
   return (
     <MainLayout
       header={<GlobalHeader />}
-      sidebar={<Sidebar activeTab={activeTab} setActiveTab={setActiveTab} />}
+      sidebar={
+        <Sidebar
+          activeTab={activeTab}
+          setActiveTab={setActiveTab}
+          surfaceVisible={surfaceVisible}
+        />
+      }
       footer={<GlobalStatusBar />}
     >
       {activeTab === "dashboard" && (
