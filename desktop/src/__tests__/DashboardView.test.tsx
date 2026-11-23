@@ -1,3 +1,4 @@
+import "@testing-library/jest-dom/vitest";
 import {
   act,
   cleanup,
@@ -35,6 +36,16 @@ vi.mock("../core/processApi", () => ({
 }));
 
 // ── Helpers ────────────────────────────────────────────────────────────────
+
+function deferredRequest() {
+  let resolve!: () => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<void>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
 
 function makeConnectivity(
   overrides: Partial<ConnectivityChangedPayload> = {},
@@ -183,6 +194,214 @@ describe("DashboardView Rio provider control", () => {
       provider: "grok",
       openai_auth_path: customPath,
     });
+  });
+
+  it("keeps provider readiness separate from connectivity after restarting Rio", async () => {
+    const restart = deferredRequest();
+    vi.mocked(processApi.getRioPreferences).mockResolvedValueOnce({
+      provider: "grok",
+      openai_auth_path: null,
+    });
+    vi.mocked(processApi.applyRioPreferences).mockImplementationOnce(
+      async (preferences) => preferences,
+    );
+    vi.mocked(processApi.restartRio).mockReturnValueOnce(restart.promise);
+    const running: ProcessStatus = {
+      name: "Rio",
+      state: "Running",
+      pid: 1,
+      uptime_seconds: null,
+      rio_voice: { provider: "grok", launch: "grok", state: "ready" },
+    };
+    renderDashboard({ coreConnected: true, processStatus: [running] });
+    expect(await screen.findByText("Grok · Ready for PTT")).toBeVisible();
+
+    fireEvent.change(screen.getByLabelText("Voice provider"), {
+      target: { value: "openai" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    expect(await screen.findByText("OpenAI · Starting…")).toBeVisible();
+
+    const beforeRestart: ProcessStatus = {
+      ...running,
+      rio_voice: { provider: "openai", launch: "old-openai", state: "ready" },
+    };
+    act(() =>
+      useConnectivityStore.setState({ processStatus: [beforeRestart] }),
+    );
+    expect(screen.getByText("OpenAI · Ready for PTT")).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Restart Rio" }));
+    expect(processApi.restartRio).toHaveBeenCalledTimes(1);
+    await act(async () => restart.resolve());
+    act(() =>
+      useConnectivityStore.setState({
+        connectivity: makeConnectivity({
+          rio: { connected: true, stale: false, epoch: 1 },
+        }),
+      }),
+    );
+    expect(screen.getByText("Service · Running")).toBeVisible();
+    expect(screen.getByText("Core connection · Connected")).toBeVisible();
+    expect(screen.getByText("OpenAI · Starting…")).toBeVisible();
+    expect(screen.queryByText(/Ready for PTT/)).toBeNull();
+
+    act(() =>
+      useConnectivityStore.setState({
+        processStatus: [
+          {
+            ...beforeRestart,
+            rio_voice: {
+              provider: "openai",
+              launch: "new-openai",
+              state: "ready",
+            },
+          },
+        ],
+      }),
+    );
+    expect(screen.getByText("OpenAI · Ready for PTT")).toBeVisible();
+    expect(useSessionStore.getState().messages).toHaveLength(0);
+  });
+});
+
+describe("DashboardView Rio service requests", () => {
+  beforeEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  it.each([
+    { operation: "start", button: "Start", other: "Stop", connected: false },
+    { operation: "stop", button: "Stop", other: "Start", connected: true },
+  ])("reports the $operation request independently of observed status", async ({
+    operation,
+    button,
+    other,
+    connected,
+  }) => {
+    const first = deferredRequest();
+    const retry = deferredRequest();
+    const command = connected ? processApi.stopRio : processApi.startRio;
+    const otherCommand = connected ? processApi.startRio : processApi.stopRio;
+    vi.mocked(command)
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(retry.promise);
+    const initialService: ProcessStatus = {
+      name: "Rio",
+      state: connected ? "Running" : "Stopped",
+      pid: connected ? 42 : null,
+      uptime_seconds: null,
+    };
+    renderDashboard({
+      coreConnected: true,
+      processStatus: [initialService],
+      connectivity: makeConnectivity({
+        rio: { connected, stale: false, epoch: 1 },
+      }),
+    });
+    const requestedButton = screen.getByRole("button", { name: button });
+    const otherButton = screen.getByRole("button", { name: other });
+
+    fireEvent.click(requestedButton);
+    expect(screen.getByText(`Rio ${operation} request pending…`)).toBeVisible();
+    expect(requestedButton).toBeDisabled();
+    expect(otherButton).toBeDisabled();
+    fireEvent.click(requestedButton);
+    fireEvent.click(otherButton);
+    expect(command).toHaveBeenCalledTimes(1);
+    expect(otherCommand).not.toHaveBeenCalled();
+    expect(useSessionStore.getState().messages).toHaveLength(0);
+
+    await act(async () => first.reject(new Error("process manager busy")));
+    const failureText = `Rio ${operation} failed: process manager busy`;
+    expect(screen.getByRole("alert")).toHaveTextContent(failureText);
+    expect(requestedButton).toBeEnabled();
+    expect(otherButton).toBeEnabled();
+    expect(useSessionStore.getState().messages).toEqual([
+      expect.objectContaining({
+        speaker: "System",
+        text: failureText,
+        isFinal: true,
+      }),
+    ]);
+
+    fireEvent.click(requestedButton);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText(`Rio ${operation} request pending…`)).toBeVisible();
+    await act(async () => retry.resolve());
+    expect(
+      screen.getByText(`Rio ${operation} request accepted.`),
+    ).toBeVisible();
+    expect(requestedButton).toBeEnabled();
+    expect(otherButton).toBeEnabled();
+    expect(command).toHaveBeenCalledTimes(2);
+    expect(screen.getByText(`Service · ${initialService.state}`)).toBeVisible();
+    const beforeConnection = connected ? "Connected" : "Disconnected";
+    const afterConnection = connected ? "Disconnected" : "Connected";
+    expect(
+      screen.getByText(`Core connection · ${beforeConnection}`),
+    ).toBeVisible();
+
+    const nextState = connected ? "Stopped" : "Running";
+    act(() =>
+      useConnectivityStore.setState({
+        processStatus: [{ ...initialService, state: nextState }],
+      }),
+    );
+    expect(screen.getByText(`Service · ${nextState}`)).toBeVisible();
+    expect(
+      screen.getByText(`Core connection · ${beforeConnection}`),
+    ).toBeVisible();
+    act(() =>
+      useConnectivityStore.setState({
+        connectivity: makeConnectivity({
+          rio: { connected: !connected, stale: false, epoch: 2 },
+        }),
+      }),
+    );
+    expect(
+      screen.getByText(`Core connection · ${afterConnection}`),
+    ).toBeVisible();
+    expect(
+      screen.getByText(`Rio ${operation} request accepted.`),
+    ).toBeVisible();
+    expect(useSessionStore.getState().messages).toHaveLength(1);
+  });
+
+  it("keeps a pending request guarded when the pilot returns to Dashboard", async () => {
+    const start = deferredRequest();
+    const stop = deferredRequest();
+    vi.mocked(processApi.startRio).mockReturnValueOnce(start.promise);
+    vi.mocked(processApi.stopRio).mockReturnValueOnce(stop.promise);
+    const previous = renderDashboard();
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    previous.unmount();
+
+    renderDashboard();
+    const startButton = screen.getByRole("button", { name: "Start" });
+    const stopButton = screen.getByRole("button", { name: "Stop" });
+    expect(screen.getByText("Rio start request pending…")).toBeVisible();
+    expect(startButton).toBeDisabled();
+    expect(stopButton).toBeDisabled();
+    fireEvent.click(startButton);
+    fireEvent.click(stopButton);
+    expect(processApi.startRio).toHaveBeenCalledTimes(1);
+    expect(processApi.stopRio).not.toHaveBeenCalled();
+
+    await act(async () => start.reject("start timed out"));
+    expect(screen.getByRole("alert")).toHaveTextContent("Rio start failed");
+    fireEvent.click(stopButton);
+    expect(screen.getByText("Rio stop request pending…")).toBeVisible();
+    await act(async () => stop.resolve());
+    expect(screen.getByText("Rio stop request accepted.")).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(useSessionStore.getState().messages).toEqual([
+      expect.objectContaining({
+        speaker: "System",
+        text: "Rio start failed: start timed out",
+      }),
+    ]);
   });
 });
 

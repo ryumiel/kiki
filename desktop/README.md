@@ -402,6 +402,12 @@ cross-session cache, and retains session/revision fencing.
   a folded group keeps its active destination visible. Hydration and health updates
   preserve the manual expansion state and the open view.
 - The pre-flight flow centers on **Launch Readiness** and **System Health**.
+- In Dashboard **Services**, the Rio **Start** and **Stop** controls show the
+  pending request and disable both buttons until it settles. A failed request
+  shows its reason near the controls and adds one System message to Comms.
+  Submitting another request replaces the local feedback. An accepted request
+  is acknowledged immediately. Separate observations update service state,
+  Core connection, and voice provider readiness.
 - Settings surfaces cover **Audio & PTT**, **VR Overlay**, and general configuration.
 - Monitor and debugging surfaces include **Voice HUD**, **Radio Panel**, **Action Feedback**,
   **Session Timeline**, **Callability**, and **Intent Testing**.
