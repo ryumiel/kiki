@@ -9,8 +9,16 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("../", import.meta.url));
 
 test("routine compiler cache permits writes only for an exact main push", (t) => {
+  const tempRoot = fs.realpathSync(tmpdir());
+  const relative = path.relative(fs.realpathSync(root), tempRoot);
+  assert(
+    path.isAbsolute(relative) ||
+      relative === ".." ||
+      relative.startsWith(`..${path.sep}`),
+    "The cache-policy fixture requires a temporary directory outside the worktree",
+  );
   const directory = fs.mkdtempSync(
-    path.join(tmpdir(), "kiki-routine-cache space 한글-"),
+    path.join(tempRoot, "kiki-routine-cache space 한글-"),
   );
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const action = fs.readFileSync(
@@ -23,9 +31,17 @@ test("routine compiler cache permits writes only for an exact main push", (t) =>
     .split("\n")
     .map((line) => line.slice(8))
     .join("\n");
+  // Git hooks can export checkout, index and object paths that override cwd.
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)),
+  );
   const git = (...args) =>
-    execFileSync("git", args, { cwd: directory, encoding: "utf8" }).trim();
-  git("init", "--quiet");
+    execFileSync("git", args, { cwd: directory, encoding: "utf8", env }).trim();
+  git("init", "--quiet", "--template=");
+  assert.equal(
+    fs.realpathSync(git("rev-parse", "--show-toplevel")),
+    fs.realpathSync(directory),
+  );
   const head = git(
     "-c",
     "user.name=Fixture",
@@ -54,7 +70,7 @@ test("routine compiler cache permits writes only for an exact main push", (t) =>
         cwd: directory,
         encoding: "utf8",
         env: {
-          ...process.env,
+          ...env,
           GITHUB_EVENT_NAME: event,
           GITHUB_REF: ref,
           GITHUB_SHA: actual,
