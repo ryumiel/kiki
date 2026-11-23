@@ -198,12 +198,20 @@ fn handle_presentation_menu(app: &AppHandle, event: tauri::menu::MenuEvent) {
 }
 
 #[cfg(windows)]
+const INTEGRATION_MENU_LABELS: (&str, &str, &str) = (
+    "Show Integration window",
+    "Hide Integration window",
+    "Quit Integration",
+);
+
+#[cfg(windows)]
 fn setup_integration_menu(app: &AppHandle) -> tauri::Result<()> {
+    let (show, hide, quit) = INTEGRATION_MENU_LABELS;
     let integration = tauri::menu::SubmenuBuilder::new(app, "Integration")
-        .text("show", "Show")
-        .text("hide", "Hide")
+        .text("show", show)
+        .text("hide", hide)
         .separator()
-        .text("quit", "Quit Integration")
+        .text("quit", quit)
         .build()?;
     let menu = MenuBuilder::new(app).item(&integration).build()?;
     app.set_menu(menu)?;
@@ -218,9 +226,13 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     if tests::lifecycle_scenario() == Some(tests::LifecycleScenario::TrayUnavailable) {
         return Err(std::io::Error::other("injected tray construction failure").into());
     }
-    let show_i = MenuItemBuilder::with_id("show", "Show").build(app)?;
-    let hide_i = MenuItemBuilder::with_id("hide", "Hide").build(app)?;
-    let quit_i = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
+    #[cfg(windows)]
+    let (show, hide, quit) = INTEGRATION_MENU_LABELS;
+    #[cfg(not(windows))]
+    let (show, hide, quit) = ("Show", "Hide", "Quit");
+    let show_i = MenuItemBuilder::with_id("show", show).build(app)?;
+    let hide_i = MenuItemBuilder::with_id("hide", hide).build(app)?;
+    let quit_i = MenuItemBuilder::with_id("quit", quit).build(app)?;
 
     let menu = MenuBuilder::new(app)
         .items(&[&show_i, &hide_i, &quit_i])
