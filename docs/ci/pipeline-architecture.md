@@ -79,6 +79,12 @@ itself change hosted work. It exercises fail-closed selection, caller/candidate
 binding, missing/failed release artifacts, lifecycle errors and preserved Apple
 workload validation.
 
+Run `npm run test:compiler-cache` separately for changes to the routine cache
+action. The Linux selector job runs this shell fixture when the cache action,
+either caller workflow (`ci.yml` or `audits.yml`), the fixture, its npm command
+file, or the selector implementation or tests change. The local aggregates
+continue to run the other qualification and provenance checks.
+
 The surviving routine checks protect current behavior: conservative gate
 selection and failure propagation; fresh native data allocation; LFS preparation
 and fixture custody; compiler/toolchain setup; and complete, candidate-bound

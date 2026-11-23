@@ -19,12 +19,29 @@ import {
   DOCS_JOBS,
   docsGate,
   select,
+  selectsCompilerCache,
   validateSelection,
   workflowContext,
 } from "./ci-policy.mjs";
 
 const base = "a".repeat(40);
 const head = "b".repeat(40);
+test("compiler cache checks follow the action, its callers and its test inputs", () => {
+  const product = "desktop/src/App.tsx";
+  assert.equal(selectsCompilerCache([product]), false);
+  for (const input of [
+    ".github/actions/setup-rust-cache/action.yml",
+    ".github/workflows/audits.yml",
+    ".github/workflows/ci.yml",
+    "scripts/compiler-cache.test.mjs",
+    "scripts/ci-policy.mjs",
+    "scripts/ci-policy.test.mjs",
+    "package.json",
+  ]) {
+    assert.equal(selectsCompilerCache([product, input]), true, input);
+  }
+});
+
 function needsFor(paths) {
   const selection = select(paths, base, head);
   return {
