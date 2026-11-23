@@ -183,10 +183,10 @@ export function ConversationView({
                     : "Hold to talk"}
               </IonButton>
             </div>
-            <div className="client-control-hint">
-              {sessionGuidance && <div>{sessionGuidance}</div>}
-              {controlHint}
-            </div>
+            {sessionGuidance && (
+              <div className="client-session-guidance">{sessionGuidance}</div>
+            )}
+            <div className="client-control-hint">{controlHint}</div>
           </div>
         </IonFooter>
         <IonModal

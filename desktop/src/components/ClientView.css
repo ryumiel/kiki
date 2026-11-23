@@ -171,6 +171,7 @@
   box-shadow: 0 0 0 3px #a9dfc630;
   border-radius: 10px;
 }
+.client-session-guidance,
 .client-control-hint {
   text-align: center;
   color: #91a5b9;
