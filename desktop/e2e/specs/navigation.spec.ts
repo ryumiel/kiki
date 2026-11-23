@@ -57,6 +57,9 @@ test.describe("Kiki Launcher - Tab Navigation", () => {
       .click();
     const target = tauriPage.locator("#settings-microphone-test");
     await expect(target).toBeInViewport();
+    await expect(target).toBeFocused();
+    await tauriPage.keyboard.press("Tab");
+    await expect(target.locator(":focus")).toBeEnabled();
     await expect(
       target.getByRole("heading", { name: "Microphone test" }),
     ).toBeVisible();
