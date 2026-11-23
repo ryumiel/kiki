@@ -1259,14 +1259,27 @@ async function startOwnedListenerFixture() {
 
 it.runIf(process.platform === "win32")(
   "verifies a real owned listener child created after root capture",
-  async () => {
-    const creationDate = getCreationDate(process.pid);
+  async ({ onTestFailed }) => {
     const launch = fakeLaunch({ pid: process.pid });
+    const started = performance.now();
+    const phases: Record<string, number> = { rootCapture: 0 };
+    onTestFailed(() => {
+      console.error(
+        "Windows listener ownership timing (ms)",
+        JSON.stringify({
+          phases,
+          elapsed: Math.round(performance.now() - started),
+          readiness: launch.measurement?.queries.readiness?.last,
+        }),
+      );
+    });
+    const creationDate = getCreationDate(process.pid);
     launch.rootProcessIdentity = { pid: process.pid, creationDate };
     launch.ownedProcesses.set(
       `${process.pid}|${creationDate}`,
       launch.rootProcessIdentity,
     );
+    phases.fixtureStart = Math.round(performance.now() - started);
     const fixture = await startOwnedListenerFixture();
     try {
       launch.endpoints = fixture.endpoints;
@@ -1275,6 +1288,7 @@ it.runIf(process.platform === "win32")(
           (row) => row.pid === fixture.child.pid,
         ),
       ).toBe(false);
+      phases.readiness = Math.round(performance.now() - started);
       await expect(nativeListenersReady(launch)).resolves.toBe(true);
       expect(
         [...launch.ownedProcesses.values()].some(
@@ -1282,6 +1296,7 @@ it.runIf(process.platform === "win32")(
         ),
       ).toBe(true);
     } finally {
+      phases.cleanup = Math.round(performance.now() - started);
       if (fixture.child.exitCode === null) {
         fixture.child.kill();
         await waitForExit(fixture.child);
