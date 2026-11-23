@@ -59,12 +59,21 @@ describe("TranscriptView", () => {
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+    expect(disclosure.getAttribute("aria-controls")).toBeNull();
     disclosure.focus();
     fireEvent.click(disclosure);
     expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+    const controlledId = disclosure.getAttribute("aria-controls");
+    expect(controlledId).toBe("dev-ptt-controls");
     expect(
-      screen.getByRole("heading", { name: "Dev PTT Controls" }),
-    ).toBeDefined();
+      document
+        .getElementById("dev-ptt-controls")
+        ?.contains(screen.getByRole("heading", { name: "Dev PTT Controls" })),
+    ).toBe(true);
+    fireEvent.click(disclosure);
+    expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+    expect(disclosure.getAttribute("aria-controls")).toBeNull();
+    expect(document.getElementById("dev-ptt-controls")).toBeNull();
     fireEvent.click(recovery);
     expect(useUiStore.getState().activeTab).toBe("dashboard");
   });

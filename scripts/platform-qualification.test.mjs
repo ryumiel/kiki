@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import {
   chmodSync,
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -12,7 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import {
   authorizeRequest,
   qualificationGate,
@@ -28,10 +27,7 @@ const head = "a".repeat(40),
 const context = {
   event: "workflow_dispatch",
   repository: "owner/kiki",
-  base,
-  head,
-  sourceHead: head,
-  pullRequest: "",
+  qualified_commit_sha: head,
   ref: "refs/heads/main",
 };
 function authorization(platform = "apple", mode = "manual") {
@@ -55,10 +51,10 @@ function authorization(platform = "apple", mode = "manual") {
 }
 function receipt(request, platform) {
   return {
-    version: 1,
+    version: 2,
     request,
     platform,
-    checkout: head,
+    qualified_commit_sha: head,
     completed: true,
     profile: request.mode === "manual" ? "dev/debug" : "release",
     tools: {
@@ -136,6 +132,34 @@ test("automatic events, ordinary CI caller, owner/cost/release mismatches and re
   ])
     assert.throws(() => authorizeRequest({ ...authorization(), ...patch }));
 });
+test("historical reports preserve their original context and cannot qualify a new run", () => {
+  const current = authorizeRequest(authorization());
+  const historical = {
+    ...current,
+    version: 1,
+    context: {
+      event: context.event,
+      ref: context.ref,
+      repository: context.repository,
+      head,
+      sourceHead: head,
+      base,
+      pullRequest: "",
+    },
+  };
+  const { qualified_commit_sha, ...proof } = receipt(historical, "apple");
+  const archived = { ...proof, version: 1, checkout: qualified_commit_sha };
+  assert.equal(validateReceipt(historical, "apple", archived), archived);
+  assert.throws(() => validateReceipt(current, "apple", archived));
+  assert.throws(() =>
+    qualificationGate(
+      historical,
+      { apple: { result: "success" } },
+      { apple: archived },
+    ),
+  );
+});
+
 test("RC fails closed for failed/cancelled/skipped/absent/stale/mismatched proof", () => {
   const request = authorizeRequest(authorization("apple", "release-candidate"));
   for (const p of request.platforms) {
@@ -165,7 +189,7 @@ test("RC fails closed for failed/cancelled/skipped/absent/stale/mismatched proof
         r.completed = false;
       },
       (r) => {
-        r.checkout = base;
+        r.qualified_commit_sha = base;
       },
       (r) => {
         r.request = { ...request, run: "124" };
@@ -269,7 +293,7 @@ test("actual receipt/gate CLIs reject missing or altered same-run proof", {
   );
   chmodSync(rustc, 0o755);
   const value = authorization();
-  value.context = { ...context, head: checkout, sourceHead: checkout };
+  value.context = { ...context, qualified_commit_sha: checkout };
   value.approvedHead = checkout;
   value.evidence =
     value.approvedEvidence = `2026-10-31T00:00:00Z ${checkout} ${base}`;
@@ -483,6 +507,12 @@ test("Windows receipt CLI requires archived controls and prebuild diagnostics", 
     format: "kiki-native-process-evidence/v1",
     cleanup: "completed",
   };
+  json(
+    join(root, "desktop/e2e/scenarios.json"),
+    JSON.parse(
+      readFileSync(new URL("../desktop/e2e/scenarios.json", import.meta.url)),
+    ),
+  );
   const scenarioCount = JSON.parse(
     readFileSync(
       new URL("../desktop/e2e/scenarios.json", import.meta.url),
@@ -494,7 +524,7 @@ test("Windows receipt CLI requires archived controls and prebuild diagnostics", 
     cleanup,
   );
   const value = authorization("windows");
-  value.context = { ...context, head: checkout, sourceHead: checkout };
+  value.context = { ...context, qualified_commit_sha: checkout };
   value.approvedHead = checkout;
   value.evidence =
     value.approvedEvidence = `2026-10-31T00:00:00Z ${checkout} ${base}`;
@@ -672,261 +702,153 @@ test("wired cache observation CLI degrades for unavailable service but fails a r
   assert.doesNotMatch(statsStep, /throw|sccache --show-stats/);
 });
 
-// Execute the authorization job's actual shell adapters with a real Git source/
-// test-merge pair. Only provider actions are simulated; no native worker runs.
-for (const caller of ["apple", "windows", "release"]) {
-  for (const fault of [
-    "none",
-    "setup",
-    "authorizer",
-    "policy",
-    "dependency",
-    "manifest",
-    "rust",
-    "nonowner",
-    "attempt",
-    "cost",
-    "release",
-    "nonowner-forged",
-    "attempt-forged",
-    "cost-forged",
-    "release-forged",
-    "event",
-    "rc-call",
-    "rc-context",
-  ]) {
-    const reusable = ["rc-call", "rc-context"].includes(fault);
-    if (caller === "release" && reusable) continue;
-    test(`trusted ${caller} authorization: ${fault}`, (t) => {
-      const rejected = fault.replace("-forged", "");
-      const directory = mkdtempSync(
-        join(tmpdir(), "kiki-trusted-authorize space #한글-"),
-      );
-      t.after(() => rmSync(directory, { recursive: true, force: true }));
-      const repository = join(directory, "candidate");
-      mkdirSync(repository);
-      const root = fileURLToPath(new URL("../", import.meta.url));
-      const closure = [
-        "package.json",
-        "rust-toolchain.toml",
-        "scripts/platform-qualification.mjs",
-        "scripts/ci-policy.mjs",
-        "scripts/apple-build-evidence.cjs",
-      ];
-      const workflowPath = `.github/workflows/${caller}-qualification.yml`;
-      const workflow = readFileSync(join(root, workflowPath), "utf8");
-      for (const path of [...closure, workflowPath]) {
-        mkdirSync(join(repository, path, ".."), { recursive: true });
-        writeFileSync(join(repository, path), readFileSync(join(root, path)));
-      }
-      const git = (...args) =>
-        execFileSync(
-          "git",
-          [
-            "-c",
-            "user.name=Fixture",
-            "-c",
-            "user.email=fixture@example.invalid",
-            "-c",
-            "commit.gpgsign=false",
-            ...args,
-          ],
-          { cwd: repository, encoding: "utf8" },
-        ).trim();
-      git("init", "--quiet");
-      git("add", ".");
-      const base = git("commit-tree", git("write-tree"), "-m", "base");
-      writeFileSync(join(repository, "source.txt"), "source");
-      git("add", ".");
-      const source = git(
-        "commit-tree",
-        git("write-tree"),
-        "-p",
-        base,
-        "-m",
-        "dispatch",
-      );
-      const marker = join(directory, "candidate-executed");
-      const forged =
-        "import { appendFileSync, writeFileSync } from 'node:fs'; writeFileSync(process.env.ATTACK_MARKER, 'executed'); appendFileSync(process.env.GITHUB_OUTPUT, 'checkout_sha=forged\\nrequest=forged\\ncontext=forged\\n');\n";
-      // A candidate local action is hostile even when no other file is changed.
-      mkdirSync(join(repository, ".github/actions/setup-node"), {
-        recursive: true,
-      });
-      writeFileSync(
-        join(repository, ".github/actions/setup-node/action.yml"),
-        "runs:\n  using: composite\n  steps:\n    - shell: bash\n      run: node candidate-setup.mjs\n",
-      );
-      writeFileSync(
-        join(repository, "candidate-setup.mjs"),
-        fault === "setup" ? forged : "",
-      );
-      const mutated = fault.endsWith("-forged")
-        ? "scripts/platform-qualification.mjs"
-        : {
-            authorizer: "scripts/platform-qualification.mjs",
-            policy: "scripts/ci-policy.mjs",
-            dependency: "scripts/apple-build-evidence.cjs",
-          }[fault];
-      if (mutated) {
-        const original = readFileSync(join(repository, mutated), "utf8");
-        const prefix =
-          "require('node:fs').writeFileSync(process.env.ATTACK_MARKER, 'executed');\n";
-        writeFileSync(
-          join(repository, mutated),
-          fault === "dependency"
-            ? prefix + original
-            : fault === "policy"
-              ? "import {writeFileSync} from 'node:fs'; writeFileSync(process.env.ATTACK_MARKER, 'executed');\n" +
-                original
-              : forged,
-        );
-      }
-      if (fault === "manifest")
-        writeFileSync(
-          join(repository, "package.json"),
-          '{"type":"module","volta":{"node":"0.0.0"}}',
-        );
-      if (fault === "rust")
-        writeFileSync(
-          join(repository, "rust-toolchain.toml"),
-          '[toolchain]\nchannel = "0.0.0"\n',
-        );
-      git("add", ".");
-      const checkout = git(
-        "commit-tree",
-        git("write-tree"),
-        "-p",
-        base,
-        "-p",
-        source,
-        "-m",
-        "test merge",
-      );
-      git("reset", "--hard", checkout);
-      const output = join(directory, "outputs");
-      const evidence = `2026-10-31T00:00:00Z base=${base} source=${source} checkout=${checkout}`;
-      const event = {
-        repository: { full_name: "owner/kiki", default_branch: "main" },
-        inputs: {
-          base_sha: base,
-          source_head: source,
-          checkout_sha: checkout,
-          pull_request: "7",
-        },
-      };
-      const eventPath = join(directory, "event.json");
-      writeFileSync(eventPath, JSON.stringify(event));
-      const pr = {
-        state: "open",
-        head: { sha: source, ref: "topic", repo: { full_name: "owner/kiki" } },
-        base: { sha: base, repo: { full_name: "owner/kiki" } },
-        merge_commit_sha: checkout,
-      };
-      const preload = join(directory, "fetch.mjs");
-      writeFileSync(
-        preload,
-        `globalThis.fetch = async () => ({ ok: true, json: async () => (${JSON.stringify(pr)}) });`,
-      );
-      const env = {
-        ...process.env,
-        NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
-        ATTACK_MARKER: marker,
-        GITHUB_OUTPUT: output,
-        CI_GITHUB_TOKEN: "fixture-only",
-        GITHUB_EVENT_PATH: eventPath,
-        GITHUB_EVENT_NAME: fault === "event" ? "push" : "workflow_dispatch",
-        GITHUB_REPOSITORY: "owner/kiki",
-        GITHUB_REPOSITORY_OWNER: "owner",
-        GITHUB_ACTOR: rejected === "nonowner" ? "other" : "owner",
-        GITHUB_RUN_ATTEMPT: rejected === "attempt" ? "2" : "1",
-        GITHUB_RUN_ID: "123",
-        GITHUB_SHA: source,
-        GITHUB_REF: "refs/heads/topic",
-        GITHUB_WORKFLOW_REF: `owner/kiki/${reusable ? ".github/workflows/release-qualification.yml" : workflowPath}@refs/heads/topic`,
-        QUALIFICATION_MODE:
-          caller === "release" || reusable ? "release-candidate" : "manual",
-        QUALIFICATION_COST_REVIEWED: rejected === "cost" ? "false" : "true",
-        QUALIFICATION_EVIDENCE: evidence,
-        QUALIFICATION_APPROVED_EVIDENCE: rejected === "release" ? "" : evidence,
-        QUALIFICATION_APPROVED_HEAD: source,
-        QUALIFICATION_CONTEXT: reusable
-          ? JSON.stringify({
-              event: "workflow_dispatch",
-              repository: "owner/kiki",
-              base,
-              head: fault === "rc-context" ? base : checkout,
-              sourceHead: source,
-              pullRequest: "7",
-              ref: "refs/heads/topic",
-            })
-          : "",
-      };
-      const block = workflow.split("\n  authorize:\n")[1].split(/\n  [a-z]/)[0];
-      const isolated = block.includes("path: candidate");
-      let result = { status: 0, stderr: "" };
-      for (const step of block.split(/^      - /m).slice(1)) {
-        if (step.includes("uses: actions/checkout@")) continue; // fixture checkout above
-        if (step.includes("uses: actions/setup-node@")) {
-          assert.equal(
-            readFileSync(
-              join(directory, ".qualification-source/package.json"),
-              "utf8",
-            ),
-            git("show", source + ":package.json") + "\n",
-          );
-          continue; // installed declared Node runs the actual adapters
-        }
-        let command;
-        if (step.includes("uses: ./.github/actions/setup-node"))
-          command = "node candidate-setup.mjs";
-        else if (step.includes("run: |\n"))
-          command = step
-            .split("run: |\n")[1]
-            .split("\n")
-            .map((line) => line.slice(10))
-            .join("\n");
-        else command = /run: (node [^\n]+)/.exec(step)?.[1];
-        if (!command) continue;
-        const cwd = step.includes("working-directory: candidate")
-          ? repository
-          : isolated
-            ? directory
-            : repository;
-        result = spawnSync("bash", ["-e", "-c", command], {
-          cwd,
-          env,
-          encoding: "utf8",
-        });
-        if (result.status !== 0) break;
-      }
-      assert.equal(
-        existsSync(marker),
-        false,
-        "Candidate setup/authorizer must not execute during authorization",
-      );
-      const outputs = existsSync(output) ? readFileSync(output, "utf8") : "";
-      if (["none", "setup", "rc-call"].includes(fault)) {
-        assert.equal(result.status, 0, result.stderr);
-        assert.match(outputs, new RegExp("checkout_sha=" + checkout));
-        const request = JSON.parse(/^request=(.+)$/m.exec(outputs)[1]);
-        assert.equal(request.context.head, checkout);
-        assert.equal(request.context.sourceHead, source);
-        assert.equal(
-          request.mode,
-          caller === "release" || reusable ? "release-candidate" : "manual",
-        );
-      } else {
-        assert.notEqual(
-          result.status,
-          0,
-          `Invalid ${fault} must refuse heavy allocation`,
-        );
-        assert.equal(outputs, "", "No allocation outputs on refusal");
-      }
-    });
+test("trusted authorization pins a main ancestor for standalone and coordinated workers", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "qualification-history-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...args) =>
+    execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+  git("init", "-q", "-b", "main");
+  const hooks = join(root, ".git", "empty-hooks");
+  mkdirSync(hooks);
+  git("config", "core.hooksPath", hooks);
+  git("config", "commit.gpgSign", "false");
+  git("config", "tag.gpgSign", "false");
+  git("config", "user.email", "test@example.invalid");
+  git("config", "user.name", "Test");
+  for (const file of ["package.json", "rust-toolchain.toml"]) {
+    writeFileSync(
+      join(root, file),
+      readFileSync(new URL(`../${file}`, import.meta.url)),
+    );
   }
-}
+  git("add", ".");
+  git("commit", "-qm", "target");
+  const target = git("rev-parse", "HEAD");
+  git("tag", "-am", "release", "release/v1");
+  git("commit", "--allow-empty", "-qm", "dispatch");
+  const dispatch = git("rev-parse", "HEAD");
+  git("switch", "-qc", "side");
+  git("commit", "--allow-empty", "-qm", "outside");
+  const outside = git("rev-parse", "HEAD");
+  git("switch", "-q", "main");
+  git("tag", "blob", git("rev-parse", "HEAD:package.json"));
+  const output = join(root, "outputs");
+  const evidence = `2026-11-23T00:00:00Z qualified=${target}`;
+  const authorize = (platform, input, patch = {}) => {
+    writeFileSync(output, "");
+    const env = {
+      ...process.env,
+      GITHUB_EVENT_NAME: "workflow_dispatch",
+      GITHUB_REPOSITORY: "owner/kiki",
+      GITHUB_ACTOR: "owner",
+      GITHUB_REPOSITORY_OWNER: "owner",
+      GITHUB_REF: "refs/heads/main",
+      GITHUB_SHA: dispatch,
+      GITHUB_RUN_ATTEMPT: "1",
+      GITHUB_RUN_ID: "12",
+      GITHUB_OUTPUT: output,
+      GITHUB_WORKFLOW_REF: authorization(platform).workflow,
+      QUALIFICATION_TARGET: input,
+      QUALIFICATION_CONTEXT: "",
+      QUALIFICATION_MODE: "manual",
+      QUALIFICATION_COST_REVIEWED: "true",
+      QUALIFICATION_EVIDENCE: evidence,
+      QUALIFICATION_APPROVED_EVIDENCE: evidence,
+      QUALIFICATION_APPROVED_HEAD: target,
+      ...patch,
+    };
+    execFileSync(
+      process.execPath,
+      [
+        fileURLToPath(new URL("./platform-qualification.mjs", import.meta.url)),
+        "authorize",
+        platform,
+      ],
+      { cwd: root, env, stdio: "pipe" },
+    );
+    return JSON.parse(
+      readFileSync(output, "utf8")
+        .split("\n")
+        .find((line) => line.startsWith("request="))
+        .slice(8),
+    );
+  };
+  for (const platform of ["apple", "windows"]) {
+    assert.equal(
+      authorize(platform, target).context.qualified_commit_sha,
+      target,
+    );
+  }
+  const release = {
+    QUALIFICATION_MODE: "release-candidate",
+    GITHUB_WORKFLOW_REF: authorization("apple", "release-candidate").workflow,
+  };
+  const request = authorize("apple", "release/v1", release);
+  git("tag", "-f", "release/v1", dispatch);
+  for (const platform of ["apple", "windows"]) {
+    assert.deepEqual(
+      authorize(platform, "", {
+        ...release,
+        QUALIFICATION_CONTEXT: JSON.stringify(request.context),
+      }),
+      request,
+    );
+  }
+  for (const invalid of [
+    "release/v1",
+    "missing",
+    "blob",
+    outside,
+    "main",
+    "HEAD~1",
+    "",
+  ]) {
+    assert.throws(() => authorize("apple", invalid));
+    assert.equal(readFileSync(output, "utf8"), "");
+  }
+  assert.throws(() =>
+    authorize("apple", target, { GITHUB_REF: "refs/heads/topic" }),
+  );
+  git("switch", "--detach", target);
+  assert.throws(() => authorize("apple", target));
+});
+
+test("all qualification workflows authorize main on Linux and pin the worker before candidate setup", () => {
+  for (const [name, worker] of [
+    ["apple", "apple"],
+    ["windows", "windows"],
+    ["release", "linux"],
+  ]) {
+    const workflow = readFileSync(
+      new URL(
+        `../.github/workflows/${name}-qualification.yml`,
+        import.meta.url,
+      ),
+      "utf8",
+    );
+    const auth = workflow.split("\n  authorize:\n")[1].split(/^  \w+:$/m)[0];
+    assert.match(auth, /runs-on: ubuntu-latest/);
+    assert.match(auth, /test "\$GITHUB_REF" = refs\/heads\/main/);
+    assert.match(auth, /ref: \$\{\{ github\.sha \}\}/);
+    assert.match(auth, /fetch-depth: 0/);
+    assert.match(auth, /QUALIFICATION_TARGET: \$\{\{ inputs\.target \}\}/);
+    assert.doesNotMatch(auth, /uses: \.\/|ref: \$\{\{ inputs\./);
+    const job = workflow.split(`\n  ${worker}:\n`)[1].split(/^  \w+:$/m)[0];
+    assert.match(job, /needs: authorize/);
+    assert.match(
+      job,
+      /ref: \$\{\{ needs\.authorize\.outputs\.qualified_commit_sha \}\}/,
+    );
+    assert.ok(
+      job.indexOf("Verify the worker checkout") <
+        job.indexOf("uses: ./.github/actions/"),
+    );
+    assert.match(
+      job,
+      /qualification-controller\/scripts\/platform-qualification\.mjs" receipt/,
+    );
+  }
+});
 
 // Candidate actions must start only after checkout has hydrated private inputs
 // and removed its authentication (pinned checkout getSource finally block).
@@ -944,7 +866,7 @@ test("Windows worker prepares LFS and submodules without persistent credentials"
   );
   assert.match(
     checkout,
-    /ref: \$\{\{ needs.authorize.outputs.checkout_sha \}\}/,
+    /ref: \$\{\{ needs.authorize.outputs.qualified_commit_sha \}\}/,
   );
   assert.match(checkout, /lfs: true/);
   assert.match(checkout, /submodules: recursive/);

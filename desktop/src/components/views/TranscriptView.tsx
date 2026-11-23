@@ -111,7 +111,7 @@ export const TranscriptView: React.FC = () => {
         <button
           type="button"
           aria-expanded={showDevControls}
-          aria-controls="dev-ptt-controls"
+          aria-controls={showDevControls ? "dev-ptt-controls" : undefined}
           onClick={() => setShowDevControls(!showDevControls)}
           style={{
             background: "transparent",
