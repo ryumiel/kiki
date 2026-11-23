@@ -208,7 +208,7 @@ export function MicrophoneTest({ adapter }: { adapter: SettingsHostAdapter }) {
     const target: Attempt = {
       request: crypto.randomUUID(),
       input: { id: entry.id, generation: choices.generation },
-      label: entry.label,
+      label: `${entry.label} (${choices.entries.indexOf(entry) + 1})${entry.is_default ? " · Default" : ""}`,
       lease: null,
       status: null,
       stopping: false,
@@ -280,8 +280,11 @@ export function MicrophoneTest({ adapter }: { adapter: SettingsHostAdapter }) {
       <h4>Microphone test</h4>
       <p>
         Measures the selected Integration input until Stop or lease expiry. No
-        recording or speech recognition.
+        recording or speech recognition. Saved devices are selected separately.
       </p>
+      {choices && !supported && (
+        <p>Isolated microphone testing is unavailable on this Integration.</p>
+      )}
       <label>
         Test microphone{" "}
         <select
@@ -335,9 +338,6 @@ export function MicrophoneTest({ adapter }: { adapter: SettingsHostAdapter }) {
         >
           Stop microphone test
         </button>
-      )}
-      {choices && !supported && (
-        <p>Isolated microphone testing is unavailable.</p>
       )}
       {choices?.admission_health === "cleanup_unconfirmed" && (
         <p role="alert">Temporary resource cleanup is unconfirmed.</p>

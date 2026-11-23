@@ -117,6 +117,30 @@ afterEach(() => {
 });
 
 describe("isolated microphone test", () => {
+  it("retains the selected duplicate label during a test", async () => {
+    const f = fixture();
+    f.choices.entries[0].label = "Test microphone";
+    render(<MicrophoneTest adapter={f.adapter} />);
+    await selectAndStart();
+    expect(screen.getByRole("status")).toHaveTextContent("Test microphone (2)");
+  });
+
+  it("explains unsupported capture before its disabled selector", async () => {
+    const f = fixture();
+    f.choices.supported_kinds = [];
+    render(<MicrophoneTest adapter={f.adapter} />);
+    await flush();
+    const explanation = screen.getByText(
+      /Isolated microphone testing is unavailable/,
+    );
+    const selector = screen.getByLabelText("Test microphone");
+    expect(
+      explanation.compareDocumentPosition(selector) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(selector).toBeDisabled();
+  });
+
   it("observes uncertain predecessor cleanup after reopening without replaying acquisition", async () => {
     const f = fixture();
     f.choices.admission_health = "busy";
@@ -297,6 +321,26 @@ describe("isolated microphone test", () => {
       screen.getByRole("button", { name: "Start microphone test" }),
     ).toBeDisabled();
     expect(f.adapter.settingsChoices).toHaveBeenCalledTimes(1);
+    f.choices.generation = "inventory-2";
+    f.choices.entries = [{ ...f.choices.entries[1], id: "replacement" }];
+    fireEvent.click(
+      screen.getByRole("button", { name: "Refresh microphone inputs" }),
+    );
+    await flush();
+    expect(screen.getByLabelText("Test microphone")).toHaveValue("");
+    expect(
+      screen
+        .getByLabelText("Test microphone")
+        .querySelector('option[value="input-1"]'),
+    ).toBeNull();
+    expect(
+      screen
+        .getByLabelText("Test microphone")
+        .querySelector('option[value="replacement"]'),
+    ).not.toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Start microphone test" }),
+    ).toBeDisabled();
   });
 
   it("ignores a retired session's late acquire response", async () => {
