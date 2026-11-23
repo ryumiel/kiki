@@ -1,4 +1,6 @@
 import type React from "react";
+import { create } from "zustand";
+import { normalizeCommandError } from "../../core/invoke";
 import * as processApi from "../../core/processApi";
 import { getNextMsgId } from "../../lib/transcript-dedup";
 import { useConnectionStore } from "../../stores/connectionStore";
@@ -8,13 +10,56 @@ import { useSessionStore } from "../../stores/sessionStore";
 import { useWorldStore } from "../../stores/worldStore";
 import { RioProviderControls } from "./RioProviderControls";
 
+type RioOperation = "start" | "stop";
+type RioRequest = { operation: RioOperation } & (
+  | { status: "pending" | "accepted" }
+  | { status: "failed"; reason: string }
+);
+
+// Dashboard unmounts during tab navigation. Keep its request feedback across visits.
+const useRioRequest = create<{ request: RioRequest | null }>(() => ({
+  request: null,
+}));
+
+async function requestRio(operation: RioOperation) {
+  if (useRioRequest.getState().request?.status === "pending") return;
+
+  const request: RioRequest = { operation, status: "pending" };
+  useRioRequest.setState({ request });
+
+  let result: RioRequest;
+  try {
+    const run =
+      operation === "start" ? processApi.startRio : processApi.stopRio;
+    await run();
+    result = { operation, status: "accepted" };
+  } catch (error) {
+    const reason = normalizeCommandError(error).message || "Unknown error";
+    result = { operation, status: "failed", reason };
+    useSessionStore.getState().addMessage({
+      id: getNextMsgId(),
+      timestamp: Date.now(),
+      speaker: "System",
+      text: `Rio ${operation} failed: ${reason}`,
+      isFinal: true,
+    });
+  }
+
+  useRioRequest.setState((current) =>
+    current.request === request ? { request: result } : current,
+  );
+}
+
 export const DashboardView: React.FC = () => {
   const coreState = useWorldStore((s) => s.coreState);
   const coreConnected = useConnectionStore((s) => s.coreConnected);
   const connectivity = useConnectivityStore((s) => s.connectivity);
   const processStatus = useConnectivityStore((s) => s.processStatus);
   const flightContext = useFlightStore((s) => s.flightContext);
-  const addMessage = useSessionStore((s) => s.addMessage);
+  const rioRequest = useRioRequest((s) => s.request);
+  const rioProcess = processStatus.find((process) => process.name === "Rio");
+  const rioServiceState = rioProcess?.state ?? "Unknown";
+  const rioRequestPending = rioRequest?.status === "pending";
 
   const dcsConnected = connectivity?.dcs_bios?.connected ?? false;
   const vaicomConnected = connectivity?.vaicom_state?.connected ?? false;
@@ -189,49 +234,49 @@ export const DashboardView: React.FC = () => {
           <div className="process-item">
             <div className="process-details">
               <span className="label">Rio</span>
+              <span>
+                Service ·{" "}
+                {typeof rioServiceState === "string"
+                  ? rioServiceState
+                  : `Failed: ${rioServiceState.Failed}`}
+              </span>
               <div className="status-line">
                 <span className={`value ${rioStatusClass}`}>
                   Core connection · {rioStatusLabel}
                 </span>
               </div>
-              <RioProviderControls
-                status={processStatus.find((p) => p.name === "Rio")}
-              />
+              <RioProviderControls status={rioProcess} />
             </div>
-            <div className="process-controls">
-              <button
-                type="button"
-                className="control-btn start"
-                onClick={async () => {
-                  try {
-                    await processApi.startRio();
-                  } catch (e) {
-                    console.error("Failed to start Rio:", e);
-                    addMessage({
-                      id: getNextMsgId(),
-                      timestamp: Date.now(),
-                      speaker: "System",
-                      text: `Rio start failed: ${e}`,
-                      isFinal: true,
-                    });
-                  }
-                }}
-              >
-                Start
-              </button>
-              <button
-                type="button"
-                className="control-btn stop"
-                onClick={async () => {
-                  try {
-                    await processApi.stopRio();
-                  } catch (e) {
-                    console.error("Failed to stop Rio:", e);
-                  }
-                }}
-              >
-                Stop
-              </button>
+            <div className="process-details">
+              <div className="process-controls">
+                <button
+                  type="button"
+                  className="control-btn start"
+                  disabled={rioRequestPending}
+                  onClick={() => void requestRio("start")}
+                >
+                  Start
+                </button>
+                <button
+                  type="button"
+                  className="control-btn stop"
+                  disabled={rioRequestPending}
+                  onClick={() => void requestRio("stop")}
+                >
+                  Stop
+                </button>
+              </div>
+              <div role="status">
+                {rioRequest?.status === "pending" &&
+                  `Rio ${rioRequest.operation} request pending…`}
+                {rioRequest?.status === "accepted" &&
+                  `Rio ${rioRequest.operation} request accepted.`}
+              </div>
+              {rioRequest?.status === "failed" && (
+                <div role="alert" className="value error">
+                  Rio {rioRequest.operation} failed: {rioRequest.reason}
+                </div>
+              )}
             </div>
           </div>
         </div>

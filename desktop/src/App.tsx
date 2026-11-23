@@ -1,4 +1,5 @@
 import {
+  type ReactNode,
   useCallback,
   useEffect,
   useRef,
@@ -276,7 +277,11 @@ async function connect(endpoint: string, release: () => Promise<unknown>) {
   }
 }
 
-function LocalIntegrationSettings() {
+function LocalIntegrationSettings({
+  observation,
+}: {
+  observation: (openSettings: () => void) => ReactNode;
+}) {
   const [open, setOpen] = useState(false);
   const [selecting, setSelecting] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -321,37 +326,46 @@ function LocalIntegrationSettings() {
       if (openRef.current) resume();
     }
   }
+  function showSettings() {
+    if (!openRef.current) {
+      openRef.current = true;
+      presentation.current += 1;
+      setOpen(true);
+    }
+  }
+  function toggleSettings() {
+    if (!openRef.current) {
+      showSettings();
+      return;
+    }
+    presentation.current += 1;
+    openRef.current = false;
+    retire();
+    setOpen(false);
+  }
   return (
-    <section aria-label="Integration settings">
-      <button
-        type="button"
-        onClick={() => {
-          if (openRef.current) {
-            presentation.current += 1;
-            retire();
-          }
-          openRef.current = !openRef.current;
-          if (openRef.current) presentation.current += 1;
-          setOpen(openRef.current);
-        }}
-      >
-        {open ? "Close Settings" : "Settings"}
-      </button>
-      {open && (
-        <div>
-          <button
-            type="button"
-            disabled={!view?.presentation || selecting}
-            onClick={() => void select()}
-          >
-            Select local Integration
-          </button>
-          {view?.error && <p role="status">{view.error}</p>}
-          {view?.adapter && <FrontendSettingsHost adapter={view.adapter} />}
-        </div>
-      )}
-      {message && <p role="status">{message}</p>}
-    </section>
+    <>
+      {observation(showSettings)}
+      <section aria-label="Integration settings">
+        <button type="button" onClick={toggleSettings}>
+          {open ? "Close Settings" : "Settings"}
+        </button>
+        {open && (
+          <div>
+            <button
+              type="button"
+              disabled={!view?.presentation || selecting}
+              onClick={() => void select()}
+            >
+              Select local Integration
+            </button>
+            {view?.error && <p role="status">{view.error}</p>}
+            {view?.adapter && <FrontendSettingsHost adapter={view.adapter} />}
+          </div>
+        )}
+        {message && <p role="status">{message}</p>}
+      </section>
+    </>
   );
 }
 
@@ -499,17 +513,22 @@ function App({
             ? "Native conversation requires Rio client mode."
             : "Native conversation is unavailable on this platform.",
         };
+  let observation: ReactNode;
+  if (canObserveDcs) {
+    observation = windowsClient ? (
+      <LocalIntegrationSettings
+        observation={(openSettings) => (
+          <DcsObservationView onOpenSettings={openSettings} />
+        )}
+      />
+    ) : (
+      <DcsObservationView />
+    );
+  }
   return (
     <FrontendShell
       native={native}
-      observation={
-        canObserveDcs ? (
-          <>
-            <DcsObservationView />
-            {windowsClient && <LocalIntegrationSettings />}
-          </>
-        ) : undefined
-      }
+      observation={observation}
       initialView={frontendView ?? undefined}
       onViewChange={fixedFrontend ? saveFrontendView : undefined}
       conversation={(visible) => (

@@ -408,6 +408,12 @@ cross-session cache, and retains session/revision fencing.
   pass. Measured silence during active capture and measured drops block Go Fly.
   Launch Readiness opens **Telemetry** for DCS-BIOS and VAICOM, and opens the
   **Audio** or **Push-to-talk** section in Settings for those checks.
+- In Dashboard **Services**, the Rio **Start** and **Stop** controls show the
+  pending request and disable both buttons until it settles. A failed request
+  shows its reason near the controls and adds one System message to Comms.
+  Submitting another request replaces the local feedback. An accepted request
+  is acknowledged immediately. Separate observations update service state,
+  Core connection, and voice provider readiness.
 - Settings surfaces cover **Audio & PTT**, **VR Overlay**, and general configuration.
 - Monitor and debugging surfaces include **Voice HUD**, **Radio Panel**, **Action Feedback**,
   **Session Timeline**, **Callability**, and **Intent Testing**.

@@ -1,5 +1,9 @@
 import { useState } from "react";
-import type { Activity, useDcsObservation } from "../core/dcsObservation";
+import type {
+  Activity,
+  DcsProjection,
+  useDcsObservation,
+} from "../core/dcsObservation";
 import { CallabilityPanel } from "./views/CallabilityPanel";
 import { RadioPanel } from "./views/RadioPanel";
 import "./DcsObservationScreen.css";
@@ -9,7 +13,6 @@ const sourceLabels: Record<string, string> = {
   vaicom_state: "VAICOM state",
   vaicom_events: "VAICOM events",
   dcs_lua: "DCS Lua",
-  rio: "Rio",
 };
 
 const activityLabels: Record<string, string> = {
@@ -42,13 +45,42 @@ function activityText(entry: Activity) {
     .join(" · ");
 }
 
+function sourceState(source: { connected: boolean; stale: boolean }) {
+  if (source.stale) return "Stale";
+  return source.connected ? "Connected" : "Disconnected";
+}
+
+function observationStatus(
+  status: DcsObservationScreenProps["observation"]["status"],
+  state: DcsProjection | null,
+  needsTarget: boolean,
+  sourceStates: string[],
+) {
+  if (status === "hydrating") return "Loading DCS observation…";
+  if (status === "stale") return "DCS observation is stale.";
+  if (status === "unavailable")
+    return needsTarget
+      ? "Select local Integration in Settings."
+      : "Local Integration disconnected or unavailable.";
+  if (!state?.runtime_ready)
+    return "Integration connected. DCS runtime unavailable.";
+  if (state.state_unavailable)
+    return "Integration connected. DCS state unavailable.";
+  if (!sourceStates.length)
+    return "DCS observation current. DCS source health unknown.";
+  if (sourceStates.some((source) => source !== "Connected"))
+    return "DCS observation current. DCS data degraded.";
+  return "DCS observation current. Reported DCS sources healthy.";
+}
+
 export interface DcsObservationScreenProps {
   observation: Pick<
     ReturnType<typeof useDcsObservation.getState>,
-    "status" | "error" | "state" | "history" | "radio" | "actionHistory"
+    "status" | "recovery" | "state" | "history" | "radio" | "actionHistory"
   >;
   copyFeedback: string | null;
   onRetry: () => void;
+  onOpenSettings?: () => void;
   onCopy: (value: unknown, label: "History" | "Telemetry") => void;
   onClearCopy: () => void;
 }
@@ -57,10 +89,19 @@ export function DcsObservationScreen({
   observation,
   copyFeedback: copy,
   onRetry,
+  onOpenSettings,
   onCopy,
   onClearCopy,
 }: DcsObservationScreenProps) {
-  const { status, error, state, history, radio, actionHistory } = observation;
+  const { status, recovery, state, history, radio, actionHistory } =
+    observation;
+  const needsTarget =
+    status === "unavailable" && recovery === "select-local-integration";
+  const { rio, ...dcsSources } = state?.status ?? {};
+  const sources = Object.entries(dcsSources).map(([name, source]) => ({
+    name,
+    state: sourceState(source),
+  }));
   const [filter, setFilter] = useState("all");
   const [search, setSearch] = useState("");
   const actionIds = new Set((state?.actions ?? []).map(actionId));
@@ -93,23 +134,23 @@ export function DcsObservationScreen({
   return (
     <div className="dcs-observation-screen">
       <p role="status">
-        {status === "hydrating"
-          ? "Loading DCS observation…"
-          : status === "stale"
-            ? "DCS observation is stale."
-            : status === "unavailable"
-              ? (error ?? "Local Integration disconnected or unavailable.")
-              : !state?.runtime_ready
-                ? "Integration connected. DCS runtime unavailable."
-                : state.state_unavailable
-                  ? "Integration connected. DCS state unavailable."
-                  : "DCS observation current."}
+        {observationStatus(
+          status,
+          state,
+          needsTarget,
+          sources.map((source) => source.state),
+        )}
       </p>
-      {(status === "stale" || status === "unavailable") && (
-        <button type="button" onClick={onRetry}>
-          Retry observation
-        </button>
-      )}
+      {(status === "stale" || status === "unavailable") &&
+        (needsTarget && onOpenSettings ? (
+          <button type="button" onClick={onOpenSettings}>
+            Open Settings
+          </button>
+        ) : (
+          <button type="button" onClick={onRetry}>
+            Retry observation
+          </button>
+        ))}
       <nav aria-label="DCS views" className="frontend-navigation">
         <button
           type="button"
@@ -146,16 +187,10 @@ export function DcsObservationScreen({
             <dd>{state.flight?.phase ?? "Unavailable"}</dd>
             <dt>Push-to-talk</dt>
             <dd>{state.ptt?.active_channel ?? "Idle"}</dd>
-            {Object.entries(state.status ?? {}).map(([name, source]) => (
+            {sources.map(({ name, state }) => (
               <div key={name}>
                 <dt>{sourceLabels[name] ?? name}</dt>
-                <dd>
-                  {source.stale
-                    ? "Stale"
-                    : source.connected
-                      ? "Connected"
-                      : "Disconnected"}
-                </dd>
+                <dd>{state}</dd>
               </div>
             ))}
           </dl>
@@ -165,6 +200,9 @@ export function DcsObservationScreen({
             {commandAvailability}
           </details>
         </section>
+      )}
+      {tab === "status" && status === "current" && rio && (
+        <p>Rio service: {sourceState(rio)}.</p>
       )}
       {tab === "history" && (
         <section aria-label="Conversation and history">

@@ -345,12 +345,22 @@ export function ClientView({
       void cancelIntent("start");
     }
   }, [client, cancelIntent]);
+  const canRetryObservation =
+    !!unavailable &&
+    eligible &&
+    !connecting &&
+    nativeStateObservation.canRetry();
   const display = conversationDisplay(
     client,
     bootstrap.restart_required,
     eligible,
-    connecting,
-    pressing,
+    {
+      connecting,
+      pressing,
+      starting,
+      observation: unavailable ? "unavailable" : paused ? "paused" : undefined,
+      canRetryObservation,
+    },
   );
   const { mode, restartRequired, canTalk } = display;
   useEffect(() => {
@@ -361,12 +371,9 @@ export function ClientView({
       {unavailable ??
         (paused ? "Native state observation paused." : client?.recovery) ??
         "Checking client state…"}
-      {unavailable &&
-        eligible &&
-        !connecting &&
-        nativeStateObservation.canRetry() && (
-          <IonButton onClick={retryObservation}>Retry</IonButton>
-        )}
+      {canRetryObservation && (
+        <IonButton onClick={retryObservation}>Retry</IonButton>
+      )}
       {restartRequired && (
         <span> Restart Kiki to apply the saved deployment mode.</span>
       )}
@@ -382,7 +389,6 @@ export function ClientView({
   return (
     <ConversationView
       {...display}
-      operationActive={!!client?.operation_active}
       transcript={envelope?.snapshot.transcript}
       transcriptSource={transcriptSource}
       endpoint={endpoint ?? client?.endpoint ?? ""}

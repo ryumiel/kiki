@@ -11,6 +11,7 @@ afterEach(cleanup);
 function mount(id: DcsScenarioId = "current") {
   const onCopy = vi.fn();
   const onRetry = vi.fn();
+  const onOpenSettings = vi.fn();
   const onClearCopy = vi.fn();
   render(
     <DcsObservationScreen
@@ -18,18 +19,17 @@ function mount(id: DcsScenarioId = "current") {
       copyFeedback={null}
       onCopy={onCopy}
       onRetry={onRetry}
+      onOpenSettings={onOpenSettings}
       onClearCopy={onClearCopy}
     />,
   );
-  return { onCopy, onRetry, onClearCopy };
+  return { onCopy, onRetry, onOpenSettings, onClearCopy };
 }
 it.each(
   dcsScenarioIds,
 )("renders accepted %s projections without connected setup", (id) => {
   mount(id);
   expect(screen.getByRole("navigation", { name: "DCS views" })).toBeTruthy();
-  if (id === "no-target")
-    expect(screen.getByText("No Integration target selected.")).toBeTruthy();
   if (id === "hydrating")
     expect(screen.getByText("Loading DCS observation…")).toBeTruthy();
   if (id === "runtime-unavailable")
@@ -47,9 +47,52 @@ it("emits retry intent and preserves partial source distinctions", () => {
   expect(onRetry).toHaveBeenCalledOnce();
   cleanup();
   mount("partial-sources");
-  expect(screen.getByText("Stale", { exact: true })).toBeTruthy();
-  expect(screen.getByText("Disconnected", { exact: true })).toBeTruthy();
-  expect(screen.getByText("Connected", { exact: true })).toBeTruthy();
+  expect(screen.getByRole("status").textContent).toContain("DCS data degraded");
+  for (const [source, state] of [
+    ["DCS-BIOS", "Stale"],
+    ["VAICOM state", "Disconnected"],
+    ["DCS Lua", "Connected"],
+  ]) {
+    expect(screen.getByText(source).nextElementSibling?.textContent).toBe(
+      state,
+    );
+  }
+  expect(screen.getByText("Rio service: Connected.")).toBeTruthy();
+});
+it.each([
+  ["current", "Reported DCS sources healthy."],
+  ["empty-sources", "DCS source health unknown."],
+  ["rio-only", "DCS source health unknown."],
+] as const)("summarizes DCS source health for %s", (id, summary) => {
+  mount(id);
+  expect(screen.getByRole("status").textContent).toContain(summary);
+  if (id === "rio-only")
+    expect(screen.getByText("Rio service: Connected.")).toBeTruthy();
+});
+it("offers Settings only for the exact no-selection recovery", () => {
+  const { onOpenSettings, onRetry } = mount("no-target");
+  expect(
+    screen.getByText("Select local Integration in Settings."),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Open Settings" }));
+  expect(onOpenSettings).toHaveBeenCalledOnce();
+  expect(onRetry).not.toHaveBeenCalled();
+  expect(
+    screen.queryByRole("button", { name: "Retry observation" }),
+  ).toBeNull();
+});
+it.each([
+  "failed",
+  "disconnected",
+] as const)("offers generic retry for %s", (id) => {
+  mount(id);
+  expect(
+    screen.getByText("Local Integration disconnected or unavailable."),
+  ).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "Retry observation" }),
+  ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Open Settings" })).toBeNull();
 });
 it("preserves radio formatting and populated command class/text filters", () => {
   mount();

@@ -43,7 +43,7 @@ export function FrontendShell({
   return (
     <div className="frontend-shell">
       <nav className="frontend-navigation" aria-label="Kiki surfaces">
-        <strong>Kiki</strong>
+        <strong>{runtimeTools ? "Kiki Integration" : "Kiki Frontend"}</strong>
         <button
           type="button"
           aria-current={page === "observation" ? "page" : undefined}
@@ -72,6 +72,10 @@ export function FrontendShell({
       {page === "observation" && (
         <main className="frontend-observation">
           <h1>DCS observation</h1>
+          <p>
+            Use Kiki Frontend on Windows to observe DCS. Open Kiki Integration
+            for the DCS runtime and push-to-talk with either provider.
+          </p>
           {observation ?? (
             <p role="status">
               Local Integration observation is unavailable in this host.
@@ -94,11 +98,20 @@ export function FrontendShell({
         <main className="frontend-observation">
           <h1>Native conversation unavailable</h1>
           <p role="status">{native.reason}</p>
+          <p>
+            Use Kiki Frontend on macOS or iOS for native General or Training
+            conversations.
+          </p>
           {unavailableSettings}
         </main>
       )}
       {runtimeTools && (
         <div className="frontend-surface" hidden={page !== "runtime"}>
+          <p>
+            Kiki Integration manages the DCS runtime and push-to-talk with
+            either provider. Use Kiki Frontend on Windows to observe DCS, or on
+            macOS or iOS for native General or Training conversations.
+          </p>
           {runtimeTools(page === "runtime")}
         </div>
       )}
