@@ -191,9 +191,12 @@ Check these Kiki-specific impact areas:
   (AFDS §7.4).
 - **Merge verification:** review the affected rule in
   [CONTRIBUTING.md](../../CONTRIBUTING.md#merge-verification) and procedure in
-  [WORKFLOW.md](../../WORKFLOW.md#verifying-a-merge). Check current-head/base
+  [WORKFLOW.md](../../WORKFLOW.md#verifying-a-merge). Check current-head
   independent review, selected correctness and fixture evidence, discussion
   disposition, actual protection/rules and any manual enforcement limitation.
+  If checks were reused after the base advanced, verify the recorded head,
+  tested and current base SHAs, passing runs, clean merge preview, and evidence
+  that the intervening changes are unrelated under the contribution policy.
   Unimplemented replacement names, cancelled runs and unexplained skips are not
   passing evidence. Verify the platform decision's negative cases before gate
   migration or native promotion; documentation advisories remain advisory.

@@ -9,6 +9,7 @@ Load the guidance relevant to the work you are doing; these links are not a mand
 - To locate code or documentation, use [MAP.md](MAP.md).
 - For contribution policies, commits, or PR requirements, read [CONTRIBUTING.md](CONTRIBUTING.md).
 - When choosing work, managing an issue, or opening or merging a PR, use [WORKFLOW.md](WORKFLOW.md).
+- Before merging after `main` advances, follow the [tested-base verification procedure](WORKFLOW.md#verifying-a-merge).
 - When creating or changing documentation, consult the relevant sections of the [documentation standard](docs/guidelines/documentation-standard.md) and [documentation checklists](docs/guidelines/documentation-checklists.md).
 - For setup or local execution, use [getting started](docs/getting-started.md).
 

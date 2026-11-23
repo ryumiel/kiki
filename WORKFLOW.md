@@ -126,10 +126,20 @@ not prove remaining native obligations or enforcement. The
 [CI architecture](docs/ci/pipeline-architecture.md#current-enforcement-and-resource-observations)
 provides the protection-inspection procedure and current limitations.
 
+To apply the base-advance exception, identify the published head, tested base,
+and current base by SHA. Inspect every intervening base commit, preview merging
+the published head into the current base, and compare the delta with the PR's
+affected components, contracts, dependencies, and CI inputs. Record the three
+SHAs, passing run references, clean merge result, and the concrete reason the
+base changes are unrelated in the merge verification evidence. If the PR
+fails the exception criteria, get new passing checks for the current base.
+
 Use a head-matched merge operation, such as `gh pr merge --match-head-commit`
 with the verified full head SHA and the approved merge method. This guards the
-head, not the base or the check policy. Revalidate if either revision changes;
-never treat the command as independent review or use an admin/protection bypass.
+head only. Re-read the head and base just before merging. Refresh affected
+evidence if either changes, applying the base-advance exception only if it still
+qualifies. Never treat the command as independent review or use an admin/protection
+bypass.
 Record whether enforcement was server-side or explicitly verified manually.
 
 ---
