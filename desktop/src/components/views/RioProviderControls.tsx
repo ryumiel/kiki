@@ -87,6 +87,12 @@ export function RioProviderStatus({
       voice?.launch &&
       voice.state !== "process_exited"
     ) {
+      const ack = unknownActivation.acknowledged;
+      if (ack) {
+        if (status !== ack.priorObservation && voice.provider === ack.provider)
+          controller.setState({ unknownActivation: null });
+        return;
+      }
       if (!unknownActivation.firstLaunch)
         controller.setState({
           unknownActivation: { firstLaunch: voice.launch },
@@ -136,6 +142,7 @@ export function RioProviderStatus({
 }
 
 export function RioProviderControls({
+  sessionId,
   xai,
   revision,
   reloadRequired,
@@ -143,6 +150,7 @@ export function RioProviderControls({
   saveXai,
   credential,
 }: {
+  sessionId?: string | null;
   xai: XaiSettings;
   revision: string;
   reloadRequired: boolean;
@@ -280,26 +288,18 @@ export function RioProviderControls({
       useConnectivityStore.getState().commitHydratedProcessStatus(observed);
     return observed;
   }
-  // A confirmed Grok restart hint replaced any still-live child under the
-  // supervisor lock. Read its actual status before releasing missing-ID uncertainty.
-  async function observeConfirmedGrokApply() {
+  // A restart-relevant acknowledgment covers the child owned under the supervisor lock.
+  async function observeConfirmedReplacement(
+    provider: RioPreferences["provider"],
+  ) {
     if (!controller.getState().unknownActivation) return;
-    const before = useConnectivityStore.getState().processStatus;
-    const observed = await processApi.getProcessStatus().catch(() => null);
-    if (!observed) return;
-    const rio = observed.find((p) => p.name === "Rio");
-    if (
-      rio?.state !== "Stopped" &&
-      !(
-        rio?.state === "Running" &&
-        rio.rio_voice?.provider === "grok" &&
-        rio.rio_voice.state !== "process_exited"
-      )
-    )
-      return;
-    if (useConnectivityStore.getState().processStatus !== before) return;
-    useConnectivityStore.getState().commitHydratedProcessStatus(observed);
-    controller.setState({ unknownActivation: null });
+    const priorObservation = useConnectivityStore
+      .getState()
+      .processStatus.find((p) => p.name === "Rio");
+    controller.setState({
+      unknownActivation: { acknowledged: { provider, priorObservation } },
+    });
+    await observeProcess();
   }
   async function reconcile(finish = false) {
     if (reconciling || busy) return;
@@ -369,7 +369,7 @@ export function RioProviderControls({
               interrupted.preferences,
               true,
             );
-            await observeConfirmedGrokApply();
+            await observeConfirmedReplacement(applied.provider);
             if (!mounted.current) {
               controller.setState({
                 operation: {
@@ -430,14 +430,18 @@ export function RioProviderControls({
     )
       return;
     if (controller.getState().operation) return;
-    const retiring = running ? status?.rio_voice?.launch : undefined;
+    const couldHaveLoadedSettings = running || status?.state === "Starting";
+    const retiring = couldHaveLoadedSettings
+      ? status?.rio_voice?.launch
+      : undefined;
     const newlyRetired =
       retiring && !useRetiredLaunch.getState().launches.has(retiring)
         ? retiring
         : undefined;
-    const missingLaunch = running && !retiring;
+    const missingLaunch = couldHaveLoadedSettings && !retiring;
     const previousUnknownActivation = controller.getState().unknownActivation;
     let admitted: ProviderApplyRecord = {
+      sessionId: sessionId ?? null,
       expectedRevision: revision,
       preferences: { provider, openai_auth_path: path },
       grok: grokChanged ? grok : null,
@@ -471,7 +475,14 @@ export function RioProviderControls({
         { provider, openai_auth_path: path },
         hint,
       );
-      if (hint) await observeConfirmedGrokApply();
+      if (
+        hint ||
+        current.provider !== saved.provider ||
+        (current.provider === "openai" &&
+          current.openai_auth_path !== saved.openai_auth_path)
+      ) {
+        await observeConfirmedReplacement(current.provider);
+      }
       if (
         !hint &&
         current.provider === saved.provider &&

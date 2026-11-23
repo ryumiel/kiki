@@ -1,12 +1,13 @@
 import { createContext, useContext } from "react";
 import { createStore } from "zustand";
 import type { XaiSettings } from "../../contracts/XaiSettings";
-import type { RioPreferences } from "../../core/processApi";
+import type { ProcessStatus, RioPreferences } from "../../core/processApi";
 import type { RioProviderControls } from "../views/RioProviderControls";
 
 export class ProviderSaveUnchanged extends Error {}
 
 export interface ProviderApplyRecord {
+  sessionId: string | null;
   expectedRevision: string;
   preferences: RioPreferences;
   grok: XaiSettings | null;
@@ -24,7 +25,13 @@ export interface ProviderApplyRecord {
 export const createProviderApplyStore = () =>
   createStore<{
     operation: ProviderApplyRecord | null;
-    unknownActivation: { firstLaunch?: string } | null;
+    unknownActivation: {
+      firstLaunch?: string;
+      acknowledged?: {
+        provider: RioPreferences["provider"];
+        priorObservation?: ProcessStatus;
+      };
+    } | null;
   }>(() => ({
     operation: null,
     unknownActivation: null,

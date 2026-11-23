@@ -227,6 +227,29 @@ export function ResourceEditor({
       active = false;
     };
   }, [adapter, resource, deviceEpoch]);
+  const readApplication = useCallback(
+    (revision: string, request: number) => {
+      void (
+        adapter.applicationDetail?.(resource, revision) ??
+        adapter.applicationState()
+      )
+        .then((results) => {
+          if (mounted.current && request === generation.current) {
+            const matching = results.find(
+              (r) =>
+                sameResource(r.resource, resource) && r.revision === revision,
+            );
+            setResult(matching ?? null);
+            if (!matching) setApplicationUnavailable(true);
+          }
+        })
+        .catch(() => {
+          if (mounted.current && request === generation.current)
+            setApplicationUnavailable(true);
+        });
+    },
+    [adapter, resource],
+  );
   const load = useCallback(async () => {
     const request = ++generation.current;
     setBusy(true);
@@ -257,25 +280,7 @@ export function ResourceEditor({
       setError(null);
       setResult(null);
       setReloadRequired(false);
-      void (
-        adapter.applicationDetail?.(resource, next.revision) ??
-        adapter.applicationState()
-      )
-        .then((results) => {
-          if (mounted.current && request === generation.current) {
-            const matching = results.find(
-              (r) =>
-                sameResource(r.resource, resource) &&
-                r.revision === next.revision,
-            );
-            setResult(matching ?? null);
-            if (!matching) setApplicationUnavailable(true);
-          }
-        })
-        .catch(() => {
-          if (mounted.current && request === generation.current)
-            setApplicationUnavailable(true);
-        });
+      readApplication(next.revision, request);
     } catch (e) {
       if (mounted.current && request === generation.current) {
         setError(message(e));
@@ -283,7 +288,7 @@ export function ResourceEditor({
     } finally {
       if (mounted.current && request === generation.current) setBusy(false);
     }
-  }, [adapter, resource]);
+  }, [adapter, resource, readApplication]);
   useLayoutEffect(() => {
     mounted.current = true;
     setSnapshot(null);
@@ -303,6 +308,7 @@ export function ResourceEditor({
   const save = async () => {
     if (
       !snapshot ||
+      latestRuntime.current.snapshot?.revision !== snapshot.revision ||
       !draft ||
       busy ||
       reloadRequired ||
@@ -480,7 +486,6 @@ export function ResourceEditor({
       value: { ...snapshot.document.value, xai },
     };
     const request = ++generation.current;
-    let rejected = false;
     setBusy(true);
     try {
       const commit = await adapter.update({
@@ -488,8 +493,11 @@ export function ResourceEditor({
         expected_revision: snapshot.revision,
         document,
       });
-      rejected =
-        commit.status === "rejected" && sameResource(commit.resource, resource);
+      if (
+        commit.status === "rejected" &&
+        sameResource(commit.resource, resource)
+      )
+        throw new ProviderSaveUnchanged("Provider settings were not changed");
       if (
         commit.status !== "committed" ||
         !commit.revision ||
@@ -528,30 +536,17 @@ export function ResourceEditor({
       )
         throw error;
       const current = await adapter.read(resource).catch(() => null);
-      if (request === generation.current && mounted.current) {
-        if (
-          current?.document.kind === "runtime_settings" &&
-          sameValue(
-            { ...snapshot.document.value, xai: current.document.value.xai },
-            current.document.value,
-          )
-        ) {
-          const confirmed = current.document.value.xai;
-          setSnapshot(current);
-          setDraft((d) =>
-            d?.kind === "runtime_settings"
-              ? { ...d, value: { ...d.value, xai: confirmed } }
-              : d,
-          );
-          if (
-            rejected &&
-            current.revision === snapshot.revision &&
-            sameValue(confirmed, snapshot.document.value.xai)
-          )
-            throw new ProviderSaveUnchanged(
-              "Provider settings were not changed",
-            );
-        } else setReloadRequired(true);
+      if (
+        request === generation.current &&
+        mounted.current &&
+        latestAdapter.current === adapter &&
+        current &&
+        sameResource(current.resource, resource) &&
+        current.document.kind === "runtime_settings"
+      ) {
+        // Publish the observed revision and drafts together, including after a stale write.
+        setBusy(false);
+        adoptProviderRuntime(snapshot, current);
       }
       throw error;
     } finally {
@@ -573,10 +568,28 @@ export function ResourceEditor({
       observed.document.kind !== "runtime_settings"
     )
       throw new Error("Runtime settings unavailable");
+    return adoptProviderRuntime(before.snapshot, observed);
+  }
+  function adoptProviderRuntime(
+    previous: SettingsRead,
+    observed: SettingsRead,
+  ) {
+    if (
+      previous.document.kind !== "runtime_settings" ||
+      observed.document.kind !== "runtime_settings"
+    )
+      throw new Error("Runtime settings unavailable");
+    if (previous.revision !== observed.revision) {
+      // A late application query and its Retry action belong to the superseded revision.
+      const request = ++generation.current;
+      setResult(null);
+      setApplicationUnavailable(false);
+      readApplication(observed.revision, request);
+    }
     const local = latestDraft.current;
     if (local?.kind !== "runtime_settings")
       throw new Error("Runtime draft unavailable");
-    const base = before.snapshot.document.value;
+    const base = previous.document.value;
     const saved = observed.document.value;
     let conflict = false;
     const onConflict = () => {
@@ -595,6 +608,7 @@ export function ResourceEditor({
       buttonDraft(saved.ptt.bindings),
       onConflict,
     );
+    latestRuntime.current = { snapshot: observed, busy: false };
     setSnapshot(observed);
     setDraft({ kind: "runtime_settings", value: merged });
     setRawVolumes(volumes);
@@ -616,6 +630,8 @@ export function ResourceEditor({
       <div hidden={!providerVisible}>
         {snapshot?.document.kind === "runtime_settings" && (
           <ProviderControls
+            key={hasTemporaryActions(adapter) ? adapter.sessionId : "local"}
+            sessionId={hasTemporaryActions(adapter) ? adapter.sessionId : null}
             reloadRequired={reloadRequired}
             revision={snapshot.revision}
             readRuntime={readProviderRuntime}
