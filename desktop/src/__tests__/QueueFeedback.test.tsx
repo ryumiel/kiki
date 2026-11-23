@@ -21,6 +21,7 @@ describe("queue admission feedback", () => {
 
   it("accepts the queued event and ends pending feedback without claiming completion", () => {
     const shared = {
+      session_id: "session",
       trace_id: "queue",
       intent_id: "COMMS.ATC_REQUEST_TAXI_TO_RUNWAY",
     };

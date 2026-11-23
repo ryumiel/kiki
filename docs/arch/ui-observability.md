@@ -251,17 +251,18 @@ and [vr-system.md](vr-system.md).
 
 ## Correlation Model
 
-PTT-driven interactions use a shared correlation chain across recognition, execution, and
-feedback:
+Voice HUD guidance follows retained voice-event order. A later final retires the active
+ambiguity prompt, and guidance from an earlier session remains in history with its session
+context. Action Feedback derives its display from retained Core events so reopening the view
+does not change observation times. It attributes a recognition only when both records have
+matching nonempty session and trace IDs and matching supplied intent IDs. Records without
+that identity remain separate Core evidence, including recovered history and orphan terminal
+events. A provider acknowledgement or transcript does not establish an action result.
 
-- a recognition session starts with a Vosk `session_id`
-- the local execution path maps that session to `trace_id` for tool request/response and overlay
-  correlation
-- desktop views use `session_id` and `trace_id` to join Voice HUD, Action Feedback, Session
-  Timeline, and overlay-related outcomes
-
-Externally submitted tool requests can continue to supply their own `trace_id` values; they do not
-need to share the Vosk session identifier.
+The feed shows source observation times at whole-second precision. An interval is labeled
+approximate and shown only between ordered, correlated observations in different seconds;
+missing, conflicting, or same-second observations do not establish a duration. Trace IDs
+remain available in the details.
 
 ## Canonical Contracts
 
