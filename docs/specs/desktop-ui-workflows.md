@@ -42,7 +42,11 @@ validation, persistence and application remain authoritative in
 - **Actions and context:** Microphone test, sample playback and binding capture
   use their existing admission, candidate review and cleanup owners. They do not
   save configuration implicitly. This client, selected Integration, global and
-  aircraft contexts are identified separately.
+  aircraft contexts are identified separately. Audio tests identify the selected
+  Integration as the device owner and retain distinguishing selection labels in
+  feedback. Saved device names are not assumed to identify a test device.
+  Refreshing sample choices announces that both selections must be made again;
+  it does not play audio. Unsupported tests are explained before their controls.
 
 ## Acceptance and verification
 

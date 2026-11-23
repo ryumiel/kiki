@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import profile from "../../../../contracts/integration-admin-profile.json";
 import type { LeaseStatus } from "../../contracts/LeaseStatus";
+import type { SettingsChoice } from "../../contracts/SettingsChoice";
 import type { SettingsChoices } from "../../contracts/SettingsChoices";
 import type { SettingsHostAdapter } from "../../core/settingsHost";
 import { useSettingsNavigation } from "./SettingsNavigation";
@@ -10,6 +11,8 @@ type Attempt = {
   request: string;
   output: string;
   sample: string;
+  outputLabel: string;
+  sampleLabel: string;
   lease: string | null;
   status: LeaseStatus | null;
   cancelling: boolean;
@@ -17,6 +20,12 @@ type Attempt = {
   mismatch: boolean;
   message: string | null;
 };
+
+function outputLabel(entries: SettingsChoice[], entry: SettingsChoice) {
+  const duplicate =
+    entries.filter((other) => other.label === entry.label).length > 1;
+  return `${entry.label}${duplicate ? ` (${entries.indexOf(entry) + 1})` : ""}${entry.is_default ? " · Default" : ""}`;
+}
 
 function errorCode(error: unknown) {
   return typeof error === "object" && error !== null && "code" in error
@@ -41,11 +50,18 @@ function describe(attempt: Attempt) {
 export function SamplePlayback({ adapter }: { adapter: SettingsHostAdapter }) {
   const [revision, setRevision] = useState(0);
   return (
-    <PlaybackControls
-      key={`${adapter.sessionId}-${revision}`}
-      adapter={adapter}
-      onRefresh={() => setRevision((value) => value + 1)}
-    />
+    <>
+      <p role="status">
+        {revision > 0
+          ? `Choices refreshed (${revision}). Choose an output and a sample again.`
+          : ""}
+      </p>
+      <PlaybackControls
+        key={`${adapter.sessionId}-${revision}`}
+        adapter={adapter}
+        onRefresh={() => setRevision((value) => value + 1)}
+      />
+    </>
   );
 }
 
@@ -213,6 +229,8 @@ function PlaybackControls({
       request: crypto.randomUUID(),
       output,
       sample,
+      outputLabel: outputLabel(catalog.outputs.entries, availableOutput),
+      sampleLabel: availableSample.label,
       lease: null,
       status: null,
       cancelling: false,
@@ -268,6 +286,8 @@ function PlaybackControls({
       ) {
         current.current = null;
         setActive(false);
+        setOutput("");
+        setSample("");
         setNotice(
           `Sample request rejected (${code}). Refresh choices before retrying.`,
         );
@@ -307,26 +327,29 @@ function PlaybackControls({
   return (
     <section aria-label="Sample playback">
       <h4>Sample playback</h4>
+      <p>
+        Plays the selected sample on the selected Integration output. Saved
+        devices are selected separately.
+      </p>
+      {catalog && !supported && (
+        <p>Sample playback is unavailable on this Integration.</p>
+      )}
       <label>
         Sample output
         <select
           aria-label="Sample output"
           value={output}
-          disabled={active || loading}
+          disabled={active || loading || !supported}
           onChange={(event) => setOutput(event.target.value)}
         >
           <option value="">Choose Integration output</option>
-          {catalog?.outputs.entries.map((entry, index) => (
+          {catalog?.outputs.entries.map((entry) => (
             <option
               key={entry.id}
               value={entry.id}
               disabled={entry.availability !== "available"}
             >
-              {entry.label}
-              {catalog.outputs.entries.filter(
-                (other) => other.label === entry.label,
-              ).length > 1 && ` (${index + 1})`}
-              {entry.is_default && " · Default"}
+              {outputLabel(catalog.outputs.entries, entry)}
               {entry.availability !== "available" && ` · ${entry.availability}`}
             </option>
           ))}
@@ -337,7 +360,7 @@ function PlaybackControls({
         <select
           aria-label="Voice sample"
           value={sample}
-          disabled={active || loading}
+          disabled={active || loading || !supported}
           onChange={(event) => setSample(event.target.value)}
         >
           <option value="">Choose bundled sample</option>
@@ -379,9 +402,6 @@ function PlaybackControls({
         Refresh sample choices
       </button>
       {loading && <p role="status">Reading sample choices…</p>}
-      {catalog && !supported && (
-        <p>Sample playback is unavailable on this Integration.</p>
-      )}
       {quarantined && (
         <p role="alert">Temporary resource cleanup is unconfirmed.</p>
       )}
@@ -389,9 +409,12 @@ function PlaybackControls({
       {attempt && (
         <>
           <p role="status">
-            {describe(attempt)}
-            {attempt.status?.cleanup === "confirmed" && " Cleanup confirmed."}
-            {attempt.status?.cleanup === "pending" && " Cleanup pending."}
+            {attempt.outputLabel} · {attempt.sampleLabel}:{" "}
+            <span>
+              {describe(attempt)}
+              {attempt.status?.cleanup === "confirmed" && " Cleanup confirmed."}
+              {attempt.status?.cleanup === "pending" && " Cleanup pending."}
+            </span>
           </p>
           {attempt.status?.cleanup === "unconfirmed" && (
             <p role="status">Sample cleanup is unconfirmed.</p>

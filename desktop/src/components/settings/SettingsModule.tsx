@@ -439,9 +439,14 @@ export function ResourceEditor({
           hasTemporaryActions(adapter) ? (
             <MicrophoneTest key={adapter.sessionId} adapter={adapter} />
           ) : (
-            <button type="button" disabled>
-              Capture test
-            </button>
+            <>
+              <p>
+                Isolated microphone testing is unavailable on this Integration.
+              </p>
+              <button type="button" disabled>
+                Capture test
+              </button>
+            </>
           )
         }
         sampleAction={
@@ -451,9 +456,12 @@ export function ResourceEditor({
               adapter={adapter}
             />
           ) : (
-            <button type="button" disabled>
-              Play sample
-            </button>
+            <>
+              <p>Sample playback is unavailable on this Integration.</p>
+              <button type="button" disabled>
+                Play sample
+              </button>
+            </>
           )
         }
         inputChoices={deviceChoices.input}

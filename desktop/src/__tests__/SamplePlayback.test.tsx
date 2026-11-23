@@ -128,6 +128,54 @@ describe("shared settings sample playback", () => {
     expect(screen.getByLabelText("Voice sample")).toHaveProperty("value", "");
     expect(f.adapter.acquireTemporary).not.toHaveBeenCalled();
     expect(f.adapter.readTemporary).not.toHaveBeenCalled();
+    expect(screen.getByRole("status", { name: "" }).textContent).toContain(
+      "Choose an output and a sample again.",
+    );
+    expect(screen.getByRole("button", { name: "Play sample" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+  });
+
+  it("clears a stale output selection after inventory replacement", async () => {
+    const f = fixture();
+    vi.mocked(f.adapter.acquireTemporary).mockRejectedValueOnce({
+      code: "stale_revision",
+    });
+    render(<SamplePlayback adapter={f.adapter} />);
+    await select();
+    fireEvent.click(screen.getByRole("button", { name: "Play sample" }));
+    await screen.findByText(/rejected \(stale_revision\)/);
+    expect(screen.getByLabelText("Sample output")).toHaveProperty("value", "");
+    expect(screen.getByLabelText("Voice sample")).toHaveProperty("value", "");
+    expect(screen.getByRole("button", { name: "Play sample" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+  });
+
+  it("explains unsupported playback before disabled controls", async () => {
+    const f = fixture();
+    const original = vi
+      .mocked(f.adapter.settingsChoices)
+      .getMockImplementation();
+    if (!original) throw new Error("Missing fixture implementation");
+    vi.mocked(f.adapter.settingsChoices).mockImplementation(
+      async (...args) => ({
+        ...(await original(...args)),
+        supported_kinds: [],
+      }),
+    );
+    render(<SamplePlayback adapter={f.adapter} />);
+    const explanation = await screen.findByText(
+      /Sample playback is unavailable/,
+    );
+    const selector = screen.getByLabelText("Sample output");
+    expect(
+      explanation.compareDocumentPosition(selector) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(selector).toHaveProperty("disabled", true);
   });
 
   it("observes choices without effects and submits the exact explicit selections", async () => {
@@ -157,6 +205,7 @@ describe("shared settings sample playback", () => {
       expect.any(String),
     );
     expect(screen.getByText("Starting sample…")).toBeTruthy();
+    expect(screen.getByText(/Speakers \(2\).*Sal/)).toBeTruthy();
     expect(screen.queryByText("Playing sample…")).toBeNull();
     f.setStatus();
     await screen.findByText("Playing sample…");
