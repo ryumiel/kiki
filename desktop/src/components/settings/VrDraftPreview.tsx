@@ -318,7 +318,7 @@ export function VrDraftPreview({
           void preview();
         }}
       >
-        {headset ? "Show demo in headset" : "VR preview"}
+        {headset ? "Show demo in headset" : "Open desktop preview"}
       </button>
       {active && (
         <button
@@ -344,7 +344,8 @@ export function VrDraftPreview({
       )}
       {supported && !headset && (
         <p>
-          Opens an unsaved draft on Integration. The standalone window shows
+          Opens the current unsaved draft in a temporary window on Integration.
+          Cancel the preview or close the window to remove it. The window shows
           sample widgets and layout. It does not show flight timing, stacking
           limits, suppression, earcons, border color, or accessibility settings.
         </p>

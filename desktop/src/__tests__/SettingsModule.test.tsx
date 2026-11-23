@@ -703,7 +703,9 @@ describe("shared settings hosts", () => {
   ])("previews an unsaved immutable draft and waits for renderer feedback in %s", async (Host) => {
     const f = previewFixture();
     render(<Host adapter={f.adapter} />);
-    const preview = await screen.findByRole("button", { name: "VR preview" });
+    const preview = await screen.findByRole("button", {
+      name: "Open desktop preview",
+    });
     await waitFor(() =>
       expect((preview as HTMLButtonElement).disabled).toBe(false),
     );
@@ -871,7 +873,9 @@ describe("shared settings hosts", () => {
       code: "unavailable",
     });
     render(<FrontendSettingsHost adapter={f.adapter} />);
-    const preview = await screen.findByRole("button", { name: "VR preview" });
+    const preview = await screen.findByRole("button", {
+      name: "Open desktop preview",
+    });
     await waitFor(() =>
       expect((preview as HTMLButtonElement).disabled).toBe(false),
     );
@@ -896,7 +900,9 @@ describe("shared settings hosts", () => {
       }))
       .mockRejectedValueOnce({ code: "invalid_request" });
     render(<IntegrationSettingsHost adapter={f.adapter} />);
-    const preview = await screen.findByRole("button", { name: "VR preview" });
+    const preview = await screen.findByRole("button", {
+      name: "Open desktop preview",
+    });
     await waitFor(() =>
       expect((preview as HTMLButtonElement).disabled).toBe(false),
     );
@@ -969,7 +975,9 @@ describe("shared settings hosts", () => {
   it("retains pending cancellation through a failed draft reload", async () => {
     const f = previewFixture();
     render(<FrontendSettingsHost adapter={f.adapter} />);
-    const preview = await screen.findByRole("button", { name: "VR preview" });
+    const preview = await screen.findByRole("button", {
+      name: "Open desktop preview",
+    });
     await waitFor(() =>
       expect((preview as HTMLButtonElement).disabled).toBe(false),
     );

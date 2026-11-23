@@ -465,9 +465,9 @@ stopped. Ordinary launch refuses absent or invalid identity. Start the debug Vit
 assets separately with `npm --prefix desktop run dev`, then run
 `target\debug\kiki-integration.exe` and `target\debug\kiki-frontend.exe` in
 separate terminals. Select the local Integration in Frontend Settings.
-Closing Integration hides its window; use tray **Quit** or the native
-**Integration → Quit Integration** menu to stop it. The menu also offers Show
-and Hide. If the notification area is unavailable, Integration opens its window
+Closing Integration hides its window. The notification-area menu and the native
+Integration menu both offer **Show Integration window** and **Hide Integration
+window** for the running instance. Select **Quit Integration** to stop it. If the notification area is unavailable, Integration opens its window
 with the menu available. Launch `kiki-integration.exe` again to show the existing
 window after X or Hide; this does not start another runtime. Minimize/restore
 keeps the same window and runtime. Closing

@@ -229,8 +229,8 @@ administration and flight resources. Show activates that window without restarti
 runtime or acquiring media. Frontend exit releases its own native operation and
 temporary leases but leaves Integration and externally owned Rio running.
 
-On Windows, Integration has Show, Hide and explicit Quit in its native window
-menu independently of its tray icon. If tray creation fails, the same window
+On Windows, the native Integration menu and the notification-area menu both offer
+**Show Integration window**, **Hide Integration window** and **Quit Integration**. If tray creation fails, the same window
 opens with that menu available. Launching Integration again shows the existing
 window, including after X or Hide when the tray is unavailable. Minimize/restore
 remains distinct from hide/reopen and does not restart runtime.
@@ -314,8 +314,8 @@ reloads current settings and never repeats an interrupted edit or device action.
 Conflicting flight media returns busy. Temporary actions cannot suspend flight,
 start normal flight capture, synthesize flight PTT, or stop native Rio sessions.
 Cleanup releases only the lease's resources and never reverts applied VR settings.
-Both Windows Settings hosts can explicitly preview the current VR draft in a
-standalone window on Integration. Each lease captures one immutable draft.
+In both Windows Settings hosts, **Open desktop preview** shows the current unsaved
+VR draft in a standalone window on Integration. Each lease captures one immutable draft.
 Requesting a new preview retires the previous preview from the same admission
 before opening it. A different admission cannot cancel or replace that preview.
 The window uses sample content independent of flight. It opens without applying,
