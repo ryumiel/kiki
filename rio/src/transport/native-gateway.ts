@@ -361,7 +361,7 @@ export class NativeGateway {
     a.socket = socket;
     a.hello = false;
     a.lastRequest = 0;
-    a.lastReceived = Date.now();
+    a.lastReceived = performance.now();
     a.ready = false;
     a.startPending = false;
     a.startRequest = null;
@@ -379,7 +379,7 @@ export class NativeGateway {
     );
     a.heartbeat = setInterval(() => {
       if (a.revoked) return;
-      if (Date.now() - a.lastReceived >= 5_000) {
+      if (performance.now() - a.lastReceived >= 5_000) {
         this.revoke(a);
         return;
       }
@@ -488,7 +488,7 @@ export class NativeGateway {
       this.revoke(a);
       return;
     }
-    a.lastReceived = Date.now();
+    a.lastReceived = performance.now();
     if (message.type === "heartbeat") return;
     if ("request_id" in message) {
       if (message.request_id <= a.lastRequest) {

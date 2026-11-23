@@ -1,8 +1,10 @@
+import { EventEmitter, on, once } from "node:events";
 import { chmodSync, mkdtempSync, rmSync } from "node:fs";
 import * as net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { NativeClientMessage } from "../contracts/generated-types";
 import { DeterministicProvider } from "../conversation/deterministic";
 import { ConversationSession } from "../conversation/session";
 import { NativeGateway } from "./native-gateway";
@@ -12,8 +14,24 @@ describe.each(["unix", "tcp"] as const)("%s gateway", (transport) => {
   const itMac = it.skipIf(
     transport === "unix" && process.platform !== "darwin",
   );
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: [
+        "Date",
+        "performance",
+        "setTimeout",
+        "clearTimeout",
+        "setInterval",
+        "clearInterval",
+      ],
+    });
+  });
   afterEach(async () => {
-    for (const close of cleanup.splice(0)) await close();
+    try {
+      for (const close of cleanup.splice(0)) await close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
   function connection(gateway: NativeGateway): net.NetConnectOpts {
     const address = gateway.address;
@@ -31,6 +49,8 @@ describe.each(["unix", "tcp"] as const)("%s gateway", (transport) => {
     );
     chmodSync(root, 0o700);
     const provider = new DeterministicProvider(true);
+    const changes = new EventEmitter();
+    const changed = () => changes.emit("change");
     let gateway!: NativeGateway;
     const session = new ConversationSession(
       { sendToolRequest: vi.fn() },
@@ -39,8 +59,10 @@ describe.each(["unix", "tcp"] as const)("%s gateway", (transport) => {
         nativeAudio: (...args) => gateway.nativeAudio(...args),
         nativeOutputDone: (...args) => gateway.nativeOutputDone(...args),
         nativeOutputAborted: (...args) => gateway.nativeOutputAborted(...args),
-        nativeOperationEnded: (...args) =>
-          gateway.nativeOperationEnded(...args),
+        nativeOperationEnded: (...args) => {
+          gateway.nativeOperationEnded(...args);
+          changed();
+        },
       },
       10_000,
       mode,
@@ -65,6 +87,8 @@ describe.each(["unix", "tcp"] as const)("%s gateway", (transport) => {
       const socket = net.connect({ ...connection(gateway), allowHalfOpen });
       const messages: any[] = [];
       let partial = "";
+      socket.on("close", changed);
+      socket.on("end", changed);
       socket.on("data", (bytes) => {
         partial += bytes.toString();
         while (partial.includes("\n")) {
@@ -72,6 +96,7 @@ describe.each(["unix", "tcp"] as const)("%s gateway", (transport) => {
           messages.push(JSON.parse(partial.slice(0, index)));
           partial = partial.slice(index + 1);
         }
+        changed();
       });
       cleanup.push(async () => {
         socket.destroy();
@@ -79,13 +104,32 @@ describe.each(["unix", "tcp"] as const)("%s gateway", (transport) => {
       const send = (value: unknown) =>
         socket.write(`${JSON.stringify(value)}\n`);
       const until = async (predicate: () => boolean) => {
-        for (let i = 0; i < 100; i++) {
-          if (predicate()) return;
-          await new Promise((resolve) => setTimeout(resolve, 5));
-        }
-        throw new Error(`no matching reply: ${JSON.stringify(messages)}`);
+        while (!predicate()) await once(changes, "change");
       };
-      return { socket, messages, send, until };
+      async function request(
+        value: Extract<NativeClientMessage, { request_id: number }>,
+      ) {
+        send(value);
+        for await (const _chunk of on(socket, "data", { close: ["close"] })) {
+          const reply = messages.find(
+            (message) => message.request_id === value.request_id,
+          );
+          if (reply) return reply;
+        }
+        throw new Error(`Peer closed before reply ${value.request_id}`);
+      }
+      async function heartbeat() {
+        const attachment = gateway["attachment"];
+        if (!attachment) throw new Error("Expected an admitted peer");
+        const received = on(attachment.socket, "data", { close: ["close"] });
+        send({ type: "heartbeat" });
+        // The earlier requests were acknowledged, so the next complete input line is our heartbeat.
+        for await (const [bytes] of received) {
+          if (bytes.includes(10)) return;
+        }
+        throw new Error("Peer closed before receiving heartbeat");
+      }
+      return { socket, messages, send, request, heartbeat, until };
     }
     return { gateway, provider, session, ...peer(), reconnect: peer };
   }
@@ -188,6 +232,15 @@ describe.each(["unix", "tcp"] as const)("%s gateway", (transport) => {
         );
         const freshPcm = Buffer.alloc(960, 3);
         if (staleCommand === "ptt_release") {
+          const append = f.provider.appendNativeInput.bind(f.provider);
+          const appended = new Promise<void>((resolve) => {
+            vi.spyOn(f.provider, "appendNativeInput").mockImplementationOnce(
+              (audio) => {
+                append(audio);
+                resolve();
+              },
+            );
+          });
           fresh.send({
             type: "input_audio",
             operation_id: operation,
@@ -195,7 +248,7 @@ describe.each(["unix", "tcp"] as const)("%s gateway", (transport) => {
             start_sample: 0,
             pcm_base64: freshPcm.toString("base64"),
           });
-          await fresh.until(() => f.provider.nativeInput.length === 1);
+          await appended;
           expect(f.provider.nativeInput).toEqual([freshPcm]);
         }
         fresh.send(
@@ -911,35 +964,29 @@ describe.each(["unix", "tcp"] as const)("%s gateway", (transport) => {
     "delivers a Start reply when provider setup completes near its ten-second budget",
     async () => {
       const f = await fixture();
+      let finishSetup!: () => void;
+      const setup = new Promise<void>((resolve) => {
+        finishSetup = resolve;
+      });
       const originalConnect = f.provider.connect.bind(f.provider);
       vi.spyOn(f.provider, "connect").mockImplementation(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 9_500));
+        await setup;
         await originalConnect();
       });
-      f.send({ type: "hello", request_id: 1, version: 2 });
-      f.send({ type: "media_ready", request_id: 2, ready: true });
-      const heartbeat = setInterval(() => f.send({ type: "heartbeat" }), 500);
-      try {
-        f.send({ type: "start", request_id: 3 });
-        await new Promise<void>((resolve, reject) => {
-          const deadline = setTimeout(
-            () => reject(new Error("Start reply missed transit budget")),
-            11_000,
-          );
-          const poll = setInterval(() => {
-            if (f.messages.some((m) => m.request_id === 3)) {
-              clearInterval(poll);
-              clearTimeout(deadline);
-              resolve();
-            }
-          }, 10);
-        });
-        expect(f.messages.find((m) => m.request_id === 3).result).toBe("ok");
-      } finally {
-        clearInterval(heartbeat);
+      await f.request({ type: "hello", request_id: 1, version: 2 });
+      await f.request({ type: "media_ready", request_id: 2, ready: true });
+      f.send({ type: "start", request_id: 3 });
+      await f.until(() => f.messages.some((m) => m.provider === "connecting"));
+      for (let i = 0; i < 2; i++) {
+        await vi.advanceTimersByTimeAsync(4_000);
+        await f.heartbeat();
       }
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(f.messages.some((m) => m.request_id === 3)).toBe(false);
+      finishSetup();
+      await f.until(() => f.messages.some((m) => m.request_id === 3));
+      expect(f.messages.find((m) => m.request_id === 3).result).toBe("ok");
     },
-    12_000,
   );
 
   itMac(
@@ -998,6 +1045,8 @@ describe.each(["unix", "tcp"] as const)("%s gateway", (transport) => {
         interrupted_output_id: 1,
         played_samples: 240,
       });
+      await f.until(() => f.messages.some((m) => m.type === "output_abort"));
+      await vi.advanceTimersByTimeAsync(10);
       await f.until(() => f.messages.some((m) => m.request_id === 6));
       expect(reconcile).toHaveBeenCalledWith("item", 0, 240);
       expect(
@@ -1215,110 +1264,66 @@ describe.each(["unix", "tcp"] as const)("%s gateway", (transport) => {
     "expires an owning attachment after five seconds without valid client messages",
     async () => {
       const f = await fixture();
-      f.send({ type: "hello", request_id: 1, version: 2 });
-      await f.until(() => f.messages.some((m) => m.type === "status"));
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(
-          () => reject(new Error("attachment did not expire")),
-          6_000,
-        );
-        f.socket.once("close", () => {
-          clearTimeout(timer);
-          resolve();
-        });
-      });
+      await f.request({ type: "hello", request_id: 1, version: 2 });
+      const closed = once(f.socket, "close");
+      vi.advanceTimersByTime(4_999);
+      expect(f.gateway["attachment"]?.socket.destroyed).toBe(false);
+      vi.advanceTimersByTime(1);
+      await closed;
     },
-    7_000,
   );
 
   itMac(
     "pre-hello heartbeats cannot extend the five-second hello deadline",
     async () => {
       const f = await fixture();
-      const closed = new Promise<void>((resolve) =>
-        f.socket.once("close", resolve),
-      );
+      const closed = once(f.socket, "close");
       f.send({ type: "heartbeat" });
-      await Promise.race([
-        closed,
-        new Promise<never>((_, reject) =>
-          setTimeout(
-            () =>
-              reject(
-                new Error("pre-hello heartbeat kept the attachment alive"),
-              ),
-            300,
-          ),
-        ),
-      ]);
+      await closed;
     },
   );
 
-  itMac(
-    "post-hello heartbeat refreshes attachment liveness",
-    async () => {
-      const f = await fixture();
-      f.send({ type: "hello", request_id: 1, version: 2 });
-      await f.until(() => f.messages.some((m) => m.request_id === 1));
-      const now = Date.now();
-      const clock = vi.spyOn(Date, "now").mockReturnValue(now + 5_100);
-      try {
-        f.send({ type: "heartbeat" });
-        await new Promise((resolve) => setTimeout(resolve, 1_100));
-        expect(f.socket.destroyed).toBe(false);
-        expect(f.messages.some((m) => m.type === "heartbeat")).toBe(true);
-      } finally {
-        clock.mockRestore();
-      }
-    },
-    2_000,
-  );
+  itMac("post-hello heartbeat refreshes attachment liveness", async () => {
+    const f = await fixture();
+    await f.request({ type: "hello", request_id: 1, version: 2 });
+    vi.advanceTimersByTime(4_000);
+    await f.heartbeat();
+    vi.advanceTimersByTime(4_000);
+    expect(
+      await f.request({ type: "media_ready", request_id: 2, ready: true }),
+    ).toMatchObject({ result: "ok" });
+  });
 
-  itMac(
-    "bounds operation identities retained for late outcomes",
-    async () => {
-      const f = await fixture();
-      f.send({ type: "hello", request_id: 1, version: 2 });
-      f.send({ type: "media_ready", request_id: 2, ready: true });
-      await f.until(() => f.messages.some((m) => m.request_id === 2));
-      for (let index = 0; index < 128; index++) {
-        const startRequest = 3 + index * 2;
-        const endRequest = startRequest + 1;
-        f.send({ type: "start", request_id: startRequest });
-        await f.until(() =>
-          f.messages.some((m) => m.request_id === startRequest),
-        );
-        const start = f.messages.find((m) => m.request_id === startRequest);
-        expect(start.result).toBe("ok");
-        f.send({
-          type: "end",
-          request_id: endRequest,
-          operation_id: start.operation_id,
-        });
-        await f.until(() =>
-          f.messages.some((m) => m.request_id === endRequest),
-        );
-      }
-      f.send({ type: "start", request_id: 259 });
-      await f.until(() => f.messages.some((m) => m.request_id === 259));
-      expect(f.messages.find((m) => m.request_id === 259)).toMatchObject({
-        result: "capacity",
-        operation_id: null,
-        reason: "outcome_history_capacity",
+  itMac("bounds operation identities retained for late outcomes", async () => {
+    const f = await fixture();
+    await f.request({ type: "hello", request_id: 1, version: 2 });
+    await f.request({ type: "media_ready", request_id: 2, ready: true });
+    for (let index = 0; index < 128; index++) {
+      const startRequest = 3 + index * 2;
+      const start = await f.request({
+        type: "start",
+        request_id: startRequest,
       });
-      expect(f.session.nativeOperationId()).toBeNull();
-      const now = Date.now();
-      const clock = vi.spyOn(Date, "now").mockReturnValue(now + 60_001);
-      try {
-        f.send({ type: "start", request_id: 260 });
-        await f.until(() => f.messages.some((m) => m.request_id === 260));
-        expect(f.messages.find((m) => m.request_id === 260).result).toBe("ok");
-      } finally {
-        clock.mockRestore();
-      }
-    },
-    15_000,
-  );
+      expect(start.result).toBe("ok");
+      await f.request({
+        type: "end",
+        request_id: startRequest + 1,
+        operation_id: start.operation_id,
+      });
+    }
+    expect(await f.request({ type: "start", request_id: 259 })).toMatchObject({
+      result: "capacity",
+      operation_id: null,
+      reason: "outcome_history_capacity",
+    });
+    expect(f.session.nativeOperationId()).toBeNull();
+    vi.setSystemTime(Date.now() + 60_001);
+    // Run the heartbeat before the next request can refresh the peer's idle timestamp.
+    vi.advanceTimersByTime(1_000);
+    expect(await f.request({ type: "start", request_id: 260 })).toMatchObject({
+      result: "ok",
+    });
+  });
 
   itMac(
     "bounds repeated End requests while the first cleanup is pending",
@@ -1527,22 +1532,7 @@ describe.each(["unix", "tcp"] as const)("%s gateway", (transport) => {
         version: 2,
         mode: "dcs",
       });
-      const shutdown = f.gateway.close();
-      try {
-        await Promise.race([
-          shutdown,
-          new Promise<never>((_, reject) =>
-            setTimeout(
-              () =>
-                reject(new Error("gateway shutdown retained rejected peer")),
-              300,
-            ),
-          ),
-        ]);
-      } finally {
-        f.socket.destroy();
-        await shutdown;
-      }
+      await f.gateway.close();
     },
   );
 
@@ -1584,6 +1574,13 @@ describe.each(["unix", "tcp"] as const)("%s gateway", (transport) => {
       const extras = Array.from({ length: 12 }, () =>
         net.connect(connection(f.gateway)),
       );
+      const overflowClosed = new Promise<void>((resolve) => {
+        let closed = 0;
+        for (const peer of extras)
+          peer.once("close", () => {
+            if (++closed === 8) resolve();
+          });
+      });
       for (const peer of extras) {
         peer.on("error", () => {});
         cleanup.push(async () => {
@@ -1596,28 +1593,14 @@ describe.each(["unix", "tcp"] as const)("%s gateway", (transport) => {
             new Promise<void>((resolve) => peer.once("connect", resolve)),
         ),
       );
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await overflowClosed;
       expect(
         extras.filter((peer) => peer.destroyed).length,
       ).toBeGreaterThanOrEqual(8);
       f.send({ type: "media_ready", request_id: 2, ready: true });
       await f.until(() => f.messages.some((m) => m.request_id === 2));
       expect(f.messages.find((m) => m.request_id === 2).result).toBe("ok");
-      const shutdown = f.gateway.close();
-      try {
-        await Promise.race([
-          shutdown,
-          new Promise<never>((_, reject) =>
-            setTimeout(
-              () => reject(new Error("gateway retained pending busy clients")),
-              300,
-            ),
-          ),
-        ]);
-      } finally {
-        for (const peer of extras) peer.destroy();
-        await shutdown;
-      }
+      await f.gateway.close();
     },
   );
 
