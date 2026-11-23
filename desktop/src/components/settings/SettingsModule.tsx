@@ -124,6 +124,13 @@ export function ResourceEditor({
   const navigation = useSettingsNavigation();
   const section = navigation?.section;
   const ProviderControls = navigation?.ProviderControls;
+  const providerVisible =
+    resource.resource === "runtime_settings" && section === "AI provider";
+  const [providerVisited, setProviderVisited] = useState(false);
+  useEffect(() => {
+    if (providerVisible) setProviderVisited(true);
+  }, [providerVisible]);
+
   const [snapshot, setSnapshot] = useState<SettingsRead | null>(null);
   const [draft, setDraft] = useState<ConfigurationDocument | null>(null);
   const latestDraft = useRef(draft);
@@ -487,28 +494,28 @@ export function ResourceEditor({
       if (request === generation.current && mounted.current) setBusy(false);
     }
   }
-  if (
-    resource.resource === "runtime_settings" &&
-    section === "AI provider" &&
-    ProviderControls
-  ) {
-    return snapshot?.document.kind === "runtime_settings" && !reloadRequired ? (
-      <ProviderControls
-        xai={snapshot.document.value.xai}
-        saveXai={saveProviderFields}
-        credential={<LegacyCredential adapter={adapter} provider />}
-      />
-    ) : (
-      <div role="status">
-        Runtime preferences unavailable. Reloading replaces the shared draft.
-        <button type="button" disabled={busy} onClick={() => void load()}>
-          Reload runtime settings
-        </button>
+  const providerPanel = ProviderControls &&
+    (providerVisible || providerVisited) && (
+      <div hidden={!providerVisible}>
+        {snapshot?.document.kind === "runtime_settings" && !reloadRequired ? (
+          <ProviderControls
+            xai={snapshot.document.value.xai}
+            saveXai={saveProviderFields}
+            credential={<LegacyCredential adapter={adapter} provider />}
+          />
+        ) : (
+          <div role="status">
+            Runtime preferences unavailable. Reloading replaces the shared
+            draft.
+            <button type="button" disabled={busy} onClick={() => void load()}>
+              Reload runtime settings
+            </button>
+          </div>
+        )}
       </div>
     );
-  }
-  if (resource.resource === "runtime_settings")
-    return (
+  if (resource.resource === "runtime_settings") {
+    const runtimePanel = (
       <RuntimeSettingsView
         title={title}
         available={snapshot !== null}
@@ -616,6 +623,13 @@ export function ResourceEditor({
         }
       />
     );
+    return (
+      <>
+        {providerPanel}
+        {!providerVisible && runtimePanel}
+      </>
+    );
+  }
   const value = draft?.value as Json | undefined;
   return (
     <section

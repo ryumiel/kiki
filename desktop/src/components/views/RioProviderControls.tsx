@@ -89,9 +89,10 @@ export function RioProviderControls({
   }, []);
   const selector = useRef<HTMLSelectElement>(null);
   const available = saved !== null;
+  const visible = useSettingsNavigation()?.section === "AI provider";
   useEffect(() => {
-    if (available) selector.current?.focus();
-  }, [available]);
+    if (available && visible) selector.current?.focus();
+  }, [available, visible]);
   const status = useConnectivityStore((s) =>
     s.processStatus.find((p) => p.name === "Rio"),
   );

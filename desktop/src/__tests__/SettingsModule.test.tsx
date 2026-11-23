@@ -1926,6 +1926,59 @@ describe("Integration AI provider settings", () => {
     expect(f.adapter.update).not.toHaveBeenCalled();
   });
 
+  it("retains pending provider drafts across Settings sections without writes", async () => {
+    const f = host();
+    const view = render(f.section("AI provider"));
+    fireEvent.change(await screen.findByLabelText("Grok voice"), {
+      target: { value: "Eve" },
+    });
+    fireEvent.change(screen.getByLabelText("AI provider"), {
+      target: { value: "openai" },
+    });
+    fireEvent.change(screen.getByLabelText("OpenAI auth file path"), {
+      target: { value: "C:/fixtures/auth.json" },
+    });
+    view.rerender(f.section("Audio"));
+    view.rerender(f.section("AI provider"));
+    expect(await screen.findByLabelText("AI provider")).toHaveValue("openai");
+    expect(screen.getByLabelText("OpenAI auth file path")).toHaveValue(
+      "C:/fixtures/auth.json",
+    );
+    fireEvent.change(screen.getByLabelText("AI provider"), {
+      target: { value: "grok" },
+    });
+    expect(screen.getByLabelText("Grok voice")).toHaveValue("Eve");
+    expect(f.adapter.update).not.toHaveBeenCalled();
+    expect(f.apply).not.toHaveBeenCalled();
+  });
+
+  it("finishes an admitted provider Apply after switching Settings sections", async () => {
+    const f = host();
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const update = vi.mocked(f.adapter.update);
+    const persist = update.getMockImplementation()!;
+    update.mockImplementationOnce(async (request) => {
+      await pending;
+      return persist(request);
+    });
+    const view = render(f.section("AI provider"));
+    fireEvent.change(await screen.findByLabelText("Grok voice"), {
+      target: { value: "Ara" },
+    });
+    fireEvent.click(screen.getByText("Apply provider settings"));
+    expect(update).toHaveBeenCalledTimes(1);
+    view.rerender(f.section("Runtime"));
+    await act(async () => release());
+    expect(f.current().xai.voice).toBe("Ara");
+    expect(f.apply).toHaveBeenCalledExactlyOnceWith(
+      { provider: "grok", openai_auth_path: f.defaultPath },
+      true,
+    );
+  });
+
   it("reconciles a lost Grok save reply without replaying Apply or showing the previous launch as ready", async () => {
     const f = host();
     useConnectivityStore.setState({
