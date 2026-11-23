@@ -113,6 +113,36 @@ describe("voice and action evidence", () => {
     expect(replay.container.textContent).toBe(live);
   });
 
+  it("keeps a recent completion visible when its dispatch is beyond the display limit", () => {
+    const dispatches = Array.from({ length: 51 }, (_, i) =>
+      action("tool_dispatched", "one", `trace-${i}`),
+    );
+    const completion = action("tool_completed", "one", "trace-0");
+    useSessionStore.setState({ actionOutcomeEvents: dispatches });
+    const live = render(<ActionFeedbackView />);
+    expect(screen.queryByText("trace: trace-0")).toBeNull();
+    act(() =>
+      useSessionStore.setState({
+        actionOutcomeEvents: [...dispatches, completion],
+      }),
+    );
+    expect(screen.getByText("Completed")).toBeDefined();
+    expect(screen.getByText("trace: trace-0")).toBeDefined();
+    const rendered = live.container.textContent;
+    live.unmount();
+    const reopened = render(<ActionFeedbackView />);
+    expect(reopened.container.textContent).toBe(rendered);
+    reopened.unmount();
+    useSessionStore.setState({ actionOutcomeEvents: [] });
+    const replay = render(<ActionFeedbackView />);
+    act(() =>
+      useSessionStore.setState({
+        actionOutcomeEvents: [...dispatches, completion],
+      }),
+    );
+    expect(replay.container.textContent).toBe(rendered);
+  });
+
   it("separates sessions, missing identities, conflicts, and orphan terminal events", () => {
     const blocked: ActionOutcomeEvent = {
       kind: "tool_blocked",

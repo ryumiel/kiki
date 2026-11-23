@@ -68,7 +68,8 @@ export const ActionFeedbackView: React.FC = () => {
         sameIdentity(entry.event, event),
       );
       if (index >= 0) {
-        entries[index] = { ...entries[index], event };
+        const [previous] = entries.splice(index, 1);
+        entries.push({ ...previous, event });
       } else {
         entries.push({ event, first: event });
       }
