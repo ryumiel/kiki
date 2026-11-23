@@ -369,7 +369,7 @@ describe("DashboardView Rio service requests", () => {
     expect(useSessionStore.getState().messages).toHaveLength(1);
   });
 
-  it("keeps the current acknowledgement when an earlier Dashboard request settles late", async () => {
+  it("keeps a pending request guarded when the pilot returns to Dashboard", async () => {
     const start = deferredRequest();
     const stop = deferredRequest();
     vi.mocked(processApi.startRio).mockReturnValueOnce(start.promise);
@@ -379,9 +379,21 @@ describe("DashboardView Rio service requests", () => {
     previous.unmount();
 
     renderDashboard();
-    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
-    await act(async () => stop.resolve());
+    const startButton = screen.getByRole("button", { name: "Start" });
+    const stopButton = screen.getByRole("button", { name: "Stop" });
+    expect(screen.getByText("Rio start request pending…")).toBeVisible();
+    expect(startButton).toBeDisabled();
+    expect(stopButton).toBeDisabled();
+    fireEvent.click(startButton);
+    fireEvent.click(stopButton);
+    expect(processApi.startRio).toHaveBeenCalledTimes(1);
+    expect(processApi.stopRio).not.toHaveBeenCalled();
+
     await act(async () => start.reject("start timed out"));
+    expect(screen.getByRole("alert")).toHaveTextContent("Rio start failed");
+    fireEvent.click(stopButton);
+    expect(screen.getByText("Rio stop request pending…")).toBeVisible();
+    await act(async () => stop.resolve());
     expect(screen.getByText("Rio stop request accepted.")).toBeVisible();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(useSessionStore.getState().messages).toEqual([

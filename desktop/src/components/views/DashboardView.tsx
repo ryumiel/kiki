@@ -1,5 +1,5 @@
 import type React from "react";
-import { useRef, useState } from "react";
+import { create } from "zustand";
 import { normalizeCommandError } from "../../core/invoke";
 import * as processApi from "../../core/processApi";
 import { getNextMsgId } from "../../lib/transcript-dedup";
@@ -16,48 +16,50 @@ type RioRequest = { operation: RioOperation } & (
   | { status: "failed"; reason: string }
 );
 
+// Dashboard unmounts during tab navigation. Keep its request feedback across visits.
+const useRioRequest = create<{ request: RioRequest | null }>(() => ({
+  request: null,
+}));
+
+async function requestRio(operation: RioOperation) {
+  if (useRioRequest.getState().request?.status === "pending") return;
+
+  const request: RioRequest = { operation, status: "pending" };
+  useRioRequest.setState({ request });
+
+  let result: RioRequest;
+  try {
+    const run =
+      operation === "start" ? processApi.startRio : processApi.stopRio;
+    await run();
+    result = { operation, status: "accepted" };
+  } catch (error) {
+    const reason = normalizeCommandError(error).message || "Unknown error";
+    result = { operation, status: "failed", reason };
+    useSessionStore.getState().addMessage({
+      id: getNextMsgId(),
+      timestamp: Date.now(),
+      speaker: "System",
+      text: `Rio ${operation} failed: ${reason}`,
+      isFinal: true,
+    });
+  }
+
+  useRioRequest.setState((current) =>
+    current.request === request ? { request: result } : current,
+  );
+}
+
 export const DashboardView: React.FC = () => {
   const coreState = useWorldStore((s) => s.coreState);
   const coreConnected = useConnectionStore((s) => s.coreConnected);
   const connectivity = useConnectivityStore((s) => s.connectivity);
   const processStatus = useConnectivityStore((s) => s.processStatus);
   const flightContext = useFlightStore((s) => s.flightContext);
-  const addMessage = useSessionStore((s) => s.addMessage);
-  const [rioRequest, setRioRequest] = useState<RioRequest | null>(null);
-  const pendingRioRequest = useRef<RioRequest | null>(null);
+  const rioRequest = useRioRequest((s) => s.request);
   const rioProcess = processStatus.find((process) => process.name === "Rio");
   const rioServiceState = rioProcess?.state ?? "Unknown";
   const rioRequestPending = rioRequest?.status === "pending";
-
-  async function requestRio(operation: RioOperation) {
-    if (pendingRioRequest.current) return;
-
-    const request: RioRequest = { operation, status: "pending" };
-    pendingRioRequest.current = request;
-    setRioRequest(request);
-
-    let result: RioRequest;
-    try {
-      const run =
-        operation === "start" ? processApi.startRio : processApi.stopRio;
-      await run();
-      result = { operation, status: "accepted" };
-    } catch (error) {
-      const reason = normalizeCommandError(error).message || "Unknown error";
-      result = { operation, status: "failed", reason };
-      addMessage({
-        id: getNextMsgId(),
-        timestamp: Date.now(),
-        speaker: "System",
-        text: `Rio ${operation} failed: ${reason}`,
-        isFinal: true,
-      });
-    } finally {
-      pendingRioRequest.current = null;
-    }
-
-    setRioRequest((current) => (current === request ? result : current));
-  }
 
   const dcsConnected = connectivity?.dcs_bios?.connected ?? false;
   const vaicomConnected = connectivity?.vaicom_state?.connected ?? false;
