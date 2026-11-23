@@ -78,6 +78,18 @@ describe("voice and action evidence", () => {
     expect(screen.getByText("wingman: unmatched")).toBeDefined();
   });
 
+  it("retains distinct recognition finals observed in the same second", () => {
+    const first = final("one", "a");
+    const second = {
+      ...final("one", "b"),
+      raw_transcript: "second phrase",
+    } as VoiceSessionEvent;
+    useSessionStore.setState({ voiceSessionEvents: [first, second] });
+    render(<VoiceHudView />);
+    expect(screen.getByText("same phrase")).toBeDefined();
+    expect(screen.getAllByText("second phrase")).toHaveLength(2);
+  });
+
   it("processes same-second updates consistently when live, reopened and replayed", () => {
     const dispatch = action("tool_dispatched", "one");
     const complete = action("tool_completed", "one");

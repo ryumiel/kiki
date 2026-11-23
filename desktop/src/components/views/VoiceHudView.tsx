@@ -271,10 +271,7 @@ export const VoiceHudView: React.FC = () => {
               .reverse()
               .slice(0, 20)
               .map((evt) => (
-                <div
-                  key={`${evt.session_id}-${evt.observed_at}`}
-                  className="voice-hud-history-item"
-                >
+                <div key={eventKey(evt)} className="voice-hud-history-item">
                   <span className="voice-hud-history-text">
                     {evt.raw_transcript}
                   </span>
