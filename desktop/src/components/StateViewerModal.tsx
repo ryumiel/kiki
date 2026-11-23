@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import "./StateViewerModal.css";
 import { buildSections } from "../lib/state-viewer-utils";
 
@@ -20,6 +20,9 @@ export function StateViewerModal({
   const [expandedSections, setExpandedSections] = useState<
     Record<string, boolean>
   >({});
+  const modalRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
 
   useEffect(() => {
     if (isOpen && data) {
@@ -34,14 +37,47 @@ export function StateViewerModal({
 
   useEffect(() => {
     if (!isOpen) return;
+    const opener =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    const modal = modalRef.current;
+    modal?.focus();
     const handler = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        onClose();
+        e.preventDefault();
+        closeRef.current();
+      } else if (e.key === "Tab" && modal) {
+        const buttons = Array.from(
+          modal.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
+        );
+        if (buttons.length === 0) {
+          e.preventDefault();
+          modal.focus();
+        } else if (
+          e.shiftKey &&
+          (document.activeElement === buttons[0] ||
+            document.activeElement === modal ||
+            !modal.contains(document.activeElement))
+        ) {
+          e.preventDefault();
+          buttons[buttons.length - 1].focus();
+        } else if (
+          !e.shiftKey &&
+          (document.activeElement === buttons[buttons.length - 1] ||
+            !modal.contains(document.activeElement))
+        ) {
+          e.preventDefault();
+          buttons[0].focus();
+        }
       }
     };
     window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [isOpen, onClose]);
+    return () => {
+      window.removeEventListener("keydown", handler);
+      opener?.focus();
+    };
+  }, [isOpen]);
 
   const toggleSection = (key: string) => {
     setExpandedSections((prev) => ({
@@ -58,7 +94,8 @@ export function StateViewerModal({
     <div className="state-viewer-backdrop">
       <button
         type="button"
-        aria-label="Close state viewer"
+        aria-hidden="true"
+        tabIndex={-1}
         onClick={onClose}
         style={{
           position: "absolute",
@@ -69,12 +106,21 @@ export function StateViewerModal({
           cursor: "default",
         }}
       />
-      <div className="state-viewer-modal" tabIndex={-1} style={{ zIndex: 1 }}>
+      <div
+        ref={modalRef}
+        className="state-viewer-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="state-viewer-title"
+        tabIndex={-1}
+        style={{ zIndex: 1 }}
+      >
         <div className="state-viewer-header">
-          <h2>Core State Inspector</h2>
+          <h2 id="state-viewer-title">Core State Inspector</h2>
           <button
             type="button"
             className="state-viewer-close-btn"
+            aria-label="Close state viewer"
             onClick={onClose}
           >
             ×
@@ -86,10 +132,11 @@ export function StateViewerModal({
               <button
                 type="button"
                 className="state-section-header"
+                aria-expanded={!!expandedSections[section.key]}
                 onClick={() => toggleSection(section.key)}
               >
                 <span className="state-section-title">{section.title}</span>
-                <span className="state-section-chevron">
+                <span className="state-section-chevron" aria-hidden="true">
                   {expandedSections[section.key] ? "▼" : "▶"}
                 </span>
               </button>

@@ -417,6 +417,9 @@ cross-session cache, and retains session/revision fencing.
 - Settings surfaces cover **Audio & PTT**, **VR Overlay**, and general configuration.
 - Monitor and debugging surfaces include **Voice HUD**, **Radio Panel**, **Action Feedback**,
   **Session Timeline**, **Callability**, and **Intent Testing**.
+- **Telemetry** distinguishes a disconnected Core from one awaiting its first
+  state. Once state arrives, it offers JSON copying and a keyboard-accessible
+  state inspector that captures the requested snapshot.
 - Frontend state is partitioned by ownership under `desktop/src/stores/`:
   - `useConnectionStore` owns Core lifecycle, heartbeat/reconnect handling, staged hydration, and retry state.
   - `useConnectivityStore` owns source connectivity and process status.
