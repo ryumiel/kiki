@@ -470,22 +470,16 @@ export function ClientView({
             <p>iOS manages the microphone and playback route on this device.</p>
           ) : !client ? (
             <p>Waiting for this client’s audio devices.</p>
-          ) : (
-            <>
-              {!client.available_inputs.length && (
-                <p>
-                  Connect or enable a microphone on this client to select an
-                  input.
-                </p>
-              )}
-              {!client.available_outputs.length && (
-                <p>
-                  Connect or enable a playback device on this client to select
-                  an output.
-                </p>
-              )}
-            </>
-          )}
+          ) : !restartRequired &&
+            !client.operation_active &&
+            (!client.available_inputs.length ||
+              !client.available_outputs.length) ? (
+            <p>
+              Use Connect / Recover on the conversation screen to refresh this
+              client’s device list. If a device is still missing, check that it
+              is connected and enabled on this client.
+            </p>
+          ) : null}
           {restartRequired ? (
             <p>Restart Kiki to change audio devices.</p>
           ) : client?.operation_active ? (

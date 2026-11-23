@@ -650,6 +650,53 @@ describe("deployment composition", () => {
     ]);
   });
 
+  it("explains how to discover local audio devices on first Mac Frontend launch", async () => {
+    const initial = {
+      ...client,
+      recovery: "Select Connect / Recover to prepare native conversation",
+    };
+    invoke.mockImplementation(async (command: string) => {
+      switch (command) {
+        case "get_bootstrap":
+          return { ...bootstrap, config_path: "/test/config/frontend.json" };
+        case "get_frontend_selection":
+          return { last_view: "native" };
+        case "read_native_state":
+          return initial;
+        case "get_settings_presentation_visibility":
+          return { visible: true, revision: 0 };
+        case "open_frontend_settings":
+          return "fixture-session";
+        case "open_settings_session":
+          throw new Error("Select a target before editing its settings");
+        case "retire_settings_view":
+          return;
+        default:
+          throw new Error(`unexpected command: ${command}`);
+      }
+    });
+    render(<App />);
+    await screen.findByText(initial.recovery);
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    expect(
+      screen.getByRole("combobox", { name: "Input device" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("combobox", { name: "Output device" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByText(
+        /Use Connect \/ Recover on the conversation screen to refresh/,
+      ),
+    ).toHaveTextContent(
+      "If a device is still missing, check that it is connected and enabled on this client.",
+    );
+    expect(invoke).not.toHaveBeenCalledWith(
+      "client_connect",
+      expect.anything(),
+    );
+  });
+
   it.each([
     ["general", false, false, "not applicable"],
     ["training", false, false, "not applicable"],
@@ -682,12 +729,6 @@ describe("deployment composition", () => {
     expect(screen.getByLabelText("Rio Host")).toHaveAccessibleDescription(
       "Enter the address of the host running Rio.",
     );
-    expect(
-      screen.getByText(/Connect or enable a microphone on this client/),
-    ).toBeVisible();
-    expect(
-      screen.getByText(/Connect or enable a playback device on this client/),
-    ).toBeVisible();
     expect(
       screen.getByText(
         mode === "training"
