@@ -840,7 +840,7 @@ test("all qualification workflows authorize main on Linux and pin the worker bef
     );
     assert.match(
       job,
-      /\.qualification-controller\/scripts\/platform-qualification\.mjs receipt/,
+      /qualification-controller\/scripts\/platform-qualification\.mjs" receipt/,
     );
   }
 });

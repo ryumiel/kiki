@@ -99,6 +99,16 @@ jobs:
           lfs: true
           submodules: recursive
           persist-credentials: false
+      - name: Check out dispatch-owned evidence controller
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          path: .qualification-controller
+          sparse-checkout: scripts
+          persist-credentials: false
+      - name: Preserve the controller outside the candidate workspace
+        shell: bash
+        run: mv .qualification-controller "$RUNNER_TEMP/qualification-controller"
       - name: Verify the worker checkout before running the workload
         shell: bash
         env:
@@ -146,16 +156,9 @@ jobs:
         if: ${{ inputs.mode == 'release-candidate' }}
         shell: pwsh
         run: node scripts/release-qualification.mjs windows "$env:RUNNER_TEMP/windows-qualification/release"
-      - name: Check out dispatch-owned evidence controller
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          ref: ${{ github.sha }}
-          path: .qualification-controller
-          sparse-checkout: scripts
-          persist-credentials: false
       - name: Validate and bind platform proof
         shell: pwsh
-        run: node .qualification-controller/scripts/platform-qualification.mjs receipt windows "$env:RUNNER_TEMP/windows-qualification"
+        run: node "$env:RUNNER_TEMP/qualification-controller/scripts/platform-qualification.mjs" receipt windows "$env:RUNNER_TEMP/windows-qualification"
       - name: Publish candidate proof
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
