@@ -4,7 +4,7 @@ import {
   type SpawnOptions,
   spawn,
 } from "node:child_process";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import {
   mkdir,
   mkdtemp,
@@ -17,6 +17,7 @@ import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -1350,12 +1351,43 @@ it.runIf(process.platform === "win32")(
 it.runIf(process.platform === "win32")(
   "rejects real live listeners outside the captured root without stopping either owner",
   async () => {
-    const otherRoot = await startSleepingProcess();
-    const fixture = await startOwnedListenerFixture();
+    const otherRoot = spawn(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        // Win32_Process.CreationDate truncates the kernel timestamp to microseconds.
+        `$start = [Diagnostics.Process]::GetCurrentProcess().StartTime.ToUniversalTime()
+[Console]::WriteLine($start.AddTicks(-($start.Ticks % 10)).ToString('o'))
+Start-Sleep -Seconds 60`,
+      ],
+      { stdio: ["ignore", "pipe", "inherit"], windowsHide: true },
+    );
+    await once(otherRoot, "spawn");
+    const children: ChildProcess[] = [otherRoot];
     try {
+      const fixture = await startOwnedListenerFixture();
+      children.push(fixture.child);
       if (otherRoot.pid === undefined)
         throw new Error("Missing owned sleeping fixture PID");
-      const creationDate = getCreationDate(otherRoot.pid);
+      const lines = createInterface({ input: otherRoot.stdout });
+      let creationDate: string | undefined;
+      try {
+        for await (const line of lines) {
+          creationDate = line;
+          break;
+        }
+      } finally {
+        lines.close();
+      }
+      if (
+        !creationDate ||
+        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z$/.test(creationDate)
+      )
+        throw new Error(
+          "Missing Windows creation timestamp from the fixture root",
+        );
       const launch = fakeLaunch({ pid: otherRoot.pid });
       launch.rootProcessIdentity = { pid: otherRoot.pid, creationDate };
       launch.ownedProcesses.set(
@@ -1372,11 +1404,11 @@ it.runIf(process.platform === "win32")(
         requireAvailablePort(fixture.endpoints.cdpPort),
       ).rejects.toThrow("unoccupied endpoint");
     } finally {
-      for (const child of [fixture.child, otherRoot])
-        if (child.exitCode === null) {
-          child.kill();
-          await waitForExit(child);
-        }
+      await Promise.all(
+        children.map(async (child) => {
+          if (child.exitCode === null && child.kill()) await waitForExit(child);
+        }),
+      );
     }
   },
 );
