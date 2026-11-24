@@ -3093,6 +3093,99 @@ describe("Integration AI provider settings", () => {
   });
 
   it.each([
+    false,
+    true,
+  ])("rechecks provider-only Grok recovery after a voice change: %s", async (changed) => {
+    const f = host("openai");
+    useConnectivityStore.setState({
+      processStatus: [
+        { name: "Rio", state: "Stopped", pid: null, uptime_seconds: null },
+      ],
+    });
+    const persist = f.apply.getMockImplementation()!;
+    f.apply.mockImplementationOnce(async (prefs, hint) => {
+      await persist(prefs, hint);
+      throw new Error("fixture lost provider reply");
+    });
+    const start = vi.spyOn(processApi, "startRio");
+    const restart = vi.spyOn(processApi, "restartRio");
+    const view = render(f.section("AI provider"));
+    fireEvent.change(await screen.findByLabelText("AI provider"), {
+      target: { value: "grok" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Apply provider settings" }),
+    );
+    await screen.findByRole("button", { name: "Start Rio" });
+    view.unmount();
+    if (changed) {
+      const value = structuredClone(f.current());
+      value.xai.voice = "Ara";
+      await f.adapter.update({
+        resource: { resource: "runtime_settings" },
+        expected_revision: "1",
+        document: { kind: "runtime_settings", value },
+      });
+    }
+    render(f.section("AI provider"));
+    await screen.findByText("Saved provider · Grok (xAI)");
+    if (changed)
+      expect(screen.queryByRole("button", { name: "Start Rio" })).toBeNull();
+    else
+      expect(screen.getByRole("button", { name: "Start Rio" })).toBeEnabled();
+    expect(f.apply).toHaveBeenCalledTimes(1);
+    expect(f.adapter.update).toHaveBeenCalledTimes(changed ? 1 : 0);
+    expect(start).not.toHaveBeenCalled();
+    expect(restart).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "provider",
+    "reverted path",
+    "divergent path",
+  ] as const)("rereads independent edits after a %s draft", async (scenario) => {
+    const f = host("openai");
+    const view = render(f.section("AI provider"));
+    const provider = await screen.findByLabelText("AI provider");
+    if (scenario === "provider") {
+      fireEvent.change(provider, { target: { value: "grok" } });
+      fireEvent.change(provider, { target: { value: "openai" } });
+    } else {
+      const path = screen.getByLabelText("OpenAI auth file path");
+      fireEvent.change(path, { target: { value: "D:/fixture/draft.json" } });
+      if (scenario === "reverted path")
+        fireEvent.change(path, { target: { value: f.defaultPath } });
+    }
+    view.unmount();
+    vi.mocked(processApi.getRioPreferences).mockResolvedValue({
+      provider: scenario === "provider" ? "grok" : "openai",
+      openai_auth_path: "D:/fixture/independent.json",
+    });
+    render(f.section("AI provider"));
+    const select = await screen.findByLabelText("AI provider");
+    if (scenario === "divergent path") {
+      expect(
+        screen.getByRole("button", { name: "Use latest saved preferences" }),
+      ).toBeEnabled();
+      expect(screen.getByLabelText("OpenAI auth file path")).toHaveValue(
+        "D:/fixture/draft.json",
+      );
+    } else {
+      expect(
+        screen.queryByRole("button", {
+          name: "Use latest saved preferences",
+        }),
+      ).toBeNull();
+      if (scenario === "provider") expect(select).toHaveValue("grok");
+      else
+        expect(screen.getByLabelText("OpenAI auth file path")).toHaveValue(
+          "D:/fixture/independent.json",
+        );
+    }
+    expect(f.apply).not.toHaveBeenCalled();
+  });
+
+  it.each([
     "Running",
     "Stopped",
     "exited",

@@ -154,9 +154,13 @@ export function RioProviderControls({
     displayed: status,
   } = useStore(controller);
   const setProviderEdit = (edit?: typeof providerEdit) =>
-    controller.setState({ providerEdit: edit });
+    controller.setState({
+      providerEdit: edit?.value === edit?.before ? undefined : edit,
+    });
   const setPathEdit = (edit?: typeof pathEdit) =>
-    controller.setState({ pathEdit: edit });
+    controller.setState({
+      pathEdit: edit?.value === edit?.before ? undefined : edit,
+    });
   const setEdits = (update: (previous: GrokEdits) => GrokEdits) =>
     controller.setState((s) => ({ edits: update(s.edits) }));
   const provider = providerEdit?.value ?? saved?.provider ?? "grok";
@@ -310,9 +314,14 @@ export function RioProviderControls({
         return;
       }
       setSaved(prefs);
+      const expectedGrok =
+        attempt.preferences.provider === "grok"
+          ? (attempt.grok ?? attempt.baseline?.grok)
+          : null;
       const matchesGrok =
-        !attempt.grok ||
-        grokFields.every((key) => attempt.grok?.[key] === runtime.xai[key]);
+        attempt.baseline && attempt.grok
+          ? grokFields.every((key) => attempt.grok?.[key] === runtime.xai[key])
+          : !expectedGrok || sameEffectiveGrok(runtime.xai, expectedGrok);
       const matchesProvider = prefs.provider === attempt.preferences.provider;
       const reset =
         attempt.preferences.provider === "openai" &&
@@ -323,14 +332,18 @@ export function RioProviderControls({
           prefs.openai_auth_path ===
             controller.getState().acknowledgedDefaultPath);
       const baseline = attempt.baseline;
-      const previous = baseline?.recovery;
-      const previousStillApplies =
+      const previous = attempt.settled
+        ? attempt.settled.recovery
+        : baseline?.recovery;
+      const matchingRecovery =
         previous &&
         samePreferences(prefs, previous.preferences) &&
-        (!previous.grok || sameEffectiveGrok(runtime.xai, previous.grok));
-      const matchingRecovery = previousStillApplies ? previous : null;
+        (!previous.grok || sameEffectiveGrok(runtime.xai, previous.grok))
+          ? previous
+          : null;
       if (attempt.settled) {
-        const { outcome, recovery } = attempt.settled;
+        const { outcome } = attempt.settled;
+        const recovery = matchingRecovery;
         setError(
           outcome === "invalid-path"
             ? absolutePathMessage
@@ -363,7 +376,7 @@ export function RioProviderControls({
           if (!sameEffective || recovery) {
             recovery = {
               preferences: prefs,
-              grok: attempt.grok ?? recovery?.grok ?? null,
+              grok: expectedGrok ?? null,
             };
           }
           setError(
