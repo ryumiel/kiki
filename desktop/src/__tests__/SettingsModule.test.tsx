@@ -1921,15 +1921,53 @@ describe("Integration AI provider settings", () => {
     expect(f.apply).toHaveBeenCalledTimes(1);
   });
 
-  it("preserves a newer recovery when a prior Dashboard Restart completes", async () => {
-    const { f, action, pending, loseApplyReply } = serviceFlow("Running", true);
-    const restart = await screen.findByRole("button", { name: "Restart Rio" });
-    await waitFor(() => expect(restart).toBeEnabled());
-    fireEvent.click(restart);
+  it("acknowledges Dashboard Start after Stop succeeds before its status read returns", async () => {
+    const { f, loseApplyReply } = serviceFlow("Running");
+    await loseApplyReply();
+    fireEvent.click(screen.getByText("Open Rio service controls"));
+    const held = deferred<processApi.ProcessStatus[]>();
+    vi.mocked(processApi.getProcessStatus).mockReturnValueOnce(held.promise);
+    let running = true;
+    vi.spyOn(processApi, "stopRio").mockImplementation(async () => {
+      running = false;
+    });
+    const start = vi
+      .spyOn(processApi, "startRio")
+      .mockImplementation(async () => {
+        if (running) throw new Error("fixture already running");
+        running = true;
+      });
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    await screen.findByText("Rio stop request accepted.");
+    expect(screen.getByText("Rio running · Readiness unknown")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await screen.findByText("Rio start request accepted.");
+    await act(async () => held.resolve([]));
+    fireEvent.click(screen.getByText("Configure AI provider"));
+    await screen.findByText("Saved provider · OpenAI");
+    expect(screen.queryByRole("button", { name: "Restart Rio" })).toBeNull();
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(f.apply).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    "Running",
+    "Stopped",
+  ] as const)("preserves a newer recovery when a prior Dashboard action completes for %s Rio", async (state) => {
+    const { f, action, pending, loseApplyReply } = serviceFlow(state, true);
+    const button = await screen.findByRole("button", {
+      name: state === "Running" ? "Restart Rio" : "Start",
+    });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
     fireEvent.click(screen.getByText("Configure AI provider"));
     await loseApplyReply();
     await act(async () => pending.resolve());
-    expect(screen.getByRole("button", { name: "Restart Rio" })).toBeEnabled();
+    expect(
+      screen.getByRole("button", {
+        name: state === "Running" ? "Restart Rio" : "Start Rio",
+      }),
+    ).toBeEnabled();
     expect(action).toHaveBeenCalledTimes(1);
     expect(f.apply).toHaveBeenCalledTimes(1);
   });
@@ -2711,7 +2749,10 @@ describe("Integration AI provider settings", () => {
     expect(screen.getByLabelText("Grok voice")).toHaveValue("Ara");
   });
 
-  it("saves canonical Grok spelling without replacing the running alias session", async () => {
+  it.each([
+    false,
+    true,
+  ])("saves canonical Grok spelling without replacing Rio (outstanding recovery: %s)", async (recovering) => {
     const f = host();
     const initial = structuredClone(f.current());
     initial.xai.model = "grok-2-realtime";
@@ -2741,7 +2782,24 @@ describe("Integration AI provider settings", () => {
       if (restartIfRunning) replacements++;
       return prefs;
     });
-    render(f.section("AI provider"));
+    const view = render(f.section("AI provider"));
+    if (recovering) {
+      const update = vi.mocked(f.adapter.update);
+      const persist = update.getMockImplementation()!;
+      update.mockImplementationOnce(async (request) => {
+        await persist(request);
+        throw new Error("fixture lost persisted voice reply");
+      });
+      fireEvent.change(await screen.findByLabelText("Grok voice"), {
+        target: { value: "Ara" },
+      });
+      fireEvent.click(
+        screen.getByRole("button", { name: "Apply and restart Rio" }),
+      );
+      await screen.findByRole("button", { name: "Restart Rio" });
+      expect(f.current().xai.voice).toBe("Ara");
+      expect(f.apply).not.toHaveBeenCalled();
+    }
     fireEvent.change(await screen.findByLabelText("Grok model"), {
       target: { value: "grok-voice-3.0" },
     });
@@ -2750,8 +2808,25 @@ describe("Integration AI provider settings", () => {
     );
     await waitFor(() => expect(f.apply).toHaveBeenCalledTimes(1));
     expect(f.current().xai.model).toBe("grok-voice-3.0");
-    expect(f.adapter.update).toHaveBeenCalledTimes(1);
+    expect(f.adapter.update).toHaveBeenCalledTimes(recovering ? 2 : 1);
     expect(replacements).toBe(0);
+    if (recovering) {
+      expect(screen.getByRole("button", { name: "Restart Rio" })).toBeEnabled();
+      view.unmount();
+      render(f.section("AI provider"));
+      const restart = vi.spyOn(processApi, "restartRio").mockResolvedValue();
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Restart Rio" }),
+      );
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("button", { name: "Restart Rio" }),
+        ).toBeNull(),
+      );
+      expect(restart).toHaveBeenCalledTimes(1);
+      expect(f.apply).toHaveBeenCalledTimes(1);
+      return;
+    }
     fireEvent.change(screen.getByLabelText("Grok voice"), {
       target: { value: "Ara" },
     });

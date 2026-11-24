@@ -33,7 +33,7 @@ export async function runRioServiceAction(
   const { operation, displayed } = controller.getState();
   const service =
     operation?.phase === "recovered" &&
-    displayed?.state === (action === "restart" ? "Running" : "Stopped")
+    (action === "start" || displayed?.state === "Running")
       ? { ...operation, phase: "service" as const }
       : null;
   if (service) controller.setState({ operation: service });
@@ -364,9 +364,10 @@ export function RioProviderControls({
         controller.setState({ operation: { ...attempt, phase: "check" } });
         return;
       }
+      const restartIfRunning = changed !== null && grokRestart;
       const current = await processApi.applyRioPreferences(
         attempt.preferences,
-        changed !== null && grokRestart,
+        restartIfRunning,
       );
       if (provider === "openai" && path === null)
         controller.setState({
@@ -377,8 +378,17 @@ export function RioProviderControls({
         return;
       }
       setSaved(current);
+      // The native no-op returns the persisted spelling. Saving an equivalent
+      // setting cannot settle a service recovery from an earlier Apply.
+      const stillNeedsService =
+        currentOperation?.phase === "recovered" &&
+        !restartIfRunning &&
+        current.provider === saved.provider &&
+        current.openai_auth_path === saved.openai_auth_path;
       controller.setState({
-        operation: null,
+        operation: stillNeedsService
+          ? { ...attempt, preferences: current, phase: "recovered" }
+          : null,
         providerEdit: undefined,
         ...(provider === "openai" && { pathEdit: undefined }),
         ...(grokChanged && { edits: {} }),
