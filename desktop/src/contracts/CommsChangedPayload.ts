@@ -21,4 +21,5 @@ export type CommsChangedPayload = {
   player: PlayerInfo;
   radios: CommsRadio[];
   recipients: { [key: string]: RecipientInfo[] | undefined };
+  roster_observed?: boolean;
 };

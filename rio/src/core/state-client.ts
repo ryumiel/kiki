@@ -618,6 +618,9 @@ export class CoreStateClient {
     // (both produced by Rust comms_response_data()). Loose stream-frame schema
     // typing is tracked in docs/tech-debt/stream-comms-schema-loose-typing.md.
     this.state.comms = {
+      ...(comms.roster_observed === undefined
+        ? {}
+        : { roster_observed: comms.roster_observed }),
       mission: comms.mission ?? {},
       player: comms.player ?? {},
       radios: comms.radios ?? [],

@@ -412,7 +412,11 @@ cross-session cache, and retains session/revision fencing.
   preserve the manual expansion state and the open view.
 - Runtime navigation shortcuts apply only while Runtime tools are visible. Comms
   shows disconnected Rio status and a Dashboard Services recovery action before
-  the message log; developer PTT controls follow it in a disclosure.
+  the message log; developer PTT controls follow it in a disclosure. The shared
+  Radio Panel distinguishes unavailable comms or mission data from an empty
+  received roster in Integration and Frontend. `roster_observed` records whether
+  a VAICOM recipient field was present, including an empty map; missing flags
+  from older producers are unknown. Source and mission replacement clear it.
 - **Launch Readiness** and **System Health** identify initial Core hydration.
   When no Core process is reported, they describe Core as embedded without
   asserting a process state; the Dashboard shows the same distinction. An

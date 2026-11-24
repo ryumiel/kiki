@@ -99,6 +99,8 @@ pub struct VaicomSnapshot {
     pub player: PlayerInfo,
     pub radios: Vec<CommsRadio>,
     pub recipients: HashMap<String, HashMap<u64, CommsRecipient>>,
+    /// At least one VAICOM recipient field was present in this snapshot.
+    pub roster_observed: bool,
     pub presets: Option<Vec<ChannelPreset>>,
     pub aircraft_id: Option<String>,
 }

@@ -11,7 +11,7 @@ use crate::vaicom::chunks::{
 };
 use crate::vaicom::jester::JesterState;
 use crate::vaicom::protocol::StateChunk;
-use crate::vaicom::MissionLifecycleEvent;
+use crate::vaicom::{MissionLifecycleEvent, VaicomStateUpdate};
 use log::{debug, info, warn};
 
 /// Timeout in seconds after which VAICOM state is considered stale.
@@ -147,25 +147,12 @@ pub fn detect_new_mission(prev: Option<&MissionIdentity>, current: &VaicomState)
 
 pub struct VaicomStateListener {
     port: u16,
-    sender: Sender<VaicomState>,
-    lifecycle_sender: Option<Sender<MissionLifecycleEvent>>,
+    sender: Sender<VaicomStateUpdate>,
 }
 
 impl VaicomStateListener {
-    pub fn new(port: u16, sender: Sender<VaicomState>) -> Self {
-        Self {
-            port,
-            sender,
-            lifecycle_sender: None,
-        }
-    }
-
-    pub fn with_lifecycle_sender(
-        mut self,
-        lifecycle_sender: Sender<MissionLifecycleEvent>,
-    ) -> Self {
-        self.lifecycle_sender = Some(lifecycle_sender);
-        self
+    pub fn new(port: u16, sender: Sender<VaicomStateUpdate>) -> Self {
+        Self { port, sender }
     }
 
     pub async fn run(&self) -> Result<(), DcsError> {
@@ -198,16 +185,13 @@ impl VaicomStateListener {
 
             let data = &buffer[..len];
 
-            if let Some(lifecycle_tx) = &self.lifecycle_sender {
-                if let Ok(text) = std::str::from_utf8(data) {
-                    if let Some(event) = parse_beacon(text) {
-                        debug!("Beacon detected: {:?}", event);
-                        if let Err(e) = lifecycle_tx.send(event).await {
-                            warn!("Failed to send lifecycle event: {}", e);
-                        }
-                        continue;
-                    }
+            if let Some(event) = std::str::from_utf8(data).ok().and_then(parse_beacon) {
+                debug!("Beacon detected: {:?}", event);
+                state_buffer = StateBuffer::new();
+                if let Err(e) = self.sender.send(VaicomStateUpdate::Lifecycle(event)).await {
+                    warn!("Failed to send lifecycle event: {}", e);
                 }
+                continue;
             }
 
             if let Ok(Some(chunk)) = super::parse_legacy_packet::<StateChunk>(data) {
@@ -220,7 +204,11 @@ impl VaicomStateListener {
                         info!("All 11 chunks received — state assembled");
                     }
                     let state = state_buffer.extract_state();
-                    if let Err(e) = self.sender.send(state).await {
+                    if let Err(e) = self
+                        .sender
+                        .send(VaicomStateUpdate::Snapshot(Box::new(state)))
+                        .await
+                    {
                         warn!("Failed to send VAICOM state: {}", e);
                     }
                 }
