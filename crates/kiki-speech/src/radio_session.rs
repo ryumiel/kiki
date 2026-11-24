@@ -72,7 +72,6 @@ pub fn build_radio_session_start_config(
     );
     if let Some(alias) = &flight_alias {
         parser_recipient_tokens.push(alias.token.clone());
-        grammar_recipient_prefixes.push(alias.token.clone());
     }
 
     let mut known_recipients = parser_recipient_tokens;
@@ -96,10 +95,8 @@ pub fn build_radio_session_start_config(
         &classes_to_resolve,
         &grammar_recipient_prefixes,
         &grammar_sender_prefixes,
-        |token, class| match flight_alias.as_ref().filter(|alias| alias.token == token) {
-            Some(alias) => alias.includes(class),
-            None => resolve_prefix_class(token, &prefix_class_map, resolver) == Some(class),
-        },
+        |token, class| resolve_prefix_class(token, &prefix_class_map, resolver) == Some(class),
+        flight_alias.as_ref(),
         grammar_manager,
         recipient_count,
     );
@@ -148,6 +145,7 @@ fn build_class_grammar_phrases(
     grammar_recipient_prefixes: &[String],
     grammar_sender_prefixes: &[String],
     accepts_prefix: impl Fn(&str, RecipientClass) -> bool,
+    flight_alias: Option<&FlightAlias>,
     grammar_manager: &GrammarManager,
     recipient_count: usize,
 ) -> Vec<String> {
@@ -157,11 +155,19 @@ fn build_class_grammar_phrases(
         let class_phrases = parse_message_phrases(grammar_manager.get_grammar_json(*class));
 
         // Partition prefixes: only those whose base word resolves to this class.
-        let class_prefixes: Vec<String> = grammar_recipient_prefixes
+        let mut class_prefixes: Vec<String> = grammar_recipient_prefixes
             .iter()
             .filter(|token| accepts_prefix(token, *class))
             .cloned()
             .collect();
+
+        // Extend only the Flight grammar. Other classes retain the prefixes
+        // selected from contacts and injected roles before alias expansion.
+        if *class == RecipientClass::Flight {
+            if let Some(alias) = flight_alias {
+                class_prefixes.push(alias.token.clone());
+            }
+        }
 
         let policy = AddressingPolicy::default_for(*class);
         let templates = policy.resolve_templates(recipient_count);
@@ -534,6 +540,50 @@ mod tests {
                     other => panic!("unexpected result for {text}: {other:?}"),
                 }
             }
+        }
+    }
+
+    #[test]
+    fn different_awacs_callsign_preserves_grammar_and_direct_transcript_behavior() {
+        use crate::universal_resolver::{UniversalResolveResult, UniversalResolver};
+
+        let catalog = Arc::new(IntentCatalog::load_default().unwrap());
+        let gm = GrammarManager::new(catalog.clone());
+        let resolver = UniversalResolver::new(test_resolver(), catalog);
+        let mut context = parked_f14_atc_context();
+        context.recipient = Some("Magic21".into());
+        context.recipient_category = Some("AWACS".into());
+        context.recipients_on_frequency = vec![
+            ("Magic21".into(), "AWACS".into()),
+            ("Dodge12".into(), "Flight".into()),
+        ];
+        let text = "overlord request picture";
+        let mut baseline = None;
+        for player in ["Colt11", "Overlord11"] {
+            context.player_callsign = Some(player.into());
+            let config = build_radio_session_start_config(
+                &context,
+                &gm,
+                &resolver.recipient_resolver().all_tokens(),
+                resolver.recipient_resolver(),
+            )
+            .unwrap();
+            let listed = |text| config.grammar_phrases.iter().any(|p| p == text);
+            assert!(listed("magic request picture"));
+            assert!(!listed(text));
+            assert_eq!(listed("overlord radio check"), player == "Overlord11");
+            let direct = resolver.resolve(
+                text,
+                config.fallback_class,
+                Some(config.parser_config),
+                &gm,
+                true,
+            );
+            assert!(
+                matches!(&direct, UniversalResolveResult::Resolved { intent_id, resolved_class: RecipientClass::AWACS, command }
+                if intent_id == "COMMS.AWACS_PICTURE" && command.audience.is_none())
+            );
+            assert_eq!(baseline.get_or_insert_with(|| direct.clone()), &direct);
         }
     }
 

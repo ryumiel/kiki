@@ -50,10 +50,6 @@ impl FlightAlias {
             established,
         })
     }
-
-    pub(super) fn includes(&self, class: RecipientClass) -> bool {
-        class == RecipientClass::Flight || self.established.contains(&class)
-    }
 }
 
 /// Build a base_token → RecipientClass map from the on-frequency recipients.
