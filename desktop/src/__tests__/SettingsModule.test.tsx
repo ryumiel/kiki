@@ -1915,147 +1915,11 @@ describe("Integration AI provider settings", () => {
       new Error("fixture denied"),
     );
     fireEvent.click(screen.getByText("Apply provider settings"));
-    await screen.findByText(/Apply did not complete/);
+    await screen.findByText(/Current settings reloaded|Apply was rejected/);
     fireEvent.change(select, { target: { value: "openai" } });
     expect(screen.getByLabelText("OpenAI auth file path")).toHaveValue(
       "C:/fixture/draft.json",
     );
-  });
-
-  it("preserves readiness after a definite rejection", async () => {
-    const f = host();
-    useConnectivityStore.setState({
-      processStatus: [
-        {
-          name: "Rio",
-          state: "Running",
-          pid: 1,
-          uptime_seconds: 1,
-          rio_voice: {
-            launch: "fixture-reject",
-            provider: "grok",
-            state: "ready",
-          },
-        },
-      ],
-    });
-    render(f.section("AI provider"));
-    fireEvent.change(await screen.findByLabelText("Grok voice"), {
-      target: { value: "Ara" },
-    });
-    vi.mocked(f.adapter.update).mockResolvedValueOnce({
-      resource: { resource: "runtime_settings" },
-      status: "rejected",
-      revision: "1",
-      application: "not_applicable",
-      error: { code: "invalid_request" },
-      fields: [],
-    });
-    fireEvent.click(screen.getByText("Apply and restart Rio"));
-    await screen.findByText(/Apply did not complete/);
-    expect(f.apply).not.toHaveBeenCalled();
-    expect(f.current().xai.voice).not.toBe("Ara");
-    expect(screen.queryByText("Grok (xAI) · Ready for PTT")).toBeVisible();
-  });
-
-  it.each([
-    false,
-    true,
-  ])("restores a definitely unchanged launch after a failed read only if its revision still matches (intervening change: %s)", async (changed) => {
-    const f = host();
-    useConnectivityStore.setState({
-      processStatus: [
-        {
-          name: "Rio",
-          state: "Running",
-          pid: 12,
-          uptime_seconds: 3,
-          rio_voice: {
-            launch: "reject-refresh-" + changed,
-            provider: "grok",
-            state: "ready",
-          },
-        },
-      ],
-    });
-    render(f.section("AI provider"));
-    fireEvent.change(await screen.findByLabelText("Grok voice"), {
-      target: { value: "Ara" },
-    });
-    const read = vi.mocked(f.adapter.read);
-    const originalRead = read.getMockImplementation()!;
-    read
-      .mockImplementationOnce(originalRead)
-      .mockRejectedValueOnce(new Error("transient fixture read failure"));
-    vi.mocked(f.adapter.update).mockResolvedValueOnce({
-      resource: { resource: "runtime_settings" },
-      status: "rejected",
-      revision: "1",
-      application: "not_applicable",
-      error: { code: "invalid_request" },
-      fields: [],
-    });
-    fireEvent.click(screen.getByText("Apply and restart Rio"));
-    await screen.findByText(/Apply did not complete/);
-    expect(
-      screen.getByText(/Readiness for the saved settings is unconfirmed/),
-    ).toBeVisible();
-    if (changed) f.nonUi();
-    fireEvent.click(screen.getByText("Reload provider preferences"));
-    await waitFor(() =>
-      expect(screen.queryByText(/Apply did not complete/)).toBeNull(),
-    );
-    expect(
-      screen.getByText(
-        changed
-          ? /Readiness for the saved settings is unconfirmed/
-          : "Grok (xAI) · Ready for PTT",
-      ),
-    ).toBeVisible();
-    expect(f.apply).not.toHaveBeenCalled();
-    expect(f.adapter.update).toHaveBeenCalledTimes(1);
-  });
-
-  it("recovers the original launch when the first rejection reread fails", async () => {
-    const f = host();
-    useConnectivityStore.setState({
-      processStatus: [
-        {
-          name: "Rio",
-          state: "Running",
-          pid: 12,
-          uptime_seconds: 2,
-          rio_voice: {
-            launch: "first-read-failed",
-            provider: "grok",
-            state: "ready",
-          },
-        },
-      ],
-    });
-    render(f.section("AI provider"));
-    fireEvent.change(await screen.findByLabelText("Grok voice"), {
-      target: { value: "Ara" },
-    });
-    vi.mocked(f.adapter.read).mockRejectedValueOnce(
-      new Error("first reread failed"),
-    );
-    vi.mocked(f.adapter.update).mockResolvedValueOnce({
-      resource: { resource: "runtime_settings" },
-      status: "rejected",
-      revision: "1",
-      application: "not_applicable",
-      error: { code: "invalid_request" },
-      fields: [],
-    });
-    fireEvent.click(screen.getByText("Apply and restart Rio"));
-    await screen.findByText(/Apply did not complete/);
-    const reload = screen.getByText("Reload provider preferences");
-    expect(reload).toBeEnabled();
-    fireEvent.click(reload);
-    expect(await screen.findByText("Grok (xAI) · Ready for PTT")).toBeVisible();
-    expect(f.adapter.update).toHaveBeenCalledTimes(1);
-    expect(f.apply).not.toHaveBeenCalled();
   });
 
   it("preserves a dirty Runtime field after a stale provider save", async () => {
@@ -2071,13 +1935,7 @@ describe("Integration AI provider settings", () => {
     });
     f.nonUi();
     fireEvent.click(screen.getByText("Apply provider settings"));
-    await screen.findByText(/Apply did not complete/);
-    const reload = screen.getByText("Reload provider preferences");
-    expect(reload).toBeEnabled();
-    fireEvent.click(reload);
-    await waitFor(() =>
-      expect(screen.queryByText(/Apply did not complete/)).toBeNull(),
-    );
+    await screen.findByText(/Current settings reloaded|Apply was rejected/);
     expect(screen.getByLabelText("Grok voice")).toHaveValue("Ara");
     view.rerender(f.section("Runtime"));
     expect(screen.getByLabelText("speech_session_timeout_secs")).toHaveValue(
@@ -2118,14 +1976,12 @@ describe("Integration AI provider settings", () => {
     fireEvent.change(await screen.findByLabelText("AI provider"), {
       target: { value: "openai" },
     });
-    f.apply.mockRejectedValueOnce(new Error("lost apply"));
+    f.apply.mockImplementationOnce(async () => {
+      f.nonUi();
+      throw new Error("lost apply");
+    });
     fireEvent.click(screen.getByText("Apply provider settings"));
-    await screen.findByText(/Apply did not complete/);
-    f.nonUi();
-    fireEvent.click(screen.getByText("Reload provider preferences"));
-    await waitFor(() =>
-      expect(screen.queryByText(/Apply did not complete/)).toBeNull(),
-    );
+    await screen.findByText(/Current settings reloaded/);
     if (late) await act(async () => deliver([failure]));
     view.rerender(f.section("Runtime"));
     const retry = screen.queryByText("Retry application") ?? oldRetry;
@@ -2158,22 +2014,20 @@ describe("Integration AI provider settings", () => {
     fireEvent.change(screen.getByLabelText("OpenAI auth file path"), {
       target: { value: "C:/fixture/draft.json" },
     });
-    f.apply.mockRejectedValueOnce(new Error("fixture rejected"));
-    fireEvent.click(screen.getByText("Apply provider settings"));
-    await screen.findByText(/Apply did not complete/);
-    const next = structuredClone(f.current());
-    next.audio.system_volume = 0.4;
-    next.xai.voice = "Fixture remote";
-    next.xai.reasoning_effort = "none";
-    await f.adapter.update({
-      resource: { resource: "runtime_settings" },
-      expected_revision: "1",
-      document: { kind: "runtime_settings", value: next },
+    f.apply.mockImplementationOnce(async () => {
+      const next = structuredClone(f.current());
+      next.audio.system_volume = 0.4;
+      next.xai.voice = "Fixture remote";
+      next.xai.reasoning_effort = "none";
+      await f.adapter.update({
+        resource: { resource: "runtime_settings" },
+        expected_revision: "1",
+        document: { kind: "runtime_settings", value: next },
+      });
+      throw new Error("fixture rejected");
     });
-    fireEvent.click(screen.getByText("Reload provider preferences"));
-    await waitFor(() =>
-      expect(screen.queryByText(/Apply did not complete/)).toBeNull(),
-    );
+    fireEvent.click(screen.getByText("Apply provider settings"));
+    await screen.findByText(/Current settings reloaded/);
     expect(screen.getByLabelText("OpenAI auth file path")).toHaveValue(
       "C:/fixture/draft.json",
     );
@@ -2198,582 +2052,6 @@ describe("Integration AI provider settings", () => {
       expect(f.current().speech_session_timeout_secs).toBe(35),
     );
     expect(f.current().audio.system_volume).toBe(0.4);
-  });
-
-  it.each([
-    "unobserved",
-    "Starting",
-    "Running",
-  ] as const)("keeps activation unconfirmed after a lost Grok save from %s", async (initialState) => {
-    const f = host();
-    useConnectivityStore.setState({
-      processStatus:
-        initialState === "unobserved"
-          ? []
-          : [
-              {
-                name: "Rio",
-                state: initialState,
-                pid: null,
-                uptime_seconds: null,
-              },
-            ],
-    });
-    render(f.section("AI provider"));
-    fireEvent.change(await screen.findByLabelText("Grok voice"), {
-      target: { value: "Ara" },
-    });
-    const persist = vi.mocked(f.adapter.update).getMockImplementation()!;
-    vi.mocked(f.adapter.update).mockImplementationOnce(async (request) => {
-      await persist(request);
-      throw new Error("fixture lost reply");
-    });
-    fireEvent.click(screen.getByRole("button", { name: /^Apply/ }));
-    await screen.findByText(/Apply did not complete/);
-    expect(f.current().xai.voice).toBe("Ara");
-    if (initialState === "Running")
-      expect(
-        screen.getByText(
-          "Rio running · Readiness for the saved settings is unconfirmed",
-        ),
-      ).toBeVisible();
-    act(() =>
-      useConnectivityStore.setState({
-        processStatus: [
-          {
-            name: "Rio",
-            state: "Running",
-            pid: 12,
-            uptime_seconds: 4,
-            rio_voice: {
-              launch: "old-unknown",
-              provider: "grok",
-              state: "ready",
-            },
-          },
-        ],
-      }),
-    );
-    expect(
-      await screen.findByText(
-        /Readiness for the saved settings is unconfirmed/,
-      ),
-    ).toBeVisible();
-    fireEvent.click(screen.getByText("Reload provider preferences"));
-    await waitFor(() =>
-      expect(screen.queryByText(/Apply did not complete/)).toBeNull(),
-    );
-    expect(
-      await screen.findByText(
-        /Readiness for the saved settings is unconfirmed/,
-      ),
-    ).toBeVisible();
-    expect(f.apply).not.toHaveBeenCalled();
-    act(() =>
-      useConnectivityStore.setState({
-        processStatus: [
-          { name: "Rio", state: "Stopped", pid: null, uptime_seconds: null },
-        ],
-      }),
-    );
-    expect(await screen.findByText("Rio stopped")).toBeVisible();
-    act(() =>
-      useConnectivityStore.setState({
-        processStatus: [
-          {
-            name: "Rio",
-            state: "Running",
-            pid: 13,
-            uptime_seconds: 1,
-            rio_voice: {
-              launch: "new-confirmed",
-              provider: "grok",
-              state: "ready",
-            },
-          },
-        ],
-      }),
-    );
-    expect(await screen.findByText("Grok (xAI) · Ready for PTT")).toBeVisible();
-    expect(f.apply).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    "grok",
-    "openai",
-  ] as const)("confirms activation after an acknowledged %s replacement", async (provider) => {
-    const f = host();
-    useConnectivityStore.setState({
-      processStatus: [
-        { name: "Rio", state: "Running", pid: null, uptime_seconds: null },
-      ],
-    });
-    const persist = f.apply.getMockImplementation()!;
-    f.apply.mockImplementationOnce(async (prefs, hint) => {
-      const current = await persist(prefs, hint);
-      vi.mocked(processApi.getProcessStatus).mockResolvedValue([
-        {
-          name: "Rio",
-          state: "Running",
-          pid: 13,
-          uptime_seconds: 1,
-          rio_voice: {
-            launch: "confirmed-grok-replacement",
-            provider,
-            state: "ready",
-          },
-        },
-      ]);
-      return current;
-    });
-    render(f.section("AI provider"));
-    if (provider === "openai")
-      fireEvent.change(await screen.findByLabelText("AI provider"), {
-        target: { value: provider },
-      });
-    else
-      fireEvent.change(await screen.findByLabelText("Grok voice"), {
-        target: { value: "Ara" },
-      });
-    fireEvent.click(screen.getByText("Apply and restart Rio"));
-    expect(
-      await screen.findByText(
-        provider === "grok"
-          ? "Grok (xAI) · Ready for PTT"
-          : "OpenAI · Ready for PTT",
-      ),
-    ).toBeVisible();
-    expect(f.apply).toHaveBeenCalledExactlyOnceWith(
-      { provider, openai_auth_path: f.defaultPath },
-      provider === "grok",
-    );
-    expect(f.adapter.update).toHaveBeenCalledTimes(provider === "grok" ? 1 : 0);
-  });
-
-  it.each([
-    "grok_key_required",
-    "provider_unavailable",
-  ] as const)("restores editing and actual %s status after a definitive rejection", async (state) => {
-    const f = host();
-    useConnectivityStore.setState({
-      processStatus: [
-        {
-          name: "Rio",
-          state: "Running",
-          pid: 81,
-          uptime_seconds: 3,
-          rio_voice: { launch: "original-" + state, provider: "grok", state },
-        },
-      ],
-    });
-    render(f.section("AI provider"));
-    const select = await screen.findByLabelText("AI provider");
-    fireEvent.change(select, { target: { value: "openai" } });
-    fireEvent.change(screen.getByLabelText("OpenAI auth file path"), {
-      target: { value: "C:/fixture/retained.json" },
-    });
-    fireEvent.change(select, { target: { value: "grok" } });
-    fireEvent.change(await screen.findByLabelText("Grok voice"), {
-      target: { value: "fixture voice" },
-    });
-    vi.mocked(f.adapter.update).mockResolvedValueOnce({
-      resource: { resource: "runtime_settings" },
-      status: "rejected",
-      revision: "1",
-      application: "not_applicable",
-      error: { code: "invalid_request" },
-      fields: [],
-    });
-    fireEvent.click(screen.getByText("Apply and restart Rio"));
-    await screen.findByText(/Apply did not complete/);
-    await waitFor(() =>
-      expect(f.providerApply.getState().operation).toBeNull(),
-    );
-    expect(
-      screen.getByText(
-        state === "grok_key_required"
-          ? "Grok (xAI) · Grok API key required."
-          : "Grok (xAI) · Provider unavailable.",
-      ),
-    ).toBeVisible();
-    fireEvent.change(screen.getByLabelText("AI provider"), {
-      target: { value: "openai" },
-    });
-    fireEvent.click(screen.getByText("Reload provider preferences"));
-    await waitFor(() =>
-      expect(screen.queryByText(/Apply did not complete/)).toBeNull(),
-    );
-    expect(screen.getByLabelText("AI provider")).toHaveValue("openai");
-    expect(screen.getByLabelText("OpenAI auth file path")).toHaveValue(
-      "C:/fixture/retained.json",
-    );
-    expect(screen.getByText("Apply and restart Rio")).toBeEnabled();
-    expect(f.adapter.update).toHaveBeenCalledTimes(1);
-    expect(f.apply).not.toHaveBeenCalled();
-  });
-
-  it("fences a queued old Ready across the acknowledged replacement read", async () => {
-    const f = host("openai");
-    const unknown: processApi.ProcessStatus = {
-      name: "Rio",
-      state: "Running",
-      pid: null,
-      uptime_seconds: null,
-    };
-    const child = (
-      launch: string,
-      state: "starting" | "ready",
-    ): processApi.ProcessStatus => ({
-      ...unknown,
-      rio_voice: { launch, provider: "openai", state },
-    });
-    useConnectivityStore.setState({ processStatus: [unknown] });
-    let resolveRead!: (rows: processApi.ProcessStatus[]) => void;
-    let resolveFinal!: (rows: processApi.ProcessStatus[]) => void;
-    const read = vi.mocked(processApi.getProcessStatus);
-    read
-      .mockResolvedValue([child("direct-after-restart", "starting")])
-      .mockResolvedValueOnce([unknown])
-      .mockImplementationOnce(
-        () =>
-          new Promise((r) => {
-            resolveRead = r;
-          }),
-      )
-      .mockImplementationOnce(
-        () =>
-          new Promise((r) => {
-            resolveFinal = r;
-          }),
-      );
-    render(f.section("AI provider"));
-    fireEvent.change(await screen.findByLabelText("OpenAI auth file path"), {
-      target: { value: "C:/fixture/changed.json" },
-    });
-    fireEvent.click(screen.getByText("Apply and restart Rio"));
-    await waitFor(() => expect(resolveRead).toBeTypeOf("function"));
-    const old = child("queued-before-restart", "ready");
-    const replacement = child("direct-after-restart", "starting");
-    act(() =>
-      useConnectivityStore.getState().applyProcessStatusEvent([old], true),
-    );
-    await act(async () => resolveRead([replacement]));
-    expect(screen.queryByText("OpenAI · Ready for PTT")).toBeNull();
-    await waitFor(() => expect(resolveFinal).toBeTypeOf("function"));
-    await act(async () => resolveFinal([replacement]));
-    expect(screen.getByText("OpenAI · Starting…")).toBeVisible();
-    act(() =>
-      useConnectivityStore.getState().applyProcessStatusEvent([old], true),
-    );
-    expect(screen.queryByText("OpenAI · Ready for PTT")).toBeNull();
-    read.mockResolvedValue([child("direct-after-restart", "ready")]);
-    act(() =>
-      useConnectivityStore
-        .getState()
-        .applyProcessStatusEvent(
-          [child("direct-after-restart", "ready")],
-          true,
-        ),
-    );
-    expect(await screen.findByText("OpenAI · Ready for PTT")).toBeVisible();
-    const stopped: processApi.ProcessStatus = { ...unknown, state: "Stopped" };
-    read.mockResolvedValue([stopped]);
-    await act(async () =>
-      useConnectivityStore.getState().applyProcessStatusEvent([old], true),
-    );
-    expect(screen.getByText("Rio stopped")).toBeVisible();
-    await act(async () =>
-      useConnectivityStore.getState().applyProcessStatusEvent([old], true),
-    );
-    expect(screen.queryByText(/Ready for PTT/)).toBeNull();
-    expect(f.apply).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps the old child unconfirmed when Dashboard Start races a lost Grok write", async () => {
-    const f = host();
-    const stopped: processApi.ProcessStatus = {
-      name: "Rio",
-      state: "Stopped",
-      pid: null,
-      uptime_seconds: null,
-    };
-    const old: processApi.ProcessStatus = {
-      ...stopped,
-      state: "Running",
-      rio_voice: {
-        launch: "started-before-save",
-        provider: "grok",
-        state: "ready",
-      },
-    };
-    useConnectivityStore.setState({ processStatus: [stopped] });
-    const start = vi.spyOn(processApi, "startRio").mockResolvedValue();
-    let release!: (rows: processApi.ProcessStatus[]) => void;
-    vi.mocked(processApi.getProcessStatus)
-      .mockImplementationOnce(
-        () =>
-          new Promise((r) => {
-            release = r;
-          }),
-      )
-      .mockResolvedValue([old]);
-    const view = render(
-      <SettingsNavigation.Provider
-        value={{
-          section: "Runtime",
-          select: vi.fn(),
-          providerApply: f.providerApply,
-          ProviderControls: RioProviderControls,
-        }}
-      >
-        <DashboardView />
-      </SettingsNavigation.Provider>,
-    );
-    fireEvent.click(screen.getByText("Start"));
-    await screen.findByText("Rio start request accepted.");
-    view.rerender(f.section("AI provider"));
-    fireEvent.change(await screen.findByLabelText("Grok voice"), {
-      target: { value: "Ara" },
-    });
-    const persist = vi.mocked(f.adapter.update).getMockImplementation()!;
-    let loseReply!: () => void;
-    const reply = new Promise<void>((resolve) => {
-      loseReply = resolve;
-    });
-    vi.mocked(f.adapter.update).mockImplementationOnce(async (req) => {
-      await persist(req);
-      await reply;
-      throw new Error("lost response");
-    });
-    fireEvent.click(screen.getByRole("button", { name: /^Apply/ }));
-    await waitFor(() => expect(f.current().xai.voice).toBe("Ara"));
-    expect(screen.getByText("Applying provider settings…")).toBeVisible();
-    act(() =>
-      useConnectivityStore.getState().applyProcessStatusEvent([old], true),
-    );
-    expect(screen.queryByText(/Ready for PTT/)).toBeNull();
-    await act(async () => loseReply());
-    await screen.findByText(/Apply did not complete/);
-    await act(async () => release([stopped]));
-    expect(
-      await screen.findByText(
-        /Readiness for the saved settings is unconfirmed/,
-      ),
-    ).toBeVisible();
-    fireEvent.click(screen.getByText("Reload provider preferences"));
-    await waitFor(() =>
-      expect(f.providerApply.getState().operation).toBeNull(),
-    );
-    expect(screen.queryByText(/Ready for PTT/)).toBeNull();
-    expect(f.current().xai.voice).toBe("Ara");
-    expect(start).toHaveBeenCalledTimes(1);
-    expect(f.apply).not.toHaveBeenCalled();
-  });
-
-  it("releases unchanged owner recovery before explicit Stop and Start", async () => {
-    const f = host();
-    const stopped: processApi.ProcessStatus = {
-      name: "Rio",
-      state: "Stopped",
-      pid: null,
-      uptime_seconds: null,
-    };
-    const child = (launch: string): processApi.ProcessStatus => ({
-      ...stopped,
-      state: "Running",
-      rio_voice: { launch, provider: "grok", state: "ready" },
-    });
-    let current = child("before-unchanged-save");
-    useConnectivityStore.setState({ processStatus: [current] });
-    vi.mocked(processApi.getProcessStatus).mockImplementation(async () => [
-      current,
-    ]);
-    vi.spyOn(processApi, "stopRio").mockImplementation(async () => {
-      current = stopped;
-    });
-    vi.spyOn(processApi, "startRio").mockImplementation(async () => {
-      current = child("after-unchanged-save");
-    });
-    vi.mocked(f.adapter.update).mockRejectedValueOnce(
-      new Error("lost before persistence"),
-    );
-    const view = render(f.section("AI provider"));
-    fireEvent.change(await screen.findByLabelText("Grok voice"), {
-      target: { value: "Ara" },
-    });
-    fireEvent.click(screen.getByText("Apply and restart Rio"));
-    await screen.findByText(/Apply did not complete/);
-    fireEvent.click(screen.getByText("Reload provider preferences"));
-    await waitFor(() =>
-      expect(f.providerApply.getState().operation).toBeNull(),
-    );
-    expect(screen.getByLabelText("Grok voice")).toHaveValue("Ara");
-    expect(f.current().xai.voice).not.toBe("Ara");
-    view.rerender(
-      <SettingsNavigation.Provider
-        value={{
-          section: "Runtime",
-          select: vi.fn(),
-          providerApply: f.providerApply,
-        }}
-      >
-        <DashboardView />
-      </SettingsNavigation.Provider>,
-    );
-    fireEvent.click(screen.getByText("Stop"));
-    await screen.findByText("Rio stopped");
-    fireEvent.click(screen.getByText("Start"));
-    expect(await screen.findByText("Grok (xAI) · Ready for PTT")).toBeVisible();
-    expect(f.apply).not.toHaveBeenCalled();
-    expect(f.adapter.update).toHaveBeenCalledTimes(1);
-  });
-
-  it("retains a direct exit against queued Ready and accepts a fresh different launch", async () => {
-    const f = host("openai");
-    const child = (
-      launch: string,
-      state: "ready" | "process_exited",
-    ): processApi.ProcessStatus => ({
-      name: "Rio",
-      state: "Running",
-      pid: 23,
-      uptime_seconds: 1,
-      rio_voice: { launch, provider: "openai", state },
-    });
-    const old = child("exited-before-queue", "ready");
-    let current = old;
-    useConnectivityStore.setState({ processStatus: [old] });
-    vi.mocked(processApi.getProcessStatus).mockImplementation(async () => [
-      current,
-    ]);
-    render(f.section("AI provider"));
-    await screen.findByLabelText("AI provider");
-    current = child("exited-before-queue", "process_exited");
-    await act(async () => {
-      await f.providerApply.getState().refresh();
-    });
-    expect(screen.getByText("Rio exited.")).toBeVisible();
-    act(() =>
-      useConnectivityStore.getState().applyProcessStatusEvent([old], true),
-    );
-    expect(screen.getByText("Rio exited.")).toBeVisible();
-    current = child("new-after-exit", "ready");
-    await act(async () =>
-      useConnectivityStore.getState().applyProcessStatusEvent([current], true),
-    );
-    expect(await screen.findByText("OpenAI · Ready for PTT")).toBeVisible();
-    act(() =>
-      useConnectivityStore.getState().applyProcessStatusEvent([old], true),
-    );
-    expect(f.providerApply.getState().displayed?.rio_voice?.launch).toBe(
-      "new-after-exit",
-    );
-  });
-
-  it.each([
-    false,
-    true,
-  ])("keeps ambiguous OpenAI Apply guarded through a failed preference reread (persisted: %s)", async (persisted) => {
-    const f = host("openai");
-    const stopped: processApi.ProcessStatus = {
-      name: "Rio",
-      state: "Stopped",
-      pid: null,
-      uptime_seconds: null,
-    };
-    const old: processApi.ProcessStatus = {
-      ...stopped,
-      state: "Running",
-      rio_voice: { launch: "prior-openai", provider: "openai", state: "ready" },
-    };
-    let actual = stopped;
-    useConnectivityStore.setState({ processStatus: [stopped] });
-    vi.mocked(processApi.getProcessStatus).mockImplementation(async () => [
-      actual,
-    ]);
-    render(f.section("AI provider"));
-    fireEvent.change(await screen.findByLabelText("OpenAI auth file path"), {
-      target: { value: "C:/fixture/next.json" },
-    });
-    let failRead!: (error: Error) => void;
-    vi.mocked(processApi.getRioPreferences).mockImplementationOnce(
-      () =>
-        new Promise((_r, j) => {
-          failRead = j;
-        }),
-    );
-    const persistPreferences = f.apply.getMockImplementation()!;
-    f.apply.mockImplementationOnce(async (prefs, hint) => {
-      if (persisted) await persistPreferences(prefs, hint);
-      throw new Error("lost preference response");
-    });
-    fireEvent.click(screen.getByText("Apply provider settings"));
-    await screen.findByText(/Apply did not complete/);
-    actual = old;
-    await act(async () =>
-      useConnectivityStore.getState().applyProcessStatusEvent([old], true),
-    );
-    expect(screen.queryByText(/Ready for PTT/)).toBeNull();
-    await act(async () => failRead(new Error("owner unavailable")));
-    vi.mocked(processApi.getRioPreferences).mockRejectedValueOnce(
-      new Error("reload unavailable"),
-    );
-    fireEvent.click(screen.getByText("Reload provider preferences"));
-    await screen.findByText(
-      /Saved settings or observed Rio status unavailable/,
-    );
-    expect(f.providerApply.getState().operation?.needsAttention).toBe(true);
-    expect(screen.queryByText(/Ready for PTT/)).toBeNull();
-    fireEvent.click(screen.getByText("Reload provider preferences"));
-    await waitFor(() =>
-      expect(f.providerApply.getState().operation).toBeNull(),
-    );
-    expect(screen.getByLabelText("OpenAI auth file path")).toHaveValue(
-      "C:/fixture/next.json",
-    );
-    expect(f.apply).toHaveBeenCalledTimes(1);
-  });
-
-  it("observes exit of the displayed readiness-retired child", async () => {
-    const f = host();
-    const old: processApi.ProcessStatus = {
-      name: "Rio",
-      state: "Running",
-      pid: 1,
-      uptime_seconds: 1,
-      rio_voice: {
-        launch: "retired-but-displayed",
-        provider: "grok",
-        state: "ready",
-      },
-    };
-    let current = old;
-    useConnectivityStore.setState({ processStatus: [old] });
-    vi.mocked(processApi.getProcessStatus).mockImplementation(async () => [
-      current,
-    ]);
-    render(f.section("AI provider"));
-    fireEvent.change(await screen.findByLabelText("Grok voice"), {
-      target: { value: "Ara" },
-    });
-    vi.mocked(f.adapter.update).mockRejectedValueOnce(new Error("ambiguous"));
-    fireEvent.click(screen.getByText("Apply and restart Rio"));
-    await screen.findByText(/Apply did not complete/);
-    expect(
-      f.providerApply.getState().retired.has("retired-but-displayed"),
-    ).toBe(true);
-    current = {
-      ...old,
-      rio_voice: {
-        launch: "retired-but-displayed",
-        provider: "grok",
-        state: "process_exited",
-      },
-    };
-    await act(async () =>
-      useConnectivityStore.getState().applyProcessStatusEvent([current], true),
-    );
-    expect(await screen.findByText("Rio exited.")).toBeVisible();
   });
 
   it("corroborates same-launch Ready after Waiting and serializes invalidations", async () => {
@@ -2859,72 +2137,6 @@ describe("Integration AI provider settings", () => {
   });
 
   it.each([
-    false,
-    true,
-  ])("retains a Grok write across presentation retirement (lost reply: %s)", async (lostReply) => {
-    const f = host();
-    useConnectivityStore.setState({
-      processStatus: [
-        { name: "Rio", state: "Stopped", pid: null, uptime_seconds: null },
-      ],
-    });
-    const write = vi.mocked(f.adapter.update).getMockImplementation()!;
-    let release!: () => void;
-    const gate = new Promise<void>((r) => {
-      release = r;
-    });
-    vi.mocked(f.adapter.update).mockImplementationOnce(async (req) => {
-      const committed = await write(req);
-      await gate;
-      if (lostReply) throw new Error("fixture lost reply");
-      return committed;
-    });
-    const view = render(f.section("AI provider"));
-    fireEvent.change(await screen.findByLabelText("Grok voice"), {
-      target: { value: "Ara" },
-    });
-    fireEvent.click(screen.getByText("Apply provider settings"));
-    await waitFor(() => expect(f.current().xai.voice).toBe("Ara"));
-    view.rerender(<div>Dashboard</div>);
-    view.rerender(f.section("AI provider"));
-    expect(
-      await screen.findByText("Applying provider settings…"),
-    ).toBeVisible();
-    await act(async () => release());
-    expect(
-      await screen.findByText(/Provider settings need attention/),
-    ).toBeVisible();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Reload provider preferences" }),
-    );
-    if (lostReply) {
-      expect(
-        await screen.findByText(/Saved settings and Rio status reloaded/),
-      ).toBeVisible();
-      expect(f.apply).not.toHaveBeenCalled();
-    } else {
-      const finish = await screen.findByRole("button", {
-        name: "Finish provider Apply",
-      });
-      expect(f.apply).not.toHaveBeenCalled();
-      fireEvent.click(finish);
-      await waitFor(() =>
-        expect(f.apply).toHaveBeenCalledExactlyOnceWith(
-          { provider: "grok", openai_auth_path: f.defaultPath },
-          true,
-        ),
-      );
-      await waitFor(() =>
-        expect(
-          screen.queryByRole("button", { name: "Finish provider Apply" }),
-        ).toBeNull(),
-      );
-    }
-    expect(screen.getByLabelText("Grok voice")).toHaveValue("Ara");
-    expect(f.adapter.update).toHaveBeenCalledTimes(1);
-  });
-
-  it.each([
     "default reset",
     "equivalent spelling",
   ])("keeps live OpenAI readiness on native no-op: %s", async (kind) => {
@@ -2955,7 +2167,12 @@ describe("Integration AI provider settings", () => {
         openai_auth_path: f.defaultPath,
       });
     fireEvent.change(input, { target: { value } });
-    fireEvent.click(screen.getByRole("button", { name: /^Apply/ }));
+    expect(
+      screen.getByText(/restarts only if its effective configuration changes/),
+    ).toBeVisible();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Apply provider settings" }),
+    );
     await waitFor(() => expect(input).toHaveValue(f.defaultPath));
     expect(screen.getByText("OpenAI · Ready for PTT")).toBeVisible();
     expect(f.apply).toHaveBeenCalledExactlyOnceWith(
@@ -3124,81 +2341,183 @@ describe("Integration AI provider settings", () => {
     );
   });
 
-  it("reconciles a lost Grok save reply without replaying Apply or showing the previous launch as ready", async () => {
+  it("keeps the final direct Stopped read when Settings unmounts for Dashboard", async () => {
     const f = host();
-    useConnectivityStore.setState({
-      processStatus: [
-        {
-          name: "Rio",
-          state: "Running",
-          pid: 1,
-          uptime_seconds: 1,
-          rio_voice: {
-            launch: "ambiguous-grok",
-            provider: "grok",
-            state: "ready",
-          },
-        },
-      ],
+    const running: processApi.ProcessStatus = {
+      name: "Rio",
+      state: "Running",
+      pid: 1,
+      uptime_seconds: 1,
+      rio_voice: { launch: "fixture", provider: "grok", state: "ready" },
+    };
+    const stopped: processApi.ProcessStatus = {
+      name: "Rio",
+      state: "Stopped",
+      pid: null,
+      uptime_seconds: null,
+    };
+    useConnectivityStore.setState({ processStatus: [running] });
+    const view = render(f.section("AI provider"));
+    await screen.findByText(/Ready for PTT/);
+    let finish!: (rows: processApi.ProcessStatus[]) => void;
+    vi.mocked(processApi.getProcessStatus).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    act(() =>
+      useConnectivityStore.getState().applyProcessStatusEvent([stopped], true),
+    );
+    view.rerender(
+      <SettingsNavigation.Provider
+        value={{
+          section: "AI provider",
+          select: vi.fn(),
+          providerApply: f.providerApply,
+          ProviderControls: RioProviderControls,
+        }}
+      >
+        <DashboardView />
+      </SettingsNavigation.Provider>,
+    );
+    await act(async () => finish([stopped]));
+    expect(screen.getByText("Rio stopped")).toBeVisible();
+    expect(screen.queryByText(/Ready for PTT/)).toBeNull();
+  });
+
+  it("recovers the unchanged revision's pending application result after Grok rejection", async () => {
+    const f = host();
+    const failed: ConfigurationCommit = {
+      resource: { resource: "runtime_settings" },
+      status: "committed",
+      revision: "1",
+      application: "apply_failed",
+      error: { code: "apply_failed" },
+      fields: [],
+    };
+    let finish!: (rows: ConfigurationCommit[]) => void;
+    const detail = vi
+      .fn(async () => [failed])
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      );
+    f.adapter.applicationDetail = (_resource, revision) =>
+      revision === "1" && _resource.resource === "runtime_settings"
+        ? detail()
+        : Promise.resolve([]);
+    vi.mocked(f.adapter.update).mockResolvedValueOnce({
+      ...failed,
+      status: "rejected",
     });
-    const update = vi.mocked(f.adapter.update);
-    const persist = update.getMockImplementation()!;
-    update.mockImplementationOnce(async (request) => {
-      await persist(request);
-      throw new Error("fixture lost reply");
-    });
-    render(f.section("AI provider"));
+    const view = render(f.section("AI provider"));
     fireEvent.change(await screen.findByLabelText("Grok voice"), {
       target: { value: "Ara" },
     });
-    fireEvent.click(screen.getByText("Apply and restart Rio"));
-    expect(await screen.findByText(/Apply did not complete/)).toBeVisible();
-    expect(f.current().xai.voice).toBe("Ara");
-    expect(
-      screen.getByText(/Readiness for the saved settings is unconfirmed/),
-    ).toBeVisible();
-    expect(f.apply).not.toHaveBeenCalled();
-    expect(update).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByText("Apply provider settings"));
+    await screen.findByText(/Apply was rejected/);
+    view.rerender(f.section("Runtime"));
+    expect(await screen.findByText("Retry application")).toBeVisible();
+    await act(async () => finish([]));
+    expect(screen.getByText("Retry application")).toBeVisible();
+    expect(f.adapter.update).toHaveBeenCalledTimes(1);
   });
 
-  it("reobserves saved selection and prevents stale readiness after an ambiguous restart", async () => {
+  it.each([
+    "Running",
+    "Stopped",
+  ] as const)("rereads an interrupted save and offers explicit recovery for %s Rio", async (state) => {
     const f = host();
+    const launchSaved = async () => {
+      const saved = await processApi.getRioPreferences();
+      if (!saved) throw new Error("fixture preferences unavailable");
+      const { provider } = saved;
+      useConnectivityStore.getState().applyProcessStatusEvent(
+        [
+          {
+            name: "Rio",
+            state: "Running",
+            pid: 2,
+            uptime_seconds: 0,
+            rio_voice: { launch: "fixture-next", provider, state: "ready" },
+          },
+        ],
+        true,
+      );
+    };
+    const start = vi
+      .spyOn(processApi, "startRio")
+      .mockImplementation(launchSaved);
+    const restart = vi
+      .spyOn(processApi, "restartRio")
+      .mockImplementation(launchSaved);
     useConnectivityStore.setState({
       processStatus: [
         {
           name: "Rio",
-          state: "Running",
-          pid: 1,
-          uptime_seconds: 1,
-          rio_voice: { launch: "old", provider: "grok", state: "ready" },
+          state,
+          pid: null,
+          uptime_seconds: null,
+          ...(state === "Running" && {
+            rio_voice: { launch: "fixture", provider: "grok", state: "ready" },
+          }),
         },
       ],
     });
     const persist = f.apply.getMockImplementation()!;
-    f.apply.mockImplementationOnce(async (prefs) => {
-      await persist(prefs);
-      throw new Error("fixture launch failed");
+    f.apply.mockImplementationOnce(async (prefs, hint) => {
+      await persist(prefs, hint);
+      if (state === "Stopped")
+        vi.mocked(processApi.getRioPreferences).mockRejectedValueOnce(
+          new Error("fixture read failed"),
+        );
+      throw new Error("fixture reply lost");
     });
-    render(f.section("AI provider"));
+    const view = render(f.section("AI provider"));
     fireEvent.change(await screen.findByLabelText("AI provider"), {
       target: { value: "openai" },
     });
-    fireEvent.click(screen.getByText("Apply and restart Rio"));
-    expect(await screen.findByText("Saved provider · OpenAI")).toBeVisible();
-    expect(screen.queryByText(/Ready for PTT/)).toBeNull();
-    expect(screen.getByText("Open Rio service controls")).toBeVisible();
-    fireEvent.click(screen.getByText("Reload provider preferences"));
-    await waitFor(() =>
-      expect(screen.queryByText(/Apply did not complete/)).toBeNull(),
+    fireEvent.click(
+      screen.getByRole("button", {
+        name:
+          state === "Running"
+            ? "Apply and restart Rio"
+            : "Apply provider settings",
+      }),
     );
+    if (state === "Stopped") {
+      const retry = await screen.findByRole("button", {
+        name: "Retry reading saved settings",
+      });
+      expect(screen.queryByText(/Saved provider ·/)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Start Rio" })).toBeNull();
+      fireEvent.click(retry);
+    }
+    await screen.findByText("Saved provider · OpenAI");
+    if (state === "Running")
+      expect(screen.getByText("Grok (xAI) · Ready for PTT")).toBeVisible();
+    expect(start).not.toHaveBeenCalled();
+    expect(restart).not.toHaveBeenCalled();
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: state === "Running" ? "Restart Rio" : "Start Rio",
+      }),
+    );
+    await waitFor(() =>
+      expect(state === "Running" ? restart : start).toHaveBeenCalledTimes(1),
+    );
+    await screen.findByText("OpenAI · Ready for PTT");
+    view.unmount();
+    render(f.section("AI provider"));
+    expect(await screen.findByLabelText("AI provider")).toHaveValue("openai");
+    expect(screen.getByLabelText("OpenAI auth file path")).toHaveValue(
+      f.defaultPath,
+    );
+    expect(state === "Running" ? start : restart).not.toHaveBeenCalled();
     expect(f.apply).toHaveBeenCalledTimes(1);
-    const path = screen.getByLabelText("OpenAI auth file path");
-    fireEvent.change(path, { target: { value: "" } });
-    fireEvent.click(screen.getByText("Apply provider settings"));
-    await waitFor(() => expect(path).toHaveValue(f.defaultPath));
-    expect(
-      screen.getByText(/Readiness for the saved settings is unconfirmed/),
-    ).toBeVisible();
-    expect(f.apply).toHaveBeenCalledTimes(2);
+    expect(f.adapter.update).not.toHaveBeenCalled();
   });
 });

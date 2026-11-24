@@ -240,7 +240,7 @@ export function ResourceEditor({
                 sameResource(r.resource, resource) && r.revision === revision,
             );
             setResult(matching ?? null);
-            if (!matching) setApplicationUnavailable(true);
+            setApplicationUnavailable(!matching);
           }
         })
         .catch(() => {
@@ -528,27 +528,6 @@ export function ResourceEditor({
       );
       setResult(commit);
       return savedRevision;
-    } catch (error) {
-      if (
-        !mounted.current ||
-        latestAdapter.current !== adapter ||
-        request !== generation.current
-      )
-        throw error;
-      const current = await adapter.read(resource).catch(() => null);
-      if (
-        request === generation.current &&
-        mounted.current &&
-        latestAdapter.current === adapter &&
-        current &&
-        sameResource(current.resource, resource) &&
-        current.document.kind === "runtime_settings"
-      ) {
-        // Publish the observed revision and drafts together, including after a stale write.
-        setBusy(false);
-        adoptProviderRuntime(snapshot, current);
-      }
-      throw error;
     } finally {
       if (request === generation.current && mounted.current) setBusy(false);
     }
@@ -568,6 +547,8 @@ export function ResourceEditor({
       observed.document.kind !== "runtime_settings"
     )
       throw new Error("Runtime settings unavailable");
+    if (observed.revision === before.snapshot.revision)
+      readApplication(observed.revision, request);
     return adoptProviderRuntime(before.snapshot, observed);
   }
   function adoptProviderRuntime(
@@ -631,9 +612,7 @@ export function ResourceEditor({
         {snapshot?.document.kind === "runtime_settings" && (
           <ProviderControls
             key={hasTemporaryActions(adapter) ? adapter.sessionId : "local"}
-            sessionId={hasTemporaryActions(adapter) ? adapter.sessionId : null}
             reloadRequired={reloadRequired}
-            revision={snapshot.revision}
             readRuntime={readProviderRuntime}
             xai={snapshot.document.value.xai}
             saveXai={saveProviderFields}

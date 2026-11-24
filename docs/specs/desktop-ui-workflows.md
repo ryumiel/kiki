@@ -23,7 +23,12 @@ validation, persistence and application remain authoritative in
   previews their saved or pending preferences. Apply commits the selected
   provider’s changes while preserving other drafts. A restart-relevant change
   replaces a running Rio once. A stopped Rio stays stopped. After partial failure
-  the page reloads saved preferences and offers service recovery. Key presence
+  the page rereads both settings owners and offers a read retry if either is
+  unavailable. Saved configuration and observed service readiness are displayed
+  separately. When activation is uncertain, the operator can restart a running
+  Rio or start a stopped Rio. Opening service controls and returning preserves
+  inactive provider drafts. Path-only Apply explains that running Rio restarts
+  if its effective configuration changes. Key presence
   comes from the owning Integration credential store independently of readiness.
 
 - **Draft:** Runtime settings are one complete revisioned draft and save. Audio,

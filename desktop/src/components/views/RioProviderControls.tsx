@@ -13,6 +13,7 @@ import { useConnectivityStore } from "../../stores/connectivityStore";
 import { useUiStore } from "../../stores/uiStore";
 import {
   createProviderApplyStore,
+  type GrokEdits,
   type ProviderApplyRecord,
   ProviderSaveUnchanged,
   useSettingsNavigation,
@@ -55,13 +56,7 @@ export function RioProviderStatus({
 }) {
   useRioProcessFeed();
   const navigation = useSettingsNavigation();
-  const {
-    displayed: status,
-    processConfirmed,
-    operation,
-    unknownActivation,
-    retired,
-  } = useStore(useRioController());
+  const status = useStore(useRioController(), (s) => s.displayed);
   const voice = status?.rio_voice;
   const active =
     status?.state === "Running" && voice && voice.state !== "process_exited";
@@ -69,21 +64,13 @@ export function RioProviderStatus({
     <>
       <p role="status">
         {active
-          ? labels[voice.provider] +
-            " · " +
-            (!processConfirmed ||
-            (operation && !operation.needsAttention) ||
-            (unknownActivation &&
-              unknownActivation.confirmedLaunch !== voice.launch) ||
-            retired.has(voice.launch)
-              ? "Readiness for the saved settings is unconfirmed"
-              : readiness[voice.state])
+          ? labels[voice.provider] + " · " + readiness[voice.state]
           : voice?.state === "process_exited"
             ? readiness.process_exited
             : status?.state === "Stopped"
               ? "Rio stopped"
-              : status?.state === "Running" && unknownActivation
-                ? "Rio running · Readiness for the saved settings is unconfirmed"
+              : status?.state === "Running"
+                ? "Rio running · Readiness unknown"
                 : "Running provider unknown"}
       </p>
       {configure && navigation?.ProviderControls && (
@@ -103,28 +90,33 @@ export function RioProviderStatus({
 }
 
 export function RioProviderControls({
-  sessionId,
   xai,
-  revision,
   reloadRequired,
   readRuntime,
   saveXai,
   credential,
 }: {
-  sessionId?: string | null;
   xai: XaiSettings;
-  revision: string;
   reloadRequired: boolean;
   readRuntime: () => Promise<{ revision: string; xai: XaiSettings }>;
   saveXai: (next: XaiSettings) => Promise<string | null>;
   credential: React.ReactNode;
 }) {
   const [saved, setSaved] = useState<RioPreferences | null>(null);
-  const [providerEdit, setProviderEdit] = useState<{
-    before: RioPreferences["provider"];
-    value: RioPreferences["provider"];
-  }>();
-  const [pathEdit, setPathEdit] = useState<{ before: string; value: string }>();
+  const controller = useRioController();
+  const {
+    providerEdit,
+    pathEdit,
+    edits,
+    operation,
+    displayed: status,
+  } = useStore(controller);
+  const setProviderEdit = (edit?: typeof providerEdit) =>
+    controller.setState({ providerEdit: edit });
+  const setPathEdit = (edit?: typeof pathEdit) =>
+    controller.setState({ pathEdit: edit });
+  const setEdits = (update: (previous: GrokEdits) => GrokEdits) =>
+    controller.setState((s) => ({ edits: update(s.edits) }));
   const provider = providerEdit?.value ?? saved?.provider ?? "grok";
   const savedPath = saved?.openai_auth_path ?? "";
   const auth = pathEdit?.value ?? savedPath;
@@ -139,33 +131,21 @@ export function RioProviderControls({
     auth !== savedPath;
   useEffect(() => {
     if (!saved) return;
-    setProviderEdit((e) => (e?.value === saved.provider ? undefined : e));
-    setPathEdit((e) =>
-      e?.value === (saved.openai_auth_path ?? "") ? undefined : e,
-    );
-  }, [saved]);
-  const [edits, setEdits] = useState<
-    Partial<
-      Record<
-        keyof XaiSettings,
-        {
-          before: string | null;
-          value: string | null;
-        }
-      >
-    >
-  >({});
+    const current = controller.getState();
+    if (current.providerEdit?.value === saved.provider)
+      controller.setState({ providerEdit: undefined });
+    if (current.pathEdit?.value === (saved.openai_auth_path ?? ""))
+      controller.setState({ pathEdit: undefined });
+  }, [controller, saved]);
   useEffect(() => {
-    setEdits((previous) => {
-      let next = previous;
-      for (const key of grokFields) {
-        if (previous[key]?.value !== xai[key]) continue;
-        if (next === previous) next = { ...previous };
-        delete next[key];
-      }
-      return next;
-    });
-  }, [xai]);
+    const current = controller.getState().edits;
+    const next = { ...current };
+    for (const key of grokFields) {
+      if (current[key]?.value === xai[key]) delete next[key];
+    }
+    if (Object.keys(next).length !== Object.keys(current).length)
+      controller.setState({ edits: next });
+  }, [controller, xai]);
   const grok = { ...xai };
   const conflicts: (keyof XaiSettings)[] = [];
   for (const key of grokFields) {
@@ -184,60 +164,38 @@ export function RioProviderControls({
     });
   }
   const navigation = useSettingsNavigation();
-  const controller = useRioController();
-  const operation = useStore(controller, (s) => s.operation);
-  const busy = Boolean(operation && !operation.needsAttention);
-  const [reconciling, setReconciling] = useState(false);
-  const [recoveryNote, setRecoveryNote] = useState("");
-  const [canFinish, setCanFinish] = useState(false);
+  const busy =
+    operation?.phase === "applying" ||
+    operation?.phase === "check" ||
+    operation?.phase === "service";
   const [error, setError] = useState("");
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
-      controller.getState().invalidateRead();
     };
-  }, [controller]);
+  }, []);
   const selector = useRef<HTMLSelectElement>(null);
   const available = saved !== null;
   const visible = navigation?.section === "AI provider";
   useEffect(() => {
     if (available && visible) selector.current?.focus();
   }, [available, visible]);
-  const status = useStore(controller, (s) => s.displayed);
   const running =
     status?.state === "Running" && status.rio_voice?.state !== "process_exited";
   const readSaved = useCallback(async () => {
+    const attempt = controller.getState().operation;
+    if (attempt?.phase === "recovered") {
+      controller.setState({ operation: { ...attempt, phase: "check" } });
+      return;
+    }
+    if (attempt?.phase === "check" || attempt?.phase === "unread") return;
     const prefs = await processApi.getRioPreferences().catch(() => null);
-    if (!mounted.current) return;
+    if (!mounted.current || controller.getState().operation !== attempt) return;
     if (prefs) {
       setSaved(prefs);
-      const interrupted = controller.getState().operation;
-      if (interrupted) {
-        setProviderEdit({
-          before: interrupted.previousPreferences.provider,
-          value: interrupted.preferences.provider,
-        });
-        if (interrupted.preferences.provider === "openai")
-          setPathEdit({
-            before: interrupted.previousPreferences.openai_auth_path ?? "",
-            value: interrupted.preferences.openai_auth_path ?? "",
-          });
-        if (interrupted.grok) {
-          const requested = interrupted.grok;
-          setEdits(
-            Object.fromEntries(
-              grokFields
-                .filter((k) => requested[k] !== interrupted.previousGrok[k])
-                .map((k) => [
-                  k,
-                  { before: interrupted.previousGrok[k], value: requested[k] },
-                ]),
-            ),
-          );
-        }
-      }
+      setError("");
     } else setError("Provider preferences unavailable.");
   }, [controller]);
   useEffect(() => {
@@ -262,301 +220,179 @@ export function RioProviderControls({
     if (grok.reasoning_effort !== xai.reasoning_effort)
       pending.push("Grok reasoning effort: " + grok.reasoning_effort);
   }
-  const observeProcess = () =>
-    mounted.current ? controller.getState().refresh() : Promise.resolve(null);
-  // The receipt establishes persistence. Only a direct observation may confirm the launch.
-  async function observeAfterApply(provider: RioPreferences["provider"]) {
-    controller.setState({
-      unknownActivation: { acknowledgedProvider: provider },
-    });
-    await observeProcess();
-  }
-  async function reconcile(finish = false) {
-    if (reconciling || busy) return;
-    const interrupted = controller.getState().operation;
-    setReconciling(true);
-    try {
-      const [runtime, prefs, processes] = await Promise.all([
-        readRuntime().catch(() => null),
+  const runtimeReader = useRef(readRuntime);
+  runtimeReader.current = readRuntime;
+  useEffect(() => {
+    if (operation?.phase !== "check") return;
+    let active = true;
+    async function reconcile(attempt: ProviderApplyRecord) {
+      const [runtime, prefs] = await Promise.all([
+        runtimeReader.current().catch(() => null),
         processApi.getRioPreferences().catch(() => null),
-        observeProcess(),
       ]);
-      if (!mounted.current || controller.getState().operation !== interrupted)
-        return;
-      if (!runtime || !prefs || !processes) {
-        setError(
-          "Saved settings or observed Rio status unavailable. Reload before retrying.",
-        );
+      if (!active || controller.getState().operation !== attempt) return;
+      if (!runtime || !prefs) {
+        controller.setState({ operation: { ...attempt, phase: "unread" } });
         return;
       }
       setSaved(prefs);
-      setCanFinish(false);
-      if (interrupted) {
-        const rio = processes.find((p) => p.name === "Rio");
-        const evidence = controller.getState().unknownActivation;
-        if (evidence?.needsOwnerRead) {
-          // Both owners were reread. Even if the attempted save never persisted,
-          // the observed launch may predate that read. Keep it as the baseline
-          // until Stop or a different confirmed launch establishes activation.
-          controller.setState({
-            unknownActivation:
-              rio?.state === "Stopped"
-                ? null
-                : { firstLaunch: rio?.rio_voice?.launch },
-          });
-        }
-        if (
-          controller
-            .getState()
-            .confirmRejection(interrupted, prefs, runtime, rio) === "wait"
-        ) {
-          setRecoveryNote(
-            "Saved settings are unchanged. Reload when Rio reports readiness for its original launch.",
-          );
-          return;
-        }
-        const sameLaunch =
-          rio?.state === "Stopped" ||
-          (rio?.state === "Running" &&
-            Boolean(interrupted.launch) &&
-            rio.rio_voice?.launch === interrupted.launch);
-        const ownerUnchanged =
-          interrupted.savedRevision === runtime.revision &&
-          interrupted.grok &&
-          grokFields.every((k) => interrupted.grok?.[k] === runtime.xai[k]);
-        const prefsUnchanged =
-          prefs.provider === interrupted.previousPreferences.provider &&
-          prefs.openai_auth_path ===
-            interrupted.previousPreferences.openai_auth_path;
-        if (
-          interrupted.rioStep === "pending" &&
-          ownerUnchanged &&
-          prefsUnchanged &&
-          sameLaunch
-        ) {
-          if (!finish) {
-            setCanFinish(true);
-            setRecoveryNote(
-              "Grok settings were saved. Provider Apply is still pending.",
-            );
-            return;
-          }
-          controller.setState({
-            operation: {
-              ...interrupted,
-              rioStep: "submitted",
-              needsAttention: false,
-            },
-          });
-          try {
-            const applied = await processApi.applyRioPreferences(
-              interrupted.preferences,
-              true,
-            );
-            await observeAfterApply(applied.provider);
-            if (!mounted.current) {
-              controller.setState({
-                operation: {
-                  ...interrupted,
-                  rioStep: "confirmed",
-                  needsAttention: true,
-                },
-              });
-              return;
-            }
-            setSaved(applied);
-            setRecoveryNote("");
-          } catch {
-            controller.setState({
-              operation: {
-                ...interrupted,
-                rioStep: "submitted",
-                needsAttention: true,
-              },
-            });
-            if (mounted.current)
-              setError(
-                "Provider Apply outcome is unconfirmed. Reload before retrying.",
-              );
-            return;
-          } finally {
-            await observeProcess();
-          }
-        } else if (
-          interrupted.rioStep !== "pending" ||
-          (interrupted.grok &&
-            runtime.revision !== interrupted.expectedRevision)
-        ) {
-          setRecoveryNote(
-            interrupted.rioStep === "confirmed"
-              ? "Saved settings and Rio status reloaded. Provider Apply completed."
-              : "Saved settings and Rio status reloaded. The interrupted operation’s outcome is unconfirmed. Review the observed launch before using Rio service controls.",
-          );
-        } else {
-          setRecoveryNote("");
-        }
+      const matchesGrok =
+        !attempt.grok ||
+        grokFields.every((key) => attempt.grok?.[key] === runtime.xai[key]);
+      const matchesProvider = prefs.provider === attempt.preferences.provider;
+      const matchesPath =
+        prefs.openai_auth_path === attempt.preferences.openai_auth_path;
+      if (attempt.rejected) {
+        setError(
+          "Apply was rejected. Saved settings reloaded. Review your draft.",
+        );
+        controller.setState({ operation: null });
+      } else {
+        setError(
+          matchesGrok && matchesProvider && matchesPath
+            ? "Saved settings match the requested values. Rio activation was not confirmed."
+            : "Current settings reloaded. Review the saved provider and your pending changes before using Rio service controls.",
+        );
+        const savedForService =
+          matchesProvider &&
+          (matchesPath || attempt.preferences.openai_auth_path === null) &&
+          matchesGrok;
+        controller.setState({
+          operation: savedForService
+            ? { ...attempt, phase: "recovered" }
+            : null,
+        });
       }
-      setError("");
-      controller.setState({ operation: null });
-    } finally {
-      if (mounted.current) setReconciling(false);
+      void controller.getState().refresh();
     }
-  }
+    void reconcile(operation);
+    return () => {
+      active = false;
+    };
+  }, [operation, controller]);
+
   async function apply() {
     if (
       !saved ||
       reloadRequired ||
-      busy ||
       providerConflict ||
       pathConflict ||
       !pending.length ||
       (provider === "grok" && conflicts.length)
     )
       return;
-    if (controller.getState().operation) return;
-    const couldHaveLoadedSettings =
-      !status || running || status.state === "Starting";
-    const retiring = couldHaveLoadedSettings
-      ? status?.rio_voice?.launch
-      : undefined;
-    const newlyRetired =
-      retiring && !controller.getState().retired.has(retiring)
-        ? retiring
-        : undefined;
-    const missingLaunch = couldHaveLoadedSettings && !retiring;
-    const previousUnknownActivation = controller.getState().unknownActivation;
-    let admitted: ProviderApplyRecord = {
-      sessionId: sessionId ?? null,
-      expectedRevision: revision,
+    const currentOperation = controller.getState().operation;
+    if (currentOperation && currentOperation.phase !== "recovered") return;
+    const attempt: ProviderApplyRecord = {
       preferences: { provider, openai_auth_path: path },
       grok: grokChanged ? grok : null,
-      previousGrok: xai,
-      launch: retiring,
-      retiredForApply: Boolean(newlyRetired),
-      rejectedUnchanged: false,
-      savedRevision: null,
-      previousPreferences: saved,
-      rioStep: "pending",
-      needsAttention: false,
+      phase: "applying",
     };
-    controller.getState().invalidateRead();
-    controller.setState({
-      operation: admitted,
-      ...(missingLaunch && { unknownActivation: {} }),
-    });
+    controller.setState({ operation: attempt });
     setError("");
-    setRecoveryNote("");
     try {
-      if (newlyRetired) controller.getState().retire(newlyRetired);
-      const savedRevision = grokChanged ? await saveXai(grok) : null;
-      admitted = { ...admitted, savedRevision };
-      const hint = admitted.savedRevision !== null;
-      if (!mounted.current) throw new Error("Settings presentation retired");
-      admitted = { ...admitted, rioStep: "submitted" };
-      controller.setState({ operation: admitted });
-      const current = await processApi.applyRioPreferences(
-        { provider, openai_auth_path: path },
-        hint,
-      );
-      if (
-        hint ||
-        current.provider !== saved.provider ||
-        (current.provider === "openai" &&
-          current.openai_auth_path !== saved.openai_auth_path)
-      ) {
-        await observeAfterApply(current.provider);
-      }
-      if (
-        !hint &&
-        current.provider === saved.provider &&
-        current.openai_auth_path === saved.openai_auth_path
-      ) {
-        if (newlyRetired) controller.getState().restore(newlyRetired);
-        if (missingLaunch)
-          controller.setState({ unknownActivation: previousUnknownActivation });
-      }
+      const changed = grokChanged ? await saveXai(grok) : null;
       if (!mounted.current) {
-        controller.setState({
-          operation: {
-            ...admitted,
-            rioStep: "confirmed",
-            needsAttention: true,
-          },
-        });
+        controller.setState({ operation: { ...attempt, phase: "check" } });
         return;
       }
-      controller.setState({ operation: null });
-      if (grokChanged) setEdits({});
-      setSaved(current);
-      setProviderEdit(undefined);
-      if (provider === "openai") setPathEdit(undefined);
-    } catch (cause) {
-      admitted = {
-        ...admitted,
-        rejectedUnchanged: cause instanceof ProviderSaveUnchanged,
-        needsAttention: true,
-      };
-      controller.setState({
-        operation: admitted,
-        ...(!admitted.rejectedUnchanged && {
-          unknownActivation: { needsOwnerRead: true },
-        }),
-      });
-      if (!mounted.current) return;
-      setError(
-        "Apply did not complete. Check the saved settings and observed Rio status before retrying.",
+      const current = await processApi.applyRioPreferences(
+        attempt.preferences,
+        changed !== null,
       );
-      const current = await processApi.getRioPreferences().catch(() => null);
-      if (current && mounted.current) {
-        setSaved(current);
-
-        if (admitted.rejectedUnchanged) {
-          const [runtime, processes] = await Promise.all([
-            readRuntime().catch(() => null),
-            observeProcess(),
-          ]);
-          if (runtime && processes)
-            controller.getState().confirmRejection(
-              admitted,
-              current,
-              runtime,
-              processes.find((p) => p.name === "Rio"),
-            );
-        }
+      if (!mounted.current) {
+        controller.setState({ operation: { ...attempt, phase: "check" } });
+        return;
       }
+      setSaved(current);
+      controller.setState({
+        operation: null,
+        providerEdit: undefined,
+        ...(provider === "openai" && { pathEdit: undefined }),
+        ...(grokChanged && { edits: {} }),
+      });
+    } catch (cause) {
+      controller.setState({
+        operation: {
+          ...attempt,
+          phase: "check",
+          rejected: cause instanceof ProviderSaveUnchanged,
+        },
+      });
     } finally {
-      await observeProcess();
+      void controller.getState().refresh();
     }
   }
+  async function recoverService() {
+    const attempt = controller.getState().operation;
+    if (attempt?.phase !== "recovered") return;
+    const observed = controller.getState().displayed;
+    const canStart =
+      observed?.state === "Stopped" ||
+      observed?.rio_voice?.state === "process_exited";
+    const canRestart = observed?.state === "Running" && !canStart;
+    if (running ? !canRestart : !canStart) return;
+    controller.setState({ operation: { ...attempt, phase: "service" } });
+    try {
+      await (running ? processApi.restartRio() : processApi.startRio());
+      controller.setState({ operation: null });
+      if (mounted.current) setError("");
+    } catch {
+      controller.setState({ operation: { ...attempt, phase: "recovered" } });
+      if (mounted.current)
+        setError(
+          "Rio service action was not confirmed. Check the observed status before trying again.",
+        );
+    } finally {
+      void controller.getState().refresh();
+    }
+  }
+  const uncertainPath = provider === "openai" && saved?.provider === "openai";
   return (
     <section className="panel">
       <RioProviderStatus />
-      {busy && <p role="status">Applying provider settings…</p>}
-      {recoveryNote && <p role="status">{recoveryNote}</p>}
-      {operation?.savedRevision &&
-        operation.rioStep === "pending" &&
-        canFinish && (
-          <button
-            type="button"
-            disabled={busy || reconciling}
-            onClick={() => void reconcile(true)}
-          >
-            Finish provider Apply
-          </button>
-        )}
-      {(error || operation?.needsAttention) && (
+      {operation?.phase === "applying" && (
+        <p role="status">Applying provider settings…</p>
+      )}
+      {operation?.phase === "check" && (
+        <p role="status">Reading saved provider settings…</p>
+      )}
+      {operation?.phase === "service" && (
+        <p role="status">Requesting Rio service action…</p>
+      )}
+      {((error && !busy) ||
+        operation?.phase === "unread" ||
+        operation?.phase === "recovered") && (
         <div role="alert">
-          {error ||
-            (operation?.rioStep === "confirmed"
-              ? "Provider Apply completed. Reload to see the saved settings and observed Rio status."
-              : "Provider settings need attention. Check the saved settings and observed Rio status.")}{" "}
-          <button
-            type="button"
-            disabled={busy || reconciling || reloadRequired}
-            onClick={() => void reconcile()}
-          >
-            Reload provider preferences
-          </button>{" "}
+          {operation?.phase === "unread"
+            ? "Saved settings unavailable. Retry the read to check what was stored."
+            : error ||
+              "Current saved settings reloaded. Rio activation was not confirmed."}{" "}
+          {operation?.phase === "unread" && (
+            <button
+              type="button"
+              onClick={() =>
+                controller.setState({
+                  operation: { ...operation, phase: "check" },
+                })
+              }
+            >
+              Retry reading saved settings
+            </button>
+          )}
+          {!saved && !operation && (
+            <button type="button" onClick={() => void readSaved()}>
+              Reload provider preferences
+            </button>
+          )}
+          {operation?.phase === "recovered" &&
+            (running ||
+              status?.state === "Stopped" ||
+              status?.rio_voice?.state === "process_exited") && (
+              <button type="button" onClick={() => void recoverService()}>
+                {running ? "Restart Rio" : "Start Rio"}
+              </button>
+            )}
           <button
             type="button"
             disabled={busy}
@@ -568,7 +404,22 @@ export function RioProviderControls({
       )}
       {saved && (
         <>
-          <p>Saved provider · {labels[saved.provider]}</p>
+          {operation?.phase !== "unread" && operation?.phase !== "check" && (
+            <p>Saved provider · {labels[saved.provider]}</p>
+          )}
+          {(operation?.phase === "recovered" || (error && !operation)) && (
+            <p>
+              {saved.provider === "openai"
+                ? "Saved OpenAI auth path · " +
+                  (saved.openai_auth_path ?? "Windows default")
+                : "Saved Grok settings · " +
+                  (xai.model ?? "grok-voice-3.0") +
+                  " · " +
+                  (xai.voice ?? "Sal") +
+                  " · " +
+                  xai.reasoning_effort}
+            </p>
+          )}
           <label>
             AI provider{" "}
             <select
@@ -678,15 +529,15 @@ export function RioProviderControls({
           )}
           {pending.length > 0 && (
             <p>
-              {provider === "openai" && !path && saved.provider === "openai"
-                ? "Restore the Windows default. Running Rio restarts only if the effective path changes."
-                : "Apply will commit: " + pending.join(", ") + "."}
+              {"Apply will commit: " + pending.join(", ") + "."}
+              {uncertainPath &&
+                " Running Rio restarts only if its effective configuration changes."}
             </p>
           )}
           <button
             type="button"
             disabled={
-              Boolean(operation) ||
+              (!!operation && operation.phase !== "recovered") ||
               reloadRequired ||
               providerConflict ||
               pathConflict ||
@@ -695,8 +546,7 @@ export function RioProviderControls({
             }
             onClick={() => void apply()}
           >
-            {running &&
-            !(provider === "openai" && !path && saved.provider === "openai")
+            {running && !uncertainPath
               ? "Apply and restart Rio"
               : "Apply provider settings"}
           </button>

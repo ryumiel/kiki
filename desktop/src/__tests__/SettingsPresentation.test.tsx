@@ -399,6 +399,12 @@ it.each([
     render(<App />);
     const tab = await screen.findByRole("button", { name: "AI provider" });
     fireEvent.click(tab);
+    const provider = await screen.findByLabelText("AI provider");
+    fireEvent.change(provider, { target: { value: "openai" } });
+    fireEvent.change(screen.getByLabelText("OpenAI auth file path"), {
+      target: { value: "C:/fixture/inactive.json" },
+    });
+    fireEvent.change(provider, { target: { value: "grok" } });
     fireEvent.change(await screen.findByLabelText("Grok voice"), {
       target: { value: "Ara" },
     });
@@ -424,23 +430,23 @@ it.each([
       await screen.findByText("Applying provider settings…"),
     ).toBeVisible();
     await act(async () => release());
-    expect(
-      await screen.findByText(
-        step === "Rio Apply"
-          ? /Provider Apply completed/
-          : /Provider settings need attention/,
-      ),
-    ).toBeVisible();
-    fireEvent.click(screen.getByText("Reload provider preferences"));
-    expect(
-      await screen.findByText(/Saved settings and Rio status reloaded/),
-    ).toBeVisible();
+    await screen.findByText(/Saved settings match the requested values/);
     expect(screen.getByLabelText("Grok voice")).toHaveValue("Ara");
+    fireEvent.click(screen.getByText("Open Rio service controls"));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Configure AI provider" }),
+    );
+    fireEvent.change(await screen.findByLabelText("AI provider"), {
+      target: { value: "openai" },
+    });
+    expect(screen.getByLabelText("OpenAI auth file path")).toHaveValue(
+      "C:/fixture/inactive.json",
+    );
     expect(writes).toBe(1);
     expect(callArgs("apply_rio_preferences")).toHaveLength(
       step === "Rio Apply" ? 1 : 0,
     );
-    expect(callArgs("retire_settings_view")).toHaveLength(1);
+    expect(callArgs("retire_settings_view")).toHaveLength(2);
   } finally {
     release();
     cleanup();

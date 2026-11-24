@@ -49,9 +49,11 @@ In Windows Integration, **Dashboard → Configure AI provider** opens **Settings
 Grok supports model, voice (default `Sal`) and high or none reasoning. Save or
 remove the Grok API key separately in its owning Integration. The OpenAI profile
 uses `gpt-realtime-2.1`, `marin` and provider-default reasoning.
-Select a provider, review the pending changes and apply. If Rio
-is already running, only Rio restarts. If it is stopped, select **Start** after
-applying. Use the voice status beside the Core connection indicator to see when
+Select a provider, review the pending changes and apply. A running Rio restarts
+when its effective configuration changes. A stopped Rio stays stopped.
+After an interrupted Apply, Settings reads the saved configuration again.
+Use **Retry reading saved settings** if that read fails. If activation is
+uncertain, choose **Restart Rio** or **Start Rio** based on the observed status. Use the voice status beside the Core connection indicator to see when
 Rio is ready for PTT. For OpenAI, the **OpenAI auth file path** field defaults to
 `%USERPROFILE%\.codex\auth.json`. Enter an absolute path to use a different
 file. Clear the field and apply to restore the default. If Rio reports that

@@ -20,8 +20,8 @@ Their generated TypeScript mirrors live in `desktop/src/contracts/`. These are
 Tauri UI DTOs, separate from native-client protocol messages.
 
 The Rust supervisor owns `RioPreferences` and `RioVoiceStatus`. Their generated
-mirrors describe the Windows Integration dashboard's Rio provider preferences
-and launch readiness. The credential file path is a preference, and the
+mirrors describe the Rio preferences edited in Windows Integration Settings
+and the observed launch readiness shown on Dashboard. The credential file path is a preference, and the
 credential stays with the Rio adapter.
 
 The Rust `NativeOwnedEffectRequest` and `NativeOwnedEffectReservation` types
