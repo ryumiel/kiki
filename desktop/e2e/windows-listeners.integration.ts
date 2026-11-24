@@ -226,6 +226,7 @@ Start-Sleep -Seconds 60`,
           "Missing Windows creation timestamp from the fixture root",
         );
       const launch = fakeLaunch({ pid: otherRoot.pid });
+      launch.process = otherRoot;
       launch.rootProcessIdentity = { pid: otherRoot.pid, creationDate };
       launch.ownedProcesses.set(
         `${otherRoot.pid}|${creationDate}`,
@@ -235,11 +236,16 @@ Start-Sleep -Seconds 60`,
       await expect(nativeListenersReady(launch)).rejects.toThrow(
         "captured owned",
       );
-      expect(otherRoot.exitCode).toBeNull();
-      expect(fixture.child.exitCode).toBeNull();
       await expect(
         requireAvailablePort(fixture.endpoints.cdpPort),
       ).rejects.toThrow("unoccupied endpoint");
+      for (const child of [otherRoot, fixture.child]) {
+        expect(child.killed).toBe(false);
+        expect(child.exitCode).toBeNull();
+        expect(child.signalCode).toBeNull();
+        expect(child.pid).toBeDefined();
+        expect(() => process.kill(child.pid as number, 0)).not.toThrow();
+      }
     } finally {
       await Promise.all(children.map(stopFixture));
     }
