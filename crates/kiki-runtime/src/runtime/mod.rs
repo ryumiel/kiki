@@ -44,9 +44,7 @@ use kiki_dcs::dcs_bios::DcsControlCatalog;
 use kiki_dcs::dcs_lua::commands::DcsCommandBuilder;
 use kiki_dcs::dcs_lua::{DcsCommand, TelemetryPayload};
 use kiki_dcs::ingest::IngestCoordinator;
-use kiki_dcs::vaicom::{
-    MissionLifecycleEvent, VaicomClient, VaicomEventListener, VaicomState, VaicomStateListener,
-};
+use kiki_dcs::vaicom::{VaicomClient, VaicomEventListener, VaicomStateListener, VaicomStateUpdate};
 use std::collections::HashMap;
 
 const LANDING_CHECKLIST_ID: &str = "CHK.LANDING";
@@ -1301,14 +1299,12 @@ impl CoreRuntime {
                         .await
                         .set_vaicom_client(vaicom_client.clone());
 
-                    let (state_tx, state_rx) = mpsc::channel::<VaicomState>(32);
+                    let (state_tx, state_rx) = mpsc::channel::<VaicomStateUpdate>(32);
                     let (event_tx, event_rx) =
                         mpsc::channel::<kiki_dcs::vaicom::protocol::RadioEvent>(32);
-                    let (lifecycle_tx, lifecycle_rx) = mpsc::channel::<MissionLifecycleEvent>(32);
 
                     let state_listener =
-                        VaicomStateListener::new(kiki_dcs::vaicom::VAICOM_STATE_PORT, state_tx)
-                            .with_lifecycle_sender(lifecycle_tx.clone());
+                        VaicomStateListener::new(kiki_dcs::vaicom::VAICOM_STATE_PORT, state_tx);
                     let event_listener =
                         VaicomEventListener::new(kiki_dcs::vaicom::VAICOM_EVENTS_PORT, event_tx);
 
@@ -1353,8 +1349,6 @@ impl CoreRuntime {
                         command_rx,
                         state_rx,
                         event_rx,
-                        lifecycle_rx,
-                        lifecycle_tx,
                         world_model: vaicom_world_model,
                         stream_broadcaster: vaicom_stream,
                         radio_tx: vaicom_radio_tx,

@@ -95,6 +95,7 @@ export function dcsScenario(id: DcsScenarioId): DcsScenario {
             guard: true,
           },
         ],
+        roster_observed: true,
         recipients: {
           ATC: [
             { id_: 1, callsign: "Fallon Tower", type: "ATC", freq: 251.125 },

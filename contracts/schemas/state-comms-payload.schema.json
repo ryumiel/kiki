@@ -17,6 +17,10 @@
           "type": "array",
           "items": { "type": "object", "additionalProperties": true }
         },
+        "roster_observed": {
+          "type": "boolean",
+          "description": "At least one VAICOM recipient field was present in the current source snapshot. Missing means unknown for older producers."
+        },
         "recipients": {
           "type": "object",
           "additionalProperties": {

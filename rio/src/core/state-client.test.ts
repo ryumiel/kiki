@@ -401,6 +401,38 @@ describe("CoreStateClient", () => {
   });
 
   describe("state frame handling", () => {
+    it("preserves roster observation on snapshots and replaces it on each comms frame", () => {
+      const baseline = CoreStateClient.defaultState();
+      const empty = {
+        mission: { theatre: "Test" },
+        player: {},
+        radios: [],
+        recipients: {},
+      };
+      const observations = [
+        { roster_observed: true },
+        { roster_observed: false },
+        {},
+      ];
+      for (const [index, observation] of observations.entries()) {
+        const comms = { ...empty, ...observation };
+        expect(
+          normalizeUnifiedState({ ...baseline, comms }).comms,
+        ).toStrictEqual(comms);
+        const frame: StateCommsFrame = {
+          type: "state",
+          schema_version: "1.0.0",
+          seq: index + 1,
+          snapshot_seq: null,
+          observed_at: null,
+          source_epoch: { dcs_bios: 0, vaicom: 1, dcs_lua: 0 },
+          payload: { kind: "comms", comms },
+        };
+        asTestClient().handleFrame(frame);
+        expect(client.getState().comms).toStrictEqual(comms);
+      }
+    });
+
     it("updates comms from state frame payload", () => {
       const frame: StateCommsFrame = {
         type: "state",

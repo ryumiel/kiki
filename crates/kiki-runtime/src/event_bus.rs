@@ -134,6 +134,7 @@ mod tests {
             player: serde_json::Value::Null,
             radios: vec![],
             recipients: serde_json::Value::Object(serde_json::Map::new()),
+            roster_observed: false,
         };
         bus.on_event(RuntimeEvent::CommsChanged(&comms));
 

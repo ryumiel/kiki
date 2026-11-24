@@ -55,6 +55,13 @@ pub enum MissionLifecycleEvent {
     MissionEnd,
 }
 
+/// Inputs from the legacy state listener, in simulator arrival order.
+#[derive(Debug)]
+pub enum VaicomStateUpdate {
+    Snapshot(Box<VaicomState>),
+    Lifecycle(MissionLifecycleEvent),
+}
+
 /// Convert a full `VaicomState` into a domain-level `VaicomSnapshot`.
 ///
 /// Extracts mission context, player info, radios, recipients, presets,
@@ -104,6 +111,26 @@ pub fn vaicom_state_to_snapshot(state: &VaicomState) -> VaicomSnapshot {
         .unwrap_or_default();
 
     let recipients = RecipientRegistry::from_state(state).to_domain_map();
+    let roster_observed = state
+        .chunk4
+        .as_ref()
+        .is_some_and(|c| c.availablerecipients.is_some())
+        || state
+            .chunk5
+            .as_ref()
+            .is_some_and(|c| c.availablerecipients.is_some())
+        || state
+            .chunk6
+            .as_ref()
+            .is_some_and(|c| c.availablerecipients.is_some())
+        || state
+            .chunk7
+            .as_ref()
+            .is_some_and(|c| c.availablerecipients.is_some())
+        || state
+            .chunk8
+            .as_ref()
+            .is_some_and(|c| c.availablerecipients.is_some());
 
     let presets = state.theatre().and_then(presets::load_presets_for_theatre);
 
@@ -114,7 +141,45 @@ pub fn vaicom_state_to_snapshot(state: &VaicomState) -> VaicomSnapshot {
         player,
         radios,
         recipients,
+        roster_observed,
         presets,
         aircraft_id,
+    }
+}
+
+#[cfg(test)]
+mod roster_observation_tests {
+    use super::*;
+
+    #[test]
+    fn recipient_field_presence_distinguishes_absent_empty_and_populated() {
+        let absent: VaicomState = serde_json::from_value(serde_json::json!({
+            "chunk4": {}
+        }))
+        .unwrap();
+        let empty: VaicomState = serde_json::from_value(serde_json::json!({
+            "chunk4": { "availablerecipients": {} }
+        }))
+        .unwrap();
+        let populated: VaicomState = serde_json::from_value(serde_json::json!({
+            "chunk4": { "availablerecipients": { "AWACS": [{ "id_": 1, "callsign": "Darkstar" }] } }
+        }))
+        .unwrap();
+        let a = vaicom_state_to_snapshot(&absent);
+        let e = vaicom_state_to_snapshot(&empty);
+        let p = vaicom_state_to_snapshot(&populated);
+        assert!(!a.roster_observed);
+        assert!(e.roster_observed && e.recipients.is_empty());
+        assert!(p.roster_observed && !p.recipients.is_empty());
+        for chunk in ["chunk4", "chunk5", "chunk6", "chunk7", "chunk8"] {
+            let mut value = serde_json::Map::new();
+            value.insert(
+                chunk.into(),
+                serde_json::json!({ "availablerecipients": {} }),
+            );
+            let state: VaicomState = serde_json::from_value(value.into()).unwrap();
+            assert!(vaicom_state_to_snapshot(&state).roster_observed, "{chunk}");
+        }
+        assert!(!vaicom_state_to_snapshot(&VaicomState::default()).roster_observed);
     }
 }
