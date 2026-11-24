@@ -19,6 +19,8 @@ import {
   useSettingsNavigation,
 } from "./SettingsNavigation";
 
+import { vrDraftErrors } from "./vrDraftErrors";
+
 const sharedPanels: Partial<
   Record<SettingsSection, { title: string; fields: (keyof Settings)[] }>
 > = {
@@ -56,6 +58,10 @@ const fieldLabels: Record<string, string> = {
   "vr.accessibility.shape_coding": "Use shape coding",
   "vr.earcons.enabled": "Enable overlay sound cues",
   "vr.earcons.volume": "Sound cue volume (0–1)",
+  "vr.style_overrides.subtitle_font_size": "Subtitle font size (pixels)",
+  "vr.style_overrides.comms_font_size":
+    "Communications card font size (pixels)",
+  "vr.style_overrides.checklist_font_size": "Checklist font size (pixels)",
   "vr.style_overrides": "Appearance overrides",
   "vr.earcons": "Sound cues",
   "vr.comms_card": "Communications card",
@@ -171,6 +177,7 @@ export function RuntimeSettingsView({
   const fields = panel?.fields ?? [];
   const showLegacyProvider =
     section === "Services & startup" && !navigation?.ProviderControls;
+  const vrErrors = section && draft ? vrDraftErrors(draft.vr) : [];
   const invalidSpeech =
     draft &&
     (!Number.isInteger(draft.speech_session_timeout_secs) ||
@@ -361,6 +368,11 @@ export function RuntimeSettingsView({
               ? `Save will commit: ${pendingLabels.join(", ")}.`
               : "No pending shared settings changes."}
           </p>
+          {vrErrors.map(({ path, requirement }) => (
+            <p key={path} role="alert">
+              VR overlay — {applicationFieldLabel(path)}. {requirement}
+            </p>
+          ))}
           {invalidSpeech && (
             <p role="alert">
               Check Audio &amp; speech. Speech timeout must be 5–120 whole
@@ -387,6 +399,7 @@ export function RuntimeSettingsView({
           !draft ||
           reloadRequired ||
           !!invalidVolumes ||
+          vrErrors.length > 0 ||
           (!!section && !!invalidSpeech) ||
           !validBindings(draft.ptt.bindings) ||
           !validButtons(draft.ptt.bindings, rawButtons)

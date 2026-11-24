@@ -80,6 +80,27 @@ test("keyboard walkthrough retains cross-section drafts and retires the VR previ
   }
   await visit(3);
   await page.getByLabel("DCS Saved Games folder").fill("D:/Saved Games");
+  await visit(4);
+  const width = page.getByLabel("Communications card width (metres)");
+  const originalWidth = await width.inputValue();
+  await width.fill("0");
+  await visit(3);
+  await expect(
+    page.getByRole("button", { name: "Save shared settings" }),
+  ).toBeDisabled();
+  await expect(
+    page
+      .getByRole("alert")
+      .filter({ hasText: "VR overlay — Communications card width (metres)" }),
+  ).toBeVisible();
+  await visit(4);
+  await expect(width).toHaveValue("0");
+  await width.fill(originalWidth);
+  const font = page.getByLabel("Subtitle font size (pixels)");
+  await font.fill("18");
+  await expect(page.getByText(/^Save will commit:/)).toContainText(
+    "VR overlay — Subtitle font size (pixels)",
+  );
   await visit(0);
   const timeout = page.getByLabel("Speech session timeout (seconds)");
   await timeout.fill("2");
