@@ -67,6 +67,18 @@ function effectiveGrokModel(value: string | null) {
   const model = value?.trim();
   return !model || model === "grok-2-realtime" ? "grok-voice-3.0" : model;
 }
+function sameEffectiveGrok(a: XaiSettings, b: XaiSettings) {
+  return (
+    effectiveGrokModel(a.model) === effectiveGrokModel(b.model) &&
+    (a.voice?.trim() || "Sal") === (b.voice?.trim() || "Sal") &&
+    a.reasoning_effort === b.reasoning_effort
+  );
+}
+
+function samePreferences(a: RioPreferences, b: RioPreferences) {
+  return a.provider === b.provider && a.openai_auth_path === b.openai_auth_path;
+}
+
 const absolutePathMessage = "Enter an absolute path to the OpenAI auth file";
 const labels = { grok: "Grok (xAI)", openai: "OpenAI" };
 const readiness = {
@@ -273,11 +285,7 @@ export function RioProviderControls({
     pending.push("OpenAI auth path: " + (path ?? "Windows default"));
   const grokChanged =
     provider === "grok" && grokFields.some((k) => xai[k] !== grok[k]);
-  const grokRestart =
-    grokChanged &&
-    (effectiveGrokModel(xai.model) !== effectiveGrokModel(grok.model) ||
-      (xai.voice?.trim() || "Sal") !== (grok.voice?.trim() || "Sal") ||
-      xai.reasoning_effort !== grok.reasoning_effort);
+  const grokRestart = grokChanged && !sameEffectiveGrok(xai, grok);
   if (grokChanged) {
     if (grok.model !== xai.model)
       pending.push("Grok model: " + (grok.model ?? "grok-voice-3.0"));
@@ -335,15 +343,36 @@ export function RioProviderControls({
         if (reset && !controller.getState().pathEdit?.value.trim())
           controller.setState({ pathEdit: undefined });
         const savedForService = matchesProvider && matchesPath && matchesGrok;
-        setError(
-          savedForService
-            ? "Saved settings match the requested values. Rio activation was not confirmed."
-            : "Current settings reloaded. Review the saved provider and your pending changes before using Rio service controls.",
-        );
+        const baseline = attempt.baseline;
+        const sameEffective =
+          baseline &&
+          samePreferences(prefs, baseline.preferences) &&
+          sameEffectiveGrok(runtime.xai, baseline.grok);
+        const previous = baseline?.recovery;
+        const previousStillApplies =
+          previous &&
+          samePreferences(prefs, previous.preferences) &&
+          (!previous.grok || sameEffectiveGrok(runtime.xai, previous.grok));
+        let recovery = previousStillApplies ? previous : null;
+        if (savedForService) {
+          if (!sameEffective || recovery) {
+            recovery = {
+              preferences: prefs,
+              grok: attempt.grok ?? recovery?.grok ?? null,
+            };
+          }
+          setError(
+            recovery
+              ? "Saved settings match the requested values. Rio activation was not confirmed."
+              : "",
+          );
+        } else {
+          setError(
+            "Current settings reloaded. Review the saved provider and your pending changes before using Rio service controls.",
+          );
+        }
         controller.setState({
-          operation: savedForService
-            ? { ...attempt, phase: "recovered" }
-            : null,
+          operation: recovery && { ...recovery, phase: "recovered" },
         });
       }
       void controller.getState().refresh();
@@ -370,6 +399,14 @@ export function RioProviderControls({
       preferences: { provider, openai_auth_path: path },
       grok: grokChanged ? grok : null,
       phase: "applying",
+      baseline: {
+        preferences: saved,
+        grok: xai,
+        recovery: currentOperation && {
+          preferences: currentOperation.preferences,
+          grok: currentOperation.grok,
+        },
+      },
     };
     ++preferencesRead.current;
     controller.setState({ operation: attempt });
@@ -418,10 +455,7 @@ export function RioProviderControls({
           acknowledgedDefaultPath: current.openai_auth_path,
         });
       // An equivalent save retains any previously outstanding service action.
-      const equivalent =
-        !restartIfRunning &&
-        current.provider === saved.provider &&
-        current.openai_auth_path === saved.openai_auth_path;
+      const equivalent = !restartIfRunning && samePreferences(current, saved);
       const recovery =
         equivalent && currentOperation
           ? {

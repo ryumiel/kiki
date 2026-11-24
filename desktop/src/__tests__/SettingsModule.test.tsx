@@ -1977,7 +1977,10 @@ describe("Integration AI provider settings", () => {
     expect(f.apply).toHaveBeenCalledTimes(1);
   });
 
-  it("preserves the previous Restart when a follow-up Grok edit is rejected", async () => {
+  it.each([
+    "rejected",
+    "lost before write",
+  ] as const)("preserves the previous Restart after a follow-up Grok edit: %s", async (outcome) => {
     const f = host();
     useConnectivityStore.setState({
       processStatus: [
@@ -1996,19 +1999,37 @@ describe("Integration AI provider settings", () => {
     });
     fireEvent.click(screen.getByText("Apply and restart Rio"));
     await screen.findByRole("button", { name: "Restart Rio" });
-    update.mockResolvedValueOnce({
-      resource: { resource: "runtime_settings" },
-      status: "rejected",
-      revision: null,
-      application: "restart_required",
-      fields: [],
-      error: null,
-    });
+    if (outcome === "rejected")
+      update.mockResolvedValueOnce({
+        resource: { resource: "runtime_settings" },
+        status: "rejected",
+        revision: null,
+        application: "restart_required",
+        fields: [],
+        error: null,
+      });
+    else
+      update.mockImplementationOnce(async () => {
+        vi.mocked(processApi.getRioPreferences).mockRejectedValueOnce(
+          new Error("fixture failed reread"),
+        );
+        throw new Error("fixture lost before write");
+      });
     fireEvent.change(screen.getByLabelText("Grok model"), {
       target: { value: "grok-voice-3.0" },
     });
     fireEvent.click(screen.getByText("Apply provider settings"));
-    await screen.findByText(/Apply was rejected/);
+    if (outcome === "rejected") await screen.findByText(/Apply was rejected/);
+    else {
+      const retry = await screen.findByRole("button", { name: "Check again" });
+      expect(screen.queryByRole("button", { name: "Restart Rio" })).toBeNull();
+      fireEvent.click(retry);
+      await waitFor(() =>
+        expect(screen.getByLabelText("AI provider")).toBeEnabled(),
+      );
+      expect(screen.getByLabelText("Grok model")).toHaveValue("grok-voice-3.0");
+      expect(f.current().xai.model).toBeNull();
+    }
     expect(screen.getByRole("button", { name: "Restart Rio" })).toBeEnabled();
     fireEvent.click(screen.getByText("Open Rio service controls"));
     fireEvent.click(screen.getByText("Configure AI provider"));
@@ -2863,9 +2884,11 @@ describe("Integration AI provider settings", () => {
   });
 
   it.each([
-    false,
-    true,
-  ])("saves canonical Grok spelling without replacing Rio (outstanding recovery: %s)", async (recovering) => {
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ] as const)("saves canonical Grok spelling without replacing Rio (outstanding recovery: %s, lost reply: %s)", async (recovering, lostReply) => {
     const f = host();
     const initial = structuredClone(f.current());
     initial.xai.model = "grok-2-realtime";
@@ -2913,13 +2936,25 @@ describe("Integration AI provider settings", () => {
       expect(f.current().xai.voice).toBe("Ara");
       expect(f.apply).not.toHaveBeenCalled();
     }
+    if (lostReply) {
+      const update = vi.mocked(f.adapter.update);
+      const persist = update.getMockImplementation()!;
+      update.mockImplementationOnce(async (request) => {
+        await persist(request);
+        throw new Error("fixture lost alias save reply");
+      });
+    }
     fireEvent.change(await screen.findByLabelText("Grok model"), {
       target: { value: "grok-voice-3.0" },
     });
     fireEvent.click(
       screen.getByRole("button", { name: "Apply provider settings" }),
     );
-    await waitFor(() => expect(f.apply).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Grok model")).toBeEnabled(),
+    );
+    await waitFor(() => expect(f.current().xai.model).toBe("grok-voice-3.0"));
+    expect(f.apply).toHaveBeenCalledTimes(lostReply ? 0 : 1);
     expect(f.current().xai.model).toBe("grok-voice-3.0");
     expect(f.adapter.update).toHaveBeenCalledTimes(recovering ? 2 : 1);
     expect(replacements).toBe(0);
@@ -2937,9 +2972,10 @@ describe("Integration AI provider settings", () => {
         ).toBeNull(),
       );
       expect(restart).toHaveBeenCalledTimes(1);
-      expect(f.apply).toHaveBeenCalledTimes(1);
+      expect(f.apply).toHaveBeenCalledTimes(lostReply ? 0 : 1);
       return;
     }
+    expect(screen.queryByRole("button", { name: "Restart Rio" })).toBeNull();
     fireEvent.change(screen.getByLabelText("Grok voice"), {
       target: { value: "Ara" },
     });

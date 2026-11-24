@@ -8,9 +8,16 @@ export class ProviderSaveUnchanged extends Error {}
 
 type Edit<T> = { before: T; value: T };
 export type GrokEdits = Partial<Record<keyof XaiSettings, Edit<string | null>>>;
-export interface ProviderApplyRecord {
+type ServiceRecovery = {
   preferences: RioPreferences;
   grok: XaiSettings | null;
+};
+export interface ProviderApplyRecord extends ServiceRecovery {
+  baseline?: {
+    preferences: RioPreferences;
+    grok: XaiSettings;
+    recovery: ServiceRecovery | null;
+  };
   phase:
     | "applying"
     | "check"
@@ -20,7 +27,7 @@ export interface ProviderApplyRecord {
     | "service";
   settled?: {
     outcome: "rejected" | "acknowledged" | "invalid-path";
-    recovery: Pick<ProviderApplyRecord, "preferences" | "grok"> | null;
+    recovery: ServiceRecovery | null;
   };
 }
 
