@@ -49,7 +49,7 @@ function getCreationDate(pid: number): string {
 }
 
 async function waitForExit(child: ChildProcess): Promise<void> {
-  if (child.exitCode !== null) {
+  if (child.exitCode !== null || child.signalCode !== null) {
     return;
   }
   await new Promise<void>((resolve, reject) => {
@@ -64,46 +64,91 @@ async function waitForExit(child: ChildProcess): Promise<void> {
   });
 }
 
-async function startOwnedListenerFixture() {
+async function stopFixture(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  if (!child.kill())
+    throw new Error(`Could not terminate fixture ${child.pid}`);
+  await waitForExit(child);
+}
+
+async function startOwnedListenerFixture(
+  options: {
+    silent?: boolean;
+    timeoutMs?: number;
+    onSpawn?: (child: ChildProcess) => void;
+  } = {},
+) {
   const endpoints = await reserveNativeEndpoints();
   await endpoints.release();
   const script =
     'const net=require("node:net");const servers=JSON.parse(process.env.OWNED_FIXTURE_PORTS).map(port=>net.createServer(socket=>socket.destroy()));Promise.all(servers.map((server,index)=>new Promise((resolve,reject)=>{server.once("error",reject);server.listen(JSON.parse(process.env.OWNED_FIXTURE_PORTS)[index],"127.0.0.1",resolve)}))).then(()=>process.send({ready:true})).catch(error=>{process.send({error:String(error)});process.exit(1)})';
-  const child = spawn(process.execPath, ["-e", script], {
-    stdio: ["ignore", "ignore", "ignore", "ipc"],
-    windowsHide: true,
-    env: {
-      ...process.env,
-      OWNED_FIXTURE_PORTS: JSON.stringify([
-        endpoints.frontendPort,
-        endpoints.cdpPort,
-        endpoints.hmrPort,
-      ]),
+  const child = spawn(
+    process.execPath,
+    ["-e", options.silent ? "setInterval(() => {}, 1000)" : script],
+    {
+      stdio: ["ignore", "ignore", "ignore", "ipc"],
+      windowsHide: true,
+      env: {
+        ...process.env,
+        OWNED_FIXTURE_PORTS: JSON.stringify([
+          endpoints.frontendPort,
+          endpoints.cdpPort,
+          endpoints.hmrPort,
+        ]),
+      },
     },
-  });
+  );
+  options.onSpawn?.(child);
   try {
     await new Promise<void>((resolve, reject) => {
-      child.once("error", reject);
-      child.once("exit", () =>
-        reject(new Error("Owned listener fixture exited before readiness")),
-      );
-      child.once("message", (message) => {
+      const done = (error?: Error) => {
+        clearTimeout(timeout);
+        child.off("error", onError);
+        child.off("exit", onExit);
+        child.off("message", onMessage);
+        if (error) reject(error);
+        else resolve();
+      };
+      const onError = (error: Error) => done(error);
+      const onExit = () =>
+        done(new Error("Owned listener fixture exited before readiness"));
+      const onMessage = (message: unknown) => {
         if (
           typeof message === "object" &&
           message !== null &&
           "ready" in message
         )
-          resolve();
-        else reject(new Error("Owned listener fixture could not bind"));
-      });
+          done();
+        else done(new Error("Owned listener fixture could not bind"));
+      };
+      const timeout = setTimeout(
+        () => done(new Error("Owned listener fixture readiness timed out")),
+        options.timeoutMs ?? 10_000,
+      );
+      child.once("error", onError);
+      child.once("exit", onExit);
+      child.once("message", onMessage);
     });
     return { child, endpoints };
   } catch (error) {
-    if (child.exitCode === null) {
-      child.kill();
-      await waitForExit(child);
-    }
+    await stopFixture(child);
     throw error;
+  }
+}
+
+async function readRootCreationDate(
+  child: ChildProcess,
+  timeoutMs = 10_000,
+): Promise<string> {
+  if (!child.stdout) throw new Error("Missing fixture root output");
+  const lines = createInterface({ input: child.stdout });
+  try {
+    const [line] = await once(lines, "line", {
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    return line as string;
+  } finally {
+    lines.close();
   }
 }
 
@@ -147,10 +192,7 @@ it.runIf(process.platform === "win32")(
       ).toBe(true);
     } finally {
       phases.cleanup = Math.round(performance.now() - started);
-      if (fixture.child.exitCode === null) {
-        fixture.child.kill();
-        await waitForExit(fixture.child);
-      }
+      await stopFixture(fixture.child);
     }
   },
 );
@@ -178,16 +220,7 @@ Start-Sleep -Seconds 60`,
       children.push(fixture.child);
       if (otherRoot.pid === undefined)
         throw new Error("Missing owned sleeping fixture PID");
-      const lines = createInterface({ input: otherRoot.stdout });
-      let creationDate: string | undefined;
-      try {
-        for await (const line of lines) {
-          creationDate = line;
-          break;
-        }
-      } finally {
-        lines.close();
-      }
+      const creationDate = await readRootCreationDate(otherRoot);
       if (
         !creationDate ||
         !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z$/.test(creationDate)
@@ -211,11 +244,40 @@ Start-Sleep -Seconds 60`,
         requireAvailablePort(fixture.endpoints.cdpPort),
       ).rejects.toThrow("unoccupied endpoint");
     } finally {
-      await Promise.all(
-        children.map(async (child) => {
-          if (child.exitCode === null && child.kill()) await waitForExit(child);
-        }),
-      );
+      await Promise.all(children.map(stopFixture));
     }
+  },
+);
+
+it.runIf(process.platform === "win32")(
+  "reaps owned fixtures after silent startup",
+  async () => {
+    const root = spawn(
+      process.execPath,
+      ["-e", "setInterval(() => {}, 1000)"],
+      { stdio: ["ignore", "pipe", "ignore"] },
+    );
+    let listener: ChildProcess | undefined;
+    const started = performance.now();
+    try {
+      await expect(readRootCreationDate(root, 300)).rejects.toThrow();
+      await expect(
+        startOwnedListenerFixture({
+          silent: true,
+          timeoutMs: 300,
+          onSpawn: (child) => {
+            listener = child;
+          },
+        }),
+      ).rejects.toThrow("readiness timed out");
+    } finally {
+      await stopFixture(root);
+    }
+    expect(performance.now() - started).toBeLessThan(10_000);
+    expect(listener).toBeDefined();
+    expect(listener!.exitCode !== null || listener!.signalCode !== null).toBe(
+      true,
+    );
+    expect(root.exitCode !== null || root.signalCode !== null).toBe(true);
   },
 );
