@@ -52,7 +52,8 @@ uses `gpt-realtime-2.1`, `marin` and provider-default reasoning.
 Select a provider, review the pending changes and apply. A running Rio restarts
 when its effective configuration changes. A stopped Rio stays stopped.
 After an interrupted Apply, Settings reads the saved configuration again.
-Use **Retry reading saved settings** if that read fails. If activation is
+Use **Check again** if that read fails. After an unconfirmed auth-path reset,
+**Use saved path** adopts the displayed path without changing Rio. If activation is
 uncertain, choose **Restart Rio** or **Start Rio** based on the observed status. Use the voice status beside the Core connection indicator to see when
 Rio is ready for PTT. For OpenAI, the **OpenAI auth file path** field defaults to
 `%USERPROFILE%\.codex\auth.json`. Enter an absolute path to use a different

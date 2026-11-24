@@ -28,7 +28,11 @@ validation, persistence and application remain authoritative in
   separately. When activation is uncertain, the operator can restart a running
   Rio or start a stopped Rio. Opening service controls and returning preserves
   inactive provider drafts. Path-only Apply explains that running Rio restarts
-  if its effective configuration changes. Key presence
+  if its effective configuration changes. A Grok model spelling change that
+  resolves to the same model saves without replacing Rio. If the owner reports
+  a path that cannot confirm an interrupted reset, Settings retains the reset
+  draft and shows the saved path. Check again rereads it. Use saved path adopts
+  it without changing Rio. Key presence
   comes from the owning Integration credential store independently of readiness.
 
 - **Draft:** Runtime settings are one complete revisioned draft and save. Audio,

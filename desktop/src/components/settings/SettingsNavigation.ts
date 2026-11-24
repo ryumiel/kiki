@@ -11,7 +11,13 @@ export type GrokEdits = Partial<Record<keyof XaiSettings, Edit<string | null>>>;
 export interface ProviderApplyRecord {
   preferences: RioPreferences;
   grok: XaiSettings | null;
-  phase: "applying" | "check" | "unread" | "recovered" | "service";
+  phase:
+    | "applying"
+    | "check"
+    | "unread"
+    | "reset-unconfirmed"
+    | "recovered"
+    | "service";
   rejected?: boolean;
 }
 
@@ -24,6 +30,7 @@ export const createProviderApplyStore = (
   let lastInput: ProcessStatus[] | undefined;
   return createStore<{
     operation: ProviderApplyRecord | null;
+    acknowledgedDefaultPath?: string | null;
     providerEdit?: Edit<RioPreferences["provider"]>;
     pathEdit?: Edit<string>;
     edits: GrokEdits;

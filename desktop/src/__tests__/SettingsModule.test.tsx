@@ -2427,8 +2427,175 @@ describe("Integration AI provider settings", () => {
   });
 
   it.each([
+    "original override",
+    "intervening override",
+    "confirmed default",
+  ])("rereads a lost OpenAI reset with %s", async (outcome) => {
+    const f = host("openai");
+    const initial = "D:\\fixture\\original.json";
+    const rioDefault = "R:\\rio-account\\.codex\\auth.json";
+    const laterOverride = "C:\\desktop-account\\.codex\\auth.json";
+    let storedPath = initial;
+    vi.mocked(processApi.getRioPreferences).mockImplementation(async () => ({
+      provider: "openai",
+      openai_auth_path: storedPath,
+    }));
+    f.apply.mockImplementation(async (prefs) => {
+      storedPath = prefs.openai_auth_path ?? rioDefault;
+      return { ...prefs, openai_auth_path: storedPath };
+    });
+    const restart = vi.spyOn(processApi, "restartRio").mockResolvedValue();
+    const start = vi.spyOn(processApi, "startRio").mockResolvedValue();
+    useConnectivityStore.setState({
+      processStatus: [
+        {
+          name: "Rio",
+          state: "Running",
+          pid: 1,
+          uptime_seconds: 1,
+          rio_voice: {
+            launch: "fixture-reset",
+            provider: "openai",
+            state: "ready",
+          },
+        },
+      ],
+    });
+    render(f.section("AI provider"));
+    const path = await screen.findByLabelText("OpenAI auth file path");
+    const select = screen.getByLabelText("AI provider");
+    fireEvent.change(select, { target: { value: "grok" } });
+    fireEvent.change(screen.getByLabelText("Grok voice"), {
+      target: { value: "Ara" },
+    });
+    fireEvent.change(select, { target: { value: "openai" } });
+    const editPath = (value: string) =>
+      fireEvent.change(screen.getByLabelText("OpenAI auth file path"), {
+        target: { value },
+      });
+    const apply = () =>
+      fireEvent.click(
+        screen.getByRole("button", { name: "Apply provider settings" }),
+      );
+    expect(path).toHaveValue(initial);
+    if (outcome === "confirmed default") {
+      editPath("");
+      apply();
+      await waitFor(() =>
+        expect(screen.getByLabelText("OpenAI auth file path")).toHaveValue(
+          rioDefault,
+        ),
+      );
+      editPath(initial);
+      apply();
+      await waitFor(() =>
+        expect(
+          screen.getByRole("button", { name: "Apply provider settings" }),
+        ).toBeDisabled(),
+      );
+      expect(storedPath).toBe(initial);
+    }
+    f.apply.mockClear();
+    f.apply.mockImplementationOnce(async () => {
+      if (outcome === "confirmed default") storedPath = rioDefault;
+      if (outcome === "intervening override") storedPath = laterOverride;
+      vi.mocked(processApi.getRioPreferences).mockRejectedValueOnce(
+        new Error("fixture read failed"),
+      );
+      throw new Error("fixture lost reply");
+    });
+    editPath("");
+    apply();
+    const check = await screen.findByRole("button", { name: "Check again" });
+    expect(screen.queryByRole("button", { name: "Restart Rio" })).toBeNull();
+    expect(screen.queryByText(/Saved provider ·/)).toBeNull();
+    fireEvent.click(check);
+    if (outcome === "confirmed default") {
+      expect(
+        await screen.findByRole("button", { name: "Restart Rio" }),
+      ).toBeEnabled();
+      expect(screen.getByLabelText("OpenAI auth file path")).toHaveValue(
+        rioDefault,
+      );
+    } else {
+      await screen.findByText(
+        /reset to the Windows default could not be confirmed/,
+      );
+      expect(screen.getByRole("alert")).toHaveTextContent(storedPath);
+      expect(screen.getByLabelText("OpenAI auth file path")).toHaveValue("");
+      expect(screen.queryByRole("button", { name: "Restart Rio" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Use saved path" }),
+      );
+      expect(screen.getByLabelText("OpenAI auth file path")).toHaveValue(
+        storedPath,
+      );
+    }
+    expect(
+      screen.queryByRole("button", { name: "Use latest saved preferences" }),
+    ).toBeNull();
+    expect(f.apply).toHaveBeenCalledTimes(1);
+    expect(restart).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+    fireEvent.change(select, { target: { value: "grok" } });
+    expect(screen.getByLabelText("Grok voice")).toHaveValue("Ara");
+  });
+
+  it("saves canonical Grok spelling without replacing the running alias session", async () => {
+    const f = host();
+    const initial = structuredClone(f.current());
+    initial.xai.model = "grok-2-realtime";
+    await f.adapter.update({
+      resource: { resource: "runtime_settings" },
+      expected_revision: "1",
+      document: { kind: "runtime_settings", value: initial },
+    });
+    vi.mocked(f.adapter.update).mockClear();
+    useConnectivityStore.setState({
+      processStatus: [
+        {
+          name: "Rio",
+          state: "Running",
+          pid: 1,
+          uptime_seconds: 1,
+          rio_voice: {
+            launch: "fixture-alias",
+            provider: "grok",
+            state: "ready",
+          },
+        },
+      ],
+    });
+    let replacements = 0;
+    f.apply.mockImplementation(async (prefs, restartIfRunning) => {
+      if (restartIfRunning) replacements++;
+      return prefs;
+    });
+    render(f.section("AI provider"));
+    fireEvent.change(await screen.findByLabelText("Grok model"), {
+      target: { value: "grok-voice-3.0" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Apply provider settings" }),
+    );
+    await waitFor(() => expect(f.apply).toHaveBeenCalledTimes(1));
+    expect(f.current().xai.model).toBe("grok-voice-3.0");
+    expect(f.adapter.update).toHaveBeenCalledTimes(1);
+    expect(replacements).toBe(0);
+    fireEvent.change(screen.getByLabelText("Grok voice"), {
+      target: { value: "Ara" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Apply and restart Rio" }),
+    );
+    await waitFor(() => expect(replacements).toBe(1));
+  });
+
+  it.each([
     "Running",
     "Stopped",
+    "exited",
   ] as const)("rereads an interrupted save and offers explicit recovery for %s Rio", async (state) => {
     const f = host();
     const launchSaved = async () => {
@@ -2458,11 +2625,15 @@ describe("Integration AI provider settings", () => {
       processStatus: [
         {
           name: "Rio",
-          state,
+          state: state === "exited" ? "Running" : state,
           pid: null,
           uptime_seconds: null,
-          ...(state === "Running" && {
-            rio_voice: { launch: "fixture", provider: "grok", state: "ready" },
+          ...(state !== "Stopped" && {
+            rio_voice: {
+              launch: "fixture",
+              provider: "grok",
+              state: state === "exited" ? "process_exited" : "ready",
+            },
           }),
         },
       ],
@@ -2490,7 +2661,7 @@ describe("Integration AI provider settings", () => {
     );
     if (state === "Stopped") {
       const retry = await screen.findByRole("button", {
-        name: "Retry reading saved settings",
+        name: "Check again",
       });
       expect(screen.queryByText(/Saved provider ·/)).toBeNull();
       expect(screen.queryByRole("button", { name: "Start Rio" })).toBeNull();
@@ -2503,11 +2674,11 @@ describe("Integration AI provider settings", () => {
     expect(restart).not.toHaveBeenCalled();
     fireEvent.click(
       await screen.findByRole("button", {
-        name: state === "Running" ? "Restart Rio" : "Start Rio",
+        name: state === "Stopped" ? "Start Rio" : "Restart Rio",
       }),
     );
     await waitFor(() =>
-      expect(state === "Running" ? restart : start).toHaveBeenCalledTimes(1),
+      expect(state === "Stopped" ? start : restart).toHaveBeenCalledTimes(1),
     );
     await screen.findByText("OpenAI · Ready for PTT");
     view.unmount();
@@ -2516,7 +2687,7 @@ describe("Integration AI provider settings", () => {
     expect(screen.getByLabelText("OpenAI auth file path")).toHaveValue(
       f.defaultPath,
     );
-    expect(state === "Running" ? start : restart).not.toHaveBeenCalled();
+    expect(state === "Stopped" ? restart : start).not.toHaveBeenCalled();
     expect(f.apply).toHaveBeenCalledTimes(1);
     expect(f.adapter.update).not.toHaveBeenCalled();
   });

@@ -38,6 +38,11 @@ export function useRioProcessFeed() {
 }
 
 const grokFields = ["model", "voice", "reasoning_effort"] as const;
+// Rio negotiates its default and legacy alias as the same model.
+function effectiveGrokModel(value: string | null) {
+  const model = value?.trim();
+  return !model || model === "grok-2-realtime" ? "grok-voice-3.0" : model;
+}
 const labels = { grok: "Grok (xAI)", openai: "OpenAI" };
 const readiness = {
   starting: "Starting…",
@@ -126,6 +131,7 @@ export function RioProviderControls({
     provider !== saved?.provider;
   const pathConflict =
     provider === "openai" &&
+    operation?.phase !== "reset-unconfirmed" &&
     !!pathEdit &&
     pathEdit.before !== savedPath &&
     auth !== savedPath;
@@ -186,7 +192,10 @@ export function RioProviderControls({
     status?.state === "Running" && status.rio_voice?.state !== "process_exited";
   const readSaved = useCallback(async () => {
     const attempt = controller.getState().operation;
-    if (attempt?.phase === "recovered") {
+    if (
+      attempt?.phase === "recovered" ||
+      attempt?.phase === "reset-unconfirmed"
+    ) {
       controller.setState({ operation: { ...attempt, phase: "check" } });
       return;
     }
@@ -212,6 +221,11 @@ export function RioProviderControls({
     pending.push("OpenAI auth path: " + (path ?? "Windows default"));
   const grokChanged =
     provider === "grok" && grokFields.some((k) => xai[k] !== grok[k]);
+  const grokRestart =
+    grokChanged &&
+    (effectiveGrokModel(xai.model) !== effectiveGrokModel(grok.model) ||
+      (xai.voice?.trim() || "Sal") !== (grok.voice?.trim() || "Sal") ||
+      xai.reasoning_effort !== grok.reasoning_effort);
   if (grokChanged) {
     if (grok.model !== xai.model)
       pending.push("Grok model: " + (grok.model ?? "grok-voice-3.0"));
@@ -240,23 +254,33 @@ export function RioProviderControls({
         !attempt.grok ||
         grokFields.every((key) => attempt.grok?.[key] === runtime.xai[key]);
       const matchesProvider = prefs.provider === attempt.preferences.provider;
+      const reset =
+        attempt.preferences.provider === "openai" &&
+        attempt.preferences.openai_auth_path === null;
       const matchesPath =
-        prefs.openai_auth_path === attempt.preferences.openai_auth_path;
+        prefs.openai_auth_path === attempt.preferences.openai_auth_path ||
+        (reset &&
+          prefs.openai_auth_path ===
+            controller.getState().acknowledgedDefaultPath);
       if (attempt.rejected) {
         setError(
           "Apply was rejected. Saved settings reloaded. Review your draft.",
         );
         controller.setState({ operation: null });
+      } else if (reset && !matchesPath) {
+        setError("");
+        controller.setState({
+          operation: { ...attempt, phase: "reset-unconfirmed" },
+        });
       } else {
+        if (reset && !controller.getState().pathEdit?.value.trim())
+          controller.setState({ pathEdit: undefined });
+        const savedForService = matchesProvider && matchesPath && matchesGrok;
         setError(
-          matchesGrok && matchesProvider && matchesPath
+          savedForService
             ? "Saved settings match the requested values. Rio activation was not confirmed."
             : "Current settings reloaded. Review the saved provider and your pending changes before using Rio service controls.",
         );
-        const savedForService =
-          matchesProvider &&
-          (matchesPath || attempt.preferences.openai_auth_path === null) &&
-          matchesGrok;
         controller.setState({
           operation: savedForService
             ? { ...attempt, phase: "recovered" }
@@ -298,8 +322,12 @@ export function RioProviderControls({
       }
       const current = await processApi.applyRioPreferences(
         attempt.preferences,
-        changed !== null,
+        changed !== null && grokRestart,
       );
+      if (provider === "openai" && path === null)
+        controller.setState({
+          acknowledgedDefaultPath: current.openai_auth_path,
+        });
       if (!mounted.current) {
         controller.setState({ operation: { ...attempt, phase: "check" } });
         return;
@@ -327,14 +355,11 @@ export function RioProviderControls({
     const attempt = controller.getState().operation;
     if (attempt?.phase !== "recovered") return;
     const observed = controller.getState().displayed;
-    const canStart =
-      observed?.state === "Stopped" ||
-      observed?.rio_voice?.state === "process_exited";
-    const canRestart = observed?.state === "Running" && !canStart;
-    if (running ? !canRestart : !canStart) return;
+    const restart = status?.state === "Running";
+    if (observed?.state !== (restart ? "Running" : "Stopped")) return;
     controller.setState({ operation: { ...attempt, phase: "service" } });
     try {
-      await (running ? processApi.restartRio() : processApi.startRio());
+      await (restart ? processApi.restartRio() : processApi.startRio());
       controller.setState({ operation: null });
       if (mounted.current) setError("");
     } catch {
@@ -362,13 +387,18 @@ export function RioProviderControls({
       )}
       {((error && !busy) ||
         operation?.phase === "unread" ||
+        operation?.phase === "reset-unconfirmed" ||
         operation?.phase === "recovered") && (
         <div role="alert">
           {operation?.phase === "unread"
             ? "Saved settings unavailable. Retry the read to check what was stored."
-            : error ||
-              "Current saved settings reloaded. Rio activation was not confirmed."}{" "}
-          {operation?.phase === "unread" && (
+            : operation?.phase === "reset-unconfirmed"
+              ? "The reset to the Windows default could not be confirmed. Saved OpenAI auth path: " +
+                savedPath
+              : error ||
+                "Current saved settings reloaded. Rio activation was not confirmed."}{" "}
+          {(operation?.phase === "unread" ||
+            operation?.phase === "reset-unconfirmed") && (
             <button
               type="button"
               onClick={() =>
@@ -377,7 +407,21 @@ export function RioProviderControls({
                 })
               }
             >
-              Retry reading saved settings
+              Check again
+            </button>
+          )}
+          {operation?.phase === "reset-unconfirmed" && (
+            <button
+              type="button"
+              onClick={() => {
+                controller.setState((s) => ({
+                  operation: null,
+                  ...(!s.pathEdit?.value.trim() && { pathEdit: undefined }),
+                }));
+                setError("");
+              }}
+            >
+              Use saved path
             </button>
           )}
           {!saved && !operation && (
@@ -386,11 +430,9 @@ export function RioProviderControls({
             </button>
           )}
           {operation?.phase === "recovered" &&
-            (running ||
-              status?.state === "Stopped" ||
-              status?.rio_voice?.state === "process_exited") && (
+            (status?.state === "Running" || status?.state === "Stopped") && (
               <button type="button" onClick={() => void recoverService()}>
-                {running ? "Restart Rio" : "Start Rio"}
+                {status?.state === "Running" ? "Restart Rio" : "Start Rio"}
               </button>
             )}
           <button
@@ -481,7 +523,11 @@ export function RioProviderControls({
                 OpenAI auth file path{" "}
                 <input
                   value={auth}
-                  disabled={busy}
+                  disabled={
+                    busy ||
+                    operation?.phase === "reset-unconfirmed" ||
+                    operation?.phase === "unread"
+                  }
                   onChange={(e) =>
                     setPathEdit({ before: savedPath, value: e.target.value })
                   }
@@ -546,7 +592,7 @@ export function RioProviderControls({
             }
             onClick={() => void apply()}
           >
-            {running && !uncertainPath
+            {running && (provider !== saved.provider || grokRestart)
               ? "Apply and restart Rio"
               : "Apply provider settings"}
           </button>
