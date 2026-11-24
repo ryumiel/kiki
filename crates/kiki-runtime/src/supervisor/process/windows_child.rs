@@ -513,7 +513,45 @@ impl Donor {
         let probe = DONOR_PROBE_ORDINAL.take().map(|ordinal| {
             static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
             let origin = ORIGIN.get_or_init(std::time::Instant::now);
-            (ordinal, origin, job_counts(job), origin.elapsed())
+            let mut member = BOOL::default();
+            // SAFETY: a null job tests membership in any job for the current process.
+            let membership =
+                unsafe { IsProcessInJob(GetCurrentProcess(), HANDLE::default(), &mut member) }
+                    .map(|()| member.as_bool());
+            let immediate = if matches!(membership, Ok(true)) {
+                use windows::Win32::System::JobObjects::{
+                    JobObjectBasicLimitInformation, QueryInformationJobObject,
+                    JOBOBJECT_BASIC_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+                };
+                let mut info = JOBOBJECT_BASIC_LIMIT_INFORMATION::default();
+                // SAFETY: a null job queries the creator's immediate job; info is writable.
+                let limit = unsafe {
+                    QueryInformationJobObject(
+                        HANDLE::default(),
+                        JobObjectBasicLimitInformation,
+                        (&mut info as *mut JOBOBJECT_BASIC_LIMIT_INFORMATION).cast(),
+                        size_of_val(&info) as u32,
+                        None,
+                    )
+                }
+                .map(|()| {
+                    info.LimitFlags
+                        .contains(JOB_OBJECT_LIMIT_ACTIVE_PROCESS)
+                        .then_some(info.ActiveProcessLimit)
+                });
+                let active = job_counts(HANDLE::default()).map(|counts| counts[1]);
+                Some((limit, active))
+            } else {
+                None
+            };
+            (
+                ordinal,
+                origin,
+                membership,
+                immediate,
+                job_counts(job),
+                origin.elapsed(),
+            )
         });
         // SAFETY: the donor starts suspended inside the job with no inherited
         // handles. The API takes pointers to live inputs and writes info.
@@ -532,7 +570,7 @@ impl Donor {
             )
         };
         #[cfg(test)]
-        if let Some((ordinal, origin, before, start)) = probe {
+        if let Some((ordinal, origin, membership, immediate, before, start)) = probe {
             // CreateProcessW's binding already captured GetLastError in created.
             let end = origin.elapsed();
             let after = job_counts(job);
@@ -541,7 +579,7 @@ impl Donor {
                 .err()
                 .map_or(0, |error| error.code().0 as u32);
             eprintln!(
-                "DONOR_ACCOUNTING pid={} tid={} ordinal={ordinal} start_us={} end_us={} hr=0x{hr:08X} counts=[total,active,limit_terminated] before={before:?} after={after:?}",
+                "DONOR_ACCOUNTING pid={} tid={} ordinal={ordinal} start_us={} end_us={} hr=0x{hr:08X} counts=[total,active,limit_terminated] before={before:?} after={after:?} creator_member={membership:?} immediate_job=(active_limit,active_count):{immediate:?}",
                 std::process::id(),
                 // SAFETY: the current thread ID requires no inputs.
                 unsafe { windows::Win32::System::Threading::GetCurrentThreadId() },

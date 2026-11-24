@@ -198,6 +198,10 @@ Tauri IPC is the primary production surface for the desktop launcher.
   gate Core connection readiness or hydration and there is no separate audio-health snapshot command
   in this model. Both UnifiedState and live events omit `rms_level` until the current capture
   stream has measured input. A reading of zero represents measured silence.
+- Comms `roster_observed` records recipient-field presence in the current
+  VAICOM source snapshot, including an explicit empty map. Missing flags from
+  older producers are unknown. Mission or source replacement clears the flag;
+  recipient routing still uses the existing roster data.
 - `world-model-changed` continues to replace the raw `UnifiedState` in `useWorldStore`; raw world
   state is not rebuilt from `useConnectivityStore` or `useFlightStore`.
 

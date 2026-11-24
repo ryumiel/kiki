@@ -8,20 +8,38 @@ export type Json =
   | Json[]
   | { [key: string]: Json };
 
+export interface OptionalNumberInputs {
+  raw: Record<string, string>;
+  edit: (path: string, text?: string) => void;
+}
+
+export function parseOptionalNumber(raw: string): number | null | undefined {
+  if (raw === "") return null;
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(raw))
+    return undefined;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : undefined;
+}
+
 export function FieldEditor({
   value,
   baseline,
   path,
   onChange,
   disabled,
+  labelFor,
+  optionalNumbers,
 }: {
   value: Json;
   baseline?: Json;
   path: string;
   onChange: (value: Json) => void;
   disabled: boolean;
+  labelFor?: (path: string) => string;
+  optionalNumbers?: OptionalNumberInputs;
 }) {
   const id = useId();
+  const label = labelFor?.(path) ?? path;
   const baselineFields =
     baseline && typeof baseline === "object" && !Array.isArray(baseline)
       ? baseline
@@ -54,7 +72,7 @@ export function FieldEditor({
   ) {
     return (
       <fieldset disabled={disabled}>
-        <legend>{path}</legend>
+        <legend>{label}</legend>
         {["TX1", "TX2", "TX3", "TX4"].map((slot) => (
           <div key={slot}>
             <label>
@@ -79,6 +97,8 @@ export function FieldEditor({
             </label>
             {value[slot] && (
               <FieldEditor
+                optionalNumbers={optionalNumbers}
+                labelFor={labelFor}
                 value={value[slot]}
                 baseline={baselineFields?.[slot]}
                 path={`${path}.${slot}`}
@@ -94,7 +114,7 @@ export function FieldEditor({
   if (value !== null && typeof value === "object" && !Array.isArray(value)) {
     return (
       <fieldset disabled={disabled}>
-        <legend>{path || "Values"}</legend>
+        <legend>{label || "Values"}</legend>
         {Object.entries(value)
           .filter(
             ([key]) =>
@@ -104,6 +124,8 @@ export function FieldEditor({
           )
           .map(([key, child]) => (
             <FieldEditor
+              labelFor={labelFor}
+              optionalNumbers={optionalNumbers}
               key={key}
               value={child}
               baseline={baselineFields?.[key]}
@@ -119,7 +141,7 @@ export function FieldEditor({
   if (Array.isArray(value))
     return (
       <fieldset disabled={disabled}>
-        <legend>{path}</legend>
+        <legend>{label}</legend>
         {[
           "Startup",
           "Taxi",
@@ -135,7 +157,7 @@ export function FieldEditor({
             {phase}
             <input
               type="checkbox"
-              aria-label={`${path}.${phase}`}
+              aria-label={labelFor ? `${label}: ${phase}` : `${path}.${phase}`}
               checked={value.includes(phase)}
               onChange={(e) =>
                 onChange(
@@ -149,16 +171,41 @@ export function FieldEditor({
         ))}
       </fieldset>
     );
+  const override =
+    numeric && path.startsWith("vr.style_overrides.") && optionalNumbers;
+  const raw = override ? override.raw[path] : undefined;
   return (
     <label
       htmlFor={id}
       style={{ display: "flex", gap: "1rem", margin: "0.5rem 0" }}
     >
-      <span>{path}</span>
-      {typeof value === "boolean" ? (
+      <span>{label}</span>
+      {override ? (
         <input
           id={id}
-          aria-label={path}
+          aria-label={label}
+          type="text"
+          inputMode="decimal"
+          value={raw ?? String(value ?? "")}
+          disabled={disabled}
+          aria-invalid={
+            raw !== undefined && parseOptionalNumber(raw) === undefined
+          }
+          onChange={(event) => {
+            const text = event.currentTarget.value;
+            override.edit(path, text);
+            const parsed = parseOptionalNumber(text);
+            if (parsed !== undefined) onChange(parsed);
+          }}
+          onBlur={() => {
+            if (raw !== undefined && parseOptionalNumber(raw) !== undefined)
+              override.edit(path);
+          }}
+        />
+      ) : typeof value === "boolean" ? (
+        <input
+          id={id}
+          aria-label={label}
           type="checkbox"
           checked={value}
           disabled={disabled}
@@ -167,7 +214,7 @@ export function FieldEditor({
       ) : (
         <input
           id={id}
-          aria-label={path}
+          aria-label={label}
           type={numeric ? "number" : "text"}
           step="any"
           value={value ?? ""}

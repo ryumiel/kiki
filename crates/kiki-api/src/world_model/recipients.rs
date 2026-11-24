@@ -105,6 +105,7 @@ mod tests {
                     },
                 )]),
             )]),
+            roster_observed: true,
             presets: None,
             aircraft_id: None,
         }
@@ -175,6 +176,7 @@ mod tests {
                     )]),
                 ),
             ]),
+            roster_observed: true,
             presets: None,
             aircraft_id: None,
         }

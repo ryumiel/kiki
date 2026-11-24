@@ -192,7 +192,7 @@ export function MicrophoneTest({ adapter }: { adapter: SettingsHostAdapter }) {
       target &&
       target.status?.state !== "retired" &&
       section &&
-      section !== "Audio"
+      section !== "Audio & speech"
     ) {
       target.stopping = true;
       void release(target);

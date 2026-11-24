@@ -77,7 +77,7 @@ export function installSettingsHostScenario() {
         };
       const value =
         savedResources.get(JSON.stringify([boundTarget, resource])) ??
-        resourceRead(resource, boundTarget);
+        resourceRead(resource, boundTarget, scenario);
       if (
         scenario === "late-read" &&
         resource.resource === "runtime_environment"
@@ -103,7 +103,8 @@ export function installSettingsHostScenario() {
       if (sectioned) {
         const key = JSON.stringify([boundTarget, update.resource]);
         const previous =
-          savedResources.get(key) ?? resourceRead(update.resource, boundTarget);
+          savedResources.get(key) ??
+          resourceRead(update.resource, boundTarget, scenario);
         if (previous.revision !== update.expected_revision)
           throw new Error("Stale prototype revision");
         const revision = `saved-${++saveRevision}`;
@@ -180,7 +181,17 @@ export function installSettingsHostScenario() {
                 },
               ],
             }
-          : choices(category, scenario !== "unsupported"),
+          : (scenario === "temporary" || scenario === "legacy-color") &&
+              category === "capabilities"
+            ? {
+                ...choices(category, true),
+                supported_kinds: [
+                  "sample_playback",
+                  "vr_preview",
+                  "vr_headset_demo",
+                ],
+              }
+            : choices(category, scenario !== "unsupported"),
     }));
     fake.script("acquire", async ({ acquire_request_id, parameters }) => {
       if (
@@ -216,10 +227,20 @@ export function installSettingsHostScenario() {
         };
         return acquired(captured);
       }
-      if (parameters.kind !== "sample_playback")
+      if (
+        parameters.kind !== "sample_playback" &&
+        !(
+          (scenario === "temporary" || scenario === "legacy-color") &&
+          (parameters.kind === "vr_preview" ||
+            parameters.kind === "vr_headset_demo")
+        )
+      )
         throw new Error("Unplanned temporary kind");
       operation = {
-        status: playbackStatus(acquire_request_id),
+        status: {
+          ...playbackStatus(acquire_request_id),
+          kind: parameters.kind,
+        },
         acquire: deferred<SettingsOutcome>(),
         release: deferred<SettingsOutcome>(),
       };
@@ -331,6 +352,8 @@ export function installSettingsHostScenario() {
         // Read-only runtime shell hydration; no services, sockets or hardware.
         case "plugin:app|version":
           return "0.1.0";
+        case "get_rio_preferences":
+          return { provider: "grok", openai_auth_path: null };
         case "get_app_mode":
           return "dev";
         case "get_input_devices":

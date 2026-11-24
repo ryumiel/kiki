@@ -28,11 +28,13 @@ test.describe("Content Security Policy", () => {
 
       // Navigate to another tab to exercise more of the app
       const settingsButton = tauriPage.getByRole("button", {
-        name: "Audio",
+        name: "Audio & speech",
         exact: true,
       });
       await settingsButton.click();
-      await expect(tauriPage.locator("h2", { hasText: "Audio" })).toBeVisible();
+      await expect(
+        tauriPage.locator("h2", { hasText: "Audio & speech" }),
+      ).toBeVisible();
 
       expect(violations).toEqual([]);
     } finally {

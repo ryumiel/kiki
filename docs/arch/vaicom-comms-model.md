@@ -92,7 +92,12 @@ VAICOM also emits plain-text beacons on the state channel:
 - `missiondata.update.beacon.lock` (mission start)
 - `missiondata.update.beacon.unlock` (mission end)
 
-These are modeled as mission lifecycle `event` frames and also update source status plus the comms world model.
+The listener queues complete legacy snapshots and mission beacons in arrival
+order. A beacon discards any partial snapshot. The manager consumes the same
+queue during normal reception and command refresh. An explicit boundary
+retires the legacy roster observation. If a snapshot reveals a new mission
+without an explicit start, the manager publishes the start immediately before
+the snapshot. A qualified producer retains ownership across legacy beacons.
 
 ## Events (radio messages)
 
