@@ -2028,7 +2028,11 @@ fn encode(
 }
 // Mirrors Rio's resolveXaiModel default and legacy spelling.
 fn effective_grok_model(model: Option<&str>) -> &str {
-    match model.unwrap_or_default().trim() {
+    // ECMAScript trim includes BOM and excludes NEXT LINE.
+    let model = model
+        .unwrap_or_default()
+        .trim_matches(|c: char| c == '\u{feff}' || (c != '\u{0085}' && c.is_whitespace()));
+    match model {
         "" | "grok-2-realtime" => "grok-voice-3.0",
         model => model,
     }
@@ -3699,6 +3703,28 @@ mod tests {
                     ConfigurationApplication::NotApplicable
                 );
             }
+        }
+    }
+
+    #[test]
+    fn grok_model_restart_matches_rio_whitespace() {
+        for (model, application) in [
+            (
+                "\u{feff}grok-2-realtime",
+                ConfigurationApplication::NotApplicable,
+            ),
+            (
+                "\u{0085}grok-2-realtime",
+                ConfigurationApplication::RestartRequired,
+            ),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let owner = ConfigurationOwner::open(root.path()).unwrap();
+            let read = || owner.read(ConfigurationResource::RuntimeSettings).unwrap();
+            let result = edit(&owner, &read(), |s| s.xai.model = Some(model.into()));
+            assert_eq!(result.status, "committed");
+            assert_eq!(settings(&read()).xai.model.as_deref(), Some(model));
+            assert_eq!(result.application, application, "{model:?}");
         }
     }
 

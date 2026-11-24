@@ -343,8 +343,12 @@ cargo run --bin kiki-cli -- config set --offline xai.voice Ara
 cargo run --bin kiki-cli -- config set --offline xai.model grok-3
 ```
 
-Saving preferences reports persistence separately from the required Rio restart;
-it does not restart a service or override an effective process environment value.
+Saving preferences persists the spelling you enter. A running Rio needs a
+restart to use a different model or voice. Changing only an equivalent model
+spelling, such as `grok-2-realtime` to `grok-voice-3.0`, adds no restart
+requirement and preserves any restart already pending. The offline command
+saves the file without restarting Rio. Process environment overrides still
+take precedence.
 
 **Configure PTT speech timeout** (stored in `settings.json`):
 
