@@ -1097,6 +1097,8 @@ fn run_product_with_runtime(
                     // Use the builder API; this pinned runtime does not propagate
                     // WindowConfig::data_directory into its WebviewAttributes.
                     let window = window.data_directory(paths.root.join("webview"));
+                    #[cfg(all(test, windows))]
+                    tests::native_child_stage("webview-build-call");
                     window.build()?;
                     #[cfg(all(test, windows))]
                     tests::native_child_stage("webview-ready");
