@@ -171,6 +171,23 @@ async function command(
   }
 }
 
+export async function runListenerIntegration(run, directory, env) {
+  const result = await run(
+    [
+      join(desktop, "node_modules/vitest/vitest.mjs"),
+      "run",
+      "--config",
+      "e2e/windows-listeners.config.ts",
+    ],
+    directory,
+    env,
+  );
+  assert(
+    !result.error && !result.signal && result.status === 0,
+    "Windows listener integration failed",
+  );
+}
+
 export function prebuildEvidence(stdout, target) {
   const messages = stdout
     .trim()
@@ -357,6 +374,9 @@ export async function hostedControls(output) {
       !regression.error && !regression.signal && regression.status === 0,
       "Windows process/wrapper regressions failed",
     );
+    const listeners = join(regressions, "listeners");
+    mkdirSync(listeners);
+    await runListenerIntegration(command, listeners, childEnvironment);
     assert(
       absent(results),
       "Regression suite left results requiring explicit preservation",
@@ -364,7 +384,8 @@ export async function hostedControls(output) {
     report.cases.push({
       id: "windows-regressions",
       outcome: "passed",
-      scope: "Windows OS process fixtures plus labeled lifecycle simulations",
+      scope:
+        "Windows OS process and listener fixtures plus labeled lifecycle simulations",
     });
     save();
     for (const definition of CONTROL_CASES) {
