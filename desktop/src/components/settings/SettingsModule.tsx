@@ -39,6 +39,7 @@ import {
   useSettingsNavigation,
 } from "./SettingsNavigation";
 import { VrDraftPreview } from "./VrDraftPreview";
+import { vrDraftErrors } from "./vrDraftErrors";
 
 type HostOperations = SettingsOperations | SettingsHostAdapter;
 
@@ -331,6 +332,16 @@ export function ResourceEditor({
       ++generation.current;
     };
   }, [load]);
+  const savedDocument = snapshot?.document;
+  const vrErrors =
+    section && draft?.kind === "runtime_settings"
+      ? vrDraftErrors(
+          draft.value.vr,
+          savedDocument?.kind === "runtime_settings"
+            ? savedDocument.value.vr
+            : undefined,
+        )
+      : [];
   const save = async () => {
     if (
       !snapshot ||
@@ -339,6 +350,7 @@ export function ResourceEditor({
       busy ||
       reloadRequired ||
       invalidOverridePaths.length > 0 ||
+      vrErrors.some((error) => error.blocksSave) ||
       (rawVolumes &&
         Object.values(rawVolumes).some(
           (value) => parseVolume(value) === null,
@@ -441,7 +453,6 @@ export function ResourceEditor({
       if (mounted.current && request === generation.current) setBusy(false);
     }
   };
-  const savedDocument = snapshot?.document;
   const pendingLabels =
     section && savedDocument && draft
       ? changedLabels(
@@ -664,6 +675,11 @@ export function ResourceEditor({
       </div>
     );
   if (resource.resource === "runtime_settings") {
+    const previewDisabled =
+      busy ||
+      reloadRequired ||
+      invalidOverridePaths.length > 0 ||
+      vrErrors.length > 0;
     const runtimePanel = (
       <RuntimeSettingsView
         title={title}
@@ -685,6 +701,7 @@ export function ResourceEditor({
         onReload={() => void load()}
         onSave={() => void save()}
         onChange={(next) => setDraft({ kind: "runtime_settings", value: next })}
+        vrErrors={vrErrors}
         invalidOverridePaths={invalidOverridePaths}
         optionalNumbers={{
           raw: rawOverrides,
@@ -772,9 +789,7 @@ export function ResourceEditor({
                 settings={
                   draft?.kind === "runtime_settings" ? draft.value.vr : null
                 }
-                disabled={
-                  busy || reloadRequired || invalidOverridePaths.length > 0
-                }
+                disabled={previewDisabled}
               />
               <VrDraftPreview
                 key={`${adapter.sessionId}-headset`}
@@ -783,9 +798,7 @@ export function ResourceEditor({
                 settings={
                   draft?.kind === "runtime_settings" ? draft.value.vr : null
                 }
-                disabled={
-                  busy || reloadRequired || invalidOverridePaths.length > 0
-                }
+                disabled={previewDisabled}
               />
             </>
           ) : null

@@ -23,7 +23,7 @@ import {
   useSettingsNavigation,
 } from "./SettingsNavigation";
 
-import { vrDraftErrors } from "./vrDraftErrors";
+import type { vrDraftErrors } from "./vrDraftErrors";
 
 const sharedPanels: Partial<
   Record<SettingsSection, { title: string; fields: (keyof Settings)[] }>
@@ -133,6 +133,7 @@ export interface RuntimeSettingsViewProps {
   microphoneAction?: ReactNode;
   sampleAction?: ReactNode;
   optionalNumbers?: OptionalNumberInputs;
+  vrErrors?: ReturnType<typeof vrDraftErrors>;
   invalidOverridePaths?: string[];
   rawVolumes?: RawVolumes;
   onVolumeChange?: (field: VolumeField, raw: string) => void;
@@ -166,6 +167,7 @@ export function RuntimeSettingsView({
   rawVolumes,
   onVolumeChange,
   optionalNumbers,
+  vrErrors = [],
   invalidOverridePaths = [],
   inputChoices = [],
   outputChoices = [],
@@ -185,7 +187,6 @@ export function RuntimeSettingsView({
   const fields = panel?.fields ?? [];
   const showLegacyProvider =
     section === "Services & startup" && !navigation?.ProviderControls;
-  const vrErrors = section && draft ? vrDraftErrors(draft.vr) : [];
   const invalidSpeech =
     draft &&
     (!Number.isInteger(draft.speech_session_timeout_secs) ||
@@ -415,7 +416,7 @@ export function RuntimeSettingsView({
           reloadRequired ||
           !!invalidVolumes ||
           invalidOverridePaths.length > 0 ||
-          vrErrors.length > 0 ||
+          vrErrors.some((error) => error.blocksSave) ||
           (!!section && !!invalidSpeech) ||
           !validBindings(draft.ptt.bindings) ||
           !validButtons(draft.ptt.bindings, rawButtons)

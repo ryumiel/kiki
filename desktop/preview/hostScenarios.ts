@@ -7,6 +7,7 @@ import { defaults } from "./defaults";
 
 export const hostScenarioIds = [
   "healthy",
+  "legacy-color",
   "partial",
   "unsupported",
   "mixed",
@@ -20,11 +21,14 @@ export type HostScenarioId = (typeof hostScenarioIds)[number];
 export function resourceRead(
   resource: ConfigurationResource,
   target: string,
+  scenario?: string,
 ): SettingsRead {
   let document: SettingsRead["document"];
   switch (resource.resource) {
     case "runtime_settings":
       document = { kind: "runtime_settings", value: structuredClone(defaults) };
+      if (scenario === "legacy-color")
+        document.value.vr.style_overrides.bg_color = "legacy";
       break;
     case "runtime_environment":
       document = {

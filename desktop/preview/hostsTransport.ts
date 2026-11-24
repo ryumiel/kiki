@@ -77,7 +77,7 @@ export function installSettingsHostScenario() {
         };
       const value =
         savedResources.get(JSON.stringify([boundTarget, resource])) ??
-        resourceRead(resource, boundTarget);
+        resourceRead(resource, boundTarget, scenario);
       if (
         scenario === "late-read" &&
         resource.resource === "runtime_environment"
@@ -103,7 +103,8 @@ export function installSettingsHostScenario() {
       if (sectioned) {
         const key = JSON.stringify([boundTarget, update.resource]);
         const previous =
-          savedResources.get(key) ?? resourceRead(update.resource, boundTarget);
+          savedResources.get(key) ??
+          resourceRead(update.resource, boundTarget, scenario);
         if (previous.revision !== update.expected_revision)
           throw new Error("Stale prototype revision");
         const revision = `saved-${++saveRevision}`;
@@ -180,10 +181,15 @@ export function installSettingsHostScenario() {
                 },
               ],
             }
-          : scenario === "temporary" && category === "capabilities"
+          : (scenario === "temporary" || scenario === "legacy-color") &&
+              category === "capabilities"
             ? {
                 ...choices(category, true),
-                supported_kinds: ["sample_playback", "vr_preview"],
+                supported_kinds: [
+                  "sample_playback",
+                  "vr_preview",
+                  "vr_headset_demo",
+                ],
               }
             : choices(category, scenario !== "unsupported"),
     }));
@@ -223,7 +229,11 @@ export function installSettingsHostScenario() {
       }
       if (
         parameters.kind !== "sample_playback" &&
-        !(scenario === "temporary" && parameters.kind === "vr_preview")
+        !(
+          (scenario === "temporary" || scenario === "legacy-color") &&
+          (parameters.kind === "vr_preview" ||
+            parameters.kind === "vr_headset_demo")
+        )
       )
         throw new Error("Unplanned temporary kind");
       operation = {

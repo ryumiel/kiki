@@ -156,6 +156,96 @@ test("keyboard walkthrough retains cross-section drafts and retires the VR previ
   ).toBeVisible();
 });
 
+test("malformed VR colors block shared save across sections and preview acquisition", async ({
+  page,
+}) => {
+  await page.goto("/hosts.html?host=integration&scenario=temporary");
+  const nav = page.locator(".sidebar-nav");
+  const vr = nav.getByRole("button", { name: "VR overlay", exact: true });
+  const save = page.getByRole("button", { name: "Save shared settings" });
+  const preview = page.getByRole("button", { name: "Open desktop preview" });
+  const headset = page.getByRole("button", { name: "Show demo in headset" });
+  await vr.click();
+  await expect(preview).toBeEnabled();
+  await expect(headset).toBeEnabled();
+  for (const [field, valid] of [
+    ["background color", "#aB2"],
+    ["text color", "Ab12EF"],
+    ["border color", "#000000CC"],
+  ]) {
+    const label = `Appearance overrides ${field}`;
+    const color = page.getByLabel(label, { exact: true });
+    await color.fill("#zzzzzz");
+    await expect(preview).toBeDisabled();
+    await expect(headset).toBeDisabled();
+    await nav.getByRole("button", { name: "DCS World", exact: true }).click();
+    await expect(save).toBeDisabled();
+    await expect(
+      page.getByRole("alert").filter({ hasText: `VR overlay — ${label}` }),
+    ).toBeVisible();
+    await vr.click();
+    await color.fill(valid);
+    await expect(save).toBeEnabled();
+  }
+  expect(await countHostAction(page, "acquire")).toBe(0);
+  await preview.click();
+  await page.evaluate(() => window.__KIKI_SETTINGS_HOST__.acceptAcquire());
+  await page.getByLabel("Communications card width (metres)").fill("0");
+  await expect(headset).toBeDisabled();
+  await page.getByRole("button", { name: "Cancel preview" }).click();
+  await expect.poll(() => countHostAction(page, "release")).toBe(1);
+  await page.evaluate(() => window.__KIKI_SETTINGS_HOST__.acknowledgeRelease());
+});
+
+async function countHostAction(page: Page, action: string) {
+  return page.evaluate(
+    (name) =>
+      window.__KIKI_SETTINGS_HOST__.calls.filter(
+        (call) =>
+          call.command === "settings_action" &&
+          (call.args as { action: { action: string } }).action.action === name,
+      ).length,
+    action,
+  );
+}
+
+test("unchanged legacy VR color survives an unrelated shared save", async ({
+  page,
+}) => {
+  await page.goto("/hosts.html?host=integration&scenario=legacy-color");
+  const nav = page.locator(".sidebar-nav");
+  const vr = nav.getByRole("button", { name: "VR overlay", exact: true });
+  const save = page.getByRole("button", { name: "Save shared settings" });
+  await vr.click();
+  const color = page.getByLabel("Appearance overrides background color", {
+    exact: true,
+  });
+  await expect(color).toHaveValue("legacy");
+  await color.fill("new malformed color");
+  await expect(save).toBeDisabled();
+  await color.fill("legacy");
+  await expect(
+    page.getByRole("button", { name: "Open desktop preview" }),
+  ).toBeDisabled();
+  await expect(
+    page.getByRole("button", { name: "Show demo in headset" }),
+  ).toBeDisabled();
+  await nav.getByRole("button", { name: "DCS World", exact: true }).click();
+  await page.getByLabel("DCS Saved Games folder").fill("D:/Saved Games");
+  await save.click();
+  await expect(
+    page.getByText("No pending shared settings changes."),
+  ).toBeVisible();
+  await vr.click();
+  await page.getByRole("button", { name: "Reload Runtime settings" }).click();
+  await expect(color).toHaveValue("legacy");
+  await color.fill("");
+  await expect(save).toBeEnabled();
+  await expect(
+    page.getByRole("button", { name: "Show demo in headset" }),
+  ).toBeEnabled();
+});
+
 test("a partial VR override stays invalid until corrected or explicitly cleared", async ({
   page,
 }) => {

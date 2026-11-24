@@ -1,10 +1,14 @@
 import type { VrSettingsCompat } from "../../contracts/VrSettingsCompat";
 
 // Mirror the editable VR constraints in configuration.rs before sending the shared draft.
-export function vrDraftErrors(vr: VrSettingsCompat) {
-  const errors: { path: string; requirement: string }[] = [];
-  function reject(path: string, requirement: string) {
-    errors.push({ path: `vr.${path}`, requirement });
+export function vrDraftErrors(
+  vr: VrSettingsCompat,
+  baseline?: VrSettingsCompat,
+) {
+  const errors: { path: string; requirement: string; blocksSave: boolean }[] =
+    [];
+  function reject(path: string, requirement: string, blocksSave = true) {
+    errors.push({ path: `vr.${path}`, requirement, blocksSave });
   }
   function number(
     path: string,
@@ -49,6 +53,22 @@ export function vrDraftErrors(vr: VrSettingsCompat) {
   ]);
   number("earcons.volume", vr.earcons.volume, 0, 1);
   const style = vr.style_overrides;
+  for (const field of ["bg_color", "text_color", "border_color"] as const) {
+    const value = style[field];
+    if (
+      value !== null &&
+      !/^#?(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(value)
+    ) {
+      const unchanged = value === baseline?.style_overrides[field];
+      const guidance =
+        "Enter 3, 6, or 8 hexadecimal digits with an optional #, or clear the field.";
+      reject(
+        `style_overrides.${field}`,
+        unchanged ? `Saved value cannot be previewed. ${guidance}` : guidance,
+        !unchanged,
+      );
+    }
+  }
   if (style.opacity !== null)
     number("style_overrides.opacity", style.opacity, 0, 1);
   for (const field of [
