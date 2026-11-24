@@ -1142,6 +1142,20 @@ impl ConfigurationOwner {
                 );
             }
         }
+        // Persist spelling-only edits without creating or clearing application work.
+        // Check after no-op retry selection so the edit never replays failed fields.
+        if let (
+            ConfigurationDocument::RuntimeSettings(old),
+            ConfigurationDocument::RuntimeSettings(new),
+        ) = (&previous.document, &update.document)
+        {
+            if old.xai.model != new.xai.model
+                && effective_grok_model(old.xai.model.as_deref())
+                    == effective_grok_model(new.xai.model.as_deref())
+            {
+                changed.retain(|key| key != "xai.model");
+            }
+        }
         if let Some((key, _)) = secret {
             changed.push(key.to_string());
         }
@@ -2012,6 +2026,18 @@ fn encode(
         }
     }
 }
+// Mirrors Rio's resolveXaiModel default and legacy spelling.
+fn effective_grok_model(model: Option<&str>) -> &str {
+    // ECMAScript trim includes BOM and excludes NEXT LINE.
+    let model = model
+        .unwrap_or_default()
+        .trim_matches(|c: char| c == '\u{feff}' || (c != '\u{0085}' && c.is_whitespace()));
+    match model {
+        "" | "grok-2-realtime" => "grok-voice-3.0",
+        model => model,
+    }
+}
+
 fn changed_fields(old: &ConfigurationDocument, new: &ConfigurationDocument) -> Vec<String> {
     fn visit(old: &Value, new: &Value, path: String, keys: &mut Vec<String>) {
         if old == new {
@@ -3643,6 +3669,65 @@ mod tests {
         assert_eq!(settings(&fresh).audio.rio_volume, 0.6);
         assert_eq!(settings(&fresh).audio.system_volume, 0.4);
     }
+    #[test]
+    fn equivalent_grok_model_persists_without_adding_restart_work() {
+        for pending in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let owner = ConfigurationOwner::open(root.path()).unwrap();
+            let read = || owner.read(ConfigurationResource::RuntimeSettings).unwrap();
+            let initial = edit(&owner, &read(), |s| {
+                s.xai.model = Some("grok-2-realtime".into());
+                if pending {
+                    s.xai.voice = Some("Ara".into());
+                }
+            });
+            let canonical = edit(&owner, &read(), |s| {
+                s.xai.model = Some("grok-voice-3.0".into());
+            });
+            assert_eq!(canonical.status, "committed");
+            assert_ne!(canonical.revision, initial.revision);
+            assert_eq!(
+                settings(&read()).xai.model.as_deref(),
+                Some("grok-voice-3.0")
+            );
+            assert_eq!(canonical.fields.len(), usize::from(pending));
+            if pending {
+                assert_eq!(canonical.fields[0].key, "xai.voice");
+                assert_eq!(
+                    canonical.application,
+                    ConfigurationApplication::RestartRequired
+                );
+            } else {
+                assert_eq!(
+                    canonical.application,
+                    ConfigurationApplication::NotApplicable
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn grok_model_restart_matches_rio_whitespace() {
+        for (model, application) in [
+            (
+                "\u{feff}grok-2-realtime",
+                ConfigurationApplication::NotApplicable,
+            ),
+            (
+                "\u{0085}grok-2-realtime",
+                ConfigurationApplication::RestartRequired,
+            ),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let owner = ConfigurationOwner::open(root.path()).unwrap();
+            let read = || owner.read(ConfigurationResource::RuntimeSettings).unwrap();
+            let result = edit(&owner, &read(), |s| s.xai.model = Some(model.into()));
+            assert_eq!(result.status, "committed");
+            assert_eq!(settings(&read()).xai.model.as_deref(), Some(model));
+            assert_eq!(result.application, application, "{model:?}");
+        }
+    }
+
     #[test]
     fn invalid_failed_save_and_failed_apply_are_distinct() {
         let root = tempfile::tempdir().unwrap();
