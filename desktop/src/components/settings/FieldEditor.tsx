@@ -10,19 +10,26 @@ export type Json =
 
 export function FieldEditor({
   value,
+  baseline,
   path,
   onChange,
   disabled,
 }: {
   value: Json;
+  baseline?: Json;
   path: string;
   onChange: (value: Json) => void;
   disabled: boolean;
 }) {
   const id = useId();
-  // A cleared numeric draft is null; its mounted field remains numeric.
+  const baselineFields =
+    baseline && typeof baseline === "object" && !Array.isArray(baseline)
+      ? baseline
+      : undefined;
+  // The saved value retains the type when a cleared draft is remounted.
   const numeric = useRef(
-    typeof value === "number" ||
+    typeof baseline === "number" ||
+      typeof value === "number" ||
       (value === null &&
         path.includes("style_overrides.") &&
         !path.endsWith("_color")),
@@ -73,6 +80,7 @@ export function FieldEditor({
             {value[slot] && (
               <FieldEditor
                 value={value[slot]}
+                baseline={baselineFields?.[slot]}
                 path={`${path}.${slot}`}
                 disabled={disabled}
                 onChange={(next) => onChange({ ...value, [slot]: next })}
@@ -98,6 +106,7 @@ export function FieldEditor({
             <FieldEditor
               key={key}
               value={child}
+              baseline={baselineFields?.[key]}
               path={path ? `${path}.${key}` : key}
               disabled={disabled}
               onChange={(next) => onChange({ ...value, [key]: next })}

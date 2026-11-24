@@ -2479,6 +2479,26 @@ describe("Integration AI provider settings", () => {
     expect(f.adapter.update).not.toHaveBeenCalled();
   });
 
+  it("saves a cleared Runtime number as a number after visiting AI provider", async () => {
+    const f = host();
+    const view = render(f.section("Runtime"));
+    const label = "speech_session_timeout_secs";
+    fireEvent.change(await screen.findByLabelText(label), {
+      target: { value: "" },
+    });
+    view.rerender(f.section("AI provider"));
+    await screen.findByLabelText("AI provider");
+    view.rerender(f.section("Runtime"));
+    const field = await screen.findByLabelText(label);
+    expect((field as HTMLInputElement).value).toBe("");
+    fireEvent.change(field, { target: { value: "35" } });
+    fireEvent.click(screen.getByText("Save shared settings"));
+    await waitFor(() =>
+      expect(f.current().speech_session_timeout_secs).toBe(35),
+    );
+    expect(f.apply).not.toHaveBeenCalled();
+  });
+
   it("previews both drafts, saves selected fields independently and reopens saved settings", async () => {
     const f = host();
     const view = render(f.section("Runtime"));

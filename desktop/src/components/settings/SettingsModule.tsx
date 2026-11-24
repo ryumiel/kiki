@@ -640,6 +640,11 @@ export function ResourceEditor({
         title={title}
         available={snapshot !== null}
         defaults={snapshot?.defaults ?? null}
+        baseline={
+          savedDocument?.kind === "runtime_settings"
+            ? savedDocument.value
+            : undefined
+        }
         draft={draft?.kind === "runtime_settings" ? draft.value : null}
         error={error}
         applicationUnavailable={applicationUnavailable}

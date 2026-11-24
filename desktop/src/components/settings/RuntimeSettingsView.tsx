@@ -51,6 +51,7 @@ export interface RuntimeSettingsViewProps {
   available: boolean;
   defaults: boolean | null;
   draft: Settings | null;
+  baseline?: Settings;
   error: string | null;
   applicationUnavailable: boolean;
   result: ConfigurationCommit | null;
@@ -79,6 +80,7 @@ export function RuntimeSettingsView({
   available,
   defaults,
   draft,
+  baseline,
   error,
   applicationUnavailable,
   result,
@@ -246,6 +248,7 @@ export function RuntimeSettingsView({
           <details hidden={!runtime} className="settings-disclosure">
             <summary>Other runtime settings</summary>
             <FieldEditor
+              baseline={baseline as unknown as Json | undefined}
               value={
                 Object.fromEntries(
                   Object.entries(draft).filter(
