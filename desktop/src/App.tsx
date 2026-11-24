@@ -22,7 +22,6 @@ import {
   createProviderApplyStore,
   SettingsNavigation,
   type SettingsSection,
-  useRioProcessFeed,
 } from "./components/settings/SettingsNavigation";
 import { ToastContainer } from "./components/toast/ToastContainer";
 import { ActionFeedbackView } from "./components/views/ActionFeedbackView";
@@ -30,7 +29,10 @@ import { DashboardView } from "./components/views/DashboardView";
 import { LaunchReadinessView } from "./components/views/LaunchReadinessView";
 import { Phrasebook } from "./components/views/Phrasebook";
 import { RadioPanelView } from "./components/views/RadioPanelView";
-import { RioProviderControls } from "./components/views/RioProviderControls";
+import {
+  RioProviderControls,
+  useRioProcessFeed,
+} from "./components/views/RioProviderControls";
 import { SessionTimelineView } from "./components/views/SessionTimelineView";
 import { SettingsView } from "./components/views/SettingsView";
 import { SystemHealthView } from "./components/views/SystemHealthView";
@@ -445,7 +447,9 @@ function App({
 }: {
   integrationSettingsLayout?: "sections" | "shortcuts";
 } = {}) {
-  const [providerApply] = useState(createProviderApplyStore);
+  const [providerApply] = useState(() =>
+    createProviderApplyStore(() => processApi.getProcessStatus()),
+  );
   const [section, select] = useState<SettingsSection>("Audio");
   const [frontendView, setFrontendView] = useState<FrontendView | null>();
   const [bootstrap, setBootstrap] = useState<BootstrapSnapshot | null>(null);

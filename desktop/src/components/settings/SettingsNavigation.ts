@@ -1,9 +1,7 @@
-import { createContext, useContext, useLayoutEffect } from "react";
+import { createContext, useContext } from "react";
 import { createStore } from "zustand";
 import type { XaiSettings } from "../../contracts/XaiSettings";
 import type { ProcessStatus, RioPreferences } from "../../core/processApi";
-import { getProcessStatus } from "../../core/processApi";
-import { useConnectivityStore } from "../../stores/connectivityStore";
 import type { RioProviderControls } from "../views/RioProviderControls";
 
 export class ProviderSaveUnchanged extends Error {}
@@ -35,7 +33,9 @@ function retiredAfter(retired: ReadonlySet<string>, launch?: string) {
 }
 
 // The Integration shell retains admitted work and its launch evidence across presentations.
-export const createProviderApplyStore = () => {
+export const createProviderApplyStore = (
+  readProcessStatus: () => Promise<ProcessStatus[]>,
+) => {
   let readGeneration = 0;
   let reading = false;
   let recheck = false;
@@ -106,7 +106,7 @@ export const createProviderApplyStore = () => {
       reading = true;
       recheck = false;
       try {
-        const rows = await getProcessStatus();
+        const rows = await readProcessStatus();
         if (
           !rows ||
           generation !== readGeneration ||
@@ -193,22 +193,6 @@ export const createProviderApplyStore = () => {
     },
   }));
 };
-
-const defaultProviderApply = createProviderApplyStore();
-export function useRioController() {
-  return useSettingsNavigation()?.providerApply ?? defaultProviderApply;
-}
-
-// Input snapshots can be delayed. Both pages render the snapshot accepted by this owner.
-export function useRioProcessFeed() {
-  const controller = useRioController();
-  useLayoutEffect(() => {
-    const receive = (s: ReturnType<typeof useConnectivityStore.getState>) =>
-      controller.getState().receive(s.processStatus);
-    receive(useConnectivityStore.getState());
-    return useConnectivityStore.subscribe(receive);
-  }, [controller]);
-}
 
 export const settingsSections = [
   "Audio",

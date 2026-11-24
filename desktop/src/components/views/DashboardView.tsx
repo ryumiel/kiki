@@ -8,8 +8,7 @@ import { useConnectivityStore } from "../../stores/connectivityStore";
 import { useFlightStore } from "../../stores/flightStore";
 import { useSessionStore } from "../../stores/sessionStore";
 import { useWorldStore } from "../../stores/worldStore";
-import { useRioController } from "../settings/SettingsNavigation";
-import { RioProviderStatus } from "./RioProviderControls";
+import { RioProviderStatus, useRioController } from "./RioProviderControls";
 
 type RioOperation = "start" | "stop";
 type RioRequest = { operation: RioOperation } & (

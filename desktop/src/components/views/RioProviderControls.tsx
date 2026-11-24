@@ -1,16 +1,40 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useStore } from "zustand";
 import type { XaiSettings } from "../../contracts/XaiSettings";
 import type { RioPreferences } from "../../core/processApi";
 import * as processApi from "../../core/processApi";
+import { useConnectivityStore } from "../../stores/connectivityStore";
 import { useUiStore } from "../../stores/uiStore";
 import {
+  createProviderApplyStore,
   type ProviderApplyRecord,
   ProviderSaveUnchanged,
-  useRioController,
-  useRioProcessFeed,
   useSettingsNavigation,
 } from "../settings/SettingsNavigation";
+
+const defaultProviderApply = createProviderApplyStore(() =>
+  processApi.getProcessStatus(),
+);
+export function useRioController() {
+  return useSettingsNavigation()?.providerApply ?? defaultProviderApply;
+}
+
+// Input snapshots can be delayed. Both pages render the snapshot accepted by this owner.
+export function useRioProcessFeed() {
+  const controller = useRioController();
+  useLayoutEffect(() => {
+    const receive = (s: ReturnType<typeof useConnectivityStore.getState>) =>
+      controller.getState().receive(s.processStatus);
+    receive(useConnectivityStore.getState());
+    return useConnectivityStore.subscribe(receive);
+  }, [controller]);
+}
 
 const grokFields = ["model", "voice", "reasoning_effort"] as const;
 const labels = { grok: "Grok (xAI)", openai: "OpenAI" };

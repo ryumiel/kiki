@@ -1794,7 +1794,9 @@ describe("Integration AI provider settings", () => {
   });
   function host(provider: processApi.RioPreferences["provider"] = "grok") {
     const f = fixture();
-    const providerApply = createProviderApplyStore();
+    const providerApply = createProviderApplyStore(() =>
+      processApi.getProcessStatus(),
+    );
     const defaultPath = "C:\\Users\\Fixture\\.codex\\auth.json";
     let prefs: processApi.RioPreferences = {
       provider,

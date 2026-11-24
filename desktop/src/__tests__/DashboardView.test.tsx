@@ -274,7 +274,9 @@ describe("DashboardView Rio service requests", () => {
   });
 
   it("invalidates an older read on Stop admission and displays the completion read atomically", async () => {
-    const controller = createProviderApplyStore();
+    const controller = createProviderApplyStore(() =>
+      processApi.getProcessStatus(),
+    );
     const running: ProcessStatus = {
       name: "Rio",
       state: "Running",
