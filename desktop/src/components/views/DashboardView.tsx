@@ -9,7 +9,11 @@ import { useFlightStore } from "../../stores/flightStore";
 import { useSessionStore } from "../../stores/sessionStore";
 import { useWorldStore } from "../../stores/worldStore";
 import { useSettingsNavigation } from "../settings/SettingsNavigation";
-import { RioProviderStatus, useRioController } from "./RioProviderControls";
+import {
+  RioProviderStatus,
+  runRioServiceAction,
+  useRioController,
+} from "./RioProviderControls";
 
 type RioOperation = "start" | "stop" | "restart";
 type RioRequest = { operation: RioOperation } & (
@@ -34,12 +38,8 @@ async function requestRio(
 
   let result: RioRequest;
   try {
-    const actions = {
-      start: processApi.startRio,
-      stop: processApi.stopRio,
-      restart: processApi.restartRio,
-    };
-    await actions[operation]();
+    if (operation === "stop") await processApi.stopRio();
+    else await runRioServiceAction(controller, operation);
     result = { operation, status: "accepted" };
   } catch (error) {
     const reason = normalizeCommandError(error).message || "Unknown error";

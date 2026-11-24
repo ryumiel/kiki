@@ -1,5 +1,7 @@
+import { deferred } from "../../test-support/runtimeSettingsFake";
 import { DashboardView } from "../components/views/DashboardView";
 import { RioProviderControls } from "../components/views/RioProviderControls";
+import { useUiStore } from "../stores/uiStore";
 import "@testing-library/jest-dom/vitest";
 import {
   act,
@@ -1833,6 +1835,129 @@ describe("Integration AI provider settings", () => {
     }
     return { ...f, apply, section, defaultPath, providerApply };
   }
+
+  function serviceFlow(state: "Running" | "Stopped", dashboard = false) {
+    const f = host();
+    useConnectivityStore.setState({
+      processStatus: [{ name: "Rio", state, pid: null, uptime_seconds: null }],
+    });
+    const pending = deferred<void>();
+    const action = vi
+      .spyOn(processApi, state === "Running" ? "restartRio" : "startRio")
+      .mockReturnValue(pending.promise);
+    const persist = f.apply.getMockImplementation()!;
+    f.apply.mockImplementationOnce(async (prefs, hint) => {
+      await persist(prefs, hint);
+      throw new Error("fixture reply lost");
+    });
+    function Pages() {
+      const tab = useUiStore((s) => s.activeTab);
+      if (tab !== "dashboard") return f.section("AI provider");
+      return (
+        <SettingsNavigation.Provider
+          value={{
+            section: "AI provider",
+            select: () => {},
+            providerApply: f.providerApply,
+            ProviderControls: RioProviderControls,
+          }}
+        >
+          <DashboardView />
+        </SettingsNavigation.Provider>
+      );
+    }
+    useUiStore.setState({ activeTab: dashboard ? "dashboard" : "settings" });
+    render(<Pages />);
+    async function loseApplyReply() {
+      fireEvent.change(await screen.findByLabelText("AI provider"), {
+        target: { value: "openai" },
+      });
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: /Apply (and restart Rio|provider settings)/,
+        }),
+      );
+      await screen.findByText(/Saved settings match the requested values/);
+    }
+    return { f, pending, action, loseApplyReply };
+  }
+
+  it.each([
+    "Running",
+    "Stopped",
+  ] as const)("acknowledges the corresponding Dashboard action for recovered %s Rio", async (state) => {
+    const { f, action, pending, loseApplyReply } = serviceFlow(state);
+    await loseApplyReply();
+    fireEvent.click(screen.getByText("Open Rio service controls"));
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: state === "Running" ? "Restart Rio" : "Start",
+      }),
+    );
+    expect(action).toHaveBeenCalledTimes(1);
+    await act(async () => pending.resolve());
+    fireEvent.click(screen.getByText("Configure AI provider"));
+    await screen.findByText("Saved provider · OpenAI");
+    expect(screen.queryByText(/activation was not confirmed/i)).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /^(Start|Restart) Rio$/ }),
+    ).toBeNull();
+    expect(f.apply).toHaveBeenCalledTimes(1);
+  });
+
+  it("retains provider recovery after a rejected Dashboard Restart", async () => {
+    const { f, action, pending, loseApplyReply } = serviceFlow("Running");
+    await loseApplyReply();
+    fireEvent.click(screen.getByText("Open Rio service controls"));
+    fireEvent.click(await screen.findByRole("button", { name: "Restart Rio" }));
+    await act(async () =>
+      pending.reject(new Error("fixture restart rejected")),
+    );
+    fireEvent.click(screen.getByText("Configure AI provider"));
+    expect(
+      await screen.findByRole("button", { name: "Restart Rio" }),
+    ).toBeEnabled();
+    expect(action).toHaveBeenCalledTimes(1);
+    expect(f.apply).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves a newer recovery when a prior Dashboard Restart completes", async () => {
+    const { f, action, pending, loseApplyReply } = serviceFlow("Running", true);
+    const restart = await screen.findByRole("button", { name: "Restart Rio" });
+    await waitFor(() => expect(restart).toBeEnabled());
+    fireEvent.click(restart);
+    fireEvent.click(screen.getByText("Configure AI provider"));
+    await loseApplyReply();
+    await act(async () => pending.resolve());
+    expect(screen.getByRole("button", { name: "Restart Rio" })).toBeEnabled();
+    expect(action).toHaveBeenCalledTimes(1);
+    expect(f.apply).toHaveBeenCalledTimes(1);
+  });
+
+  it("reissues a pending preferences read when Settings reopens during Restart", async () => {
+    const { f, action, pending, loseApplyReply } = serviceFlow("Running");
+    await loseApplyReply();
+    fireEvent.click(screen.getByRole("button", { name: "Restart Rio" }));
+    act(() => useUiStore.getState().setActiveTab("dashboard"));
+    const stale = deferred<processApi.RioPreferences>();
+    const read = vi.mocked(processApi.getRioPreferences);
+    read.mockReturnValueOnce(stale.promise);
+    const before = read.mock.calls.length;
+    fireEvent.click(screen.getByText("Configure AI provider"));
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(before + 1));
+    await act(async () => pending.resolve());
+    try {
+      expect(await screen.findByLabelText("AI provider")).toHaveValue("openai");
+    } finally {
+      await act(async () =>
+        stale.resolve({ provider: "grok", openai_auth_path: null }),
+      );
+    }
+    expect(screen.getByLabelText("AI provider")).toHaveValue("openai");
+    expect(read).toHaveBeenCalledTimes(before + 2);
+    expect(action).toHaveBeenCalledTimes(1);
+    expect(f.apply).toHaveBeenCalledTimes(1);
+  });
 
   it("accepts new owner voice on explicit reload", async () => {
     const f = host();

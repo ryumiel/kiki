@@ -26,6 +26,30 @@ export function useRioController() {
   return useSettingsNavigation()?.providerApply ?? defaultProviderApply;
 }
 
+export async function runRioServiceAction(
+  controller: ReturnType<typeof useRioController>,
+  action: "start" | "restart",
+) {
+  const { operation, displayed } = controller.getState();
+  const service =
+    operation?.phase === "recovered" &&
+    displayed?.state === (action === "restart" ? "Running" : "Stopped")
+      ? { ...operation, phase: "service" as const }
+      : null;
+  if (service) controller.setState({ operation: service });
+  try {
+    await (action === "restart"
+      ? processApi.restartRio()
+      : processApi.startRio());
+  } catch (error) {
+    if (service && controller.getState().operation === service)
+      controller.setState({ operation });
+    throw error;
+  }
+  if (service && controller.getState().operation === service)
+    controller.setState({ operation: null });
+}
+
 // Input snapshots can be delayed. Both pages render the snapshot accepted by this owner.
 export function useRioProcessFeed() {
   const controller = useRioController();
@@ -218,8 +242,18 @@ export function RioProviderControls({
     } else setError("Provider preferences unavailable.");
   }, [controller]);
   useEffect(() => {
-    void readSaved();
-  }, [readSaved]);
+    const service = controller.getState().operation;
+    const initialRead = readSaved();
+    if (service?.phase !== "service") return;
+    // A reopen read is discarded if its admitted service action settles first.
+    const unsubscribe = controller.subscribe((next) => {
+      if (next.operation === service) return;
+      unsubscribe();
+      void readSaved();
+    });
+    void initialRead.finally(unsubscribe);
+    return unsubscribe;
+  }, [controller, readSaved]);
   const pending: string[] = [];
   if (saved && saved.provider !== provider)
     pending.push("Provider: " + labels[provider]);
@@ -367,13 +401,10 @@ export function RioProviderControls({
     const observed = controller.getState().displayed;
     const restart = status?.state === "Running";
     if (observed?.state !== (restart ? "Running" : "Stopped")) return;
-    controller.setState({ operation: { ...attempt, phase: "service" } });
     try {
-      await (restart ? processApi.restartRio() : processApi.startRio());
-      controller.setState({ operation: null });
+      await runRioServiceAction(controller, restart ? "restart" : "start");
       if (mounted.current) setError("");
     } catch {
-      controller.setState({ operation: { ...attempt, phase: "recovered" } });
       if (mounted.current)
         setError(
           "Rio service action was not confirmed. Check the observed status before trying again.",
