@@ -380,6 +380,11 @@ explicit choice. A changed selection refreshes the observation once and
 retires the previous attachment before displaying a new projection. Navigation
 keeps one observation attachment per Frontend document.
 
+Frontend Status and Integration share the same Radio Panel. When there are no
+contacts to display, the panel distinguishes unavailable comms or mission data,
+a roster that has yet to be observed, and a received roster with zero contacts.
+A mission boundary retires the prior observation until a fresh roster arrives.
+
 Status and Diagnostics expose projected command availability, including recipient
 filters and blocked reasons. Frontend reads these fields from the current observation.
 Integration owns the spoken phrase catalog. Its phrasebook supports offline search,

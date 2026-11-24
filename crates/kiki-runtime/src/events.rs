@@ -53,6 +53,7 @@ pub fn empty_comms_response_data() -> CommsResponseData {
         player: json!({}),
         radios: Vec::new(),
         recipients: json!({}),
+        roster_observed: false,
     }
 }
 
@@ -383,6 +384,7 @@ mod tests {
         assert_eq!(data.player, json!({}));
         assert!(data.radios.is_empty());
         assert_eq!(data.recipients, json!({}));
+        assert!(!data.roster_observed);
     }
 
     fn flight_ctx(

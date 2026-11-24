@@ -707,6 +707,10 @@ export interface StateCommsPayload {
     radios: {
       [k: string]: unknown | undefined;
     }[];
+    /**
+     * At least one VAICOM recipient field was present in the current source snapshot. Missing means unknown for older producers.
+     */
+    roster_observed?: boolean;
     recipients: {
       [k: string]:
         | {
@@ -819,6 +823,10 @@ export interface UnifiedState {
     mission: MissionContext;
     player: PlayerInfo;
     radios: CommsRadio[];
+    /**
+     * At least one VAICOM recipient field was present in the current source snapshot. Missing means unknown for older producers.
+     */
+    roster_observed?: boolean;
     recipients: {
       [k: string]: RecipientInfo[] | undefined;
     };

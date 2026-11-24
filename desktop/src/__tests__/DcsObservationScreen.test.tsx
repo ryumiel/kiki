@@ -344,3 +344,49 @@ it("emits telemetry copy data and disables history copy without runtime", () => 
     ).disabled,
   ).toBe(true);
 });
+
+it.each([
+  "missing",
+  "default",
+  "empty",
+  "populated",
+  "reset",
+  "legacyEmpty",
+  "legacyPopulated",
+] as const)("renders %s radio roster in passive Frontend", (kind) => {
+  const observation = dcsScenario("current");
+  if (!observation.state) throw new Error("Missing scenario state");
+  const comms = observation.state.comms;
+  if (!comms) throw new Error("Missing scenario comms");
+  const { roster_observed: _observed, ...legacy } = comms;
+  const cases = {
+    missing: null,
+    default: { ...comms, mission: {}, roster_observed: false, recipients: {} },
+    empty: { ...comms, roster_observed: true, recipients: { AWACS: [] } },
+    populated: comms,
+    reset: { ...comms, roster_observed: false },
+    legacyEmpty: { ...legacy, recipients: {} },
+    legacyPopulated: legacy,
+  };
+  observation.state = { ...observation.state, comms: cases[kind] };
+  render(
+    <DcsObservationScreen
+      observation={observation}
+      copyFeedback={null}
+      onCopy={vi.fn()}
+      onRetry={vi.fn()}
+      onOpenSettings={vi.fn()}
+      onClearCopy={vi.fn()}
+    />,
+  );
+  if (kind === "legacyEmpty" || kind === "reset")
+    expect(screen.getByText("Roster not yet observed")).toBeTruthy();
+  if (kind === "missing" || kind === "default")
+    expect(screen.getByText("Comms or mission data unavailable")).toBeTruthy();
+  if (kind === "empty")
+    expect(screen.getByText("No contacts in the received roster")).toBeTruthy();
+  if (kind === "populated" || kind === "legacyPopulated") {
+    expect(screen.getByText("AN/ARC-159")).toBeTruthy();
+    expect(screen.getByText("Fallon Tower")).toBeTruthy();
+  }
+});

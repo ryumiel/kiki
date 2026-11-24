@@ -21,6 +21,7 @@ pub struct CommsResponseData {
     pub player: Value,
     pub radios: Vec<Value>,
     pub recipients: Value,
+    pub roster_observed: bool,
 }
 
 pub fn comms_response_data(comms: &CommsState) -> CommsResponseData {
@@ -35,6 +36,7 @@ pub fn comms_response_data(comms: &CommsState) -> CommsResponseData {
         }),
         radios: serialize_radios(comms),
         recipients: serialize_recipients(comms),
+        roster_observed: comms.roster_observed,
     }
 }
 
