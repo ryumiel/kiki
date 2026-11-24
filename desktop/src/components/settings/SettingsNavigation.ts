@@ -39,7 +39,7 @@ export const createProviderApplyStore = (
   // Exit is terminal for a native launch ID, even after another launch starts.
   const exitedLaunches = new Set<string>();
   let readGeneration = 0;
-  let reading = false;
+  let inFlight: Promise<ProcessStatus[] | null> | undefined;
   let recheck = false;
   let lastInput: ProcessStatus[] | undefined;
   return createStore<{
@@ -49,7 +49,7 @@ export const createProviderApplyStore = (
     retire: (launch: string) => void;
     restore: (launch: string) => void;
     displayed?: ProcessStatus;
-    verifyTransitions: boolean;
+    processConfirmed: boolean;
     invalidateRead: () => void;
     refresh: () => Promise<ProcessStatus[] | null>;
     receive: (rows: ProcessStatus[]) => void;
@@ -96,31 +96,36 @@ export const createProviderApplyStore = (
         set({ retired, operation: null });
       }
     },
-    verifyTransitions: false,
+    processConfirmed: false,
     invalidateRead: () => {
       ++readGeneration;
-      reading = false;
       recheck = false;
     },
     refresh: async () => {
-      const generation = ++readGeneration;
-      const { operation, unknownActivation: evidence } = get();
-      reading = true;
-      recheck = false;
-      try {
-        const rows = await readProcessStatus();
+      const callerGeneration = readGeneration;
+      recheck = true;
+      const read = async () => {
+        const generation = readGeneration;
+        const { operation, unknownActivation: evidence } = get();
+        const rows = await readProcessStatus().catch(() => null);
         if (
-          !rows ||
           generation !== readGeneration ||
           operation !== get().operation ||
           evidence !== get().unknownActivation
         )
           return null;
+        if (!rows) {
+          set({ processConfirmed: false });
+          return null;
+        }
         const rio = rows.find((p) => p.name === "Rio");
-        const { retired, verifyTransitions } = get();
+        const { retired } = get();
         const voice = rio?.rio_voice;
         if (voice?.state === "process_exited") exitedLaunches.add(voice.launch);
-        else if (voice && exitedLaunches.has(voice.launch)) return null;
+        else if (voice && exitedLaunches.has(voice.launch)) {
+          set({ processConfirmed: false });
+          return null;
+        }
         let activation = evidence;
         let obsolete = retired;
         if (rio?.state === "Stopped") {
@@ -157,49 +162,35 @@ export const createProviderApplyStore = (
           displayed: rio,
           unknownActivation: activation,
           retired: obsolete,
-          verifyTransitions:
-            verifyTransitions ||
-            !!evidence ||
-            rio?.state === "Stopped" ||
-            voice?.state === "process_exited",
+          processConfirmed: !recheck,
         });
         return rows;
-      } catch {
-        return null;
-      } finally {
-        if (generation === readGeneration) {
-          reading = false;
-          if (recheck && !get().operation) void get().refresh();
-        }
+      };
+      if (!inFlight) {
+        inFlight = (async () => {
+          try {
+            let rows: ProcessStatus[] | null = null;
+            do {
+              recheck = false;
+              rows = await read();
+            } while (recheck);
+            return rows;
+          } finally {
+            inFlight = undefined;
+          }
+        })();
       }
+      const rows = await inFlight;
+      return callerGeneration === readGeneration ? rows : null;
     },
     receive: (rows) => {
       if (rows === lastInput) return;
+      const initial = lastInput === undefined;
       lastInput = rows;
-      const rio = rows.find((p) => p.name === "Rio");
-      const {
-        displayed,
-        unknownActivation: evidence,
-        operation,
-        verifyTransitions,
-        retired,
-      } = get();
-      const launch = rio?.rio_voice?.launch;
-      if (launch && (retired.has(launch) || exitedLaunches.has(launch))) return;
-      const same =
-        displayed?.state === rio?.state &&
-        displayed?.rio_voice?.launch === launch;
-      if ((verifyTransitions || evidence) && !same) {
-        if (!operation || operation.needsAttention) {
-          if (reading) recheck = true;
-          else void get().refresh();
-        }
-        return;
-      }
-      if (rio?.rio_voice?.state === "process_exited") {
-        exitedLaunches.add(rio.rio_voice.launch);
-        set({ displayed: rio, verifyTransitions: true });
-      } else set({ displayed: rio });
+      if (initial && !rows.length) return;
+      // Event and hydration snapshots have no ordering token. They only wake
+      // the direct reader, including when the displayed launch is retired.
+      void get().refresh();
     },
   }));
 };

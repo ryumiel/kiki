@@ -329,7 +329,7 @@ impl ProcessManager {
                 replace(&next)?;
             }
         }
-        Ok(next)
+        Ok(if changed { next } else { previous })
     }
 
     pub fn restart_integration_rio(&self, owner: &ConfigurationOwner) -> Result<(), RuntimeError> {
@@ -1127,6 +1127,31 @@ mod tests {
         let _operation = manager.operation.lock().unwrap();
         manager.set_cleanup_state(ProcessState::Starting);
         manager.spawn_owned_child(cmd, true, None)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn equivalent_openai_path_returns_persisted_spelling_without_write_or_restart() {
+        let manager = ProcessManager::new(PathBuf::from("."), NetworkConfig::default()).unwrap();
+        let owner = ConfigurationOwner::fixture();
+        let saved = RioPreferences {
+            provider: rio_voice::RioProvider::OpenAi,
+            openai_auth_path: Some(PathBuf::from(r"C:\fixture\auth.json")),
+        };
+        // Compact JSON differs from save() output even for the original spelling.
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        owner.replace_rio_preferences(&bytes).unwrap();
+        start_test_child(&manager).unwrap();
+        let alias = RioPreferences {
+            openai_auth_path: Some(PathBuf::from(r"C:\fixture\.\auth.json")),
+            ..saved
+        };
+        let result = manager
+            .apply_preferences_with(&owner, alias, false, |_| panic!("replaced unchanged child"))
+            .unwrap();
+        manager.stop_rio().unwrap();
+        assert_eq!(owner.read_rio_preferences().unwrap().unwrap(), bytes);
+        assert_eq!(serde_json::to_vec(&result).unwrap(), bytes);
     }
 
     #[test]

@@ -57,6 +57,7 @@ export function RioProviderStatus({
   const navigation = useSettingsNavigation();
   const {
     displayed: status,
+    processConfirmed,
     operation,
     unknownActivation,
     retired,
@@ -70,7 +71,8 @@ export function RioProviderStatus({
         {active
           ? labels[voice.provider] +
             " · " +
-            ((operation && !operation.needsAttention) ||
+            (!processConfirmed ||
+            (operation && !operation.needsAttention) ||
             (unknownActivation &&
               unknownActivation.confirmedLaunch !== voice.launch) ||
             retired.has(voice.launch)
@@ -194,8 +196,9 @@ export function RioProviderControls({
     mounted.current = true;
     return () => {
       mounted.current = false;
+      controller.getState().invalidateRead();
     };
-  }, []);
+  }, [controller]);
   const selector = useRef<HTMLSelectElement>(null);
   const available = saved !== null;
   const visible = navigation?.section === "AI provider";
@@ -259,11 +262,10 @@ export function RioProviderControls({
     if (grok.reasoning_effort !== xai.reasoning_effort)
       pending.push("Grok reasoning effort: " + grok.reasoning_effort);
   }
-  const observeProcess = controller.getState().refresh;
-  // A restart-relevant acknowledgment covers the child owned under the supervisor lock.
-  async function observeConfirmedReplacement(
-    provider: RioPreferences["provider"],
-  ) {
+  const observeProcess = () =>
+    mounted.current ? controller.getState().refresh() : Promise.resolve(null);
+  // The receipt establishes persistence. Only a direct observation may confirm the launch.
+  async function observeAfterApply(provider: RioPreferences["provider"]) {
     controller.setState({
       unknownActivation: { acknowledgedProvider: provider },
     });
@@ -292,7 +294,7 @@ export function RioProviderControls({
       if (interrupted) {
         const rio = processes.find((p) => p.name === "Rio");
         const evidence = controller.getState().unknownActivation;
-        if (evidence?.needsOwnerRead && interrupted.grok) {
+        if (evidence?.needsOwnerRead) {
           // Both owners were reread. Even if the attempted save never persisted,
           // the observed launch may predate that read. Keep it as the baseline
           // until Stop or a different confirmed launch establishes activation.
@@ -301,7 +303,6 @@ export function RioProviderControls({
               rio?.state === "Stopped"
                 ? null
                 : { firstLaunch: rio?.rio_voice?.launch },
-            verifyTransitions: true,
           });
         }
         if (
@@ -352,7 +353,7 @@ export function RioProviderControls({
               interrupted.preferences,
               true,
             );
-            await observeConfirmedReplacement(applied.provider);
+            await observeAfterApply(applied.provider);
             if (!mounted.current) {
               controller.setState({
                 operation: {
@@ -463,7 +464,7 @@ export function RioProviderControls({
         (current.provider === "openai" &&
           current.openai_auth_path !== saved.openai_auth_path)
       ) {
-        await observeConfirmedReplacement(current.provider);
+        await observeAfterApply(current.provider);
       }
       if (
         !hint &&
@@ -497,10 +498,9 @@ export function RioProviderControls({
       };
       controller.setState({
         operation: admitted,
-        ...(grokChanged &&
-          !admitted.rejectedUnchanged && {
-            unknownActivation: { needsOwnerRead: true },
-          }),
+        ...(!admitted.rejectedUnchanged && {
+          unknownActivation: { needsOwnerRead: true },
+        }),
       });
       if (!mounted.current) return;
       setError(
@@ -522,13 +522,7 @@ export function RioProviderControls({
               runtime,
               processes.find((p) => p.name === "Rio"),
             );
-        } else if (
-          !grokChanged &&
-          newlyRetired &&
-          current.provider === saved.provider &&
-          current.openai_auth_path === saved.openai_auth_path
-        )
-          controller.getState().restore(newlyRetired);
+        }
       }
     } finally {
       await observeProcess();

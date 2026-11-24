@@ -35,7 +35,9 @@ vi.mock("../core/processApi", () => ({
   startRio: vi.fn(),
   stopRio: vi.fn(),
   restartRio: vi.fn(),
-  getProcessStatus: vi.fn(),
+  getProcessStatus: vi.fn(
+    async () => useConnectivityStore.getState().processStatus,
+  ),
   getAppMode: vi.fn(),
   getRioPreferences: vi.fn().mockResolvedValue(null),
   applyRioPreferences: vi.fn(),
@@ -145,7 +147,7 @@ describe("DashboardView Rio provider control", () => {
     expect(processApi.applyRioPreferences).not.toHaveBeenCalled();
   });
 
-  it("shows the observed provider and keeps credential setup out of Dashboard", () => {
+  it("shows the observed provider and keeps credential setup out of Dashboard", async () => {
     renderDashboard({
       processStatus: [
         {
@@ -162,7 +164,7 @@ describe("DashboardView Rio provider control", () => {
       ],
     });
     expect(
-      screen.getByText(/OpenAI · Check the OpenAI auth file path/),
+      await screen.findByText(/OpenAI · Check the OpenAI auth file path/),
     ).toBeVisible();
     expect(screen.queryByRole("combobox")).toBeNull();
     expect(processApi.getRioPreferences).not.toHaveBeenCalled();
@@ -253,7 +255,7 @@ describe("DashboardView Rio service requests", () => {
         processStatus: [{ ...initialService, state: nextState }],
       }),
     );
-    expect(screen.getByText(`Service · ${nextState}`)).toBeVisible();
+    expect(await screen.findByText(`Service · ${nextState}`)).toBeVisible();
     expect(
       screen.getByText(`Core connection · ${beforeConnection}`),
     ).toBeVisible();
@@ -302,6 +304,7 @@ describe("DashboardView Rio service requests", () => {
         <DashboardView />
       </SettingsNavigation.Provider>,
     );
+    await screen.findByText("Service · Running");
     const stop = deferredRequest();
     vi.mocked(processApi.stopRio).mockReturnValueOnce(stop.promise);
     let finishOld!: (rows: ProcessStatus[]) => void;
