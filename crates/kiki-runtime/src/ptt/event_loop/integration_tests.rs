@@ -574,6 +574,12 @@ async fn flight_radio_check_release_audience_and_wire_packet() {
     use kiki_dcs::vaicom::{intents::execute_queued_comm, CommResult, VaicomClient, VaicomState};
 
     let catalog = kiki_core::intents::catalog::IntentCatalog::load_default().unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        check_legacy_mission_start_radio_packets(),
+    )
+    .await
+    .unwrap();
     let mut literal_packet = None;
     #[derive(Clone, Copy, PartialEq)]
     enum Replacement {
@@ -704,6 +710,7 @@ async fn flight_radio_check_release_audience_and_wire_packet() {
             let mut model = ctx.world_model.write().await;
             model.context.active("mission", Some("pilot"));
             let comms = model.comms.as_mut().unwrap();
+            comms.roster_observed = true;
             comms.player.callsign = Some("Enfield11".into());
             comms.player.unit_id = Some(PLAYER_ID);
             comms.recipients.clear();
@@ -824,7 +831,7 @@ async fn flight_radio_check_release_audience_and_wire_packet() {
             let comms = model.comms.as_mut().unwrap();
             let flight = comms.recipients.get_mut("Flight").unwrap();
             match replacement {
-                Replacement::OtherMemberOnly | Replacement::LegacyOnly => {
+                Replacement::OtherMemberOnly => {
                     flight.remove(&12).unwrap();
                 }
                 Replacement::ReusedCallsign => {
@@ -939,4 +946,120 @@ async fn flight_radio_check_release_audience_and_wire_packet() {
             matches!(capture.try_recv(&mut buf), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
         );
     }
+}
+
+async fn check_legacy_mission_start_radio_packets() {
+    use crate::runtime::{run_vaicom_manager, VaicomManagerContext};
+    use kiki_api::StreamBroadcaster;
+    use kiki_dcs::dcs_bios::{DcsBiosParser, DcsControlCatalog};
+    use kiki_dcs::dcs_lua::{protocol::CommAudience, DcsCommand};
+    use kiki_dcs::vaicom::{MissionLifecycleEvent, VaicomClient, VaicomState, VaicomStateUpdate};
+    use tokio::sync::{broadcast, mpsc};
+
+    let words = "enfield one two radio check";
+    let (ctx, mut handles) = make_test_context_with_config(TestContextConfig {
+        backend: Box::new(IntentReturningBackend::new(RecognitionOutcome::Intent {
+            id: "COMMS.FLIGHT_RADIO_CHECK".into(),
+            confidence: 1.0,
+            raw_text: words.into(),
+        })),
+        ..Default::default()
+    });
+    let capture = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let client = VaicomClient::with_target(capture.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (command_tx, command_rx) = mpsc::channel(1);
+    let (updates, state_rx) = mpsc::channel(1);
+    let (_events, event_rx) = mpsc::channel(1);
+    let (radio_tx, _radio) = mpsc::channel(1);
+    let (shutdown, shutdown_rx) = broadcast::channel(1);
+    let stream = StreamBroadcaster::new(
+        Box::new(DcsBiosParser::new()),
+        "F-14B".into(),
+        Box::new(DcsControlCatalog::new(Default::default())),
+    );
+    let mut frames = stream.subscribe();
+    let manager = tokio::spawn(run_vaicom_manager(VaicomManagerContext {
+        catalog: Arc::new(kiki_core::intents::catalog::IntentCatalog::load_default().unwrap()),
+        vaicom_client: Arc::new(client),
+        command_rx,
+        state_rx,
+        event_rx,
+        world_model: ctx.world_model.clone(),
+        stream_broadcaster: stream,
+        radio_tx,
+        shutdown: shutdown_rx,
+    }));
+    let dispatcher = make_dispatcher(&ctx);
+    let mut state = PttMutableState::default();
+    let mut frame: VaicomState = serde_json::from_value(serde_json::json!({
+        "chunk1": {}, "chunk2": {"radios":[{"name":"UHF","freq":251.0}],
+            "playercallsign":"Enfield11","playerunitid":11},
+        "chunk3": {"missiontitle":"Offline fixture"},
+        "chunk4":{"availablerecipients":{"Flight":[{"id_":12,"callsign":"Enfield12","freq":251.0}]}},
+        "chunk5":{}, "chunk6":{}, "chunk7":{}, "chunk8":{}, "chunk9":{}, "chunk10":{}, "chunk11":{}
+    })).unwrap();
+    for retire_after_release in [true, false] {
+        frame.last_update = Some(std::time::Instant::now());
+        updates
+            .send(VaicomStateUpdate::Snapshot(Box::new(frame.clone())))
+            .await
+            .unwrap();
+        loop {
+            let payload = frames.recv().await.unwrap().payload;
+            if payload["kind"] == "comms" && payload["comms"]["roster_observed"] == true {
+                break;
+            }
+        }
+        press::handle_pressed(&ctx, PttTxSlot::TX1, &mut state, None).await;
+        release::handle_released(&ctx, &dispatcher, PttTxSlot::TX1, &mut state).await;
+        let command = handles.dcs_cmd_rx.try_recv().expect("numbered release");
+        assert!(
+            matches!(&command, DcsCommand::CommSend { payload, .. } if payload.audience == Some(CommAudience::NumberedRadioCheck { unit_id: 12 }))
+        );
+        if retire_after_release {
+            updates
+                .send(VaicomStateUpdate::Lifecycle(
+                    MissionLifecycleEvent::MissionStart,
+                ))
+                .await
+                .unwrap();
+            while frames.recv().await.unwrap().payload["kind"] != "mission_start" {}
+            let model = ctx.world_model.read().await;
+            let comms = model.comms.as_ref().unwrap();
+            assert!(!comms.roster_observed);
+            assert_eq!(comms.recipients["Flight"][&12].callsign, "Enfield12");
+            assert!(frame.is_fresh());
+        }
+        command_tx.send(command).await.unwrap();
+        // Consuming the FIFO marker proves the worker finished the preceding command.
+        command_tx
+            .send(DcsCommand::Ping {
+                id: "fixture-marker".into(),
+            })
+            .await
+            .unwrap();
+        drop(command_tx.reserve().await.unwrap());
+        let mut packets = Vec::new();
+        let mut buf = [0; 8192];
+        while let Ok(Ok(n)) =
+            tokio::time::timeout(Duration::from_millis(40), capture.recv(&mut buf)).await
+        {
+            let packet: serde_json::Value = serde_json::from_slice(&buf[..n]).unwrap();
+            if packet["command"] == 4021 {
+                packets.push(packet);
+            }
+        }
+        if retire_after_release {
+            assert!(packets.is_empty(), "retired roster emitted {packets:?}");
+        } else {
+            assert_eq!(packets.len(), 1);
+            assert_eq!(packets[0]["selectunit"], 12);
+            assert_eq!(packets[0]["selectrecipient"], "Enfield12");
+        }
+    }
+    ctx.speech_handle.shutdown().await;
+    shutdown.send(()).unwrap();
+    manager.await.unwrap();
 }

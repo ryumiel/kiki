@@ -30,29 +30,29 @@ pub(crate) async fn worker_comm_snapshot(
     world: &RwLock<WorldModel>,
     legacy: Option<&VaicomState>,
 ) -> CommSnapshot {
-    if bound || numbered_radio_check(audience) {
+    let numbered = numbered_radio_check(audience);
+    if bound || numbered {
         let model = world.read().await;
-        if bound || model.producer_context_enabled {
-            if !bound
-                && model
-                    .sources
-                    .get(kiki_api::world_model::SOURCE_VAICOM_STATE)
-                    .is_none_or(|source| source.realtime_stale())
-            {
-                return CommSnapshot::default();
-            }
-            return model
-                .comms
-                .as_ref()
-                .map(|comms| {
-                    (
-                        VaicomRadioState::from_domain(&comms.radios),
-                        RecipientRegistry::from_domain(&comms.recipients),
-                        comms.player.unit_id,
-                    )
-                })
-                .unwrap_or_default();
+        if numbered
+            && model
+                .sources
+                .get(kiki_api::world_model::SOURCE_VAICOM_STATE)
+                .is_none_or(|source| source.realtime_stale())
+        {
+            return CommSnapshot::default();
         }
+        return model
+            .comms
+            .as_ref()
+            .filter(|comms| !numbered || comms.roster_observed)
+            .map(|comms| {
+                (
+                    VaicomRadioState::from_domain(&comms.radios),
+                    RecipientRegistry::from_domain(&comms.recipients),
+                    comms.player.unit_id,
+                )
+            })
+            .unwrap_or_default();
     }
     (
         legacy
