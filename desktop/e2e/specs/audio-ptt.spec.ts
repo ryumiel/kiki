@@ -3,7 +3,7 @@ import { expect, test } from "../fixtures";
 test.describe("Kiki Launcher - Audio & PTT", () => {
   test.beforeEach(async ({ tauriPage }) => {
     const settingsButton = tauriPage.getByRole("button", {
-      name: "Audio",
+      name: "Audio & speech",
       exact: true,
     });
     await settingsButton.click();

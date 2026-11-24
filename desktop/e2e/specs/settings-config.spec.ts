@@ -13,15 +13,48 @@ test.describe("Integration-owned shared settings", () => {
       await invoke("show_window");
     });
     await tauriPage
-      .getByRole("button", { name: "Runtime", exact: true })
+      .getByRole("button", { name: "Services & startup", exact: true })
       .click();
   });
   test("renders resource sections and separates saved from applied", async ({
     tauriPage,
   }) => {
     await expect(
-      tauriPage.getByRole("heading", { name: "Runtime", exact: true }),
+      tauriPage.getByRole("heading", {
+        name: "Services & startup",
+        exact: true,
+      }),
     ).toBeVisible();
+    const destination = (name: string) =>
+      tauriPage.getByRole("button", { name, exact: true });
+    await destination("DCS World").click();
+    await expect(tauriPage.getByLabel("DCS Saved Games folder")).toBeVisible();
+    await destination("VR overlay").click();
+    await destination("Open desktop preview").click();
+    await expect(
+      tauriPage.getByText("Preview is open on Integration."),
+    ).toBeVisible({ timeout: 15000 });
+    await destination("AI provider").click();
+    await expect(
+      tauriPage.getByRole("combobox", { name: "AI provider", exact: true }),
+    ).toBeFocused();
+    await destination("VR overlay").click();
+    await expect(tauriPage.getByText("Preview closed.")).toBeVisible({
+      timeout: 15000,
+    });
+    await destination("Services & startup").click();
+    const startup = tauriPage.getByLabel("Start services when Kiki opens");
+    await startup.click();
+    await expect(
+      tauriPage.getByText(
+        "Save will commit: Services & startup — Start services when Kiki opens.",
+      ),
+    ).toBeVisible();
+    await startup.click();
+    await expect(
+      tauriPage.getByText("No pending shared settings changes."),
+    ).toBeVisible();
+    await tauriPage.getByText("Advanced", { exact: true }).click();
     for (const name of ["Runtime settings", "Environment"]) {
       await expect(
         tauriPage.getByRole("region", { name, exact: true }),
@@ -43,9 +76,9 @@ test.describe("Integration-owned shared settings", () => {
     tauriPage,
   }) => {
     await tauriPage
-      .getByText("Other runtime settings", { exact: true })
+      .getByRole("button", { name: "Audio & speech", exact: true })
       .click();
-    const input = tauriPage.getByLabel("speech_session_timeout_secs", {
+    const input = tauriPage.getByLabel("Speech session timeout (seconds)", {
       exact: true,
     });
     await expect(input).toBeVisible();
@@ -71,9 +104,9 @@ test.describe("Integration-owned shared settings", () => {
     tauriPage,
   }) => {
     await tauriPage
-      .getByText("Other runtime settings", { exact: true })
+      .getByRole("button", { name: "Audio & speech", exact: true })
       .click();
-    const input = tauriPage.getByLabel("speech_session_timeout_secs", {
+    const input = tauriPage.getByLabel("Speech session timeout (seconds)", {
       exact: true,
     });
     await expect(input).toBeVisible();
@@ -93,7 +126,10 @@ test.describe("Integration-owned shared settings", () => {
     await tauriPage
       .getByRole("button", { name: "Configure AI provider" })
       .click();
-    const selector = tauriPage.getByLabel("AI provider", { exact: true });
+    const selector = tauriPage.getByRole("combobox", {
+      name: "AI provider",
+      exact: true,
+    });
     await expect(selector).toBeFocused();
     await selector.selectOption("grok");
     const credential = tauriPage.getByLabel("New Grok API key", {
@@ -104,11 +140,11 @@ test.describe("Integration-owned shared settings", () => {
       /sk-[a-zA-Z0-9]{10,}/,
     );
     for (const [section, start, cancel] of [
-      ["Audio", "Start microphone test", "Stop microphone test"],
-      ["Audio", "Play sample", "Cancel sample"],
+      ["Audio & speech", "Start microphone test", "Stop microphone test"],
+      ["Audio & speech", "Play sample", "Cancel sample"],
       ["Push-to-talk", "Listen for binding", "Cancel binding capture"],
-      ["Runtime", "Open desktop preview", "Cancel preview"],
-      ["Runtime", "Show demo in headset", "Cancel headset demo"],
+      ["VR overlay", "Open desktop preview", "Cancel preview"],
+      ["VR overlay", "Show demo in headset", "Cancel headset demo"],
     ]) {
       await tauriPage
         .getByRole("button", { name: section, exact: true })

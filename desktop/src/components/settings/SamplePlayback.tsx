@@ -309,7 +309,7 @@ function PlaybackControls({
       target &&
       target.status?.state !== "retired" &&
       section &&
-      section !== "Audio"
+      section !== "Audio & speech"
     ) {
       target.cancelling = true;
       void release(target);

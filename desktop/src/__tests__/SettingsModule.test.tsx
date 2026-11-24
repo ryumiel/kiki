@@ -1732,12 +1732,12 @@ function settingsSection(
 
 it("saves a cleared numeric draft as a number after a section switch", async () => {
   const f = fixture();
-  const view = render(settingsSection("Runtime", f.adapter));
-  const field = () => screen.getByLabelText("speech_session_timeout_secs");
-  await screen.findByLabelText("speech_session_timeout_secs");
+  const view = render(settingsSection("Audio & speech", f.adapter));
+  const field = () => screen.getByLabelText("Speech session timeout (seconds)");
+  await screen.findByLabelText("Speech session timeout (seconds)");
   fireEvent.change(field(), { target: { value: "" } });
-  view.rerender(settingsSection("Audio", f.adapter));
-  view.rerender(settingsSection("Runtime", f.adapter));
+  view.rerender(settingsSection("DCS World", f.adapter));
+  view.rerender(settingsSection("Audio & speech", f.adapter));
   fireEvent.change(field(), { target: { value: "35" } });
   fireEvent.click(screen.getByRole("button", { name: "Save shared settings" }));
   await waitFor(() => expect(f.current().speech_session_timeout_secs).toBe(35));
@@ -1770,7 +1770,7 @@ it("releases the matching controller lease after a section switch and lost acqui
   const view = render(settingsSection("Push-to-talk", f.adapter));
   await chooseBinding();
   expect(f.acquire).toHaveBeenCalledTimes(1);
-  view.rerender(settingsSection("Audio", f.adapter));
+  view.rerender(settingsSection("Audio & speech", f.adapter));
   await act(async () => loseReply(new Error("admission response lost")));
   await waitFor(() =>
     expect(f.release).toHaveBeenCalledWith(
@@ -1866,7 +1866,7 @@ describe("Integration AI provider settings", () => {
             : [],
       }),
     );
-    const view = render(f.section("Audio", adapter));
+    const view = render(f.section("Audio & speech", adapter));
     const mic = await screen.findByLabelText("Test microphone");
     await within(mic).findByRole("option", { name: /Fixture mic/ });
     fireEvent.change(mic, { target: { value: "mic" } });
@@ -2200,7 +2200,7 @@ describe("Integration AI provider settings", () => {
     const f = host();
     const view = render(f.section("AI provider"));
     await screen.findByLabelText("Grok voice");
-    view.rerender(f.section("Runtime"));
+    view.rerender(f.section("Audio & speech"));
     const next = structuredClone(f.current());
     next.xai.voice = "Ara";
     await f.adapter.update({
@@ -2233,7 +2233,7 @@ describe("Integration AI provider settings", () => {
     fireEvent.change(screen.getByLabelText("Grok model"), {
       target: { value: "fixture-model" },
     });
-    view.rerender(f.section("Runtime"));
+    view.rerender(f.section("Audio & speech"));
     const next = structuredClone(f.current());
     next.xai.voice = "Fixture remote";
     await f.adapter.update({
@@ -2286,9 +2286,9 @@ describe("Integration AI provider settings", () => {
 
   it("preserves a dirty Runtime field after a stale provider save", async () => {
     const f = host();
-    const view = render(f.section("Runtime"));
+    const view = render(f.section("Audio & speech"));
     fireEvent.change(
-      await screen.findByLabelText("speech_session_timeout_secs"),
+      await screen.findByLabelText("Speech session timeout (seconds)"),
       { target: { value: "35" } },
     );
     view.rerender(f.section("AI provider"));
@@ -2299,10 +2299,10 @@ describe("Integration AI provider settings", () => {
     fireEvent.click(screen.getByText("Apply provider settings"));
     await screen.findByText(/Current settings reloaded|Apply was rejected/);
     expect(screen.getByLabelText("Grok voice")).toHaveValue("Ara");
-    view.rerender(f.section("Runtime"));
-    expect(screen.getByLabelText("speech_session_timeout_secs")).toHaveValue(
-      35,
-    );
+    view.rerender(f.section("Audio & speech"));
+    expect(
+      screen.getByLabelText("Speech session timeout (seconds)"),
+    ).toHaveValue(35);
     fireEvent.click(screen.getByText("Save shared settings"));
     await waitFor(() =>
       expect(f.current().speech_session_timeout_secs).toBe(35),
@@ -2332,7 +2332,7 @@ describe("Integration AI provider settings", () => {
           })
         : [failure];
     });
-    const view = render(f.section("Runtime"));
+    const view = render(f.section("Audio & speech"));
     const oldRetry = late ? null : await screen.findByText("Retry application");
     view.rerender(f.section("AI provider"));
     fireEvent.change(await screen.findByLabelText("AI provider"), {
@@ -2345,7 +2345,7 @@ describe("Integration AI provider settings", () => {
     fireEvent.click(screen.getByText("Apply provider settings"));
     await screen.findByText(/Current settings reloaded/);
     if (late) await act(async () => deliver([failure]));
-    view.rerender(f.section("Runtime"));
+    view.rerender(f.section("Audio & speech"));
     const retry = screen.queryByText("Retry application") ?? oldRetry;
     if (retry) fireEvent.click(retry);
     expect(f.adapter.update).not.toHaveBeenCalled();
@@ -2358,9 +2358,9 @@ describe("Integration AI provider settings", () => {
 
   it("publishes a provider recovery read before saving against the recovered Runtime revision", async () => {
     const f = host();
-    const view = render(f.section("Runtime"));
+    const view = render(f.section("Audio & speech"));
     fireEvent.change(
-      await screen.findByLabelText("speech_session_timeout_secs"),
+      await screen.findByLabelText("Speech session timeout (seconds)"),
       { target: { value: "35" } },
     );
     view.rerender(f.section("AI provider"));
@@ -2405,10 +2405,10 @@ describe("Integration AI provider settings", () => {
     expect(
       vi.mocked(f.adapter.update).mock.lastCall?.[0].expected_revision,
     ).toBe("2");
-    view.rerender(f.section("Runtime"));
-    expect(screen.getByLabelText("speech_session_timeout_secs")).toHaveValue(
-      35,
-    );
+    view.rerender(f.section("Audio & speech"));
+    expect(
+      screen.getByLabelText("Speech session timeout (seconds)"),
+    ).toHaveValue(35);
     fireEvent.click(screen.getByText("Save shared settings"));
     await waitFor(() =>
       expect(f.current().speech_session_timeout_secs).toBe(35),
@@ -2546,14 +2546,14 @@ describe("Integration AI provider settings", () => {
 
   it("saves a cleared Runtime number as a number after visiting AI provider", async () => {
     const f = host();
-    const view = render(f.section("Runtime"));
-    const label = "speech_session_timeout_secs";
+    const view = render(f.section("Audio & speech"));
+    const label = "Speech session timeout (seconds)";
     fireEvent.change(await screen.findByLabelText(label), {
       target: { value: "" },
     });
     view.rerender(f.section("AI provider"));
     await screen.findByLabelText("AI provider");
-    view.rerender(f.section("Runtime"));
+    view.rerender(f.section("Audio & speech"));
     const field = await screen.findByLabelText(label);
     expect((field as HTMLInputElement).value).toBe("");
     fireEvent.change(field, { target: { value: "35" } });
@@ -2566,8 +2566,10 @@ describe("Integration AI provider settings", () => {
 
   it("previews both drafts, saves selected fields independently and reopens saved settings", async () => {
     const f = host();
-    const view = render(f.section("Runtime"));
-    const shared = await screen.findByLabelText("speech_session_timeout_secs");
+    const view = render(f.section("Audio & speech"));
+    const shared = await screen.findByLabelText(
+      "Speech session timeout (seconds)",
+    );
     fireEvent.change(shared, { target: { value: "35" } });
     view.rerender(f.section("AI provider"));
     const selector = await screen.findByLabelText("AI provider");
@@ -2603,10 +2605,10 @@ describe("Integration AI provider settings", () => {
     await waitFor(() =>
       expect(screen.getByText("Saved provider · OpenAI")).toBeVisible(),
     );
-    view.rerender(f.section("Runtime"));
-    expect(screen.getByLabelText("speech_session_timeout_secs")).toHaveValue(
-      35,
-    );
+    view.rerender(f.section("Audio & speech"));
+    expect(
+      screen.getByLabelText("Speech session timeout (seconds)"),
+    ).toHaveValue(35);
     fireEvent.click(screen.getByText("Save shared settings"));
     await waitFor(() =>
       expect(f.current().speech_session_timeout_secs).toBe(35),
@@ -2726,7 +2728,7 @@ describe("Integration AI provider settings", () => {
     fireEvent.change(screen.getByLabelText("OpenAI auth file path"), {
       target: { value: "C:/fixtures/auth.json" },
     });
-    view.rerender(f.section("Audio"));
+    view.rerender(f.section("Audio & speech"));
     view.rerender(f.section("AI provider"));
     expect(await screen.findByLabelText("AI provider")).toHaveValue("openai");
     expect(screen.getByLabelText("OpenAI auth file path")).toHaveValue(
@@ -2758,7 +2760,7 @@ describe("Integration AI provider settings", () => {
     });
     fireEvent.click(screen.getByText("Apply provider settings"));
     expect(update).toHaveBeenCalledTimes(1);
-    view.rerender(f.section("Runtime"));
+    view.rerender(f.section("Audio & speech"));
     await act(async () => release());
     expect(f.current().xai.voice).toBe("Ara");
     expect(f.apply).toHaveBeenCalledExactlyOnceWith(
@@ -2845,7 +2847,7 @@ describe("Integration AI provider settings", () => {
     });
     fireEvent.click(screen.getByText("Apply provider settings"));
     await screen.findByText(/Apply was rejected/);
-    view.rerender(f.section("Runtime"));
+    view.rerender(f.section("Audio & speech"));
     expect(await screen.findByText("Retry application")).toBeVisible();
     await act(async () => finish([]));
     expect(screen.getByText("Retry application")).toBeVisible();

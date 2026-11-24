@@ -83,10 +83,12 @@ export const createProviderApplyStore = (
 };
 
 export const settingsSections = [
-  "Audio",
+  "Audio & speech",
   "Push-to-talk",
-  "Runtime",
   "AI provider",
+  "DCS World",
+  "VR overlay",
+  "Services & startup",
 ] as const;
 export type SettingsSection = (typeof settingsSections)[number];
 export const SettingsNavigation = createContext<{

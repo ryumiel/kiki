@@ -93,12 +93,14 @@ test.describe("Kiki Launcher - Tab Navigation", () => {
 
   test("should navigate to Settings tab", async ({ tauriPage }) => {
     const settingsButton = tauriPage.getByRole("button", {
-      name: "Audio",
+      name: "Audio & speech",
       exact: true,
     });
     await settingsButton.click();
 
-    const settingsHeader = tauriPage.locator("h2", { hasText: "Audio" });
+    const settingsHeader = tauriPage.locator("h2", {
+      hasText: "Audio & speech",
+    });
     await expect(settingsHeader).toBeVisible();
 
     await expect(settingsButton).toHaveClass(/active/);
@@ -325,7 +327,9 @@ test.describe("Manual Monitor & Debug collapse", () => {
     if (process.env.KIKI_E2E_BROWSER === "1") {
       await tauriPage.goto("/?sidebar-hydration=1");
     }
-    await tauriPage.getByRole("button", { name: "Audio", exact: true }).click();
+    await tauriPage
+      .getByRole("button", { name: "Audio & speech", exact: true })
+      .click();
     const input = tauriPage.getByLabel("Input volume", { exact: true });
     await input.fill("0.42");
     const field = await input.elementHandle();
@@ -338,7 +342,7 @@ test.describe("Manual Monitor & Debug collapse", () => {
     await expect(input).toHaveValue("0.42");
     expect(await field?.evaluate((node) => node.isConnected)).toBe(true);
     await expect(
-      tauriPage.getByRole("button", { name: "Audio", exact: true }),
+      tauriPage.getByRole("button", { name: "Audio & speech", exact: true }),
     ).toHaveAttribute("aria-current", "page");
   });
 });

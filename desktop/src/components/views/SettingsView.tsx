@@ -44,7 +44,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   useEffect(() => {
     if (!settingsScrollTarget || !view?.adapter) return;
-    const section = settingsScrollTarget === "ptt" ? "Push-to-talk" : "Audio";
+    const section =
+      settingsScrollTarget === "ptt" ? "Push-to-talk" : "Audio & speech";
     if (settings && settings.section !== section) {
       settings.select(section);
       return;
@@ -63,7 +64,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       )}
       {view?.adapter && <IntegrationSettingsHost adapter={view.adapter} />}
       {view?.error && <p role="status">{view.error}</p>}
-      {(!settings || settings.section === "Runtime") && (
+      {(!settings || settings.section === "Services & startup") && (
         <button
           type="button"
           disabled={restarting}

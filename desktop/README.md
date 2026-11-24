@@ -22,13 +22,16 @@ show the Integration's current devices, default and availability. Use
 [Integration administration](../docs/ipc/integration-admin.md#temporary-resources-and-lifecycle)
 for selection and admission behavior.
 
-In Integration, expand **Settings** in the sidebar and choose **Audio**,
-**Push-to-talk**, or **Runtime**. Audio contains device selection, microphone
-testing and sample playback. Push-to-talk contains global and aircraft bindings.
-Runtime contains advanced preferences, environment, credentials and restart.
-Moving between these sections preserves configuration drafts. **Save shared
-settings** lists changes to audio, global PTT and runtime preferences across all
-three sections. Aircraft bindings and environment have separate Save buttons.
+In Windows Integration, expand **Settings** in the sidebar. **Audio & speech** contains devices,
+volume, microphone testing, sample playback and speech recognition. **Push-to-talk** contains
+global and aircraft bindings. **AI provider** owns provider preferences and credentials.
+Choose **DCS World** for folder detection, installation and Saved Games paths. **VR overlay**
+contains widget enablement, placement, appearance, accessibility, sound cues and temporary
+previews. Leaving this section retires its preview. **Services & startup** contains startup
+preferences and the explicit runtime restart. Open **Advanced** there to edit environment overrides.
+
+Switching sections preserves drafts. **Save shared settings** lists each pending field and its
+section. Aircraft bindings, environment overrides, credentials and provider Apply save independently.
 
 Frontend Settings uses shortcuts to these tasks within its shared Settings view.
 
@@ -41,7 +44,7 @@ select explicitly again. A flight-owned input reports in use and is not stopped
 by the test. The test measures levels without recording or speech recognition.
 
 When Core is connected and flight capture is inactive, **Open microphone test
-in Settings** in Launch Readiness opens the Audio section of the runtime's
+in Settings** in Launch Readiness opens the Audio & speech section of the runtime's
 Settings session. Select an available input and explicitly choose **Start
 microphone test** there. Navigation leaves the microphone and ordinary flight
 capture alone.
@@ -422,7 +425,7 @@ cross-session cache, and retains session/revision fencing.
   advisories. Launch Readiness keeps **Go Fly** available when required checks
   pass. Measured silence during active capture and measured drops block Go Fly.
   Launch Readiness opens **Telemetry** for DCS-BIOS and VAICOM, and opens the
-  **Audio** or **Push-to-talk** section in Settings for those checks.
+  **Audio & speech** or **Push-to-talk** section in Settings for those checks.
 - In Dashboard **Services**, the Rio **Start** and **Stop** controls show the
   pending request and disable both buttons until it settles. A failed request
   shows its reason near the controls and adds one System message to Comms.
@@ -454,12 +457,12 @@ cross-session cache, and retains session/revision fencing.
   - `useToastStore` owns transient frontend notification messages and dismissal state.
 - Cross-module signal ownership and event correlation live in
   [docs/arch/ui-observability.md](../docs/arch/ui-observability.md).
-- In Windows Integration or Frontend Settings, edit the VR fields in Runtime settings
+- In Windows Integration, open **VR overlay**. In Frontend Settings, open the VR fields in Runtime settings
   and select **Open desktop preview** to show the unsaved draft in a standalone window on
   Integration. Select **Cancel preview** or close that window to retire it.
   **Show demo in headset** displays sample widgets on the current headset overlay.
   Select **Cancel headset demo** to remove them. Both previews use the draft
-  without saving it. **Save Runtime settings** uses the normal configuration owner.
+  without saving it. **Save shared settings** in Integration and **Save Runtime settings** in Frontend commit the draft.
   [VR preview architecture](../docs/arch/vr-system.md#9-vr-preview-and-config).
 
 Training displays its own mode and a brief Start/PTT guide. It uses the same

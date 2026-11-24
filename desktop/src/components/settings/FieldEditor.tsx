@@ -14,14 +14,17 @@ export function FieldEditor({
   path,
   onChange,
   disabled,
+  labelFor,
 }: {
   value: Json;
   baseline?: Json;
   path: string;
   onChange: (value: Json) => void;
   disabled: boolean;
+  labelFor?: (path: string) => string;
 }) {
   const id = useId();
+  const label = labelFor?.(path) ?? path;
   const baselineFields =
     baseline && typeof baseline === "object" && !Array.isArray(baseline)
       ? baseline
@@ -54,7 +57,7 @@ export function FieldEditor({
   ) {
     return (
       <fieldset disabled={disabled}>
-        <legend>{path}</legend>
+        <legend>{label}</legend>
         {["TX1", "TX2", "TX3", "TX4"].map((slot) => (
           <div key={slot}>
             <label>
@@ -79,6 +82,7 @@ export function FieldEditor({
             </label>
             {value[slot] && (
               <FieldEditor
+                labelFor={labelFor}
                 value={value[slot]}
                 baseline={baselineFields?.[slot]}
                 path={`${path}.${slot}`}
@@ -94,7 +98,7 @@ export function FieldEditor({
   if (value !== null && typeof value === "object" && !Array.isArray(value)) {
     return (
       <fieldset disabled={disabled}>
-        <legend>{path || "Values"}</legend>
+        <legend>{label || "Values"}</legend>
         {Object.entries(value)
           .filter(
             ([key]) =>
@@ -104,6 +108,7 @@ export function FieldEditor({
           )
           .map(([key, child]) => (
             <FieldEditor
+              labelFor={labelFor}
               key={key}
               value={child}
               baseline={baselineFields?.[key]}
@@ -119,7 +124,7 @@ export function FieldEditor({
   if (Array.isArray(value))
     return (
       <fieldset disabled={disabled}>
-        <legend>{path}</legend>
+        <legend>{label}</legend>
         {[
           "Startup",
           "Taxi",
@@ -135,7 +140,7 @@ export function FieldEditor({
             {phase}
             <input
               type="checkbox"
-              aria-label={`${path}.${phase}`}
+              aria-label={labelFor ? `${label}: ${phase}` : `${path}.${phase}`}
               checked={value.includes(phase)}
               onChange={(e) =>
                 onChange(
@@ -154,11 +159,11 @@ export function FieldEditor({
       htmlFor={id}
       style={{ display: "flex", gap: "1rem", margin: "0.5rem 0" }}
     >
-      <span>{path}</span>
+      <span>{label}</span>
       {typeof value === "boolean" ? (
         <input
           id={id}
-          aria-label={path}
+          aria-label={label}
           type="checkbox"
           checked={value}
           disabled={disabled}
@@ -167,7 +172,7 @@ export function FieldEditor({
       ) : (
         <input
           id={id}
-          aria-label={path}
+          aria-label={label}
           type={numeric ? "number" : "text"}
           step="any"
           value={value ?? ""}

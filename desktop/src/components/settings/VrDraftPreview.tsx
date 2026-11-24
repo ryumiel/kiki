@@ -288,7 +288,7 @@ export function VrDraftPreview({
       target &&
       target.status?.state !== "retired" &&
       section &&
-      section !== "Runtime"
+      section !== "VR overlay"
     ) {
       target.cancelling = true;
       void release(target);

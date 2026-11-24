@@ -131,10 +131,27 @@ function rebaseSetting<T>(
   return draft;
 }
 
-function changedLabels(before: unknown, after: unknown, path = ""): string[] {
+function changedLabels(
+  before: unknown,
+  after: unknown,
+  path = "",
+  shared = false,
+): string[] {
   if (sameValue(before, after)) return [];
-  if (/^(ptt\.bindings|bindings)\.TX[1-4]$/.test(path))
-    return [applicationFieldLabel(path) ?? path];
+  const label = applicationFieldLabel(path) ?? path;
+  const group = path.split(".")[0];
+  const destination: Record<string, string> = {
+    ptt: "Push-to-talk",
+    dcs: "DCS World",
+    services: "Services & startup",
+    vr: "VR overlay",
+    xai: "Services & startup",
+  };
+  const pending = shared
+    ? `${destination[group] ?? "Audio & speech"} — ${label}`
+    : label;
+  if (Array.isArray(before) || Array.isArray(after)) return [pending];
+  if (/^(ptt\.bindings|bindings)\.TX[1-4]$/.test(path)) return [pending];
   if (
     before &&
     after &&
@@ -144,10 +161,10 @@ function changedLabels(before: unknown, after: unknown, path = ""): string[] {
     const a = before as Record<string, unknown>;
     const b = after as Record<string, unknown>;
     return [...new Set([...Object.keys(a), ...Object.keys(b)])].flatMap((key) =>
-      changedLabels(a[key], b[key], path ? `${path}.${key}` : key),
+      changedLabels(a[key], b[key], path ? `${path}.${key}` : key, shared),
     );
   }
-  return [applicationFieldLabel(path) ?? path];
+  return [pending];
 }
 
 export function ResourceEditor({
@@ -423,6 +440,7 @@ export function ResourceEditor({
           savedDocument.value,
           draft.value,
           resource.resource === "aircraft_bindings" ? "bindings" : "",
+          resource.resource === "runtime_settings",
         )
       : [];
   const savedBindings =
@@ -1192,14 +1210,19 @@ export function SettingsModule({ adapter }: { adapter: HostOperations }) {
           <ResourceEditor key={item.title} adapter={adapter} {...item} />
         );
         if (!section) return editor;
+        if (item.resource.resource === "runtime_environment")
+          return (
+            <details key={item.title} hidden={section !== "Services & startup"}>
+              <summary>Advanced</summary>
+              {editor}
+            </details>
+          );
         return (
           <div
             key={item.title}
             hidden={
-              (item.resource.resource === "aircraft_bindings" &&
-                section !== "Push-to-talk") ||
-              (item.resource.resource === "runtime_environment" &&
-                section !== "Runtime")
+              item.resource.resource === "aircraft_bindings" &&
+              section !== "Push-to-talk"
             }
           >
             {editor}
@@ -1207,7 +1230,7 @@ export function SettingsModule({ adapter }: { adapter: HostOperations }) {
         );
       })}
       {section ? (
-        <div hidden={section !== "Runtime"}>
+        <div hidden={section !== "Services & startup"}>
           {!navigation?.ProviderControls && (
             <LegacyCredential adapter={adapter} />
           )}
@@ -1215,7 +1238,7 @@ export function SettingsModule({ adapter }: { adapter: HostOperations }) {
       ) : (
         <LegacyCredential adapter={adapter} />
       )}
-      {(!section || section === "Audio") && adapter.audioChoices && (
+      {(!section || section === "Audio & speech") && adapter.audioChoices && (
         <IntegrationAudioChoices read={adapter.audioChoices} />
       )}
       {!hasTemporaryActions(adapter) && (
@@ -1230,7 +1253,7 @@ export function SettingsModule({ adapter }: { adapter: HostOperations }) {
                 !section ||
                 section ===
                   (label === "Open desktop preview"
-                    ? "Runtime"
+                    ? "VR overlay"
                     : "Push-to-talk"),
             )
             .map((label) => (
