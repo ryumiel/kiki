@@ -36,6 +36,8 @@ function retiredAfter(retired: ReadonlySet<string>, launch?: string) {
 export const createProviderApplyStore = (
   readProcessStatus: () => Promise<ProcessStatus[]>,
 ) => {
+  // Exit is terminal for a native launch ID, even after another launch starts.
+  const exitedLaunches = new Set<string>();
   let readGeneration = 0;
   let reading = false;
   let recheck = false;
@@ -117,6 +119,8 @@ export const createProviderApplyStore = (
         const rio = rows.find((p) => p.name === "Rio");
         const { retired, verifyTransitions } = get();
         const voice = rio?.rio_voice;
+        if (voice?.state === "process_exited") exitedLaunches.add(voice.launch);
+        else if (voice && exitedLaunches.has(voice.launch)) return null;
         let activation = evidence;
         let obsolete = retired;
         if (rio?.state === "Stopped") {
@@ -154,7 +158,10 @@ export const createProviderApplyStore = (
           unknownActivation: activation,
           retired: obsolete,
           verifyTransitions:
-            verifyTransitions || !!evidence || rio?.state === "Stopped",
+            verifyTransitions ||
+            !!evidence ||
+            rio?.state === "Stopped" ||
+            voice?.state === "process_exited",
         });
         return rows;
       } catch {
@@ -178,7 +185,7 @@ export const createProviderApplyStore = (
         retired,
       } = get();
       const launch = rio?.rio_voice?.launch;
-      if (launch && retired.has(launch)) return;
+      if (launch && (retired.has(launch) || exitedLaunches.has(launch))) return;
       const same =
         displayed?.state === rio?.state &&
         displayed?.rio_voice?.launch === launch;
@@ -189,7 +196,10 @@ export const createProviderApplyStore = (
         }
         return;
       }
-      set({ displayed: rio });
+      if (rio?.rio_voice?.state === "process_exited") {
+        exitedLaunches.add(rio.rio_voice.launch);
+        set({ displayed: rio, verifyTransitions: true });
+      } else set({ displayed: rio });
     },
   }));
 };

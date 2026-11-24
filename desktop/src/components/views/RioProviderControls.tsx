@@ -57,6 +57,7 @@ export function RioProviderStatus({
   const navigation = useSettingsNavigation();
   const {
     displayed: status,
+    operation,
     unknownActivation,
     retired,
   } = useStore(useRioController());
@@ -69,7 +70,8 @@ export function RioProviderStatus({
         {active
           ? labels[voice.provider] +
             " · " +
-            ((unknownActivation &&
+            ((operation && !operation.needsAttention) ||
+            (unknownActivation &&
               unknownActivation.confirmedLaunch !== voice.launch) ||
             retired.has(voice.launch)
               ? "Readiness for the saved settings is unconfirmed"
@@ -290,13 +292,10 @@ export function RioProviderControls({
       if (interrupted) {
         const rio = processes.find((p) => p.name === "Rio");
         const evidence = controller.getState().unknownActivation;
-        if (
-          evidence?.needsOwnerRead &&
-          interrupted.grok &&
-          grokFields.every((k) => runtime.xai[k] === interrupted.grok?.[k])
-        ) {
-          // Establish the baseline only after both persistence owners and the
-          // current process have been read. This launch may predate the write.
+        if (evidence?.needsOwnerRead && interrupted.grok) {
+          // Both owners were reread. Even if the attempted save never persisted,
+          // the observed launch may predate that read. Keep it as the baseline
+          // until Stop or a different confirmed launch establishes activation.
           controller.setState({
             unknownActivation:
               rio?.state === "Stopped"

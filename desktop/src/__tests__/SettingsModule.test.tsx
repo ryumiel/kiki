@@ -2534,16 +2534,24 @@ describe("Integration AI provider settings", () => {
       target: { value: "Ara" },
     });
     const persist = vi.mocked(f.adapter.update).getMockImplementation()!;
+    let loseReply!: () => void;
+    const reply = new Promise<void>((resolve) => {
+      loseReply = resolve;
+    });
     vi.mocked(f.adapter.update).mockImplementationOnce(async (req) => {
       await persist(req);
+      await reply;
       throw new Error("lost response");
     });
     fireEvent.click(screen.getByRole("button", { name: /^Apply/ }));
-    await screen.findByText(/Apply did not complete/);
+    await waitFor(() => expect(f.current().xai.voice).toBe("Ara"));
+    expect(screen.getByText("Applying provider settings…")).toBeVisible();
     act(() =>
       useConnectivityStore.getState().applyProcessStatusEvent([old], true),
     );
     expect(screen.queryByText(/Ready for PTT/)).toBeNull();
+    await act(async () => loseReply());
+    await screen.findByText(/Apply did not complete/);
     await act(async () => release([stopped]));
     expect(
       await screen.findByText(
@@ -2558,6 +2566,106 @@ describe("Integration AI provider settings", () => {
     expect(f.current().xai.voice).toBe("Ara");
     expect(start).toHaveBeenCalledTimes(1);
     expect(f.apply).not.toHaveBeenCalled();
+  });
+
+  it("releases unchanged owner recovery before explicit Stop and Start", async () => {
+    const f = host();
+    const stopped: processApi.ProcessStatus = {
+      name: "Rio",
+      state: "Stopped",
+      pid: null,
+      uptime_seconds: null,
+    };
+    const child = (launch: string): processApi.ProcessStatus => ({
+      ...stopped,
+      state: "Running",
+      rio_voice: { launch, provider: "grok", state: "ready" },
+    });
+    let current = child("before-unchanged-save");
+    useConnectivityStore.setState({ processStatus: [current] });
+    vi.mocked(processApi.getProcessStatus).mockImplementation(async () => [
+      current,
+    ]);
+    vi.spyOn(processApi, "stopRio").mockImplementation(async () => {
+      current = stopped;
+    });
+    vi.spyOn(processApi, "startRio").mockImplementation(async () => {
+      current = child("after-unchanged-save");
+    });
+    vi.mocked(f.adapter.update).mockRejectedValueOnce(
+      new Error("lost before persistence"),
+    );
+    const view = render(f.section("AI provider"));
+    fireEvent.change(await screen.findByLabelText("Grok voice"), {
+      target: { value: "Ara" },
+    });
+    fireEvent.click(screen.getByText("Apply and restart Rio"));
+    await screen.findByText(/Apply did not complete/);
+    fireEvent.click(screen.getByText("Reload provider preferences"));
+    await waitFor(() =>
+      expect(f.providerApply.getState().operation).toBeNull(),
+    );
+    expect(screen.getByLabelText("Grok voice")).toHaveValue("Ara");
+    expect(f.current().xai.voice).not.toBe("Ara");
+    view.rerender(
+      <SettingsNavigation.Provider
+        value={{
+          section: "Runtime",
+          select: vi.fn(),
+          providerApply: f.providerApply,
+        }}
+      >
+        <DashboardView />
+      </SettingsNavigation.Provider>,
+    );
+    fireEvent.click(screen.getByText("Stop"));
+    await screen.findByText("Rio stopped");
+    fireEvent.click(screen.getByText("Start"));
+    expect(await screen.findByText("Grok (xAI) · Ready for PTT")).toBeVisible();
+    expect(f.apply).not.toHaveBeenCalled();
+    expect(f.adapter.update).toHaveBeenCalledTimes(1);
+  });
+
+  it("retains a direct exit against queued Ready and accepts a fresh different launch", async () => {
+    const f = host("openai");
+    const child = (
+      launch: string,
+      state: "ready" | "process_exited",
+    ): processApi.ProcessStatus => ({
+      name: "Rio",
+      state: "Running",
+      pid: 23,
+      uptime_seconds: 1,
+      rio_voice: { launch, provider: "openai", state },
+    });
+    const old = child("exited-before-queue", "ready");
+    let current = old;
+    useConnectivityStore.setState({ processStatus: [old] });
+    vi.mocked(processApi.getProcessStatus).mockImplementation(async () => [
+      current,
+    ]);
+    render(f.section("AI provider"));
+    await screen.findByLabelText("AI provider");
+    current = child("exited-before-queue", "process_exited");
+    await act(async () => {
+      await f.providerApply.getState().refresh();
+    });
+    expect(screen.getByText("Rio exited.")).toBeVisible();
+    act(() =>
+      useConnectivityStore.getState().applyProcessStatusEvent([old], true),
+    );
+    expect(screen.getByText("Rio exited.")).toBeVisible();
+    current = child("new-after-exit", "ready");
+    await act(async () =>
+      useConnectivityStore.getState().applyProcessStatusEvent([current], true),
+    );
+    expect(await screen.findByText("OpenAI · Ready for PTT")).toBeVisible();
+    act(() =>
+      useConnectivityStore.getState().applyProcessStatusEvent([old], true),
+    );
+    expect(f.providerApply.getState().displayed?.rio_voice?.launch).toBe(
+      "new-after-exit",
+    );
   });
 
   it("avoids promising a restart for an effective-default reset", async () => {
