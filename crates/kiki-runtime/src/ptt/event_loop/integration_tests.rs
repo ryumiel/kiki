@@ -572,7 +572,7 @@ async fn flight_radio_check_release_audience_and_wire_packet() {
     use kiki_core::comms::CommsRecipient;
     use kiki_dcs::dcs_lua::{protocol::CommAudience, DcsCommand};
     use kiki_dcs::vaicom::{
-        execute_comm_intent, CommResult, RecipientRegistry, VaicomClient, VaicomRadioState,
+        intents::execute_queued_comm, CommResult, RecipientRegistry, VaicomClient, VaicomRadioState,
     };
 
     let catalog = kiki_core::intents::catalog::IntentCatalog::load_default().unwrap();
@@ -584,6 +584,11 @@ async fn flight_radio_check_release_audience_and_wire_packet() {
         PlayerAtRelease,
         MissionAfterQueue,
         PlayerAfterQueue,
+        OtherMemberOnly,
+        ReusedCallsign,
+        RenamedMember,
+        OffFrequencyMember,
+        OtherMemberLeft,
     }
     const PLAYER_ID: u64 = 11;
     const SAME_LABEL_WINGMAN_ID: u64 = 111;
@@ -664,7 +669,25 @@ async fn flight_radio_check_release_audience_and_wire_packet() {
                 ),
             ]
         });
-    for (words, members, release_mhz, expected, replacement) in ordinary.chain(replacement_cases) {
+    let numbered_cases = [
+        Replacement::OtherMemberOnly,
+        Replacement::ReusedCallsign,
+        Replacement::RenamedMember,
+        Replacement::OffFrequencyMember,
+        Replacement::OtherMemberLeft,
+    ]
+    .map(|change| {
+        (
+            "enfield one two radio check",
+            &[12, 13][..],
+            251.0,
+            Some((false, 12)),
+            change,
+        )
+    });
+    for (words, members, release_mhz, expected, replacement) in
+        ordinary.chain(replacement_cases).chain(numbered_cases)
+    {
         let config = TestContextConfig {
             backend: Box::new(IntentReturningBackend::new(RecognitionOutcome::Intent {
                 id: "COMMS.FLIGHT_RADIO_CHECK".into(),
@@ -764,7 +787,14 @@ async fn flight_radio_check_release_audience_and_wire_packet() {
             payload.intent_id.as_deref(),
             Some("COMMS.FLIGHT_RADIO_CHECK")
         );
-        assert_eq!(payload.audience, group.then_some(CommAudience::OwnFlight));
+        let expected_audience = if group {
+            Some(CommAudience::OwnFlight)
+        } else if words == "enfield one two radio check" {
+            Some(CommAudience::NumberedRadioCheck { unit_id: unit })
+        } else {
+            None
+        };
+        assert_eq!(payload.audience, expected_audience);
         assert!(serde_json::to_value(&payload)
             .unwrap()
             .get("audience")
@@ -789,26 +819,58 @@ async fn flight_radio_check_release_audience_and_wire_packet() {
                 }
                 _ => {}
             }
-            let comms = model.comms.as_ref().unwrap();
+            let comms = model.comms.as_mut().unwrap();
+            let flight = comms.recipients.get_mut("Flight").unwrap();
+            match replacement {
+                Replacement::OtherMemberOnly => {
+                    flight.remove(&12).unwrap();
+                }
+                Replacement::ReusedCallsign => {
+                    let mut substitute = flight.remove(&12).unwrap();
+                    substitute.id = 112;
+                    flight.insert(112, substitute);
+                }
+                Replacement::RenamedMember => {
+                    flight.get_mut(&12).unwrap().callsign = "Enfield14".into()
+                }
+                Replacement::OffFrequencyMember => {
+                    let member = flight.get_mut(&12).unwrap();
+                    member.freq = Some(299.0);
+                    member.altfreq = None;
+                }
+                Replacement::OtherMemberLeft => {
+                    flight.remove(&13).unwrap();
+                }
+                _ => {}
+            }
             (
                 RecipientRegistry::from_domain(&comms.recipients),
                 VaicomRadioState::from_domain(&comms.radios),
             )
         };
-        let recipient = payload.transport_recipient();
-        let selected = recipient
-            .and_then(|name| registry.find_exact(name))
-            .map(|rec| rec.id);
-        let result = execute_comm_intent(
+        let result = execute_queued_comm(
             &client,
             &catalog,
             payload.intent_id.as_deref().unwrap(),
-            recipient.map(str::to_owned),
-            selected,
+            &payload,
             &radio,
             &registry,
+            Some(PLAYER_ID),
         )
         .await;
+        if matches!(
+            replacement,
+            Replacement::OtherMemberOnly
+                | Replacement::ReusedCallsign
+                | Replacement::RenamedMember
+                | Replacement::OffFrequencyMember
+        ) {
+            assert!(matches!(result, Ok(CommResult::Blocked { .. })));
+            assert!(
+                matches!(capture.try_recv(&mut [0; 8192]), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+            );
+            continue;
+        }
         if matches!(
             replacement,
             Replacement::MissionAfterQueue | Replacement::PlayerAfterQueue

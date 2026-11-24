@@ -11,6 +11,13 @@ impl WorldModel {
         &self,
         active_tx: ActiveTx,
     ) -> Vec<(String, String)> {
+        self.recipients_for_tx(active_tx)
+            .into_iter()
+            .map(|(category, recipient)| (recipient.callsign.clone(), category.to_owned()))
+            .collect()
+    }
+
+    pub fn recipients_for_tx(&self, active_tx: ActiveTx) -> Vec<(&str, &CommsRecipient)> {
         let active_freq_khz = match self.active_radio_frequency_for(active_tx) {
             Some(freq_mhz) => freq_to_khz(freq_mhz),
             None => return vec![],
@@ -29,7 +36,7 @@ impl WorldModel {
                 }
 
                 if recipient_matches_frequency(recipient, active_freq_khz) {
-                    matches.push((recipient.callsign.clone(), category.clone()));
+                    matches.push((category.as_str(), recipient));
                 }
             }
         }

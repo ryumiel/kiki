@@ -141,31 +141,26 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
                         let intent_id = payload.intent_id.as_deref().unwrap_or(&id);
                         debug!("Routing comm intent {}", intent_id);
 
-                        let (radio_state, registry) = if bound {
+                        let (radio_state, registry, player_unit) = if bound {
                             let model = world_model.read().await;
                             model.comms.as_ref().map(|comms| (
                                 VaicomRadioState::from_domain(&comms.radios),
                                 RecipientRegistry::from_domain(&comms.recipients),
+                                comms.player.unit_id,
                             )).unwrap_or_default()
                         } else { (
                             current_state.as_ref().and_then(VaicomRadioState::from_state).unwrap_or_default(),
                             current_state.as_ref().map(RecipientRegistry::from_state).unwrap_or_default(),
+                            current_state.as_ref().and_then(|s| s.chunk2.as_ref()?.playerunitid),
                         ) };
-                        // Resolve the validated callsign against execution-time
-                        // state so VAICOM receives the matching unit as well.
-                        let recipient = payload.transport_recipient();
-                        let recipient_unit_id = recipient
-                            .and_then(|name| registry.find_exact(name))
-                            .map(|recipient| recipient.id);
-
-                        match kiki_dcs::vaicom::execute_comm_intent(
+                        match kiki_dcs::vaicom::intents::execute_queued_comm(
                             vaicom_client,
                             &catalog,
                             intent_id,
-                            recipient.map(str::to_owned),
-                            recipient_unit_id,
+                            &payload,
                             &radio_state,
                             &registry,
+                            player_unit,
                         ).await {
                             Ok(kiki_dcs::vaicom::CommResult::Executed) => {
                                 debug!("Comm intent {} executed", intent_id);
