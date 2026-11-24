@@ -466,6 +466,20 @@ export function ClientView({
               </IonItem>
             ))}
           </IonList>
+          {bootstrap.config_path === "ios-client-only" ? (
+            <p>iOS manages the microphone and playback route on this device.</p>
+          ) : !client ? (
+            <p>Waiting for this client’s audio devices.</p>
+          ) : !restartRequired &&
+            !client.operation_active &&
+            (!client.available_inputs.length ||
+              !client.available_outputs.length) ? (
+            <p>
+              Use Connect / Recover on the conversation screen to refresh this
+              client’s device list. If a device is still missing, check that it
+              is connected and enabled on this client.
+            </p>
+          ) : null}
           {restartRequired ? (
             <p>Restart Kiki to change audio devices.</p>
           ) : client?.operation_active ? (

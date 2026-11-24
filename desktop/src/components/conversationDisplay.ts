@@ -107,6 +107,16 @@ export function conversationDisplay(
   return {
     mode,
     modeLabel,
+    sessionGuidance:
+      mode === "training"
+        ? client?.operation_active
+          ? "End discards this training drill."
+          : "After Start, hold PTT and say “Begin the drill”."
+        : mode === "general"
+          ? "General conversation works without DCS or Core."
+          : mode === "dcs"
+            ? `Core actions are ${client?.core_ready ? "ready" : "unavailable"}.`
+            : null,
     restartRequired: !!restartRequired,
     canStart,
     canTalk,

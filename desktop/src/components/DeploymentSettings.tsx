@@ -5,6 +5,11 @@ import {
   saveMode,
 } from "../core/deploymentApi";
 
+const modeNames: Record<DeploymentMode, string> = {
+  local_runtime: "Local runtime",
+  rio_client: "Rio client",
+};
+
 export function DeploymentSettings({
   bootstrap,
   onChange,
@@ -27,25 +32,37 @@ export function DeploymentSettings({
       setSaving(false);
     }
   }
+  const fixedRole =
+    bootstrap.config_path === "ios-client-only" ||
+    /(^|[\\/])(frontend|settings)\.json$/.test(bootstrap.config_path);
   return (
     <section aria-label="Deployment mode">
       <h2>Deployment mode</h2>
-      <p>Running: {bootstrap.current_mode ?? "configuration error"}</p>
-      <label htmlFor="deployment-mode">Mode after restart</label>{" "}
-      <select
-        id="deployment-mode"
-        value={mode}
-        disabled={saving || !bootstrap.current_mode}
-        onChange={(e) => void choose(e.target.value as DeploymentMode)}
-      >
-        <option value="local_runtime">Local runtime</option>
-        <option value="rio_client">Rio client</option>
-      </select>
-      {bootstrap.restart_required && (
-        <p role="status">
-          Saved {bootstrap.pending_restart_mode}. Restart Kiki to apply. Current
-          mode remains {bootstrap.current_mode}.
-        </p>
+      <p>
+        Running:{" "}
+        {bootstrap.current_mode
+          ? modeNames[bootstrap.current_mode]
+          : "Configuration error"}
+      </p>
+      {!fixedRole && (
+        <>
+          <label htmlFor="deployment-mode">Mode after restart</label>{" "}
+          <select
+            id="deployment-mode"
+            value={mode}
+            disabled={saving || !bootstrap.current_mode}
+            onChange={(e) => void choose(e.target.value as DeploymentMode)}
+          >
+            <option value="local_runtime">{modeNames.local_runtime}</option>
+            <option value="rio_client">{modeNames.rio_client}</option>
+          </select>
+          {bootstrap.restart_required && bootstrap.pending_restart_mode && (
+            <p role="status">
+              Restart Kiki to apply the saved mode,{" "}
+              {modeNames[bootstrap.pending_restart_mode]}.
+            </p>
+          )}
+        </>
       )}
       {error && <p role="alert">Save failed: {error}</p>}
     </section>
