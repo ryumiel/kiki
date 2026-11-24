@@ -8,9 +8,10 @@ import { useConnectivityStore } from "../../stores/connectivityStore";
 import { useFlightStore } from "../../stores/flightStore";
 import { useSessionStore } from "../../stores/sessionStore";
 import { useWorldStore } from "../../stores/worldStore";
+import { useSettingsNavigation } from "../settings/SettingsNavigation";
 import { RioProviderStatus, useRioController } from "./RioProviderControls";
 
-type RioOperation = "start" | "stop";
+type RioOperation = "start" | "stop" | "restart";
 type RioRequest = { operation: RioOperation } & (
   | { status: "pending" | "accepted" }
   | { status: "failed"; reason: string }
@@ -33,9 +34,12 @@ async function requestRio(
 
   let result: RioRequest;
   try {
-    const run =
-      operation === "start" ? processApi.startRio : processApi.stopRio;
-    await run();
+    const actions = {
+      start: processApi.startRio,
+      stop: processApi.stopRio,
+      restart: processApi.restartRio,
+    };
+    await actions[operation]();
     result = { operation, status: "accepted" };
   } catch (error) {
     const reason = normalizeCommandError(error).message || "Unknown error";
@@ -61,6 +65,7 @@ export const DashboardView: React.FC = () => {
   const connectivity = useConnectivityStore((s) => s.connectivity);
   const processStatus = useConnectivityStore((s) => s.processStatus);
   const flightContext = useFlightStore((s) => s.flightContext);
+  const navigation = useSettingsNavigation();
   const rioRequest = useRioRequest((s) => s.request);
   const controller = useRioController();
   const rioProcess = useStore(controller, (s) => s.displayed);
@@ -271,6 +276,18 @@ export const DashboardView: React.FC = () => {
                 >
                   Stop
                 </button>
+                {navigation?.ProviderControls && (
+                  <button
+                    type="button"
+                    className="control-btn"
+                    disabled={
+                      rioRequestPending || rioServiceState !== "Running"
+                    }
+                    onClick={() => void requestRio("restart", controller)}
+                  >
+                    Restart Rio
+                  </button>
+                )}
               </div>
               <div role="status">
                 {rioRequest?.status === "pending" &&

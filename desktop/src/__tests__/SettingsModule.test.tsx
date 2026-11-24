@@ -2244,8 +2244,36 @@ describe("Integration AI provider settings", () => {
     );
   });
 
-  it("keeps credential read failure, retry, save and removal independent of provider Apply", async () => {
+  it.each([
+    "available",
+    "unreadable Runtime",
+    "unreadable Rio",
+  ])("keeps credential retry, save and removal independent with %s preferences", async (scenario) => {
     const f = host();
+    if (scenario === "unreadable Runtime")
+      vi.mocked(f.adapter.read).mockRejectedValue(
+        new Error("fixture read failure"),
+      );
+    if (scenario === "unreadable Rio")
+      vi.mocked(processApi.getRioPreferences).mockRejectedValue(
+        new Error("fixture read failure"),
+      );
+    const restart = vi.spyOn(processApi, "restartRio").mockResolvedValue();
+    useConnectivityStore.setState({
+      processStatus: [
+        {
+          name: "Rio",
+          state: "Running",
+          pid: 1,
+          uptime_seconds: 1,
+          rio_voice: {
+            launch: "fixture",
+            provider: "grok",
+            state: "grok_key_required",
+          },
+        },
+      ],
+    });
     let configured = false;
     const credential = {
       key: "xai.api-key",
@@ -2271,7 +2299,7 @@ describe("Integration AI provider settings", () => {
       configured = false;
       return { ...result, fields: [] };
     });
-    render(f.section("AI provider"));
+    const view = render(f.section("AI provider"));
     expect(await screen.findByText("Read failed")).toBeVisible();
     expect(screen.getByLabelText("New Grok API key")).toBeDisabled();
     fireEvent.click(screen.getByText("Retry credential status"));
@@ -2282,6 +2310,22 @@ describe("Integration AI provider settings", () => {
     fireEvent.click(screen.getByText("Save Grok API key"));
     expect(await screen.findByText("Stored")).toBeVisible();
     expect(screen.getByLabelText("New Grok API key")).toHaveValue("");
+    view.rerender(
+      <SettingsNavigation.Provider
+        value={{
+          section: "AI provider",
+          select: vi.fn(),
+          providerApply: f.providerApply,
+          ProviderControls: RioProviderControls,
+        }}
+      >
+        <DashboardView />
+      </SettingsNavigation.Provider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Restart Rio" }));
+    await waitFor(() => expect(restart).toHaveBeenCalledTimes(1));
+    view.rerender(f.section("AI provider"));
+    await screen.findByText("Stored");
     fireEvent.click(screen.getByText("Remove Grok API key"));
     expect(await screen.findByText("Absent")).toBeVisible();
     expect(f.apply).not.toHaveBeenCalled();

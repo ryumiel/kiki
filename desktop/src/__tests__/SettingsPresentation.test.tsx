@@ -429,8 +429,12 @@ it.each([
     expect(
       await screen.findByText("Applying provider settings…"),
     ).toBeVisible();
+    if (destination === "Dashboard")
+      expect(await screen.findByLabelText("AI provider")).toBeDisabled();
     await act(async () => release());
     await screen.findByText(/Saved settings match the requested values/);
+    if (destination === "Dashboard")
+      expect(screen.getByLabelText("AI provider")).toHaveFocus();
     expect(screen.getByLabelText("Grok voice")).toHaveValue("Ara");
     fireEvent.click(screen.getByText("Open Rio service controls"));
     fireEvent.click(

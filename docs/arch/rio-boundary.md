@@ -185,7 +185,7 @@ for that launch. Integration connects the capture bridge before the first PTT
 press. The Core–Rio connection indicator reports separately. Integration stores
 the OpenAI auth file path with the provider choice and passes it to the existing
 adapter when launching OpenAI.
-The Dashboard and supervisor handle only the path. The credential stays under
+Integration Settings and the supervisor handle only the path. The credential stays under
 the existing Rio adapter's ownership.
 
 Client, Rio, provider and Core synchronization health remain separately

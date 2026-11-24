@@ -165,6 +165,7 @@ export function ResourceEditor({
   const providerVisible =
     resource.resource === "runtime_settings" && section === "AI provider";
   const [providerVisited, setProviderVisited] = useState(false);
+  const [showCredential, setShowCredential] = useState(true);
   useEffect(() => {
     if (providerVisible) setProviderVisited(true);
   }, [providerVisible]);
@@ -616,7 +617,7 @@ export function ResourceEditor({
             readRuntime={readProviderRuntime}
             xai={snapshot.document.value.xai}
             saveXai={saveProviderFields}
-            credential={<LegacyCredential adapter={adapter} provider />}
+            onCredentialVisibility={setShowCredential}
           />
         )}
         {(!snapshot || reloadRequired) && (
@@ -628,6 +629,9 @@ export function ResourceEditor({
             </button>
           </div>
         )}
+        <div hidden={!!snapshot && !reloadRequired && !showCredential}>
+          <LegacyCredential adapter={adapter} provider />
+        </div>
       </div>
     );
   if (resource.resource === "runtime_settings") {

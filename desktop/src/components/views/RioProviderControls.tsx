@@ -99,13 +99,13 @@ export function RioProviderControls({
   reloadRequired,
   readRuntime,
   saveXai,
-  credential,
+  onCredentialVisibility,
 }: {
   xai: XaiSettings;
   reloadRequired: boolean;
   readRuntime: () => Promise<{ revision: string; xai: XaiSettings }>;
   saveXai: (next: XaiSettings) => Promise<string | null>;
-  credential: React.ReactNode;
+  onCredentialVisibility: (visible: boolean) => void;
 }) {
   const [saved, setSaved] = useState<RioPreferences | null>(null);
   const controller = useRioController();
@@ -123,6 +123,11 @@ export function RioProviderControls({
   const setEdits = (update: (previous: GrokEdits) => GrokEdits) =>
     controller.setState((s) => ({ edits: update(s.edits) }));
   const provider = providerEdit?.value ?? saved?.provider ?? "grok";
+  useLayoutEffect(() => {
+    onCredentialVisibility(
+      !saved || provider === "grok" || operation?.phase === "unread",
+    );
+  }, [saved, provider, operation?.phase, onCredentialVisibility]);
   const savedPath = saved?.openai_auth_path ?? "";
   const auth = pathEdit?.value ?? savedPath;
   const providerConflict =
@@ -185,9 +190,14 @@ export function RioProviderControls({
   const selector = useRef<HTMLSelectElement>(null);
   const available = saved !== null;
   const visible = navigation?.section === "AI provider";
+  const focusPending = useRef(true);
   useEffect(() => {
-    if (available && visible) selector.current?.focus();
-  }, [available, visible]);
+    if (!visible) focusPending.current = true;
+    else if (focusPending.current && available && !busy && selector.current) {
+      selector.current.focus();
+      focusPending.current = false;
+    }
+  }, [available, visible, busy]);
   const running =
     status?.state === "Running" && status.rio_voice?.state !== "process_exited";
   const readSaved = useCallback(async () => {
@@ -511,7 +521,6 @@ export function RioProviderControls({
                   </select>
                 </label>
               </fieldset>
-              {credential}
             </>
           ) : (
             <>
