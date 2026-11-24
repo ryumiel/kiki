@@ -11,6 +11,48 @@ use crate::recipient_resolver::RecipientResolver;
 use crate::RecipientClass;
 use kiki_core::world_model_types::RadioContext;
 
+/// Interpret the current player's bare address for both session grammar and
+/// transcript resolution. Numbered addresses are handled independently.
+pub(super) struct FlightAlias {
+    pub(super) token: String,
+    pub(super) established: Vec<RecipientClass>,
+}
+
+impl FlightAlias {
+    pub(super) fn for_session(
+        player: Option<&str>,
+        contacts: &[(String, String)],
+        resolver: &RecipientResolver,
+    ) -> Option<Self> {
+        let player = normalize_callsign(player?);
+        if player.base_token.is_empty() || player.base_token == "flight" {
+            return None;
+        }
+        let registered_class = resolver.resolve(&player.base_token);
+        let mut established = Vec::new();
+        let mut reachable_member = false;
+        for (name, category) in contacts {
+            let Some(class) = RecipientClass::from_category(category) else {
+                continue;
+            };
+            if class == RecipientClass::Flight {
+                // The radio projection already excludes the player by unit ID.
+                reachable_member = true;
+            } else if registered_class == Some(class)
+                || (class != RecipientClass::GroundCrew
+                    && normalize_callsign(name).base_token == player.base_token)
+            {
+                established.push(class);
+            }
+        }
+        dedupe_preserve_order(&mut established);
+        reachable_member.then_some(Self {
+            token: player.base_token,
+            established,
+        })
+    }
+}
+
 /// Build a base_token → RecipientClass map from the on-frequency recipients.
 /// Used as the primary source for prefix→class resolution (instead of the
 /// static RecipientResolver).  GroundCrew entries are excluded because their
@@ -57,6 +99,9 @@ pub(super) fn resolve_prefix_class(
     prefix_class_map: &HashMap<String, RecipientClass>,
     resolver: &RecipientResolver,
 ) -> Option<RecipientClass> {
+    if let Some(class) = prefix_class_map.get(token) {
+        return Some(*class);
+    }
     let base = token.split_whitespace().next().unwrap_or(token);
     if let Some(&cls) = prefix_class_map.get(base) {
         return Some(cls);

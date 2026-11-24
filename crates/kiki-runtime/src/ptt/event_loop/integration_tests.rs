@@ -564,3 +564,284 @@ async fn partials_stop_after_session_end() {
 
     assert_eq!(handles.event_sink.events().len(), events_at_end);
 }
+
+/// A supplied recognition result enters the real PTT path. The final command is
+/// serialized by VAICOM on loopback so these assertions need no running DCS.
+#[tokio::test]
+async fn flight_radio_check_release_audience_and_wire_packet() {
+    use kiki_core::comms::CommsRecipient;
+    use kiki_dcs::dcs_lua::{protocol::CommAudience, DcsCommand};
+    use kiki_dcs::vaicom::{
+        execute_comm_intent, CommResult, RecipientRegistry, VaicomClient, VaicomRadioState,
+    };
+
+    let catalog = kiki_core::intents::catalog::IntentCatalog::load_default().unwrap();
+    let mut literal_packet = None;
+    #[derive(Clone, Copy, PartialEq)]
+    enum Replacement {
+        None,
+        MissionAtRelease,
+        PlayerAtRelease,
+        MissionAfterQueue,
+        PlayerAfterQueue,
+    }
+    const PLAYER_ID: u64 = 11;
+    const SAME_LABEL_WINGMAN_ID: u64 = 111;
+    let same_label_flight = &[PLAYER_ID, SAME_LABEL_WINGMAN_ID][..];
+    let ordinary = [
+        (
+            "flight radio check",
+            same_label_flight,
+            251.0,
+            Some((true, 0)),
+        ),
+        (
+            "enfield radio check",
+            same_label_flight,
+            251.0,
+            Some((true, 0)),
+        ),
+        ("flight radio check", same_label_flight, 259.0, None),
+        ("enfield radio check", same_label_flight, 259.0, None),
+        ("flight radio check", &[12, 13][..], 251.0, Some((true, 0))),
+        ("enfield radio check", &[12, 13][..], 251.0, Some((true, 0))),
+        ("enfield radio check", &[13, 12][..], 251.0, Some((true, 0))),
+        ("enfield radio check", &[12][..], 251.0, Some((true, 0))),
+        (
+            "enfield one two radio check",
+            &[12, 13][..],
+            251.0,
+            Some((false, 12)),
+        ),
+        ("radio check", &[12][..], 251.0, Some((false, 12))),
+        ("enfield radio check", &[22][..], 251.0, Some((true, 0))),
+        ("enfield one two radio check", &[22][..], 251.0, None),
+        ("enfield radio check", &[12, 13][..], 261.0, None),
+        ("enfield one two radio check", &[12, 13][..], 261.0, None),
+        ("enfield radio check", &[12, 13][..], 262.0, None),
+        ("enfield one two radio check", &[12, 13][..], 262.0, None),
+        ("enfield radio check", &[12, 13][..], 260.0, Some((true, 0))),
+        (
+            "enfield one two radio check",
+            &[12, 13][..],
+            260.0,
+            Some((false, 12)),
+        ),
+    ]
+    .into_iter()
+    .map(|(words, members, mhz, expected)| (words, members, mhz, expected, Replacement::None));
+    let replacement_cases = ["flight radio check", "enfield radio check"]
+        .into_iter()
+        .flat_map(|words| {
+            [
+                (
+                    words,
+                    &[12, 13][..],
+                    251.0,
+                    None,
+                    Replacement::MissionAtRelease,
+                ),
+                (
+                    words,
+                    &[12, 13][..],
+                    251.0,
+                    None,
+                    Replacement::PlayerAtRelease,
+                ),
+                (
+                    words,
+                    &[12, 13][..],
+                    251.0,
+                    Some((true, 0)),
+                    Replacement::MissionAfterQueue,
+                ),
+                (
+                    words,
+                    &[12, 13][..],
+                    251.0,
+                    Some((true, 0)),
+                    Replacement::PlayerAfterQueue,
+                ),
+            ]
+        });
+    for (words, members, release_mhz, expected, replacement) in ordinary.chain(replacement_cases) {
+        let config = TestContextConfig {
+            backend: Box::new(IntentReturningBackend::new(RecognitionOutcome::Intent {
+                id: "COMMS.FLIGHT_RADIO_CHECK".into(),
+                confidence: 1.0,
+                raw_text: words.into(),
+            })),
+            ..Default::default()
+        };
+        let (ctx, mut handles) = make_test_context_with_config(config);
+        setup_comms_for_jester(&ctx).await;
+        let (binding, fence) = {
+            let mut model = ctx.world_model.write().await;
+            model.context.active("mission", Some("pilot"));
+            let comms = model.comms.as_mut().unwrap();
+            comms.player.callsign = Some("Enfield11".into());
+            comms.player.unit_id = Some(PLAYER_ID);
+            comms.recipients.clear();
+            for &id in members {
+                comms.recipients.entry("Flight".into()).or_default().insert(
+                    id,
+                    CommsRecipient {
+                        id,
+                        callsign: if id == SAME_LABEL_WINGMAN_ID {
+                            "Enfield 1-1".into()
+                        } else {
+                            format!("Enfield{id}")
+                        },
+                        freq: Some(251.0),
+                        altfreq: match id {
+                            PLAYER_ID => Some(vec![259.0]),
+                            12 => Some(vec![260.0]),
+                            _ => None,
+                        },
+                        ..Default::default()
+                    },
+                );
+            }
+            comms.recipients.entry("Allies".into()).or_default().insert(
+                31,
+                CommsRecipient {
+                    id: 31,
+                    callsign: "Springfield31".into(),
+                    freq: Some(262.0),
+                    ..Default::default()
+                },
+            );
+            (
+                model.context.lifecycle.binding(),
+                model.context.dispatch_fence.clone(),
+            )
+        };
+        ctx.core_runtime.write().await.context_fence = Some(fence.clone());
+
+        let dispatcher = make_dispatcher(&ctx);
+        let mut state = PttMutableState::default();
+        press::handle_pressed(&ctx, PttTxSlot::TX1, &mut state, None).await;
+        assert!(state.active_session.is_some());
+        ctx.world_model.write().await.comms.as_mut().unwrap().radios[0].frequency_mhz = release_mhz;
+        {
+            let mut model = ctx.world_model.write().await;
+            match replacement {
+                Replacement::MissionAtRelease => {
+                    model.context.active("next mission", Some("pilot"));
+                }
+                Replacement::PlayerAtRelease => {
+                    model.context.player_changed(Some("next player"));
+                }
+                _ => {}
+            }
+        }
+        release::handle_released(&ctx, &dispatcher, PttTxSlot::TX1, &mut state).await;
+        ctx.speech_handle.shutdown().await;
+        let command = handles.dcs_cmd_rx.try_recv().ok();
+        let Some((group, unit)) = expected else {
+            assert!(command.is_none(), "{words} on {release_mhz}: {command:?}");
+            continue;
+        };
+        let (command, expected_context) = match command {
+            Some(DcsCommand::Bound {
+                expected_context,
+                command,
+            }) => {
+                assert!(group);
+                assert_eq!(expected_context, binding);
+                (Some(*command), Some(expected_context))
+            }
+            command => {
+                assert!(!group);
+                (command, None)
+            }
+        };
+        let Some(DcsCommand::CommSend { payload, .. }) = command else {
+            panic!("missing {words} on {release_mhz}");
+        };
+        assert!(handles.dcs_cmd_rx.try_recv().is_err(), "duplicate command");
+        assert_eq!(
+            payload.intent_id.as_deref(),
+            Some("COMMS.FLIGHT_RADIO_CHECK")
+        );
+        assert_eq!(payload.audience, group.then_some(CommAudience::OwnFlight));
+        assert!(serde_json::to_value(&payload)
+            .unwrap()
+            .get("audience")
+            .is_none());
+
+        let capture = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let client = VaicomClient::with_target(capture.local_addr().unwrap())
+            .await
+            .unwrap();
+        let client = match expected_context {
+            Some(expected) => client.with_context(fence, expected),
+            None => client,
+        };
+        let (registry, radio) = {
+            let mut model = ctx.world_model.write().await;
+            match replacement {
+                Replacement::MissionAfterQueue => {
+                    model.context.active("next mission", Some("pilot"));
+                }
+                Replacement::PlayerAfterQueue => {
+                    model.context.player_changed(Some("next player"));
+                }
+                _ => {}
+            }
+            let comms = model.comms.as_ref().unwrap();
+            (
+                RecipientRegistry::from_domain(&comms.recipients),
+                VaicomRadioState::from_domain(&comms.radios),
+            )
+        };
+        let recipient = payload.transport_recipient();
+        let selected = recipient
+            .and_then(|name| registry.find_exact(name))
+            .map(|rec| rec.id);
+        let result = execute_comm_intent(
+            &client,
+            &catalog,
+            payload.intent_id.as_deref().unwrap(),
+            recipient.map(str::to_owned),
+            selected,
+            &radio,
+            &registry,
+        )
+        .await;
+        if matches!(
+            replacement,
+            Replacement::MissionAfterQueue | Replacement::PlayerAfterQueue
+        ) {
+            assert!(
+                matches!(result, Err(kiki_dcs::vaicom::CommError::VaicomError(ref reason)) if reason == "context_changed")
+            );
+            assert!(
+                matches!(capture.try_recv(&mut [0; 8192]), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+            );
+            continue;
+        }
+        assert_eq!(result.unwrap(), CommResult::Executed);
+        let mut buf = [0; 8192];
+        let size = tokio::time::timeout(Duration::from_secs(1), capture.recv(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        let packet: serde_json::Value = serde_json::from_slice(&buf[..size]).unwrap();
+        assert_eq!(packet["selectunit"], unit);
+        assert_eq!(packet["command"], 4021);
+        assert_eq!(packet["parameters"], serde_json::json!([]));
+        if group {
+            assert_eq!(packet["selectrecipient"], "");
+            assert_eq!(
+                literal_packet.get_or_insert_with(|| packet.clone()),
+                &packet
+            );
+        } else {
+            assert_eq!(packet["selectrecipient"], "Enfield12");
+        }
+        assert!(
+            matches!(capture.try_recv(&mut buf), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+        );
+    }
+}

@@ -74,9 +74,37 @@ impl ToolBridge {
         ctx: &ToolValidationContext,
         request: contracts::ToolRequest,
     ) -> contracts::ToolResponse {
+        self.execute_with_audience(ctx, request, None)
+    }
+
+    pub(crate) fn execute_with_audience(
+        &mut self,
+        ctx: &ToolValidationContext,
+        request: contracts::ToolRequest,
+        audience: Option<kiki_core::routing::CommAudience>,
+    ) -> contracts::ToolResponse {
         let normalized_intent = normalize_checklist_intent(&request.intent);
         let normalized = normalized_request(&request, &normalized_intent);
         let mut blocked_reason = self.blocked_reason_for_request(ctx, &normalized);
+
+        if blocked_reason.is_none() && audience == Some(kiki_core::routing::CommAudience::OwnFlight)
+        {
+            let category = self
+                .catalog
+                .find_by_id(&normalized.intent)
+                .and_then(|intent| intent.routing_category);
+            if category != Some(kiki_core::intents::catalog::RoutingCategory::Wingman)
+                || recipient_from_payload(&normalized).is_some()
+            {
+                blocked_reason = Some("RECIPIENT_MISMATCH".into());
+            } else if !ctx
+                .recipients_on_active_freq
+                .iter()
+                .any(|(_, category)| category.eq_ignore_ascii_case("Flight"))
+            {
+                blocked_reason = Some("FREQ_NO_RECIPIENT".into());
+            }
+        }
 
         if blocked_reason.is_none() && normalized.intent.starts_with("SYS.") {
             blocked_reason = self.execute_system_action(&normalized.intent);

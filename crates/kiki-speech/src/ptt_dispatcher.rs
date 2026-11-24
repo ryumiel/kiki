@@ -83,11 +83,12 @@ impl PttDispatcher {
                     .expect("dispatch variant must produce a payload result");
 
                 if dispatch_payload_result.skip_dispatch {
-                    log::info!("PttDispatcher: dispatch skipped due to ambiguous recipient");
-                    return DispatchOutcome::AmbiguousRecipient {
-                        candidates: dispatch_payload_result
-                            .ambiguous_candidates
-                            .unwrap_or_default(),
+                    return match dispatch_payload_result.ambiguous_candidates {
+                        Some(candidates) => DispatchOutcome::AmbiguousRecipient { candidates },
+                        None => DispatchOutcome::Blocked {
+                            intent_id: intent_id.clone(),
+                            blocked_reason: "FREQ_NO_RECIPIENT".into(),
+                        },
                     };
                 }
 
@@ -108,6 +109,7 @@ impl PttDispatcher {
                     dispatch_payload,
                     &self.context_id,
                     trace_id,
+                    dispatch_payload_result.audience,
                 );
                 drop(runtime);
 
@@ -228,6 +230,7 @@ mod tests {
             &mut self,
             _validation_ctx: &ToolValidationContext,
             request: ToolRequest,
+            _audience: Option<kiki_core::routing::CommAudience>,
         ) -> ToolResponse {
             *self.last_request.lock().unwrap() = Some(request);
             ToolResponse {
@@ -318,6 +321,7 @@ mod tests {
             };
 
             let command = StructuredCommand {
+                audience: None,
                 recipient_token: Some("arco".to_string()),
                 recipient_suffix: None,
                 sender_token: Some("colt".to_string()),
@@ -457,6 +461,7 @@ mod tests {
             };
 
             let command = StructuredCommand {
+                audience: None,
                 recipient_token: Some("arco".to_string()),
                 recipient_suffix: Some("11".to_string()),
                 sender_token: Some("colt".to_string()),

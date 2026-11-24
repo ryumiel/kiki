@@ -271,6 +271,12 @@ impl From<RoutingCategory> for RecipientClass {
     }
 }
 
+/// Explicit audience of a simulator communication request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommAudience {
+    OwnFlight,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

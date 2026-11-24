@@ -153,7 +153,8 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
                         ) };
                         // Resolve the validated callsign against execution-time
                         // state so VAICOM receives the matching unit as well.
-                        let recipient_unit_id = payload.recipient.as_deref()
+                        let recipient = payload.transport_recipient();
+                        let recipient_unit_id = recipient
                             .and_then(|name| registry.find_exact(name))
                             .map(|recipient| recipient.id);
 
@@ -161,7 +162,7 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
                             vaicom_client,
                             &catalog,
                             intent_id,
-                            payload.recipient.clone(),
+                            recipient.map(str::to_owned),
                             recipient_unit_id,
                             &radio_state,
                             &registry,

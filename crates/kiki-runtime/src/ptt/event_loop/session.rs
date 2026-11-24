@@ -46,6 +46,7 @@ impl PttMutableState {
 
 #[derive(Debug)]
 pub(crate) struct PttSession {
+    pub(super) press_binding: Option<kiki_core::mission_context::Binding>,
     pub(crate) session_state: PttSessionState,
     #[allow(dead_code)]
     pub(crate) channel: PttTxSlot,
@@ -192,6 +193,7 @@ mod tests {
         };
         let state = PttMutableState {
             active_session: Some(PttSession {
+                press_binding: None,
                 session_state: PttSessionState::new("held", "TX1"),
                 channel: PttTxSlot::TX1,
                 ptt_start_ms: 0,

@@ -20,7 +20,7 @@ Local speech recognition engine for DCS communication intent detection. This mod
 - `dispatch(result, radio_context)` → `DispatchOutcome` — Dispatch a recognition result through the tool request pipeline
 
 **`dispatch_tool_request()`** (`dispatch.rs`) — ToolRequest construction and dispatch via `IntentExecutor` trait:
-- Takes `&mut dyn IntentExecutor`, `&ToolValidationContext`, intent_id, payload, `context_id: &str`
+- Takes the executor, validation context, intent ID, payload, context ID, optional trace ID and local PTT audience
 - Returns `ToolDispatchResult { intent_id, executed, blocked_reason }`
 
 **`RecognitionOrchestrator`** — Core orchestration layer for the speech pipeline:

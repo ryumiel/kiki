@@ -51,6 +51,45 @@ fn binding_admission_rejects_player_change_before_rio_receives_an_event() {
     assert!(rx.try_recv().is_err());
 }
 
+#[test]
+fn external_radio_check_cannot_set_the_local_ptt_audience() {
+    let mut world = WorldModel::default();
+    world.context.active("E1", Some("pilot"));
+    world.set_active_tx(ActiveTx::Radio(0));
+    let mut ctx = world.validation_context();
+    ctx.recipients_on_active_freq = vec![("Enfield12".into(), "Flight".into())];
+    let binding = world.context.lifecycle.binding();
+    let (tx, mut rx) = mpsc::channel(1);
+    let (overlay, _) = broadcast::channel(16);
+    let mut runtime = CoreRuntime::new(tx, true, overlay, None, None, None);
+    runtime.context_fence = Some(world.context.dispatch_fence.clone());
+    let request: ToolRequest = serde_json::from_value(serde_json::json!({
+        "expected_context": binding,
+        "version": kiki_core::contracts::CONTRACT_VERSION,
+        "intent": "COMMS.FLIGHT_RADIO_CHECK",
+        "context_id": "rio-context-v1",
+        "payload": {"audience": "own_flight", "input": "radio"},
+    }))
+    .unwrap();
+    let accepted = runtime.process_tool_request(&ctx, request.clone());
+    assert!(accepted.executed, "{accepted:?}");
+    let DcsCommand::Bound { command, .. } = rx.try_recv().unwrap() else {
+        panic!("expected a context-bound command");
+    };
+    let DcsCommand::CommSend { payload, .. } = *command else {
+        panic!("expected radio check");
+    };
+    assert_eq!(payload.audience, None);
+    assert_eq!(payload.recipient, None);
+    ctx.recipients_on_active_freq.clear();
+    let rejected = runtime.process_tool_request(&ctx, request);
+    assert_eq!(
+        rejected.blocked_reason.as_deref(),
+        Some("FREQ_NO_RECIPIENT")
+    );
+    assert!(rx.try_recv().is_err());
+}
+
 /// Queue admission tests deliberately hold the receiver instead of racing a worker.
 #[test]
 fn queue_admission_reports_full_closed_and_explicit_recovery() {
