@@ -200,8 +200,8 @@ export function ResourceEditor({
   );
   const [rawVolumes, setRawVolumes] = useState<RawVolumes | undefined>();
   const [rawButtons, setRawButtons] = useState<RawButtons>({});
-  const rawDraft = useRef({ rawVolumes, rawButtons });
-  rawDraft.current = { rawVolumes, rawButtons };
+  const rawDraft = useRef({ rawVolumes, rawButtons, rawOverrides });
+  rawDraft.current = { rawVolumes, rawButtons, rawOverrides };
   const [deviceChoices, setDeviceChoices] = useState<{
     input: SettingsChoice[];
     output: SettingsChoice[];
@@ -617,6 +617,19 @@ export function ResourceEditor({
     const onConflict = () => {
       conflict = true;
     };
+    // Incomplete numeric text has no typed value for the three-way merge.
+    for (const field of Object.keys(
+      base.vr.style_overrides,
+    ) as (keyof typeof base.vr.style_overrides)[]) {
+      const raw = rawDraft.current.rawOverrides[`vr.style_overrides.${field}`];
+      if (
+        raw !== undefined &&
+        parseOptionalNumber(raw) === undefined &&
+        base.vr.style_overrides[field] !== saved.vr.style_overrides[field]
+      ) {
+        onConflict();
+      }
+    }
     const merged = rebaseSetting(base, local.value, saved, onConflict);
     const volumes = rebaseSetting(
       volumeDraft(base.audio),

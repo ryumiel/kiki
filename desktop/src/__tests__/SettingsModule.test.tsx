@@ -2284,6 +2284,62 @@ describe("Integration AI provider settings", () => {
     );
   });
 
+  it.each([
+    true,
+    false,
+  ])("reconciles an incomplete VR override after stale provider Apply (overlap: %s)", async (overlap) => {
+    const f = host();
+    f.current().vr.style_overrides.opacity = 0.5;
+    const view = render(f.section("VR overlay"));
+    const opacity = () =>
+      screen.getByLabelText("Appearance overrides opacity (0–1)");
+    await screen.findByLabelText("Appearance overrides opacity (0–1)");
+    fireEvent.change(opacity(), { target: { value: "-" } });
+    view.rerender(f.section("AI provider"));
+    fireEvent.change(await screen.findByLabelText("Grok voice"), {
+      target: { value: "Ara" },
+    });
+    const remote = structuredClone(f.current());
+    if (overlap) remote.vr.style_overrides.opacity = 0.7;
+    else remote.vr.style_overrides.padding_px = 10;
+    await f.adapter.update({
+      resource: { resource: "runtime_settings" },
+      expected_revision: "1",
+      document: { kind: "runtime_settings", value: remote },
+    });
+    fireEvent.click(screen.getByText("Apply provider settings"));
+    await waitFor(() =>
+      expect(
+        vi
+          .mocked(f.adapter.read)
+          .mock.calls.filter(
+            ([resource]) => resource.resource === "runtime_settings",
+          ).length,
+      ).toBeGreaterThan(1),
+    );
+    view.rerender(f.section("VR overlay"));
+    expect(opacity()).toHaveValue("-");
+    const save = screen.getByText("Save shared settings");
+    expect(save).toBeDisabled();
+    if (overlap) {
+      await screen.findByText(/Saved Runtime settings overlap your draft/);
+      expect(opacity()).toBeDisabled();
+      fireEvent.click(save);
+      expect(f.current().vr.style_overrides.opacity).toBe(0.7);
+      expect(f.adapter.update).toHaveBeenCalledTimes(2);
+      fireEvent.click(screen.getByText("Reload Runtime settings"));
+      await waitFor(() => expect(opacity()).toHaveValue("0.7"));
+    } else {
+      expect(opacity()).toBeEnabled();
+      fireEvent.change(opacity(), { target: { value: "" } });
+      fireEvent.click(save);
+      await waitFor(() =>
+        expect(f.current().vr.style_overrides.opacity).toBeNull(),
+      );
+      expect(f.current().vr.style_overrides.padding_px).toBe(10);
+    }
+  });
+
   it("preserves a dirty Runtime field after a stale provider save", async () => {
     const f = host();
     const view = render(f.section("Audio & speech"));
