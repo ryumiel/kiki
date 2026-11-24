@@ -12,7 +12,11 @@ import {
   type VolumeField,
   volumeDraft,
 } from "./AudioVolumes";
-import { FieldEditor, type Json } from "./FieldEditor";
+import {
+  FieldEditor,
+  type Json,
+  type OptionalNumberInputs,
+} from "./FieldEditor";
 import { PttFields, type RawButtons, validButtons } from "./PttFields";
 import {
   type SettingsSection,
@@ -128,6 +132,8 @@ export interface RuntimeSettingsViewProps {
   temporaryActions?: ReactNode;
   microphoneAction?: ReactNode;
   sampleAction?: ReactNode;
+  optionalNumbers?: OptionalNumberInputs;
+  invalidOverridePaths?: string[];
   rawVolumes?: RawVolumes;
   onVolumeChange?: (field: VolumeField, raw: string) => void;
   inputChoices?: SettingsChoice[];
@@ -159,6 +165,8 @@ export function RuntimeSettingsView({
   sampleAction,
   rawVolumes,
   onVolumeChange,
+  optionalNumbers,
+  invalidOverridePaths = [],
   inputChoices = [],
   outputChoices = [],
   onRefreshDevices,
@@ -323,6 +331,7 @@ export function RuntimeSettingsView({
                 value={draft[key] as unknown as Json}
                 baseline={baseline?.[key] as unknown as Json | undefined}
                 path={key}
+                optionalNumbers={optionalNumbers}
                 labelFor={(path) => applicationFieldLabel(path) ?? path}
                 disabled={busy || reloadRequired}
                 onChange={(value) => onChange({ ...draft, [key]: value })}
@@ -368,6 +377,12 @@ export function RuntimeSettingsView({
               ? `Save will commit: ${pendingLabels.join(", ")}.`
               : "No pending shared settings changes."}
           </p>
+          {invalidOverridePaths.map((path) => (
+            <p key={path} role="alert">
+              VR overlay — {applicationFieldLabel(path)}. Enter a number or
+              clear the field.
+            </p>
+          ))}
           {vrErrors.map(({ path, requirement }) => (
             <p key={path} role="alert">
               VR overlay — {applicationFieldLabel(path)}. {requirement}
@@ -399,6 +414,7 @@ export function RuntimeSettingsView({
           !draft ||
           reloadRequired ||
           !!invalidVolumes ||
+          invalidOverridePaths.length > 0 ||
           vrErrors.length > 0 ||
           (!!section && !!invalidSpeech) ||
           !validBindings(draft.ptt.bindings) ||

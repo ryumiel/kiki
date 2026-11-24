@@ -20,7 +20,7 @@ import type {
 } from "../../core/settingsHost";
 import { AircraftPttView, validBindings } from "./AircraftPttView";
 import { parseVolume, type RawVolumes, volumeDraft } from "./AudioVolumes";
-import { FieldEditor, type Json } from "./FieldEditor";
+import { FieldEditor, type Json, parseOptionalNumber } from "./FieldEditor";
 import { GamepadBinding } from "./GamepadBinding";
 import { MicrophoneTest } from "./MicrophoneTest";
 import {
@@ -193,6 +193,10 @@ export function ResourceEditor({
   const [draft, setDraft] = useState<ConfigurationDocument | null>(null);
   const latestDraft = useRef(draft);
   latestDraft.current = draft;
+  const [rawOverrides, setRawOverrides] = useState<Record<string, string>>({});
+  const invalidOverridePaths = Object.keys(rawOverrides).filter(
+    (path) => parseOptionalNumber(rawOverrides[path]) === undefined,
+  );
   const [rawVolumes, setRawVolumes] = useState<RawVolumes | undefined>();
   const [rawButtons, setRawButtons] = useState<RawButtons>({});
   const rawDraft = useRef({ rawVolumes, rawButtons });
@@ -282,6 +286,7 @@ export function ResourceEditor({
       )
         throw new Error("Configuration source mismatch");
       if (!mounted.current || request !== generation.current) return;
+      setRawOverrides({});
       setSnapshot(next);
       setDraft(next.document);
       setApplicationUnavailable(false);
@@ -313,6 +318,7 @@ export function ResourceEditor({
     mounted.current = true;
     setSnapshot(null);
     setDraft(null);
+    setRawOverrides({});
     setRawVolumes(undefined);
     setRawButtons({});
     setResult(null);
@@ -332,6 +338,7 @@ export function ResourceEditor({
       !draft ||
       busy ||
       reloadRequired ||
+      invalidOverridePaths.length > 0 ||
       (rawVolumes &&
         Object.values(rawVolumes).some(
           (value) => parseVolume(value) === null,
@@ -380,6 +387,7 @@ export function ResourceEditor({
           defaults: false,
         });
         if (draft.kind === "runtime_settings") {
+          setRawOverrides({});
           setRawVolumes(volumeDraft(draft.value.audio));
           setRawButtons(buttonDraft(draft.value.ptt.bindings));
         } else if (draft.kind === "aircraft_bindings") {
@@ -452,7 +460,8 @@ export function ResourceEditor({
   const dirty =
     !!draft &&
     !!savedDocument &&
-    (!sameValue(draft, savedDocument) ||
+    (invalidOverridePaths.length > 0 ||
+      !sameValue(draft, savedDocument) ||
       (savedDocument.kind === "runtime_settings" &&
         !sameValue(rawVolumes, volumeDraft(savedDocument.value.audio))) ||
       (savedBindings !== null &&
@@ -676,6 +685,17 @@ export function ResourceEditor({
         onReload={() => void load()}
         onSave={() => void save()}
         onChange={(next) => setDraft({ kind: "runtime_settings", value: next })}
+        invalidOverridePaths={invalidOverridePaths}
+        optionalNumbers={{
+          raw: rawOverrides,
+          edit: (path, text) =>
+            setRawOverrides((current) => {
+              const next = { ...current };
+              if (text === undefined) delete next[path];
+              else next[path] = text;
+              return next;
+            }),
+        }}
         rawVolumes={rawVolumes}
         rawButtons={rawButtons}
         onButtonChange={changeButton}
@@ -752,7 +772,9 @@ export function ResourceEditor({
                 settings={
                   draft?.kind === "runtime_settings" ? draft.value.vr : null
                 }
-                disabled={busy || reloadRequired}
+                disabled={
+                  busy || reloadRequired || invalidOverridePaths.length > 0
+                }
               />
               <VrDraftPreview
                 key={`${adapter.sessionId}-headset`}
@@ -761,7 +783,9 @@ export function ResourceEditor({
                 settings={
                   draft?.kind === "runtime_settings" ? draft.value.vr : null
                 }
-                disabled={busy || reloadRequired}
+                disabled={
+                  busy || reloadRequired || invalidOverridePaths.length > 0
+                }
               />
             </>
           ) : null

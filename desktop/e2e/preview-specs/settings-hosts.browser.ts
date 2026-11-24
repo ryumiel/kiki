@@ -156,6 +156,45 @@ test("keyboard walkthrough retains cross-section drafts and retires the VR previ
   ).toBeVisible();
 });
 
+test("a partial VR override stays invalid until corrected or explicitly cleared", async ({
+  page,
+}) => {
+  await page.goto("/hosts.html?host=integration&scenario=healthy");
+  const nav = page.locator(".sidebar-nav");
+  const vr = nav.getByRole("button", { name: "VR overlay", exact: true });
+  const folders = nav.getByRole("button", { name: "DCS World", exact: true });
+  const save = page.getByRole("button", { name: "Save shared settings" });
+  await vr.click();
+  const opacity = page.getByLabel("Appearance overrides opacity (0–1)", {
+    exact: true,
+  });
+  await opacity.fill("0.5");
+  await save.click();
+  await expect(
+    page.getByText("No pending shared settings changes."),
+  ).toBeVisible();
+  await opacity.press("ControlOrMeta+a");
+  await opacity.press("-");
+  await folders.click();
+  await expect(save).toBeDisabled();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Appearance overrides opacity" }),
+  ).toBeVisible();
+  await vr.click();
+  await expect(opacity).toHaveValue("-");
+  await opacity.fill("");
+  await expect(save).toBeEnabled();
+  await expect(page.getByText(/^Save will commit:/)).toContainText(
+    "VR overlay — Appearance overrides opacity",
+  );
+  await save.click();
+  await expect(
+    page.getByText("No pending shared settings changes."),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Reload Runtime settings" }).click();
+  await expect(opacity).toHaveValue("");
+});
+
 test("switching sections cancels a pending sample without losing its lease", async ({
   page,
 }) => {

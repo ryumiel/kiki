@@ -8,6 +8,19 @@ export type Json =
   | Json[]
   | { [key: string]: Json };
 
+export interface OptionalNumberInputs {
+  raw: Record<string, string>;
+  edit: (path: string, text?: string) => void;
+}
+
+export function parseOptionalNumber(raw: string): number | null | undefined {
+  if (raw === "") return null;
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(raw))
+    return undefined;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : undefined;
+}
+
 export function FieldEditor({
   value,
   baseline,
@@ -15,6 +28,7 @@ export function FieldEditor({
   onChange,
   disabled,
   labelFor,
+  optionalNumbers,
 }: {
   value: Json;
   baseline?: Json;
@@ -22,6 +36,7 @@ export function FieldEditor({
   onChange: (value: Json) => void;
   disabled: boolean;
   labelFor?: (path: string) => string;
+  optionalNumbers?: OptionalNumberInputs;
 }) {
   const id = useId();
   const label = labelFor?.(path) ?? path;
@@ -82,6 +97,7 @@ export function FieldEditor({
             </label>
             {value[slot] && (
               <FieldEditor
+                optionalNumbers={optionalNumbers}
                 labelFor={labelFor}
                 value={value[slot]}
                 baseline={baselineFields?.[slot]}
@@ -109,6 +125,7 @@ export function FieldEditor({
           .map(([key, child]) => (
             <FieldEditor
               labelFor={labelFor}
+              optionalNumbers={optionalNumbers}
               key={key}
               value={child}
               baseline={baselineFields?.[key]}
@@ -154,13 +171,38 @@ export function FieldEditor({
         ))}
       </fieldset>
     );
+  const override =
+    numeric && path.startsWith("vr.style_overrides.") && optionalNumbers;
+  const raw = override ? override.raw[path] : undefined;
   return (
     <label
       htmlFor={id}
       style={{ display: "flex", gap: "1rem", margin: "0.5rem 0" }}
     >
       <span>{label}</span>
-      {typeof value === "boolean" ? (
+      {override ? (
+        <input
+          id={id}
+          aria-label={label}
+          type="text"
+          inputMode="decimal"
+          value={raw ?? String(value ?? "")}
+          disabled={disabled}
+          aria-invalid={
+            raw !== undefined && parseOptionalNumber(raw) === undefined
+          }
+          onChange={(event) => {
+            const text = event.currentTarget.value;
+            override.edit(path, text);
+            const parsed = parseOptionalNumber(text);
+            if (parsed !== undefined) onChange(parsed);
+          }}
+          onBlur={() => {
+            if (raw !== undefined && parseOptionalNumber(raw) !== undefined)
+              override.edit(path);
+          }}
+        />
+      ) : typeof value === "boolean" ? (
         <input
           id={id}
           aria-label={label}
