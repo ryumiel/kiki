@@ -1836,20 +1836,7 @@ describe("Integration AI provider settings", () => {
     return { ...f, apply, section, defaultPath, providerApply };
   }
 
-  function serviceFlow(state: "Running" | "Stopped", dashboard = false) {
-    const f = host();
-    useConnectivityStore.setState({
-      processStatus: [{ name: "Rio", state, pid: null, uptime_seconds: null }],
-    });
-    const pending = deferred<void>();
-    const action = vi
-      .spyOn(processApi, state === "Running" ? "restartRio" : "startRio")
-      .mockReturnValue(pending.promise);
-    const persist = f.apply.getMockImplementation()!;
-    f.apply.mockImplementationOnce(async (prefs, hint) => {
-      await persist(prefs, hint);
-      throw new Error("fixture reply lost");
-    });
+  function renderProviderPages(f: ReturnType<typeof host>, dashboard = false) {
     function Pages() {
       const tab = useUiStore((s) => s.activeTab);
       if (tab !== "dashboard") return f.section("AI provider");
@@ -1868,6 +1855,23 @@ describe("Integration AI provider settings", () => {
     }
     useUiStore.setState({ activeTab: dashboard ? "dashboard" : "settings" });
     render(<Pages />);
+  }
+
+  function serviceFlow(state: "Running" | "Stopped", dashboard = false) {
+    const f = host();
+    useConnectivityStore.setState({
+      processStatus: [{ name: "Rio", state, pid: null, uptime_seconds: null }],
+    });
+    const pending = deferred<void>();
+    const action = vi
+      .spyOn(processApi, state === "Running" ? "restartRio" : "startRio")
+      .mockReturnValue(pending.promise);
+    const persist = f.apply.getMockImplementation()!;
+    f.apply.mockImplementationOnce(async (prefs, hint) => {
+      await persist(prefs, hint);
+      throw new Error("fixture reply lost");
+    });
+    renderProviderPages(f, dashboard);
     async function loseApplyReply() {
       fireEvent.change(await screen.findByLabelText("AI provider"), {
         target: { value: "openai" },
@@ -1970,6 +1974,114 @@ describe("Integration AI provider settings", () => {
     ).toBeEnabled();
     expect(action).toHaveBeenCalledTimes(1);
     expect(f.apply).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves the previous Restart when a follow-up Grok edit is rejected", async () => {
+    const f = host();
+    useConnectivityStore.setState({
+      processStatus: [
+        { name: "Rio", state: "Running", pid: 1, uptime_seconds: 1 },
+      ],
+    });
+    const update = vi.mocked(f.adapter.update);
+    const persist = update.getMockImplementation()!;
+    update.mockImplementationOnce(async (request) => {
+      await persist(request);
+      throw new Error("fixture lost voice reply");
+    });
+    renderProviderPages(f);
+    fireEvent.change(await screen.findByLabelText("Grok voice"), {
+      target: { value: "Ara" },
+    });
+    fireEvent.click(screen.getByText("Apply and restart Rio"));
+    await screen.findByRole("button", { name: "Restart Rio" });
+    update.mockResolvedValueOnce({
+      resource: { resource: "runtime_settings" },
+      status: "rejected",
+      revision: null,
+      application: "restart_required",
+      fields: [],
+      error: null,
+    });
+    fireEvent.change(screen.getByLabelText("Grok model"), {
+      target: { value: "grok-voice-3.0" },
+    });
+    fireEvent.click(screen.getByText("Apply provider settings"));
+    await screen.findByText(/Apply was rejected/);
+    expect(screen.getByRole("button", { name: "Restart Rio" })).toBeEnabled();
+    fireEvent.click(screen.getByText("Open Rio service controls"));
+    fireEvent.click(screen.getByText("Configure AI provider"));
+    expect(
+      await screen.findByRole("button", { name: "Restart Rio" }),
+    ).toBeEnabled();
+    expect(f.current().xai.voice).toBe("Ara");
+    expect(f.apply).not.toHaveBeenCalled();
+  });
+
+  it("discards an older preferences retry after a newer read and successful Apply", async () => {
+    const f = host();
+    renderProviderPages(f, true);
+    const read = vi.mocked(processApi.getRioPreferences);
+    const old = deferred<processApi.RioPreferences>();
+    read
+      .mockRejectedValueOnce(new Error("fixture unavailable"))
+      .mockReturnValueOnce(old.promise);
+    fireEvent.click(screen.getByText("Configure AI provider"));
+    const reload = await screen.findByRole("button", {
+      name: "Reload provider preferences",
+    });
+    fireEvent.click(reload);
+    fireEvent.click(reload);
+    fireEvent.change(await screen.findByLabelText("AI provider"), {
+      target: { value: "openai" },
+    });
+    fireEvent.click(screen.getByText("Apply provider settings"));
+    await screen.findByText("Saved provider · OpenAI");
+    await act(async () =>
+      old.resolve({
+        provider: "grok",
+        openai_auth_path: "C:/fixture/old.json",
+      }),
+    );
+    expect(screen.getByText("Saved provider · OpenAI")).toBeVisible();
+    expect(screen.getByLabelText("OpenAI auth file path")).toHaveValue(
+      f.defaultPath,
+    );
+    expect(f.apply).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps an acknowledged equivalent save across Dashboard navigation", async () => {
+    const f = host();
+    useConnectivityStore.setState({
+      processStatus: [
+        { name: "Rio", state: "Running", pid: 1, uptime_seconds: 1 },
+      ],
+    });
+    const result = deferred<processApi.RioPreferences>();
+    f.apply.mockReturnValueOnce(result.promise);
+    renderProviderPages(f);
+    fireEvent.change(await screen.findByLabelText("Grok model"), {
+      target: { value: "grok-voice-3.0" },
+    });
+    fireEvent.click(screen.getByText("Apply provider settings"));
+    const prefs = {
+      provider: "grok",
+      openai_auth_path: f.defaultPath,
+    } as const;
+    await waitFor(() =>
+      expect(f.apply).toHaveBeenCalledExactlyOnceWith(prefs, false),
+    );
+    act(() => useUiStore.getState().setActiveTab("dashboard"));
+    fireEvent.click(screen.getByText("Configure AI provider"));
+    await screen.findByText("Applying provider settings…");
+    await act(async () => result.resolve(prefs));
+    await waitFor(() =>
+      expect(screen.getByLabelText("AI provider")).toBeEnabled(),
+    );
+    expect(screen.getByText("Saved provider · Grok (xAI)")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Restart Rio" })).toBeNull();
+    expect(screen.queryByText(/activation was not confirmed/)).toBeNull();
+    expect(f.current().xai.model).toBe("grok-voice-3.0");
   });
 
   it("reissues a pending preferences read when Settings reopens during Restart", async () => {

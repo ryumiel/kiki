@@ -18,7 +18,10 @@ export interface ProviderApplyRecord {
     | "reset-unconfirmed"
     | "recovered"
     | "service";
-  rejected?: boolean;
+  settled?: {
+    outcome: "rejected" | "equivalent";
+    recovery: Pick<ProviderApplyRecord, "preferences" | "grok"> | null;
+  };
 }
 
 export const createProviderApplyStore = (

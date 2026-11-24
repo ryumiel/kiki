@@ -224,7 +224,9 @@ export function RioProviderControls({
   }, [available, visible, busy]);
   const running =
     status?.state === "Running" && status.rio_voice?.state !== "process_exited";
+  const preferencesRead = useRef(0);
   const readSaved = useCallback(async () => {
+    const read = ++preferencesRead.current;
     const attempt = controller.getState().operation;
     if (
       attempt?.phase === "recovered" ||
@@ -235,7 +237,12 @@ export function RioProviderControls({
     }
     if (attempt?.phase === "check" || attempt?.phase === "unread") return;
     const prefs = await processApi.getRioPreferences().catch(() => null);
-    if (!mounted.current || controller.getState().operation !== attempt) return;
+    if (
+      !mounted.current ||
+      read !== preferencesRead.current ||
+      controller.getState().operation !== attempt
+    )
+      return;
     if (prefs) {
       setSaved(prefs);
       setError("");
@@ -306,11 +313,16 @@ export function RioProviderControls({
         (reset &&
           prefs.openai_auth_path ===
             controller.getState().acknowledgedDefaultPath);
-      if (attempt.rejected) {
+      if (attempt.settled) {
+        const { outcome, recovery } = attempt.settled;
         setError(
-          "Apply was rejected. Saved settings reloaded. Review your draft.",
+          outcome === "rejected"
+            ? "Apply was rejected. Saved settings reloaded. Review your draft."
+            : "",
         );
-        controller.setState({ operation: null });
+        controller.setState({
+          operation: recovery && { ...recovery, phase: "recovered" },
+        });
       } else if (reset && !matchesPath) {
         setError("");
         controller.setState({
@@ -356,6 +368,7 @@ export function RioProviderControls({
       grok: grokChanged ? grok : null,
       phase: "applying",
     };
+    ++preferencesRead.current;
     controller.setState({ operation: attempt });
     setError("");
     try {
@@ -373,22 +386,31 @@ export function RioProviderControls({
         controller.setState({
           acknowledgedDefaultPath: current.openai_auth_path,
         });
-      if (!mounted.current) {
-        controller.setState({ operation: { ...attempt, phase: "check" } });
-        return;
-      }
-      setSaved(current);
-      // The native no-op returns the persisted spelling. Saving an equivalent
-      // setting cannot settle a service recovery from an earlier Apply.
-      const stillNeedsService =
-        currentOperation?.phase === "recovered" &&
+      // An equivalent save retains any previously outstanding service action.
+      const equivalent =
         !restartIfRunning &&
         current.provider === saved.provider &&
         current.openai_auth_path === saved.openai_auth_path;
+      const recovery =
+        equivalent && currentOperation
+          ? {
+              preferences: current,
+              grok: attempt.grok ?? currentOperation.grok,
+            }
+          : null;
+      if (!mounted.current) {
+        controller.setState({
+          operation: {
+            ...attempt,
+            phase: "check",
+            ...(equivalent && { settled: { outcome: "equivalent", recovery } }),
+          },
+        });
+        return;
+      }
+      setSaved(current);
       controller.setState({
-        operation: stillNeedsService
-          ? { ...attempt, preferences: current, phase: "recovered" }
-          : null,
+        operation: recovery && { ...recovery, phase: "recovered" },
         providerEdit: undefined,
         ...(provider === "openai" && { pathEdit: undefined }),
         ...(grokChanged && { edits: {} }),
@@ -398,7 +420,9 @@ export function RioProviderControls({
         operation: {
           ...attempt,
           phase: "check",
-          rejected: cause instanceof ProviderSaveUnchanged,
+          ...(cause instanceof ProviderSaveUnchanged && {
+            settled: { outcome: "rejected", recovery: currentOperation },
+          }),
         },
       });
     } finally {
