@@ -1799,6 +1799,7 @@ describe("Integration AI provider settings", () => {
     const providerApply = createProviderApplyStore(() =>
       processApi.getProcessStatus(),
     );
+    vi.spyOn(processApi, "isAbsoluteRioPath").mockResolvedValue(true);
     const defaultPath = "C:\\Users\\Fixture\\.codex\\auth.json";
     let prefs: processApi.RioPreferences = {
       provider,

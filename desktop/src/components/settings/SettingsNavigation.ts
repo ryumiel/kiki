@@ -19,7 +19,7 @@ export interface ProviderApplyRecord {
     | "recovered"
     | "service";
   settled?: {
-    outcome: "rejected" | "equivalent";
+    outcome: "rejected" | "acknowledged" | "invalid-path";
     recovery: Pick<ProviderApplyRecord, "preferences" | "grok"> | null;
   };
 }

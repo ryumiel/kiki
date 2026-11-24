@@ -34,6 +34,11 @@ vi.mock("@tauri-apps/api/core", () => ({
     onmessage = () => {};
   },
 }));
+vi.mock("@tauri-apps/api/path", async (original) => ({
+  ...(await original<typeof import("@tauri-apps/api/path")>()),
+  isAbsolute: (path: string) =>
+    native.invoke("plugin:path|is_absolute", { path }),
+}));
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({
     listen: async (_event: string, listener: VisibilityHandler) => {
@@ -337,7 +342,12 @@ it.each([
         };
       if (command === "get_rio_preferences")
         return { provider: "grok", openai_auth_path: "C:/fixture/auth.json" };
-      if (command === "get_process_status") return [];
+      if (command === "get_process_status")
+        return [{ name: "Rio", state: "Running", pid: 1, uptime_seconds: 1 }];
+      if (command === "plugin:path|is_absolute") {
+        expect(args).toEqual({ path: "auth.json" });
+        return false;
+      }
       if (command === "apply_rio_preferences") {
         await gate;
         return { provider: "grok", openai_auth_path: "C:/fixture/auth.json" };
@@ -408,7 +418,11 @@ it.each([
     fireEvent.change(await screen.findByLabelText("Grok voice"), {
       target: { value: "Ara" },
     });
-    fireEvent.click(screen.getByText("Apply provider settings"));
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /Apply (provider settings|and restart Rio)/,
+      }),
+    );
     await waitFor(() => expect(writes).toBe(1));
     if (step === "Rio Apply")
       await waitFor(() =>
@@ -432,11 +446,50 @@ it.each([
     if (destination === "Dashboard")
       expect(await screen.findByLabelText("AI provider")).toBeDisabled();
     await act(async () => release());
-    await screen.findByText(/Saved settings match the requested values/);
+    if (step === "Grok save") {
+      await screen.findByText(/Saved settings match the requested values/);
+      expect(
+        await screen.findByRole("button", { name: "Restart Rio" }),
+      ).toBeEnabled();
+    } else {
+      await waitFor(() =>
+        expect(screen.getByLabelText("AI provider")).toBeEnabled(),
+      );
+      expect(screen.queryByText(/activation was not confirmed/)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Restart Rio" })).toBeNull();
+    }
     if (destination === "Dashboard")
       expect(screen.getByLabelText("AI provider")).toHaveFocus();
     expect(screen.getByLabelText("Grok voice")).toHaveValue("Ara");
-    fireEvent.click(screen.getByText("Open Rio service controls"));
+    if (destination === "Dashboard" && step === "Grok save") {
+      fireEvent.change(screen.getByLabelText("AI provider"), {
+        target: { value: "openai" },
+      });
+      fireEvent.change(screen.getByLabelText("OpenAI auth file path"), {
+        target: { value: "auth.json" },
+      });
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: /Apply (provider settings|and restart Rio)/,
+        }),
+      );
+      expect(
+        await screen.findByText(
+          /Enter an absolute path to the OpenAI auth file/,
+        ),
+      ).toBeVisible();
+      expect(screen.getByRole("button", { name: "Restart Rio" })).toBeEnabled();
+      expect(callArgs("apply_rio_preferences")).toHaveLength(0);
+      expect(callArgs("restart_rio")).toHaveLength(0);
+      expect(screen.getByLabelText("OpenAI auth file path")).toHaveValue(
+        "auth.json",
+      );
+    }
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: step === "Grok save" ? "Open Rio service controls" : "Dashboard",
+      }),
+    );
     fireEvent.click(
       await screen.findByRole("button", { name: "Configure AI provider" }),
     );
@@ -444,7 +497,9 @@ it.each([
       target: { value: "openai" },
     });
     expect(screen.getByLabelText("OpenAI auth file path")).toHaveValue(
-      "C:/fixture/inactive.json",
+      destination === "Dashboard" && step === "Grok save"
+        ? "auth.json"
+        : "C:/fixture/inactive.json",
     );
     expect(writes).toBe(1);
     expect(callArgs("apply_rio_preferences")).toHaveLength(

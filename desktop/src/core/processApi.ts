@@ -1,3 +1,5 @@
+export { isAbsolute as isAbsoluteRioPath } from "@tauri-apps/api/path";
+
 import type { RioPreferences } from "../contracts/RioPreferences";
 import type { RioProvider } from "../contracts/RioProvider";
 import type { RioVoiceStatus } from "../contracts/RioVoiceStatus";

@@ -67,6 +67,7 @@ function effectiveGrokModel(value: string | null) {
   const model = value?.trim();
   return !model || model === "grok-2-realtime" ? "grok-voice-3.0" : model;
 }
+const absolutePathMessage = "Enter an absolute path to the OpenAI auth file";
 const labels = { grok: "Grok (xAI)", openai: "OpenAI" };
 const readiness = {
   starting: "Starting…",
@@ -316,9 +317,11 @@ export function RioProviderControls({
       if (attempt.settled) {
         const { outcome, recovery } = attempt.settled;
         setError(
-          outcome === "rejected"
-            ? "Apply was rejected. Saved settings reloaded. Review your draft."
-            : "",
+          outcome === "invalid-path"
+            ? absolutePathMessage
+            : outcome === "rejected"
+              ? "Apply was rejected. Saved settings reloaded. Review your draft."
+              : "",
         );
         controller.setState({
           operation: recovery && { ...recovery, phase: "recovered" },
@@ -372,6 +375,34 @@ export function RioProviderControls({
     controller.setState({ operation: attempt });
     setError("");
     try {
+      if (
+        provider === "openai" &&
+        path &&
+        (provider !== saved.provider || path !== saved.openai_auth_path)
+      ) {
+        // Tauri and the Rio preferences owner both use Rust Path::is_absolute.
+        const absolute = await processApi.isAbsoluteRioPath(path).catch(() => {
+          throw new ProviderSaveUnchanged("Auth path validation unavailable");
+        });
+        if (!absolute && mounted.current) {
+          setError(absolutePathMessage);
+          controller.setState({ operation: currentOperation });
+          return;
+        }
+        if (!mounted.current) {
+          controller.setState({
+            operation: {
+              ...attempt,
+              phase: "check",
+              settled: {
+                outcome: absolute ? "rejected" : "invalid-path",
+                recovery: currentOperation,
+              },
+            },
+          });
+          return;
+        }
+      }
       const changed = grokChanged ? await saveXai(grok) : null;
       if (!mounted.current) {
         controller.setState({ operation: { ...attempt, phase: "check" } });
@@ -398,19 +429,15 @@ export function RioProviderControls({
               grok: attempt.grok ?? currentOperation.grok,
             }
           : null;
-      if (!mounted.current) {
-        controller.setState({
-          operation: {
-            ...attempt,
-            phase: "check",
-            ...(equivalent && { settled: { outcome: "equivalent", recovery } }),
-          },
-        });
-        return;
-      }
-      setSaved(current);
+      if (mounted.current) setSaved(current);
       controller.setState({
-        operation: recovery && { ...recovery, phase: "recovered" },
+        operation: mounted.current
+          ? recovery && { ...recovery, phase: "recovered" }
+          : {
+              ...attempt,
+              phase: "check",
+              settled: { outcome: "acknowledged", recovery },
+            },
         providerEdit: undefined,
         ...(provider === "openai" && { pathEdit: undefined }),
         ...(grokChanged && { edits: {} }),
