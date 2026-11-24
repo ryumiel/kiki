@@ -149,6 +149,10 @@ it("pins the default model and admits no input or response before verified readi
   const { client, socket, connecting, ack } = setup();
   expect(new URL(socket.url).searchParams.get("model")).toBe("grok-voice-3.0");
   expect(socket.sent[0].session).not.toHaveProperty("model");
+  expect(socket.sent[0].session).toMatchObject({
+    voice: "Sal",
+    reasoning: { effort: "high" },
+  });
   expect(client.getStatus().state).toBe("connecting");
   client.sendText("early");
   client.sendAudio("AAA=");

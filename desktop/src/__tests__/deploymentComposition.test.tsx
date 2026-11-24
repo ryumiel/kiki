@@ -478,7 +478,7 @@ describe("deployment composition", () => {
       screen.getByText(
         /Integration handles capture, push-to-talk and playback/,
       ),
-    ).toHaveTextContent("Dashboard → Rio → Voice provider");
+    ).toHaveTextContent("Settings → AI provider");
     fireEvent.click(screen.getByRole("button", { name: "DCS observation" }));
     expect(observationCalls).toHaveLength(0);
     expect(invoke.mock.calls).toEqual([["get_bootstrap", undefined]]);

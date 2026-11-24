@@ -12,6 +12,7 @@ import type { CredentialStatus } from "../../contracts/CredentialStatus";
 import type { PttTxSlot } from "../../contracts/PttTxSlot";
 import type { SettingsChoice } from "../../contracts/SettingsChoice";
 import type { SettingsRead } from "../../contracts/SettingsRead";
+import type { XaiSettings } from "../../contracts/XaiSettings";
 import type {
   AudioChoiceCategory,
   SettingsHostAdapter,
@@ -33,7 +34,10 @@ import {
   RuntimeSettingsView,
 } from "./RuntimeSettingsView";
 import { SamplePlayback } from "./SamplePlayback";
-import { useSettingsNavigation } from "./SettingsNavigation";
+import {
+  ProviderSaveUnchanged,
+  useSettingsNavigation,
+} from "./SettingsNavigation";
 import { VrDraftPreview } from "./VrDraftPreview";
 
 type HostOperations = SettingsOperations | SettingsHostAdapter;
@@ -92,6 +96,41 @@ function sameValue(a: unknown, b: unknown): boolean {
   );
 }
 
+// Settings documents contain plain records, scalar fields and atomic arrays.
+function rebaseSetting<T>(
+  base: T,
+  draft: T,
+  saved: T,
+  conflict: () => void,
+): T {
+  if (sameValue(base, draft)) return saved;
+  if (sameValue(base, saved) || sameValue(draft, saved)) return draft;
+  if (
+    base &&
+    draft &&
+    saved &&
+    typeof base === "object" &&
+    typeof draft === "object" &&
+    typeof saved === "object" &&
+    !Array.isArray(base) &&
+    !Array.isArray(draft) &&
+    !Array.isArray(saved)
+  ) {
+    const merged = { ...saved };
+    for (const key of new Set([
+      ...Object.keys(draft),
+      ...Object.keys(saved),
+    ]) as Set<keyof T>) {
+      const value = rebaseSetting(base[key], draft[key], saved[key], conflict);
+      if (value === undefined) delete merged[key];
+      else merged[key] = value;
+    }
+    return merged;
+  }
+  conflict();
+  return draft;
+}
+
 function changedLabels(before: unknown, after: unknown, path = ""): string[] {
   if (sameValue(before, after)) return [];
   if (/^(ptt\.bindings|bindings)\.TX[1-4]$/.test(path))
@@ -120,13 +159,27 @@ export function ResourceEditor({
   title: string;
   resource: ConfigurationResource;
 }) {
-  const section = useSettingsNavigation()?.section;
+  const navigation = useSettingsNavigation();
+  const section = navigation?.section;
+  const ProviderControls = navigation?.ProviderControls;
+  const providerVisible =
+    resource.resource === "runtime_settings" && section === "AI provider";
+  const [providerVisited, setProviderVisited] = useState(false);
+  const [runtimeVisited, setRuntimeVisited] = useState(false);
+  const [showCredential, setShowCredential] = useState(true);
+  useEffect(() => {
+    if (providerVisible) setProviderVisited(true);
+    else if (resource.resource === "runtime_settings") setRuntimeVisited(true);
+  }, [providerVisible, resource.resource]);
+
   const [snapshot, setSnapshot] = useState<SettingsRead | null>(null);
   const [draft, setDraft] = useState<ConfigurationDocument | null>(null);
   const latestDraft = useRef(draft);
   latestDraft.current = draft;
   const [rawVolumes, setRawVolumes] = useState<RawVolumes | undefined>();
   const [rawButtons, setRawButtons] = useState<RawButtons>({});
+  const rawDraft = useRef({ rawVolumes, rawButtons });
+  rawDraft.current = { rawVolumes, rawButtons };
   const [deviceChoices, setDeviceChoices] = useState<{
     input: SettingsChoice[];
     output: SettingsChoice[];
@@ -139,6 +192,8 @@ export function ResourceEditor({
   const [result, setResult] = useState<ConfigurationCommit | null>(null);
   const [busy, setBusy] = useState(false);
   const [reloadRequired, setReloadRequired] = useState(false);
+  const latestRuntime = useRef({ snapshot, busy });
+  latestRuntime.current = { snapshot, busy };
   const generation = useRef(0);
   const mounted = useRef(true);
   const latestAdapter = useRef(adapter);
@@ -175,6 +230,29 @@ export function ResourceEditor({
       active = false;
     };
   }, [adapter, resource, deviceEpoch]);
+  const readApplication = useCallback(
+    (revision: string, request: number) => {
+      void (
+        adapter.applicationDetail?.(resource, revision) ??
+        adapter.applicationState()
+      )
+        .then((results) => {
+          if (mounted.current && request === generation.current) {
+            const matching = results.find(
+              (r) =>
+                sameResource(r.resource, resource) && r.revision === revision,
+            );
+            setResult(matching ?? null);
+            setApplicationUnavailable(!matching);
+          }
+        })
+        .catch(() => {
+          if (mounted.current && request === generation.current)
+            setApplicationUnavailable(true);
+        });
+    },
+    [adapter, resource],
+  );
   const load = useCallback(async () => {
     const request = ++generation.current;
     setBusy(true);
@@ -205,25 +283,7 @@ export function ResourceEditor({
       setError(null);
       setResult(null);
       setReloadRequired(false);
-      void (
-        adapter.applicationDetail?.(resource, next.revision) ??
-        adapter.applicationState()
-      )
-        .then((results) => {
-          if (mounted.current && request === generation.current) {
-            const matching = results.find(
-              (r) =>
-                sameResource(r.resource, resource) &&
-                r.revision === next.revision,
-            );
-            setResult(matching ?? null);
-            if (!matching) setApplicationUnavailable(true);
-          }
-        })
-        .catch(() => {
-          if (mounted.current && request === generation.current)
-            setApplicationUnavailable(true);
-        });
+      readApplication(next.revision, request);
     } catch (e) {
       if (mounted.current && request === generation.current) {
         setError(message(e));
@@ -231,7 +291,7 @@ export function ResourceEditor({
     } finally {
       if (mounted.current && request === generation.current) setBusy(false);
     }
-  }, [adapter, resource]);
+  }, [adapter, resource, readApplication]);
   useLayoutEffect(() => {
     mounted.current = true;
     setSnapshot(null);
@@ -251,6 +311,7 @@ export function ResourceEditor({
   const save = async () => {
     if (
       !snapshot ||
+      latestRuntime.current.snapshot?.revision !== snapshot.revision ||
       !draft ||
       busy ||
       reloadRequired ||
@@ -415,12 +476,177 @@ export function ResourceEditor({
         : { ...current, value: next };
     });
   };
-  if (resource.resource === "runtime_settings")
-    return (
+  async function saveProviderFields(xai: XaiSettings) {
+    if (
+      !snapshot ||
+      snapshot.document.kind !== "runtime_settings" ||
+      busy ||
+      reloadRequired
+    )
+      throw new ProviderSaveUnchanged("Runtime settings unavailable");
+    const document = {
+      kind: "runtime_settings" as const,
+      value: { ...snapshot.document.value, xai },
+    };
+    const request = ++generation.current;
+    setBusy(true);
+    try {
+      const commit = await adapter.update({
+        resource,
+        expected_revision: snapshot.revision,
+        document,
+      });
+      if (
+        commit.status === "rejected" &&
+        sameResource(commit.resource, resource)
+      )
+        throw new ProviderSaveUnchanged("Provider settings were not changed");
+      if (
+        commit.status !== "committed" ||
+        !commit.revision ||
+        !sameResource(commit.resource, resource)
+      )
+        throw new Error("Provider settings save unconfirmed");
+      const savedRevision = commit.fields.some((field) =>
+        field.key.startsWith("xai."),
+      )
+        ? commit.revision
+        : null;
+      if (
+        !mounted.current ||
+        latestAdapter.current !== adapter ||
+        request !== generation.current
+      )
+        return savedRevision;
+      setSnapshot({
+        ...snapshot,
+        revision: commit.revision,
+        document,
+        defaults: false,
+      });
+      setDraft((current) =>
+        current?.kind === "runtime_settings"
+          ? { ...current, value: { ...current.value, xai } }
+          : current,
+      );
+      setResult(commit);
+      return savedRevision;
+    } finally {
+      if (request === generation.current && mounted.current) setBusy(false);
+    }
+  }
+  async function readProviderRuntime() {
+    const before = latestRuntime.current;
+    if (before.busy || before.snapshot?.document.kind !== "runtime_settings")
+      throw new Error("Runtime settings unavailable");
+    const request = generation.current;
+    const observed = await adapter.read(resource);
+    if (
+      !mounted.current ||
+      latestAdapter.current !== adapter ||
+      request !== generation.current ||
+      latestRuntime.current.snapshot?.revision !== before.snapshot.revision ||
+      !sameResource(observed.resource, resource) ||
+      observed.document.kind !== "runtime_settings"
+    )
+      throw new Error("Runtime settings unavailable");
+    if (observed.revision === before.snapshot.revision)
+      readApplication(observed.revision, request);
+    return adoptProviderRuntime(before.snapshot, observed);
+  }
+  function adoptProviderRuntime(
+    previous: SettingsRead,
+    observed: SettingsRead,
+  ) {
+    if (
+      previous.document.kind !== "runtime_settings" ||
+      observed.document.kind !== "runtime_settings"
+    )
+      throw new Error("Runtime settings unavailable");
+    if (previous.revision !== observed.revision) {
+      // A late application query and its Retry action belong to the superseded revision.
+      const request = ++generation.current;
+      setResult(null);
+      setApplicationUnavailable(false);
+      readApplication(observed.revision, request);
+    }
+    const local = latestDraft.current;
+    if (local?.kind !== "runtime_settings")
+      throw new Error("Runtime draft unavailable");
+    const base = previous.document.value;
+    const saved = observed.document.value;
+    let conflict = false;
+    const onConflict = () => {
+      conflict = true;
+    };
+    const merged = rebaseSetting(base, local.value, saved, onConflict);
+    const volumes = rebaseSetting(
+      volumeDraft(base.audio),
+      rawDraft.current.rawVolumes ?? volumeDraft(base.audio),
+      volumeDraft(saved.audio),
+      onConflict,
+    );
+    const buttons = rebaseSetting(
+      buttonDraft(base.ptt.bindings),
+      rawDraft.current.rawButtons,
+      buttonDraft(saved.ptt.bindings),
+      onConflict,
+    );
+    latestRuntime.current = { snapshot: observed, busy: false };
+    setSnapshot(observed);
+    setDraft({ kind: "runtime_settings", value: merged });
+    setRawVolumes(volumes);
+    setRawButtons(buttons);
+    if (conflict) {
+      setReloadRequired(true);
+      setError(
+        "Saved Runtime settings overlap your draft. Review and reload before saving.",
+      );
+      throw new Error("Runtime settings conflict");
+    }
+    return {
+      revision: observed.revision,
+      xai: observed.document.value.xai,
+    };
+  }
+  const providerPanel = ProviderControls &&
+    (providerVisible || providerVisited) && (
+      <div hidden={!providerVisible}>
+        {snapshot?.document.kind === "runtime_settings" && (
+          <ProviderControls
+            key={hasTemporaryActions(adapter) ? adapter.sessionId : "local"}
+            reloadRequired={reloadRequired}
+            readRuntime={readProviderRuntime}
+            xai={snapshot.document.value.xai}
+            saveXai={saveProviderFields}
+            onCredentialVisibility={setShowCredential}
+          />
+        )}
+        {(!snapshot || reloadRequired) && (
+          <div role="status">
+            Runtime preferences unavailable. Reloading replaces the shared
+            draft.
+            <button type="button" disabled={busy} onClick={() => void load()}>
+              Reload runtime settings
+            </button>
+          </div>
+        )}
+        <div hidden={!!snapshot && !reloadRequired && !showCredential}>
+          <LegacyCredential adapter={adapter} provider />
+        </div>
+      </div>
+    );
+  if (resource.resource === "runtime_settings") {
+    const runtimePanel = (
       <RuntimeSettingsView
         title={title}
         available={snapshot !== null}
         defaults={snapshot?.defaults ?? null}
+        baseline={
+          savedDocument?.kind === "runtime_settings"
+            ? savedDocument.value
+            : undefined
+        }
         draft={draft?.kind === "runtime_settings" ? draft.value : null}
         error={error}
         applicationUnavailable={applicationUnavailable}
@@ -524,6 +750,15 @@ export function ResourceEditor({
         }
       />
     );
+    return (
+      <>
+        {providerPanel}
+        {(!providerVisible || runtimeVisited) && (
+          <div hidden={providerVisible}>{runtimePanel}</div>
+        )}
+      </>
+    );
+  }
   const value = draft?.value as Json | undefined;
   return (
     <section
@@ -675,7 +910,13 @@ export function ResourceEditor({
   );
 }
 
-function LegacyCredential({ adapter }: { adapter: SettingsOperations }) {
+function LegacyCredential({
+  adapter,
+  provider = false,
+}: {
+  adapter: SettingsOperations;
+  provider?: boolean;
+}) {
   const [status, setStatus] = useState<CredentialStatus | null>(null);
   const [value, setValue] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -686,15 +927,17 @@ function LegacyCredential({ adapter }: { adapter: SettingsOperations }) {
     const current = ++generation.current;
     try {
       const next = await adapter.credentialStatus("xai.api-key");
+      if (!next.available || next.key !== "xai.api-key" || !next.revision)
+        throw new Error("Credential status unavailable");
       if (current === generation.current) {
         setStatus(next);
         setError(null);
         setValue("");
       }
-    } catch (e) {
+    } catch {
       if (current === generation.current) {
         setStatus(null);
-        setError(message(e));
+        setError("Credential status could not be read.");
       }
     }
   }, [adapter]);
@@ -739,17 +982,33 @@ function LegacyCredential({ adapter }: { adapter: SettingsOperations }) {
   return (
     <section
       className="panel"
-      aria-label="Legacy runtime credential"
+      aria-label={provider ? "Grok credentials" : "Legacy runtime credential"}
       id="settings-rio"
     >
-      <h3>Legacy runtime credential</h3>
-      <p>Rio native provider credentials remain managed by Rio.</p>
+      <h3>{provider ? "Grok API key" : "Legacy runtime credential"}</h3>
       <p>
-        {status?.configured ? "Configured" : "Not configured or unavailable"}
+        {provider
+          ? "Stored by this Integration."
+          : "Rio native provider credentials remain managed by Rio."}
+      </p>
+      <p>
+        {provider
+          ? status?.available
+            ? status.configured
+              ? "Stored"
+              : "Absent"
+            : error
+              ? "Read failed"
+              : "Loading…"
+          : status?.configured
+            ? "Configured"
+            : "Not configured or unavailable"}
       </p>
       {error && <p role="alert">{error}</p>}
       <input
-        aria-label="New legacy runtime credential"
+        aria-label={
+          provider ? "New Grok API key" : "New legacy runtime credential"
+        }
         autoComplete="off"
         type="password"
         disabled={!status || busy}
@@ -761,17 +1020,17 @@ function LegacyCredential({ adapter }: { adapter: SettingsOperations }) {
         disabled={!status || !value || busy}
         onClick={() => void change(false)}
       >
-        Replace credential
+        {provider ? "Save Grok API key" : "Replace credential"}
       </button>
       <button
         type="button"
-        disabled={!status || busy}
+        disabled={!status || busy || (provider && !status.configured)}
         onClick={() => void change(true)}
       >
-        Remove credential
+        {provider ? "Remove Grok API key" : "Remove credential"}
       </button>
       <button type="button" disabled={busy} onClick={() => void load()}>
-        Reload credential status
+        {provider ? "Retry credential status" : "Reload credential status"}
       </button>
       {result?.status === "committed" && (
         <p role="status">Credential saved; restart required.</p>
@@ -893,7 +1152,8 @@ function IntegrationAudioChoices({
 
 /** Both hosts render this implementation. Native effects are adapter capabilities. */
 export function SettingsModule({ adapter }: { adapter: HostOperations }) {
-  const section = useSettingsNavigation()?.section;
+  const navigation = useSettingsNavigation();
+  const section = navigation?.section;
   const root = useRef<HTMLDivElement>(null);
   function jump(target: string) {
     const block = root.current?.querySelector<HTMLElement>(
@@ -948,7 +1208,9 @@ export function SettingsModule({ adapter }: { adapter: HostOperations }) {
       })}
       {section ? (
         <div hidden={section !== "Runtime"}>
-          <LegacyCredential adapter={adapter} />
+          {!navigation?.ProviderControls && (
+            <LegacyCredential adapter={adapter} />
+          )}
         </div>
       ) : (
         <LegacyCredential adapter={adapter} />

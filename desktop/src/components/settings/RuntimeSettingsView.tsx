@@ -51,6 +51,7 @@ export interface RuntimeSettingsViewProps {
   available: boolean;
   defaults: boolean | null;
   draft: Settings | null;
+  baseline?: Settings;
   error: string | null;
   applicationUnavailable: boolean;
   result: ConfigurationCommit | null;
@@ -79,6 +80,7 @@ export function RuntimeSettingsView({
   available,
   defaults,
   draft,
+  baseline,
   error,
   applicationUnavailable,
   result,
@@ -102,7 +104,8 @@ export function RuntimeSettingsView({
   dirty,
   pendingLabels,
 }: RuntimeSettingsViewProps) {
-  const section = useSettingsNavigation()?.section;
+  const navigation = useSettingsNavigation();
+  const section = navigation?.section;
   const audio = !section || section === "Audio";
   const ptt = !section || section === "Push-to-talk";
   const runtime = !section || section === "Runtime";
@@ -245,10 +248,14 @@ export function RuntimeSettingsView({
           <details hidden={!runtime} className="settings-disclosure">
             <summary>Other runtime settings</summary>
             <FieldEditor
+              baseline={baseline as unknown as Json | undefined}
               value={
                 Object.fromEntries(
                   Object.entries(draft).filter(
-                    ([key]) => key !== "audio" && key !== "ptt",
+                    ([key]) =>
+                      key !== "audio" &&
+                      key !== "ptt" &&
+                      !(navigation?.ProviderControls && key === "xai"),
                   ),
                 ) as unknown as Json
               }
@@ -256,7 +263,12 @@ export function RuntimeSettingsView({
               disabled={busy || reloadRequired}
               onChange={(next) => {
                 const value = next as unknown as Settings;
-                onChange({ ...value, audio: draft.audio, ptt: draft.ptt });
+                onChange({
+                  ...draft,
+                  ...value,
+                  audio: draft.audio,
+                  ptt: draft.ptt,
+                });
               }}
             />
           </details>

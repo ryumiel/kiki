@@ -93,6 +93,10 @@ pub struct ProcessManager {
     application: Option<crate::application::HeadlessAdmission>,
     #[cfg(test)]
     before_spawn: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    #[cfg(test)]
+    on_stop_contention: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    #[cfg(test)]
+    after_stop_admission: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     #[cfg(all(unix, test))]
     before_exec: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     #[cfg(all(unix, test))]
@@ -186,6 +190,10 @@ impl ProcessManager {
             application: None,
             #[cfg(test)]
             before_spawn: Mutex::new(None),
+            #[cfg(test)]
+            on_stop_contention: Mutex::new(None),
+            #[cfg(test)]
+            after_stop_admission: Mutex::new(None),
             #[cfg(all(unix, test))]
             before_exec: Mutex::new(None),
             #[cfg(all(unix, test))]
@@ -281,6 +289,19 @@ impl ProcessManager {
         &self,
         owner: &ConfigurationOwner,
         next: RioPreferences,
+        restart_if_running: bool,
+    ) -> Result<RioPreferences, RuntimeError> {
+        self.apply_preferences_with(owner, next, restart_if_running, |preferences| {
+            self.replace_integration_rio_locked(preferences)
+        })
+    }
+
+    fn apply_preferences_with(
+        &self,
+        owner: &ConfigurationOwner,
+        next: RioPreferences,
+        restart_if_running: bool,
+        replace: impl FnOnce(&RioPreferences) -> Result<(), RuntimeError>,
     ) -> Result<RioPreferences, RuntimeError> {
         let _operation = self.lock_rio_operation()?;
         if self.is_retiring() || self.with_launch_admission(|| ()).is_none() {
@@ -288,18 +309,27 @@ impl ProcessManager {
         }
         let previous = RioPreferences::read(owner)?;
         let next = next.with_default_auth_path();
-        if next == previous {
-            return Ok(previous);
+        let changed = next != previous;
+        if changed {
+            next.save(owner)?;
         }
-        let running = Self::recover_cleanup_lock(&self.rio_process, "rio process").is_some();
-        next.save(owner)?;
-        if running
+        let restart = (changed
             && (next.provider != previous.provider
-                || next.provider == rio_voice::RioProvider::OpenAi)
-        {
-            self.replace_integration_rio_locked(&next)?;
+                || next.provider == rio_voice::RioProvider::OpenAi))
+            || (restart_if_running && next.provider == rio_voice::RioProvider::Grok);
+        if restart {
+            let live = {
+                let mut owned = Self::recover_cleanup_lock(&self.rio_process, "rio process");
+                match owned.as_mut() {
+                    Some(process) => !child_exited(&mut process.child)?,
+                    None => false,
+                }
+            };
+            if live {
+                replace(&next)?;
+            }
         }
-        Ok(next)
+        Ok(if changed { next } else { previous })
     }
 
     pub fn restart_integration_rio(&self, owner: &ConfigurationOwner) -> Result<(), RuntimeError> {
@@ -627,9 +657,19 @@ impl ProcessManager {
             match self.operation.try_lock() {
                 Ok(guard) => break guard,
                 Err(std::sync::TryLockError::Poisoned(error)) => break error.into_inner(),
-                Err(std::sync::TryLockError::WouldBlock) => wait_for_stop(deadline)?,
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    #[cfg(test)]
+                    if let Some(hook) = self.on_stop_contention.lock().unwrap().take() {
+                        hook();
+                    }
+                    wait_for_stop(deadline)?;
+                }
             }
         };
+        #[cfg(test)]
+        if let Some(hook) = self.after_stop_admission.lock().unwrap().take() {
+            hook();
+        }
         self.stop_owned_child(deadline)
     }
 
@@ -1087,6 +1127,160 @@ mod tests {
         let _operation = manager.operation.lock().unwrap();
         manager.set_cleanup_state(ProcessState::Starting);
         manager.spawn_owned_child(cmd, true, None)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn equivalent_openai_path_returns_persisted_spelling_without_write_or_restart() {
+        let manager = ProcessManager::new(PathBuf::from("."), NetworkConfig::default()).unwrap();
+        let owner = ConfigurationOwner::fixture();
+        let saved = RioPreferences {
+            provider: rio_voice::RioProvider::OpenAi,
+            openai_auth_path: Some(PathBuf::from(r"C:\fixture\auth.json")),
+        };
+        // Compact JSON differs from save() output even for the original spelling.
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        owner.replace_rio_preferences(&bytes).unwrap();
+        start_test_child(&manager).unwrap();
+        let alias = RioPreferences {
+            openai_auth_path: Some(PathBuf::from(r"C:\fixture\.\auth.json")),
+            ..saved
+        };
+        let result = manager
+            .apply_preferences_with(&owner, alias, false, |_| panic!("replaced unchanged child"))
+            .unwrap();
+        manager.stop_rio().unwrap();
+        assert_eq!(owner.read_rio_preferences().unwrap().unwrap(), bytes);
+        assert_eq!(serde_json::to_vec(&result).unwrap(), bytes);
+    }
+
+    #[test]
+    fn apply_skips_noop_exited_stopped_and_failed_save() {
+        let manager = ProcessManager::new(PathBuf::from("."), NetworkConfig::default()).unwrap();
+        let owner = ConfigurationOwner::fixture();
+        let prefs = RioPreferences::read(&owner).unwrap();
+        let no_replace = |_: &RioPreferences| -> Result<(), RuntimeError> {
+            panic!("unexpected replacement");
+        };
+        manager
+            .apply_preferences_with(&owner, prefs.clone(), true, no_replace)
+            .unwrap();
+        assert!(owner.read_rio_preferences().unwrap().is_none());
+        start_test_child(&manager).unwrap();
+        manager
+            .apply_preferences_with(&owner, prefs.clone(), false, no_replace)
+            .unwrap();
+        assert!(owner.read_rio_preferences().unwrap().is_none());
+        let invalid = RioPreferences {
+            openai_auth_path: Some(PathBuf::from("relative")),
+            ..prefs.clone()
+        };
+        assert!(manager
+            .apply_preferences_with(&owner, invalid, true, no_replace)
+            .is_err());
+        manager.stop_rio().unwrap();
+
+        #[cfg(windows)]
+        let cmd = rio_command("cmd", ["/C", "exit", "0"]);
+        #[cfg(unix)]
+        let cmd = rio_command("sh", ["-c", "exit 0"]);
+        start_test_command(&manager, cmd).unwrap();
+        let deadline = Instant::now() + STOP_WAIT;
+        while !child_exited(&mut manager.rio_process.lock().unwrap().as_mut().unwrap().child)
+            .unwrap()
+        {
+            wait_for_stop(deadline).unwrap();
+        }
+        manager
+            .apply_preferences_with(&owner, prefs, true, no_replace)
+            .unwrap();
+        manager.stop_rio().unwrap();
+    }
+
+    #[test]
+    fn apply_replaces_live_child_for_grok_only_change() {
+        let manager = ProcessManager::new(PathBuf::from("."), NetworkConfig::default()).unwrap();
+        let owner = ConfigurationOwner::fixture();
+        let grok = RioPreferences::read(&owner).unwrap();
+        start_test_child(&manager).unwrap();
+        let old_pid = manager.get_status()[0].pid.unwrap();
+        manager
+            .apply_preferences_with(&owner, grok, true, |_| {
+                manager.stop_owned_child(Instant::now() + STOP_WAIT)?;
+                manager.set_cleanup_state(ProcessState::Starting);
+                manager.spawn_owned_child(test_child_command(), true, None)
+            })
+            .unwrap();
+        assert_ne!(manager.get_status()[0].pid.unwrap(), old_pid);
+        assert!(owner.read_rio_preferences().unwrap().is_none());
+        manager.stop_rio().unwrap();
+    }
+
+    #[test]
+    fn apply_and_stop_serialize_the_restart_decision() {
+        use std::sync::mpsc::channel;
+        let manager = ProcessManager::new(PathBuf::from("."), NetworkConfig::default()).unwrap();
+        let owner = ConfigurationOwner::fixture();
+        let grok = RioPreferences::read(&owner).unwrap();
+        RioPreferences {
+            provider: rio_voice::RioProvider::OpenAi,
+            ..grok.clone()
+        }
+        .save(&owner)
+        .unwrap();
+        start_test_child(&manager).unwrap();
+
+        // Stop is issued while Apply holds the operation lock. A provider switch
+        // and a confirmed Grok change enter one replacement.
+        std::thread::scope(|scope| {
+            let (entered, ready) = channel();
+            let (stopping, requested) = channel();
+            let held = &manager;
+            scope.spawn(move || {
+                ready.recv_timeout(STOP_WAIT).unwrap();
+                *held.on_stop_contention.lock().unwrap() =
+                    Some(Box::new(move || stopping.send(()).unwrap()));
+                held.stop_rio().unwrap();
+            });
+            manager
+                .apply_preferences_with(&owner, grok.clone(), true, |_| {
+                    assert!(manager.operation.try_lock().is_err());
+                    entered.send(()).unwrap();
+                    requested.recv_timeout(STOP_WAIT).unwrap();
+                    manager.stop_owned_child(Instant::now() + STOP_WAIT)?;
+                    manager.set_cleanup_state(ProcessState::Starting);
+                    manager.spawn_owned_child(test_child_command(), true, None)
+                })
+                .unwrap();
+        });
+        assert_eq!(manager.get_status()[0].pid, None);
+
+        // Stop owns the lock first. Apply follows the existing busy admission
+        // policy. An explicit retry after Stop observes the absent child.
+        start_test_child(&manager).unwrap();
+        std::thread::scope(|scope| {
+            let (entered, admitted) = channel();
+            let (release, resume) = channel();
+            *manager.after_stop_admission.lock().unwrap() = Some(Box::new(move || {
+                entered.send(()).unwrap();
+                resume.recv_timeout(STOP_WAIT).unwrap();
+            }));
+            let stop = scope.spawn(|| manager.stop_rio());
+            admitted.recv_timeout(STOP_WAIT).unwrap();
+            let result = manager.apply_preferences_with(&owner, grok.clone(), true, |_| {
+                panic!("restarted during stop")
+            });
+            release.send(()).unwrap();
+            stop.join().unwrap().unwrap();
+            assert!(matches!(
+                result,
+                Err(RuntimeError::Process(ProcessError::RioAlreadyRunning))
+            ));
+        });
+        manager
+            .apply_preferences_with(&owner, grok, true, |_| panic!("restarted after stop"))
+            .unwrap();
+        assert_eq!(manager.get_status()[0].pid, None);
     }
 
     #[tokio::test]

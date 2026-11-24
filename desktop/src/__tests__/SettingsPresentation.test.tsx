@@ -9,10 +9,14 @@ import {
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { defaults as runtimeDefaults } from "../../preview/defaults";
 import App from "../App";
 import { SettingsView } from "../components/views/SettingsView";
 import type { SettingsAction } from "../contracts/SettingsAction";
 import type { SettingsPresentationVisibility } from "../contracts/SettingsPresentationVisibility";
+import { useConnectionStore } from "../stores/connectionStore";
+import { useSessionStore } from "../stores/sessionStore";
+import { useUiStore } from "../stores/uiStore";
 
 type VisibilityHandler = (event: {
   payload: SettingsPresentationVisibility;
@@ -29,6 +33,11 @@ vi.mock("@tauri-apps/api/core", () => ({
   Channel: class {
     onmessage = () => {};
   },
+}));
+vi.mock("@tauri-apps/api/path", async (original) => ({
+  ...(await original<typeof import("@tauri-apps/api/path")>()),
+  isAbsolute: (path: string) =>
+    native.invoke("plugin:path|is_absolute", { path }),
 }));
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => ({
@@ -290,6 +299,220 @@ it("reopens the mounted modal on native show and keeps selection available after
     viewGeneration: second.viewGeneration,
   });
   expect(callArgs("open_settings_session")).toHaveLength(2);
+});
+
+it.each([
+  ["Dashboard", "Grok save"],
+  ["window hide", "Grok save"],
+  ["Dashboard", "Rio Apply"],
+  ["window hide", "Rio Apply"],
+])("recovers after %s retires Settings during %s", async (destination, step) => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+  const priorUi = useUiStore.getState();
+  const priorConnection = useConnectionStore.getState().initialize;
+  const priorSession = useSessionStore.getState().initialize;
+  useUiStore.setState({
+    activeTab: "settings",
+    loading: false,
+    initialize: async () => {},
+  });
+  useConnectionStore.setState({ initialize: async () => () => {} });
+  useSessionStore.setState({ initialize: async () => () => {} });
+  let release!: () => void;
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  let runtime = structuredClone(runtimeDefaults);
+  let revision = 1;
+  let writes = 0;
+  replies(async (generation) => ({
+    session_id: "integration-" + generation,
+    temporary: "unsupported",
+  }));
+  const fallback = native.invoke.getMockImplementation()!;
+  native.invoke.mockImplementation(
+    async (command: string, args: { action?: SettingsAction }) => {
+      if (command === "get_bootstrap")
+        return {
+          current_mode: "local_runtime",
+          config_path: "/fixture/settings.json",
+          pending_restart_mode: null,
+          restart_required: false,
+          error: null,
+        };
+      if (command === "get_rio_preferences")
+        return { provider: "grok", openai_auth_path: "C:/fixture/auth.json" };
+      if (command === "get_process_status")
+        return [{ name: "Rio", state: "Running", pid: 1, uptime_seconds: 1 }];
+      if (command === "plugin:path|is_absolute") {
+        expect(args).toEqual({ path: "auth.json" });
+        return false;
+      }
+      if (command === "apply_rio_preferences") {
+        await gate;
+        return { provider: "grok", openai_auth_path: "C:/fixture/auth.json" };
+      }
+      if (command === "settings_action") {
+        const action = args.action;
+        if (
+          action?.action === "read" &&
+          action.resource.resource === "runtime_settings"
+        )
+          return {
+            result: "read",
+            value: {
+              resource: action.resource,
+              revision: String(revision),
+              defaults: false,
+              document: {
+                kind: "runtime_settings",
+                value: structuredClone(runtime),
+              },
+            },
+          };
+        if (action?.action === "application_state")
+          return { result: "application_state", value: [] };
+        if (
+          action?.action === "update" &&
+          action.update.document.kind === "runtime_settings"
+        ) {
+          runtime = structuredClone(action.update.document.value);
+          writes++;
+          revision++;
+          if (step === "Grok save") {
+            await gate;
+            throw new Error("fixture lost reply");
+          }
+          return {
+            result: "commit",
+            value: {
+              resource: action.update.resource,
+              status: "committed",
+              revision: String(revision),
+              application: "restart_required",
+              error: null,
+              fields: [
+                {
+                  key: "xai.voice",
+                  application: "restart_required",
+                  applied_revision: null,
+                },
+              ],
+            },
+          };
+        }
+      }
+      return fallback(command, args);
+    },
+  );
+  try {
+    render(<App />);
+    const tab = await screen.findByRole("button", { name: "AI provider" });
+    fireEvent.click(tab);
+    const provider = await screen.findByLabelText("AI provider");
+    fireEvent.change(provider, { target: { value: "openai" } });
+    fireEvent.change(screen.getByLabelText("OpenAI auth file path"), {
+      target: { value: "C:/fixture/inactive.json" },
+    });
+    fireEvent.change(provider, { target: { value: "grok" } });
+    fireEvent.change(await screen.findByLabelText("Grok voice"), {
+      target: { value: "Ara" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /Apply (provider settings|and restart Rio)/,
+      }),
+    );
+    await waitFor(() => expect(writes).toBe(1));
+    if (step === "Rio Apply")
+      await waitFor(() =>
+        expect(callArgs("apply_rio_preferences")).toHaveLength(1),
+      );
+    if (destination === "Dashboard") {
+      fireEvent.click(screen.getByRole("button", { name: "Dashboard" }));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Configure AI provider" }),
+      );
+    } else {
+      changeVisibility(false, 1);
+      await waitFor(() =>
+        expect(screen.queryByLabelText("Grok voice")).toBeNull(),
+      );
+      changeVisibility(true, 2);
+    }
+    expect(
+      await screen.findByText("Applying provider settings…"),
+    ).toBeVisible();
+    if (destination === "Dashboard")
+      expect(await screen.findByLabelText("AI provider")).toBeDisabled();
+    await act(async () => release());
+    if (step === "Grok save") {
+      await screen.findByText(/Saved settings match the requested values/);
+      expect(
+        await screen.findByRole("button", { name: "Restart Rio" }),
+      ).toBeEnabled();
+    } else {
+      await waitFor(() =>
+        expect(screen.getByLabelText("AI provider")).toBeEnabled(),
+      );
+      expect(screen.queryByText(/activation was not confirmed/)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Restart Rio" })).toBeNull();
+    }
+    if (destination === "Dashboard")
+      expect(screen.getByLabelText("AI provider")).toHaveFocus();
+    expect(screen.getByLabelText("Grok voice")).toHaveValue("Ara");
+    if (destination === "Dashboard" && step === "Grok save") {
+      fireEvent.change(screen.getByLabelText("AI provider"), {
+        target: { value: "openai" },
+      });
+      fireEvent.change(screen.getByLabelText("OpenAI auth file path"), {
+        target: { value: "auth.json" },
+      });
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: /Apply (provider settings|and restart Rio)/,
+        }),
+      );
+      expect(
+        await screen.findByText(
+          /Enter an absolute path to the OpenAI auth file/,
+        ),
+      ).toBeVisible();
+      expect(screen.getByRole("button", { name: "Restart Rio" })).toBeEnabled();
+      expect(callArgs("apply_rio_preferences")).toHaveLength(0);
+      expect(callArgs("restart_rio")).toHaveLength(0);
+      expect(screen.getByLabelText("OpenAI auth file path")).toHaveValue(
+        "auth.json",
+      );
+    }
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: step === "Grok save" ? "Open Rio service controls" : "Dashboard",
+      }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Configure AI provider" }),
+    );
+    fireEvent.change(await screen.findByLabelText("AI provider"), {
+      target: { value: "openai" },
+    });
+    expect(screen.getByLabelText("OpenAI auth file path")).toHaveValue(
+      destination === "Dashboard" && step === "Grok save"
+        ? "auth.json"
+        : "C:/fixture/inactive.json",
+    );
+    expect(writes).toBe(1);
+    expect(callArgs("apply_rio_preferences")).toHaveLength(
+      step === "Rio Apply" ? 1 : 0,
+    );
+    expect(callArgs("retire_settings_view")).toHaveLength(2);
+  } finally {
+    release();
+    cleanup();
+    useUiStore.setState(priorUi);
+    useConnectionStore.setState({ initialize: priorConnection });
+    useSessionStore.setState({ initialize: priorSession });
+  }
 });
 
 it("retains the mounted Integration tab and opens a fresh view after native show", async () => {

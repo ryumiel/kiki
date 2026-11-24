@@ -155,6 +155,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
           {settingsSections
             .filter(
+              (item) => item !== "AI provider" || settings.ProviderControls,
+            )
+            .filter(
               (item) =>
                 settingsExpanded ||
                 (activeTab === "settings" && item === settings.section),

@@ -195,6 +195,7 @@ pub fn get_rio_preferences(
 pub async fn apply_rio_preferences(
     state: RuntimeState,
     preferences: RioPreferences,
+    restart_if_running: Option<bool>,
 ) -> Result<RioPreferences, DesktopCommandError> {
     if !cfg!(windows) {
         return Err(DesktopCommandError::state(
@@ -203,9 +204,11 @@ pub async fn apply_rio_preferences(
         ));
     }
     run_rio_operation(move || {
-        state
-            .process_manager
-            .apply_rio_preferences(&state.configuration_owner, preferences)
+        state.process_manager.apply_rio_preferences(
+            &state.configuration_owner,
+            preferences,
+            restart_if_running.unwrap_or(false),
+        )
     })
     .await
 }

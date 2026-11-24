@@ -19,6 +19,7 @@ import { Sidebar } from "./components/layout/Sidebar";
 import { StateViewerModal } from "./components/StateViewerModal";
 import { FrontendSettingsHost } from "./components/settings/SettingsModule";
 import {
+  createProviderApplyStore,
   SettingsNavigation,
   type SettingsSection,
 } from "./components/settings/SettingsNavigation";
@@ -28,6 +29,10 @@ import { DashboardView } from "./components/views/DashboardView";
 import { LaunchReadinessView } from "./components/views/LaunchReadinessView";
 import { Phrasebook } from "./components/views/Phrasebook";
 import { RadioPanelView } from "./components/views/RadioPanelView";
+import {
+  RioProviderControls,
+  useRioProcessFeed,
+} from "./components/views/RioProviderControls";
 import { SessionTimelineView } from "./components/views/SessionTimelineView";
 import { SettingsView } from "./components/views/SettingsView";
 import { SystemHealthView } from "./components/views/SystemHealthView";
@@ -69,6 +74,7 @@ function RuntimeApp({
   surfaceVisible: boolean;
   onBootstrap: (next: BootstrapSnapshot) => void;
 }) {
+  useRioProcessFeed();
   const { initialize: initConnection, coreConnected } = useConnectionStore();
   const rosterSource = useConnectivityStore(
     (s) => s.connectivity?.vaicom_state,
@@ -441,6 +447,9 @@ function App({
 }: {
   integrationSettingsLayout?: "sections" | "shortcuts";
 } = {}) {
+  const [providerApply] = useState(() =>
+    createProviderApplyStore(() => processApi.getProcessStatus()),
+  );
   const [section, select] = useState<SettingsSection>("Audio");
   const [frontendView, setFrontendView] = useState<FrontendView | null>();
   const [bootstrap, setBootstrap] = useState<BootstrapSnapshot | null>(null);
@@ -520,7 +529,7 @@ function App({
           reason: appleClient
             ? "Native conversation requires Rio client mode."
             : windowsClient
-              ? "For DCS voice on Windows, open Kiki Integration. Integration handles capture, push-to-talk and playback. Rio runs the voice provider selected in Integration under Dashboard → Rio → Voice provider."
+              ? "For DCS voice on Windows, open Kiki Integration. Integration handles capture, push-to-talk and playback. Rio runs the voice provider selected in Integration under Settings → AI provider."
               : "Native conversation is unavailable on this platform.",
         };
   let observation: ReactNode;
@@ -561,7 +570,14 @@ function App({
               <SettingsNavigation.Provider
                 value={
                   integrationSettingsLayout === "sections"
-                    ? { section, select }
+                    ? {
+                        providerApply,
+                        section,
+                        select,
+                        ProviderControls: windowsClient
+                          ? RioProviderControls
+                          : undefined,
+                      }
                     : null
                 }
               >

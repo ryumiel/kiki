@@ -1,5 +1,5 @@
 import type React from "react";
-import { create } from "zustand";
+import { create, useStore } from "zustand";
 import { normalizeCommandError } from "../../core/invoke";
 import * as processApi from "../../core/processApi";
 import { getNextMsgId } from "../../lib/transcript-dedup";
@@ -8,9 +8,14 @@ import { useConnectivityStore } from "../../stores/connectivityStore";
 import { useFlightStore } from "../../stores/flightStore";
 import { useSessionStore } from "../../stores/sessionStore";
 import { useWorldStore } from "../../stores/worldStore";
-import { RioProviderControls } from "./RioProviderControls";
+import { useSettingsNavigation } from "../settings/SettingsNavigation";
+import {
+  RioProviderStatus,
+  runRioServiceAction,
+  useRioController,
+} from "./RioProviderControls";
 
-type RioOperation = "start" | "stop";
+type RioOperation = "start" | "stop" | "restart";
 type RioRequest = { operation: RioOperation } & (
   | { status: "pending" | "accepted" }
   | { status: "failed"; reason: string }
@@ -21,17 +26,20 @@ const useRioRequest = create<{ request: RioRequest | null }>(() => ({
   request: null,
 }));
 
-async function requestRio(operation: RioOperation) {
+async function requestRio(
+  operation: RioOperation,
+  controller: ReturnType<typeof useRioController>,
+) {
   if (useRioRequest.getState().request?.status === "pending") return;
 
   const request: RioRequest = { operation, status: "pending" };
+  controller.getState().invalidateRead();
   useRioRequest.setState({ request });
 
   let result: RioRequest;
   try {
-    const run =
-      operation === "start" ? processApi.startRio : processApi.stopRio;
-    await run();
+    if (operation === "stop") await processApi.stopRio();
+    else await runRioServiceAction(controller, operation);
     result = { operation, status: "accepted" };
   } catch (error) {
     const reason = normalizeCommandError(error).message || "Unknown error";
@@ -45,6 +53,7 @@ async function requestRio(operation: RioOperation) {
     });
   }
 
+  void controller.getState().refresh();
   useRioRequest.setState((current) =>
     current.request === request ? { request: result } : current,
   );
@@ -56,8 +65,10 @@ export const DashboardView: React.FC = () => {
   const connectivity = useConnectivityStore((s) => s.connectivity);
   const processStatus = useConnectivityStore((s) => s.processStatus);
   const flightContext = useFlightStore((s) => s.flightContext);
+  const navigation = useSettingsNavigation();
   const rioRequest = useRioRequest((s) => s.request);
-  const rioProcess = processStatus.find((process) => process.name === "Rio");
+  const controller = useRioController();
+  const rioProcess = useStore(controller, (s) => s.displayed);
   const rioServiceState = rioProcess?.state ?? "Unknown";
   const rioRequestPending = rioRequest?.status === "pending";
 
@@ -245,7 +256,7 @@ export const DashboardView: React.FC = () => {
                   Core connection · {rioStatusLabel}
                 </span>
               </div>
-              <RioProviderControls status={rioProcess} />
+              <RioProviderStatus configure />
             </div>
             <div className="process-details">
               <div className="process-controls">
@@ -253,7 +264,7 @@ export const DashboardView: React.FC = () => {
                   type="button"
                   className="control-btn start"
                   disabled={rioRequestPending}
-                  onClick={() => void requestRio("start")}
+                  onClick={() => void requestRio("start", controller)}
                 >
                   Start
                 </button>
@@ -261,10 +272,22 @@ export const DashboardView: React.FC = () => {
                   type="button"
                   className="control-btn stop"
                   disabled={rioRequestPending}
-                  onClick={() => void requestRio("stop")}
+                  onClick={() => void requestRio("stop", controller)}
                 >
                   Stop
                 </button>
+                {navigation?.ProviderControls && (
+                  <button
+                    type="button"
+                    className="control-btn"
+                    disabled={
+                      rioRequestPending || rioServiceState !== "Running"
+                    }
+                    onClick={() => void requestRio("restart", controller)}
+                  >
+                    Restart Rio
+                  </button>
+                )}
               </div>
               <div role="status">
                 {rioRequest?.status === "pending" &&

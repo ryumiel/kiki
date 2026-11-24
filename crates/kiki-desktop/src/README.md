@@ -275,7 +275,7 @@ requires operator coordination.
 - `restart_rio()` — Restart Rio
 - `get_process_status()` → `Vec<ProcessStatus>`
 - `get_rio_preferences()` reads the Windows Integration profile's Rio provider and OpenAI auth file path.
-- `apply_rio_preferences(preferences)` saves the selection and returns the resulting preferences. A provider change or a path change while OpenAI is active restarts only Rio. The process status includes readiness for the supervised launch.
+- `apply_rio_preferences(preferences, restart_if_running?)` saves the selection and returns the resulting preferences. A provider change or a path change while OpenAI is active restarts only Rio. After a confirmed Grok settings change the optional flag requests the same single restart for a live Grok child. It defaults to false. The process status includes readiness for the supervised launch.
 - `detect_dcs_paths()` → `DcsPathsResult` (registry scan)
 
 ### VR & Preview (Windows)
