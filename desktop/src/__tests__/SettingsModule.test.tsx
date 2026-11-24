@@ -2768,15 +2768,17 @@ describe("Integration AI provider settings", () => {
   });
 
   it.each([
-    "original override",
-    "intervening override",
-    "confirmed default",
-  ])("rereads a lost OpenAI reset with %s", async (outcome) => {
+    ["original override", false],
+    ["intervening override", false],
+    ["confirmed default", false],
+    ["original override", true],
+    ["intervening override", true],
+  ] as const)("rereads a lost OpenAI reset with %s (pending recovery: %s)", async (outcome, pendingRecovery) => {
     const f = host("openai");
     const initial = "D:\\fixture\\original.json";
     const rioDefault = "R:\\rio-account\\.codex\\auth.json";
     const laterOverride = "C:\\desktop-account\\.codex\\auth.json";
-    let storedPath = initial;
+    let storedPath = pendingRecovery ? "D:/fixture/previous.json" : initial;
     vi.mocked(processApi.getRioPreferences).mockImplementation(async () => ({
       provider: "openai",
       openai_auth_path: storedPath,
@@ -2803,7 +2805,7 @@ describe("Integration AI provider settings", () => {
       ],
     });
     render(f.section("AI provider"));
-    const path = await screen.findByLabelText("OpenAI auth file path");
+    await screen.findByLabelText("OpenAI auth file path");
     const select = screen.getByLabelText("AI provider");
     fireEvent.change(select, { target: { value: "grok" } });
     fireEvent.change(screen.getByLabelText("Grok voice"), {
@@ -2818,7 +2820,19 @@ describe("Integration AI provider settings", () => {
       fireEvent.click(
         screen.getByRole("button", { name: "Apply provider settings" }),
       );
-    expect(path).toHaveValue(initial);
+    if (pendingRecovery) {
+      f.apply.mockImplementationOnce(async (prefs) => {
+        storedPath = prefs.openai_auth_path!;
+        throw new Error("fixture lost reply after persisting custom path");
+      });
+      editPath(initial);
+      apply();
+      expect(
+        await screen.findByRole("button", { name: "Restart Rio" }),
+      ).toBeEnabled();
+      expect(storedPath).toBe(initial);
+    }
+    expect(screen.getByLabelText("OpenAI auth file path")).toHaveValue(initial);
     if (outcome === "confirmed default") {
       editPath("");
       apply();
@@ -2839,7 +2853,8 @@ describe("Integration AI provider settings", () => {
     f.apply.mockClear();
     f.apply.mockImplementationOnce(async () => {
       if (outcome === "confirmed default") storedPath = rioDefault;
-      if (outcome === "intervening override") storedPath = laterOverride;
+      if (outcome === "intervening override" && !pendingRecovery)
+        storedPath = laterOverride;
       vi.mocked(processApi.getRioPreferences).mockRejectedValueOnce(
         new Error("fixture read failed"),
       );
@@ -2865,6 +2880,8 @@ describe("Integration AI provider settings", () => {
       expect(screen.getByRole("alert")).toHaveTextContent(storedPath);
       expect(screen.getByLabelText("OpenAI auth file path")).toHaveValue("");
       expect(screen.queryByRole("button", { name: "Restart Rio" })).toBeNull();
+      if (outcome === "intervening override" && pendingRecovery)
+        storedPath = laterOverride;
       fireEvent.click(screen.getByRole("button", { name: "Check again" }));
       fireEvent.click(
         await screen.findByRole("button", { name: "Use saved path" }),
@@ -2872,11 +2889,16 @@ describe("Integration AI provider settings", () => {
       expect(screen.getByLabelText("OpenAI auth file path")).toHaveValue(
         storedPath,
       );
+      const action = screen.queryByRole("button", { name: "Restart Rio" });
+      if (pendingRecovery && outcome === "original override")
+        expect(action).toBeEnabled();
+      else expect(action).toBeNull();
     }
     expect(
       screen.queryByRole("button", { name: "Use latest saved preferences" }),
     ).toBeNull();
     expect(f.apply).toHaveBeenCalledTimes(1);
+    expect(f.adapter.update).not.toHaveBeenCalled();
     expect(restart).not.toHaveBeenCalled();
     expect(start).not.toHaveBeenCalled();
     fireEvent.change(select, { target: { value: "grok" } });

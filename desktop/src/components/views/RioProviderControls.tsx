@@ -322,6 +322,13 @@ export function RioProviderControls({
         (reset &&
           prefs.openai_auth_path ===
             controller.getState().acknowledgedDefaultPath);
+      const baseline = attempt.baseline;
+      const previous = baseline?.recovery;
+      const previousStillApplies =
+        previous &&
+        samePreferences(prefs, previous.preferences) &&
+        (!previous.grok || sameEffectiveGrok(runtime.xai, previous.grok));
+      const matchingRecovery = previousStillApplies ? previous : null;
       if (attempt.settled) {
         const { outcome, recovery } = attempt.settled;
         setError(
@@ -337,23 +344,21 @@ export function RioProviderControls({
       } else if (reset && !matchesPath) {
         setError("");
         controller.setState({
-          operation: { ...attempt, phase: "reset-unconfirmed" },
+          operation: {
+            ...attempt,
+            phase: "reset-unconfirmed",
+            baseline: baseline && { ...baseline, recovery: matchingRecovery },
+          },
         });
       } else {
         if (reset && !controller.getState().pathEdit?.value.trim())
           controller.setState({ pathEdit: undefined });
         const savedForService = matchesProvider && matchesPath && matchesGrok;
-        const baseline = attempt.baseline;
         const sameEffective =
           baseline &&
           samePreferences(prefs, baseline.preferences) &&
           sameEffectiveGrok(runtime.xai, baseline.grok);
-        const previous = baseline?.recovery;
-        const previousStillApplies =
-          previous &&
-          samePreferences(prefs, previous.preferences) &&
-          (!previous.grok || sameEffectiveGrok(runtime.xai, previous.grok));
-        let recovery = previousStillApplies ? previous : null;
+        let recovery = matchingRecovery;
         if (savedForService) {
           if (!sameEffective || recovery) {
             recovery = {
@@ -550,8 +555,12 @@ export function RioProviderControls({
             <button
               type="button"
               onClick={() => {
+                if (controller.getState().operation !== operation) return;
+                const recovery = operation.baseline?.recovery;
                 controller.setState((s) => ({
-                  operation: null,
+                  operation: recovery
+                    ? { ...recovery, phase: "recovered" }
+                    : null,
                   ...(!s.pathEdit?.value.trim() && { pathEdit: undefined }),
                 }));
                 setError("");
