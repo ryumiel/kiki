@@ -60,6 +60,8 @@ pub struct CommsChangedPayload {
     pub radios: Vec<serde_json::Value>,
     #[ts(type = "{ [key: string]: RecipientInfo[] | undefined }")]
     pub recipients: serde_json::Value,
+    #[ts(optional)]
+    pub roster_observed: Option<bool>,
 }
 
 impl From<&CommsResponseData> for CommsChangedPayload {
@@ -69,6 +71,7 @@ impl From<&CommsResponseData> for CommsChangedPayload {
             player: data.player.clone(),
             radios: data.radios.clone(),
             recipients: data.recipients.clone(),
+            roster_observed: Some(data.roster_observed),
         }
     }
 }
@@ -148,6 +151,7 @@ mod tests {
             player: json!({ "callsign": "Sniper 1-1" }),
             radios: vec![json!({ "name": "UHF", "frequency_mhz": 251.0 })],
             recipients: json!({ "ATC": [{ "id_": 1001, "callsign": "Batumi" }] }),
+            roster_observed: true,
         };
         let payload = CommsChangedPayload::from(&data);
         let value = serde_json::to_value(&payload).unwrap();
@@ -155,6 +159,7 @@ mod tests {
         assert_eq!(value["player"]["callsign"], "Sniper 1-1");
         assert_eq!(value["radios"][0]["frequency_mhz"], 251.0);
         assert_eq!(value["recipients"]["ATC"][0]["callsign"], "Batumi");
+        assert_eq!(value["roster_observed"], true);
     }
 
     #[test]

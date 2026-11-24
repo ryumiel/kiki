@@ -54,6 +54,7 @@ pub struct CommsState {
     pub player: PlayerInfo,
     pub radios: Vec<CommsRadio>,
     pub recipients: HashMap<String, HashMap<u64, CommsRecipient>>,
+    pub roster_observed: bool,
     pub presets: Option<Vec<ChannelPreset>>,
     #[serde(skip_serializing)]
     pub last_event: Option<TransmissionEvent>,
@@ -339,6 +340,7 @@ impl WorldModel {
             player: snapshot.player.clone(),
             radios: snapshot.radios.clone(),
             recipients: snapshot.recipients.clone(),
+            roster_observed: snapshot.roster_observed,
             presets: snapshot.presets.clone(),
             last_event: self.comms.as_ref().and_then(|c| c.last_event.clone()),
             transcripts: self
@@ -437,6 +439,7 @@ impl WorldModel {
             comms.player = Default::default();
             comms.radios.clear();
             comms.recipients.clear();
+            comms.roster_observed = false;
             comms.presets = None;
             // Mission text can depend on slot/coalition authorization.
             comms.mission.briefing = None;
@@ -448,6 +451,19 @@ impl WorldModel {
             source.last_seen_at = None;
         }
         self.bump_revision();
+    }
+
+    /// Withdraw roster observation on a legacy source or mission reset.
+    pub fn reset_roster_observation(&mut self) -> bool {
+        if self.producer_context_enabled {
+            return false;
+        }
+        let Some(comms) = self.comms.as_mut().filter(|comms| comms.roster_observed) else {
+            return false;
+        };
+        comms.roster_observed = false;
+        self.bump_revision();
+        true
     }
 
     /// Call after each capture, including unassociated legacy captures.
@@ -796,6 +812,48 @@ mod tests {
             .is_none());
     }
 
+    #[test]
+    fn roster_observation_follows_snapshot_and_reset() {
+        let mut model = WorldModel::default();
+        let mut snapshot = VaicomSnapshot::default();
+        model.update_from_vaicom(&snapshot);
+        assert!(!model.comms.as_ref().unwrap().roster_observed);
+        snapshot.roster_observed = true;
+        model.update_from_vaicom(&snapshot);
+        assert!(crate::comms_response_data(model.comms.as_ref().unwrap()).roster_observed);
+        snapshot.roster_observed = false;
+        model.update_from_vaicom(&snapshot);
+        assert!(!model.comms.as_ref().unwrap().roster_observed);
+        snapshot.roster_observed = true;
+        model.update_from_vaicom(&snapshot);
+        model.withdraw_context(false);
+        assert!(!model.comms.as_ref().unwrap().roster_observed);
+        model.update_from_vaicom(&snapshot);
+        assert!(model.reset_roster_observation());
+        assert!(!model.reset_roster_observation());
+        assert!(!model.comms.as_ref().unwrap().roster_observed);
+        model.update_from_vaicom(&snapshot);
+        model.withdraw_context(true);
+        assert!(model.comms.is_none());
+    }
+
+    #[test]
+    fn legacy_roster_reset_preserves_associated_observation() {
+        let mut model = WorldModel {
+            producer_context_enabled: true,
+            ..Default::default()
+        };
+        let snapshot = VaicomSnapshot {
+            roster_observed: true,
+            ..Default::default()
+        };
+        model.update_from_associated_vaicom(&snapshot);
+        let revision = model.revision;
+        assert!(!model.reset_roster_observation());
+        assert!(model.comms.as_ref().unwrap().roster_observed);
+        assert_eq!(model.revision, revision);
+    }
+
     fn sample_snapshot() -> VaicomSnapshot {
         let mut recipients = HashMap::new();
         recipients.insert(
@@ -837,6 +895,7 @@ mod tests {
                 device_id: None,
             }],
             recipients,
+            roster_observed: true,
             presets: None,
             aircraft_id: None,
         }

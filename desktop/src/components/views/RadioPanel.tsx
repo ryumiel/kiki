@@ -2,7 +2,25 @@ import type { CommsChangedPayload } from "../../contracts/CommsChangedPayload";
 
 export function RadioPanel({ comms }: { comms: CommsChangedPayload | null }) {
   const radios = comms?.radios ?? [];
-  const recipients = comms?.recipients ?? {};
+  const recipients = comms?.recipients;
+  const hasContacts = Object.values(recipients ?? {}).some(
+    (contacts) => (contacts?.length ?? 0) > 0,
+  );
+  const hasMission = Object.values(comms?.mission ?? {}).some(
+    (value) => value != null,
+  );
+
+  let rosterMessage: string | undefined;
+  if (!hasMission && !hasContacts) {
+    rosterMessage = "Comms or mission data unavailable";
+  } else if (
+    comms?.roster_observed === false ||
+    (!comms?.roster_observed && !hasContacts)
+  ) {
+    rosterMessage = "Roster not yet observed";
+  } else if (!hasContacts) {
+    rosterMessage = "No contacts in the received roster";
+  }
 
   const missionLabel = comms?.mission?.title ?? comms?.mission?.theatre ?? "—";
   const playerLabel = comms?.player?.callsign ?? comms?.player?.username ?? "—";
@@ -92,11 +110,11 @@ export function RadioPanel({ comms }: { comms: CommsChangedPayload | null }) {
       {/* Contact Roster */}
       <div className="panel">
         <h2>Contact Roster</h2>
-        {Object.keys(recipients).length === 0 ? (
-          <p className="radio-panel-empty">No contacts available</p>
+        {rosterMessage ? (
+          <p className="radio-panel-empty">{rosterMessage}</p>
         ) : (
           <div className="radio-panel-roster">
-            {Object.entries(recipients).map(([category, contacts]) => (
+            {Object.entries(recipients ?? {}).map(([category, contacts]) => (
               <div key={category} className="radio-panel-roster-group">
                 <h3 className="radio-panel-roster-category">{category}</h3>
                 <div className="radio-panel-roster-list">

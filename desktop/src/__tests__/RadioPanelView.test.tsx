@@ -25,6 +25,7 @@ function makeComms(): CommsChangedPayload {
         guard: true,
       },
     ],
+    roster_observed: true,
     recipients: {
       AWACS: [
         {
@@ -50,7 +51,53 @@ describe("RadioPanelView", () => {
     expect(screen.getAllByText("Mission")).toHaveLength(2);
     expect(screen.getByText("Player")).toBeDefined();
     expect(screen.getByText("No radio data available")).toBeDefined();
-    expect(screen.getByText("No contacts available")).toBeDefined();
+    expect(screen.getByText("Comms or mission data unavailable")).toBeDefined();
+  });
+
+  it("distinguishes a received empty roster, including empty categories", () => {
+    useFlightStore.setState({
+      comms: { ...makeComms(), recipients: { AWACS: [] } },
+    });
+    render(<RadioPanelView />);
+    expect(
+      screen.getByText("No contacts in the received roster"),
+    ).toBeDefined();
+    expect(screen.getByText("ARC-159")).toBeDefined();
+  });
+
+  it("retains received contacts when mission metadata is missing", () => {
+    const comms = {
+      ...makeComms(),
+      mission: {},
+    };
+    useFlightStore.setState({ comms });
+    render(<RadioPanelView />);
+    expect(screen.getByText("Darkstar")).toBeDefined();
+  });
+
+  it("reports unavailable mission data instead of an empty roster", () => {
+    const comms = {
+      ...makeComms(),
+      mission: {},
+      roster_observed: true,
+      recipients: {},
+    };
+    useFlightStore.setState({ comms });
+    render(<RadioPanelView />);
+    expect(screen.getByText("Comms or mission data unavailable")).toBeDefined();
+  });
+
+  it("treats older empty payloads and reset state as unavailable", () => {
+    const { roster_observed: _observed, ...oldComms } = makeComms();
+    useFlightStore.setState({ comms: { ...oldComms, recipients: {} } });
+    const view = render(<RadioPanelView />);
+    expect(screen.getByText("Roster not yet observed")).toBeDefined();
+    useFlightStore.setState({
+      comms: { ...makeComms(), roster_observed: false },
+    });
+    view.rerender(<RadioPanelView />);
+    expect(screen.queryByText("Darkstar")).toBeNull();
+    expect(screen.getByText("Roster not yet observed")).toBeDefined();
   });
 
   it("renders populated radio and contact state from flightStore comms", () => {

@@ -9,6 +9,7 @@
     "kind": "comms",
     "comms": {
       "mission": { "theatre": "Caucasus" },
+      "roster_observed": true,
       "player": { "callsign": "Sniper 1-1" },
       "radios": [
         { "name": "UHF", "frequency_mhz": 251.0, "modulation": "AM" }

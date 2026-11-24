@@ -5,6 +5,7 @@ use futures_util::FutureExt;
 use kiki_api::world_model::ActiveTx;
 use kiki_core::context_v2::LuaSnapshot;
 use kiki_dcs::vaicom::protocol::VaicomCommand;
+use kiki_dcs::vaicom::VaicomState;
 use std::panic::AssertUnwindSafe;
 use tokio::net::UdpSocket;
 use tokio::time::{sleep, timeout, timeout_at, Instant as TokioInstant};
@@ -342,7 +343,6 @@ impl CommandHarness {
         }
         let (state_tx, state_rx) = mpsc::channel(32);
         let (_event_tx, event_rx) = mpsc::channel(32);
-        let (lifecycle_tx, lifecycle_rx) = mpsc::channel(32);
         let (radio_tx, _radio_rx) = mpsc::channel(32);
         let (shutdown, shutdown_rx) = broadcast::channel(1);
         let client = Arc::new(
@@ -361,8 +361,6 @@ impl CommandHarness {
             command_rx,
             state_rx,
             event_rx,
-            lifecycle_rx,
-            lifecycle_tx,
             world_model: world.clone(),
             stream_broadcaster: stream,
             radio_tx,
@@ -381,7 +379,10 @@ impl CommandHarness {
         assert_eq!(state.is_airborne(), Some(false));
         assert!(state.mission_title().is_some());
         state.last_update = Some(Instant::now());
-        state_tx.send(state).await.expect("manager state channel");
+        state_tx
+            .send(VaicomStateUpdate::Snapshot(Box::new(state)))
+            .await
+            .expect("manager state channel");
         timeout(DEADLINE, async {
             loop {
                 assert!(
