@@ -502,7 +502,9 @@ function App({
         <h1>Desktop configuration error</h1>
         <p>{bootstrap.error}</p>
         <p>Configuration: {bootstrap.config_path}</p>
-        <DeploymentSettings bootstrap={bootstrap} onChange={setBootstrap} />
+        <p>
+          Correct the configuration file at the path above, then restart Kiki.
+        </p>
       </main>
     );
   const clientMode = bootstrap.current_mode === "rio_client";
@@ -517,7 +519,9 @@ function App({
           kind: "unavailable" as const,
           reason: appleClient
             ? "Native conversation requires Rio client mode."
-            : "Native conversation is unavailable on this platform.",
+            : windowsClient
+              ? "For DCS voice on Windows, open Kiki Integration. Integration handles capture, push-to-talk and playback. Rio runs the voice provider selected in Integration under Dashboard → Rio → Voice provider."
+              : "Native conversation is unavailable on this platform.",
         };
   let observation: ReactNode;
   if (canObserveDcs) {

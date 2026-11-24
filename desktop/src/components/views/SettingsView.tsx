@@ -58,12 +58,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   return (
     <div className="tab-content settings-view" ref={containerRef}>
-      {bootstrap &&
-        onBootstrap &&
-        !bootstrap.config_path.endsWith("/settings.json") &&
-        !bootstrap.config_path.endsWith("\\settings.json") && (
-          <DeploymentSettings bootstrap={bootstrap} onChange={onBootstrap} />
-        )}
+      {bootstrap && onBootstrap && (
+        <DeploymentSettings bootstrap={bootstrap} onChange={onBootstrap} />
+      )}
       {view?.adapter && <IntegrationSettingsHost adapter={view.adapter} />}
       {view?.error && <p role="status">{view.error}</p>}
       {(!settings || settings.section === "Runtime") && (
