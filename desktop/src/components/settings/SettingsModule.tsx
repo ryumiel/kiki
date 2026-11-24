@@ -20,7 +20,7 @@ import type {
 } from "../../core/settingsHost";
 import { AircraftPttView, validBindings } from "./AircraftPttView";
 import { parseVolume, type RawVolumes, volumeDraft } from "./AudioVolumes";
-import { FieldEditor, type Json } from "./FieldEditor";
+import { FieldEditor, type Json, parseOptionalNumber } from "./FieldEditor";
 import { GamepadBinding } from "./GamepadBinding";
 import { MicrophoneTest } from "./MicrophoneTest";
 import {
@@ -39,6 +39,7 @@ import {
   useSettingsNavigation,
 } from "./SettingsNavigation";
 import { VrDraftPreview } from "./VrDraftPreview";
+import { vrDraftErrors } from "./vrDraftErrors";
 
 type HostOperations = SettingsOperations | SettingsHostAdapter;
 
@@ -131,10 +132,27 @@ function rebaseSetting<T>(
   return draft;
 }
 
-function changedLabels(before: unknown, after: unknown, path = ""): string[] {
+function changedLabels(
+  before: unknown,
+  after: unknown,
+  path = "",
+  shared = false,
+): string[] {
   if (sameValue(before, after)) return [];
-  if (/^(ptt\.bindings|bindings)\.TX[1-4]$/.test(path))
-    return [applicationFieldLabel(path) ?? path];
+  const label = applicationFieldLabel(path) ?? path;
+  const group = path.split(".")[0];
+  const destination: Record<string, string> = {
+    ptt: "Push-to-talk",
+    dcs: "DCS World",
+    services: "Services & startup",
+    vr: "VR overlay",
+    xai: "Services & startup",
+  };
+  const pending = shared
+    ? `${destination[group] ?? "Audio & speech"} — ${label}`
+    : label;
+  if (Array.isArray(before) || Array.isArray(after)) return [pending];
+  if (/^(ptt\.bindings|bindings)\.TX[1-4]$/.test(path)) return [pending];
   if (
     before &&
     after &&
@@ -144,10 +162,10 @@ function changedLabels(before: unknown, after: unknown, path = ""): string[] {
     const a = before as Record<string, unknown>;
     const b = after as Record<string, unknown>;
     return [...new Set([...Object.keys(a), ...Object.keys(b)])].flatMap((key) =>
-      changedLabels(a[key], b[key], path ? `${path}.${key}` : key),
+      changedLabels(a[key], b[key], path ? `${path}.${key}` : key, shared),
     );
   }
-  return [applicationFieldLabel(path) ?? path];
+  return [pending];
 }
 
 export function ResourceEditor({
@@ -176,10 +194,14 @@ export function ResourceEditor({
   const [draft, setDraft] = useState<ConfigurationDocument | null>(null);
   const latestDraft = useRef(draft);
   latestDraft.current = draft;
+  const [rawOverrides, setRawOverrides] = useState<Record<string, string>>({});
+  const invalidOverridePaths = Object.keys(rawOverrides).filter(
+    (path) => parseOptionalNumber(rawOverrides[path]) === undefined,
+  );
   const [rawVolumes, setRawVolumes] = useState<RawVolumes | undefined>();
   const [rawButtons, setRawButtons] = useState<RawButtons>({});
-  const rawDraft = useRef({ rawVolumes, rawButtons });
-  rawDraft.current = { rawVolumes, rawButtons };
+  const rawDraft = useRef({ rawVolumes, rawButtons, rawOverrides });
+  rawDraft.current = { rawVolumes, rawButtons, rawOverrides };
   const [deviceChoices, setDeviceChoices] = useState<{
     input: SettingsChoice[];
     output: SettingsChoice[];
@@ -265,6 +287,7 @@ export function ResourceEditor({
       )
         throw new Error("Configuration source mismatch");
       if (!mounted.current || request !== generation.current) return;
+      setRawOverrides({});
       setSnapshot(next);
       setDraft(next.document);
       setApplicationUnavailable(false);
@@ -296,6 +319,7 @@ export function ResourceEditor({
     mounted.current = true;
     setSnapshot(null);
     setDraft(null);
+    setRawOverrides({});
     setRawVolumes(undefined);
     setRawButtons({});
     setResult(null);
@@ -308,6 +332,16 @@ export function ResourceEditor({
       ++generation.current;
     };
   }, [load]);
+  const savedDocument = snapshot?.document;
+  const vrErrors =
+    section && draft?.kind === "runtime_settings"
+      ? vrDraftErrors(
+          draft.value.vr,
+          savedDocument?.kind === "runtime_settings"
+            ? savedDocument.value.vr
+            : undefined,
+        )
+      : [];
   const save = async () => {
     if (
       !snapshot ||
@@ -315,6 +349,8 @@ export function ResourceEditor({
       !draft ||
       busy ||
       reloadRequired ||
+      invalidOverridePaths.length > 0 ||
+      vrErrors.some((error) => error.blocksSave) ||
       (rawVolumes &&
         Object.values(rawVolumes).some(
           (value) => parseVolume(value) === null,
@@ -363,6 +399,7 @@ export function ResourceEditor({
           defaults: false,
         });
         if (draft.kind === "runtime_settings") {
+          setRawOverrides({});
           setRawVolumes(volumeDraft(draft.value.audio));
           setRawButtons(buttonDraft(draft.value.ptt.bindings));
         } else if (draft.kind === "aircraft_bindings") {
@@ -416,13 +453,13 @@ export function ResourceEditor({
       if (mounted.current && request === generation.current) setBusy(false);
     }
   };
-  const savedDocument = snapshot?.document;
   const pendingLabels =
     section && savedDocument && draft
       ? changedLabels(
           savedDocument.value,
           draft.value,
           resource.resource === "aircraft_bindings" ? "bindings" : "",
+          resource.resource === "runtime_settings",
         )
       : [];
   const savedBindings =
@@ -434,7 +471,8 @@ export function ResourceEditor({
   const dirty =
     !!draft &&
     !!savedDocument &&
-    (!sameValue(draft, savedDocument) ||
+    (invalidOverridePaths.length > 0 ||
+      !sameValue(draft, savedDocument) ||
       (savedDocument.kind === "runtime_settings" &&
         !sameValue(rawVolumes, volumeDraft(savedDocument.value.audio))) ||
       (savedBindings !== null &&
@@ -579,6 +617,19 @@ export function ResourceEditor({
     const onConflict = () => {
       conflict = true;
     };
+    // Incomplete numeric text has no typed value for the three-way merge.
+    for (const field of Object.keys(
+      base.vr.style_overrides,
+    ) as (keyof typeof base.vr.style_overrides)[]) {
+      const raw = rawDraft.current.rawOverrides[`vr.style_overrides.${field}`];
+      if (
+        raw !== undefined &&
+        parseOptionalNumber(raw) === undefined &&
+        base.vr.style_overrides[field] !== saved.vr.style_overrides[field]
+      ) {
+        onConflict();
+      }
+    }
     const merged = rebaseSetting(base, local.value, saved, onConflict);
     const volumes = rebaseSetting(
       volumeDraft(base.audio),
@@ -637,6 +688,11 @@ export function ResourceEditor({
       </div>
     );
   if (resource.resource === "runtime_settings") {
+    const previewDisabled =
+      busy ||
+      reloadRequired ||
+      invalidOverridePaths.length > 0 ||
+      vrErrors.length > 0;
     const runtimePanel = (
       <RuntimeSettingsView
         title={title}
@@ -658,6 +714,18 @@ export function ResourceEditor({
         onReload={() => void load()}
         onSave={() => void save()}
         onChange={(next) => setDraft({ kind: "runtime_settings", value: next })}
+        vrErrors={vrErrors}
+        invalidOverridePaths={invalidOverridePaths}
+        optionalNumbers={{
+          raw: rawOverrides,
+          edit: (path, text) =>
+            setRawOverrides((current) => {
+              const next = { ...current };
+              if (text === undefined) delete next[path];
+              else next[path] = text;
+              return next;
+            }),
+        }}
         rawVolumes={rawVolumes}
         rawButtons={rawButtons}
         onButtonChange={changeButton}
@@ -734,7 +802,7 @@ export function ResourceEditor({
                 settings={
                   draft?.kind === "runtime_settings" ? draft.value.vr : null
                 }
-                disabled={busy || reloadRequired}
+                disabled={previewDisabled}
               />
               <VrDraftPreview
                 key={`${adapter.sessionId}-headset`}
@@ -743,7 +811,7 @@ export function ResourceEditor({
                 settings={
                   draft?.kind === "runtime_settings" ? draft.value.vr : null
                 }
-                disabled={busy || reloadRequired}
+                disabled={previewDisabled}
               />
             </>
           ) : null
@@ -1192,14 +1260,19 @@ export function SettingsModule({ adapter }: { adapter: HostOperations }) {
           <ResourceEditor key={item.title} adapter={adapter} {...item} />
         );
         if (!section) return editor;
+        if (item.resource.resource === "runtime_environment")
+          return (
+            <details key={item.title} hidden={section !== "Services & startup"}>
+              <summary>Advanced</summary>
+              {editor}
+            </details>
+          );
         return (
           <div
             key={item.title}
             hidden={
-              (item.resource.resource === "aircraft_bindings" &&
-                section !== "Push-to-talk") ||
-              (item.resource.resource === "runtime_environment" &&
-                section !== "Runtime")
+              item.resource.resource === "aircraft_bindings" &&
+              section !== "Push-to-talk"
             }
           >
             {editor}
@@ -1207,7 +1280,7 @@ export function SettingsModule({ adapter }: { adapter: HostOperations }) {
         );
       })}
       {section ? (
-        <div hidden={section !== "Runtime"}>
+        <div hidden={section !== "Services & startup"}>
           {!navigation?.ProviderControls && (
             <LegacyCredential adapter={adapter} />
           )}
@@ -1215,7 +1288,7 @@ export function SettingsModule({ adapter }: { adapter: HostOperations }) {
       ) : (
         <LegacyCredential adapter={adapter} />
       )}
-      {(!section || section === "Audio") && adapter.audioChoices && (
+      {(!section || section === "Audio & speech") && adapter.audioChoices && (
         <IntegrationAudioChoices read={adapter.audioChoices} />
       )}
       {!hasTemporaryActions(adapter) && (
@@ -1230,7 +1303,7 @@ export function SettingsModule({ adapter }: { adapter: HostOperations }) {
                 !section ||
                 section ===
                   (label === "Open desktop preview"
-                    ? "Runtime"
+                    ? "VR overlay"
                     : "Push-to-talk"),
             )
             .map((label) => (

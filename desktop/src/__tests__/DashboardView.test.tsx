@@ -133,7 +133,7 @@ describe("DashboardView Rio provider control", () => {
     render(
       <SettingsNavigation.Provider
         value={{
-          section: "Runtime",
+          section: "Audio & speech",
           select,
           ProviderControls: RioProviderControls,
         }}
@@ -296,7 +296,7 @@ describe("DashboardView Rio service requests", () => {
     render(
       <SettingsNavigation.Provider
         value={{
-          section: "Runtime",
+          section: "Audio & speech",
           select: vi.fn(),
           providerApply: controller,
         }}

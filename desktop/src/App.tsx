@@ -450,7 +450,7 @@ function App({
   const [providerApply] = useState(() =>
     createProviderApplyStore(() => processApi.getProcessStatus()),
   );
-  const [section, select] = useState<SettingsSection>("Audio");
+  const [section, select] = useState<SettingsSection>("Audio & speech");
   const [frontendView, setFrontendView] = useState<FrontendView | null>();
   const [bootstrap, setBootstrap] = useState<BootstrapSnapshot | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);

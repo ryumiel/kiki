@@ -12,12 +12,15 @@ validation, persistence and application remain authoritative in
 
 ## Requirements
 
-- **Integration navigation:** Windows Integration Settings groups Audio, Push-to-talk, Runtime and AI provider
-  in the sidebar. Switching sections retains unsaved configuration edits and
-  requests cancellation of temporary operations on the section being left.
-  Launch Readiness selects the section containing its focus target. Shared Save
-  identifies pending changes across sections. Aircraft bindings, environment
-  and Grok credentials retain their independent operations.
+- **Integration navigation:** Windows Integration exposes Audio & speech, Push-to-talk, AI provider,
+  DCS World, VR overlay and Services & startup in the sidebar. Audio & speech includes recognition
+  confidence and the speech session timeout. DCS World contains folder detection and both folder
+  paths. VR overlay groups widget enablement, placement, appearance, accessibility, sound cues and
+  temporary previews. Leaving the section requests preview retirement. Services & startup includes
+  startup preferences, the runtime restart action and environment overrides under Advanced.
+  Switching sections retains unsaved edits and field errors. Launch Readiness focuses its target
+  in the corresponding section. Shared Save names each pending field and its section. Aircraft
+  bindings, environment overrides, provider Apply and credentials retain independent writes.
 - **AI provider:** Dashboard reports the observed provider and launch readiness.
   Configure AI provider focuses the selector in Settings. Switching providers
   previews their saved or pending preferences. Apply commits the selected

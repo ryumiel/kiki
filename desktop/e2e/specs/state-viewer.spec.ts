@@ -44,7 +44,12 @@ test.describe("Debug Overlay Crash Regression", () => {
 
   test("full tab navigation cycle without crash", async ({ tauriPage }) => {
     await expandMonitorSection(tauriPage);
-    const tabs = ["Dashboard", "Audio", "Comms & Transcripts", "Telemetry"];
+    const tabs = [
+      "Dashboard",
+      "Audio & speech",
+      "Comms & Transcripts",
+      "Telemetry",
+    ];
     for (const tab of tabs) {
       await expandMonitorSection(tauriPage);
       await tauriPage.getByRole("button", { name: tab }).click();
