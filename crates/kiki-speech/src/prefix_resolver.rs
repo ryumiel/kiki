@@ -35,11 +35,12 @@ impl FlightAlias {
             let Some(class) = RecipientClass::from_category(category) else {
                 continue;
             };
-            let contact = normalize_callsign(name);
             if class == RecipientClass::Flight {
-                reachable_member |= contact != player;
+                // The radio projection already excludes the player by unit ID.
+                reachable_member = true;
             } else if registered_class == Some(class)
-                || (class != RecipientClass::GroundCrew && contact.base_token == player.base_token)
+                || (class != RecipientClass::GroundCrew
+                    && normalize_callsign(name).base_token == player.base_token)
             {
                 established.push(class);
             }

@@ -369,6 +369,19 @@ mod tests {
         );
         assert!(payload.get("audience").is_none());
         assert!(payload.get("recipient").is_none());
+        let member = ("Enfield22".to_owned(), "Flight".to_owned());
+        let other = ("Enfield23".to_owned(), "Flight".to_owned());
+        for roster in [
+            vec![member.clone(), other.clone()],
+            vec![other, member.clone()],
+        ] {
+            ctx.recipients_on_frequency = roster;
+            let ordered = dispatch(&ctx);
+            assert!(!ordered.skip_dispatch);
+            assert_eq!(ordered.audience, group.audience);
+            assert_eq!(ordered.payload.as_ref(), Some(&payload));
+        }
+        ctx.recipients_on_frequency = vec![member];
         ctx.recipients_on_frequency[0].1 = "Allies".into();
         assert!(dispatch(&ctx).skip_dispatch);
         ctx.recipients_on_frequency[0].1 = "Flight".into();
@@ -649,6 +662,22 @@ mod tests {
         assert_eq!(resolved_class, RecipientClass::AWACS);
         assert!(command.audience.is_none());
         assert_eq!(command.appendices[0].value, "station");
+        let unlisted = resolve(&context, "overlord status check from base", false);
+        let UniversalResolveResult::Resolved {
+            intent_id: stem_id,
+            resolved_class: stem_class,
+            command: stem_command,
+        } = unlisted
+        else {
+            panic!("the catalog stem and its parsed appendix should resolve");
+        };
+        assert_eq!(stem_id, intent_id);
+        assert_eq!(stem_class, resolved_class);
+        assert!(stem_command.audience.is_none());
+        assert_eq!(stem_command.command_phrase, "status check from base");
+        assert_eq!(stem_command.appendices.len(), 1);
+        assert_eq!(stem_command.appendices[0].introducer, "from");
+        assert_eq!(stem_command.appendices[0].value, "base");
         assert_eq!(
             resolve(&context, "overlord status check unknown words", false),
             UniversalResolveResult::NoMatch

@@ -585,7 +585,24 @@ async fn flight_radio_check_release_audience_and_wire_packet() {
         MissionAfterQueue,
         PlayerAfterQueue,
     }
+    const PLAYER_ID: u64 = 11;
+    const SAME_LABEL_WINGMAN_ID: u64 = 111;
+    let same_label_flight = &[PLAYER_ID, SAME_LABEL_WINGMAN_ID][..];
     let ordinary = [
+        (
+            "flight radio check",
+            same_label_flight,
+            251.0,
+            Some((true, 0)),
+        ),
+        (
+            "enfield radio check",
+            same_label_flight,
+            251.0,
+            Some((true, 0)),
+        ),
+        ("flight radio check", same_label_flight, 259.0, None),
+        ("enfield radio check", same_label_flight, 259.0, None),
         ("flight radio check", &[12, 13][..], 251.0, Some((true, 0))),
         ("enfield radio check", &[12, 13][..], 251.0, Some((true, 0))),
         ("enfield radio check", &[13, 12][..], 251.0, Some((true, 0))),
@@ -663,16 +680,24 @@ async fn flight_radio_check_release_audience_and_wire_packet() {
             model.context.active("mission", Some("pilot"));
             let comms = model.comms.as_mut().unwrap();
             comms.player.callsign = Some("Enfield11".into());
-            comms.player.unit_id = Some(11);
+            comms.player.unit_id = Some(PLAYER_ID);
             comms.recipients.clear();
             for &id in members {
                 comms.recipients.entry("Flight".into()).or_default().insert(
                     id,
                     CommsRecipient {
                         id,
-                        callsign: format!("Enfield{id}"),
+                        callsign: if id == SAME_LABEL_WINGMAN_ID {
+                            "Enfield 1-1".into()
+                        } else {
+                            format!("Enfield{id}")
+                        },
                         freq: Some(251.0),
-                        altfreq: (id == 12).then(|| vec![260.0]),
+                        altfreq: match id {
+                            PLAYER_ID => Some(vec![259.0]),
+                            12 => Some(vec![260.0]),
+                            _ => None,
+                        },
                         ..Default::default()
                     },
                 );
