@@ -1820,7 +1820,10 @@ describe("Integration AI provider settings", () => {
     vi.spyOn(processApi, "getProcessStatus").mockImplementation(
       async () => useConnectivityStore.getState().processStatus,
     );
-    function section(value: SettingsSection) {
+    function section(
+      value: SettingsSection,
+      adapter: SettingsOperations = f.adapter,
+    ) {
       return (
         <SettingsNavigation.Provider
           value={{
@@ -1830,12 +1833,74 @@ describe("Integration AI provider settings", () => {
             ProviderControls: RioProviderControls,
           }}
         >
-          <IntegrationSettingsHost adapter={f.adapter} />
+          <IntegrationSettingsHost adapter={adapter} />
         </SettingsNavigation.Provider>
       );
     }
     return { ...f, apply, section, defaultPath, providerApply };
   }
+
+  it.each([
+    "held",
+    "late-admitted",
+  ] as const)("releases a %s microphone lease on entering AI provider in the same session", async (timing) => {
+    const f = host();
+    const capture = previewFixture();
+    const adapter = capture.adapter;
+    vi.mocked(adapter.settingsChoices).mockImplementation(
+      async (_session, category) => ({
+        category,
+        generation: "fixture",
+        admission_health: "available",
+        supported_kinds: ["capture_test"],
+        entries:
+          category === "audio_input"
+            ? [
+                {
+                  id: "mic",
+                  label: "Fixture mic",
+                  is_default: true,
+                  availability: "available",
+                },
+              ]
+            : [],
+      }),
+    );
+    const view = render(f.section("Audio", adapter));
+    const mic = await screen.findByLabelText("Test microphone");
+    await within(mic).findByRole("option", { name: /Fixture mic/ });
+    fireEvent.change(mic, { target: { value: "mic" } });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Start microphone test" }),
+    );
+    const [session, , request] = vi.mocked(adapter.acquireTemporary).mock
+      .calls[0];
+    const acknowledge = () =>
+      act(async () =>
+        capture.acknowledge({
+          kind: "capture_test",
+          admission: "accepted",
+          lease_id: "capture-lease",
+          acquire_request_id: request,
+          remaining_ms: 30000,
+          maximum_remaining_ms: 300000,
+        }),
+      );
+    if (timing === "held") await acknowledge();
+    expect(adapter.releaseTemporary).not.toHaveBeenCalled();
+    view.rerender(f.section("AI provider", adapter));
+    expect(await screen.findByLabelText("AI provider")).toBeVisible();
+    if (timing === "late-admitted") await acknowledge();
+    await waitFor(() =>
+      expect(adapter.releaseTemporary).toHaveBeenCalledWith(
+        session,
+        "capture-lease",
+      ),
+    );
+    expect(adapter.releaseTemporary).toHaveBeenCalledTimes(1);
+    expect(adapter.retireSettingsView).not.toHaveBeenCalled();
+    expect(adapter.closeSession).not.toHaveBeenCalled();
+  });
 
   function renderProviderPages(f: ReturnType<typeof host>, dashboard = false) {
     function Pages() {

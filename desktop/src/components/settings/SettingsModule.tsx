@@ -165,10 +165,12 @@ export function ResourceEditor({
   const providerVisible =
     resource.resource === "runtime_settings" && section === "AI provider";
   const [providerVisited, setProviderVisited] = useState(false);
+  const [runtimeVisited, setRuntimeVisited] = useState(false);
   const [showCredential, setShowCredential] = useState(true);
   useEffect(() => {
     if (providerVisible) setProviderVisited(true);
-  }, [providerVisible]);
+    else if (resource.resource === "runtime_settings") setRuntimeVisited(true);
+  }, [providerVisible, resource.resource]);
 
   const [snapshot, setSnapshot] = useState<SettingsRead | null>(null);
   const [draft, setDraft] = useState<ConfigurationDocument | null>(null);
@@ -751,7 +753,9 @@ export function ResourceEditor({
     return (
       <>
         {providerPanel}
-        {!providerVisible && runtimePanel}
+        {(!providerVisible || runtimeVisited) && (
+          <div hidden={providerVisible}>{runtimePanel}</div>
+        )}
       </>
     );
   }
