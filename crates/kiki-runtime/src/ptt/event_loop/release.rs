@@ -152,7 +152,7 @@ pub(crate) async fn handle_released(
 
     let release_ctx = resolve_release_radio_context(channel, ctx.world_model.as_ref()).await;
 
-    if let Some(ref rctx) = release_ctx {
+    if let Some((rctx, _)) = &release_ctx {
         log::info!(
             "[{}] PTT Released: context resolved channel={:?} freq={}",
             utc_timestamp_ms(),
@@ -164,7 +164,7 @@ pub(crate) async fn handle_released(
     }
 
     let mut release_had_error = false;
-    let total_release_ms = if let Some(radio_ctx) = release_ctx {
+    let total_release_ms = if let Some((radio_ctx, flight_units)) = release_ctx {
         let active_session_id = state
             .active_session
             .as_ref()
@@ -178,7 +178,7 @@ pub(crate) async fn handle_released(
         release_had_error = matches!(result, RecognitionResult::Error(_));
         let t1 = release_start.elapsed();
 
-        let dispatch = dispatcher.dispatch(&result, &radio_ctx);
+        let dispatch = dispatcher.dispatch_with_flight_units(&result, &radio_ctx, &flight_units);
         let outcome = match state
             .active_session
             .as_ref()

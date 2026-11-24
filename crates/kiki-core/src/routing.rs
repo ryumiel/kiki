@@ -275,6 +275,7 @@ impl From<RoutingCategory> for RecipientClass {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommAudience {
     OwnFlight,
+    NumberedRadioCheck { unit_id: u64 },
 }
 
 #[cfg(test)]

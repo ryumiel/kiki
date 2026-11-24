@@ -8,11 +8,62 @@ use tokio::sync::{broadcast, mpsc, RwLock};
 use kiki_api::world_model::WorldModel;
 use kiki_api::StreamBroadcaster;
 use kiki_core::intents::catalog::IntentCatalog;
+use kiki_core::routing::CommAudience;
 use kiki_dcs::dcs_lua::DcsCommand;
 use kiki_dcs::vaicom::state::{detect_new_mission, MissionIdentity};
-use kiki_dcs::vaicom::{MissionLifecycleEvent, VaicomClient, VaicomState, VaicomStateUpdate};
+use kiki_dcs::vaicom::{
+    MissionLifecycleEvent, RecipientRegistry, VaicomClient, VaicomRadioState, VaicomState,
+    VaicomStateUpdate,
+};
 
 use super::RadioMessage;
+
+type CommSnapshot = (VaicomRadioState, RecipientRegistry, Option<u64>);
+
+fn numbered_radio_check(audience: Option<CommAudience>) -> bool {
+    matches!(audience, Some(CommAudience::NumberedRadioCheck { .. }))
+}
+
+pub(crate) async fn worker_comm_snapshot(
+    bound: bool,
+    audience: Option<CommAudience>,
+    world: &RwLock<WorldModel>,
+    legacy: Option<&VaicomState>,
+) -> CommSnapshot {
+    let numbered = numbered_radio_check(audience);
+    if bound || numbered {
+        let model = world.read().await;
+        if numbered
+            && model
+                .sources
+                .get(kiki_api::world_model::SOURCE_VAICOM_STATE)
+                .is_none_or(|source| source.realtime_stale())
+        {
+            return CommSnapshot::default();
+        }
+        return model
+            .comms
+            .as_ref()
+            .filter(|comms| !numbered || comms.roster_observed)
+            .map(|comms| {
+                (
+                    VaicomRadioState::from_domain(&comms.radios),
+                    RecipientRegistry::from_domain(&comms.recipients),
+                    comms.player.unit_id,
+                )
+            })
+            .unwrap_or_default();
+    }
+    (
+        legacy
+            .and_then(VaicomRadioState::from_state)
+            .unwrap_or_default(),
+        legacy
+            .map(RecipientRegistry::from_state)
+            .unwrap_or_default(),
+        legacy.and_then(|s| s.chunk2.as_ref()?.playerunitid),
+    )
+}
 
 pub struct VaicomManagerContext {
     pub catalog: Arc<IntentCatalog>,
@@ -27,8 +78,6 @@ pub struct VaicomManagerContext {
 }
 
 pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
-    use kiki_dcs::vaicom::{RecipientRegistry, VaicomRadioState};
-
     let VaicomManagerContext {
         catalog,
         vaicom_client,
@@ -77,9 +126,12 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
                     warn!("Bound command rejected: qualified state unavailable");
                     continue;
                 }
-                let state_is_stale = !bound && legacy.current.as_deref().is_none_or(|s| s.is_stale());
+                let numbered = matches!(&cmd, DcsCommand::CommSend { payload, .. } if numbered_radio_check(payload.audience));
+                let needs_legacy_refresh = async || {
+                    !(bound || numbered && world_model.read().await.producer_context_enabled)
+                };
 
-                if state_is_stale {
+                if legacy.current.as_deref().is_none_or(|s| s.is_stale()) && needs_legacy_refresh().await {
                     // Request fresh state and wait briefly for it
                     let _ = vaicom_client.send_request_update().await;
                     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -90,7 +142,7 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
                     }
 
                     let still_stale = legacy.current.as_deref().is_none_or(|s| s.is_stale());
-                    if still_stale {
+                    if still_stale && needs_legacy_refresh().await {
                         if !legacy.ready_room {
                             info!("State stale - entering Ready Room mode");
                             legacy.ready_room = true;
@@ -138,31 +190,16 @@ pub async fn run_vaicom_manager(ctx: VaicomManagerContext) {
                         let intent_id = payload.intent_id.as_deref().unwrap_or(&id);
                         debug!("Routing comm intent {}", intent_id);
 
-                        let (radio_state, registry) = if bound {
-                            let model = world_model.read().await;
-                            model.comms.as_ref().map(|comms| (
-                                VaicomRadioState::from_domain(&comms.radios),
-                                RecipientRegistry::from_domain(&comms.recipients),
-                            )).unwrap_or_default()
-                        } else { (
-                            legacy.current.as_deref().and_then(VaicomRadioState::from_state).unwrap_or_default(),
-                            legacy.current.as_deref().map(RecipientRegistry::from_state).unwrap_or_default(),
-                        ) };
-                        // Resolve the validated callsign against execution-time
-                        // state so VAICOM receives the matching unit as well.
-                        let recipient = payload.transport_recipient();
-                        let recipient_unit_id = recipient
-                            .and_then(|name| registry.find_exact(name))
-                            .map(|recipient| recipient.id);
-
-                        match kiki_dcs::vaicom::execute_comm_intent(
+                        let (radio_state, registry, player_unit) =
+                            worker_comm_snapshot(bound, payload.audience, &world_model, legacy.current.as_deref()).await;
+                        match kiki_dcs::vaicom::intents::execute_queued_comm(
                             vaicom_client,
                             &catalog,
                             intent_id,
-                            recipient.map(str::to_owned),
-                            recipient_unit_id,
+                            &payload,
                             &radio_state,
                             &registry,
+                            player_unit,
                         ).await {
                             Ok(kiki_dcs::vaicom::CommResult::Executed) => {
                                 debug!("Comm intent {} executed", intent_id);

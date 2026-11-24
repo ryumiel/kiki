@@ -18,6 +18,93 @@ pub async fn execute_comm_intent(
     radio_state: &VaicomRadioState,
     registry: &RecipientRegistry,
 ) -> Result<CommResult, CommError> {
+    let resolved = recipient_name.as_deref().and_then(|name| {
+        registry
+            .find_exact(name)
+            .or_else(|| registry.find_fuzzy(name, FUZZY_THRESHOLD).first().copied())
+    });
+    let recipient = ResolvedRecipient {
+        name: recipient_name,
+        unit: recipient_unit_id,
+        entry: resolved,
+    };
+    execute_resolved(client, catalog, intent_id, recipient, radio_state, registry).await
+}
+
+struct ResolvedRecipient<'a> {
+    name: Option<String>,
+    unit: Option<u64>,
+    entry: Option<&'a super::chunks::Recipient>,
+}
+
+pub async fn execute_queued_comm(
+    client: &VaicomClient,
+    catalog: &IntentCatalog,
+    intent_id: &str,
+    payload: &crate::dcs_lua::protocol::CommSendPayload,
+    radio_state: &VaicomRadioState,
+    registry: &RecipientRegistry,
+    player_unit: Option<u64>,
+) -> Result<CommResult, CommError> {
+    use kiki_core::routing::CommAudience;
+    let name = payload.transport_recipient();
+    if let Some(CommAudience::NumberedRadioCheck { unit_id }) = payload.audience {
+        let mut matches = registry.iter_by_category().filter(|(category, rec)| {
+            category.eq_ignore_ascii_case("Flight")
+                && rec.id == unit_id
+                && Some(rec.callsign.as_str()) == name
+        });
+        let entry = match (matches.next(), matches.next()) {
+            (Some((_, entry)), None)
+                if intent_id == "COMMS.FLIGHT_RADIO_CHECK"
+                    && unit_id != 0
+                    && Some(unit_id) != player_unit
+                    && (entry.freq.is_some()
+                        || entry
+                            .altfreq
+                            .as_ref()
+                            .is_some_and(|freqs| !freqs.is_empty())) =>
+            {
+                entry
+            }
+            _ => {
+                return Ok(CommResult::Blocked {
+                    reason: "RECIPIENT_NOT_AVAILABLE".into(),
+                    suggestions: vec![],
+                })
+            }
+        };
+        let recipient = ResolvedRecipient {
+            name: name.map(str::to_owned),
+            unit: Some(unit_id),
+            entry: Some(entry),
+        };
+        return execute_resolved(client, catalog, intent_id, recipient, radio_state, registry)
+            .await;
+    }
+    let unit = name
+        .and_then(|name| registry.find_exact(name))
+        .map(|rec| rec.id);
+    execute_comm_intent(
+        client,
+        catalog,
+        intent_id,
+        name.map(str::to_owned),
+        unit,
+        radio_state,
+        registry,
+    )
+    .await
+}
+
+async fn execute_resolved(
+    client: &VaicomClient,
+    catalog: &IntentCatalog,
+    intent_id: &str,
+    recipient: ResolvedRecipient<'_>,
+    radio_state: &VaicomRadioState,
+    registry: &RecipientRegistry,
+) -> Result<CommResult, CommError> {
     let entry = catalog
         .find_by_id(intent_id)
         .ok_or_else(|| CommError::UnknownIntent {
@@ -40,12 +127,8 @@ pub async fn execute_comm_intent(
     let reccat = category.vaicom_reccat();
 
     if !category.requires_ics() {
-        if let Some(ref name) = recipient_name {
-            let recipient = registry
-                .find_exact(name)
-                .or_else(|| registry.find_fuzzy(name, FUZZY_THRESHOLD).first().copied());
-
-            match recipient {
+        if let Some(ref name) = recipient.name {
+            match recipient.entry {
                 Some(rec) => {
                     let mut frequencies = rec
                         .freq
@@ -79,8 +162,8 @@ pub async fn execute_comm_intent(
             wmsg_id,
             dcsid.to_string(),
             reccat.to_string(),
-            recipient_unit_id.unwrap_or(0),
-            recipient_name.unwrap_or_default(),
+            recipient.unit.unwrap_or(0),
+            recipient.name.unwrap_or_default(),
             insert,
             parameters,
         )
