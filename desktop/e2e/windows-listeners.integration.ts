@@ -1,4 +1,4 @@
-import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { expect, it, vi } from "vitest";
@@ -6,6 +6,7 @@ import {
   nativeListenersReady,
   requireAvailablePort,
   reserveNativeEndpoints,
+  runPowerShell,
   type TauriLaunch,
 } from "./global-setup";
 
@@ -35,16 +36,12 @@ function fakeLaunch(processOverrides: Partial<ChildProcess> = {}): TauriLaunch {
   };
 }
 
-function getCreationDate(pid: number): string {
-  return execFileSync(
-    "powershell.exe",
-    [
-      "-NoProfile",
-      "-NonInteractive",
-      "-Command",
+async function getCreationDate(pid: number): Promise<string> {
+  return (
+    await runPowerShell(
       `$processInfo = Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' -ErrorAction Stop; if ($null -eq $processInfo) { throw 'process not found' }; [Console]::Out.Write($processInfo.CreationDate.ToUniversalTime().ToString('o'))`,
-    ],
-    { encoding: "utf8", windowsHide: true },
+      10_000,
+    )
   ).trim();
 }
 
@@ -168,7 +165,7 @@ it.runIf(process.platform === "win32")(
         }),
       );
     });
-    const creationDate = getCreationDate(process.pid);
+    const creationDate = await getCreationDate(process.pid);
     launch.rootProcessIdentity = { pid: process.pid, creationDate };
     launch.ownedProcesses.set(
       `${process.pid}|${creationDate}`,
@@ -279,5 +276,14 @@ it.runIf(process.platform === "win32")(
       true,
     );
     expect(root.exitCode !== null || root.signalCode !== null).toBe(true);
+  },
+);
+
+it.runIf(process.platform === "win32")(
+  "bounds a stalled timestamp query",
+  async () => {
+    await expect(runPowerShell("Start-Sleep -Seconds 60", 300)).rejects.toThrow(
+      "PowerShell process query timed out after 300ms",
+    );
   },
 );
