@@ -50,11 +50,7 @@ pub struct JesterCommandPayload {
     pub intent_id: Option<String>,
 }
 
-/// Explicit audience of a simulator communication request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CommAudience {
-    OwnFlight,
-}
+pub use kiki_core::routing::CommAudience;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CommSendPayload {

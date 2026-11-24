@@ -40,13 +40,29 @@ pub fn build_radio_session_start_config(
     };
 
     let mut prefix_class_map = build_prefix_class_map(&context.recipients_on_frequency);
+    // The bare player alias can denote Flight while a numbered contact with
+    // the same base belongs to another class.
+    for (callsign, category) in &context.recipients_on_frequency {
+        let Some(class) = RecipientClass::from_category(category) else {
+            continue;
+        };
+        let parts = crate::callsign::normalize_callsign(callsign);
+        if let Some(number) = parts.suffix.filter(|_| class != RecipientClass::GroundCrew) {
+            let spoken = crate::callsign::suffix_to_spoken_tokens(&number).join(" ");
+            prefix_class_map.insert(format!("{} {spoken}", parts.base_token), class);
+        }
+    }
 
     let (mut parser_recipient_tokens, mut grammar_recipient_prefixes) =
         build_recipient_prefixes(context, &classes_to_resolve, &prefix_class_map, resolver);
 
     let (parser_sender_tokens, grammar_sender_prefixes) = build_sender_prefixes(context);
 
-    if classes_to_resolve.contains(&RecipientClass::Flight) {
+    if context
+        .recipients_on_frequency
+        .iter()
+        .any(|(_, category)| category.eq_ignore_ascii_case("Flight"))
+    {
         for address in
             std::iter::once("flight").chain(parser_sender_tokens.iter().map(String::as_str))
         {
@@ -63,6 +79,7 @@ pub fn build_radio_session_start_config(
     let parser_config = CommandParserConfig {
         known_recipients,
         player_callsign: context.player_callsign.clone(),
+        session_contacts: context.recipients_on_frequency.clone(),
         known_senders: parser_sender_tokens,
         callsign_number_words: grammar_manager.tokens().number_words.clone(),
         vspx_mode: false,
@@ -339,12 +356,105 @@ mod tests {
         let group = dispatch(&ctx);
         assert!(!group.skip_dispatch);
         let payload = group.payload.unwrap();
-        assert_eq!(payload["audience"], "own_flight");
+        assert_eq!(
+            group.audience,
+            Some(kiki_core::routing::CommAudience::OwnFlight)
+        );
+        assert!(payload.get("audience").is_none());
         assert!(payload.get("recipient").is_none());
         ctx.recipients_on_frequency[0].1 = "Allies".into();
         assert!(dispatch(&ctx).skip_dispatch);
         ctx.recipients_on_frequency[0].1 = "Flight".into();
+        ctx.player_callsign = Some("Blue11".into());
+        ctx.recipients_on_frequency[0].0 = "Blue-Fox22".into();
+        assert!(dispatch(&ctx).skip_dispatch);
         ctx.player_callsign = Some("Springfield11".into());
+        assert!(dispatch(&ctx).skip_dispatch);
+    }
+
+    #[test]
+    fn tanker_only_session_cannot_use_the_players_base_as_a_flight_alias() {
+        use crate::universal_resolver::{UniversalResolveResult, UniversalResolver};
+        let catalog = Arc::new(IntentCatalog::load_default().unwrap());
+        let gm = GrammarManager::new(catalog.clone());
+        let resolver = UniversalResolver::new(test_resolver(), catalog);
+        let mut ctx = parked_f14_atc_context();
+        ctx.player_callsign = Some("Arco11".into());
+        ctx.recipient = Some("Arco21".into());
+        ctx.recipient_category = Some("Tanker".into());
+        ctx.recipients_on_frequency = vec![("Arco21".into(), "Tanker".into())];
+        let static_tokens = resolver.recipient_resolver().all_tokens();
+        let config = build_radio_session_start_config(
+            &ctx,
+            &gm,
+            &static_tokens,
+            resolver.recipient_resolver(),
+        )
+        .unwrap();
+        let transcript = "arco radio check";
+        assert!(!config.grammar_phrases.iter().any(|p| p == transcript));
+        assert_eq!(
+            resolver.resolve(
+                transcript,
+                config.fallback_class,
+                Some(config.parser_config),
+                &gm,
+                true
+            ),
+            UniversalResolveResult::NoMatch
+        );
+    }
+
+    #[test]
+    fn numbered_flight_radio_check_uses_the_contact_class_on_a_mixed_frequency() {
+        use crate::universal_resolver::{UniversalResolveResult, UniversalResolver};
+        let catalog = Arc::new(IntentCatalog::load_default().unwrap());
+        let gm = GrammarManager::new(catalog.clone());
+        let resolver = UniversalResolver::new(test_resolver(), catalog);
+        let mut ctx = parked_f14_atc_context();
+        ctx.recipients_on_frequency
+            .push(("Enfield12".into(), "Flight".into()));
+        let static_tokens = resolver.recipient_resolver().all_tokens();
+        let config = build_radio_session_start_config(
+            &ctx,
+            &gm,
+            &static_tokens,
+            resolver.recipient_resolver(),
+        )
+        .unwrap();
+        let transcript = "enfield one two radio check";
+        assert!(config.grammar_phrases.iter().any(|p| p == transcript));
+        assert_eq!(config.fallback_class, RecipientClass::ATC);
+        let UniversalResolveResult::Resolved {
+            intent_id,
+            resolved_class,
+            command,
+        } = resolver.resolve(
+            transcript,
+            config.fallback_class,
+            Some(config.parser_config),
+            &gm,
+            true,
+        )
+        else {
+            panic!("the addressed Flight contact should resolve");
+        };
+        assert_eq!(resolved_class, RecipientClass::Flight);
+        assert_eq!(command.audience, None);
+        let recognition = crate::RecognitionResult::DispatchedStructured {
+            intent_id,
+            resolved_class,
+            command: *command,
+            session_id: None,
+        };
+        let dispatch = |ctx: &RadioContext| {
+            crate::structured_payload::build_dispatch_payload(&recognition, ctx).unwrap()
+        };
+        let individual = dispatch(&ctx);
+        assert!(!individual.skip_dispatch);
+        assert_eq!(individual.audience, None);
+        assert_eq!(individual.payload.unwrap()["recipient"], "Enfield12");
+        ctx.recipients_on_frequency.pop();
         assert!(dispatch(&ctx).skip_dispatch);
     }
 
@@ -383,7 +493,11 @@ mod tests {
                             resolved_class,
                             command,
                         } => {
-                            assert_eq!(command.recipient_token.as_deref(), Some("flight"));
+                            assert_eq!(command.recipient_token.as_deref(), Some(prefix));
+                            assert_eq!(
+                                command.audience,
+                                Some(kiki_core::routing::CommAudience::OwnFlight)
+                            );
                             Some((
                                 intent_id,
                                 resolved_class,

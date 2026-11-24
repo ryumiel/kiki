@@ -77,6 +77,7 @@ impl UniversalResolver {
         let cfg = parser_config.unwrap_or_else(|| CommandParserConfig {
             known_recipients: self.recipient_resolver.all_tokens(),
             player_callsign: None,
+            session_contacts: Vec::new(),
             known_senders: Vec::new(),
             callsign_number_words: grammar_manager.tokens().number_words.clone(),
             vspx_mode: true,
@@ -95,21 +96,43 @@ impl UniversalResolver {
             .player_callsign
             .as_deref()
             .map(crate::callsign::normalize_callsign);
-        // Canonicalize the session's group alias before catalog lookup. Retain
-        // the transcript so release can check the address against the new roster.
-        if cmd.recipient_suffix.is_none()
-            && player
-                .as_ref()
-                .is_some_and(|p| cmd.recipient_token.as_deref() == Some(&p.base_token))
-            && cfg.known_recipients.iter().any(|token| token == "flight")
-        {
-            cmd.recipient_token = Some("flight".into());
-        }
-        let resolved_class = cmd
-            .recipient_token
-            .as_deref()
-            .and_then(|tok| self.recipient_resolver.resolve(tok))
-            .unwrap_or(fallback_class);
+        let token = cmd.recipient_token.as_deref();
+        let has_own_flight = cfg
+            .session_contacts
+            .iter()
+            .any(|(_, category)| category.eq_ignore_ascii_case("Flight"));
+        let group = cmd.recipient_suffix.is_none()
+            && (token == Some("flight")
+                || (has_own_flight
+                    && player
+                        .as_ref()
+                        .is_some_and(|p| token == Some(&p.base_token))));
+        let resolved_class = if group {
+            cmd.audience = Some(kiki_core::routing::CommAudience::OwnFlight);
+            RecipientClass::Flight
+        } else {
+            let numbered_class =
+                if let (Some(base), Some(number)) = (token, cmd.recipient_suffix.as_ref()) {
+                    let mut matches = cfg.session_contacts.iter().filter_map(|(name, category)| {
+                        let contact = crate::callsign::normalize_callsign(name);
+                        if contact.base_token == base && contact.suffix.as_ref() == Some(number) {
+                            RecipientClass::from_category(category)
+                        } else {
+                            None
+                        }
+                    });
+                    let first = matches.next();
+                    if matches.any(|class| Some(class) != first) {
+                        return UniversalResolveResult::NoMatch;
+                    }
+                    first
+                } else {
+                    None
+                };
+            numbered_class
+                .or_else(|| token.and_then(|tok| self.recipient_resolver.resolve(tok)))
+                .unwrap_or(fallback_class)
+        };
 
         if resolved_class == RecipientClass::ATC
             && player.is_some_and(|p| {
@@ -445,6 +468,7 @@ mod tests {
         let custom_config = CommandParserConfig {
             known_recipients: vec!["tower".to_string()],
             player_callsign: None,
+            session_contacts: Vec::new(),
             known_senders: vec![],
             callsign_number_words: vec!["one".to_string(), "two".to_string()],
             vspx_mode: true,

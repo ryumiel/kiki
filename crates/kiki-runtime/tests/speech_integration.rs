@@ -628,6 +628,7 @@ mod vosk_integration {
         let parser_config = CommandParserConfig {
             known_recipients: parser_recipients,
             player_callsign: None,
+            session_contacts: Vec::new(),
             known_senders: parser_senders,
             callsign_number_words: vec![
                 "zero", "one", "two", "tree", "fore", "fife", "six", "seven", "eight", "niner",

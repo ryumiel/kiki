@@ -550,6 +550,15 @@ impl CoreRuntime {
         validation_ctx: &ToolValidationContext,
         request: ToolRequest,
     ) -> ToolResponse {
+        self.process_request_with_audience(validation_ctx, request, None)
+    }
+
+    fn process_request_with_audience(
+        &mut self,
+        validation_ctx: &ToolValidationContext,
+        request: ToolRequest,
+        audience: Option<kiki_core::routing::CommAudience>,
+    ) -> ToolResponse {
         if self
             .headless_admission
             .as_ref()
@@ -667,7 +676,8 @@ impl CoreRuntime {
                 trace_id.as_deref(),
             )
         } else {
-            self.tool_bridge.execute(validation_ctx, request)
+            self.tool_bridge
+                .execute_with_audience(validation_ctx, request, audience)
         };
 
         if let Some(sim) = &mut self.simulation {
@@ -683,11 +693,6 @@ impl CoreRuntime {
                     .and_then(|payload| payload.get("recipient"))
                     .and_then(|value| value.as_str())
                     .filter(|value| !value.is_empty());
-                let audience = payload
-                    .as_ref()
-                    .and_then(|p| p.get("audience"))
-                    .filter(|value| *value == "own_flight" && recipient.is_none())
-                    .map(|_| kiki_dcs::dcs_lua::protocol::CommAudience::OwnFlight);
                 let cmd = DcsCommandBuilder::comm_send_addressed(&intent, recipient, audience);
                 self.admit_command(cmd, &mut response, expected_context.as_ref());
             } else if intent.starts_with("JESTER.") {
@@ -1662,8 +1667,9 @@ impl kiki_speech::dispatch::IntentExecutor for CoreRuntime {
         &mut self,
         validation_ctx: &kiki_api::world_model::ToolValidationContext,
         request: kiki_core::contracts::ToolRequest,
+        audience: Option<kiki_core::routing::CommAudience>,
     ) -> kiki_core::contracts::ToolResponse {
-        self.process_tool_request(validation_ctx, request)
+        self.process_request_with_audience(validation_ctx, request, audience)
     }
 }
 

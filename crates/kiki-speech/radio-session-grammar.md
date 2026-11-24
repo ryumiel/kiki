@@ -72,7 +72,9 @@ arguments. At PTT release the transmitting radio must reach a member of the
 simulator's Flight roster other than the player, on a primary or alternate
 frequency. “Enfield One Two, radio check” requires that particular member.
 
-The Core queue records an explicit group address as `OwnFlight`. VAICOM uses
+The local PTT dispatcher carries `OwnFlight` as typed metadata through Core
+admission and queueing. External Core–Rio tool requests use ordinary recipient
+validation and cannot supply this marker. VAICOM uses
 the existing Flight-menu packet fields to select a communicator. A bare radio
 check retains the session's usual implicit recipient handling.
 

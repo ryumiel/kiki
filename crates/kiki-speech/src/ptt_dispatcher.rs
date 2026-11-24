@@ -109,6 +109,7 @@ impl PttDispatcher {
                     dispatch_payload,
                     &self.context_id,
                     trace_id,
+                    dispatch_payload_result.audience,
                 );
                 drop(runtime);
 
@@ -229,6 +230,7 @@ mod tests {
             &mut self,
             _validation_ctx: &ToolValidationContext,
             request: ToolRequest,
+            _audience: Option<kiki_core::routing::CommAudience>,
         ) -> ToolResponse {
             *self.last_request.lock().unwrap() = Some(request);
             ToolResponse {
@@ -319,6 +321,7 @@ mod tests {
             };
 
             let command = StructuredCommand {
+                audience: None,
                 recipient_token: Some("arco".to_string()),
                 recipient_suffix: None,
                 sender_token: Some("colt".to_string()),
@@ -458,6 +461,7 @@ mod tests {
             };
 
             let command = StructuredCommand {
+                audience: None,
                 recipient_token: Some("arco".to_string()),
                 recipient_suffix: Some("11".to_string()),
                 sender_token: Some("colt".to_string()),
