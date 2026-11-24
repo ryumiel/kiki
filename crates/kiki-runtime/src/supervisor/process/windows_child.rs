@@ -466,6 +466,35 @@ unsafe fn take_process_handles(info: PROCESS_INFORMATION) -> (OwnedHandle, Owned
 
 struct Donor(OwnedHandle);
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static DONOR_PROBE_ORDINAL: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn job_counts(job: HANDLE) -> windows::core::Result<[u32; 3]> {
+    use windows::Win32::System::JobObjects::{
+        JobObjectBasicAccountingInformation, QueryInformationJobObject,
+        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+    };
+    let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+    // SAFETY: the manager owns the job throughout this call and info is writable.
+    unsafe {
+        QueryInformationJobObject(
+            job,
+            JobObjectBasicAccountingInformation,
+            (&mut info as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+            size_of_val(&info) as u32,
+            None,
+        )?;
+    }
+    Ok([
+        info.TotalProcesses,
+        info.ActiveProcesses,
+        info.TotalTerminatedProcesses,
+    ])
+}
+
 impl Donor {
     fn new(job: HANDLE) -> io::Result<Self> {
         let jobs = [job];
@@ -480,9 +509,15 @@ impl Donor {
         let application = wide_nul(system_cmd.as_os_str())
             .map_err(|e| spawn_error("encode donor executable path", e))?;
         let mut info = PROCESS_INFORMATION::default();
+        #[cfg(test)]
+        let probe = DONOR_PROBE_ORDINAL.take().map(|ordinal| {
+            static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+            let origin = ORIGIN.get_or_init(std::time::Instant::now);
+            (ordinal, origin, job_counts(job), origin.elapsed())
+        });
         // SAFETY: the donor starts suspended inside the job with no inherited
         // handles. The API takes pointers to live inputs and writes info.
-        unsafe {
+        let created = unsafe {
             CreateProcessW(
                 PCWSTR(application.as_ptr()),
                 PWSTR::null(),
@@ -495,8 +530,26 @@ impl Donor {
                 &startup.StartupInfo,
                 &mut info,
             )
+        };
+        #[cfg(test)]
+        if let Some((ordinal, origin, before, start)) = probe {
+            // CreateProcessW's binding already captured GetLastError in created.
+            let end = origin.elapsed();
+            let after = job_counts(job);
+            let hr = created
+                .as_ref()
+                .err()
+                .map_or(0, |error| error.code().0 as u32);
+            eprintln!(
+                "DONOR_ACCOUNTING pid={} tid={} ordinal={ordinal} start_us={} end_us={} hr=0x{hr:08X} counts=[total,active,limit_terminated] before={before:?} after={after:?}",
+                std::process::id(),
+                // SAFETY: the current thread ID requires no inputs.
+                unsafe { windows::Win32::System::Threading::GetCurrentThreadId() },
+                start.as_micros(),
+                end.as_micros(),
+            );
         }
-        .map_err(|e| spawn_error("create suspended cmd.exe donor", io::Error::other(e)))?;
+        created.map_err(|e| spawn_error("create suspended cmd.exe donor", io::Error::other(e)))?;
         // SAFETY: CreateProcessW succeeded and owns both returned handles.
         let (process, _thread) = unsafe { take_process_handles(info) };
         Ok(Self(process))

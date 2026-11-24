@@ -47,6 +47,11 @@ when Rio is unavailable. Operator-launched Rio is sufficient for the first journ
 automatic service installation/start is not required. Repeated Start while an operation
 is active must not create a competing provider session.
 
+The connection field identifies the host running Rio. Device choices belong to the client.
+When a choice is unavailable, the client explains the known prerequisite or system route owner.
+General identifies its independence from DCS and Core. The idle Training controls show
+the existing spoken opener after Start. Active Training explains that End discards the drill.
+
 The conversation footer gives the next action supported by the visible controls
 and current observation. It offers Start when idle and ready, explains service,
 authorization, device, observation and restart blockers, and gives hold and
@@ -155,6 +160,9 @@ testable. Provider replacement closes affected admission, retires output and set
 without replay. A future worker must satisfy equivalent cleanup, but is not part of v1.
 
 ### NC-06 — Actions and observed outcomes
+
+In DCS mode the conversation surface reports Core action availability alongside the
+observed voice state. A ready voice session remains usable when Core actions are unavailable.
 
 Only a complete, validated, currently admitted proposal can enter the shared Core path.
 Duplicate proposals cannot dispatch twice within the declared operation scope. Speech

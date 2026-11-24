@@ -76,6 +76,14 @@ separate software, simulator and physical qualification. The
 [backend module](../crates/kiki-desktop/src/README.md#ios-client-and-native-media)
 explains the Rust/Swift ownership and focused test commands.
 
+## Deployment settings
+
+Hosts that support deployment selection show the running mode and the mode saved
+for the next launch as **Local runtime** or **Rio client**. Restart Kiki to apply a
+pending change. If bootstrap reports invalid configuration, correct the file at
+the displayed path and restart. The fixed-role Frontend, Integration and iOS apps
+keep their assigned roles.
+
 ## Rio client mode
 
 On macOS, a Frontend with no readable preferences waits for **Connect /

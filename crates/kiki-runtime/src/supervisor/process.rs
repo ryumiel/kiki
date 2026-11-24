@@ -1328,6 +1328,8 @@ mod tests {
             {
                 let _operation = manager.lock_rio_operation().unwrap();
                 manager.set_cleanup_state(ProcessState::Starting);
+                #[cfg(windows)]
+                windows_child::DONOR_PROBE_ORDINAL.set(Some(index + 1));
                 manager
                     .spawn_owned_child(command, false, Some(voice))
                     .unwrap_or_else(|error| {
