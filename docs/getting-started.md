@@ -347,8 +347,9 @@ Saving preferences persists the spelling you enter. A running Rio needs a
 restart to use a different model or voice. Changing only an equivalent model
 spelling, such as `grok-2-realtime` to `grok-voice-3.0`, adds no restart
 requirement and preserves any restart already pending. The offline command
-saves the file without restarting Rio. Process environment overrides still
-take precedence.
+saves the file without restarting Rio. Rio reads the saved model and voice
+from `settings.json`. For the API key, `XAI_API_KEY` in the process environment
+takes precedence over the value in `.env`.
 
 **Configure PTT speech timeout** (stored in `settings.json`):
 
