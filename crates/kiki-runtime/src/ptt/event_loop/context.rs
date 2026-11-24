@@ -96,7 +96,7 @@ pub(crate) async fn resolve_press_context(
 pub(crate) async fn resolve_release_radio_context(
     channel: PttTxSlot,
     world_model: &tokio::sync::RwLock<WorldModel>,
-) -> Option<RadioContext> {
+) -> Option<(RadioContext, Vec<(String, u64)>)> {
     match channel {
         PttTxSlot::TX1 | PttTxSlot::TX2 | PttTxSlot::TX3 => {
             let (slot_name, positional_index) = match channel {
@@ -106,11 +106,14 @@ pub(crate) async fn resolve_release_radio_context(
                 _ => unreachable!(),
             };
             let model = world_model.read().await;
-            Some(resolve_radio_ctx_for_slot(
-                slot_name,
-                positional_index,
-                &model,
-            ))
+            let radio = resolve_radio_ctx_for_slot(slot_name, positional_index, &model);
+            let flight_units = model
+                .recipients_for_tx(ActiveTx::Radio(radio.radio_index))
+                .into_iter()
+                .filter(|(category, _)| category.eq_ignore_ascii_case("Flight"))
+                .map(|(_, member)| (member.callsign.clone(), member.id))
+                .collect();
+            Some((radio, flight_units))
         }
         PttTxSlot::TX4 => None,
     }
@@ -294,7 +297,7 @@ mod tests {
     #[tokio::test]
     async fn resolve_release_radio_context_tx1_resolves_to_uhf() {
         let model = tokio::sync::RwLock::new(make_f14_world_model());
-        let rctx = resolve_release_radio_context(PttTxSlot::TX1, &model)
+        let (rctx, _) = resolve_release_radio_context(PttTxSlot::TX1, &model)
             .await
             .expect("should have radio context");
 

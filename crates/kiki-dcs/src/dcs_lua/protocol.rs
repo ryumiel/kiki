@@ -70,7 +70,7 @@ impl CommSendPayload {
     pub fn transport_recipient(&self) -> Option<&str> {
         match self.audience {
             Some(CommAudience::OwnFlight) => None,
-            None => self.recipient.as_deref(),
+            Some(CommAudience::NumberedRadioCheck { .. }) | None => self.recipient.as_deref(),
         }
     }
 }

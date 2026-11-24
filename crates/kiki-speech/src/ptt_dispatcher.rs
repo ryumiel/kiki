@@ -62,6 +62,16 @@ impl PttDispatcher {
         result: &RecognitionResult,
         radio_context: &RadioContext,
     ) -> DispatchOutcome {
+        self.dispatch_with_flight_units(result, radio_context, &[])
+            .await
+    }
+
+    pub async fn dispatch_with_flight_units(
+        &self,
+        result: &RecognitionResult,
+        radio_context: &RadioContext,
+        flight_units: &[(String, u64)],
+    ) -> DispatchOutcome {
         match result {
             RecognitionResult::Dispatched {
                 intent_id,
@@ -93,6 +103,32 @@ impl PttDispatcher {
                 }
 
                 let dispatch_payload = dispatch_payload_result.payload;
+                let mut audience = dispatch_payload_result.audience;
+                if matches!(result, RecognitionResult::DispatchedStructured {
+                    resolved_class: crate::RecipientClass::Flight, command, ..
+                } if intent_id == "COMMS.FLIGHT_RADIO_CHECK" && command.recipient_suffix.is_some())
+                {
+                    let callsign = dispatch_payload
+                        .as_ref()
+                        .and_then(|p| p.get("recipient"))
+                        .and_then(|v| v.as_str());
+                    let mut units = flight_units
+                        .iter()
+                        .filter(|(name, _)| Some(name.as_str()) == callsign);
+                    match (units.next(), units.next()) {
+                        (Some((_, unit_id)), None) if *unit_id != 0 => {
+                            audience = Some(kiki_core::routing::CommAudience::NumberedRadioCheck {
+                                unit_id: *unit_id,
+                            });
+                        }
+                        _ => {
+                            return DispatchOutcome::Blocked {
+                                intent_id: intent_id.clone(),
+                                blocked_reason: "FREQ_NO_RECIPIENT".into(),
+                            }
+                        }
+                    }
+                }
 
                 // LOCK ORDERING: never hold both validation_source and core_runtime locks simultaneously
                 let validation_ctx = self
@@ -109,7 +145,7 @@ impl PttDispatcher {
                     dispatch_payload,
                     &self.context_id,
                     trace_id,
-                    dispatch_payload_result.audience,
+                    audience,
                 );
                 drop(runtime);
 

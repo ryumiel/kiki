@@ -6,6 +6,8 @@ mod monitor_tasks;
 pub mod simulation;
 mod udp_task;
 mod vaicom_task;
+#[cfg(test)]
+pub(crate) use vaicom_task::{run_vaicom_manager, worker_comm_snapshot, VaicomManagerContext};
 mod ws_audio_task;
 mod ws_capability_stream;
 mod ws_connection;
@@ -210,6 +212,7 @@ impl ChecklistEpisode {
 use self::lua_task::run_dcs_lua_client;
 use self::monitor_tasks::{run_lua_telemetry_consumer, run_stream_status_monitor};
 use self::udp_task::run_udp_listener;
+#[cfg(not(test))]
 use self::vaicom_task::{run_vaicom_manager, VaicomManagerContext};
 use self::ws_task::run_ws_server;
 

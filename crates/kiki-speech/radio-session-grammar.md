@@ -73,6 +73,9 @@ simulator's Flight roster other than the player, on a primary or alternate
 frequency. The mission and player binding captured at press must remain valid
 through the outgoing datagram. Retuning within that binding uses the new
 frequency. “Enfield One Two, radio check” requires that particular member.
+For this numbered radio check, the queue retains the eligible member’s unit ID
+as internal metadata. Before sending, the worker rechecks the Flight entry’s
+unit ID, full callsign and radio eligibility.
 When the player shares a bare address with an existing recipient, a message
 accepted by that recipient keeps its class and arguments. The Flight alias
 applies when the message has no established interpretation and a flight member
