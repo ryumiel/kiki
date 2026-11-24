@@ -651,6 +651,7 @@ describe("deployment composition", () => {
   });
 
   it("explains how to discover local audio devices on first Mac Frontend launch", async () => {
+    attachmentId = null;
     const initial = {
       ...client,
       recovery: "Select Connect / Recover to prepare native conversation",
@@ -660,7 +661,7 @@ describe("deployment composition", () => {
         case "get_bootstrap":
           return { ...bootstrap, config_path: "/test/config/frontend.json" };
         case "get_frontend_selection":
-          return { last_view: "native" };
+          return { last_view: null };
         case "read_native_state":
           return initial;
         case "get_settings_presentation_visibility":
@@ -676,6 +677,9 @@ describe("deployment composition", () => {
       }
     });
     render(<App />);
+    expect(
+      await screen.findByRole("button", { name: "Native conversation" }),
+    ).toHaveAttribute("aria-current", "page");
     await screen.findByText(initial.recovery);
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
     expect(
