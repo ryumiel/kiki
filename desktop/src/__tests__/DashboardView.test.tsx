@@ -8,7 +8,10 @@ import {
   screen,
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { SettingsNavigation } from "../components/settings/SettingsNavigation";
+import {
+  createProviderApplyStore,
+  SettingsNavigation,
+} from "../components/settings/SettingsNavigation";
 import { DashboardView } from "../components/views/DashboardView";
 import type { ConnectivityChangedPayload } from "../contracts/ConnectivityChangedPayload";
 import type { FlightContextChangedPayload } from "../contracts/FlightContextChangedPayload";
@@ -268,6 +271,58 @@ describe("DashboardView Rio service requests", () => {
       screen.getByText(`Rio ${operation} request accepted.`),
     ).toBeVisible();
     expect(useSessionStore.getState().messages).toHaveLength(1);
+  });
+
+  it("invalidates an older read on Stop admission and displays the completion read atomically", async () => {
+    const controller = createProviderApplyStore();
+    const running: ProcessStatus = {
+      name: "Rio",
+      state: "Running",
+      pid: 11,
+      uptime_seconds: 4,
+      rio_voice: { launch: "before-stop", provider: "grok", state: "ready" },
+    };
+    const stopped: ProcessStatus = {
+      name: "Rio",
+      state: "Stopped",
+      pid: null,
+      uptime_seconds: null,
+    };
+    useConnectivityStore.setState({ processStatus: [running] });
+    render(
+      <SettingsNavigation.Provider
+        value={{
+          section: "Runtime",
+          select: vi.fn(),
+          providerApply: controller,
+        }}
+      >
+        <DashboardView />
+      </SettingsNavigation.Provider>,
+    );
+    const stop = deferredRequest();
+    vi.mocked(processApi.stopRio).mockReturnValueOnce(stop.promise);
+    let finishOld!: (rows: ProcessStatus[]) => void;
+    vi.mocked(processApi.getProcessStatus)
+      .mockImplementationOnce(
+        () =>
+          new Promise((r) => {
+            finishOld = r;
+          }),
+      )
+      .mockResolvedValueOnce([stopped]);
+    const older = controller.getState().refresh();
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    await act(async () => {
+      finishOld([stopped]);
+      await older;
+    });
+    expect(screen.getByText("Service · Running")).toBeVisible();
+    expect(screen.getByText("Grok (xAI) · Ready for PTT")).toBeVisible();
+    await act(async () => stop.resolve());
+    expect(screen.getByText("Service · Stopped")).toBeVisible();
+    expect(screen.getByText("Rio stopped")).toBeVisible();
+    expect(screen.queryByText(/Ready for PTT/)).toBeNull();
   });
 
   it("keeps a pending request guarded when the pilot returns to Dashboard", async () => {

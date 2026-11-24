@@ -1,7 +1,9 @@
-import { createContext, useContext } from "react";
+import { createContext, useContext, useLayoutEffect } from "react";
 import { createStore } from "zustand";
 import type { XaiSettings } from "../../contracts/XaiSettings";
 import type { ProcessStatus, RioPreferences } from "../../core/processApi";
+import { getProcessStatus } from "../../core/processApi";
+import { useConnectivityStore } from "../../stores/connectivityStore";
 import type { RioProviderControls } from "../views/RioProviderControls";
 
 export class ProviderSaveUnchanged extends Error {}
@@ -23,6 +25,7 @@ export interface ProviderApplyRecord {
 
 type ActivationEvidence = {
   firstLaunch?: string;
+  needsOwnerRead?: boolean;
   acknowledgedProvider?: RioPreferences["provider"];
   confirmedLaunch?: string;
 };
@@ -32,14 +35,22 @@ function retiredAfter(retired: ReadonlySet<string>, launch?: string) {
 }
 
 // The Integration shell retains admitted work and its launch evidence across presentations.
-export const createProviderApplyStore = () =>
-  createStore<{
+export const createProviderApplyStore = () => {
+  let readGeneration = 0;
+  let reading = false;
+  let recheck = false;
+  let lastInput: ProcessStatus[] | undefined;
+  return createStore<{
     operation: ProviderApplyRecord | null;
     unknownActivation: ActivationEvidence | null;
     retired: ReadonlySet<string>;
     retire: (launch: string) => void;
     restore: (launch: string) => void;
-    observe: (rio?: ProcessStatus, direct?: ActivationEvidence | null) => void;
+    displayed?: ProcessStatus;
+    verifyTransitions: boolean;
+    invalidateRead: () => void;
+    refresh: () => Promise<ProcessStatus[] | null>;
+    receive: (rows: ProcessStatus[]) => void;
     confirmRejection: (
       record: ProviderApplyRecord,
       prefs: RioPreferences,
@@ -78,58 +89,126 @@ export const createProviderApplyStore = () =>
         rio.rio_voice?.launch === record.launch &&
         get().operation === record
       ) {
-        get().restore(record.launch);
-        set({ operation: null });
+        const retired = new Set(get().retired);
+        retired.delete(record.launch);
+        set({ retired, operation: null });
       }
     },
-    observe: (rio, direct) => {
-      const { unknownActivation: evidence, operation, retired } = get();
-      if (!evidence || !rio) return;
-      const voice = rio.rio_voice;
-      if (evidence.acknowledgedProvider) {
-        // Only a read started under this acknowledgment can establish a launch.
-        if (direct !== evidence) return;
-        if (rio.state === "Stopped") {
-          set({
-            unknownActivation: null,
-            retired: retiredAfter(retired, evidence.confirmedLaunch),
-          });
+    verifyTransitions: false,
+    invalidateRead: () => {
+      ++readGeneration;
+      reading = false;
+      recheck = false;
+    },
+    refresh: async () => {
+      const generation = ++readGeneration;
+      const { operation, unknownActivation: evidence } = get();
+      reading = true;
+      recheck = false;
+      try {
+        const rows = await getProcessStatus();
+        if (
+          !rows ||
+          generation !== readGeneration ||
+          operation !== get().operation ||
+          evidence !== get().unknownActivation
+        )
+          return null;
+        const rio = rows.find((p) => p.name === "Rio");
+        const { retired, verifyTransitions } = get();
+        const voice = rio?.rio_voice;
+        let activation = evidence;
+        let obsolete = retired;
+        if (rio?.state === "Stopped") {
+          obsolete = retiredAfter(
+            retiredAfter(retired, get().displayed?.rio_voice?.launch),
+            evidence?.confirmedLaunch ?? evidence?.firstLaunch,
+          );
+          activation = evidence?.needsOwnerRead ? evidence : null;
         } else if (
-          rio.state === "Running" &&
+          rio?.state === "Running" &&
           voice?.launch &&
           voice.state !== "process_exited" &&
-          voice.provider === evidence.acknowledgedProvider &&
           !retired.has(voice.launch) &&
-          voice.launch !== evidence.confirmedLaunch
+          evidence
         ) {
-          set({
-            unknownActivation: { ...evidence, confirmedLaunch: voice.launch },
-            retired: retiredAfter(retired, evidence.confirmedLaunch),
-          });
+          if (evidence.acknowledgedProvider === voice.provider) {
+            if (voice.launch !== evidence.confirmedLaunch) {
+              obsolete = retiredAfter(retired, evidence.confirmedLaunch);
+              activation = { ...evidence, confirmedLaunch: voice.launch };
+            }
+          } else if (!evidence.acknowledgedProvider) {
+            if (!evidence.firstLaunch)
+              activation = { ...evidence, firstLaunch: voice.launch };
+            else if (
+              !evidence.needsOwnerRead &&
+              voice.launch !== evidence.firstLaunch
+            ) {
+              activation = null;
+              obsolete = retiredAfter(retired, evidence.firstLaunch);
+            }
+          }
+        }
+        set({
+          displayed: rio,
+          unknownActivation: activation,
+          retired: obsolete,
+          verifyTransitions:
+            verifyTransitions || !!evidence || rio?.state === "Stopped",
+        });
+        return rows;
+      } catch {
+        return null;
+      } finally {
+        if (generation === readGeneration) {
+          reading = false;
+          if (recheck && !get().operation) void get().refresh();
+        }
+      }
+    },
+    receive: (rows) => {
+      if (rows === lastInput) return;
+      lastInput = rows;
+      const rio = rows.find((p) => p.name === "Rio");
+      const {
+        displayed,
+        unknownActivation: evidence,
+        operation,
+        verifyTransitions,
+        retired,
+      } = get();
+      const launch = rio?.rio_voice?.launch;
+      if (launch && retired.has(launch)) return;
+      const same =
+        displayed?.state === rio?.state &&
+        displayed?.rio_voice?.launch === launch;
+      if ((verifyTransitions || evidence) && !same) {
+        if (!operation || operation.needsAttention) {
+          if (reading) recheck = true;
+          else void get().refresh();
         }
         return;
       }
-      if (operation && !operation.needsAttention) return;
-      if (rio.state === "Stopped") {
-        set({
-          unknownActivation: null,
-          retired: retiredAfter(retired, evidence.firstLaunch),
-        });
-      } else if (
-        rio.state === "Running" &&
-        voice?.launch &&
-        voice.state !== "process_exited"
-      ) {
-        if (!evidence.firstLaunch)
-          set({ unknownActivation: { firstLaunch: voice.launch } });
-        else if (evidence.firstLaunch !== voice.launch)
-          set({
-            unknownActivation: null,
-            retired: retiredAfter(retired, evidence.firstLaunch),
-          });
-      }
+      set({ displayed: rio });
     },
   }));
+};
+
+const defaultProviderApply = createProviderApplyStore();
+export function useRioController() {
+  return useSettingsNavigation()?.providerApply ?? defaultProviderApply;
+}
+
+// Input snapshots can be delayed. Both pages render the snapshot accepted by this owner.
+export function useRioProcessFeed() {
+  const controller = useRioController();
+  useLayoutEffect(() => {
+    const receive = (s: ReturnType<typeof useConnectivityStore.getState>) =>
+      controller.getState().receive(s.processStatus);
+    receive(useConnectivityStore.getState());
+    return useConnectivityStore.subscribe(receive);
+  }, [controller]);
+}
 
 export const settingsSections = [
   "Audio",

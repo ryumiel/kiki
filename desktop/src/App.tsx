@@ -22,6 +22,7 @@ import {
   createProviderApplyStore,
   SettingsNavigation,
   type SettingsSection,
+  useRioProcessFeed,
 } from "./components/settings/SettingsNavigation";
 import { ToastContainer } from "./components/toast/ToastContainer";
 import { ActionFeedbackView } from "./components/views/ActionFeedbackView";
@@ -71,6 +72,7 @@ function RuntimeApp({
   surfaceVisible: boolean;
   onBootstrap: (next: BootstrapSnapshot) => void;
 }) {
+  useRioProcessFeed();
   const { initialize: initConnection, coreConnected } = useConnectionStore();
   const rosterSource = useConnectivityStore(
     (s) => s.connectivity?.vaicom_state,

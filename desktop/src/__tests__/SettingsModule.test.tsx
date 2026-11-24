@@ -1,3 +1,4 @@
+import { DashboardView } from "../components/views/DashboardView";
 import { RioProviderControls } from "../components/views/RioProviderControls";
 import "@testing-library/jest-dom/vitest";
 import {
@@ -2252,14 +2253,18 @@ describe("Integration AI provider settings", () => {
       }),
     );
     expect(
-      screen.getByText(/Readiness for the saved settings is unconfirmed/),
+      await screen.findByText(
+        /Readiness for the saved settings is unconfirmed/,
+      ),
     ).toBeVisible();
     fireEvent.click(screen.getByText("Reload provider preferences"));
     await waitFor(() =>
       expect(screen.queryByText(/Apply did not complete/)).toBeNull(),
     );
     expect(
-      screen.getByText(/Readiness for the saved settings is unconfirmed/),
+      await screen.findByText(
+        /Readiness for the saved settings is unconfirmed/,
+      ),
     ).toBeVisible();
     expect(f.apply).not.toHaveBeenCalled();
     act(() =>
@@ -2269,7 +2274,7 @@ describe("Integration AI provider settings", () => {
         ],
       }),
     );
-    expect(screen.getByText("Rio stopped")).toBeVisible();
+    expect(await screen.findByText("Rio stopped")).toBeVisible();
     act(() =>
       useConnectivityStore.setState({
         processStatus: [
@@ -2287,7 +2292,7 @@ describe("Integration AI provider settings", () => {
         ],
       }),
     );
-    expect(screen.getByText("Grok (xAI) · Ready for PTT")).toBeVisible();
+    expect(await screen.findByText("Grok (xAI) · Ready for PTT")).toBeVisible();
     expect(f.apply).not.toHaveBeenCalled();
   });
 
@@ -2360,6 +2365,12 @@ describe("Integration AI provider settings", () => {
       ],
     });
     render(f.section("AI provider"));
+    const select = await screen.findByLabelText("AI provider");
+    fireEvent.change(select, { target: { value: "openai" } });
+    fireEvent.change(screen.getByLabelText("OpenAI auth file path"), {
+      target: { value: "C:/fixture/retained.json" },
+    });
+    fireEvent.change(select, { target: { value: "grok" } });
     fireEvent.change(await screen.findByLabelText("Grok voice"), {
       target: { value: "fixture voice" },
     });
@@ -2386,6 +2397,14 @@ describe("Integration AI provider settings", () => {
     fireEvent.change(screen.getByLabelText("AI provider"), {
       target: { value: "openai" },
     });
+    fireEvent.click(screen.getByText("Reload provider preferences"));
+    await waitFor(() =>
+      expect(screen.queryByText(/Apply did not complete/)).toBeNull(),
+    );
+    expect(screen.getByLabelText("AI provider")).toHaveValue("openai");
+    expect(screen.getByLabelText("OpenAI auth file path")).toHaveValue(
+      "C:/fixture/retained.json",
+    );
     expect(screen.getByText("Apply and restart Rio")).toBeEnabled();
     expect(f.adapter.update).toHaveBeenCalledTimes(1);
     expect(f.apply).not.toHaveBeenCalled();
@@ -2453,7 +2472,90 @@ describe("Integration AI provider settings", () => {
         ),
     );
     expect(screen.getByText("OpenAI · Ready for PTT")).toBeVisible();
+    const stopped: processApi.ProcessStatus = { ...unknown, state: "Stopped" };
+    read.mockResolvedValue([stopped]);
+    await act(async () =>
+      useConnectivityStore.getState().applyProcessStatusEvent([old], true),
+    );
+    expect(screen.getByText("Rio stopped")).toBeVisible();
+    await act(async () =>
+      useConnectivityStore.getState().applyProcessStatusEvent([old], true),
+    );
+    expect(screen.queryByText(/Ready for PTT/)).toBeNull();
     expect(f.apply).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the old child unconfirmed when Dashboard Start races a lost Grok write", async () => {
+    const f = host();
+    const stopped: processApi.ProcessStatus = {
+      name: "Rio",
+      state: "Stopped",
+      pid: null,
+      uptime_seconds: null,
+    };
+    const old: processApi.ProcessStatus = {
+      ...stopped,
+      state: "Running",
+      rio_voice: {
+        launch: "started-before-save",
+        provider: "grok",
+        state: "ready",
+      },
+    };
+    useConnectivityStore.setState({ processStatus: [stopped] });
+    const start = vi.spyOn(processApi, "startRio").mockResolvedValue();
+    let release!: (rows: processApi.ProcessStatus[]) => void;
+    vi.mocked(processApi.getProcessStatus)
+      .mockImplementationOnce(
+        () =>
+          new Promise((r) => {
+            release = r;
+          }),
+      )
+      .mockResolvedValue([old]);
+    const view = render(
+      <SettingsNavigation.Provider
+        value={{
+          section: "Runtime",
+          select: vi.fn(),
+          providerApply: f.providerApply,
+          ProviderControls: RioProviderControls,
+        }}
+      >
+        <DashboardView />
+      </SettingsNavigation.Provider>,
+    );
+    fireEvent.click(screen.getByText("Start"));
+    await screen.findByText("Rio start request accepted.");
+    view.rerender(f.section("AI provider"));
+    fireEvent.change(await screen.findByLabelText("Grok voice"), {
+      target: { value: "Ara" },
+    });
+    const persist = vi.mocked(f.adapter.update).getMockImplementation()!;
+    vi.mocked(f.adapter.update).mockImplementationOnce(async (req) => {
+      await persist(req);
+      throw new Error("lost response");
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Apply/ }));
+    await screen.findByText(/Apply did not complete/);
+    act(() =>
+      useConnectivityStore.getState().applyProcessStatusEvent([old], true),
+    );
+    expect(screen.queryByText(/Ready for PTT/)).toBeNull();
+    await act(async () => release([stopped]));
+    expect(
+      await screen.findByText(
+        /Readiness for the saved settings is unconfirmed/,
+      ),
+    ).toBeVisible();
+    fireEvent.click(screen.getByText("Reload provider preferences"));
+    await waitFor(() =>
+      expect(f.providerApply.getState().operation).toBeNull(),
+    );
+    expect(screen.queryByText(/Ready for PTT/)).toBeNull();
+    expect(f.current().xai.voice).toBe("Ara");
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(f.apply).not.toHaveBeenCalled();
   });
 
   it("avoids promising a restart for an effective-default reset", async () => {

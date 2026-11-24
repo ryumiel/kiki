@@ -1,5 +1,5 @@
 import type React from "react";
-import { create } from "zustand";
+import { create, useStore } from "zustand";
 import { normalizeCommandError } from "../../core/invoke";
 import * as processApi from "../../core/processApi";
 import { getNextMsgId } from "../../lib/transcript-dedup";
@@ -8,6 +8,7 @@ import { useConnectivityStore } from "../../stores/connectivityStore";
 import { useFlightStore } from "../../stores/flightStore";
 import { useSessionStore } from "../../stores/sessionStore";
 import { useWorldStore } from "../../stores/worldStore";
+import { useRioController } from "../settings/SettingsNavigation";
 import { RioProviderStatus } from "./RioProviderControls";
 
 type RioOperation = "start" | "stop";
@@ -21,10 +22,14 @@ const useRioRequest = create<{ request: RioRequest | null }>(() => ({
   request: null,
 }));
 
-async function requestRio(operation: RioOperation) {
+async function requestRio(
+  operation: RioOperation,
+  controller: ReturnType<typeof useRioController>,
+) {
   if (useRioRequest.getState().request?.status === "pending") return;
 
   const request: RioRequest = { operation, status: "pending" };
+  controller.getState().invalidateRead();
   useRioRequest.setState({ request });
 
   let result: RioRequest;
@@ -45,6 +50,7 @@ async function requestRio(operation: RioOperation) {
     });
   }
 
+  void controller.getState().refresh();
   useRioRequest.setState((current) =>
     current.request === request ? { request: result } : current,
   );
@@ -57,7 +63,8 @@ export const DashboardView: React.FC = () => {
   const processStatus = useConnectivityStore((s) => s.processStatus);
   const flightContext = useFlightStore((s) => s.flightContext);
   const rioRequest = useRioRequest((s) => s.request);
-  const rioProcess = processStatus.find((process) => process.name === "Rio");
+  const controller = useRioController();
+  const rioProcess = useStore(controller, (s) => s.displayed);
   const rioServiceState = rioProcess?.state ?? "Unknown";
   const rioRequestPending = rioRequest?.status === "pending";
 
@@ -253,7 +260,7 @@ export const DashboardView: React.FC = () => {
                   type="button"
                   className="control-btn start"
                   disabled={rioRequestPending}
-                  onClick={() => void requestRio("start")}
+                  onClick={() => void requestRio("start", controller)}
                 >
                   Start
                 </button>
@@ -261,7 +268,7 @@ export const DashboardView: React.FC = () => {
                   type="button"
                   className="control-btn stop"
                   disabled={rioRequestPending}
-                  onClick={() => void requestRio("stop")}
+                  onClick={() => void requestRio("stop", controller)}
                 >
                   Stop
                 </button>
