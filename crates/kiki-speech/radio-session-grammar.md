@@ -70,7 +70,12 @@ A player flying Enfield 11 can say “Flight, radio check” or “Enfield, radi
 check” to address the whole flight. Both forms use the same catalog phrase and
 arguments. At PTT release the transmitting radio must reach a member of the
 simulator's Flight roster other than the player, on a primary or alternate
+frequency. The mission and player binding captured at press must remain valid
+through the outgoing datagram. Retuning within that binding uses the new
 frequency. “Enfield One Two, radio check” requires that particular member.
+When the player and a reachable tanker share a base callsign, a matching
+tanker message keeps its tanker address. A Flight-only message such as
+“radio check” can still use the player alias.
 
 The local PTT dispatcher carries `OwnFlight` as typed metadata through Core
 admission and queueing. External Core–Rio tool requests use ordinary recipient

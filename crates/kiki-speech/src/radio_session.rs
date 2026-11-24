@@ -66,7 +66,18 @@ pub fn build_radio_session_start_config(
         for address in
             std::iter::once("flight").chain(parser_sender_tokens.iter().map(String::as_str))
         {
-            prefix_class_map.insert(address.to_owned(), RecipientClass::Flight);
+            if address == "flight" {
+                prefix_class_map.insert(address.to_owned(), RecipientClass::Flight);
+            } else if context
+                .recipients_on_frequency
+                .iter()
+                .any(|(name, category)| {
+                    category.eq_ignore_ascii_case("Tanker")
+                        && crate::callsign::normalize_callsign(name).base_token == address
+                })
+            {
+                prefix_class_map.insert(address.to_owned(), RecipientClass::Tanker);
+            }
             parser_recipient_tokens.push(address.to_owned());
             grammar_recipient_prefixes.push(address.to_owned());
         }
@@ -156,8 +167,9 @@ fn build_class_grammar_phrases(
         let class_prefixes: Vec<String> = grammar_recipient_prefixes
             .iter()
             .filter(|token| {
-                resolve_prefix_class(token, prefix_class_map, resolver)
-                    .is_some_and(|cls| cls == *class)
+                (*class == RecipientClass::Flight
+                    && grammar_sender_prefixes.first() == Some(*token))
+                    || resolve_prefix_class(token, prefix_class_map, resolver) == Some(*class)
             })
             .cloned()
             .collect();
@@ -403,6 +415,59 @@ mod tests {
             ),
             UniversalResolveResult::NoMatch
         );
+    }
+
+    #[test]
+    fn shared_tanker_and_player_callsign_routes_by_message() {
+        use crate::universal_resolver::{UniversalResolveResult, UniversalResolver};
+        let catalog = Arc::new(IntentCatalog::load_default().unwrap());
+        let gm = GrammarManager::new(catalog.clone());
+        let resolver = UniversalResolver::new(test_resolver(), catalog);
+        let mut ctx = parked_f14_atc_context();
+        ctx.player_callsign = Some("Arco11".into());
+        ctx.recipient = Some("Arco21".into());
+        ctx.recipient_category = Some("Tanker".into());
+        ctx.recipients_on_frequency = vec![
+            ("Arco21".into(), "Tanker".into()),
+            ("Dodge12".into(), "Flight".into()),
+        ];
+        let config = build_radio_session_start_config(
+            &ctx,
+            &gm,
+            &resolver.recipient_resolver().all_tokens(),
+            resolver.recipient_resolver(),
+        )
+        .unwrap();
+        for (phrase, class, group) in [
+            ("arco abort refuel", RecipientClass::Tanker, false),
+            ("arco radio check", RecipientClass::Flight, true),
+            ("flight radio check", RecipientClass::Flight, true),
+            ("dodge one two radio check", RecipientClass::Flight, false),
+        ] {
+            assert!(
+                config.grammar_phrases.iter().any(|p| p == phrase),
+                "{phrase}"
+            );
+            let UniversalResolveResult::Resolved {
+                resolved_class,
+                command,
+                ..
+            } = resolver.resolve(
+                phrase,
+                config.fallback_class,
+                Some(config.parser_config.clone()),
+                &gm,
+                true,
+            )
+            else {
+                panic!("unresolved {phrase}")
+            };
+            assert_eq!(resolved_class, class, "{phrase}");
+            assert_eq!(
+                command.audience,
+                group.then_some(kiki_core::routing::CommAudience::OwnFlight)
+            );
+        }
     }
 
     #[test]

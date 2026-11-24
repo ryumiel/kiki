@@ -579,7 +579,9 @@ impl CoreRuntime {
         let admission = context_fence
             .as_ref()
             .map(|fence| fence.lock().expect("context dispatch fence"));
-        if (request.context_id == "rio-context-v1" && request.expected_context.is_none())
+        let requires_binding = request.context_id == "rio-context-v1"
+            || audience == Some(kiki_core::routing::CommAudience::OwnFlight);
+        if (requires_binding && request.expected_context.is_none())
             || request.expected_context.as_ref().is_some_and(|expected| {
                 admission
                     .as_ref()
@@ -1662,6 +1664,12 @@ impl ApiRuntime for CoreRuntime {
     }
 }
 
+// Scoped to the one awaited local PTT dispatch. Concurrent sessions and
+// external ingress cannot inherit a different press's binding.
+tokio::task_local! {
+    pub(crate) static PTT_FLIGHT_BINDING: kiki_core::mission_context::Binding;
+}
+
 impl kiki_speech::dispatch::IntentExecutor for CoreRuntime {
     fn execute(
         &mut self,
@@ -1669,6 +1677,10 @@ impl kiki_speech::dispatch::IntentExecutor for CoreRuntime {
         request: kiki_core::contracts::ToolRequest,
         audience: Option<kiki_core::routing::CommAudience>,
     ) -> kiki_core::contracts::ToolResponse {
+        let mut request = request;
+        if audience == Some(kiki_core::routing::CommAudience::OwnFlight) {
+            request.expected_context = PTT_FLIGHT_BINDING.try_with(Clone::clone).ok();
+        }
         self.process_request_with_audience(validation_ctx, request, audience)
     }
 }

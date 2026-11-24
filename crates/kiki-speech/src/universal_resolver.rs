@@ -107,6 +107,30 @@ impl UniversalResolver {
                     && player
                         .as_ref()
                         .is_some_and(|p| token == Some(&p.base_token))));
+        // Resolve an existing same-base tanker by its full message before using
+        // the bare callsign as an alias for Flight.
+        if group
+            && token != Some("flight")
+            && cfg.session_contacts.iter().any(|(name, category)| {
+                category.eq_ignore_ascii_case("Tanker")
+                    && Some(
+                        crate::callsign::normalize_callsign(name)
+                            .base_token
+                            .as_str(),
+                    ) == token
+            })
+        {
+            if let Some(intent_id) = self
+                .catalog
+                .resolve_phrase(RecipientClass::Tanker, &cmd.command_phrase)
+            {
+                return UniversalResolveResult::Resolved {
+                    intent_id: intent_id.to_owned(),
+                    resolved_class: RecipientClass::Tanker,
+                    command: Box::new(cmd),
+                };
+            }
+        }
         let resolved_class = if group {
             cmd.audience = Some(kiki_core::routing::CommAudience::OwnFlight);
             RecipientClass::Flight

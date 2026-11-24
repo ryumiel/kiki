@@ -577,7 +577,15 @@ async fn flight_radio_check_release_audience_and_wire_packet() {
 
     let catalog = kiki_core::intents::catalog::IntentCatalog::load_default().unwrap();
     let mut literal_packet = None;
-    for (words, members, release_mhz, expected) in [
+    #[derive(Clone, Copy, PartialEq)]
+    enum Replacement {
+        None,
+        MissionAtRelease,
+        PlayerAtRelease,
+        MissionAfterQueue,
+        PlayerAfterQueue,
+    }
+    let ordinary = [
         ("flight radio check", &[12, 13][..], 251.0, Some((true, 0))),
         ("enfield radio check", &[12, 13][..], 251.0, Some((true, 0))),
         ("enfield radio check", &[13, 12][..], 251.0, Some((true, 0))),
@@ -602,7 +610,44 @@ async fn flight_radio_check_release_audience_and_wire_packet() {
             260.0,
             Some((false, 12)),
         ),
-    ] {
+    ]
+    .into_iter()
+    .map(|(words, members, mhz, expected)| (words, members, mhz, expected, Replacement::None));
+    let replacement_cases = ["flight radio check", "enfield radio check"]
+        .into_iter()
+        .flat_map(|words| {
+            [
+                (
+                    words,
+                    &[12, 13][..],
+                    251.0,
+                    None,
+                    Replacement::MissionAtRelease,
+                ),
+                (
+                    words,
+                    &[12, 13][..],
+                    251.0,
+                    None,
+                    Replacement::PlayerAtRelease,
+                ),
+                (
+                    words,
+                    &[12, 13][..],
+                    251.0,
+                    Some((true, 0)),
+                    Replacement::MissionAfterQueue,
+                ),
+                (
+                    words,
+                    &[12, 13][..],
+                    251.0,
+                    Some((true, 0)),
+                    Replacement::PlayerAfterQueue,
+                ),
+            ]
+        });
+    for (words, members, release_mhz, expected, replacement) in ordinary.chain(replacement_cases) {
         let config = TestContextConfig {
             backend: Box::new(IntentReturningBackend::new(RecognitionOutcome::Intent {
                 id: "COMMS.FLIGHT_RADIO_CHECK".into(),
@@ -613,8 +658,9 @@ async fn flight_radio_check_release_audience_and_wire_packet() {
         };
         let (ctx, mut handles) = make_test_context_with_config(config);
         setup_comms_for_jester(&ctx).await;
-        {
+        let (binding, fence) = {
             let mut model = ctx.world_model.write().await;
+            model.context.active("mission", Some("pilot"));
             let comms = model.comms.as_mut().unwrap();
             comms.player.callsign = Some("Enfield11".into());
             comms.player.unit_id = Some(11);
@@ -640,19 +686,50 @@ async fn flight_radio_check_release_audience_and_wire_packet() {
                     ..Default::default()
                 },
             );
-        }
+            (
+                model.context.lifecycle.binding(),
+                model.context.dispatch_fence.clone(),
+            )
+        };
+        ctx.core_runtime.write().await.context_fence = Some(fence.clone());
 
         let dispatcher = make_dispatcher(&ctx);
         let mut state = PttMutableState::default();
         press::handle_pressed(&ctx, PttTxSlot::TX1, &mut state, None).await;
         assert!(state.active_session.is_some());
         ctx.world_model.write().await.comms.as_mut().unwrap().radios[0].frequency_mhz = release_mhz;
+        {
+            let mut model = ctx.world_model.write().await;
+            match replacement {
+                Replacement::MissionAtRelease => {
+                    model.context.active("next mission", Some("pilot"));
+                }
+                Replacement::PlayerAtRelease => {
+                    model.context.player_changed(Some("next player"));
+                }
+                _ => {}
+            }
+        }
         release::handle_released(&ctx, &dispatcher, PttTxSlot::TX1, &mut state).await;
         ctx.speech_handle.shutdown().await;
         let command = handles.dcs_cmd_rx.try_recv().ok();
         let Some((group, unit)) = expected else {
             assert!(command.is_none(), "{words} on {release_mhz}: {command:?}");
             continue;
+        };
+        let (command, expected_context) = match command {
+            Some(DcsCommand::Bound {
+                expected_context,
+                command,
+            }) => {
+                assert!(group);
+                assert_eq!(expected_context, binding);
+                (Some(*command), Some(expected_context))
+            }
+            command => {
+                assert!(!group);
+                (command, None)
+            }
         };
         let Some(DcsCommand::CommSend { payload, .. }) = command else {
             panic!("missing {words} on {release_mhz}");
@@ -672,8 +749,21 @@ async fn flight_radio_check_release_audience_and_wire_packet() {
         let client = VaicomClient::with_target(capture.local_addr().unwrap())
             .await
             .unwrap();
+        let client = match expected_context {
+            Some(expected) => client.with_context(fence, expected),
+            None => client,
+        };
         let (registry, radio) = {
-            let model = ctx.world_model.read().await;
+            let mut model = ctx.world_model.write().await;
+            match replacement {
+                Replacement::MissionAfterQueue => {
+                    model.context.active("next mission", Some("pilot"));
+                }
+                Replacement::PlayerAfterQueue => {
+                    model.context.player_changed(Some("next player"));
+                }
+                _ => {}
+            }
             let comms = model.comms.as_ref().unwrap();
             (
                 RecipientRegistry::from_domain(&comms.recipients),
@@ -693,9 +783,20 @@ async fn flight_radio_check_release_audience_and_wire_packet() {
             &radio,
             &registry,
         )
-        .await
-        .unwrap();
-        assert_eq!(result, CommResult::Executed);
+        .await;
+        if matches!(
+            replacement,
+            Replacement::MissionAfterQueue | Replacement::PlayerAfterQueue
+        ) {
+            assert!(
+                matches!(result, Err(kiki_dcs::vaicom::CommError::VaicomError(ref reason)) if reason == "context_changed")
+            );
+            assert!(
+                matches!(capture.try_recv(&mut [0; 8192]), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+            );
+            continue;
+        }
+        assert_eq!(result.unwrap(), CommResult::Executed);
         let mut buf = [0; 8192];
         let size = tokio::time::timeout(Duration::from_secs(1), capture.recv(&mut buf))
             .await

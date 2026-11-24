@@ -226,6 +226,7 @@ pub(crate) async fn handle_pressed(
                 );
 
                 state.active_session = Some(PttSession {
+                    press_binding: press_context.binding,
                     session_state,
                     channel,
                     ptt_start_ms,
@@ -529,6 +530,7 @@ mod tests {
 
         let mut state = PttMutableState {
             active_session: Some(PttSession {
+                press_binding: None,
                 session_state: PttSessionState::new(
                     "stale-session".to_string(),
                     "stale-channel".to_string(),

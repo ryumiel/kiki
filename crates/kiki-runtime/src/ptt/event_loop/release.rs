@@ -178,7 +178,19 @@ pub(crate) async fn handle_released(
         release_had_error = matches!(result, RecognitionResult::Error(_));
         let t1 = release_start.elapsed();
 
-        let outcome = dispatcher.dispatch(&result, &radio_ctx).await;
+        let dispatch = dispatcher.dispatch(&result, &radio_ctx);
+        let outcome = match state
+            .active_session
+            .as_ref()
+            .and_then(|s| s.press_binding.clone())
+        {
+            Some(binding) => {
+                crate::runtime::PTT_FLIGHT_BINDING
+                    .scope(binding, dispatch)
+                    .await
+            }
+            None => dispatch.await,
+        };
         let t2 = release_start.elapsed();
         log::info!(
             "[{}] PTT dispatch outcome: {:?}",
