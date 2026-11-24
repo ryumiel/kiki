@@ -571,9 +571,7 @@ async fn partials_stop_after_session_end() {
 async fn flight_radio_check_release_audience_and_wire_packet() {
     use kiki_core::comms::CommsRecipient;
     use kiki_dcs::dcs_lua::{protocol::CommAudience, DcsCommand};
-    use kiki_dcs::vaicom::{
-        intents::execute_queued_comm, CommResult, RecipientRegistry, VaicomClient, VaicomRadioState,
-    };
+    use kiki_dcs::vaicom::{intents::execute_queued_comm, CommResult, VaicomClient, VaicomState};
 
     let catalog = kiki_core::intents::catalog::IntentCatalog::load_default().unwrap();
     let mut literal_packet = None;
@@ -589,6 +587,8 @@ async fn flight_radio_check_release_audience_and_wire_packet() {
         RenamedMember,
         OffFrequencyMember,
         OtherMemberLeft,
+        QualifiedExpired,
+        LegacyOnly,
     }
     const PLAYER_ID: u64 = 11;
     const SAME_LABEL_WINGMAN_ID: u64 = 111;
@@ -675,6 +675,8 @@ async fn flight_radio_check_release_audience_and_wire_packet() {
         Replacement::RenamedMember,
         Replacement::OffFrequencyMember,
         Replacement::OtherMemberLeft,
+        Replacement::QualifiedExpired,
+        Replacement::LegacyOnly,
     ]
     .map(|change| {
         (
@@ -808,7 +810,7 @@ async fn flight_radio_check_release_audience_and_wire_packet() {
             Some(expected) => client.with_context(fence, expected),
             None => client,
         };
-        let (registry, radio) = {
+        {
             let mut model = ctx.world_model.write().await;
             match replacement {
                 Replacement::MissionAfterQueue => {
@@ -822,7 +824,7 @@ async fn flight_radio_check_release_audience_and_wire_packet() {
             let comms = model.comms.as_mut().unwrap();
             let flight = comms.recipients.get_mut("Flight").unwrap();
             match replacement {
-                Replacement::OtherMemberOnly => {
+                Replacement::OtherMemberOnly | Replacement::LegacyOnly => {
                     flight.remove(&12).unwrap();
                 }
                 Replacement::ReusedCallsign => {
@@ -843,11 +845,30 @@ async fn flight_radio_check_release_audience_and_wire_packet() {
                 }
                 _ => {}
             }
-            (
-                RecipientRegistry::from_domain(&comms.recipients),
-                VaicomRadioState::from_domain(&comms.radios),
-            )
-        };
+            model.producer_context_enabled = replacement != Replacement::LegacyOnly;
+            let source = model
+                .sources
+                .get_mut(kiki_api::world_model::SOURCE_VAICOM_STATE)
+                .unwrap();
+            source.connected = true;
+            source.stale = false;
+            let now = std::time::Instant::now();
+            source.last_seen_at = Some(if replacement == Replacement::QualifiedExpired {
+                now - Duration::from_secs(60)
+            } else {
+                now
+            });
+        }
+        // A separately delivered legacy frame still contains the release-time member.
+        let mut legacy: VaicomState = serde_json::from_value(serde_json::json!({
+            "chunk2": {"radios": [{"name": "UHF", "freq": 251.0}], "playerunitid": PLAYER_ID},
+            "chunk4": {"availablerecipients": {"Flight": [{"id_": 12, "callsign": "Enfield12", "freq": 251.0}]}}
+        })).unwrap();
+        legacy.last_update = Some(std::time::Instant::now());
+        let legacy = (replacement != Replacement::OtherMemberLeft).then_some(&legacy);
+        let (radio, registry, player_unit) =
+            crate::runtime::worker_comm_snapshot(group, payload.audience, &ctx.world_model, legacy)
+                .await;
         let result = execute_queued_comm(
             &client,
             &catalog,
@@ -855,7 +876,7 @@ async fn flight_radio_check_release_audience_and_wire_packet() {
             &payload,
             &radio,
             &registry,
-            Some(PLAYER_ID),
+            player_unit,
         )
         .await;
         if matches!(
@@ -864,10 +885,22 @@ async fn flight_radio_check_release_audience_and_wire_packet() {
                 | Replacement::ReusedCallsign
                 | Replacement::RenamedMember
                 | Replacement::OffFrequencyMember
+                | Replacement::QualifiedExpired
         ) {
+            let mut buf = [0; 8192];
+            if matches!(result, Ok(CommResult::Executed)) {
+                let len = tokio::time::timeout(Duration::from_secs(1), capture.recv(&mut buf))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                panic!(
+                    "unexpected radio-check packet: {}",
+                    String::from_utf8_lossy(&buf[..len])
+                );
+            }
             assert!(matches!(result, Ok(CommResult::Blocked { .. })));
             assert!(
-                matches!(capture.try_recv(&mut [0; 8192]), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+                matches!(capture.try_recv(&mut buf), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
             );
             continue;
         }

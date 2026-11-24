@@ -6,6 +6,8 @@ mod monitor_tasks;
 pub mod simulation;
 mod udp_task;
 mod vaicom_task;
+#[cfg(test)]
+pub(crate) use vaicom_task::worker_comm_snapshot;
 mod ws_audio_task;
 mod ws_capability_stream;
 mod ws_connection;
