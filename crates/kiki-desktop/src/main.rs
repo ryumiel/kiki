@@ -1780,6 +1780,10 @@ mod tests {
     use audio::codec::decode_ogg_opus_pcm16_mono_48khz;
     use std::io::Cursor;
 
+    // Hold across each native scenario so the two parents cannot start WebViews concurrently.
+    #[cfg(windows)]
+    static NATIVE_SCENARIO: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[cfg(windows)]
     pub(super) fn native_child_stage(stage: &str) {
         if std::env::var_os("KIKI_TEST_READY_FAILURE").is_none() && lifecycle_scenario().is_none() {
@@ -2310,6 +2314,7 @@ mod tests {
                 run_stopped_identity_action, IdentityAction,
             };
             for scenario in ["session-end", "incomplete", "failed", "tray"] {
+                let _scenario_guard = NATIVE_SCENARIO.lock().await;
                 let temp = tempfile::tempdir_in(std::env::var_os("APPDATA").unwrap()).unwrap();
                 let root = temp.path().join("Kiki");
                 let paths = kiki_core::paths::AppPaths {
@@ -2477,6 +2482,7 @@ mod tests {
             root: root.clone(),
         };
         for stage in ["frontend", "integration"] {
+            let _scenario_guard = NATIVE_SCENARIO.lock().await;
             if stage == "integration" {
                 run_stopped_identity_action(&paths, IdentityAction::InitializeLegacy).unwrap();
             }
