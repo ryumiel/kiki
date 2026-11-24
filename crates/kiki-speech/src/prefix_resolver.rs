@@ -11,6 +11,51 @@ use crate::recipient_resolver::RecipientResolver;
 use crate::RecipientClass;
 use kiki_core::world_model_types::RadioContext;
 
+/// Interpret the current player's bare address for both session grammar and
+/// transcript resolution. Numbered addresses are handled independently.
+pub(super) struct FlightAlias {
+    pub(super) token: String,
+    pub(super) established: Vec<RecipientClass>,
+}
+
+impl FlightAlias {
+    pub(super) fn for_session(
+        player: Option<&str>,
+        contacts: &[(String, String)],
+        resolver: &RecipientResolver,
+    ) -> Option<Self> {
+        let player = normalize_callsign(player?);
+        if player.base_token.is_empty() || player.base_token == "flight" {
+            return None;
+        }
+        let registered_class = resolver.resolve(&player.base_token);
+        let mut established = Vec::new();
+        let mut reachable_member = false;
+        for (name, category) in contacts {
+            let Some(class) = RecipientClass::from_category(category) else {
+                continue;
+            };
+            let contact = normalize_callsign(name);
+            if class == RecipientClass::Flight {
+                reachable_member |= contact != player;
+            } else if registered_class == Some(class)
+                || (class != RecipientClass::GroundCrew && contact.base_token == player.base_token)
+            {
+                established.push(class);
+            }
+        }
+        dedupe_preserve_order(&mut established);
+        reachable_member.then_some(Self {
+            token: player.base_token,
+            established,
+        })
+    }
+
+    pub(super) fn includes(&self, class: RecipientClass) -> bool {
+        class == RecipientClass::Flight || self.established.contains(&class)
+    }
+}
+
 /// Build a base_token → RecipientClass map from the on-frequency recipients.
 /// Used as the primary source for prefix→class resolution (instead of the
 /// static RecipientResolver).  GroundCrew entries are excluded because their

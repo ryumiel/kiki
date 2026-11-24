@@ -9,8 +9,11 @@
 
 use std::sync::Arc;
 
+use crate::addressing_policy::{AddressingPolicy, UtteranceTemplate};
+use crate::callsign::CallsignParts;
 use crate::command_parser::{parse_command, CommandParserConfig, StructuredCommand};
 use crate::grammar::GrammarManager;
+use crate::prefix_resolver::FlightAlias;
 use crate::recipient_resolver::RecipientResolver;
 use crate::RecipientClass;
 use kiki_core::intents::catalog::IntentCatalog;
@@ -97,40 +100,25 @@ impl UniversalResolver {
             .as_deref()
             .map(crate::callsign::normalize_callsign);
         let token = cmd.recipient_token.as_deref();
-        let has_own_flight = cfg
-            .session_contacts
-            .iter()
-            .any(|(_, category)| category.eq_ignore_ascii_case("Flight"));
-        let group = cmd.recipient_suffix.is_none()
-            && (token == Some("flight")
-                || (has_own_flight
-                    && player
-                        .as_ref()
-                        .is_some_and(|p| token == Some(&p.base_token))));
-        // Resolve an existing same-base tanker by its full message before using
-        // the bare callsign as an alias for Flight.
-        if group
-            && token != Some("flight")
-            && cfg.session_contacts.iter().any(|(name, category)| {
-                category.eq_ignore_ascii_case("Tanker")
-                    && Some(
-                        crate::callsign::normalize_callsign(name)
-                            .base_token
-                            .as_str(),
-                    ) == token
-            })
-        {
-            if let Some(intent_id) = self
-                .catalog
-                .resolve_phrase(RecipientClass::Tanker, &cmd.command_phrase)
-            {
-                return UniversalResolveResult::Resolved {
-                    intent_id: intent_id.to_owned(),
-                    resolved_class: RecipientClass::Tanker,
-                    command: Box::new(cmd),
-                };
-            }
+        let bare = token.filter(|_| cmd.recipient_suffix.is_none());
+        let alias = bare
+            .filter(|address| player.as_ref().is_some_and(|p| p.base_token == *address))
+            .and_then(|_| {
+                FlightAlias::for_session(
+                    cfg.player_callsign.as_deref(),
+                    &cfg.session_contacts,
+                    &self.recipient_resolver,
+                )
+            });
+        if let Some(shared) = alias.as_ref().filter(|alias| !alias.established.is_empty()) {
+            return self.resolve_shared_address(
+                cmd,
+                shared,
+                player.as_ref(),
+                cfg.session_contacts.len(),
+            );
         }
+        let group = bare == Some("flight") || alias.is_some();
         let resolved_class = if group {
             cmd.audience = Some(kiki_core::routing::CommAudience::OwnFlight);
             RecipientClass::Flight
@@ -158,11 +146,7 @@ impl UniversalResolver {
                 .unwrap_or(fallback_class)
         };
 
-        if resolved_class == RecipientClass::ATC
-            && player.is_some_and(|p| {
-                cmd.sender_token.as_deref() != Some(&p.base_token) || cmd.sender_suffix != p.suffix
-            })
-        {
+        if !valid_sender(resolved_class, &cmd, player.as_ref()) {
             return UniversalResolveResult::NoMatch;
         }
 
@@ -187,6 +171,75 @@ impl UniversalResolver {
         UniversalResolveResult::NoMatch
     }
 
+    fn resolve_shared_address(
+        &self,
+        mut cmd: StructuredCommand,
+        alias: &FlightAlias,
+        player: Option<&CallsignParts>,
+        recipient_count: usize,
+    ) -> UniversalResolveResult {
+        let template = if cmd.sender_token.is_some() {
+            UtteranceTemplate::RecipientSenderMessage
+        } else {
+            UtteranceTemplate::RecipientMessage
+        };
+        let mut accepted = alias.established.iter().copied().filter_map(|class| {
+            if !valid_sender(class, &cmd, player)
+                || !AddressingPolicy::default_for(class)
+                    .resolve_templates(recipient_count)
+                    .contains(&template)
+            {
+                return None;
+            }
+            self.match_addressed_message(class, &cmd)
+                .map(|id| (class, id))
+        });
+        let resolved = accepted.next();
+        if accepted.next().is_some() {
+            return UniversalResolveResult::NoMatch;
+        }
+        let (class, intent_id) = match resolved {
+            Some(existing) => existing,
+            None => {
+                let Some(id) = self.match_addressed_message(RecipientClass::Flight, &cmd) else {
+                    return UniversalResolveResult::NoMatch;
+                };
+                cmd.audience = Some(kiki_core::routing::CommAudience::OwnFlight);
+                (RecipientClass::Flight, id)
+            }
+        };
+        UniversalResolveResult::Resolved {
+            intent_id: intent_id.to_owned(),
+            resolved_class: class,
+            command: Box::new(cmd),
+        }
+    }
+
+    /// A competing address must accept the whole parsed message. A recognised
+    /// slot appendix is part of the arguments and stays in the returned command.
+    fn match_addressed_message(
+        &self,
+        class: RecipientClass,
+        cmd: &StructuredCommand,
+    ) -> Option<&str> {
+        self.catalog
+            .resolve_phrase(class, &cmd.command_phrase)
+            .or_else(|| {
+                let mut stem = cmd.command_phrase.as_str();
+                for appendix in cmd.appendices.iter().rev() {
+                    if appendix.value.is_empty() {
+                        break;
+                    }
+                    let suffix = format!(" {} {}", appendix.introducer, appendix.value);
+                    stem = stem.strip_suffix(&suffix)?;
+                    if let Some(id) = self.catalog.resolve_phrase(class, stem) {
+                        return Some(id);
+                    }
+                }
+                None
+            })
+    }
+
     /// Greedy-stem intent matching.
     ///
     /// Tries the full `phrase` against the catalog, then removes the last word
@@ -208,6 +261,17 @@ impl UniversalResolver {
         }
         None
     }
+}
+
+fn valid_sender(
+    class: RecipientClass,
+    cmd: &StructuredCommand,
+    player: Option<&CallsignParts>,
+) -> bool {
+    class != RecipientClass::ATC
+        || player.is_none_or(|p| {
+            cmd.sender_token.as_deref() == Some(&p.base_token) && cmd.sender_suffix == p.suffix
+        })
 }
 
 #[cfg(test)]

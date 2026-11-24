@@ -1,11 +1,9 @@
-use std::collections::HashMap;
-
 use crate::addressing_policy::AddressingPolicy;
 use crate::command_parser::CommandParserConfig;
 use crate::grammar::{build_radio_session_grammar_phrases, GrammarManager};
 use crate::prefix_resolver::{
     build_prefix_class_map, build_recipient_prefixes, build_sender_prefixes, dedupe_preserve_order,
-    resolve_prefix_class,
+    resolve_prefix_class, FlightAlias,
 };
 use crate::recipient_resolver::RecipientResolver;
 use crate::RecipientClass;
@@ -63,24 +61,18 @@ pub fn build_radio_session_start_config(
         .iter()
         .any(|(_, category)| category.eq_ignore_ascii_case("Flight"))
     {
-        for address in
-            std::iter::once("flight").chain(parser_sender_tokens.iter().map(String::as_str))
-        {
-            if address == "flight" {
-                prefix_class_map.insert(address.to_owned(), RecipientClass::Flight);
-            } else if context
-                .recipients_on_frequency
-                .iter()
-                .any(|(name, category)| {
-                    category.eq_ignore_ascii_case("Tanker")
-                        && crate::callsign::normalize_callsign(name).base_token == address
-                })
-            {
-                prefix_class_map.insert(address.to_owned(), RecipientClass::Tanker);
-            }
-            parser_recipient_tokens.push(address.to_owned());
-            grammar_recipient_prefixes.push(address.to_owned());
-        }
+        prefix_class_map.insert("flight".into(), RecipientClass::Flight);
+        parser_recipient_tokens.push("flight".into());
+        grammar_recipient_prefixes.push("flight".into());
+    }
+    let flight_alias = FlightAlias::for_session(
+        context.player_callsign.as_deref(),
+        &context.recipients_on_frequency,
+        resolver,
+    );
+    if let Some(alias) = &flight_alias {
+        parser_recipient_tokens.push(alias.token.clone());
+        grammar_recipient_prefixes.push(alias.token.clone());
     }
 
     let mut known_recipients = parser_recipient_tokens;
@@ -104,9 +96,11 @@ pub fn build_radio_session_start_config(
         &classes_to_resolve,
         &grammar_recipient_prefixes,
         &grammar_sender_prefixes,
-        &prefix_class_map,
+        |token, class| match flight_alias.as_ref().filter(|alias| alias.token == token) {
+            Some(alias) => alias.includes(class),
+            None => resolve_prefix_class(token, &prefix_class_map, resolver) == Some(class),
+        },
         grammar_manager,
-        resolver,
         recipient_count,
     );
 
@@ -153,9 +147,8 @@ fn build_class_grammar_phrases(
     classes_to_resolve: &[RecipientClass],
     grammar_recipient_prefixes: &[String],
     grammar_sender_prefixes: &[String],
-    prefix_class_map: &HashMap<String, RecipientClass>,
+    accepts_prefix: impl Fn(&str, RecipientClass) -> bool,
     grammar_manager: &GrammarManager,
-    resolver: &RecipientResolver,
     recipient_count: usize,
 ) -> Vec<String> {
     let mut all_phrases: Vec<String> = Vec::new();
@@ -166,11 +159,7 @@ fn build_class_grammar_phrases(
         // Partition prefixes: only those whose base word resolves to this class.
         let class_prefixes: Vec<String> = grammar_recipient_prefixes
             .iter()
-            .filter(|token| {
-                (*class == RecipientClass::Flight
-                    && grammar_sender_prefixes.first() == Some(*token))
-                    || resolve_prefix_class(token, prefix_class_map, resolver) == Some(*class)
-            })
+            .filter(|token| accepts_prefix(token, *class))
             .cloned()
             .collect();
 
@@ -468,6 +457,159 @@ mod tests {
                 group.then_some(kiki_core::routing::CommAudience::OwnFlight)
             );
         }
+    }
+
+    #[test]
+    fn awacs_alias_preserves_established_messages_and_numbered_contacts() {
+        use crate::universal_resolver::{UniversalResolveResult, UniversalResolver};
+        let catalog = Arc::new(IntentCatalog::load_default().unwrap());
+        let gm = GrammarManager::new(catalog.clone());
+        let resolver = UniversalResolver::new(test_resolver(), catalog);
+        let mut context = parked_f14_atc_context();
+        context.player_callsign = Some("Overlord11".into());
+        context.recipient = Some("Overlord21".into());
+        context.recipient_category = Some("AWACS".into());
+        context.recipients_on_frequency = vec![("Overlord21".into(), "AWACS".into())];
+        for has_member in [false, true] {
+            if has_member {
+                context
+                    .recipients_on_frequency
+                    .push(("Dodge12".into(), "Flight".into()));
+            }
+            let config = build_radio_session_start_config(
+                &context,
+                &gm,
+                &resolver.recipient_resolver().all_tokens(),
+                resolver.recipient_resolver(),
+            )
+            .unwrap();
+            for (text, expected) in [
+                (
+                    "overlord request picture",
+                    Some((RecipientClass::AWACS, "COMMS.AWACS_PICTURE", false)),
+                ),
+                (
+                    "overlord two one request picture",
+                    Some((RecipientClass::AWACS, "COMMS.AWACS_PICTURE", false)),
+                ),
+                (
+                    "overlord radio check",
+                    has_member.then_some((
+                        RecipientClass::Flight,
+                        "COMMS.FLIGHT_RADIO_CHECK",
+                        true,
+                    )),
+                ),
+                ("overlord missing phrase", None),
+            ] {
+                let result = resolver.resolve(
+                    text,
+                    config.fallback_class,
+                    Some(config.parser_config.clone()),
+                    &gm,
+                    true,
+                );
+                assert_eq!(
+                    config.grammar_phrases.iter().any(|p| p == text),
+                    expected.is_some(),
+                    "{text}"
+                );
+                match (result, expected) {
+                    (
+                        UniversalResolveResult::Resolved {
+                            resolved_class,
+                            intent_id,
+                            command,
+                        },
+                        Some((class, id, group)),
+                    ) => {
+                        assert_eq!(resolved_class, class);
+                        assert_eq!(intent_id, id);
+                        assert_eq!(
+                            command.audience,
+                            group.then_some(kiki_core::routing::CommAudience::OwnFlight)
+                        );
+                    }
+                    (UniversalResolveResult::NoMatch, None) => {}
+                    other => panic!("unexpected result for {text}: {other:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shared_phrase_prefers_the_established_class_and_preserves_arguments_and_ambiguity() {
+        use crate::universal_resolver::{UniversalResolveResult, UniversalResolver};
+        let dir = crate::test_helpers::unique_test_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        for class in ["AWACS", "Tanker", "Flight"] {
+            let definition = serde_json::json!({
+                "recipient_class": class,
+                "intents": [{"id": format!("TEST.{class}"), "description": "Offline test",
+                    "phrases": ["status check", "status check from station"]}]
+            });
+            std::fs::write(dir.join(format!("{class}.json")), definition.to_string()).unwrap();
+        }
+        let catalog = Arc::new(IntentCatalog::load(&dir).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+        let gm = GrammarManager::new(catalog.clone());
+        let resolver = UniversalResolver::new(test_resolver(), catalog);
+        let mut context = parked_f14_atc_context();
+        context.recipient_category = Some("AWACS".into());
+        context.recipient = Some("Overlord21".into());
+        context.recipients_on_frequency = vec![
+            ("Overlord21".into(), "AWACS".into()),
+            ("Dodge12".into(), "Flight".into()),
+        ];
+        let resolve = |ctx: &RadioContext, text: &str, listed: bool| {
+            let config = build_radio_session_start_config(
+                ctx,
+                &gm,
+                &resolver.recipient_resolver().all_tokens(),
+                resolver.recipient_resolver(),
+            )
+            .unwrap();
+            assert_eq!(
+                config.grammar_phrases.iter().any(|p| p == text),
+                listed,
+                "{text}"
+            );
+            resolver.resolve(
+                text,
+                config.fallback_class,
+                Some(config.parser_config),
+                &gm,
+                true,
+            )
+        };
+        let text = "overlord status check from station";
+        let established = resolve(&context, text, true);
+        context.player_callsign = Some("Overlord11".into());
+        let overlapping = resolve(&context, text, true);
+        assert_eq!(overlapping, established);
+        let UniversalResolveResult::Resolved {
+            intent_id,
+            resolved_class,
+            command,
+        } = overlapping
+        else {
+            panic!("established message must resolve");
+        };
+        assert_eq!(intent_id, "TEST.AWACS");
+        assert_eq!(resolved_class, RecipientClass::AWACS);
+        assert!(command.audience.is_none());
+        assert_eq!(command.appendices[0].value, "station");
+        assert_eq!(
+            resolve(&context, "overlord status check unknown words", false),
+            UniversalResolveResult::NoMatch
+        );
+        context
+            .recipients_on_frequency
+            .push(("Overlord31".into(), "Tanker".into()));
+        assert_eq!(
+            resolve(&context, text, true),
+            UniversalResolveResult::NoMatch
+        );
     }
 
     #[test]
