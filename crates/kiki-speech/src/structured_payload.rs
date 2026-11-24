@@ -1,14 +1,17 @@
+use kiki_core::routing::CommAudience;
 use serde_json::{json, Map, Value};
 
-use crate::callsign::resolve_exact_recipient_callsign;
+use crate::callsign::{callsigns_equivalent, normalize_callsign, resolve_exact_recipient_callsign};
 use crate::command_parser::StructuredCommand;
 use crate::RecipientClass;
 use crate::RecognitionResult;
 use kiki_core::world_model_types::RadioContext;
 
 pub struct StructuredPayloadBuildResult {
+    pub audience: Option<CommAudience>,
     pub payload: Map<String, Value>,
     pub recipient_ambiguous: bool,
+    recipient_unavailable: bool,
 }
 
 pub fn build_structured_payload(
@@ -50,6 +53,41 @@ pub fn build_structured_payload(
     }
     payload.insert("raw_text".to_string(), json!(command.raw_text));
 
+    if resolved_class == RecipientClass::Flight {
+        if let Some(token) = command.recipient_token.as_deref() {
+            let mut members = context
+                .recipients_on_frequency
+                .iter()
+                .filter(|(_, category)| category.eq_ignore_ascii_case("Flight"));
+            if command.audience == Some(CommAudience::OwnFlight) {
+                let player = context.player_callsign.as_deref().map(normalize_callsign);
+                let current_address = command.recipient_suffix.is_none()
+                    && (token == "flight" || player.is_some_and(|p| p.base_token == token));
+                return StructuredPayloadBuildResult {
+                    payload,
+                    audience: Some(CommAudience::OwnFlight),
+                    recipient_ambiguous: false,
+                    recipient_unavailable: !current_address || members.next().is_none(),
+                };
+            }
+            if let Some(number) = command.recipient_suffix.as_ref() {
+                let address = format!("{token} {number}");
+                let mut matches = members.filter(|(name, _)| callsigns_equivalent(name, &address));
+                let name = matches.next();
+                let ambiguous = matches.next().is_some();
+                if let Some((name, _)) = name {
+                    payload.insert("recipient".into(), json!(name));
+                }
+                return StructuredPayloadBuildResult {
+                    payload,
+                    audience: None,
+                    recipient_ambiguous: ambiguous,
+                    recipient_unavailable: name.is_none(),
+                };
+            }
+        }
+    }
+
     let recipient_resolution = resolve_exact_recipient_callsign(
         context,
         command.recipient_token.as_deref(),
@@ -78,12 +116,15 @@ pub fn build_structured_payload(
 
     StructuredPayloadBuildResult {
         payload,
+        audience: None,
         recipient_ambiguous,
+        recipient_unavailable: false,
     }
 }
 
 /// Result of building a dispatch payload from a [`RecognitionResult`] variant.
 pub struct DispatchPayloadResult {
+    pub audience: Option<CommAudience>,
     /// The JSON payload to send with the tool request, or `None` if empty.
     pub payload: Option<Value>,
     /// When `true`, dispatch should be skipped (ambiguous recipient).
@@ -110,6 +151,7 @@ pub fn build_dispatch_payload(
     }
 
     let mut payload = Map::new();
+    let mut audience = None;
     let mut skip_dispatch = false;
     let mut ambiguous_candidates = None;
 
@@ -127,6 +169,7 @@ pub fn build_dispatch_payload(
             ..
         } => {
             let structured = build_structured_payload(radio_context, *resolved_class, command);
+            skip_dispatch = structured.recipient_unavailable;
             if structured.recipient_ambiguous {
                 skip_dispatch = true;
                 ambiguous_candidates = Some(
@@ -136,6 +179,10 @@ pub fn build_dispatch_payload(
                         .map(|(name, _)| name.clone())
                         .collect(),
                 );
+            }
+            audience = structured.audience;
+            if audience.is_some() {
+                payload.remove("recipient");
             }
             payload.extend(structured.payload);
         }
@@ -150,6 +197,7 @@ pub fn build_dispatch_payload(
 
     Some(DispatchPayloadResult {
         payload: final_payload,
+        audience,
         skip_dispatch,
         ambiguous_candidates,
     })
@@ -163,6 +211,7 @@ mod tests {
 
     fn base_command() -> StructuredCommand {
         StructuredCommand {
+            audience: None,
             recipient_token: Some("arco".to_string()),
             recipient_suffix: None,
             sender_token: Some("colt".to_string()),
@@ -319,6 +368,7 @@ mod tests {
     #[test]
     fn suffix_format_variant_still_resolves_real_callsign() {
         let command = StructuredCommand {
+            audience: None,
             recipient_token: Some("uzi".to_string()),
             recipient_suffix: Some("2-1".to_string()),
             sender_token: None,

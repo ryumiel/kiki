@@ -4,6 +4,7 @@ use super::super::channel::{PttChannelContext, RecipientType};
 use super::super::PttTxSlot;
 
 pub(crate) struct PttPressContext {
+    pub(crate) binding: Option<kiki_core::mission_context::Binding>,
     pub(crate) bridge_context: PttChannelContext,
     pub(crate) radio_ctx: Option<RadioContext>,
     pub(crate) has_listener: bool,
@@ -32,7 +33,7 @@ pub(crate) async fn resolve_press_context(
     channel: PttTxSlot,
     world_model: &tokio::sync::RwLock<WorldModel>,
 ) -> PttPressContext {
-    let (bridge_context, radio_ctx) = match channel {
+    let (bridge_context, radio_ctx, binding) = match channel {
         PttTxSlot::TX1 | PttTxSlot::TX2 | PttTxSlot::TX3 => {
             let (slot_name, positional_index) = match channel {
                 PttTxSlot::TX1 => ("tx1", 0usize),
@@ -40,9 +41,15 @@ pub(crate) async fn resolve_press_context(
                 PttTxSlot::TX3 => ("tx3", 2),
                 _ => unreachable!(),
             };
-            let rctx = {
+            let (rctx, binding) = {
                 let model = world_model.read().await;
-                resolve_radio_ctx_for_slot(slot_name, positional_index, &model)
+                (
+                    resolve_radio_ctx_for_slot(slot_name, positional_index, &model),
+                    model
+                        .context
+                        .player_available()
+                        .then(|| model.context.lifecycle.binding()),
+                )
             };
             let bridge_ctx = PttChannelContext {
                 channel,
@@ -56,7 +63,7 @@ pub(crate) async fn resolve_press_context(
                     RecipientType::Radio
                 },
             };
-            (bridge_ctx, Some(rctx))
+            (bridge_ctx, Some(rctx), binding)
         }
         PttTxSlot::TX4 => {
             let sys_ctx = RadioContext {
@@ -69,7 +76,7 @@ pub(crate) async fn resolve_press_context(
                 recipients_on_frequency: vec![("Kiki".to_string(), "System".to_string())],
                 is_intercom: false,
             };
-            (create_stub_channel_context(channel), Some(sys_ctx))
+            (create_stub_channel_context(channel), Some(sys_ctx), None)
         }
     };
 
@@ -79,6 +86,7 @@ pub(crate) async fn resolve_press_context(
     };
 
     PttPressContext {
+        binding,
         bridge_context,
         radio_ctx,
         has_listener,

@@ -8,6 +8,7 @@
 //! require no changes.
 
 use kiki_core::contracts::{ToolRequest, ToolResponse, CONTRACT_VERSION};
+use kiki_core::routing::CommAudience;
 use kiki_core::world_model_types::ToolValidationContext;
 
 /// Abstraction over intent execution, decoupling the speech pipeline from
@@ -18,6 +19,7 @@ pub trait IntentExecutor: Send + Sync {
         &mut self,
         validation_ctx: &ToolValidationContext,
         request: ToolRequest,
+        audience: Option<CommAudience>,
     ) -> ToolResponse;
 }
 
@@ -44,6 +46,7 @@ pub fn dispatch_tool_request(
     payload: Option<serde_json::Value>,
     context_id: &str,
     trace_id: Option<String>,
+    audience: Option<CommAudience>,
 ) -> ToolDispatchResult {
     let request = ToolRequest {
         expected_context: None,
@@ -55,7 +58,7 @@ pub fn dispatch_tool_request(
         timestamp: None,
     };
 
-    let response = executor.execute(validation_ctx, request);
+    let response = executor.execute(validation_ctx, request, audience);
 
     ToolDispatchResult {
         intent_id,
@@ -102,6 +105,7 @@ mod tests {
             &mut self,
             _validation_ctx: &ToolValidationContext,
             request: ToolRequest,
+            _audience: Option<CommAudience>,
         ) -> ToolResponse {
             self.captured_request = Some(request);
             ToolResponse {
@@ -126,6 +130,7 @@ mod tests {
             "TEST.INTENT".to_string(),
             Some(serde_json::json!({"key": "value"})),
             "test-ctx",
+            None,
             None,
         );
         let req = executor
@@ -153,6 +158,7 @@ mod tests {
             None,
             "test-ctx",
             Some("test-trace-id".to_string()),
+            None,
         );
         let req = executor
             .captured_request
@@ -170,6 +176,7 @@ mod tests {
             "COMMS.ATC_INBOUND".to_string(),
             None,
             "cli",
+            None,
             None,
         );
         assert_eq!(result.intent_id, "COMMS.ATC_INBOUND");
@@ -191,6 +198,7 @@ mod tests {
             "COMMS.TANKER_REQUEST_REFUEL".to_string(),
             payload,
             "cli",
+            None,
             None,
         );
         assert_eq!(result.intent_id, "COMMS.TANKER_REQUEST_REFUEL");
