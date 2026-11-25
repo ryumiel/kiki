@@ -153,7 +153,7 @@ export class RioCoordinator {
     options?: {
       token?: string | null;
       audioUrl?: string | null;
-      /** Native composition owns its media; all other callers retain Core audio. */
+      /** The Frontend voice route owns its media. Other callers retain Core audio. */
       controlOnly?: boolean;
       requestTimeoutMs?: number;
     },

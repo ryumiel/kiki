@@ -21,12 +21,14 @@ import {
 } from "./remote-endpoint";
 
 it("keeps Unix as the default and selects explicit loopback TCP", () => {
-  expect(selectClientEndpoint("native_client", {})).toEqual({
+  expect(selectClientEndpoint("kiki_frontend", {})).toEqual({
     transport: "unix",
   });
-  expect(selectClientEndpoint("legacy", {})).toEqual({ transport: "unix" });
+  expect(selectClientEndpoint("kiki_integration", {})).toEqual({
+    transport: "unix",
+  });
   expect(
-    selectClientEndpoint("native_client", { RIO_CLIENT_TRANSPORT: "tcp" }),
+    selectClientEndpoint("kiki_frontend", { RIO_CLIENT_TRANSPORT: "tcp" }),
   ).toEqual({
     transport: "tcp",
     host: "127.0.0.1",
@@ -41,7 +43,7 @@ it.each([
   "[::ffff:127.0.0.1]:7202",
 ])("accepts numeric loopback %s", (listen) => {
   expect(
-    selectClientEndpoint("native_client", {
+    selectClientEndpoint("kiki_frontend", {
       RIO_CLIENT_TRANSPORT: "tcp",
       RIO_REMOTE_LISTEN: listen,
     }).transport,
@@ -52,9 +54,9 @@ it.each([
   "[fd00::1]:7202",
 ])("requires explicit LAN opt-in for %s", (listen) => {
   const env = { RIO_CLIENT_TRANSPORT: "tcp", RIO_REMOTE_LISTEN: listen };
-  expect(() => selectClientEndpoint("native_client", env)).toThrow(/ALLOW_LAN/);
+  expect(() => selectClientEndpoint("kiki_frontend", env)).toThrow(/ALLOW_LAN/);
   expect(
-    selectClientEndpoint("native_client", { ...env, RIO_REMOTE_ALLOW_LAN: "1" })
+    selectClientEndpoint("kiki_frontend", { ...env, RIO_REMOTE_ALLOW_LAN: "1" })
       .transport,
   ).toBe("tcp");
 });
@@ -73,7 +75,7 @@ it.each([
   "[fe80::1%en0]:7202",
 ])("rejects malformed endpoint %s", (listen) => {
   expect(() =>
-    selectClientEndpoint("native_client", {
+    selectClientEndpoint("kiki_frontend", {
       RIO_CLIENT_TRANSPORT: "tcp",
       RIO_REMOTE_LISTEN: listen,
     }),
@@ -86,7 +88,7 @@ it.each([
   "[::ffff:0.0.0.0]:7202",
 ])("forbids wildcard %s even with opt-in", (listen) => {
   expect(() =>
-    selectClientEndpoint("native_client", {
+    selectClientEndpoint("kiki_frontend", {
       RIO_CLIENT_TRANSPORT: "tcp",
       RIO_REMOTE_LISTEN: listen,
       RIO_REMOTE_ALLOW_LAN: "1",
@@ -101,14 +103,16 @@ it.each([
   { RIO_CLIENT_TRANSPORT: "tcp", RIO_REMOTE_ALLOW_LAN: "" },
   { RIO_CLIENT_TRANSPORT: "tcp", RIO_REMOTE_ALLOW_LAN: "0" },
 ])("rejects conflicting or invalid settings %j", (env) => {
-  expect(() => selectClientEndpoint("native_client", env)).toThrow();
+  expect(() => selectClientEndpoint("kiki_frontend", env)).toThrow();
 });
 it.each([
   { RIO_CLIENT_TRANSPORT: "unix" },
   { RIO_CLIENT_TRANSPORT: "tcp" },
   { RIO_REMOTE_LISTEN: "127.0.0.1:7202" },
-])("rejects legacy transport settings %j", (env) => {
-  expect(() => selectClientEndpoint("legacy", env)).toThrow(/native_client/);
+])("rejects Frontend transport settings on Integration voice %j", (env) => {
+  expect(() => selectClientEndpoint("kiki_integration", env)).toThrow(
+    /kiki_frontend/,
+  );
 });
 it("allows ephemeral test ports only in listener validation", () => {
   expect(() => validateRemoteAddress("127.0.0.1", 0, false)).toThrow();
@@ -128,7 +132,7 @@ it("rejects production config before creating provider or endpoint directories",
         cwd: resolve(__dirname, "../.."),
         env: {
           ...process.env,
-          RIO_CLOUD_SOURCE: "native_client",
+          RIO_CLOUD_SOURCE: "kiki_frontend",
           RIO_PROVIDER: "deterministic",
           RIO_CONVERSATION_MODE: "general",
           RIO_CLIENT_TRANSPORT: "tcp",
@@ -205,7 +209,7 @@ it("TCP preserves an existing Unix endpoint and refuses concurrent or occupied b
 });
 
 it("binds and connects through an accepted IPv4-mapped IPv6 loopback address", async () => {
-  const config = selectClientEndpoint("native_client", {
+  const config = selectClientEndpoint("kiki_frontend", {
     RIO_CLIENT_TRANSPORT: "tcp",
     RIO_REMOTE_LISTEN: "[::ffff:127.0.0.1]:7202",
   });

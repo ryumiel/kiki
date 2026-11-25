@@ -22,17 +22,18 @@ import { loadIpcToken } from "./transport/token";
 
 const log = createLogger("rio:index");
 const composition = selectServiceComposition();
-const cloudSource = composition.source;
+const voiceRoute = composition.voiceRoute;
+log.info(composition, "Rio voice route selected");
 const reportVoiceStatus =
-  composition.mode === "dcs" && cloudSource === "legacy"
+  composition.mode === "dcs" && voiceRoute === "kiki_integration"
     ? managedVoiceStatus(
         process.env.KIKI_RIO_VOICE_LAUNCH,
         composition.provider,
       )
     : null;
 reportVoiceStatus?.("starting");
-const clientEndpoint = selectClientEndpoint(cloudSource);
-const nativePaths = cloudSource === "native_client" ? resolveAppPaths() : null;
+const clientEndpoint = selectClientEndpoint(voiceRoute);
+const nativePaths = voiceRoute === "kiki_frontend" ? resolveAppPaths() : null;
 if (nativePaths && clientEndpoint.transport === "unix")
   nativeEndpointPath(nativePaths.root);
 const ipcToken = composition.mode === "dcs" ? loadIpcToken() : null;
@@ -40,7 +41,7 @@ const coordinator =
   composition.mode === "dcs"
     ? new RioCoordinator(process.env.CORE_WS_URL ?? "ws://127.0.0.1:7200", {
         audioUrl: process.env.CORE_AUDIO_WS_URL ?? null,
-        controlOnly: cloudSource === "native_client",
+        controlOnly: voiceRoute === "kiki_frontend",
       })
     : null;
 const stateClient =
@@ -52,7 +53,7 @@ const contextClient = stateClient
   : null;
 const radioContext = contextClient ? new RadioContext(contextClient) : null;
 let provider =
-  cloudSource === "legacy" ? configuredProvider(composition) : null;
+  voiceRoute === "kiki_integration" ? configuredProvider(composition) : null;
 let gateway: NativeGateway | null = null;
 let audioServer: ReturnType<typeof startAudioServer> | null = null;
 let voiceReady = false;
@@ -74,7 +75,7 @@ function refreshVoiceStatus() {
   else reportVoiceStatus("waiting_for_audio");
 }
 const pcmOutput =
-  cloudSource === "legacy"
+  voiceRoute === "kiki_integration"
     ? new PcmOutput(
         {
           begin: (token) => {
@@ -125,7 +126,7 @@ const conversation = new ConversationSession(
       gateway?.nativeOperationEnded(id, reason),
     nativeOutcome: (record) => gateway?.nativeOutcome(record),
     transcript: (text, speaker, final) => {
-      if (cloudSource === "legacy")
+      if (voiceRoute === "kiki_integration")
         coordinator?.sendTranscript(text, speaker, final);
     },
     health: (ready, terminalReason) => {
@@ -136,7 +137,7 @@ const conversation = new ConversationSession(
         voiceFailure = providerFailure(status?.error);
       refreshVoiceStatus();
       log.info({ provider: provider?.id, ready }, "Provider health");
-      if (cloudSource === "native_client") {
+      if (voiceRoute === "kiki_frontend") {
         gateway?.refreshStatus(
           terminalReason ?? (ready ? "provider_ready" : "provider_unavailable"),
         );
@@ -154,7 +155,7 @@ const conversation = new ConversationSession(
         coordinator?.sendTranscript("Voice connection restored.", "kiki", true);
     },
     done: () => {
-      if (cloudSource === "native_client") {
+      if (voiceRoute === "kiki_frontend") {
         gateway?.refreshStatus("response_done");
         return;
       }
@@ -173,7 +174,7 @@ const conversation = new ConversationSession(
       );
     },
     inputEnded: (submitted) => {
-      if (cloudSource === "native_client") return;
+      if (voiceRoute === "kiki_frontend") return;
       fallback = false;
       if (!submitted) coordinator?.sendRioStatus("idle");
     },
@@ -240,7 +241,7 @@ if (nativePaths)
   );
 
 // PCM is optional media transport; a native endpoint keeps its media locally.
-if (cloudSource === "legacy") {
+if (voiceRoute === "kiki_integration") {
   provider?.pcm?.onRequest((token) => pcmOutput?.request(token));
   provider?.pcm?.onAudio((base64, token) => {
     coordinator?.sendRioStatus("responding");
@@ -261,7 +262,7 @@ coordinator?.onConnectionChanged((ready) => {
   stateClient?.disconnect();
   if (ready) stateClient?.connect();
   else {
-    if (cloudSource === "legacy") {
+    if (voiceRoute === "kiki_integration") {
       conversation.cancelInput();
       fallback = false;
     }
@@ -382,7 +383,7 @@ void (async () => {
       "Native client listener ready",
     );
   }
-  if (cloudSource === "legacy") {
+  if (voiceRoute === "kiki_integration") {
     audioServer = startLocalAudioServer();
     if (reportVoiceStatus) audioServer.once("listening", refreshVoiceStatus);
   }
@@ -394,7 +395,7 @@ void (async () => {
         "Core startup failed; reconnect policy remains active",
       ),
     );
-  if (cloudSource === "legacy" && provider)
+  if (voiceRoute === "kiki_integration" && provider)
     void conversation.replace(provider).catch((error) => {
       voiceReady = false;
       voiceFailure = providerFailure(

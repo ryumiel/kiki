@@ -25,7 +25,7 @@ function endpointRefusal(closeFails) {
       Module._load=function(request,parent,isMain){
         if(request==='./support.cjs'&&parent?.filename===filename)return support;
         if(request==='../../../src/conversation/config')return {configuredProvider:()=>provider};
-        if(request==='../../../src/transport/native-source')return {selectServiceComposition:()=>({mode:'training',source:'native_client',provider:'openai'})};
+        if(request==='../../../src/transport/native-source')return {selectServiceComposition:()=>({mode:'training',voiceRoute:'kiki_frontend',provider:'openai'})};
         if(request==='../../../src/conversation/session')return {ConversationSession:Session};
         if(request==='../../../src/transport/native-gateway')return {NativeGateway:Gateway};
         if(request==='../../../src/conversation/training-drill')return {LESSON:{clearance:'Offline One, cleared for takeoff.'}};

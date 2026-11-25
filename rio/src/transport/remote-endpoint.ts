@@ -1,5 +1,5 @@
 import * as net from "node:net";
-import type { CloudSource } from "./native-source";
+import type { VoiceRoute } from "./native-source";
 
 const profile: { default_listen: string; allow_lan_value: string } =
   require("../../../contracts/remote-client-v2.json");
@@ -41,14 +41,14 @@ export function validateRemoteAddress(
 
 /** Validate before any endpoint, device, credential, or provider effects. */
 export function selectClientEndpoint(
-  source: CloudSource,
+  voiceRoute: VoiceRoute,
   env: NodeJS.ProcessEnv = process.env,
 ): ClientEndpoint {
   const transport = env.RIO_CLIENT_TRANSPORT ?? "unix";
   if (transport !== "unix" && transport !== "tcp")
     throw new Error("RIO_CLIENT_TRANSPORT must be unix or tcp");
   if (
-    source !== "native_client" &&
+    voiceRoute !== "kiki_frontend" &&
     [
       env.RIO_CLIENT_TRANSPORT,
       env.RIO_REMOTE_LISTEN,
@@ -56,7 +56,7 @@ export function selectClientEndpoint(
     ].some((value) => value !== undefined)
   )
     throw new Error(
-      "Client transport settings require RIO_CLOUD_SOURCE=native_client",
+      "Client transport settings require RIO_CLOUD_SOURCE=kiki_frontend",
     );
   if (transport === "unix") {
     if (

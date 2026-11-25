@@ -17,11 +17,11 @@ failover exists. Selection changes require session replacement or process restar
 
 Service resource selection follows the
 [canonical deployment matrix](../docs/arch/rio-boundary.md#deployment-and-resource-matrix).
-General native composition creates its private gateway without Core resources
-or token loading. DCS native composition retains Core control/state connections; the coordinator receives an internal control-only option that also
-fences discovered audio and reconnect. Legacy composition retains PCM and
-fallback/SystemAgent handling. Invalid mode/source/provider combinations fail before allocation or
-provider setup.
+On the Frontend voice route, General creates its private gateway without Core
+resources or token loading. DCS retains Core control/state connections and uses
+the coordinator's control-only option to fence audio discovery and reconnects.
+Kiki Integration voice retains PCM and fallback/SystemAgent handling. Invalid
+mode, route and provider combinations fail before allocation or provider setup.
 
 Source layout under `rio/src/`: `conversation/` (session, providers, tool mapping), `coordinator/`
 (`RioCoordinator` as the Core WS client, plus the intent recognition, templates, slots, and grading
@@ -371,7 +371,7 @@ gating remain Core decisions.
 
 ## Intended Rio-owned Realtime transition
 
-This section describes the implemented native composition under
+This section describes Kiki Frontend voice under
 [ADR-021](../docs/adr/conversation-provider-and-core-simulation.md). The Rio
 session/provider, bounded outcome seam, private Unix gateway and direct adapter
 are implemented. The [qualification record](../docs/specs/native-client-voice-session.md#qualification-record-2026-10-05)
@@ -398,7 +398,7 @@ actor framework or generalized session registry for one controller.
 The [local client protocol](../docs/ipc/native-client.md),
 [message schema](../contracts/native-client.schema.json) and
 [profile](../contracts/native-client-v2.json) define the selected same-Mac boundary.
-Production defaults to DCS and supports explicitly selected native General.
+Production defaults to DCS and supports explicitly selected General on the Frontend voice route.
 Dedicated v2 hello admission binds Rio mode before devices or operations; status
 retains that mode and Core applicability. See the
 [IPC owner](../docs/ipc/native-client.md#conversation-mode-reporting) for mismatch,
@@ -412,8 +412,8 @@ same ordered JSON control and short base64 PCM frames. Unix trust does not apply
 to TCP; the configured destination is not authenticated.
 The connection is the input/output owner. Fixed protocol/audio version replaces
 generic capability negotiation. Bounded queues with reserved control handling
-replace separate media tickets and socket-pair management. Legacy ingress stays
-unchanged and is selected instead of the native source, never concurrently.
+replace separate media tickets and socket-pair management. Each Rio process
+selects one voice route at startup.
 
 ### Provider adapter
 
@@ -500,7 +500,7 @@ The profile owns wire limits. The Rio runtime budgets are recorded in
 [local client IPC](../docs/ipc/native-client.md); gateway and device consumers
 implement finite scheduling and queue budgets with owner tests.
 
-Legacy output routes to Core. Native source mode routes transcripts, status and
+Integration voice output routes to Core. Frontend voice routes transcripts, status and
 identified output to the client instead. Core remains the authoritative action and
 state service; clients cannot submit arbitrary tools or radio-routing claims.
 Static source selection preserves the Windows local fast lane and healthy existing

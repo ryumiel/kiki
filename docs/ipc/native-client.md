@@ -114,7 +114,7 @@ both model conversations and pending role output.
 ## Local connection and trust
 
 Use one Unix-domain stream socket at the profile's relative path under the same
-absolute Kiki data directory in both processes. Native mode rejects relative
+absolute Kiki data directory in both processes. The Frontend voice route rejects relative
 `KIKI_DATA_DIR` overrides and socket paths exceeding the profile's UTF-8 byte
 limit, with guidance to select a shared, shorter absolute root. Do not silently
 relocate the socket or fall back to a network endpoint.
@@ -250,11 +250,10 @@ The session's identified abort entry checks both operation and utterance before
 discarding. It reports an `input_aborted` fact only for a retired current lease;
 stale aborts cannot affect a newer utterance.
 
-Only the configured native source may own the cloud operation. Legacy cloud
-ingress and native ingress are mutually exclusive, selected at Rio startup under
-the [deployment matrix](../arch/rio-boundary.md#deployment-and-resource-matrix).
-Native composition allocates no legacy PCM listener/output or Core audio socket;
-this allocation rule changes neither local client wire messages nor PCM encoding.
+Rio selects one voice route at startup using the
+[deployment matrix](../arch/rio-boundary.md#deployment-and-resource-matrix).
+Kiki Frontend voice allocates no Integration PCM listener/output or Core audio
+socket. Local client wire messages and PCM encoding are independent of route selection.
 Independent Windows local fast-lane actions remain available.
 
 Status communicates current readiness and activity, not inferred success from a

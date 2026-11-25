@@ -1323,6 +1323,13 @@ mod tests {
                     openai_auth_path: Some(auth_path.clone()),
                 },
             );
+            assert_eq!(
+                command
+                    .get_envs()
+                    .find_map(|(key, value)| (key == "RIO_CLOUD_SOURCE").then_some(value))
+                    .flatten(),
+                Some(std::ffi::OsStr::new("kiki_integration")),
+            );
             let launch = voice.status().launch;
             assert_ne!(prior_launch.as_deref(), Some(launch.as_str()));
             {

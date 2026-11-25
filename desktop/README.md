@@ -105,8 +105,8 @@ without Core. Its fixture input/output does not establish real microphone or
 audible playback qualification.
 
 The [Rio deployment matrix](../docs/arch/rio-boundary.md#deployment-and-resource-matrix)
-distinguishes retained local-runtime/Grok media from the independent native service.
-Client mode uses the shared gateway and never requires legacy PCM or Core audio.
+describes Kiki Integration and Kiki Frontend voice. Client mode uses the shared
+Frontend gateway without Integration PCM or Core audio.
 The [remote guide](../docs/ipc/remote-client.md) owns optional TCP destination
 configuration, Mac invocation, plaintext trust and its separate acoustic
 qualification record. The default remains private Unix.

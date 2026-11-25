@@ -24,7 +24,7 @@ export async function startIOSHost(
   if (remoteEnv && remoteEnv.RIO_REMOTE_LISTEN === undefined)
     throw new Error("LAN fixture requires explicit RIO_REMOTE_LISTEN");
   const binding: ClientEndpoint = remoteEnv
-    ? selectClientEndpoint("native_client", {
+    ? selectClientEndpoint("kiki_frontend", {
         RIO_CLIENT_TRANSPORT: "tcp",
         RIO_REMOTE_LISTEN: remoteEnv.RIO_REMOTE_LISTEN,
         RIO_REMOTE_ALLOW_LAN: remoteEnv.RIO_REMOTE_ALLOW_LAN,

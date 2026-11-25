@@ -131,13 +131,13 @@ async function assertSocketRefused(url: string): Promise<void> {
         socket.once("open", () => resolve("open"));
         socket.once("error", () => resolve("refused"));
       }),
-      "native composition has no legacy PCM listener",
+      "Kiki Frontend voice has no Integration PCM listener",
       1000,
     );
     assert.equal(
       result,
       "refused",
-      "native composition allocated legacy PCM ingress",
+      "Kiki Frontend voice allocated Integration PCM ingress",
     );
   } finally {
     socket.terminate();
@@ -524,7 +524,7 @@ export async function productionSourceRace(
       ...rioEndpointEnv,
       KIKI_DATA_DIR: sourceRoot,
       KIKI_IPC_TOKEN: token,
-      RIO_CLOUD_SOURCE: "native_client",
+      RIO_CLOUD_SOURCE: "kiki_frontend",
       RIO_PROVIDER: "deterministic",
       CORE_WS_URL: coreUrl,
       CORE_HTTP_URL: stateUrl,
@@ -569,7 +569,7 @@ export async function productionSourceRace(
     assert.equal(
       coreAudioConnections,
       0,
-      "native composition connected Core audio",
+      "Kiki Frontend voice connected Core audio",
     );
     client.send({ op: "press" });
     await client.event("press");
@@ -671,7 +671,7 @@ async function generalProductionStartup(
       ...rioEndpointEnv,
       KIKI_DATA_DIR: sourceRoot,
       RIO_CONVERSATION_MODE: mode,
-      RIO_CLOUD_SOURCE: "native_client",
+      RIO_CLOUD_SOURCE: "kiki_frontend",
       RIO_PROVIDER: "deterministic",
       CORE_WS_URL: `ws://127.0.0.1:${corePort}`,
       CORE_HTTP_URL: `http://127.0.0.1:${corePort}`,

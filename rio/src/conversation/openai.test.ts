@@ -3723,7 +3723,7 @@ onDarwin(
 it("selects OpenAI without reading the configured source", () => {
   vi.stubEnv("RIO_PROVIDER", "openai");
   vi.stubEnv("RIO_CODEX_AUTH_PATH", "/definitely/missing/private.json");
-  vi.stubEnv("RIO_CLOUD_SOURCE", "native_client");
+  vi.stubEnv("RIO_CLOUD_SOURCE", "kiki_frontend");
   expect(configuredProvider()).toBeInstanceOf(OpenAIProvider);
   vi.unstubAllEnvs();
 });
