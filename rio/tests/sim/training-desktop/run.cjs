@@ -49,10 +49,10 @@ async function run(config) {
   const composition = selectServiceComposition();
   if (
     composition.mode !== "training" ||
-    composition.source !== "native_client" ||
+    composition.voiceRoute !== "kiki_frontend" ||
     composition.provider !== "openai"
   )
-    throw Error("EXPLICIT_TRAINING_NATIVE_OPENAI_REQUIRED");
+    throw Error("EXPLICIT_TRAINING_KIKI_FRONTEND_OPENAI_REQUIRED");
   const declared = manifest.sessions.flatMap((s) => s.turns);
   if (
     manifest.sessions.length !== 6 ||

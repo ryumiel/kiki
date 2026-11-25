@@ -711,21 +711,21 @@ it("selects live Training and rejects unconfigured deterministic startup", async
   expect(
     configuredProvider({
       mode: "training",
-      source: "native_client",
+      voiceRoute: "kiki_frontend",
       provider: "openai",
     }),
   ).toBeInstanceOf(DirectorTrainingProvider);
   expect(() =>
     configuredProvider({
       mode: "training",
-      source: "native_client",
+      voiceRoute: "kiki_frontend",
       provider: "deterministic",
     }),
   ).toThrow("TRAINING_DETERMINISTIC_UNSUPPORTED");
   expect(
     configuredProvider({
       mode: "general",
-      source: "native_client",
+      voiceRoute: "kiki_frontend",
       provider: "openai",
     }),
   ).not.toBeInstanceOf(DirectorTrainingProvider);

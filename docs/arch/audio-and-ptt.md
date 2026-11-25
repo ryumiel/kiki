@@ -91,7 +91,7 @@ a device buffer before retirement may still sound; physical driver output cannot
 be retracted.
 
 Rio applies initial prebuffering inside the request-owned PCM batcher before
-submitting audio Data. Begin admission remains immediate. The legacy route reads
+submitting audio Data. Begin admission remains immediate. Kiki Integration voice reads
 `RIO_AUDIO_PREBUFFER_MS`: an integer from 0 to 2000, default 500 ms. Invalid explicit
 values fail startup; 0 selects the immediate-batching baseline. This is an
 experimental starting threshold, not a claim that intermittent cutouts are fixed.

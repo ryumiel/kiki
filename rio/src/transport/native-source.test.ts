@@ -15,7 +15,7 @@ import { WebSocketServer } from "ws";
 import { CONTRACT_VERSION } from "../contracts/index";
 import { configuredProvider } from "../conversation/config";
 import { RioCoordinator } from "../coordinator/coordinator";
-import { selectCloudSource, selectServiceComposition } from "./native-source";
+import { selectServiceComposition } from "./native-source";
 
 const cleanup: Array<() => unknown> = [];
 afterEach(async () => {
@@ -23,17 +23,32 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-it("keeps legacy default and accepts only explicit native client selection", () => {
-  expect(selectCloudSource(undefined)).toBe("legacy");
-  expect(selectCloudSource("legacy")).toBe("legacy");
-  expect(selectCloudSource("native_client")).toBe("native_client");
-  expect(() => selectCloudSource("other")).toThrow(/RIO_CLOUD_SOURCE/);
+it.each([
+  [undefined, "kiki_integration"],
+  ["kiki_integration", "kiki_integration"],
+  ["legacy", "kiki_integration"],
+  ["kiki_frontend", "kiki_frontend"],
+  ["native_client", "kiki_frontend"],
+])("normalizes the %s selector to %s", (selector, voiceRoute) => {
+  vi.stubEnv("RIO_CLOUD_SOURCE", selector);
+  expect(selectServiceComposition(undefined, "openai", "dcs")).toEqual({
+    mode: "dcs",
+    voiceRoute,
+    provider: "openai",
+  });
+});
+
+it("uses canonical route names when rejecting an incompatible alias", () => {
+  expect(() =>
+    selectServiceComposition("native_client", "grok", "dcs"),
+  ).toThrow(/RIO_CLOUD_SOURCE=kiki_frontend RIO_PROVIDER=grok/);
 });
 
 it.each([
-  ["native_client", "grok"],
+  ["kiki_frontend", "grok"],
   ["other", "grok"],
-  ["legacy", "other"],
+  ["", "grok"],
+  ["kiki_integration", "other"],
 ])("rejects source=%s provider=%s before provider directory setup", (source, provider) => {
   const root = mkdtempSync(path.join(tmpdir(), "kiki-config-"));
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
@@ -53,14 +68,14 @@ it("selects OpenAI through the chosen ingress and retains the DCS Grok default",
   vi.stubEnv("RIO_CONVERSATION_MODE", undefined);
   expect(selectServiceComposition()).toEqual({
     mode: "dcs",
-    source: "legacy",
+    voiceRoute: "kiki_integration",
     provider: "grok",
   });
   const integration = configuredProvider(
-    selectServiceComposition("legacy", "openai", "dcs"),
+    selectServiceComposition("kiki_integration", "openai", "dcs"),
   );
   const native = configuredProvider(
-    selectServiceComposition("native_client", "openai", "dcs"),
+    selectServiceComposition("kiki_frontend", "openai", "dcs"),
   );
   expect(integration?.id).toBe("openai");
   expect(integration?.pcm).toBeDefined();
@@ -71,16 +86,19 @@ it("selects OpenAI through the chosen ingress and retains the DCS Grok default",
 });
 
 it.each([
-  "legacy",
-  "native_client",
-])("selects the %s deterministic variant", (source) => {
-  vi.stubEnv("RIO_CLOUD_SOURCE", source);
+  ["kiki_integration", false],
+  ["legacy", false],
+  ["kiki_frontend", true],
+  ["native_client", true],
+])("selects the %s deterministic variant", (selector, usesNativeMedia) => {
+  vi.stubEnv("RIO_CLOUD_SOURCE", selector);
   vi.stubEnv("RIO_PROVIDER", "deterministic");
   const provider = configuredProvider();
+  expect(provider?.id).toBe("deterministic");
   expect(provider?.capabilities.media).toBe(
-    source === "legacy" ? "none" : "native",
+    usesNativeMedia ? "native" : "none",
   );
-  expect(!!provider?.native).toBe(source === "native_client");
+  expect(!!provider?.native).toBe(usesNativeMedia);
 });
 
 it("omitted selectors retain unavailable Grok without credentials", () => {
@@ -94,13 +112,13 @@ it("omitted selectors retain unavailable Grok without credentials", () => {
 });
 
 it.each([
-  ["legacy", "openai", "general"],
-  ["native_client", "grok", "dcs"],
+  ["kiki_integration", "openai", "general"],
+  ["kiki_frontend", "grok", "dcs"],
   ["other", "grok", "dcs"],
-  ["legacy", "other", "dcs"],
-  ["native_client", "openai", "TRAINING"],
-  ["native_client", "openai", ""],
-  ["legacy", "deterministic", "general"],
+  ["kiki_integration", "other", "dcs"],
+  ["kiki_frontend", "openai", "TRAINING"],
+  ["kiki_frontend", "openai", ""],
+  ["kiki_integration", "deterministic", "general"],
 ])(
   "production rejects source=%s provider=%s mode=%s before endpoint or credential setup",
   async (source, provider, mode) => {
@@ -220,7 +238,7 @@ it.each([
 });
 
 it.skipIf(process.platform !== "darwin")(
-  "production native composition starts with an occupied inherited PCM port and never connects Core audio",
+  "Kiki Frontend voice starts with an occupied inherited PCM port and never connects Core audio",
   async () => {
     const core = await coreFixture();
     const pcm = net.createServer();
@@ -240,7 +258,7 @@ it.skipIf(process.platform !== "darwin")(
           ...process.env,
           KIKI_DATA_DIR: root,
           KIKI_IPC_TOKEN: "fixture",
-          RIO_CLOUD_SOURCE: "native_client",
+          RIO_CLOUD_SOURCE: "kiki_frontend",
           RIO_PROVIDER: "deterministic",
           CORE_WS_URL: core.coreUrl,
           CORE_HTTP_URL: "http://127.0.0.1:1",
@@ -284,28 +302,32 @@ it.skipIf(process.platform !== "darwin")(
 );
 
 it("defaults mode to DCS and requires explicit supported General composition", () => {
-  expect(selectServiceComposition("legacy", "grok", undefined).mode).toBe(
-    "dcs",
-  );
+  expect(
+    selectServiceComposition("kiki_integration", "grok", undefined).mode,
+  ).toBe("dcs");
   for (const provider of ["openai", "deterministic"])
     expect(
-      selectServiceComposition("native_client", provider, "general"),
-    ).toEqual({ source: "native_client", provider, mode: "general" });
+      selectServiceComposition("kiki_frontend", provider, "general"),
+    ).toEqual({ voiceRoute: "kiki_frontend", provider, mode: "general" });
   for (const mode of ["", "TRAINING", "GENERAL"])
     expect(() =>
-      selectServiceComposition("native_client", "openai", mode),
+      selectServiceComposition("kiki_frontend", "openai", mode),
     ).toThrow(/RIO_CONVERSATION_MODE/);
   expect(() =>
-    selectServiceComposition("legacy", "deterministic", "general"),
+    selectServiceComposition("kiki_integration", "deterministic", "general"),
   ).toThrow(/RIO_CONVERSATION_MODE/);
   expect(() =>
     selectServiceComposition(undefined, undefined, "general"),
   ).toThrow(/RIO_CONVERSATION_MODE/);
 });
 
-for (const transport of ["unix", "tcp"] as const) {
+for (const [transport, selector] of [
+  ["unix", "kiki_frontend"],
+  ["tcp", "kiki_frontend"],
+  ["tcp", "native_client"],
+] as const) {
   it.skipIf(transport === "unix" && process.platform !== "darwin")(
-    `production ${transport} General becomes ready with Core absent and forbids Core allocation/auth/connection`,
+    `production ${transport} General using ${selector} becomes ready with Core absent and forbids Core allocation/auth/connection`,
     async () => {
       const reservation = net.createServer();
       await new Promise<void>((resolve) =>
@@ -366,7 +388,8 @@ if (process.platform === "win32") {
             KIKI_DATA_DIR: root,
             KIKI_IPC_TOKEN: "must-not-read",
             RIO_CONVERSATION_MODE: "general",
-            RIO_CLOUD_SOURCE: "native_client",
+            RIO_CLOUD_SOURCE: selector,
+            LOG_LEVEL: "info",
             RIO_PROVIDER: "deterministic",
             RIO_CLIENT_TRANSPORT: transport,
             ...(transport === "tcp"
@@ -411,6 +434,7 @@ if (process.platform === "win32") {
         },
         { timeout: 10000 },
       );
+      expect(diagnostics).toContain('"voiceRoute":"kiki_frontend"');
       const attachment =
         transport === "tcp"
           ? net.createConnection({ host: "127.0.0.1", port })
@@ -433,6 +457,12 @@ if (process.platform === "win32") {
         attachment.write(`${JSON.stringify(value)}\n`);
       send({ type: "hello", version: 2, request_id: 1 });
       send({ type: "media_ready", request_id: 2, ready: true });
+      await vi.waitFor(() =>
+        expect(messages.find((m) => m.request_id === 2)).toMatchObject({
+          result: "ok",
+          operation_id: null,
+        }),
+      );
       send({ type: "start", request_id: 3 });
       await vi.waitFor(() =>
         expect(messages.find((m) => m.request_id === 3)).toMatchObject({
@@ -495,10 +525,10 @@ if (process.platform === "win32") {
 it("requires explicit native Training with authenticated interpretation selection", () => {
   for (const provider of ["openai", "deterministic"])
     expect(
-      selectServiceComposition("native_client", provider, "training"),
-    ).toEqual({ source: "native_client", provider, mode: "training" });
+      selectServiceComposition("kiki_frontend", provider, "training"),
+    ).toEqual({ voiceRoute: "kiki_frontend", provider, mode: "training" });
   expect(() =>
-    selectServiceComposition("legacy", "openai", "training"),
+    selectServiceComposition("kiki_integration", "openai", "training"),
   ).toThrow();
   expect(() =>
     selectServiceComposition(undefined, undefined, "training"),

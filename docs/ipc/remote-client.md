@@ -30,7 +30,7 @@ The complete selector rules live in Rio's
 syntax. This setup uses the following subset:
 
 - Rio accepts `RIO_CLIENT_TRANSPORT=unix|tcp`; absence preserves Unix.
-  Explicit transport settings require `RIO_CLOUD_SOURCE=native_client`.
+  Explicit transport settings require `RIO_CLOUD_SOURCE=kiki_frontend`.
 - TCP defaults to `RIO_REMOTE_LISTEN=127.0.0.1:7202`. Use numeric IPv4 or bracketed
   IPv6 with a nonzero port. A specific nonloopback bind additionally requires
   `RIO_REMOTE_ALLOW_LAN=1`; this opt-in does not authenticate LAN peers.
@@ -305,7 +305,7 @@ credentials in Rio's existing [OpenAI setup](../../rio/README.md#personal-route-
 General needs no Core. From the repository root, start the Host in one terminal:
 
 ```bash
-RIO_CLOUD_SOURCE=native_client RIO_PROVIDER=openai RIO_CONVERSATION_MODE=general \
+RIO_CLOUD_SOURCE=kiki_frontend RIO_PROVIDER=openai RIO_CONVERSATION_MODE=general \
 RIO_CLIENT_TRANSPORT=tcp RIO_REMOTE_LISTEN=127.0.0.1:7202 npm --prefix rio run dev
 ```
 

@@ -104,27 +104,29 @@ original identity and are never replayed.
 This matrix describes implemented compositions. The
 [process composition source](../../rio/src/transport/native-source.ts) owns the
 complete selector set and accepted combinations. Omitted mode preserves DCS;
-General and Training require explicit selection and the native source.
+General and Training require explicit selection and Kiki Frontend voice.
 
 | Composition | Selectors | Rio resources | Retained consumers |
 |-------------|-----------|---------------|--------------------|
-| DCS Integration / legacy service | `RIO_CLOUD_SOURCE=legacy` (default), `RIO_PROVIDER=grok` (default), `openai` or `deterministic` | PCM listener/output and Core control/state/audio | Local-runtime desktop and Windows Integration |
-| DCS native client / service | `RIO_CLOUD_SOURCE=native_client`, `RIO_PROVIDER=openai` or `deterministic` | Selected Unix/TCP gateway and Core control/state; no legacy PCM listener/output or Core audio socket | Rust/Tauri client; deterministic native adapter for offline verification |
-| General native client / service | `RIO_CONVERSATION_MODE=general`, `RIO_CLOUD_SOURCE=native_client`, `RIO_PROVIDER=openai` or `deterministic` | Selected Unix/TCP gateway, neutral policy, no tools or Core resources/token access | Same-Mac client and deterministic component fixtures; physical General qualification remains separate |
-| Training native client / service | `RIO_CONVERSATION_MODE=training`, `RIO_CLOUD_SOURCE=native_client`, `RIO_PROVIDER=openai` or test-only `deterministic` | Selected Unix/TCP gateway, Scenario Director context and role dialogue, persistent Realtime Flight Instructor, private advisory grading, and MLX-backed Role Voice Provider; no Core resources/token access | Same-Mac client; actual-peer fixtures and physical qualification have separate evidence |
+| DCS / Kiki Integration voice | `RIO_CLOUD_SOURCE=kiki_integration` (default), `RIO_PROVIDER=grok` (default), `openai` or `deterministic` | PCM listener/output and Core control/state/audio | Local-runtime desktop and Windows Integration |
+| DCS / Kiki Frontend voice | `RIO_CLOUD_SOURCE=kiki_frontend`, `RIO_PROVIDER=openai` or `deterministic` | Selected Unix/TCP gateway and Core control/state; no Integration PCM listener/output or Core audio socket | Rust/Tauri client; deterministic native adapter for offline verification |
+| General / Kiki Frontend voice | `RIO_CONVERSATION_MODE=general`, `RIO_CLOUD_SOURCE=kiki_frontend`, `RIO_PROVIDER=openai` or `deterministic` | Selected Unix/TCP gateway, neutral policy, no tools or Core resources/token access | Same-Mac client and deterministic component fixtures; physical General qualification remains separate |
+| Training / Kiki Frontend voice | `RIO_CONVERSATION_MODE=training`, `RIO_CLOUD_SOURCE=kiki_frontend`, `RIO_PROVIDER=openai` or test-only `deterministic` | Selected Unix/TCP gateway, Scenario Director context and role dialogue, persistent Realtime Flight Instructor, private advisory grading, and MLX-backed Role Voice Provider; no Core resources/token access | Same-Mac client; actual-peer fixtures and physical qualification have separate evidence |
 | Offline text/tool simulation | Explicit simulation CLI | Core control/state; no client media listener | Device-free deterministic simulation |
 
 Mode, source and provider names and combinations are validated before provider construction,
 credential access, directory creation or endpoint allocation. Unsupported settings
 fail startup explicitly with supported-route guidance; no fallback selects another
 provider or composition. Missing Grok credentials retain local-only availability.
-With DCS Integration and OpenAI, Rio owns the provider session, credential and
-conversation history. Integration owns microphone capture, PTT and physical
-playback. Core retains simulation authority. The [Windows Integration runbook](../../rio/README.md#windows-integration-with-openai)
+With Kiki Integration voice, Integration owns microphone capture, PTT and
+physical playback on the Windows DCS PC. With OpenAI, Rio owns the provider
+session, credential and conversation history. Core retains simulation authority.
+With Kiki Frontend voice, a supported client acquires media ownership on explicit
+Start. Passive DCS observation never takes over voice devices. The [Windows Integration runbook](../../rio/README.md#windows-integration-with-openai)
 owns startup and on-device comparison.
-Native mode ignores inherited `AUDIO_WS_PORT` and `CORE_AUDIO_WS_URL`, including
+Kiki Frontend voice ignores inherited `AUDIO_WS_PORT` and `CORE_AUDIO_WS_URL`, including
 handshake discovery and reconnect. Local-runtime and Windows support are retained
-compositions, not temporary migration paths. All native modes use the accepted v2 contract.
+compositions, not temporary migration paths. All Frontend modes use the accepted v2 contract.
 
 ```mermaid
 flowchart LR
@@ -135,7 +137,7 @@ flowchart LR
     C <--> W[Windows local speech and VR]
 ```
 
-The diagram shows DCS native composition ownership; General/Training omit the Core hop; Training arbitrates Flight Instructor and Role Voice Provider output through native playback. The first client hop carries the shared
+The diagram shows DCS Frontend voice ownership; General/Training omit the Core hop; Training arbitrates Flight Instructor and Role Voice Provider output through native playback. The first client hop carries the shared
 [native v2 protocol](../ipc/native-client.md) over private Unix or explicitly selected
 [TCP](../ipc/remote-client.md); the provider hop is direct
 WebSocket from Node/TypeScript Rio. Native WebRTC remains a future alternative

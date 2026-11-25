@@ -91,7 +91,7 @@ The following paths are operator-supplied placeholders, not repository defaults:
 
 ```bash
 export RIO_CONVERSATION_MODE=training
-export RIO_CLOUD_SOURCE=native_client
+export RIO_CLOUD_SOURCE=kiki_frontend
 export RIO_PROVIDER=openai
 export RIO_CODEX_AUTH_PATH=/absolute/path/to/authorized-auth.json
 export KIKI_TEST_RECORDINGS_PATH=/absolute/path/to/fixed-recordings.json

@@ -483,12 +483,13 @@ afterEach(() => {
 });
 
 it.each([
-  "grok",
-  "openai",
-])("reports managed %s ready only while voice and runtime audio are ready", async (provider) => {
+  ["grok", "kiki_integration"],
+  ["openai", "kiki_integration"],
+  ["openai", "legacy"],
+])("reports managed %s on %s ready only while voice and runtime audio are ready", async (provider, selector) => {
   const launch = "12345678-1234-5678-9abc-123456789abc";
   vi.stubEnv("RIO_CONVERSATION_MODE", "dcs");
-  vi.stubEnv("RIO_CLOUD_SOURCE", "legacy");
+  vi.stubEnv("RIO_CLOUD_SOURCE", selector);
   vi.stubEnv("RIO_PROVIDER", provider);
   vi.stubEnv("KIKI_RIO_VOICE_LAUNCH", launch);
   const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
@@ -516,7 +517,7 @@ it.each([
 it("uses the configured path for managed OpenAI and reports unusable credentials", async () => {
   const launch = "12345678-1234-5678-9abc-123456789abc";
   vi.stubEnv("RIO_CONVERSATION_MODE", "dcs");
-  vi.stubEnv("RIO_CLOUD_SOURCE", "legacy");
+  vi.stubEnv("RIO_CLOUD_SOURCE", "kiki_integration");
   vi.stubEnv("RIO_PROVIDER", "openai");
   vi.stubEnv("KIKI_RIO_VOICE_LAUNCH", launch);
   const path = "C:\\Fixtures\\private auth.json";

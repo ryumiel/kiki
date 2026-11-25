@@ -228,7 +228,7 @@ impl RioVoiceLaunch {
         let id = Uuid::new_v4().to_string();
         command
             .env("RIO_CONVERSATION_MODE", "dcs")
-            .env("RIO_CLOUD_SOURCE", "legacy")
+            .env("RIO_CLOUD_SOURCE", "kiki_integration")
             .env("RIO_PROVIDER", preferences.provider.name())
             .env("KIKI_RIO_VOICE_LAUNCH", &id)
             .env_remove("RIO_CODEX_AUTH_PATH");

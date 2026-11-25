@@ -3,6 +3,18 @@
 Rio owns Kiki conversation policy and maps provider tool proposals to Core-owned execution.
 See [architecture.md](architecture.md) for lifecycle ownership and the provider boundary.
 
+## Voice route selection
+
+Rio selects a voice route at startup. Omitting the selector uses Kiki
+Integration voice. See the [deployment matrix](../docs/arch/rio-boundary.md#deployment-and-resource-matrix)
+for ownership and supported mode/provider combinations.
+
+To migrate an existing environment, replace `RIO_CLOUD_SOURCE=legacy` with
+`RIO_CLOUD_SOURCE=kiki_integration`, or `RIO_CLOUD_SOURCE=native_client` with
+`RIO_CLOUD_SOURCE=kiki_frontend`. Keep the existing `RIO_CONVERSATION_MODE` and
+`RIO_PROVIDER` settings. The old values still work as input aliases. Apply the
+updated environment on your next Rio restart.
+
 ## Provider selection
 
 `RIO_PROVIDER=grok` is the default. Existing `XAI_API_KEY`, settings-file voice/model preferences
@@ -35,12 +47,12 @@ files. For deterministic text/tool input and a device-free deployment, use the s
 below. The native-media variant is an internal provider test double, not a native-client
 or live OpenAI integration.
 
-`RIO_CLOUD_SOURCE=native_client RIO_PROVIDER=openai` explicitly selects the direct WebSocket adapter. Set an absolute
+`RIO_CLOUD_SOURCE=kiki_frontend RIO_PROVIDER=openai` explicitly selects the direct WebSocket adapter. Set an absolute
 `RIO_CODEX_AUTH_PATH` to a private source covered by the recipe below. Start
 reads the source once for a new native operation.
 
 Core endpoints default to command WS `7200` and state HTTP/SSE `7201`, configurable with
-`CORE_WS_URL` and `CORE_HTTP_URL`. Legacy service composition exposes PCM input on `8080`;
+`CORE_WS_URL` and `CORE_HTTP_URL`. Kiki Integration voice exposes PCM input on `8080`;
 the simulation CLI exposes no media endpoint.
 
 ### Windows Integration with OpenAI
@@ -67,7 +79,7 @@ example, set these values in the PowerShell session launching Rio:
 
 ```powershell
 $env:RIO_CONVERSATION_MODE = 'dcs'
-$env:RIO_CLOUD_SOURCE = 'legacy'
+$env:RIO_CLOUD_SOURCE = 'kiki_integration'
 $env:RIO_PROVIDER = 'openai'
 $env:RIO_CODEX_AUTH_PATH = 'C:\absolute\private\auth.json'
 npm --prefix rio run dev
@@ -87,7 +99,7 @@ speech out of the record.
 
 ## TCP client transport
 
-The native source can select one TCP listener instead of Unix. Both use the same
+Kiki Frontend voice can select one TCP listener instead of Unix. Both use the same
 v2 gateway, session and single-owner lifecycle. See the
 [remote client guide](../docs/ipc/remote-client.md) for exact selectors, Mac
 invocation, plaintext trust assumptions, valid/rejected exchanges and completed
@@ -97,11 +109,11 @@ Mac versus pending iOS/LAN qualification.
 
 The [process composition source](src/transport/native-source.ts) owns selectors
 and supported combinations. DCS remains the default. For General on the Mac,
-select the mode and native source/provider explicitly, using the same absolute
+select the mode, Frontend voice route and provider explicitly, using the same absolute
 Kiki data directory as the desktop client:
 
 ```bash
-RIO_CONVERSATION_MODE=general RIO_CLOUD_SOURCE=native_client RIO_PROVIDER=openai \
+RIO_CONVERSATION_MODE=general RIO_CLOUD_SOURCE=kiki_frontend RIO_PROVIDER=openai \
   KIKI_DATA_DIR=/absolute/private/kiki-data \
   RIO_CODEX_AUTH_PATH=/absolute/private/auth.json npm run dev
 ```
@@ -544,7 +556,7 @@ owns the distinct real microphone/playback requirement.
 | Evidence command | Boundary checked |
 | --- | --- |
 | `npm --prefix rio run test:offline-native -- --general-only` | Production Rust/Rio General and Training without Core: startup with zero Core connection attempts, authoritative mode and readiness, PTT, measured fixture output/interruption, End/fresh Start, stale fencing, tool rejection, provider/media/Rio failure and explicit recovery without input replay. Training adds a fixture brief/call/correction/retry/review and fresh drill journey. No microphone or speaker is activated. |
-| `npm --prefix rio run test:offline-native` | Actual Rust/Rio/Core attach, Ready, Start, contiguous 967-sample PTT, recorded Core action, separate Rio/Core rejection, observed outcome, media-pressure End, fresh Start, pending-Start cancellation and 10-second setup timeout; production Rio native mode admits the Rust client with no legacy PCM listener or Core audio connection despite inherited audio settings, and external Rio/Core survive client quit. |
+| `npm --prefix rio run test:offline-native` | Actual Rust/Rio/Core attach, Ready, Start, contiguous 967-sample PTT, recorded Core action, separate Rio/Core rejection, observed outcome, media-pressure End, fresh Start, pending-Start cancellation and 10-second setup timeout; production Rio on the Frontend voice route admits the Rust client with no Integration PCM listener or Core audio connection despite inherited audio settings, and external Rio/Core survive client quit. |
 | `npm --prefix rio test -- src/transport/native-client.test.ts src/transport/native-gateway.test.ts src/conversation/native-session.test.ts src/transport/native-writer.test.ts src/transport/native-endpoint.test.ts src/transport/native-source.test.ts src/transport/audio-ws.test.ts` | Owner cases for partial/oversize frames, noncontiguous input, silent peers, bounded queues, output bursts, unseen-output interruption, closure before/after dispatch, correlation loss, retention/expiry, restart loss and stale callbacks. Production startup rejects unsupported selector pairs before allocation; coordinator tests verify retained audio and control-only sockets. |
 | `npm --prefix rio run test:simulation` | Separate Rio/Core process faults, authenticated simulation and no replay. |
 | `CARGO_BUILD_JOBS=2 RUST_TEST_THREADS=1 cargo test -p kiki-speech --no-default-features ptt_dispatcher::tests::e2e_dispatched_simple_produces_correct_tool_request -- --exact` | Independent Rust local speech/PTT recognition-to-tool path. |
@@ -572,7 +584,7 @@ state endpoints, with a privately paired IPC token. Plain WebSocket/HTTP is **no
 protection on a LAN. This task adds no TLS gateway and qualifies no LAN, firewall or Windows
 behavior. See [Core-Rio IPC](../docs/ipc/core-rio.md) for protocol and security ownership.
 
-The shipped native composition uses a Rio-owned OpenAI adapter and Kiki's existing
+Kiki Frontend voice uses a Rio-owned OpenAI adapter and Kiki's existing
 Rust/Tauri desktop in client mode, independent of local Core/runtime startup.
 Rust owns devices/audio and client transport; the frontend owns presentation.
 Airbridge changes are not a delivery dependency. Direct WebSocket is selected for
@@ -582,7 +594,7 @@ a demonstrated compatibility or media need justifies it, as recorded in the
 Client transport is an independent choice. See [architecture.md](architecture.md) for the
 implementation boundaries and [native-client behavior](../docs/specs/native-client-voice-session.md)
 for acceptance requirements. The Rio CLI exposes the private gateway when
-`RIO_CLOUD_SOURCE=native_client` selects it at startup.
+`RIO_CLOUD_SOURCE=kiki_frontend` selects it at startup.
 The bounded live adapter exchange and scoped built-in-device voice/tool round trip
 with simulated Core passed. Credential renewal/revocation, sustained reconnect/device
 recovery, protected Mac↔Windows Core/DCS, real DCS effects, Windows OpenAI parity,
@@ -597,17 +609,17 @@ creating another owner; network setup and access belong to the
 apply only to Unix.
 
 The [deployment matrix](../docs/arch/rio-boundary.md#deployment-and-resource-matrix)
-owns supported selector pairs and resources. Omitted selectors retain legacy/Grok.
-Select `RIO_CLOUD_SOURCE=native_client` with an explicit native provider for the
+owns supported selector pairs and resources. Omitted selectors retain Kiki Integration voice with Grok.
+Select `RIO_CLOUD_SOURCE=kiki_frontend` with an explicit provider for the
 private local endpoint. `RIO_PROVIDER=openai` selects the direct adapter with
 local fake qualification. `RIO_PROVIDER=deterministic` selects a native test
 double. Unsupported pairs fail startup before credentials or resource allocation.
-Native mode allocates no legacy PCM listener/output or Core audio socket and ignores
+The Frontend voice route allocates no Integration PCM listener/output or Core audio socket and ignores
 inherited `AUDIO_WS_PORT` and `CORE_AUDIO_WS_URL`.
 The gateway does not connect a provider until an explicit admitted Start.
-Native endpoint startup currently requires macOS ACL inspection; legacy mode
-remains available on other platforms.
-An invalid selection fails startup rather than silently changing provider/source.
+The Unix endpoint currently requires macOS ACL inspection. Kiki Integration
+voice remains available on other platforms.
+An invalid selection fails startup rather than silently changing provider or voice route.
 Use the same absolute Kiki data directory in the desktop and Rio. The
 [client IPC owner](../docs/ipc/native-client.md) specifies the socket, permissions
 and limits. Operator startup of Rio is sufficient for General/Training; DCS separately uses Core. No daemon

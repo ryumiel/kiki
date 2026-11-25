@@ -21,7 +21,7 @@ export function configuredProvider(
   composition: ServiceComposition = selectServiceComposition(),
 ): ConversationProvider | null {
   const selection = composition.provider;
-  if (selection === "openai" && composition.source === "legacy")
+  if (selection === "openai" && composition.voiceRoute === "kiki_integration")
     return new OpenAIIntegrationProvider(process.env.RIO_CODEX_AUTH_PATH ?? "");
   if (selection === "deterministic" || selection === "openai") {
     if (selection === "deterministic" && composition.mode === "training")
@@ -30,7 +30,7 @@ export function configuredProvider(
       );
     const provider =
       selection === "deterministic"
-        ? new DeterministicProvider(composition.source === "native_client")
+        ? new DeterministicProvider(composition.voiceRoute === "kiki_frontend")
         : new OpenAIProvider(process.env.RIO_CODEX_AUTH_PATH ?? "");
     if (composition.mode !== "training") return provider;
     const authPath = process.env.RIO_CODEX_AUTH_PATH ?? "";
