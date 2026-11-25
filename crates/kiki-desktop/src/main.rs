@@ -1774,6 +1774,9 @@ fn run_product_with_runtime(
     Ok(())
 }
 
+#[cfg(all(test, windows))]
+mod windows_native_timeout;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1792,8 +1795,10 @@ mod tests {
         static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
         let elapsed = START.get_or_init(std::time::Instant::now).elapsed();
         eprintln!(
-            "[native-test] stage={stage} elapsed_ms={}",
-            elapsed.as_millis()
+            "[native-test] stage={stage} elapsed_ms={} thread={:x}",
+            elapsed.as_millis(),
+            // SAFETY: returns the current thread ID without accessing other threads.
+            unsafe { windows::Win32::System::Threading::GetCurrentThreadId() }
         );
     }
 
@@ -1861,6 +1866,39 @@ mod tests {
             }
         }
 
+        fn terminate_after_startup_timeout(
+            &mut self,
+            root: &std::path::Path,
+        ) -> std::io::Result<()> {
+            let profile = root.join("webview");
+            eprintln!(
+                "[native-timeout] startup deadline reached pid={} elapsed_ms={}",
+                self.process.id(),
+                self.started.elapsed().as_millis()
+            );
+            let diagnostics = self.diagnostics();
+            let build_thread = diagnostics.lines().rev().find_map(|line| {
+                let (_, thread) = line
+                    .strip_prefix("[native-test] stage=webview-build-call ")?
+                    .rsplit_once(" thread=")?;
+                u32::from_str_radix(thread, 16).ok()
+            });
+            let snapshot = super::windows_native_timeout::before_terminate(
+                &mut self.process,
+                &profile,
+                build_thread,
+            );
+            self.terminate()?;
+            if let Some(snapshot) = snapshot {
+                super::windows_native_timeout::after_terminate(
+                    self.process.id(),
+                    &profile,
+                    &snapshot,
+                );
+            }
+            Ok(())
+        }
+
         fn terminate(&mut self) -> std::io::Result<()> {
             if self.process.try_wait()?.is_none() {
                 self.process.kill()?;
@@ -1905,6 +1943,7 @@ mod tests {
                 std::io::stderr().write_all(&[b'x'; 128 * 1024]).unwrap();
                 eprintln!("\n[native-test] stage=output-complete");
             }
+            Ok("stdout-flood") => std::io::stdout().write_all(&[b'x'; 128 * 1024]).unwrap(),
             Ok("stall") => {
                 eprintln!("[native-test] stage=controlled-stall");
                 loop {
@@ -2380,7 +2419,13 @@ mod tests {
                     }
                     let now = std::time::Instant::now();
                     if now >= lifecycle_deadline.unwrap_or(startup_deadline) {
-                        child.terminate().expect("contain lifecycle child");
+                        if lifecycle_deadline.is_none() {
+                            child
+                                .terminate_after_startup_timeout(&root)
+                                .expect("contain lifecycle child");
+                        } else {
+                            child.terminate().expect("contain lifecycle child");
+                        }
                         break None;
                     }
                     if lifecycle_deadline.is_none() && ready.is_file() {
@@ -2505,7 +2550,9 @@ mod tests {
                     break status;
                 }
                 if std::time::Instant::now() >= deadline {
-                    child.terminate().expect("contain setup-failure child");
+                    child
+                        .terminate_after_startup_timeout(&root)
+                        .expect("contain setup-failure child");
                     panic!(
                         "{stage}: setup failure did not exit: {}",
                         child.diagnostics()

@@ -445,6 +445,19 @@ elapsed time, native startup stages and lifecycle readiness. Output collection
 does not wait for inherited pipe EOF. The parent retains finite startup/scenario
 deadlines and terminates/reaps its owned child on timeout or early return;
 stage receipts describe progress and never replace readiness or custody assertions.
+
+When a setup or lifecycle child reaches its startup deadline, the parent
+logs the fixture process tree before termination and checks the observed
+process identities again after reaping the child. Browser records include
+the executable version and whether its command line references the fixture
+profile, when Windows exposes that metadata. Compare process IDs and
+creation timestamps to identify a descendant that survived cleanup.
+
+If the x64 Windows SDK Console Debugger (CDB) is installed in its default
+location, the parent also attempts a text stack capture of the thread that
+logged the WebView build call. The process snapshots
+and stack capture have separate time limits. Unavailable diagnostics are
+reported alongside the original timeout.
 The negative retirement-receipt check scans the complete output with bounded
 memory; truncating the displayed tail does not narrow that assertion.
 
