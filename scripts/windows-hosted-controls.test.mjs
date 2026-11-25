@@ -15,12 +15,41 @@ import {
   CONTROL_CASES,
   classifyCase,
   prebuildEvidence,
+  runListenerIntegration,
 } from "./windows-hosted-controls.mjs";
+
 import {
   cacheObservation,
   diskObservation,
   saveObservation,
 } from "./windows-hosted-observations.mjs";
+
+test("Windows regressions invoke listener integration and reject failures", async () => {
+  const calls = [];
+  const run = async (...args) => {
+    calls.push(args);
+    return { status: 0, error: null, signal: null };
+  };
+  const env = { CI: "true" };
+  await runListenerIntegration(run, "diagnostics", env);
+  assert.deepEqual(calls[0][0].slice(1), [
+    "run",
+    "--config",
+    "e2e/windows-listeners.config.ts",
+  ]);
+  assert.equal(calls[0][1], "diagnostics");
+  assert.equal(calls[0][2], env);
+  for (const failure of [
+    { status: 1, error: null, signal: null },
+    { status: null, error: "SPAWN_ERROR", signal: null },
+    { status: null, error: null, signal: "SIGTERM" },
+  ]) {
+    await assert.rejects(
+      runListenerIntegration(async () => failure, "diagnostics", env),
+      /Windows listener integration failed/,
+    );
+  }
+});
 
 test("unwired Windows smoke source authenticates normal runtime and preserves owned cleanup", () => {
   const source = readFileSync(

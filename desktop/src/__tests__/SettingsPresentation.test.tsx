@@ -792,7 +792,7 @@ it.each([
   expect(callArgs("retire_settings_view")).toEqual([]);
 });
 
-it("Windows keeps a newer Settings presentation when an older selection settles", async () => {
+async function pendingWindowsSelection() {
   vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
   let finish!: (value: unknown) => void;
   replies(async (generation) => ({
@@ -820,6 +820,11 @@ it("Windows keeps a newer Settings presentation when an older selection settles"
   });
   await waitFor(() => expect(select).toBeEnabled());
   fireEvent.click(select);
+  return (value: unknown) => finish(value);
+}
+
+it("Windows keeps a newer Settings presentation when an older selection settles", async () => {
+  const finish = await pendingWindowsSelection();
   fireEvent.click(screen.getByRole("button", { name: "Close Settings" }));
   fireEvent.click(screen.getByRole("button", { name: "Settings" }));
   expect(callArgs("open_frontend_settings")).toHaveLength(1);
@@ -831,33 +836,7 @@ it("Windows keeps a newer Settings presentation when an older selection settles"
 });
 
 it("Windows suspends reopening while selection is pending across hide and show", async () => {
-  vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
-  let finish!: (value: unknown) => void;
-  replies(async (generation) => ({
-    session_id: `session-${generation}`,
-    temporary: "unsupported",
-  }));
-  const base = native.invoke.getMockImplementation()!;
-  native.invoke.mockImplementation(
-    (command: string, args: Record<string, unknown>) => {
-      if (command === "select_local_integration_target")
-        return new Promise((resolve) => {
-          finish = resolve;
-        });
-      if (command === "save_frontend_view") return Promise.resolve();
-      return base(command, args);
-    },
-  );
-  render(<App />);
-  fireEvent.click(
-    await screen.findByRole("button", { name: "DCS observation" }),
-  );
-  fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
-  const select = await screen.findByRole("button", {
-    name: "Select local Integration",
-  });
-  await waitFor(() => expect(select).toBeEnabled());
-  fireEvent.click(select);
+  const finish = await pendingWindowsSelection();
   changeVisibility(false, 2);
   changeVisibility(true, 3);
   expect(callArgs("open_frontend_settings")).toHaveLength(1);

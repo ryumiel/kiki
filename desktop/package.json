@@ -12,6 +12,7 @@
     "tauri": "tauri",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:windows-listeners": "vitest run --config e2e/windows-listeners.config.ts",
     "test:e2e:browser": "playwright test --config e2e/browser.config.ts",
     "test:e2e": "playwright test --config e2e/playwright.config.ts",
     "test:e2e:headed": "playwright test --config e2e/playwright.config.ts --headed",

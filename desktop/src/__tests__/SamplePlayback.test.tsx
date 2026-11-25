@@ -348,6 +348,33 @@ describe("shared settings sample playback", () => {
     expect(f.adapter.renewTemporary).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["succeeded", "confirmed", "Sample played. Cleanup confirmed."],
+    [
+      "failed",
+      "confirmed",
+      "Sample playback failed or the selected output became unavailable. Cleanup confirmed.",
+    ],
+    ["succeeded", "unconfirmed", "Sample cleanup is unconfirmed."],
+    ["failed", "unconfirmed", "Sample cleanup is unconfirmed."],
+  ] as const)("shows %s with %s cleanup", async (outcome, cleanupState, message) => {
+    const f = fixture();
+    render(<SamplePlayback adapter={f.adapter} />);
+    await select();
+    fireEvent.click(screen.getByRole("button", { name: "Play sample" }));
+    await waitFor(() => expect(f.adapter.acquireTemporary).toHaveBeenCalled());
+    f.setStatus({
+      state: "retired",
+      outcome,
+      cleanup: cleanupState,
+      result:
+        outcome === "succeeded"
+          ? { sample_id: "Sal", output_id: "second" }
+          : null,
+    });
+    await screen.findByText(message);
+  });
+
   it("does not accept a mismatched terminal result or hide unconfirmed cleanup", async () => {
     const f = fixture();
     render(<SamplePlayback adapter={f.adapter} />);

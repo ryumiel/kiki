@@ -881,39 +881,29 @@ test("admission, operation, revocation and cleanup progress independently includ
   await expect(playback).toContainText("Sample cancelled. Cleanup confirmed.");
 });
 
-for (const outcome of ["succeeded", "failed"] as const)
-  for (const cleanup of ["confirmed", "unconfirmed"] as const)
-    test(`operation ${outcome} with ${cleanup} cleanup`, async ({ page }) => {
-      await open(page, "integration", "temporary");
-      await chooseSample(page);
-      await page.evaluate(() => window.__KIKI_SETTINGS_HOST__.acceptAcquire());
-      const playback = page.getByRole("region", {
-        name: "Sample playback",
-        exact: true,
-      });
-      await expect(playback).toContainText("Starting sample…");
-      await page.evaluate(() =>
-        window.__KIKI_SETTINGS_HOST__.setStatus({ state: "running" }),
-      );
-      await expect(playback).toContainText("Playing sample…");
-      await page.evaluate(
-        ({ cleanup, outcome }) =>
-          window.__KIKI_SETTINGS_HOST__.setStatus({
-            state: "retired",
-            outcome,
-            cleanup,
-            result: { sample_id: "sample-1", output_id: "device-1" },
-          }),
-        { cleanup, outcome },
-      );
-      const expected =
-        cleanup === "unconfirmed"
-          ? "Sample cleanup is unconfirmed."
-          : outcome === "succeeded"
-            ? "Sample played. Cleanup confirmed."
-            : "Sample playback failed or the selected output became unavailable. Cleanup confirmed.";
-      await expect(playback).toContainText(expected);
-    });
+test("successful sample playback confirms cleanup", async ({ page }) => {
+  await open(page, "integration", "temporary");
+  await chooseSample(page);
+  await page.evaluate(() => window.__KIKI_SETTINGS_HOST__.acceptAcquire());
+  const playback = page.getByRole("region", {
+    name: "Sample playback",
+    exact: true,
+  });
+  await expect(playback).toContainText("Starting sample…");
+  await page.evaluate(() =>
+    window.__KIKI_SETTINGS_HOST__.setStatus({ state: "running" }),
+  );
+  await expect(playback).toContainText("Playing sample…");
+  await page.evaluate(() =>
+    window.__KIKI_SETTINGS_HOST__.setStatus({
+      state: "retired",
+      outcome: "succeeded",
+      cleanup: "confirmed",
+      result: { sample_id: "sample-1", output_id: "device-1" },
+    }),
+  );
+  await expect(playback).toContainText("Sample played. Cleanup confirmed.");
+});
 
 test("unsupported capability and mixed saved application are visible", async ({
   page,

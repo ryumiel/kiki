@@ -598,7 +598,8 @@ retries disabled so a later successful attempt cannot erase a failing result.
 Both jobs upload diagnostics on every outcome, including startup failures
 before a trace can exist. The Windows
 [controls adapter](../../scripts/windows-hosted-controls.mjs) runs direct existing
-harness entrypoints: one default native dependency prebuild, Windows regressions,
+harness entrypoints: one default native dependency prebuild, Windows process and
+listener integration regressions,
 occupied-CDP refusal, startup/assertion/teardown negatives and a final full
 positive suite with an unrelated development-port sentinel. Earlier case outputs
 are archived before the positive report is consumed. Candidate proof requires

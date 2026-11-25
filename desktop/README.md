@@ -624,6 +624,10 @@ retains the exact owned resources: remove them manually only after confirming
 the related processes have stopped. The native cleanup unit simulations are
 not substitutes for the Windows-only process and wrapper regressions.
 
+Run `npm run test:windows-listeners` from `desktop/` on Windows to verify live
+listener ownership. These integration cases are excluded from the default
+`npm test` suite, which retains simulated ownership coverage.
+
 Windows qualification runs current process/wrapper regressions, a clean full
 positive suite, deliberate startup/assertion/teardown failures, occupied selected
 CDP refusal and unrelated development-port coexistence through the

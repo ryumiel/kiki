@@ -4,7 +4,7 @@ import {
   type SpawnOptions,
   spawn,
 } from "node:child_process";
-import { EventEmitter, once } from "node:events";
+import { EventEmitter } from "node:events";
 import {
   mkdir,
   mkdtemp,
@@ -17,7 +17,6 @@ import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -296,94 +295,53 @@ describe("owned E2E process cleanup", () => {
     expect(result.warning).toContain("exact-identity termination");
   });
 
-  it("uses both owned fallbacks when taskkill cannot be spawned", async () => {
+  it.each([
+    {
+      kind: "synchronous spawn exception",
+      diagnostics: ["taskkill could not start", "directly terminated"],
+    },
+    {
+      kind: "asynchronous error",
+      diagnostics: ["taskkill failed", "async taskkill failure"],
+    },
+    {
+      kind: "nonzero exit",
+      diagnostics: [
+        "taskkill exited with code 23",
+        "tracked owned processes",
+        "directly terminated",
+      ],
+    },
+  ])("uses both owned fallbacks after $kind", async ({ kind, diagnostics }) => {
     const launch = fakeLaunch();
     launch.rootProcessIdentity = { pid: 4242, creationDate: "root-created" };
-    launch.ownedProcesses.set("4242|root-created", {
-      pid: 4242,
-      creationDate: "root-created",
-    });
+    launch.ownedProcesses.set("4242|root-created", launch.rootProcessIdentity);
     const terminateValidatedTrackedProcesses = vi.fn(async () => undefined);
-
-    const result = await stopProcessTree(launch, {
+    const killer = new EventEmitter() as ChildProcess;
+    killer.kill = vi.fn(() => true);
+    const stopping = stopProcessTree(launch, {
       platform: "win32",
       snapshotOwnedProcessTree: vi.fn(async () => undefined),
       spawnTaskkill: vi.fn(() => {
-        throw new Error("spawn failed");
-      }),
+        if (kind === "synchronous spawn exception")
+          throw new Error("spawn failed");
+        return killer;
+      }) as unknown as typeof import("node:child_process").spawn,
       terminateValidatedTrackedProcesses,
     });
-
-    expect(launch.process.kill).toHaveBeenCalledOnce();
-    expect(terminateValidatedTrackedProcesses).toHaveBeenCalledWith(launch);
-    expect(result.stopped).toBe(false);
-    expect(result.warning).toContain("taskkill could not start");
-    expect(result.warning).toContain("directly terminated");
-    expect(result.warning).toContain("exact-identity termination");
-  });
-
-  it("uses both owned fallbacks after an asynchronous taskkill error", async () => {
-    const launch = fakeLaunch();
-    launch.rootProcessIdentity = { pid: 4242, creationDate: "root-created" };
-    launch.ownedProcesses.set("4242|root-created", {
-      pid: 4242,
-      creationDate: "root-created",
-    });
-    const terminateValidatedTrackedProcesses = vi.fn(async () => undefined);
-    const killer = new EventEmitter() as ChildProcess;
-    killer.kill = vi.fn(() => true);
-
-    const stopping = stopProcessTree(launch, {
-      platform: "win32",
-      snapshotOwnedProcessTree: vi.fn(async () => undefined),
-      spawnTaskkill: vi.fn(
-        () => killer,
-      ) as unknown as typeof import("node:child_process").spawn,
-      terminateValidatedTrackedProcesses,
-    });
-    await Promise.resolve();
-    killer.emit("error", new Error("async taskkill failure"));
+    if (kind !== "synchronous spawn exception") {
+      await Promise.resolve();
+      if (kind === "asynchronous error")
+        killer.emit("error", new Error("async taskkill failure"));
+      else killer.emit("exit", 23);
+    }
     const result = await stopping;
-
+    if (kind === "nonzero exit") expect(killer.kill).not.toHaveBeenCalled();
     expect(launch.process.kill).toHaveBeenCalledOnce();
     expect(terminateValidatedTrackedProcesses).toHaveBeenCalledWith(launch);
     expect(result.stopped).toBe(false);
-    expect(result.warning).toContain("taskkill failed");
-    expect(result.warning).toContain("async taskkill failure");
-    expect(result.warning).toContain("exact-identity termination");
-  });
-
-  it("uses both owned fallbacks after taskkill exits unsuccessfully", async () => {
-    const launch = fakeLaunch();
-    launch.rootProcessIdentity = { pid: 4242, creationDate: "root-created" };
-    launch.ownedProcesses.set("4242|root-created", {
-      pid: 4242,
-      creationDate: "root-created",
-    });
-    const terminateValidatedTrackedProcesses = vi.fn(async () => undefined);
-    const killer = new EventEmitter() as ChildProcess;
-    killer.kill = vi.fn(() => true);
-
-    const stopping = stopProcessTree(launch, {
-      platform: "win32",
-      snapshotOwnedProcessTree: vi.fn(async () => undefined),
-      spawnTaskkill: vi.fn(
-        () => killer,
-      ) as unknown as typeof import("node:child_process").spawn,
-      terminateValidatedTrackedProcesses,
-    });
-    await Promise.resolve();
-    killer.emit("exit", 23);
-    const result = await stopping;
-
-    expect(killer.kill).not.toHaveBeenCalled();
-    expect(launch.process.kill).toHaveBeenCalledOnce();
-    expect(terminateValidatedTrackedProcesses).toHaveBeenCalledWith(launch);
-    expect(result.stopped).toBe(false);
-    expect(result.warning).toContain("taskkill exited with code 23");
-    expect(result.warning).toContain("tracked owned processes");
-    expect(result.warning).toContain("directly terminated");
-    expect(result.warning).toContain("exact-identity termination");
+    for (const diagnostic of [...diagnostics, "exact-identity termination"])
+      expect(result.warning).toContain(diagnostic);
   });
 
   it("discards a later snapshot when the root creation time changes", async () => {
@@ -1216,49 +1174,6 @@ it("cleanup replaces interrupted observations only for an exact live root; ident
   );
 });
 
-async function startOwnedListenerFixture() {
-  const endpoints = await reserveNativeEndpoints();
-  await endpoints.release();
-  const script =
-    'const net=require("node:net");const servers=JSON.parse(process.env.OWNED_FIXTURE_PORTS).map(port=>net.createServer(socket=>socket.destroy()));Promise.all(servers.map((server,index)=>new Promise((resolve,reject)=>{server.once("error",reject);server.listen(JSON.parse(process.env.OWNED_FIXTURE_PORTS)[index],"127.0.0.1",resolve)}))).then(()=>process.send({ready:true})).catch(error=>{process.send({error:String(error)});process.exit(1)})';
-  const child = spawn(process.execPath, ["-e", script], {
-    stdio: ["ignore", "ignore", "ignore", "ipc"],
-    windowsHide: true,
-    env: {
-      ...process.env,
-      OWNED_FIXTURE_PORTS: JSON.stringify([
-        endpoints.frontendPort,
-        endpoints.cdpPort,
-        endpoints.hmrPort,
-      ]),
-    },
-  });
-  try {
-    await new Promise<void>((resolve, reject) => {
-      child.once("error", reject);
-      child.once("exit", () =>
-        reject(new Error("Owned listener fixture exited before readiness")),
-      );
-      child.once("message", (message) => {
-        if (
-          typeof message === "object" &&
-          message !== null &&
-          "ready" in message
-        )
-          resolve();
-        else reject(new Error("Owned listener fixture could not bind"));
-      });
-    });
-    return { child, endpoints };
-  } catch (error) {
-    if (child.exitCode === null) {
-      child.kill();
-      await waitForExit(child);
-    }
-    throw error;
-  }
-}
-
 it.runIf(process.platform === "win32")(
   "reads selected IPv4 and IPv6 listener ports and their owner from Windows",
   async () => {
@@ -1295,119 +1210,6 @@ it.runIf(process.platform === "win32")(
             (server) =>
               new Promise<void>((resolve) => server.close(() => resolve())),
           ),
-      );
-    }
-  },
-);
-
-it.runIf(process.platform === "win32")(
-  "verifies a real owned listener child created after root capture",
-  async ({ onTestFailed }) => {
-    const launch = fakeLaunch({ pid: process.pid });
-    const started = performance.now();
-    const phases: Record<string, number> = { rootCapture: 0 };
-    onTestFailed(() => {
-      console.error(
-        "Windows listener ownership timing (ms)",
-        JSON.stringify({
-          phases,
-          elapsed: Math.round(performance.now() - started),
-          readiness: launch.measurement?.queries.readiness?.last,
-        }),
-      );
-    });
-    const creationDate = getCreationDate(process.pid);
-    launch.rootProcessIdentity = { pid: process.pid, creationDate };
-    launch.ownedProcesses.set(
-      `${process.pid}|${creationDate}`,
-      launch.rootProcessIdentity,
-    );
-    phases.fixtureStart = Math.round(performance.now() - started);
-    const fixture = await startOwnedListenerFixture();
-    try {
-      launch.endpoints = fixture.endpoints;
-      expect(
-        [...launch.ownedProcesses.values()].some(
-          (row) => row.pid === fixture.child.pid,
-        ),
-      ).toBe(false);
-      phases.readiness = Math.round(performance.now() - started);
-      await expect(nativeListenersReady(launch)).resolves.toBe(true);
-      expect(
-        [...launch.ownedProcesses.values()].some(
-          (row) => row.pid === fixture.child.pid,
-        ),
-      ).toBe(true);
-    } finally {
-      phases.cleanup = Math.round(performance.now() - started);
-      if (fixture.child.exitCode === null) {
-        fixture.child.kill();
-        await waitForExit(fixture.child);
-      }
-    }
-  },
-);
-
-it.runIf(process.platform === "win32")(
-  "rejects real live listeners outside the captured root without stopping either owner",
-  async () => {
-    const otherRoot = spawn(
-      "powershell.exe",
-      [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        // Win32_Process.CreationDate truncates the kernel timestamp to microseconds.
-        `$start = [Diagnostics.Process]::GetCurrentProcess().StartTime.ToUniversalTime()
-[Console]::WriteLine($start.AddTicks(-($start.Ticks % 10)).ToString('o'))
-Start-Sleep -Seconds 60`,
-      ],
-      { stdio: ["ignore", "pipe", "inherit"], windowsHide: true },
-    );
-    await once(otherRoot, "spawn");
-    const children: ChildProcess[] = [otherRoot];
-    try {
-      const fixture = await startOwnedListenerFixture();
-      children.push(fixture.child);
-      if (otherRoot.pid === undefined)
-        throw new Error("Missing owned sleeping fixture PID");
-      const lines = createInterface({ input: otherRoot.stdout });
-      let creationDate: string | undefined;
-      try {
-        for await (const line of lines) {
-          creationDate = line;
-          break;
-        }
-      } finally {
-        lines.close();
-      }
-      if (
-        !creationDate ||
-        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z$/.test(creationDate)
-      )
-        throw new Error(
-          "Missing Windows creation timestamp from the fixture root",
-        );
-      const launch = fakeLaunch({ pid: otherRoot.pid });
-      launch.rootProcessIdentity = { pid: otherRoot.pid, creationDate };
-      launch.ownedProcesses.set(
-        `${otherRoot.pid}|${creationDate}`,
-        launch.rootProcessIdentity,
-      );
-      launch.endpoints = fixture.endpoints;
-      await expect(nativeListenersReady(launch)).rejects.toThrow(
-        "captured owned",
-      );
-      expect(otherRoot.exitCode).toBeNull();
-      expect(fixture.child.exitCode).toBeNull();
-      await expect(
-        requireAvailablePort(fixture.endpoints.cdpPort),
-      ).rejects.toThrow("unoccupied endpoint");
-    } finally {
-      await Promise.all(
-        children.map(async (child) => {
-          if (child.exitCode === null && child.kill()) await waitForExit(child);
-        }),
       );
     }
   },
