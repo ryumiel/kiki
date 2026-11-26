@@ -614,21 +614,26 @@ mod tests {
 
     #[test]
     fn all_production_embedded_samples_decode_without_loose_assets_or_cwd_lookup() {
-        for (id, bytes) in SAMPLES {
-            let pcm = decode_ogg_opus_pcm16_mono_48khz(Cursor::new(bytes)).unwrap();
-            assert!(!pcm.is_empty(), "{id}");
-            for rate in [24_000, 44_100, 48_000, 96_000] {
-                let output = resample(&pcm, rate).unwrap();
-                assert_eq!(
-                    output.len(),
-                    ((pcm.len() / 2) as u64 * rate as u64).div_ceil(SOURCE_RATE as u64) as usize
-                );
-                assert!(
-                    output.iter().any(|value| value.abs() > 0.001),
-                    "{id} {rate}"
-                );
+        thread::scope(|scope| {
+            for (id, bytes) in SAMPLES {
+                scope.spawn(move || {
+                    let pcm = decode_ogg_opus_pcm16_mono_48khz(Cursor::new(bytes)).unwrap();
+                    assert!(!pcm.is_empty(), "{id}");
+                    for rate in [24_000, 44_100, 48_000, 96_000] {
+                        let output = resample(&pcm, rate).unwrap();
+                        assert_eq!(
+                            output.len(),
+                            ((pcm.len() / 2) as u64 * rate as u64).div_ceil(SOURCE_RATE as u64)
+                                as usize
+                        );
+                        assert!(
+                            output.iter().any(|value| value.abs() > 0.001),
+                            "{id} {rate}"
+                        );
+                    }
+                });
             }
-        }
+        });
         assert!(resample(&[0], 44_100).is_err());
         assert!(resample(&[0, 0], 0).is_err());
     }
