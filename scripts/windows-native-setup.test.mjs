@@ -40,7 +40,7 @@ test("pinned compiler setup disables the duplicate fatal upstream statistics pos
     )[1]
     ?.split("- name: Verify hosted native prerequisites")[0];
   assert.ok(pinnedStep, "The reviewed compiler setup pin is required");
-  assert.match(pinnedStep, /version: v0\.19\.0/);
+  assert.match(pinnedStep, /version: v0\.20\.1/);
   assert.match(pinnedStep, /disable_annotations: ['"]true['"]/);
   const ci = readFileSync(
     new URL("../.github/workflows/ci.yml", import.meta.url),
