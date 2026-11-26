@@ -29,14 +29,7 @@ pub struct WeaponStation {
     pub weapon_name: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum PowerState {
-    #[default]
-    Unknown,
-    Unpowered,
-    Running,
-}
+pub use kiki_desktop_contracts::telemetry::PowerState;
 
 /// WGS84 coordinates converted by DCS from the player's own local position.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]

@@ -192,7 +192,7 @@ pub fn set_lane_volume(
             }
             Ok(())
         })
-        .map_err(|e| DesktopCommandError::from(e.settings()))?;
+        .map_err(|e| DesktopCommandError::from(kiki_runtime::SettingsError::from(e)))?;
     Ok(result)
 }
 

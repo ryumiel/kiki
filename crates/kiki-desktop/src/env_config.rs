@@ -85,7 +85,7 @@ pub fn set_env_value(
 ) -> Result<(), DesktopCommandError> {
     use kiki_runtime::configuration::*;
     let owner =
-        ConfigurationOwner::active().map_err(|e| DesktopCommandError::from(e.settings()))?;
+        ConfigurationOwner::active().map_err(|e| DesktopCommandError::from(kiki_runtime::SettingsError::from(e)))?;
     let spec = find_key(&key).ok_or_else(|| {
         DesktopCommandError::validation(
             DesktopErrorCode::UnknownConfigurationKey,
@@ -97,7 +97,7 @@ pub fn set_env_value(
     } else {
         let snapshot = owner
             .read(ConfigurationResource::RuntimeEnvironment)
-            .map_err(|e| DesktopCommandError::from(e.settings()))?;
+            .map_err(|e| DesktopCommandError::from(kiki_runtime::SettingsError::from(e)))?;
         let ConfigurationDocument::RuntimeEnvironment(mut values) = snapshot.document else {
             unreachable!()
         };
@@ -109,7 +109,7 @@ pub fn set_env_value(
         })
     };
     if let Some(error) = result.error {
-        return Err(error.settings().into());
+        return Err(kiki_runtime::SettingsError::from(error).into());
     }
     let _ = app.emit("env-changed", serde_json::json!({"key":key}));
     Ok(())

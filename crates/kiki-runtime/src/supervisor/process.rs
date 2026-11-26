@@ -17,6 +17,7 @@ use crate::{
 
 #[path = "process/rio_voice.rs"]
 mod rio_voice;
+use rio_voice::RioPreferencesExt;
 use rio_voice::RioVoiceLaunch;
 pub use rio_voice::{RioPreferences, RioVoiceState, RioVoiceStatus};
 

@@ -777,6 +777,9 @@ Keep the comprehensive local commands above;
 [CI responsibility and selection](ci/pipeline-architecture.md#job-topology)
 describes the hosted split.
 
+For the separate product check on Windows, follow the
+[Desktop role check](../crates/kiki-desktop/src/README.md#native-test-diagnostics).
+
 Automated DCS/VAICOM fixtures use retained test-owned loopback endpoints;
 DCS and VoiceAttack may remain running during local validation. Rio IPC chain
 and regression assertions use separate test-owned Rust Core subprocesses;

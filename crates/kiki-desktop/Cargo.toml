@@ -32,6 +32,7 @@ default = ["vosk-recognition"]
 vosk-recognition = ["kiki-runtime/vosk-recognition"]
 
 [dependencies]
+kiki-desktop-contracts = { workspace = true }
 tauri = { version = "=2.12.0", features = [] }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -40,7 +41,6 @@ base64 = "0.21"
 parking_lot = { workspace = true }
 log = { workspace = true }
 thiserror = { workspace = true }
-ts-rs = "10"
 
 [target.'cfg(not(target_os = "ios"))'.dependencies]
 tauri = { version = "=2.12.0", features = ["tray-icon"] }
@@ -55,7 +55,7 @@ rubato = "0.14"
 opusic-c = "1.5"
 ogg = "0.9"
 kiki-core = { path = "../kiki-core" }
-kiki-runtime = { path = "../kiki-runtime", features = ["typegen"] }
+kiki-runtime = { path = "../kiki-runtime" }
 kiki-tools = { path = "../kiki-tools" }
 kiki-vr = { path = "../kiki-vr" }
 
@@ -79,3 +79,7 @@ windows = { version = "0.58", features = [
 [dev-dependencies]
 async-trait = { workspace = true }
 tempfile = "3"
+
+[target.'cfg(target_os = "ios")'.dev-dependencies]
+kiki-desktop-contracts = { workspace = true, features = ["typegen"] }
+ts-rs = "10"

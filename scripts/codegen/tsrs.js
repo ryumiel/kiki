@@ -24,18 +24,15 @@ export function exportRust(
     "test",
     "--locked",
     "-p",
-    "kiki-desktop",
-    "--bin",
-    "kiki-desktop",
-  ];
-  if (platform === "darwin")
-    args.push("--no-default-features", "--target", "aarch64-apple-darwin");
-  args.push(
-    "contract_exports::export_bindings",
+    "kiki-desktop-contracts",
+    "--lib",
+    "--no-default-features",
+    "--features",
+    "typegen",
+    ...(platform === "darwin" ? ["--target", "aarch64-apple-darwin"] : []),
     "--",
-    "--exact",
     "--nocapture",
-  );
+  ];
   run("cargo", args, {
     cwd: root,
     stdio: "inherit",
@@ -56,7 +53,7 @@ export function exportRust(
     throw new Error("Staged ts-rs import injection failed");
 }
 
-export function generateTsrs({
+export async function generateTsrs({
   check = false,
   root = sourceRoot,
   ...options

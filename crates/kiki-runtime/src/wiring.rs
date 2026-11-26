@@ -644,7 +644,7 @@ fn read_startup_settings(
     use crate::configuration::{ConfigurationDocument, ConfigurationResource};
     let snapshot = owner
         .read(ConfigurationResource::RuntimeSettings)
-        .map_err(|error| crate::RuntimeError::Settings(error.settings()))?;
+        .map_err(|error| crate::RuntimeError::Settings(crate::SettingsError::from(error)))?;
     match snapshot.document {
         ConfigurationDocument::RuntimeSettings(settings) => Ok(*settings),
         _ => unreachable!("runtime settings resource"),
@@ -681,9 +681,9 @@ impl HeadlessResources {
                 .set_headless_admission(admission.clone());
         });
         if integration {
-            wiring
-                .restore_settings_result()
-                .map_err(|error| crate::RuntimeError::Settings(error.settings()))?;
+            wiring.restore_settings_result().map_err(|error| {
+                crate::RuntimeError::Settings(crate::SettingsError::from(error))
+            })?;
         } else {
             wiring.restore_settings();
         }
@@ -1017,7 +1017,7 @@ impl RuntimeWiring {
     ///   their own env vars legitimately.
     pub fn new(rt: tokio::runtime::Handle, network: NetworkConfig) -> Result<Self, WiringError> {
         let configuration_owner = crate::configuration::ConfigurationOwner::current()
-            .map_err(|e| crate::RuntimeError::from(e.settings()))?;
+            .map_err(|e| crate::RuntimeError::from(crate::SettingsError::from(e)))?;
         Self::build(
             rt,
             network,
@@ -1618,7 +1618,7 @@ impl RuntimeWiring {
         *startup_ptt_revision = None;
         let result = self.configuration_owner.restore_runtime_settings()?;
         for field in result.fields {
-            if field.is_pending_startup_ptt() {
+            if crate::configuration::is_pending_startup_ptt(&field) {
                 startup_ptt_revision.clone_from(&result.revision);
             }
             if field.application == ConfigurationApplication::ApplyFailed {

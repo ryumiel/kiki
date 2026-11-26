@@ -1,7 +1,8 @@
 #[cfg(not(target_os = "ios"))]
 use kiki_runtime::{RuntimeError, WiringError};
 use serde::Serialize;
-use ts_rs::TS;
+
+pub use kiki_desktop_contracts::error::{DesktopErrorCode, DesktopErrorKind};
 
 /// Private native-client device faults, mapped to operation abort and recovery.
 #[cfg(any(target_os = "macos", target_os = "ios", test))]
@@ -25,98 +26,6 @@ pub(crate) enum NativeMediaError {
     Retired,
     #[error("device stream failed")]
     Stream,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, TS)]
-#[serde(rename_all = "snake_case")]
-#[cfg_attr(target_os = "ios", allow(dead_code))]
-pub enum DesktopErrorKind {
-    Runtime,
-    Validation,
-    #[allow(dead_code)]
-    Platform,
-    Io,
-    State,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, TS)]
-#[serde(rename_all = "snake_case")]
-#[allow(dead_code)]
-pub enum DesktopErrorCode {
-    AppPaths,
-    ProcessJobObject,
-    ProcessLockPoisoned,
-    RioAlreadyRunning,
-    ProcessSpawn,
-    ProcessKill,
-    ProcessWait,
-    ProcessThreadSpawn,
-    AudioInputDeviceNotFound,
-    AudioOutputDeviceNotFound,
-    AudioNoDefaultInputDevice,
-    AudioNoDefaultOutputDevice,
-    AudioUnsupportedOutputSampleFormat,
-    AudioHardware,
-    AudioConfig,
-    AudioDecode,
-    AudioSfxIo,
-    AudioSfxLoad,
-    SettingsIo,
-    SettingsParse,
-    SettingsDeserialize,
-    SettingsSerialize,
-    InvalidAircraftId,
-    RioAudio,
-    MissingTokioRuntime,
-    UnknownSettingsKey,
-    SettingsValueParse,
-    CoreError,
-    SpeechError,
-    InvalidVoiceId,
-    VoiceSampleNotFound,
-    VoiceSampleOpen,
-    EmptyVoiceId,
-    StartAudioCapture,
-    SetOutputDevice,
-    ReloadSoundEffects,
-    InvalidAudioLane,
-    CoreEmbedded,
-    CoreShutdownSignal,
-    UnknownAircraft,
-    PttChannelAlreadyActive,
-    ResolveAppPaths,
-    ReadSessionLogsDir,
-    SpawnPreviewDev,
-    SpawnPreviewExe,
-    PreviewBinaryNotFound,
-    PreviewParentDirectoryUnavailable,
-    PreviewCurrentExecutableUnavailable,
-    KillPreview,
-    SendVrSettings,
-    VrOverlayNotSupported,
-    TestSessionOwned,
-    StartTestRecognition,
-    NoActiveTestSession,
-    VoskRecognitionNotAvailable,
-    InvalidFixtureName,
-    FixtureNotFound,
-    StatWav,
-    WavFixtureTooLarge,
-    ReadWav,
-    WavFileTooSmall,
-    InvalidWavHeader,
-    UnknownConfigurationKey,
-    NotEnvironmentKey,
-    MissingEnvMapping,
-    ReadEnvFile,
-    MaskSecret,
-    InvalidEnvValue,
-    CreateAppDirectories,
-    WriteEnvFile,
-    ReadEnv,
-    DeploymentConfig,
-    ClientUnavailable,
-    CommandUnavailable,
 }
 
 #[derive(Debug, thiserror::Error, Serialize)]

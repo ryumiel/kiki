@@ -442,13 +442,22 @@ queries through Tauri.
 ## Native test diagnostics
 
 The [Windows native startup tests](desktop_app/tests.rs) relaunch the shared
-`kiki-desktop` test harness with private child-output files. The separate
-[role check](../tests/binary_roles.rs) launches the three shipped executables.
+`kiki-desktop` test harness with private child-output files.
 Failures report the last 16 KiB,
 elapsed time, native startup stages and lifecycle readiness. Output collection
 does not wait for inherited pipe EOF. The parent retains finite startup/scenario
 deadlines and terminates/reaps its owned child on timeout or early return;
 stage receipts describe progress and never replace readiness or custody assertions.
+
+The [Windows role check](../../../scripts/check-desktop-binary-roles.ps1)
+launches the three product executables from the package-only build. From the
+repository root, run the same check with PowerShell 7:
+
+```powershell
+cargo build --locked -p kiki-desktop --bins --target-dir target/shared
+if ($LASTEXITCODE -ne 0) { throw 'Desktop build failed' }
+./scripts/check-desktop-binary-roles.ps1 -BinaryDirectory target/shared/debug
+```
 
 When a setup or lifecycle child reaches its startup deadline, the parent
 logs the fixture process tree before termination and checks the observed

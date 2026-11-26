@@ -390,7 +390,7 @@ test("formatter subprocesses receive only staged outputs and explicit configurat
   );
 });
 
-test("Rust runner selects real desktop test roots, isolates child environment and retains feature policy", () => {
+test("Rust runner selects the standalone exporter and isolates its staging environment", () => {
   const invocation = fs.mkdtempSync(
     path.join(os.tmpdir(), "kiki-rust-runner-"),
   );
@@ -404,18 +404,20 @@ test("Rust runner selects real desktop test roots, isolates child environment an
       root,
       (command, args, opts) => {
         assert.equal(command, "cargo");
-        assert.deepEqual(args.slice(0, 7), [
+        assert.deepEqual(args, [
           "test",
           "--locked",
           "-p",
-          "kiki-desktop",
-          "--bin",
-          "kiki-desktop",
+          "kiki-desktop-contracts",
+          "--lib",
           "--no-default-features",
+          "--features",
+          "typegen",
+          "--target",
+          "aarch64-apple-darwin",
+          "--",
+          "--nocapture",
         ]);
-        assert(args.includes("aarch64-apple-darwin"));
-        assert(args.includes("--exact"));
-        assert(args.includes("contract_exports::export_bindings"));
         assert.equal(
           opts.env.KIKI_TSRS_STAGE_PARENT,
           path.join(invocation, "rust"),
@@ -447,7 +449,6 @@ test("Rust runner selects real desktop test roots, isolates child environment an
 });
 
 test("production Rust derives cannot reintroduce automatic repository exports", () => {
-  const source = path.join(root, "crates/kiki-desktop/src");
   function scan(directory) {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
       const file = path.join(directory, entry.name);
@@ -461,5 +462,6 @@ test("production Rust derives cannot reintroduce automatic repository exports", 
       }
     }
   }
-  scan(source);
+  scan(path.join(root, "crates/kiki-desktop/src"));
+  scan(path.join(root, "crates/kiki-desktop-contracts/src"));
 });

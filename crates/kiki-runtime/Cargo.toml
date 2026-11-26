@@ -6,12 +6,11 @@ edition = "2021"
 [features]
 default = ["audio-hardware", "gamepad", "vosk-recognition"]
 audio-hardware = ["dep:cpal", "dep:rubato", "dep:opusic-c", "dep:ogg"]
-typegen = ["dep:ts-rs"]
 gamepad = ["dep:gilrs"]
 vosk-recognition = ["kiki-speech/vosk-recognition"]
 
 [dependencies]
-ts-rs = { version = "10", optional = true }
+kiki-desktop-contracts = { workspace = true }
 # Always included (no native C libs)
 kiki-core = { path = "../kiki-core" }
 kiki-speech = { path = "../kiki-speech", default-features = false }

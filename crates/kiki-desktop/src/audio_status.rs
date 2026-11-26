@@ -1,75 +1,10 @@
 //! Passive local iOS audio observation; never grants media authority.
-use serde::{Deserialize, Serialize};
-use ts_rs::TS;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum ObservationStatus {
-    Starting,
-    Current,
-    Paused,
-    Unavailable,
-    Unsupported,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum SessionObservation {
-    NotRequested,
-    ActiveRequested,
-    Interrupted,
-    Unknown,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum EngineObservation {
-    Uninitialized,
-    Initialized,
-    Retired,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
-#[serde(deny_unknown_fields)]
-pub struct AudioStatusSnapshot {
-    pub sequence: u32,
-    #[ts(inline)]
-    pub status: ObservationStatus,
-    pub observed_at_ms: Option<f64>,
-    #[ts(inline)]
-    pub session: Option<SessionObservation>,
-    pub input_routes: Option<Vec<String>>,
-    pub output_routes: Option<Vec<String>>,
-    pub output_volume: Option<f32>,
-    pub category: Option<String>,
-    pub mode: Option<String>,
-    #[ts(inline)]
-    pub engine: Option<EngineObservation>,
-    pub engine_running: Option<bool>,
-    pub input_voice_processing: Option<bool>,
-    pub output_voice_processing: Option<bool>,
-    pub input_muted: Option<bool>,
-    pub agc_enabled: Option<bool>,
-}
-impl AudioStatusSnapshot {
-    fn empty(status: ObservationStatus) -> Self {
-        Self {
-            sequence: 0,
-            status,
-            observed_at_ms: None,
-            session: None,
-            input_routes: None,
-            output_routes: None,
-            output_volume: None,
-            category: None,
-            mode: None,
-            engine: None,
-            engine_running: None,
-            input_voice_processing: None,
-            output_voice_processing: None,
-            input_muted: None,
-            agc_enabled: None,
-        }
-    }
-}
+#[cfg(any(target_os = "ios", test))]
+use kiki_desktop_contracts::audio_status::EngineObservation;
+#[cfg(test)]
+use kiki_desktop_contracts::audio_status::SessionObservation;
+pub use kiki_desktop_contracts::audio_status::{AudioStatusSnapshot, ObservationStatus};
 
 #[cfg(any(target_os = "ios", test))]
 struct ObservationCache {

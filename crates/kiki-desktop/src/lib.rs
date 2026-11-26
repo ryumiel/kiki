@@ -13,6 +13,7 @@ mod client_state;
 #[cfg(target_os = "ios")]
 mod client_transport;
 #[cfg(all(test, target_os = "ios"))]
+#[path = "../../kiki-desktop-contracts/src/contract_exports.rs"]
 mod contract_exports;
 #[cfg(target_os = "ios")]
 mod error;

@@ -665,23 +665,27 @@ Manual Linux collection: Ubuntu source authorization (5 min) and collection-only
   and libtest parsers reject missing, empty, filtered, ignored or
   failing replacement targets and missing doctests. No new qualification receipt,
   collector or manual comparison carrier is required. Build/list/execution diagnostics are retained.
-- `rust` retains full workspace/all-target Clippy and the other seven packages'
-  default/native tests. Core runs separately with the full normal-default
+- `rust` retains full workspace/all-target Clippy and the selected workspace
+  packages' default/native tests. Core runs separately with the full normal-default
   `cargo test --locked -p kiki-core --verbose` selection, including doctests.
   Running the complete suite covers Windows path, token-file and future core
   behavior without maintaining namespace filters or a separate namespace
   inventory validator. Linux retains its full core coverage. Cargo's exit
   status fails the Windows step directly. The job also retains OpenXR smoke and failure
   propagation, CLI/headless builds, ts-rs drift, Rio build and Windows IPC smoke.
-  `validate:tsrs` freshly exports the desktop binary's registered Rust types into
-  private staging, injects imports, formats and compares without rewriting tracked
-  bindings. Ordinary Cargo tests also export privately. The Linux contract lane
+  Windows CI builds all three Desktop executables in a dedicated package-only
+  Cargo step. This step catches missing feature declarations that the workspace's
+  unified graph can mask. The next step checks role selection using those same
+  executables. The workspace test command still runs the Desktop unit harness.
+  `validate:tsrs` then checks binding drift from the type-only crate in the shared
+  Cargo output directory. The Linux contract lane
   independently stages and checks the four JSON-generated artifacts without
   desktop compilation. See the [generation guide](../arch/contracts.md) for
   explicit publication commands and ownership discovery.
-  The test exclusions apply **only to Windows CI**. Full local Windows workspace
-  testing and comprehensive `validate:local` remain unchanged; see the
-  [local testing guide](../getting-started.md#running-tests).
+  The package exclusions apply **only to Windows CI**. See the
+  [local testing guide](../getting-started.md#running-tests) for workspace tests
+  and the [Desktop guide](../../crates/kiki-desktop/src/README.md#native-test-diagnostics)
+  for the standalone Windows role check.
 - Linux Rust tests materialize binary LFS fixtures and the pinned DCS-BIOS
   submodule before ending source credentials. An API unit test can generate a
   fixture in its isolated checkout; it neither publishes that output nor

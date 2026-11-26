@@ -153,15 +153,17 @@ fn config_set(paths: &AppPaths, key: &str, value: &str, offline: bool) -> Result
     validate_value(key, value)?;
 
     if !offline {
-        return Err(ConfigurationError{code:"unavailable: live configuration requires the Integration owner adapter; select --offline only when stopped".into()}.settings().into());
+        return Err(kiki_runtime::SettingsError::from(ConfigurationError{code:"unavailable: live configuration requires the Integration owner adapter; select --offline only when stopped".into()}).into());
     }
-    let owner = ConfigurationOwner::open(&paths.root).map_err(|e| e.settings())?;
+    let owner = ConfigurationOwner::open(&paths.root).map_err(kiki_runtime::SettingsError::from)?;
     let resource = if config_key.file == ConfigFile::Settings {
         ConfigurationResource::RuntimeSettings
     } else {
         ConfigurationResource::RuntimeEnvironment
     };
-    let snapshot = owner.read(resource).map_err(|e| e.settings())?;
+    let snapshot = owner
+        .read(resource)
+        .map_err(kiki_runtime::SettingsError::from)?;
     let result = if config_key.secret {
         owner.credential(key, snapshot.revision, Some(value))
     } else {
@@ -189,7 +191,7 @@ fn config_set(paths: &AppPaths, key: &str, value: &str, offline: bool) -> Result
         println!("Saved {key}; application: {application}");
     }
     if let Some(error) = result.error {
-        return Err(error.settings().into());
+        return Err(kiki_runtime::SettingsError::from(error).into());
     }
     Ok(())
 }
@@ -453,10 +455,10 @@ fn save_settings_to(
     path: &std::path::Path,
 ) -> Result<(), kiki_runtime::SettingsError> {
     let root = path.parent().unwrap().parent().unwrap();
-    let owner = ConfigurationOwner::shared(root).map_err(|e| e.settings())?;
+    let owner = ConfigurationOwner::shared(root).map_err(kiki_runtime::SettingsError::from)?;
     let snapshot = owner
         .read(ConfigurationResource::RuntimeSettings)
-        .map_err(|e| e.settings())?;
+        .map_err(kiki_runtime::SettingsError::from)?;
     let mut settings = settings;
     settings.version = 3;
     let result = owner.update(ConfigurationUpdate {
@@ -464,7 +466,9 @@ fn save_settings_to(
         expected_revision: snapshot.revision,
         document: ConfigurationDocument::RuntimeSettings(Box::new(settings)),
     });
-    result.error.map_or(Ok(()), |e| Err(e.settings()))
+    result
+        .error
+        .map_or(Ok(()), |e| Err(kiki_runtime::SettingsError::from(e)))
 }
 
 #[cfg(test)]

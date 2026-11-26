@@ -222,7 +222,7 @@ pub async fn set_ptt_binding(
     let snapshot = state
         .configuration_owner
         .read(resource)
-        .map_err(|e| DesktopCommandError::from(e.settings()))?;
+        .map_err(|e| DesktopCommandError::from(kiki_runtime::SettingsError::from(e)))?;
     let mut document = snapshot.document;
     match &mut document {
         D::RuntimeSettings(settings) => {

@@ -2,21 +2,14 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
-use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::configuration::ConfigurationOwner;
 use crate::ProcessError;
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
-pub enum RioProvider {
-    #[default]
-    Grok,
-    #[serde(rename = "openai")]
-    OpenAi,
-}
+pub use kiki_desktop_contracts::rio_voice::{
+    RioPreferences, RioProvider, RioVoiceState, RioVoiceStatus,
+};
 
 #[cfg(test)]
 mod tests {
@@ -137,25 +130,21 @@ mod tests {
     }
 }
 
-impl RioProvider {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Grok => "grok",
-            Self::OpenAi => "openai",
-        }
+fn provider_name(provider: RioProvider) -> &'static str {
+    match provider {
+        RioProvider::Grok => "grok",
+        RioProvider::OpenAi => "openai",
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
-pub struct RioPreferences {
-    pub provider: RioProvider,
-    #[serde(default)]
-    pub openai_auth_path: Option<PathBuf>,
+pub(super) trait RioPreferencesExt: Sized {
+    fn with_default_auth_path(self) -> Self;
+    fn read(owner: &ConfigurationOwner) -> Result<Self, ProcessError>;
+    fn save(&self, owner: &ConfigurationOwner) -> Result<(), ProcessError>;
 }
 
-impl RioPreferences {
-    pub(super) fn with_default_auth_path(mut self) -> Self {
+impl RioPreferencesExt for RioPreferences {
+    fn with_default_auth_path(mut self) -> Self {
         if self.openai_auth_path.is_none() {
             self.openai_auth_path = std::env::var_os("USERPROFILE")
                 .map(PathBuf::from)
@@ -165,7 +154,7 @@ impl RioPreferences {
         self
     }
 
-    pub(super) fn read(owner: &ConfigurationOwner) -> Result<Self, ProcessError> {
+    fn read(owner: &ConfigurationOwner) -> Result<Self, ProcessError> {
         let bytes = owner
             .read_rio_preferences()
             .map_err(|_| ProcessError::RioPreferencesUnavailable)?;
@@ -180,7 +169,7 @@ impl RioPreferences {
             .map(Self::with_default_auth_path)
     }
 
-    pub(super) fn save(&self, owner: &ConfigurationOwner) -> Result<(), ProcessError> {
+    fn save(&self, owner: &ConfigurationOwner) -> Result<(), ProcessError> {
         if self
             .openai_auth_path
             .as_ref()
@@ -196,28 +185,6 @@ impl RioPreferences {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
-pub enum RioVoiceState {
-    Starting,
-    WaitingForAudio,
-    Ready,
-    #[serde(rename = "openai_auth_required")]
-    OpenAiAuthRequired,
-    GrokKeyRequired,
-    ProviderUnavailable,
-    ProcessExited,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
-pub struct RioVoiceStatus {
-    pub launch: String,
-    pub provider: RioProvider,
-    pub state: RioVoiceState,
-}
-
 /// The status cell lives with exactly one owned child. Its stream reader can
 /// drain after stop without touching the replacement child's state.
 #[derive(Clone)]
@@ -229,7 +196,7 @@ impl RioVoiceLaunch {
         command
             .env("RIO_CONVERSATION_MODE", "dcs")
             .env("RIO_CLOUD_SOURCE", "kiki_integration")
-            .env("RIO_PROVIDER", preferences.provider.name())
+            .env("RIO_PROVIDER", provider_name(preferences.provider))
             .env("KIKI_RIO_VOICE_LAUNCH", &id)
             .env_remove("RIO_CODEX_AUTH_PATH");
         if preferences.provider == RioProvider::OpenAi {
@@ -264,7 +231,7 @@ impl RioVoiceLaunch {
             return true;
         };
         let mut status = self.0.lock().expect("Rio voice status lock");
-        if launch == status.launch && provider == status.provider.name() {
+        if launch == status.launch && provider == provider_name(status.provider) {
             status.state = match state {
                 "starting" => RioVoiceState::Starting,
                 "waiting_for_audio" => RioVoiceState::WaitingForAudio,

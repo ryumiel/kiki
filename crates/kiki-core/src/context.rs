@@ -1,18 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum FlightPhase {
-    #[default]
-    Startup,
-    Taxi,
-    Takeoff,
-    Enroute,
-    Bfm,
-    Refuel,
-    Approach,
-    Landing,
-    Shutdown,
-}
+pub use kiki_desktop_contracts::telemetry::FlightPhase;
 
 /// PascalCase string representation of `FlightPhase`, matching serde's
 /// default Serialize output (`"Startup"`, …, `"Shutdown"`).

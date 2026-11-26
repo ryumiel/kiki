@@ -98,7 +98,7 @@
 - Where are per-aircraft PTT bindings stored at runtime? → `{AppPaths.root}/aircraft/{id}/ptt-bindings.json`
 - Where is the speech pipeline documented? → [crates/kiki-speech/README.md](crates/kiki-speech/README.md)
 - Where is the iOS client build/run and physical qualification procedure? → [docs/ipc/remote-client.md](docs/ipc/remote-client.md#ios-build-install-and-run)
-- Where is the desktop backend documented? → [crates/kiki-desktop/src/README.md](crates/kiki-desktop/src/README.md)
+- Where is the desktop backend documented? → [Desktop backend](crates/kiki-desktop/src/README.md) and [Windows native checks](crates/kiki-desktop/src/README.md#native-test-diagnostics)
 - Where is the iOS client and native-media module documented? → [crates/kiki-desktop/src/README.md](crates/kiki-desktop/src/README.md#ios-client-and-native-media)
 - Where is the private desktop Rio attachment worker? → [crates/kiki-desktop/src/client_transport.rs](crates/kiki-desktop/src/client_transport.rs)
 - Where is serialized settings ownership and revision admission implemented? → [configuration authority](crates/kiki-runtime/README.md#configuration-authority)
@@ -124,7 +124,7 @@
 ## Codegen
 
 - Where is the contract codegen orchestrator? → [scripts/codegen/index.js](scripts/codegen/index.js) (run via `npm run generate:contracts` from `rio/`; requires root `npm ci` first for `json-schema-to-typescript`; supports `--check` for CI drift detection)
-- Where is fresh Rust binding validation and generation? → [scripts/codegen/tsrs.js](scripts/codegen/tsrs.js) (`npm run validate:tsrs` checks; `npm run generate:tsrs` publishes); roots live in [contract_exports.rs](crates/kiki-desktop/src/contract_exports.rs).
+- Where is fresh Rust binding validation and generation? → [scripts/codegen/tsrs.js](scripts/codegen/tsrs.js) (`npm run validate:tsrs` checks; `npm run generate:tsrs` publishes). [Desktop contract types](crates/kiki-desktop-contracts/src/lib.rs) and [export roots](crates/kiki-desktop-contracts/src/contract_exports.rs) live in `kiki-desktop-contracts`.
 - Where is private staging, output discovery and publication shared? → [scripts/codegen/staging.js](scripts/codegen/staging.js), with [regression tests](scripts/codegen/staging.test.mjs).
 - Where is the enum/const/Rust codegen module? → [scripts/codegen/generate-enums.js](scripts/codegen/generate-enums.js)
 - Where is the JSTS schema-to-TypeScript type generation module? → [scripts/codegen/generate-types.js](scripts/codegen/generate-types.js)

@@ -28,26 +28,27 @@ export registration, validation and regeneration procedures.
 
 ### Pipeline 2 — Rust `#[derive(TS)]` → TypeScript
 
-- **Inputs:** Rust types in `kiki-desktop`, with independent roots registered in
-  `crates/kiki-desktop/src/contract_exports.rs`. Dependencies are discovered by
-  ts-rs; the import map is not the root registry or output inventory. Keep inline
-  annotations on nested types to preserve the public shapes.
-- **Ordinary tests:** the `contract_exports::export_bindings` test exports into a
-  unique, automatically cleaned `TempDir`. No automatic `#[ts(export)]` or
+- **Inputs:** App and exporter share the Rust declarations in
+  [kiki-desktop-contracts](../../crates/kiki-desktop-contracts/src/lib.rs).
+  Core, Runtime and API retain their existing Rust import paths through re-exports.
+  [contract_exports.rs](../../crates/kiki-desktop-contracts/src/contract_exports.rs)
+  registers the roots. ts-rs discovers their generated dependencies. Keep inline
+  annotations and schema-owned TypeScript references on the declarations.
+- **Test exports:** without an explicit staging parent, the exporter writes to
+  a unique, automatically cleaned `TempDir`. No automatic `#[ts(export)]` or
   repository-relative `export_to` attributes are used. Building with `--no-run`
   does not generate bindings.
-- **Check:** `npm run validate:tsrs` invokes that exact test in the desktop binary,
-  supplies an invocation-owned staging parent only to its subprocess, injects
-  imports into the fresh private exports, formats there and compares against
-  `desktop/src/contracts/`. It does not depend on an earlier Cargo test run.
+- **Check:** `npm run validate:tsrs` runs the `kiki-desktop-contracts` library
+  test executable with `typegen` enabled. This build graph contains the shared
+  declarations and serialization dependencies. Runtime, VR and Desktop are
+  outside the graph. The runner injects imports and formats the staged output
+  before comparing it with `desktop/src/contracts/`.
 - **Publish:** `npm run generate:tsrs` uses the same staging pipeline, then
   explicitly publishes normalized artifacts to `desktop/src/contracts/`.
-- **Coverage:** the desktop binary registers all nine current roots from error,
-  event, bootstrap, audio status and client modules. The iOS library tests retain
-  the four roots compiled by that library (error, audio status and client).
+- **Coverage:** iOS qualification uses the same registry through its Desktop
+  library tests. The standalone exporter selects `aarch64-apple-darwin` on macOS.
   The Node runner preserves the inherited Cargo environment and target-directory
-  setting; macOS selects `aarch64-apple-darwin` with `--no-default-features`, as
-  Apple qualification does. Other hosts retain desktop default features.
+  setting.
 - **Type verification:** `npm run typecheck:desktop` checks that cross-pipeline
   identifier references resolve.
 
@@ -127,9 +128,10 @@ Changing the static map requires regeneration and fresh validation.
 
 ## Adding a new ts-rs event payload (checklist)
 
-1. Add the struct with `#[derive(Serialize, Clone, TS)]` in its owning desktop
-   module. Do not add automatic export or repository-relative export attributes.
-2. Annotate cross-pipeline fields with `#[ts(type = "<Identifier>")]`, matching
+1. Add the struct to the owning desktop module's `contract_types.rs` with
+   `#[derive(Serialize, Clone)]` and `#[cfg_attr(test, derive(TS))]`.
+   Do not add automatic export or repository-relative export attributes.
+2. Annotate cross-pipeline fields with `#[cfg_attr(test, ts(type = "<Identifier>"))]`, matching
    the JSON-generated identifier exactly.
 3. Add conversion from the runtime snapshot and register the independent root in
    `contract_exports.rs`, preserving platform gates. Exported dependencies are

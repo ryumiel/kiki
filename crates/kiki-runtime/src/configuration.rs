@@ -14,135 +14,36 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, Weak};
 use uuid::Uuid;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(tag = "resource", rename_all = "snake_case")]
-#[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
-pub enum ConfigurationResource {
-    RuntimeSettings,
-    AircraftBindings { resource_key: String },
-    RuntimeEnvironment,
+use kiki_desktop_contracts::configuration::{document_value, require_complete};
+pub use kiki_desktop_contracts::configuration::{
+    ConfigurationApplication, ConfigurationCommit, ConfigurationDocument, ConfigurationError,
+    ConfigurationProjection, ConfigurationResource, ConfigurationSnapshot, ConfigurationUpdate,
+    CredentialStatus, FieldApplication,
+};
+
+pub(crate) fn is_pending_startup_ptt(field: &FieldApplication) -> bool {
+    field.key == "ptt.bindings"
+        && matches!(
+            field.application,
+            ConfigurationApplication::ApplyFailed | ConfigurationApplication::NotApplicable
+        )
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
-#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
-pub enum ConfigurationDocument {
-    RuntimeSettings(Box<Settings>),
-    AircraftBindings(HashMap<PttTxSlot, PttBindingConfig>),
-    RuntimeEnvironment(BTreeMap<String, Option<String>>),
-}
-
-impl<'de> Deserialize<'de> for ConfigurationDocument {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Input {
-            kind: String,
-            value: Value,
-        }
-        let input = Input::deserialize(deserializer)?;
-        let document = match input.kind.as_str() {
-            "runtime_settings" => Self::RuntimeSettings(
-                serde_json::from_value(input.value.clone()).map_err(serde::de::Error::custom)?,
-            ),
-            "aircraft_bindings" => Self::AircraftBindings(
-                serde_json::from_value(input.value.clone()).map_err(serde::de::Error::custom)?,
-            ),
-            "runtime_environment" => Self::RuntimeEnvironment(
-                serde_json::from_value(input.value.clone()).map_err(serde::de::Error::custom)?,
-            ),
-            _ => return Err(serde::de::Error::custom("invalid configuration document")),
-        };
-        require_complete(&input.value, &document_value(&document))
-            .map_err(|_| serde::de::Error::custom("unknown configuration field"))?;
-        Ok(document)
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
-pub struct ConfigurationSnapshot {
-    pub resource: ConfigurationResource,
-    pub revision: String,
-    pub document: ConfigurationDocument,
-    pub defaults: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
-pub struct ConfigurationUpdate {
-    pub resource: ConfigurationResource,
-    pub expected_revision: String,
-    pub document: ConfigurationDocument,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
-pub enum ConfigurationApplication {
-    Applied,
-    RestartRequired,
-    ApplyFailed,
-    NotApplicable,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
-pub struct FieldApplication {
-    pub applied_revision: Option<String>,
-    pub key: String,
-    pub application: ConfigurationApplication,
-}
-
-impl FieldApplication {
-    pub(crate) fn is_pending_startup_ptt(&self) -> bool {
-        self.key == "ptt.bindings"
-            && matches!(
-                self.application,
-                ConfigurationApplication::ApplyFailed | ConfigurationApplication::NotApplicable
-            )
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
-pub struct ConfigurationCommit {
-    pub resource: ConfigurationResource,
-    pub status: String,
-    pub revision: Option<String>,
-    pub application: ConfigurationApplication,
-    pub error: Option<ConfigurationError>,
-    pub fields: Vec<FieldApplication>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, thiserror::Error)]
-#[error("configuration {code}; reload before retrying a rejected edit")]
-#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
-pub struct ConfigurationError {
-    pub code: String,
-}
-impl ConfigurationError {
-    fn new(code: &str) -> Self {
-        Self { code: code.into() }
-    }
-    pub fn settings(self) -> crate::SettingsError {
-        crate::SettingsError::ValueParse {
+impl From<ConfigurationError> for crate::SettingsError {
+    fn from(error: ConfigurationError) -> Self {
+        Self::ValueParse {
             key: "configuration".into(),
-            message: self.to_string(),
+            message: error.to_string(),
         }
     }
 }
-impl From<StorageError> for ConfigurationError {
-    fn from(e: StorageError) -> Self {
-        Self::new(if matches!(e, StorageError::Busy) {
-            "busy"
-        } else {
-            "persistence_failed"
-        })
-    }
+
+fn storage_error(e: StorageError) -> ConfigurationError {
+    ConfigurationError::new(if matches!(e, StorageError::Busy) {
+        "busy"
+    } else {
+        "persistence_failed"
+    })
 }
 
 enum CommitFailure {
@@ -160,28 +61,9 @@ impl From<CommitFailure> for ConfigurationError {
     fn from(failure: CommitFailure) -> Self {
         match failure {
             CommitFailure::Rejected(error) => error,
-            CommitFailure::Replacement(error) => error.into(),
+            CommitFailure::Replacement(error) => storage_error(error),
         }
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
-pub struct CredentialStatus {
-    pub key: String,
-    pub configured: bool,
-    pub available: bool,
-    pub revision: String,
-}
-
-/// Snapshot/change source for host coordinators. Registration and snapshot share
-/// owner serialization; lag requires a fresh observation, never effect replay.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
-pub struct ConfigurationProjection {
-    pub instance_id: String,
-    pub revision: u32,
-    pub applications: Vec<ConfigurationCommit>,
 }
 
 struct Observation {
@@ -578,9 +460,9 @@ impl ConfigurationOwner {
         Ok(owner)
     }
     pub fn open(root: &Path) -> Result<Self, ConfigurationError> {
-        Ok(Self::from_storage(ExclusiveConfigurationRoot::try_acquire(
-            root,
-        )?))
+        ExclusiveConfigurationRoot::try_acquire(root)
+            .map(Self::from_storage)
+            .map_err(storage_error)
     }
 
     /// Admit Integration identity before making a configuration owner available.
@@ -811,10 +693,12 @@ impl ConfigurationOwner {
             let parsed = self
                 .storage
                 .read(&relative)
-                .map_err(ConfigurationError::from)
+                .map_err(storage_error)
                 .and_then(|bytes| {
                     let Some(bytes) = bytes else {
-                        report.recovery_location = self.observed_recovery_location(&resource)?;
+                        report.recovery_location = self
+                            .observed_recovery_location(&resource)
+                            .map_err(storage_error)?;
                         if report.recovery_location.is_some() {
                             return Err(ConfigurationError::new("recovery_required"));
                         }
@@ -1014,7 +898,7 @@ impl ConfigurationOwner {
             .storage
             .read(&relative)
             .map_err(|_| ConfigurationError::new("unavailable"))?;
-        let identity = self.identity(&self.storage.path(&relative)?);
+        let identity = self.identity(&self.storage.path(&relative).map_err(storage_error)?);
         let (document, generation) = decode(resource, bytes.as_deref())?;
         let observation = state
             .observations
@@ -1170,7 +1054,7 @@ impl ConfigurationOwner {
                 if parsed.get("format_version").is_none() {
                     self.storage
                         .retain_legacy_aircraft(&relative, old)
-                        .map_err(ConfigurationError::from)?;
+                        .map_err(storage_error)?;
                 }
             }
         }
@@ -1345,10 +1229,7 @@ impl ConfigurationOwner {
         let pending = snapshot.revision == expected_revision
             && state.applications.get(&resource).is_some_and(|result| {
                 result.revision.as_deref() == Some(expected_revision)
-                    && result
-                        .fields
-                        .iter()
-                        .any(FieldApplication::is_pending_startup_ptt)
+                    && result.fields.iter().any(is_pending_startup_ptt)
             });
         if !pending {
             return Ok(());
@@ -1760,30 +1641,6 @@ fn credential_variable(key: &str) -> Result<&'static str, ConfigurationError> {
     }
     config_registry::dot_key_to_env_var(key)
         .ok_or_else(|| ConfigurationError::new("invalid_request"))
-}
-fn document_value(document: &ConfigurationDocument) -> Value {
-    match document {
-        ConfigurationDocument::RuntimeSettings(s) => serde_json::to_value(s),
-        ConfigurationDocument::AircraftBindings(b) => serde_json::to_value(b),
-        ConfigurationDocument::RuntimeEnvironment(e) => serde_json::to_value(e),
-    }
-    .expect("serializable configuration document")
-}
-fn require_complete(input: &Value, shape: &Value) -> Result<(), ConfigurationError> {
-    if let (Some(input), Some(shape)) = (input.as_object(), shape.as_object()) {
-        if input.len() != shape.len() {
-            return Err(ConfigurationError::new("invalid_request"));
-        }
-        for (key, value) in shape {
-            require_complete(
-                input
-                    .get(key)
-                    .ok_or_else(|| ConfigurationError::new("invalid_request"))?,
-                value,
-            )?;
-        }
-    }
-    Ok(())
 }
 fn reject_unknown(input: &Value, shape: &Value) -> Result<(), ConfigurationError> {
     if let Some(shape) = shape.as_object() {

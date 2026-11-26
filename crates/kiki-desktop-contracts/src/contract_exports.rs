@@ -1,4 +1,5 @@
 //! Private ts-rs export coverage, shared by ordinary tests and explicit codegen.
+use kiki_desktop_contracts as contracts;
 use std::any::TypeId;
 use std::collections::HashSet;
 use std::path::{Component, Path};
@@ -8,33 +9,33 @@ use ts_rs::{TypeVisitor, TS};
 // the import injector's map. Keep iOS aligned with its existing module population.
 macro_rules! roots {
     ($action:ident) => {
-        $action!(crate::error::DesktopErrorKind);
-        $action!(crate::error::DesktopErrorCode);
-        $action!(crate::audio_status::AudioStatusSnapshot);
-        $action!(crate::client::ClientSnapshot);
-        $action!(crate::client::NativeStateSubscription);
-        $action!(crate::client::NativeStateEnvelope);
-        $action!(crate::client::NativeStateInvalidation);
-        $action!(crate::client::NativeOwnedEffectRequest);
-        $action!(crate::client::NativeOwnedEffectReservation);
+        $action!(contracts::error::DesktopErrorKind);
+        $action!(contracts::error::DesktopErrorCode);
+        $action!(contracts::audio_status::AudioStatusSnapshot);
+        $action!(contracts::client::ClientSnapshot);
+        $action!(contracts::client::NativeStateSubscription);
+        $action!(contracts::client::NativeStateEnvelope);
+        $action!(contracts::client::NativeStateInvalidation);
+        $action!(contracts::client::NativeOwnedEffectRequest);
+        $action!(contracts::client::NativeOwnedEffectReservation);
         #[cfg(not(target_os = "ios"))]
         {
-            $action!(kiki_runtime::configuration::ConfigurationSnapshot);
-            $action!(kiki_runtime::configuration::ConfigurationUpdate);
-            $action!(kiki_runtime::configuration::ConfigurationCommit);
-            $action!(kiki_runtime::configuration::ConfigurationProjection);
-            $action!(kiki_runtime::configuration::CredentialStatus);
-            $action!(kiki_runtime::supervisor::RioPreferences);
-            $action!(kiki_runtime::supervisor::RioVoiceStatus);
-            $action!(kiki_runtime::application::settings_session::SettingsSession);
-            $action!(kiki_runtime::application::settings_session::SettingsAction);
-            $action!(kiki_runtime::application::settings_session::SettingsOutcome);
-            $action!(crate::settings::SettingsPresentationVisibility);
-            $action!(crate::bootstrap::DeploymentMode);
-            $action!(crate::bootstrap::BootstrapSnapshot);
-            $action!(crate::events::ConnectivityChangedPayload);
-            $action!(crate::events::CommsChangedPayload);
-            $action!(crate::events::FlightContextChangedPayload);
+            $action!(contracts::configuration::ConfigurationSnapshot);
+            $action!(contracts::configuration::ConfigurationUpdate);
+            $action!(contracts::configuration::ConfigurationCommit);
+            $action!(contracts::configuration::ConfigurationProjection);
+            $action!(contracts::configuration::CredentialStatus);
+            $action!(contracts::rio_voice::RioPreferences);
+            $action!(contracts::rio_voice::RioVoiceStatus);
+            $action!(contracts::settings_session::SettingsSession);
+            $action!(contracts::settings_session::SettingsAction);
+            $action!(contracts::settings_session::SettingsOutcome);
+            $action!(contracts::presentation::SettingsPresentationVisibility);
+            $action!(contracts::bootstrap::DeploymentMode);
+            $action!(contracts::bootstrap::BootstrapSnapshot);
+            $action!(contracts::events::ConnectivityChangedPayload);
+            $action!(contracts::events::CommsChangedPayload);
+            $action!(contracts::events::FlightContextChangedPayload);
         }
     };
 }

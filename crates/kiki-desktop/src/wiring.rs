@@ -5,7 +5,6 @@
 //! AppHandle for UI event forwarding.
 
 use crate::audio::{AudioLane, SfxBank, SfxId};
-use crate::events::{CommsChangedPayload, ConnectivityChangedPayload, FlightContextChangedPayload};
 use crate::{AppState, DesktopRuntime};
 use kiki_runtime::application::{DesktopApplication, HeadlessStartup};
 use kiki_runtime::audio::AudioMixer;
@@ -80,19 +79,19 @@ impl RuntimeEventBus for TauriEventBus {
                 }
             }
             RuntimeEvent::ConnectivityChanged(snap) => {
-                let payload = ConnectivityChangedPayload::from(snap);
+                let payload = crate::events::connectivity_payload(snap);
                 if let Err(e) = self.0.emit("connectivity-changed", payload) {
                     log::warn!("[TauriEventBus] Failed to emit 'connectivity-changed': {e}");
                 }
             }
             RuntimeEvent::CommsChanged(data) => {
-                let payload = CommsChangedPayload::from(data);
+                let payload = crate::events::comms_payload(data);
                 if let Err(e) = self.0.emit("comms-changed", payload) {
                     log::warn!("[TauriEventBus] Failed to emit 'comms-changed': {e}");
                 }
             }
             RuntimeEvent::FlightContextChanged(snap) => {
-                let payload = FlightContextChangedPayload::from(snap);
+                let payload = crate::events::flight_context_payload(snap);
                 if let Err(e) = self.0.emit("flight-context-changed", payload) {
                     log::warn!("[TauriEventBus] Failed to emit 'flight-context-changed': {e}");
                 }

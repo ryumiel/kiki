@@ -7,6 +7,7 @@ edition = "2021"
 test-support = []
 
 [dependencies]
+kiki-desktop-contracts = { workspace = true }
 kiki-core = { path = "../kiki-core" }
 kiki-vr-compositor = { path = "../kiki-vr-compositor" }
 serde = { workspace = true }

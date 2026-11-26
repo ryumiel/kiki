@@ -8,6 +8,6 @@ fn main() -> std::process::ExitCode {
     run_desktop(env!("CARGO_BIN_NAME"))
 }
 
-// Keep the original standalone exporter and self-spawning tests in this harness.
+// Keep the self-spawning native tests in this harness.
 #[cfg(any(test, target_os = "ios"))]
 include!("desktop_app.rs");
