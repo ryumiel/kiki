@@ -64,8 +64,8 @@ fn parse(args: &[OsString]) -> Result<Invocation, &'static str> {
 }
 
 /// None preserves ordinary launch and the existing stopped identity actions.
-pub(crate) fn run_if_requested() -> Option<u8> {
-    if ApplicationRole::from_target(env!("CARGO_BIN_NAME")) != Some(ApplicationRole::Integration) {
+pub(crate) fn run_if_requested(role: Option<ApplicationRole>) -> Option<u8> {
+    if role != Some(ApplicationRole::Integration) {
         return None;
     }
     let args: Vec<_> = std::env::args_os().skip(1).collect();

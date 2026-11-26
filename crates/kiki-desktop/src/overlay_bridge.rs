@@ -22,7 +22,7 @@ use log::warn;
 /// * `duration_ms` - Optional duration in milliseconds (frontend default: 3000ms)
 ///
 /// # Example
-/// ```no_run
+/// ```text
 /// emit_overlay(&app, "No listener on this frequency", Some(5000));
 /// ```
 pub fn emit_overlay(app_handle: &AppHandle, message: &str, duration_ms: Option<u64>) {
