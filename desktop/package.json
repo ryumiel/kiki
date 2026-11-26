@@ -8,6 +8,7 @@
     "dev:settings-preview": "vite --config preview/vite.config.ts",
     "test:settings-preview:browser": "playwright test --config e2e/settings-preview.config.ts",
     "build": "tsc && vite build",
+    "build:bundle": "vite build",
     "preview": "vite preview",
     "tauri": "tauri",
     "test": "vitest run",
