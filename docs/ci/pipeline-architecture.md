@@ -883,7 +883,14 @@ contains the checksum-pinned LLVM linker under `kiki-llvm/23.1.2/x64`. The
 service needs PowerShell 7, rustup, MSVC Build Tools with CMake, the Windows
 SDK and WebView2. Both routes clean the checkout and use the shared
 [native setup action](../../.github/actions/setup-windows-native/action.yml).
-The service starts with a fresh Cargo target and read-only compiler cache.
+Each service job starts with a fresh Cargo target and its own sccache daemon.
+The compiler cache persists separately under the service account's
+`%LOCALAPPDATA%/Kiki/sccache/kiki-windows-v1`, capped at 10 GiB. Only a push
+whose checkout exactly matches the `main` event SHA can write to this cache.
+Reviewed-pair PR jobs read the same local cache in read-only mode. Native setup
+starts the daemon after installing sccache and verifies its effective cache path
+and mode before the Rust checks. CI collects statistics and stops the daemon at
+the end of the job.
 Native tests check window show/hide state on the service desktop. Interactive
 presentation remains part of desktop qualification.
 
@@ -913,8 +920,9 @@ ownership fail closed. The native harness removes only owned child data after
 confirmed shutdown and retains it when shutdown is uncertain.
 
 Setup verifies hosted architecture, declared Rust/MSVC, native assets, CMake,
-CTest and the actual WebView2 runtime. Read-only sccache is the default; ordinary
-main pushes may populate it only when actual checkout equals event SHA. Cache
+CTest and the actual WebView2 runtime. GitHub-hosted Windows uses the remote
+GitHub Actions compiler cache. It defaults to read-only and an ordinary `main`
+push can write only when the checkout equals its event SHA. Cache
 misses still compile and execute tests. Always-eligible steps retain setup and
 validated sccache JSON alongside existing native diagnostics. Hosted VM disposal
 removes local paths, so required evidence must be uploaded before disposal;
