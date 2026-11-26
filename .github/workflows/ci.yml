@@ -244,7 +244,7 @@ jobs:
         with:
           components: clippy
           runner-mode: ordinary
-          cache-write: ${{ runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          cache-write: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
       - name: Cargo clippy
         env:
@@ -339,6 +339,16 @@ jobs:
         if: ${{ always() && steps.windows-setup.outcome == 'success' }}
         shell: pwsh
         run: node scripts/windows-hosted-observations.mjs cache logs
+
+      - name: Stop the Windows service compiler cache daemon
+        if: ${{ always() && runner.environment == 'self-hosted' && env.SCCACHE_SERVER_PORT != '' }}
+        shell: pwsh
+        run: |
+          if (Get-Command sccache -ErrorAction SilentlyContinue) {
+            sccache --stop-server
+            if ($LASTEXITCODE -ne 0) { Write-Warning 'The job-owned sccache daemon was unavailable at cleanup' }
+          }
+          exit 0
 
       - name: Retain hosted setup and compiler diagnostics
         if: ${{ always() }}

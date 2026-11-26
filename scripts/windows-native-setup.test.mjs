@@ -19,6 +19,7 @@ import {
 
 const head = "a".repeat(40);
 const trusted = {
+  RUNNER_ENVIRONMENT: "github-hosted",
   KIKI_CACHE_WRITE: "true",
   KIKI_CACHE_NAMESPACE: "kiki-windows-v1",
   GITHUB_EVENT_NAME: "workflow_dispatch",
@@ -45,6 +46,16 @@ test("pinned compiler setup disables the duplicate fatal upstream statistics pos
   const ci = readFileSync(
     new URL("../.github/workflows/ci.yml", import.meta.url),
     "utf8",
+  );
+  assert.ok(
+    ci.includes(
+      "cache-write: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}",
+    ),
+  );
+  assert.match(action, /SCCACHE_SERVER_PORT=.*LocalEndpoint.Port/);
+  assert.match(
+    ci,
+    /Capture compiler cache statistics[\s\S]*?Stop the Windows service compiler cache daemon[\s\S]*?sccache --stop-server/,
   );
   assert.match(
     ci,
@@ -171,7 +182,7 @@ test("WebView2 requires a nonzero runtime version, not Edge presence", () => {
   assert.deepEqual(webviewVersions("130.0.1.2"), ["130.0.1.2"]);
 });
 
-test("only ordinary CI admits the named Windows service runner with read-only cache", () => {
+test("only ordinary CI admits the named Windows service runner", () => {
   const env = {
     ...trusted,
     RUNNER_ENVIRONMENT: "self-hosted",
@@ -190,10 +201,56 @@ test("only ordinary CI admits the named Windows service runner with read-only ca
       assertWindowsRunner({ ...env, ...override }, "win32", "x64"),
     );
   }
-  assert.throws(() => cacheConfiguration(env, head), /trusted main/);
+});
+
+test("the Windows service persists a local cache and only exact main pushes may write", () => {
+  const env = {
+    ...trusted,
+    RUNNER_ENVIRONMENT: "self-hosted",
+    GITHUB_EVENT_NAME: "push",
+    LOCALAPPDATA: String.raw`C:\Windows\ServiceProfiles\NetworkService\AppData\Local`,
+    SCCACHE_GHA_VERSION: "inherited-namespace",
+  };
+  const config = cacheConfiguration(env, head);
   assert.equal(
-    cacheConfiguration({ ...env, KIKI_CACHE_WRITE: "false" }, head)
-      .SCCACHE_GHA_RW_MODE,
-    "READ_ONLY",
+    config.SCCACHE_DIR,
+    String.raw`${env.LOCALAPPDATA}\Kiki\sccache\kiki-windows-v1`,
   );
+  assert.equal(config.SCCACHE_CACHE_SIZE, "10G");
+  assert.equal(config.SCCACHE_LOCAL_RW_MODE, "READ_WRITE");
+  assert.equal(config.SCCACHE_GHA_ENABLED, "false");
+  assert.equal(config.SCCACHE_GHA_VERSION, "");
+  assert.equal(config.SCCACHE_GHA_RW_MODE, "READ_ONLY");
+  for (const override of [
+    { GITHUB_EVENT_NAME: "pull_request" },
+    { GITHUB_EVENT_NAME: "workflow_dispatch" },
+    { GITHUB_REF: "refs/heads/feature" },
+    { GITHUB_SHA: "b".repeat(40) },
+  ])
+    assert.throws(
+      () => cacheConfiguration({ ...env, ...override }, head),
+      /trusted main/,
+    );
+  for (const LOCALAPPDATA of [
+    undefined,
+    "relative",
+    "C:relative",
+    "D:/profile\nX=y",
+  ])
+    assert.throws(
+      () => cacheConfiguration({ ...env, LOCALAPPDATA }, head),
+      /absolute LOCALAPPDATA/,
+    );
+  const pr = cacheConfiguration(
+    {
+      ...env,
+      KIKI_CACHE_WRITE: "false",
+      GITHUB_EVENT_NAME: "pull_request",
+      GITHUB_REF: "refs/pull/1/merge",
+    },
+    "b".repeat(40),
+  );
+  assert.equal(pr.SCCACHE_DIR, config.SCCACHE_DIR);
+  assert.equal(pr.SCCACHE_LOCAL_RW_MODE, "READ_ONLY");
+  assert.equal(pr.SCCACHE_GHA_ENABLED, "false");
 });
