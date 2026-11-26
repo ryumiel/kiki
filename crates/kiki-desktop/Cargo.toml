@@ -16,11 +16,13 @@ path = "src/main.rs"
 
 [[bin]]
 name = "kiki-frontend"
-path = "src/main.rs"
+path = "src/role_main.rs"
+test = false
 
 [[bin]]
 name = "kiki-integration"
-path = "src/main.rs"
+path = "src/role_main.rs"
+test = false
 
 [build-dependencies]
 tauri-build = { version = "2", features = ["codegen"] }

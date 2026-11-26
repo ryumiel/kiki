@@ -24,9 +24,8 @@ startup/cleanup proof, and neither route establishes physical audio behavior.
 
 ## Embedded frontend assets
 
-`build.rs` generates the Tauri context once per package build; desktop role
-binaries and the iOS library include it with `tauri_build_context!`. This keeps
-parallel role compilations from writing the same compressed asset concurrently.
+`build.rs` generates the Tauri context once per package build. The shared
+desktop implementation and the iOS library include it with `tauri_build_context!`.
 Tauri's build-script context generator also watches the frontend distribution
 directory so asset membership changes regenerate the included context.
 
@@ -40,7 +39,7 @@ starting a WebView. Actual stock script responses and UI mounting require
 separate native verification.
 
 After producing the frontend bundle, run the focused check from the repository
-root with `cargo test --locked -p kiki-desktop --bins --features tauri/custom-protocol embedded_scripts_match_current_frontend_bundle`.
+root with `cargo test --locked -p kiki-desktop --bin kiki-desktop --features tauri/custom-protocol embedded_scripts_match_current_frontend_bundle`.
 
 ## Public API
 
@@ -391,7 +390,10 @@ required incomplete-shutdown observation. Both waits remain bounded.
 - **`events.rs`** — ts-rs-derived wire-format payloads for the three domain-scoped Tauri events (`connectivity-changed`, `comms-changed`, `flight-context-changed`) emitted from `wiring.rs` and returned by the matching hydration commands. ts-rs derives are confined to this crate per [ADR-020](../../../docs/adr/contract-source-of-truth.md).
 - **`env_config.rs`** — Tauri environment/config editing layer backed by `kiki_core::config_registry`.
 - **`platform.rs`** — Linux/WSL and tray-behavior helpers.
-- **`main.rs`** — Tauri app bootstrap, tray setup, app state registration, and command wiring.
+- [Desktop entry points](main.rs) pass the compiled executable name to the
+  shared [Tauri application](desktop_app.rs) for role selection, app assembly,
+  and event routing. The [Frontend](frontend_lifecycle.rs) and
+  [Integration](integration_lifecycle.rs) handlers own their resources through shutdown.
 
 ## Dependencies
 
@@ -424,7 +426,7 @@ behavior, and frontend command/event bridging, while reusable business logic
 lives in `kiki-runtime`, `kiki-speech`, `kiki-api`, `kiki-vr`, and related
 support crates.
 
-**Runtime attachment**: `main.rs` selects composition before local network
+**Runtime attachment**: [desktop app assembly](desktop_app.rs) selects composition before local network
 preflight. Only `local_runtime` constructs `kiki_runtime::wiring::RuntimeWiring`
 inside Tauri setup; `wiring.rs` attaches Tauri-specific pieces such as the
 event bus, UX sink, heartbeat, captured-binding forwarding, and app state.
@@ -439,8 +441,10 @@ queries through Tauri.
 
 ## Native test diagnostics
 
-Windows native startup tests in `main.rs` launch the actual role-binary test
-executables with private child-output files. Failures report the last 16 KiB,
+The [Windows native startup tests](desktop_app/tests.rs) relaunch the shared
+`kiki-desktop` test harness with private child-output files. The separate
+[role check](../tests/binary_roles.rs) launches the three shipped executables.
+Failures report the last 16 KiB,
 elapsed time, native startup stages and lifecycle readiness. Output collection
 does not wait for inherited pipe EOF. The parent retains finite startup/scenario
 deadlines and terminates/reaps its owned child on timeout or early return;

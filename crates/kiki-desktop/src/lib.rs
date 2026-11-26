@@ -1,4 +1,9 @@
-//! Mobile composition: no local Core, Rio supervisor, tray or provider services.
+//! Native application composition for desktop and iOS.
+
+#[cfg(all(not(target_os = "ios"), not(test)))]
+include!("desktop_app.rs");
+
+// Mobile composition has no local Core, Rio supervisor, tray or provider services.
 #[cfg(target_os = "ios")]
 mod audio_status;
 #[cfg(target_os = "ios")]

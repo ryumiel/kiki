@@ -777,7 +777,6 @@ Keep the comprehensive local commands above;
 [CI responsibility and selection](ci/pipeline-architecture.md#job-topology)
 describes the hosted split.
 
-
 Automated DCS/VAICOM fixtures use retained test-owned loopback endpoints;
 DCS and VoiceAttack may remain running during local validation. Rio IPC chain
 and regression assertions use separate test-owned Rust Core subprocesses;
@@ -845,6 +844,17 @@ or mismatched provenance fails before parsing and never invokes Cargo. Local
 generation remains separate. See the
 [contract registry](../contracts/README.md#generated-verification-artifacts)
 for the artifact transfer and retention rules.
+
+#### Rust test placement
+
+- Keep small unit tests in the implementation file in a `#[cfg(test)] mod tests { ... }` block.
+- When the tests or their fixtures grow, put the unit tests in `<module>/tests.rs`
+  and declare `#[cfg(test)] mod tests;` in the implementation module.
+- Convert an existing `<module>_tests.rs` to `<module>/tests.rs` when working on
+  its owning module. Keep test names that subprocesses, scripts, or CI select
+  explicitly, or update the callers with the move.
+- Use a crate's root `tests/` directory for Cargo integration tests that exercise
+  its public API or run a shipped executable.
 
 ### Preparing a Windows coverage comparison
 
