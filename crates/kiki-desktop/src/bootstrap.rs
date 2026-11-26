@@ -11,7 +11,9 @@ use std::{
     path::{Path, PathBuf},
 };
 use tauri::{AppHandle, Manager, State};
-use ts_rs::TS;
+
+mod contract_types;
+pub use contract_types::{BootstrapSnapshot, DeploymentMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ApplicationRole {
@@ -43,27 +45,10 @@ impl ApplicationRole {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum DeploymentMode {
-    #[default]
-    LocalRuntime,
-    RioClient,
-}
-
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
     deployment_mode: DeploymentMode,
-}
-
-#[derive(Clone, Debug, Serialize, TS)]
-pub struct BootstrapSnapshot {
-    pub current_mode: Option<DeploymentMode>,
-    pub pending_restart_mode: Option<DeploymentMode>,
-    pub restart_required: bool,
-    pub error: Option<String>,
-    pub config_path: String,
 }
 
 pub struct BootstrapState {

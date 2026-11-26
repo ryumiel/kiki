@@ -3,6 +3,9 @@ use crate::error::DesktopCommandError;
 use kiki_runtime::configuration::*;
 pub use kiki_runtime::settings::{PttBindingConfig, Settings};
 
+mod contract_types;
+pub use contract_types::SettingsPresentationVisibility;
+
 #[tauri::command]
 pub fn get_settings() -> Result<Settings, DesktopCommandError> {
     let snapshot = ConfigurationOwner::active()
@@ -178,12 +181,6 @@ pub(crate) fn retire_active_view(app: &tauri::AppHandle) {
     if let Some(integration) = app.try_state::<Arc<IntegrationHost>>() {
         integration.retire_settings_view(None);
     }
-}
-
-#[derive(Clone, serde::Serialize, ts_rs::TS)]
-pub struct SettingsPresentationVisibility {
-    pub visible: bool,
-    pub revision: u32,
 }
 
 impl SettingsPresentationVisibility {

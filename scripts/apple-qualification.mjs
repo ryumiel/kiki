@@ -615,6 +615,17 @@ async function main() {
       ignored: Object.fromEntries(ignored.map((name) => [name, IGNORED[name]])),
     };
     save();
+    await run("macos-desktop-product-link", "cargo", [
+      "build",
+      "--locked",
+      "-p",
+      "kiki-desktop",
+      "--bin",
+      "kiki-desktop",
+      "--target",
+      MAC_TARGET,
+      "--no-default-features",
+    ]);
     await run("tsrs-validation", "npm", ["run", "validate:tsrs"]);
     for (const [transport, script] of [
       ["unix", "test:offline-native"],

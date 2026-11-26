@@ -264,6 +264,15 @@ jobs:
       - name: Install root dependencies
         run: npm ci
 
+      - name: Link standalone Desktop products
+        env:
+          CARGO_TARGET_DIR: target/shared
+        run: cargo build --locked -p kiki-desktop --bins
+
+      - name: Check Desktop binary roles
+        shell: pwsh
+        run: ./scripts/check-desktop-binary-roles.ps1 -BinaryDirectory "target/shared/debug"
+
       - name: Check ts-rs binding drift
         env:
           CARGO_TARGET_DIR: target/shared

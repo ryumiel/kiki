@@ -7,27 +7,16 @@
 //! `kiki-desktop → kiki-runtime → kiki-api` dep graph. See
 //! docs/adr/contract-source-of-truth.md.
 
-use serde::Serialize;
-use ts_rs::TS;
 
 use kiki_runtime::events::{ConnectivitySnapshot, FlightContextSnapshot};
-use kiki_runtime::{CommsResponseData, SourceStatusResponse};
+use kiki_runtime::CommsResponseData;
+#[cfg(test)]
+use kiki_runtime::SourceStatusResponse;
+
+mod contract_types;
+pub use contract_types::{CommsChangedPayload, ConnectivityChangedPayload, FlightContextChangedPayload};
 
 // ── ConnectivityChangedPayload ────────────────────────────────────
-
-#[derive(Debug, Clone, Serialize, TS)]
-pub struct ConnectivityChangedPayload {
-    #[ts(type = "SourceStatus")]
-    pub dcs_bios: SourceStatusResponse,
-    #[ts(type = "SourceStatus")]
-    pub vaicom_state: SourceStatusResponse,
-    #[ts(type = "SourceStatus")]
-    pub vaicom_events: SourceStatusResponse,
-    #[ts(type = "SourceStatus")]
-    pub dcs_lua: SourceStatusResponse,
-    #[ts(type = "SourceStatus")]
-    pub rio: SourceStatusResponse,
-}
 
 impl From<&ConnectivitySnapshot> for ConnectivityChangedPayload {
     fn from(snap: &ConnectivitySnapshot) -> Self {
@@ -43,27 +32,6 @@ impl From<&ConnectivitySnapshot> for ConnectivityChangedPayload {
 
 // ── CommsChangedPayload ───────────────────────────────────────────
 
-/// Mirrors `CommsResponseData` but with `#[ts(type)]` overrides
-/// pointing at the JSON-Schema-generated identifiers in
-/// `desktop/src/contracts/generated-types.ts`. The runtime
-/// `CommsResponseData` uses `serde_json::Value` for mission/player
-/// because those are already-serialized JSON blobs assembled in
-/// `state_contract.rs`; ts-rs cannot derive a TypeScript type from
-/// `Value`, so each field carries an explicit override.
-#[derive(Debug, Clone, Serialize, TS)]
-pub struct CommsChangedPayload {
-    #[ts(type = "MissionContext")]
-    pub mission: serde_json::Value,
-    #[ts(type = "PlayerInfo")]
-    pub player: serde_json::Value,
-    #[ts(type = "CommsRadio[]")]
-    pub radios: Vec<serde_json::Value>,
-    #[ts(type = "{ [key: string]: RecipientInfo[] | undefined }")]
-    pub recipients: serde_json::Value,
-    #[ts(optional)]
-    pub roster_observed: Option<bool>,
-}
-
 impl From<&CommsResponseData> for CommsChangedPayload {
     fn from(data: &CommsResponseData) -> Self {
         Self {
@@ -77,18 +45,6 @@ impl From<&CommsResponseData> for CommsChangedPayload {
 }
 
 // ── FlightContextChangedPayload ──────────────────────────────────
-
-#[derive(Debug, Clone, Serialize, TS)]
-pub struct FlightContextChangedPayload {
-    #[ts(type = "FlightPhaseName")]
-    pub phase: kiki_core::context::FlightPhase,
-    pub phase_confidence: f32,
-    #[ts(type = "PowerState")]
-    pub power_state: kiki_core::context_v2::PowerState,
-    pub altitude_ft: Option<f64>,
-    pub ias_kts: Option<f64>,
-    pub aircraft_type: Option<String>,
-}
 
 impl From<&FlightContextSnapshot> for FlightContextChangedPayload {
     fn from(snap: &FlightContextSnapshot) -> Self {

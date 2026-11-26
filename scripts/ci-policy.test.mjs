@@ -1130,7 +1130,7 @@ test("ordinary OpenXR smoke keeps the per-binary witness and diagnostics", () =>
   assert.match(upload, /logs\/openxr-qualification-\*\//);
 });
 
-test("Windows Rust preparation and IPC smoke agree on the shared output", () => {
+test("Windows Rust builds and native checks agree on the shared output", () => {
   const ci = readFileSync(
     new URL("../.github/workflows/ci.yml", import.meta.url),
     "utf8",
@@ -1138,14 +1138,31 @@ test("Windows Rust preparation and IPC smoke agree on the shared output", () => 
   const windows = ci
     .split("\n  rust:\n")[1]
     .split("\n  unified-state-fixture:\n")[0];
-  const cargoSteps = windows
-    .split(/\n {6}- /)
-    .filter((step) =>
-      /(?:run: |\n {10})cargo (?:clippy|test|build)\b/.test(step),
-    );
-  assert.equal(cargoSteps.length, 4);
+  const steps = windows.split(/\n {6}- /);
+  const cargoSteps = steps.filter((step) =>
+    /(?:run: |\n {10})cargo (?:clippy|test|build)\b/.test(step),
+  );
+  assert.equal(cargoSteps.length, 5);
   for (const step of cargoSteps)
     assert.match(step, /CARGO_TARGET_DIR: target\/shared\n/);
+  const desktopLink = steps.findIndex((step) =>
+    step.startsWith("name: Link standalone Desktop products\n"),
+  );
+  assert.ok(desktopLink >= 0);
+  assert.match(
+    steps[desktopLink],
+    /run: cargo build --locked -p kiki-desktop --bins\n/,
+  );
+  const roles = steps[desktopLink + 1];
+  assert.match(roles, /^name: Check Desktop binary roles\n/);
+  assert.match(
+    roles,
+    /run: \.\/scripts\/check-desktop-binary-roles\.ps1 -BinaryDirectory "target\/shared\/debug"\n/,
+  );
+  const drift = steps[desktopLink + 2];
+  assert.match(drift, /^name: Check ts-rs binding drift\n/);
+  assert.match(drift, /CARGO_TARGET_DIR: target\/shared\n/);
+  assert.match(drift, /run: npm run validate:tsrs\n/);
   assert.match(
     windows,
     /run: \.\/scripts\/run-ipc-smoke\.ps1 -BinaryPath "target\/shared\/debug\/kiki-headless\.exe"/,

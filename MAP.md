@@ -98,7 +98,7 @@
 - Where are per-aircraft PTT bindings stored at runtime? → `{AppPaths.root}/aircraft/{id}/ptt-bindings.json`
 - Where is the speech pipeline documented? → [crates/kiki-speech/README.md](crates/kiki-speech/README.md)
 - Where is the iOS client build/run and physical qualification procedure? → [docs/ipc/remote-client.md](docs/ipc/remote-client.md#ios-build-install-and-run)
-- Where is the desktop backend documented? → [crates/kiki-desktop/src/README.md](crates/kiki-desktop/src/README.md)
+- Where is the desktop backend documented? → [Desktop backend](crates/kiki-desktop/src/README.md) and [Windows native checks](crates/kiki-desktop/src/README.md#native-test-diagnostics)
 - Where is the iOS client and native-media module documented? → [crates/kiki-desktop/src/README.md](crates/kiki-desktop/src/README.md#ios-client-and-native-media)
 - Where is the private desktop Rio attachment worker? → [crates/kiki-desktop/src/client_transport.rs](crates/kiki-desktop/src/client_transport.rs)
 - Where is serialized settings ownership and revision admission implemented? → [configuration authority](crates/kiki-runtime/README.md#configuration-authority)

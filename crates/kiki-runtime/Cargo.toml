@@ -3,6 +3,11 @@ name = "kiki-runtime"
 version = "0.1.0"
 edition = "2021"
 
+[[test]]
+name = "desktop-contract-export"
+path = "tests/desktop_contract_export.rs"
+required-features = ["typegen"]
+
 [features]
 default = ["audio-hardware", "gamepad", "vosk-recognition"]
 audio-hardware = ["dep:cpal", "dep:rubato", "dep:opusic-c", "dep:ogg"]
