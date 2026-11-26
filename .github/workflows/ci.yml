@@ -160,15 +160,13 @@ jobs:
     if: ${{ needs.select.result == 'success' && fromJSON(needs.select.outputs.selection).lanes['rust'].selected }}
     name: Windows Checks
     needs: [select, hydrate-lfs]
-    # The maintainer selects a PR's exact base/head pair before opening or rerunning it.
     runs-on: >-
       ${{ fromJSON(
         github.repository == 'ryumiel/kiki' && github.event.repository.private &&
         vars.KIKI_WINDOWS_HOSTED_ONLY != 'true' &&
         ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-         (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main' &&
-          github.event.pull_request.head.repo.full_name == github.repository &&
-          vars.KIKI_WINDOWS_REVIEWED_PAIR == format('{0}:{1}', github.event.pull_request.base.sha, github.event.pull_request.head.sha))) &&
+         (github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository)) &&
         '["self-hosted","Windows","X64","kiki-torrentnano"]' || '["windows-2022"]') }}
     timeout-minutes: 50
     env:
