@@ -39,10 +39,14 @@ test("pinned compiler setup disables the duplicate fatal upstream statistics pos
     .split(
       "uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba",
     )[1]
-    ?.split("- name: Verify hosted native prerequisites")[0];
+    ?.split("- name: Start the Windows service compiler cache daemon")[0];
   assert.ok(pinnedStep, "The reviewed compiler setup pin is required");
   assert.match(pinnedStep, /version: v0\.20\.1/);
   assert.match(pinnedStep, /disable_annotations: ['"]true['"]/);
+  assert.match(
+    action,
+    /version: v0\.20\.1[\s\S]*?- name: Start the Windows service compiler cache daemon\r?\n      if: runner\.environment == 'self-hosted'\r?\n      shell: pwsh\r?\n      run: sccache --start-server\r?\n    - name: Verify native prerequisites/,
+  );
   const ci = readFileSync(
     new URL("../.github/workflows/ci.yml", import.meta.url),
     "utf8",

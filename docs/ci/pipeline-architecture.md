@@ -887,9 +887,10 @@ Each service job starts with a fresh Cargo target and its own sccache daemon.
 The compiler cache persists separately under the service account's
 `%LOCALAPPDATA%/Kiki/sccache/kiki-windows-v1`, capped at 10 GiB. Only a push
 whose checkout exactly matches the `main` event SHA can write to this cache.
-Reviewed-pair PR jobs read the same local cache in read-only mode. CI verifies
-the daemon's effective cache path and mode, collects its statistics, then
-stops the daemon at the end of the job.
+Reviewed-pair PR jobs read the same local cache in read-only mode. Native setup
+starts the daemon after installing sccache and verifies its effective cache path
+and mode before the Rust checks. CI collects statistics and stops the daemon at
+the end of the job.
 Native tests check window show/hide state on the service desktop. Interactive
 presentation remains part of desktop qualification.
 

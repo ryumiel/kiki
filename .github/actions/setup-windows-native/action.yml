@@ -60,6 +60,10 @@ runs:
         version: v0.20.1
         # Our observation CLI degrades unavailable stats without failing tests.
         disable_annotations: 'true'
+    - name: Start the Windows service compiler cache daemon
+      if: runner.environment == 'self-hosted'
+      shell: pwsh
+      run: sccache --start-server
     - name: Verify native prerequisites
       shell: pwsh
       env:

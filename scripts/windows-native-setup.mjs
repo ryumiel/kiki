@@ -181,6 +181,16 @@ function verify() {
       const stats = JSON.parse(
         command("sccache", ["--show-stats", "--stats-format", "json"]),
       );
+      const expectedMode =
+        process.env.SCCACHE_LOCAL_RW_MODE === "READ_WRITE"
+          ? "ReadWrite"
+          : "ReadOnly";
+      evidence.compilerCache = {
+        expectedDirectory: process.env.SCCACHE_DIR,
+        expectedMode,
+        location: stats.cache_location ?? null,
+        mode: stats.effective_cache_mode ?? null,
+      };
       const prefix = "Local disk: ";
       if (
         !stats.cache_location?.startsWith(prefix) ||
@@ -188,18 +198,11 @@ function verify() {
           .normalize(JSON.parse(stats.cache_location.slice(prefix.length)))
           .toLowerCase() !==
           win32.normalize(process.env.SCCACHE_DIR).toLowerCase() ||
-        stats.effective_cache_mode !==
-          (process.env.SCCACHE_LOCAL_RW_MODE === "READ_WRITE"
-            ? "ReadWrite"
-            : "ReadOnly")
+        stats.effective_cache_mode !== expectedMode
       )
         throw new Error(
           "sccache did not select the configured Windows service cache",
         );
-      evidence.compilerCache = {
-        location: stats.cache_location,
-        mode: stats.effective_cache_mode,
-      };
     }
     evidence.vosk = inspectVosk(join(root, "third_party", "vosk-win64-0.3.45"));
     // Microsoft documents these runtime keys independently of Edge installation.
